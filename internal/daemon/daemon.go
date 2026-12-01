@@ -19,17 +19,22 @@ const (
 // Paths are the files the daemon uses, all under config.DaemonDir.
 type Paths struct {
 	Dir, Socket, StateDir, Registry, Log string
+	// SecretsKey is the key the daemon seals its stored secrets with. It is
+	// beside the state directory and not inside it, so a backup of the state
+	// carries the ciphertext without the key that opens it (decision 4).
+	SecretsKey string // <dir>/secrets.key
 }
 
 // PathsFor resolves Paths for home.
 func PathsFor(home string) Paths {
 	dir := config.DaemonDir(home)
 	return Paths{
-		Dir:      dir,
-		Socket:   config.DaemonSocketPath(home),
-		StateDir: filepath.Join(dir, "state"),
-		Registry: filepath.Join(dir, "fleet.json"),
-		Log:      filepath.Join(dir, "webbridge.log"),
+		Dir:        dir,
+		Socket:     config.DaemonSocketPath(home),
+		StateDir:   filepath.Join(dir, "state"),
+		Registry:   filepath.Join(dir, "fleet.json"),
+		Log:        filepath.Join(dir, "webbridge.log"),
+		SecretsKey: filepath.Join(dir, "secrets.key"),
 	}
 }
 
@@ -54,6 +59,9 @@ type UnitSpec struct {
 	PreviewURL    string // written as --preview-url
 	// ProjectsDir is where a project the Studio makes is put by name.
 	ProjectsDir string // written as --projects-dir
+	// SecretsKey is the key file the local secrets backend seals its store
+	// with; it is written as --secrets local --secrets-key-file <path>.
+	SecretsKey string
 }
 
 // Args are the daemon's arguments, in the order decision 10 gives.
@@ -88,6 +96,13 @@ func (u UnitSpec) Args() []string {
 		if flag.value != "" {
 			args = append(args, flag.name, flag.value)
 		}
+	}
+	// The daemon stores its secrets locally, encrypted, with the key the
+	// install made beside the state directory (decision 4). The backend is
+	// named with the key because a path alone would leave it implicit; a
+	// unit with no key writes neither flag.
+	if u.SecretsKey != "" {
+		args = append(args, "--secrets", "local", "--secrets-key-file", u.SecretsKey)
 	}
 	// The installed daemon always supervises a refresh helper and a
 	// tunnel helper, so both flags are written rather than configured

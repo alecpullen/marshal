@@ -2436,6 +2436,112 @@ func TestDaemonInstallRemovesTheOldTokenFiles(t *testing.T) {
 	daemonInstallUnit(t, home)
 }
 
+// TestDaemonInstallMakesASecretsKey: an installed daemon stores its secrets
+// locally, encrypted, so the install makes the key that seals them — 0600,
+// beside the state directory and outside it — and the unit names it
+// (decision 4).
+func TestDaemonInstallMakesASecretsKey(t *testing.T) {
+	home := daemonTestEnv(t)
+	unit := daemonInstallUnit(t, home)
+
+	paths := daemon.PathsFor(home)
+	info, err := os.Stat(paths.SecretsKey)
+	if err != nil {
+		t.Fatalf("install made no secrets key: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("the secrets key has mode %o, want 0600", perm)
+	}
+	raw, err := os.ReadFile(paths.SecretsKey)
+	if err != nil {
+		t.Fatalf("read the secrets key: %v", err)
+	}
+	if len(raw) != 32 {
+		t.Errorf("the secrets key holds %d bytes, want 32", len(raw))
+	}
+	// A key inside the state dir would ride along in a backup of the state,
+	// with the ciphertext it opens.
+	if strings.HasPrefix(paths.SecretsKey, paths.StateDir+string(filepath.Separator)) {
+		t.Errorf("the secrets key %s is inside the state dir %s", paths.SecretsKey, paths.StateDir)
+	}
+
+	for _, want := range []string{
+		"<string>--secrets</string>",
+		"<string>local</string>",
+		"<string>--secrets-key-file</string>",
+		"<string>" + paths.SecretsKey + "</string>",
+	} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("the unit does not carry %q:\n%s", want, unit)
+		}
+	}
+}
+
+// TestDaemonInstallKeepsAnExistingKey: a reinstall never replaces the key,
+// because a fresh one would orphan every secret the daemon stored.
+func TestDaemonInstallKeepsAnExistingKey(t *testing.T) {
+	home := daemonTestEnv(t)
+	paths := daemon.PathsFor(home)
+	if err := os.MkdirAll(paths.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A key of the right shape and known bytes, so a replacement is visible.
+	existing := []byte("0123456789abcdef0123456789abcdef")
+	if err := os.WriteFile(paths.SecretsKey, existing, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	daemonInstallUnit(t, home)
+
+	after, err := os.ReadFile(paths.SecretsKey)
+	if err != nil {
+		t.Fatalf("read the secrets key: %v", err)
+	}
+	if !bytes.Equal(after, existing) {
+		t.Errorf("install replaced the secrets key: %q, want %q", after, existing)
+	}
+}
+
+// TestDaemonInstallRefusesAReadableKey: a key group or other can read fails
+// the install rather than being repaired quietly, and the sentence names the
+// chmod to run. Nothing reaches the service manager, so no unit loads against
+// a key the daemon would refuse at its own start.
+func TestDaemonInstallRefusesAReadableKey(t *testing.T) {
+	home := daemonTestEnv(t)
+	paths := daemon.PathsFor(home)
+	if err := os.MkdirAll(paths.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.SecretsKey, []byte("0123456789abcdef0123456789abcdef"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(paths.SecretsKey, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	calls, err := daemonInstallRunCounting(t)
+	if err == nil {
+		t.Fatal("install accepted a secrets key group and other can read")
+	}
+	if calls != 0 {
+		t.Errorf("install reached the service manager %d times, want 0", calls)
+	}
+	for _, want := range []string{paths.SecretsKey, "chmod 600 " + paths.SecretsKey} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("install failed with %q, want it to carry %q", err, want)
+		}
+	}
+	// The key is left as it was: the install names the fix rather than
+	// making it, so the reader knows the file may already have been read.
+	info, statErr := os.Stat(paths.SecretsKey)
+	if statErr != nil {
+		t.Fatalf("the refused install removed the key: %v", statErr)
+	}
+	if perm := info.Mode().Perm(); perm != 0o644 {
+		t.Errorf("the refused install changed the key's mode to %o, want 0644 left alone", perm)
+	}
+}
+
 // TestDaemonStatusReportsTheWebListener pins the four forms of the status's
 // web line (D10, D13): off, not listening with its reason, a unix socket, and
 // an address — which every account on the machine can reach.

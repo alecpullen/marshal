@@ -17,12 +17,14 @@ func awkwardSpec() UnitSpec {
 		Webbridge: "/opt/my marshal/bin/webbridge",
 		Marshal:   `/opt/ma%rshal's "marshal" & co/bin/marshal`,
 		Paths: Paths{
-			Dir:      "/data/a & b/daemon",
-			Socket:   "/data/a & b/daemon/marshal.sock",
-			StateDir: "/data/a & b/daemon/state 50%",
-			Registry: "/data/a & b/daemon/fleet.json",
-			Log:      "/data/a & b/daemon/webbridge 100%.log",
+			Dir:        "/data/a & b/daemon",
+			Socket:     "/data/a & b/daemon/marshal.sock",
+			StateDir:   "/data/a & b/daemon/state 50%",
+			Registry:   "/data/a & b/daemon/fleet.json",
+			Log:        "/data/a & b/daemon/webbridge 100%.log",
+			SecretsKey: "/data/a & b/daemon/secrets 50%.key",
 		},
+		SecretsKey: "/data/a & b/daemon/secrets 50%.key",
 		Env: map[string]string{
 			"PATH":             "/usr/bin:/opt/a & b/bin",
 			"MARSHAL_DATA_DIR": "/data/a & b",
@@ -79,6 +81,17 @@ func TestThePlistNamesEverything(t *testing.T) {
 	}
 	if want := "<string>--egress</string>\n\t\t<string>off</string>"; !strings.Contains(plist, want) {
 		t.Errorf("the plist does not carry %q:\n%s", want, plist)
+	}
+
+	// The secrets pair is written with its key (decision 4): the local
+	// backend, and the key file beside the state directory.
+	for _, want := range []string{
+		"<string>--secrets</string>\n\t\t<string>local</string>",
+		"<string>--secrets-key-file</string>\n\t\t<string>" + xmlEscape(spec.SecretsKey) + "</string>",
+	} {
+		if !strings.Contains(plist, want) {
+			t.Errorf("the plist does not carry %q:\n%s", want, plist)
+		}
 	}
 
 	// --oauth-refresh and --tunnels close the argument list: the installed
@@ -151,6 +164,8 @@ func TestTheSystemdUnitNamesEverything(t *testing.T) {
 		` "--marshal-bin" "/opt/ma%%rshal's \"marshal\" & co/bin/marshal"` +
 		` "--idle-session-timeout" "45m0s"` +
 		` "--egress" "off"` +
+		` "--secrets" "local"` +
+		` "--secrets-key-file" "/data/a & b/daemon/secrets 50%%.key"` +
 		` "--oauth-refresh"` +
 		` "--tunnels"`
 	if !strings.Contains(unit, wantExec) {

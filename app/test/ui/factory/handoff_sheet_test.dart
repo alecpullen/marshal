@@ -108,6 +108,7 @@ const _checks = [ExpectedCheck(kind: 'check_run', name: 'build', appID: 42)];
 HandoffModel _handoff({
   List<FactoryCreate>? posts,
   ProjectDefaults defaults = const ProjectDefaults(maxRounds: 3),
+  HandoffChoices choices = _choices,
   String plan = '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
   Future<FactoryItem> Function(FactoryCreate draft)? create,
   PlannerSnapshot? snapshot,
@@ -124,7 +125,7 @@ HandoffModel _handoff({
   title: 'Work item thread',
   plan: plan,
   spec: 'Ship the work item thread.',
-  choices: _choices,
+  choices: choices,
   reviewedSnapshot: snapshot,
   plannerID: plannerID,
   handoffSnapshot: handoffSnapshot,
@@ -142,9 +143,34 @@ Widget _sheet(HandoffModel model) => EmberApp(
 /// The sheet's one primary action.
 Finder get _action => find.widgetWithText(Btn, 'Create the factory draft');
 
+/// The row the sheet draws [field] in: its name, its source and its control.
+Finder _row(String field) =>
+    find.ancestor(of: find.text(field).first, matching: find.byType(Column)).first;
+
+/// The menu the sheet draws for [field], or null when it draws none.
+Menu? _menuOf(WidgetTester tester, String field) {
+  final menus = find.descendant(of: _row(field), matching: find.byType(Menu));
+  if (menus.evaluate().isEmpty) return null;
+  return tester.widget<Menu>(menus);
+}
+
+/// Opens the menu the sheet draws for [field] and picks [choice], as a hand
+/// does: the control is what the test presses, not the model behind it.
+Future<void> _choose(WidgetTester tester, String field, String choice) async {
+  final anchor = find.descendant(of: _row(field), matching: find.byType(Btn));
+  await tester.ensureVisible(anchor);
+  await tester.pump();
+  await tester.tap(anchor);
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(choice).last);
+  await tester.pumpAndSettle();
+}
+
 /// Types [value] into the field named [field].
 Future<void> _enter(WidgetTester tester, String field, String value) async {
   final target = find.widgetWithText(Field, field);
+  await tester.ensureVisible(target);
+  await tester.pump();
   await tester.enterText(
     find.descendant(of: target, matching: find.byType(EditableText)),
     value,
@@ -167,12 +193,10 @@ void main() {
     await tester.pumpWidget(_sheet(model));
     await tester.pump();
 
-    // The fields appear in the order the plan states them. The target branch
-    // row is the one field this build does not draw yet: it arrives with the
-    // sheet's choice rows, and its value travels until then.
+    // The fields appear in the order the plan states them.
     final names = [
       for (final field in HandoffField.all)
-        if (field != HandoffField.scope && field != HandoffField.branch) field,
+        if (field != HandoffField.scope) field,
     ];
     var last = -1.0;
     for (final name in names) {
@@ -270,8 +294,9 @@ void main() {
     await tester.pumpWidget(_sheet(model));
     await tester.pump();
 
-    // The repository is the one thing the project did not state.
-    await _enter(tester, HandoffField.repository, 'repo-1');
+    // The repository is the one thing the project did not state, and the
+    // sheet's own menu is how it is chosen.
+    await _choose(tester, HandoffField.repository, 'repo-1');
 
     final approve = tester.widget<Btn>(_action);
     expect(approve.onTap, isNotNull);
@@ -284,6 +309,162 @@ void main() {
 
     expect(posts, hasLength(1));
     expect(model.created?.id, 'item-9');
+  });
+
+  testWidgets('the repositories offered are the host\u2019s', (tester) async {
+    final model = _handoff(defaults: const ProjectDefaults(repoID: 'repo-1'));
+    addTearDown(model.dispose);
+    await tester.pumpWidget(_sheet(model));
+    await tester.pump();
+
+    // The menu is the host's list, not something this build invents, and a
+    // repository the factory can use explains itself with its URL.
+    final menu = _menuOf(tester, HandoffField.repository);
+    expect(menu, isNotNull);
+    expect([for (final choice in menu!.choices) choice.name], [
+      'repo-1',
+      'repo-2',
+    ]);
+    expect([for (final choice in menu.choices) choice.explanation], [
+      'https://github.com/acme/one',
+      'https://github.com/acme/two',
+    ]);
+
+    // Choosing one is a live control: what it picks is what the draft sends.
+    await _choose(tester, HandoffField.repository, 'repo-2');
+    expect(model.valueOf(HandoffField.repository), 'repo-2');
+    expect(model.draft.config.repoID, 'repo-2');
+  });
+
+  testWidgets('a repository the factory cannot use says why', (tester) async {
+    final model = _handoff(
+      defaults: const ProjectDefaults(repoID: 'repo-1'),
+      choices: const HandoffChoices(
+        repositories: [
+          HandoffRepository(
+            id: 'repo-1',
+            url: 'https://github.com/acme/one',
+            branch: 'main',
+            forge: 'github',
+            credential: RepositoryCredential.none,
+          ),
+        ],
+        profiles: ['single'],
+        defaultProfile: 'single',
+      ),
+    );
+    addTearDown(model.dispose);
+    await tester.pumpWidget(_sheet(model));
+    await tester.pump();
+
+    const why =
+        'repo-1 has no credential. Add one in Settings, under Connections.';
+    // The menu says why, in place of the URL a usable repository shows.
+    final menu = _menuOf(tester, HandoffField.repository);
+    expect(menu, isNotNull);
+    expect(menu!.choices.single.explanation, why);
+    // The same words are what stops approval.
+    expect(model.blockers, contains(why));
+    expect(find.text(why), findsOneWidget);
+  });
+
+  testWidgets('a host with no repository says where to connect one', (
+    tester,
+  ) async {
+    final model = _handoff(
+      choices: const HandoffChoices(profiles: ['single'], defaultProfile: 'single'),
+    );
+    addTearDown(model.dispose);
+    await tester.pumpWidget(_sheet(model));
+    await tester.pump();
+
+    // The row names where a repository is connected, and offers no menu.
+    expect(
+      find.text(
+        'No repository is connected. Connect one in Settings, under '
+        'Connections.',
+      ),
+      findsOneWidget,
+    );
+    expect(_menuOf(tester, HandoffField.repository), isNull);
+  });
+
+  testWidgets('the profile chosen is the profile sent', (tester) async {
+    final model = _handoff(
+      defaults: const ProjectDefaults(
+        repoID: 'repo-1',
+        maxRounds: 3,
+        expectedChecks: _checks,
+      ),
+      choices: const HandoffChoices(
+        repositories: [
+          HandoffRepository(
+            id: 'repo-1',
+            url: 'https://github.com/acme/one',
+            branch: 'main',
+            forge: 'github',
+            credential: RepositoryCredential.ready,
+          ),
+        ],
+        profiles: ['single', 'strict'],
+        defaultProfile: 'single',
+      ),
+    );
+    addTearDown(model.dispose);
+    await tester.pumpWidget(_sheet(model));
+    await tester.pump();
+
+    // The host's own profiles are what each role may name.
+    final menu = _menuOf(tester, HandoffField.implementer);
+    expect(menu, isNotNull);
+    expect([for (final choice in menu!.choices) choice.name], [
+      'single',
+      'strict',
+    ]);
+    expect(model.draft.config.implementerRouting, {'profile': 'single'});
+
+    await _choose(tester, HandoffField.implementer, 'strict');
+
+    // The profile the sheet shows is the profile the draft sends, and the
+    // reviewer is still the one the host's default names.
+    expect(model.valueOf(HandoffField.implementer), 'strict');
+    expect(model.draft.config.implementerRouting, {'profile': 'strict'});
+    expect(model.draft.config.reviewerRouting, {'profile': 'single'});
+  });
+
+  testWidgets('an unreadable host opens the sheet and blocks it', (
+    tester,
+  ) async {
+    final model = _handoff(
+      defaults: const ProjectDefaults(
+        repoID: 'repo-1',
+        maxRounds: 3,
+        expectedChecks: _checks,
+      ),
+      choices: const HandoffChoices(failure: 'the bridge is unreachable'),
+    );
+    addTearDown(model.dispose);
+    await tester.pumpWidget(_sheet(model));
+    await tester.pump();
+
+    // The sheet opens rather than refusing, saying what could not be read and
+    // offering nothing it cannot vouch for.
+    expect(_action, findsOneWidget);
+    expect(tester.widget<Btn>(_action).onTap, isNull);
+    expect(
+      find.text(
+        "The host's repositories and models could not be read: the bridge is "
+        'unreachable',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        'No repository is connected. Connect one in Settings, under '
+        'Connections.',
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('the frozen capture is the evidence the sheet shows', (

@@ -183,7 +183,15 @@ void main() {
     expect(posted['plan'], frozen.plan);
     expect(posted['spec'], frozen.spec);
     expect(posted['title'], 'Project page');
-    expect((posted['config'] as Map<String, dynamic>)['repoId'], 'repo-1');
+    // The request names what the sheet showed: the one host every bridge is to
+    // itself, the branch the chosen repository lands on, and the profile the
+    // sheet displayed for each role (decisions 1 and 2).
+    final config = posted['config'] as Map<String, dynamic>;
+    expect(config['repoId'], 'repo-1');
+    expect(config['hostId'], 'local');
+    expect(config['targetBranch'], 'main');
+    expect(config['implementerRouting'], {'profile': 'single'});
+    expect(config['reviewerRouting'], {'profile': 'single'});
 
     // The item is the factory store's, in Plan, and it opens as a work item's
     // thread — the sheet was the only page between the plan and the thread.

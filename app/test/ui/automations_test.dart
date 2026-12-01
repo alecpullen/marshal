@@ -266,11 +266,7 @@ void main() {
 
   testWidgets('New automation starts a schedule', (tester) async {
     final now = DateTime.utc(2026, 11, 17, 4);
-    final bots = BotsModel.fixture(
-      const [],
-      project: '/home/u/marshal',
-      now: now,
-    );
+    final bots = BotsModel.fixture(const [], now: now);
     final schedules = SchedulesModel.fixture(const <Schedule>[]);
     final watches = WatchesModel.fixture(const [], now: now, host: 'local');
     final recipes = RecipesModel.fixture(const []);
@@ -315,11 +311,7 @@ void main() {
 
   testWidgets('Schedules has one New', (tester) async {
     final now = DateTime.utc(2026, 11, 17, 4);
-    final bots = BotsModel.fixture(
-      const [],
-      project: '/home/u/marshal',
-      now: now,
-    );
+    final bots = BotsModel.fixture(const [], now: now);
     final schedules = SchedulesModel.fixture(const <Schedule>[]);
     final watches = WatchesModel.fixture(const [], now: now, host: 'local');
     final recipes = RecipesModel.fixture(const []);
@@ -355,11 +347,7 @@ void main() {
     tester,
   ) async {
     final now = DateTime.utc(2026, 11, 17, 4);
-    final bots = BotsModel.fixture(
-      const [],
-      project: '/home/u/marshal',
-      now: now,
-    );
+    final bots = BotsModel.fixture(const [], now: now);
     final schedules = SchedulesModel.fixture(const <Schedule>[]);
     final watches = WatchesModel.fixture(const [], now: now, host: 'local');
     final recipes = RecipesModel.fixture(const [
@@ -411,26 +399,10 @@ void main() {
 
   testWidgets('every tab carries its count', (tester) async {
     final now = DateTime.utc(2026, 11, 17, 4);
-    final bots = BotsModel.fixture(
-      const [
-        Bot(
-          kind: BotKind.review,
-          enabled: true,
-          repoID: 'acme/widgets',
-          summary: 'On',
-          facts: [],
-        ),
-        Bot(
-          kind: BotKind.fixer,
-          enabled: true,
-          repoID: 'acme/widgets',
-          summary: 'On',
-          facts: [],
-        ),
-      ],
-      project: '/home/u/marshal',
-      now: now,
-    );
+    final bots = BotsModel.fixture(const [
+      Bot.review(project: '/home/u/marshal'),
+      Bot.review(project: '/home/u/gadgets'),
+    ], now: now);
     final schedules = SchedulesModel.fixture([
       for (var i = 0; i < 3; i++)
         Schedule(
@@ -489,7 +461,7 @@ void main() {
             WatchesTab(model: watches, tabs: tabs, state: state),
         recipes: (tabs, state) =>
             RecipesTab(model: recipes, tabs: tabs, state: state),
-        counts: {
+        counts: () => {
           0: bots.items.length,
           1: schedules.items.length,
           2: watches.items.length,
@@ -502,5 +474,46 @@ void main() {
     // each one holds, from the model that holds them.
     final bar = tester.widget<Tabs>(find.byType(Tabs));
     expect([for (final item in bar.tabs) item.count], [2, 3, 1, 4]);
+  });
+
+  testWidgets('a section read after the place opened is counted', (
+    tester,
+  ) async {
+    final now = DateTime.utc(2026, 11, 17, 4);
+    final bots = BotsModel.fixture(const [
+      Bot.review(project: '/home/u/marshal'),
+      Bot.review(project: '/home/u/gadgets'),
+    ], now: now);
+    final schedules = SchedulesModel.fixture(const <Schedule>[]);
+    final watches = WatchesModel.fixture(const [], now: now, host: 'local');
+    final recipes = RecipesModel.fixture(const []);
+    for (final model in <SectionModel<Object>>[
+      bots,
+      schedules,
+      watches,
+      recipes,
+    ]) {
+      addTearDown(model.dispose);
+    }
+    await pump(
+      tester,
+      AutomationsPlace(
+        bots: (tabs, state) => BotsTab(model: bots, tabs: tabs, state: state),
+        schedules: (tabs, state) =>
+            SchedulesTab(model: schedules, tabs: tabs, state: state),
+        watches: (tabs, state) =>
+            WatchesTab(model: watches, tabs: tabs, state: state),
+        recipes: (tabs, state) =>
+            RecipesTab(model: recipes, tabs: tabs, state: state),
+        changes: bots,
+        counts: () => {0: bots.items.length},
+      ),
+    );
+    int? count() => tester.widget<Tabs>(find.byType(Tabs)).tabs.first.count;
+    expect(count(), 0);
+
+    await bots.load();
+    await tester.pumpAndSettle();
+    expect(count(), 2);
   });
 }

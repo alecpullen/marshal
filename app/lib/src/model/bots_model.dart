@@ -2,41 +2,99 @@ import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
+import 'nav_model.dart' show projectName;
 import 'section_model.dart';
 
 // A bot's own types reach their screens through the model, so `ui/` reads
 // `model/` and never `client/` (test/boundary_test.dart).
 export '../client/contract.g.dart'
-    show CIHistory, CIFixerSettings, Finding, ReviewBotSettings, ReviewDraft;
+    show
+        CIHistory,
+        CIFixerSettings,
+        Finding,
+        Repo,
+        ReviewBotSettings,
+        ReviewDraft;
 
 /// Which bot a row is about (F7 decision 4).
 enum BotKind { review, fixer }
 
-/// One bot, as its row and detail show it: its settings, and what it has done
-/// lately — held reviews for the review bot, recent runs for the CI fixer.
+/// One bot of one project: its settings, and what it has done lately — held
+/// reviews for the review bot, recent runs for the CI fixer.
 @immutable
 class Bot {
-  const Bot({
-    required this.kind,
-    required this.enabled,
-    required this.repoID,
-    required this.summary,
-    required this.facts,
+  /// A project's review bot. [settings] is null for one never set up.
+  const Bot.review({
+    required this.project,
+    ReviewBotSettings? settings,
     this.drafts = const [],
+  }) : kind = BotKind.review,
+       review = settings ?? _noReview,
+       fixer = _noFixer,
+       autoFix = false,
+       minutes = '',
+       spend = '',
+       history = const [];
+
+  /// A project's CI fixer, and whether the project fixes its own Marshal pull
+  /// requests without being asked. [settings] is null for one never set up.
+  Bot.fixer({
+    required this.project,
+    CIFixerSettings? settings,
+    this.autoFix = false,
     this.history = const [],
+  }) : kind = BotKind.fixer,
+       review = _noReview,
+       fixer = settings ?? _noFixer,
+       minutes = _limit(settings?.maxMinutes),
+       spend = _limit(settings?.maxUSD),
+       drafts = const [];
+
+  const Bot._({
+    required this.kind,
+    required this.project,
+    required this.review,
+    required this.fixer,
+    required this.autoFix,
+    required this.minutes,
+    required this.spend,
+    required this.drafts,
+    required this.history,
   });
 
+  static const _noReview = ReviewBotSettings(
+    enabled: false,
+    repoID: '',
+    skipDrafts: true,
+    autoPost: false,
+  );
+
+  static const _noFixer = CIFixerSettings(
+    enabled: false,
+    repoID: '',
+    branches: [],
+    push: false,
+  );
+
   final BotKind kind;
-  final bool enabled;
 
-  /// The forge repository it acts on.
-  final String repoID;
+  /// The root of the project whose settings hold it.
+  final String project;
 
-  /// One line, in the row: what it is doing.
-  final String summary;
+  /// The review bot's settings. Read only when [kind] is the review bot.
+  final ReviewBotSettings review;
 
-  /// Its settings, label and value, as the detail shows them.
-  final List<(String, String)> facts;
+  /// The CI fixer's settings. Read only when [kind] is the CI fixer.
+  final CIFixerSettings fixer;
+
+  /// Whether the project fixes a failing check on its own Marshal pull
+  /// requests without being asked. The CI fixer's detail sets it.
+  final bool autoFix;
+
+  /// The CI fixer's limits as they are typed. They stay text until a save, so
+  /// one that is not a number is refused rather than read as no limit.
+  final String minutes;
+  final String spend;
 
   /// Held reviews, newest first. The review bot's only.
   final List<ReviewDraft> drafts;
@@ -46,49 +104,147 @@ class Bot {
 
   String get name => kind == BotKind.review ? 'The review bot' : 'The CI fixer';
 
-  Bot withDrafts(List<ReviewDraft> next) => Bot(
+  bool get enabled => kind == BotKind.review ? review.enabled : fixer.enabled;
+
+  /// The registered repository it acts on, or empty.
+  String get repoID => kind == BotKind.review ? review.repoID : fixer.repoID;
+
+  /// One line, in the row: what it is doing.
+  String get summary {
+    if (kind == BotKind.review) {
+      return switch (drafts.length) {
+        0 =>
+          enabled
+              ? 'Watching for pull requests'
+              : 'Off: no pull request is reviewed',
+        1 => '1 review waits for you',
+        final waiting => '$waiting reviews wait for you',
+      };
+    }
+    return switch (history.length) {
+      0 => enabled ? 'Watching for a failed check' : 'Off',
+      1 => '1 run lately',
+      final runs => '$runs runs lately',
+    };
+  }
+
+  /// This bot with some of its settings changed.
+  ///
+  /// The lists are written even when they are empty: a key left out of a
+  /// write keeps what the bridge holds, so emptying one has to say so.
+  Bot change({
+    bool? enabled,
+    String? repoID,
+    List<String>? labels,
+    List<String>? authors,
+    bool? skipDrafts,
+    bool? autoPost,
+    List<String>? holdSeverities,
+    List<String>? branches,
+    bool? push,
+    List<String>? pushBranches,
+    bool? autoFix,
+    String? minutes,
+    String? spend,
+  }) => Bot._(
     kind: kind,
-    enabled: enabled,
-    repoID: repoID,
-    summary: summary,
-    facts: facts,
-    drafts: next,
+    project: project,
+    review: ReviewBotSettings(
+      enabled: enabled ?? review.enabled,
+      repoID: repoID ?? review.repoID,
+      labels: labels ?? review.labels ?? const [],
+      skipDrafts: skipDrafts ?? review.skipDrafts,
+      authors: authors ?? review.authors ?? const [],
+      routing: review.routing,
+      autoPost: autoPost ?? review.autoPost,
+      holdSeverities: holdSeverities ?? review.holdSeverities ?? const [],
+    ),
+    fixer: CIFixerSettings(
+      enabled: enabled ?? fixer.enabled,
+      repoID: repoID ?? fixer.repoID,
+      branches: branches ?? fixer.branches,
+      maxMinutes: fixer.maxMinutes,
+      maxUSD: fixer.maxUSD,
+      push: push ?? fixer.push,
+      pushBranches: pushBranches ?? fixer.pushBranches ?? const [],
+    ),
+    autoFix: autoFix ?? this.autoFix,
+    minutes: minutes ?? this.minutes,
+    spend: spend ?? this.spend,
+    drafts: drafts,
     history: history,
   );
 
+  /// This bot with other held reviews.
+  Bot withDrafts(List<ReviewDraft> next) => _withWork(next, history);
+
+  /// This bot with the work [held] has done: an edit's settings, and the
+  /// reviews and runs of the row it edits.
+  Bot withWorkOf(Bot held) => _withWork(held.drafts, held.history);
+
+  Bot _withWork(List<ReviewDraft> drafts, List<CIHistory> history) => Bot._(
+    kind: kind,
+    project: project,
+    review: review,
+    fixer: fixer,
+    autoFix: autoFix,
+    minutes: minutes,
+    spend: spend,
+    drafts: drafts,
+    history: history,
+  );
+
+  static String _limit(num? value) =>
+      value == null || value == 0 ? '' : _plain(value);
+
+  /// A number without a fraction it does not have: "5" rather than "5.0".
+  static String _plain(num value) =>
+      value == value.roundToDouble() ? '${value.round()}' : '$value';
+
   @override
-  String toString() => 'Bot(${kind.name}, $repoID)';
+  String toString() => 'Bot(${kind.name}, $project)';
+}
+
+/// Why an edit cannot be sent to the bridge, in the words the detail shows.
+class BotProblem implements Exception {
+  const BotProblem(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
 }
 
 /// The Bots tab of Automations (F7 decision 4): the review bot and the CI
-/// fixer, per project, with their settings and recent work.
+/// fixer of every project on the host, with their settings and recent work.
 ///
-/// A bot's settings are the project settings document's, so this section
-/// reads them and never writes half of that document; the review drafts it
-/// does change are its own routes.
+/// A bot's settings are one key of its project's settings document. A save
+/// writes that document with only the bot's key changed, over the version it
+/// was read as: a document that moved since is refused as stale, so no other
+/// setting is lost to it (F7 decision 3).
 class BotsModel extends SectionModel<Bot> {
   BotsModel(
-    this._bridge, {
-    required this.project,
+    BridgeClient bridge, {
+    required List<String> projects,
     required this.now,
     this.onWrote,
-  }) : _fixture = null;
+  }) : _bridge = bridge,
+       _projects = List.unmodifiable(projects),
+       _fixture = null;
 
   /// A section with rows and no bridge, for the gallery and the screens the
   /// enforcement tests pump.
   BotsModel.fixture(
     List<Bot> rows, {
-    required this.project,
     required this.now,
+    this._repositories = const [],
     this.onWrote,
   }) : _bridge = null,
+       _projects = List.unmodifiable({for (final bot in rows) bot.project}),
        _fixture = rows;
 
   final BridgeClient? _bridge;
   final List<Bot>? _fixture;
-
-  /// The project whose automations these are.
-  final String project;
 
   /// What an age is measured against.
   final DateTime now;
@@ -98,32 +254,197 @@ class BotsModel extends SectionModel<Bot> {
   /// for a write the bridge refused.
   final void Function()? onWrote;
 
+  List<String> _projects;
+  List<Repo> _repositories = const [];
+  Map<String, ProjectDocument> _documents = const {};
+
+  /// The roots of the projects whose bots these are, in the fleet's order.
+  List<String> get projects => _projects;
+
+  /// The host's projects are now [roots]: a list that changed is read again.
+  /// A read already in flight picks the change up itself.
+  Future<void> setProjects(List<String> roots) async {
+    if (listEquals(roots, _projects)) return;
+    _projects = List.unmodifiable(roots);
+    if (loading) return;
+    await load();
+  }
+
+  /// The repositories a bot can act on: the registered ones that name their
+  /// forge, which the bridge requires of an enabled bot.
+  List<Repo> get repositories => _repositories;
+
+  /// The repository a bot of [project] most likely means — the one its issues
+  /// come from — or empty when that is not one a bot can act on.
+  String suggestedRepo(String project) {
+    final id = _documents[project]?.intakeRepoID ?? '';
+    return _repositories.any((repo) => repo.id == id) ? id : '';
+  }
+
+  /// The project's name, or its root where two projects share the name.
+  String projectLabel(String root) {
+    final name = projectName(root);
+    final shared = _projects.where((other) => projectName(other) == name);
+    return shared.length > 1 ? root : name;
+  }
+
+  /// Another project whose bot of this kind is on for the same repository, or
+  /// null. The bridge runs only one of them: the first by root.
+  String? rivalOf(Bot bot) {
+    if (!bot.enabled || bot.repoID.isEmpty) return null;
+    for (final other in items) {
+      if (other.kind == bot.kind &&
+          other.project != bot.project &&
+          other.enabled &&
+          other.repoID == bot.repoID) {
+        return other.project;
+      }
+    }
+    return null;
+  }
+
+  /// [bot] with the reviews and runs its row holds now: an open edit carries
+  /// the ones it was opened with.
+  Bot current(Bot bot) {
+    for (final held in items) {
+      if (keyOf(held) == keyOf(bot)) return bot.withWorkOf(held);
+    }
+    return bot;
+  }
+
   @override
   Future<List<Bot>> fetch() async {
     final fixed = _fixture;
     if (fixed != null) return fixed;
+    while (true) {
+      final projects = _projects;
+      try {
+        final rows = await _read(projects);
+        if (identical(projects, _projects)) return rows;
+      } catch (_) {
+        // A project that left the host while it was being read is not a
+        // failure: the list that no longer names it is read instead.
+        if (identical(projects, _projects)) rethrow;
+      }
+    }
+  }
+
+  /// Every project's two bots, the projects read together.
+  Future<List<Bot>> _read(List<String> projects) async {
+    if (projects.isEmpty) return const [];
     final bridge = _requireBridge();
-    final settings = await bridge.projectAutomations(project);
-    final drafts = await bridge.reviewDrafts(project: project, status: 'draft');
-    final history = await bridge.ciHistory(project: project);
-    final automations = settings.automations;
+    final documents = <String, ProjectDocument>{};
+    Future<List<Bot>> bots(String project) async {
+      final document = await bridge.projectDocument(project);
+      final drafts = await bridge.reviewDrafts(
+        project: project,
+        status: 'draft',
+      );
+      final history = await bridge.ciHistory(project: project);
+      documents[project] = document;
+      return _botsOf(project, document, drafts, history);
+    }
+
+    final repos = await bridge.repos();
+    final rows = await Future.wait(projects.map(bots));
+    _repositories = [
+      for (final repo in repos)
+        if ((repo.forge ?? '').isNotEmpty) repo,
+    ];
+    _documents = documents;
+    return [for (final pair in rows) ...pair];
+  }
+
+  static List<Bot> _botsOf(
+    String project,
+    ProjectDocument document,
+    List<ReviewDraft> drafts,
+    List<CIHistory> history,
+  ) {
+    final automations = document.automations;
     return [
-      _reviewBot(automations?.reviewBot, drafts),
-      _ciFixer(automations?.ciFixer, history),
+      Bot.review(
+        project: project,
+        settings: automations?.reviewBot,
+        drafts: drafts,
+      ),
+      Bot.fixer(
+        project: project,
+        settings: automations?.ciFixer,
+        autoFix: automations?.autoFix ?? false,
+        history: history,
+      ),
     ];
   }
 
   @override
-  Object keyOf(Bot bot) => bot.kind.name;
+  Object keyOf(Bot bot) => (bot.project, bot.kind);
 
   @override
   bool isNew(Bot bot) => false;
 
   @override
-  Future<Bot> persist(Bot bot) => throw StateError(
-    'a bot’s settings belong to the project settings document, not this '
-    'section',
-  );
+  Future<Bot> persist(Bot bot) async {
+    final bridge = _requireBridge();
+    final held = _documents[bot.project];
+    if (held == null) {
+      throw const BotProblem('This project is no longer on the host.');
+    }
+    if (bot.enabled && bot.repoID.isEmpty) {
+      throw const BotProblem('Choose a repository before turning it on.');
+    }
+    final ProjectDocument next;
+    if (bot.kind == BotKind.review) {
+      next = held.withAutomation('reviewBot', bot.review.toJson());
+    } else {
+      if (bot.enabled && bot.fixer.branches.isEmpty) {
+        throw const BotProblem('Name at least one branch to watch.');
+      }
+      if (bot.fixer.push && (bot.fixer.pushBranches ?? const []).isEmpty) {
+        throw const BotProblem(
+          'Name the branches a fix may be pushed straight to.',
+        );
+      }
+      next = held
+          .withAutomation('ciFixer', {
+            ...bot.fixer.toJson(),
+            'maxMinutes': _minutesOf(bot.minutes),
+            'maxUsd': _spendOf(bot.spend),
+          })
+          .withAutoFix(bot.autoFix);
+    }
+    final stored = await bridge.putProjectDocument(bot.project, next);
+    _documents = {..._documents, bot.project: stored};
+    final work = current(bot);
+    return _botsOf(
+      bot.project,
+      stored,
+      work.drafts,
+      work.history,
+    ).firstWhere((saved) => saved.kind == bot.kind);
+  }
+
+  /// A typed time limit, where none is the bridge's zero.
+  static int _minutesOf(String typed) {
+    final text = typed.trim();
+    if (text.isEmpty) return 0;
+    final value = int.tryParse(text);
+    if (value == null || value < 0) {
+      throw const BotProblem('The time limit is a whole number of minutes.');
+    }
+    return value;
+  }
+
+  /// A typed spend limit, where none is the bridge's zero.
+  static double _spendOf(String typed) {
+    final text = typed.trim();
+    if (text.isEmpty) return 0;
+    final value = double.tryParse(text);
+    if (value == null || !value.isFinite || value < 0) {
+      throw const BotProblem('The spend limit is a number of dollars.');
+    }
+    return value;
+  }
 
   /// POST /api/automations/review/drafts/{id}/post: posts the review, and the
   /// row becomes what the bridge answered.
@@ -186,125 +507,27 @@ class BotsModel extends SectionModel<Bot> {
     return '${span.inDays}d';
   }
 
-  /// The held reviews of the project, in the bridge's order.
+  /// The held reviews of every project, in the bridge's order.
   List<ReviewDraft> get drafts =>
       items.expand((bot) => bot.drafts).toList(growable: false);
 
-  /// The review bot's row: its filter, its hold rule, and the reviews waiting
-  /// on a person.
-  Bot _reviewBot(ReviewBotSettings? settings, List<ReviewDraft> drafts) {
-    final enabled = settings?.enabled ?? false;
-    return Bot(
-      kind: BotKind.review,
-      enabled: enabled,
-      repoID: settings?.repoID ?? '',
-      summary: _reviewSummary(enabled, drafts.length),
-      facts: [
-        ('State', enabled ? 'On' : 'Off'),
-        ('Repository', _orNone(settings?.repoID)),
-        (
-          'Reviews',
-          _filter(
-            settings?.labels ?? const [],
-            settings?.authors ?? const [],
-            settings?.skipDrafts ?? false,
-          ),
-        ),
-        (
-          'Posts on its own',
-          (settings?.autoPost ?? false)
-              ? 'Yes, unless a finding is ${_list(settings?.holdSeverities)}'
-              : 'No: every review waits for you',
-        ),
-      ],
-      drafts: drafts,
-    );
-  }
+  /// Every review bot's held reviews, each list changed by [change].
+  void _changeDrafts(List<ReviewDraft> Function(List<ReviewDraft>) change) =>
+      replaceItems([
+        for (final bot in items)
+          bot.kind == BotKind.review ? bot.withDrafts(change(bot.drafts)) : bot,
+      ]);
 
-  /// The CI fixer's row: the branches it watches and where a fix goes.
-  Bot _ciFixer(CIFixerSettings? settings, List<CIHistory> history) {
-    final enabled = settings?.enabled ?? false;
-    return Bot(
-      kind: BotKind.fixer,
-      enabled: enabled,
-      repoID: settings?.repoID ?? '',
-      summary: history.isEmpty
-          ? (enabled ? 'Watching for a failed check' : 'Off')
-          : '${history.length} ${history.length == 1 ? 'run' : 'runs'} lately',
-      facts: [
-        ('State', enabled ? 'On' : 'Off'),
-        ('Repository', _orNone(settings?.repoID)),
-        ('Watches', _orNone(_list(settings?.branches))),
-        (
-          'Sends a fix',
-          (settings?.push ?? false)
-              ? 'Straight to ${_orNone(_list(settings?.pushBranches))}'
-              : 'As a pull request',
-        ),
-      ],
-      history: history,
-    );
-  }
+  void _replaceDraft(ReviewDraft draft) => _changeDrafts(
+    (drafts) => [for (final held in drafts) held.id == draft.id ? draft : held],
+  );
 
-  static String _reviewSummary(bool enabled, int waiting) {
-    if (waiting == 0) {
-      return enabled
-          ? 'Watching for pull requests'
-          : 'Off: no pull request is reviewed';
-    }
-    return waiting == 1
-        ? '1 review waits for you'
-        : '$waiting reviews wait for you';
-  }
-
-  static String _orNone(String? value) =>
-      value == null || value.isEmpty ? 'None' : value;
-
-  static String? _list(List<String>? values) =>
-      values == null || values.isEmpty ? null : values.join(', ');
-
-  static String _filter(List<String> labels, List<String> authors, bool skip) {
-    final parts = <String>[
-      if (labels.isNotEmpty) 'labelled ${labels.join(', ')}',
-      if (authors.isNotEmpty) 'by ${authors.join(', ')}',
-      if (!skip) 'drafts too',
-    ];
-    return parts.isEmpty ? 'Every pull request' : parts.join(' · ');
-  }
-
-  /// One review bot whose drafts changed: the row is the list again, and its
-  /// summary counts what is left.
-  void _withDrafts(List<ReviewDraft> next) {
-    replaceItems([
-      for (final bot in items)
-        if (bot.kind == BotKind.review)
-          Bot(
-            kind: bot.kind,
-            enabled: bot.enabled,
-            repoID: bot.repoID,
-            summary: _reviewSummary(bot.enabled, next.length),
-            facts: bot.facts,
-            drafts: next,
-            history: bot.history,
-          )
-        else
-          bot,
-    ]);
-  }
-
-  void _replaceDraft(ReviewDraft draft) => _withDrafts([
-    for (final bot in items)
-      if (bot.kind == BotKind.review)
-        for (final held in bot.drafts)
-          if (held.id == draft.id) draft else held,
-  ]);
-
-  void _dropDraft(ReviewDraft draft) => _withDrafts([
-    for (final bot in items)
-      if (bot.kind == BotKind.review)
-        for (final held in bot.drafts)
-          if (held.id != draft.id) held,
-  ]);
+  void _dropDraft(ReviewDraft draft) => _changeDrafts(
+    (drafts) => [
+      for (final held in drafts)
+        if (held.id != draft.id) held,
+    ],
+  );
 
   BridgeClient _requireBridge() {
     final bridge = _bridge;

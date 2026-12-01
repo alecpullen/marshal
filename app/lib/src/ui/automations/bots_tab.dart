@@ -4,8 +4,8 @@ import '../sections/section_page.dart';
 import 'automations_place.dart' show AutomationsTabs;
 import 'review_draft_sheet.dart';
 
-/// The Bots tab of Automations (F7 decision 4): a project's review bot and CI
-/// fixer, each with its settings and what it has done lately.
+/// The Bots tab of Automations (F7 decision 4): every project's review bot and
+/// CI fixer, each with its settings and what it has done lately.
 ///
 /// The review bot's held reviews open in place, with Post, Edit, Send to the
 /// author's agent and Discard. The CI fixer's rule — it never deletes, skips
@@ -32,23 +32,25 @@ class BotsTab extends StatelessWidget {
       onTab: tabs?.onChanged,
       trailing: tabs?.trailing,
       state: state,
-      readOnly: true,
       emptyMessage:
           'A project with a review bot or a CI fixer lists it here, with its '
           'recent work.',
+      group: (bot) => model.projectLabel(bot.project),
+      detailTitle: (bot) => '${bot.name} · ${model.projectLabel(bot.project)}',
       row: (bot, onTap) => RowItem(
         name: bot.name,
         description: bot.repoID.isEmpty ? 'No repository named' : bot.repoID,
         value: bot.enabled ? bot.summary : 'Off',
         onTap: onTap,
       ),
-      detail: (context, bot) => _BotDetail(model: model, bot: bot),
+      detail: (context, bot) =>
+          _BotDetail(model: model, bot: model.current(bot)),
     );
   }
 }
 
 /// One bot's detail: its settings, what it has done, and — for the CI fixer —
-/// the rule it keeps and the automatic-fixing switch that a later step brings.
+/// the rule it keeps.
 class _BotDetail extends StatefulWidget {
   const _BotDetail({required this.model, required this.bot});
 
@@ -75,29 +77,26 @@ class _BotDetailState extends State<_BotDetail> {
     }
     final e = Ember.of(context);
     final bot = widget.bot;
+    final review = bot.kind == BotKind.review;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        for (final (label, value) in bot.facts)
-          _Fact(label: label, value: value),
-        if (bot.kind == BotKind.fixer) ...[
+        if (review)
+          _ReviewForm(model: widget.model, bot: bot)
+        else ...[
+          _FixerForm(model: widget.model, bot: bot),
           const SizedBox(height: Space.s16),
           Text(
             'It never deletes, skips or disables a test. A failing check is '
             'reproduced, the cause fixed, and the suite run again.',
             style: e.body,
           ),
-          const SizedBox(height: Space.s16),
-          const StateMessage.planned(
-            name: 'Automatic fixing',
-            note:
-                'The switch arrives with the automatic-fixing step; the '
-                'bridge has no setting for it yet.',
-          ),
         ],
         const SizedBox(height: Space.s20),
-        if (bot.kind == BotKind.review) ..._drafts(context, bot.drafts),
-        if (bot.kind == BotKind.fixer) ..._history(context, bot.history),
+        if (review)
+          ..._drafts(context, bot.drafts)
+        else
+          ..._history(context, bot.history),
       ],
     );
   }
@@ -153,26 +152,296 @@ class _BotDetailState extends State<_BotDetail> {
   }
 }
 
-/// One labelled fact of a bot's settings: a label and its value.
-class _Fact extends StatelessWidget {
-  const _Fact({required this.label, required this.value});
+/// One switch of a bot's settings: a row that says On or Off and changes it.
+RowItem _toggle(
+  String name,
+  String description, {
+  required bool on,
+  required VoidCallback onTap,
+}) => RowItem(
+  name: name,
+  description: description,
+  value: on ? 'On' : 'Off',
+  onTap: onTap,
+);
 
-  final String label;
-  final String value;
+/// What was typed as a comma-separated list, without its blanks.
+List<String> _listOf(String typed) => [
+  for (final part in typed.split(','))
+    if (part.trim().isNotEmpty) part.trim(),
+];
+
+String _typed(List<String>? values) => (values ?? const []).join(', ');
+
+/// Turning a bot on or off. One turned on with no repository takes the one the
+/// project's issues come from, which the person still sees before saving.
+void _switch(BotsModel model, Bot bot) {
+  final on = !bot.enabled;
+  model.change(
+    bot.change(
+      enabled: on,
+      repoID: on && bot.repoID.isEmpty
+          ? model.suggestedRepo(bot.project)
+          : null,
+    ),
+  );
+}
+
+/// The repository a bot acts on, and what stands in the way of it doing so.
+class _Repository extends StatelessWidget {
+  const _Repository({required this.model, required this.bot});
+
+  final BotsModel model;
+  final Bot bot;
 
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: Space.s8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: e.small.tint(e.muted)),
-          const SizedBox(height: Space.s2),
-          Text(value, style: e.body),
+    final rival = model.rivalOf(bot);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Repository', style: e.small.tint(e.muted)),
+        const SizedBox(height: Space.s6),
+        if (model.repositories.isEmpty)
+          Text(
+            'No connected repository names its forge. Connect one in '
+            'Settings, under Connections.',
+            style: e.body,
+          )
+        else
+          Menu(
+            choices: [
+              for (final repo in model.repositories)
+                MenuChoice(
+                  repo.id,
+                  repo.url,
+                  onSelect: () => model.change(bot.change(repoID: repo.id)),
+                ),
+            ],
+            anchor: (context, toggle) => Btn(
+              bot.repoID.isEmpty ? 'Choose a repository' : bot.repoID,
+              onTap: toggle,
+            ),
+          ),
+        if (rival != null) ...[
+          const SizedBox(height: Space.s8),
+          Text(
+            '${model.projectLabel(rival)} has this bot on for the same '
+            'repository. Only one of them runs.',
+            style: e.small.tint(e.muted),
+          ),
         ],
+      ],
+    );
+  }
+}
+
+/// The review bot's settings. Every change is an edit of the model's open
+/// item, so Save is the shared one and leaving asks about it.
+class _ReviewForm extends StatefulWidget {
+  const _ReviewForm({required this.model, required this.bot});
+
+  final BotsModel model;
+  final Bot bot;
+
+  @override
+  State<_ReviewForm> createState() => _ReviewFormState();
+}
+
+class _ReviewFormState extends State<_ReviewForm> {
+  late final _labels = TextEditingController(
+    text: _typed(widget.bot.review.labels),
+  );
+  late final _authors = TextEditingController(
+    text: _typed(widget.bot.review.authors),
+  );
+
+  @override
+  void dispose() {
+    _labels.dispose();
+    _authors.dispose();
+    super.dispose();
+  }
+
+  void _hold(String severity) {
+    final held = widget.bot.review.holdSeverities ?? const [];
+    widget.model.change(
+      widget.bot.change(
+        holdSeverities: held.contains(severity)
+            ? [
+                for (final other in held)
+                  if (other != severity) other,
+              ]
+            : [...held, severity],
       ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final model = widget.model;
+    final bot = widget.bot;
+    final review = bot.review;
+    final held = review.holdSeverities ?? const [];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Rows([
+          _toggle(
+            'Review pull requests',
+            'An agent reviews each one that matches',
+            on: review.enabled,
+            onTap: () => _switch(model, bot),
+          ),
+          _toggle(
+            'Skip drafts',
+            'Leave a draft pull request alone',
+            on: review.skipDrafts,
+            onTap: () =>
+                model.change(bot.change(skipDrafts: !review.skipDrafts)),
+          ),
+          _toggle(
+            'Post on its own',
+            'Off holds every review for you',
+            on: review.autoPost,
+            onTap: () => model.change(bot.change(autoPost: !review.autoPost)),
+          ),
+        ]),
+        const SizedBox(height: Space.s16),
+        _Repository(model: model, bot: bot),
+        const SizedBox(height: Space.s16),
+        Field(
+          label: 'Only with one of these labels',
+          controller: _labels,
+          hint: 'Any label',
+          onChanged: (typed) =>
+              model.change(bot.change(labels: _listOf(typed))),
+        ),
+        const SizedBox(height: Space.s12),
+        Field(
+          label: 'Only by these authors',
+          controller: _authors,
+          hint: 'Any author',
+          onChanged: (typed) =>
+              model.change(bot.change(authors: _listOf(typed))),
+        ),
+        if (review.autoPost) ...[
+          const SizedBox(height: Space.s16),
+          Label('Hold a review that finds'),
+          const SizedBox(height: Space.s8),
+          Rows([
+            for (final (severity, description) in const [
+              ('blocking', 'Must change before it merges'),
+              ('should-fix', 'Worth changing'),
+              ('nit', 'A small thing'),
+            ])
+              _toggle(
+                severity,
+                description,
+                on: held.contains(severity),
+                onTap: () => _hold(severity),
+              ),
+          ]),
+        ],
+      ],
+    );
+  }
+}
+
+/// The CI fixer's settings, edited as the review bot's are.
+class _FixerForm extends StatefulWidget {
+  const _FixerForm({required this.model, required this.bot});
+
+  final BotsModel model;
+  final Bot bot;
+
+  @override
+  State<_FixerForm> createState() => _FixerFormState();
+}
+
+class _FixerFormState extends State<_FixerForm> {
+  late final _branches = TextEditingController(
+    text: _typed(widget.bot.fixer.branches),
+  );
+  late final _pushBranches = TextEditingController(
+    text: _typed(widget.bot.fixer.pushBranches),
+  );
+  late final _minutes = TextEditingController(text: widget.bot.minutes);
+  late final _spend = TextEditingController(text: widget.bot.spend);
+
+  @override
+  void dispose() {
+    _branches.dispose();
+    _pushBranches.dispose();
+    _minutes.dispose();
+    _spend.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final model = widget.model;
+    final bot = widget.bot;
+    final fixer = bot.fixer;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Rows([
+          _toggle(
+            'Fix failed checks',
+            'An agent fixes a check that fails on a watched branch',
+            on: fixer.enabled,
+            onTap: () => _switch(model, bot),
+          ),
+          _toggle(
+            'Push a fix straight to its branch',
+            'Off opens a pull request for every fix',
+            on: fixer.push,
+            onTap: () => model.change(bot.change(push: !fixer.push)),
+          ),
+          _toggle(
+            'Automatic fixing',
+            'Fix this project’s own Marshal pull requests without being asked',
+            on: bot.autoFix,
+            onTap: () => model.change(bot.change(autoFix: !bot.autoFix)),
+          ),
+        ]),
+        const SizedBox(height: Space.s16),
+        _Repository(model: model, bot: bot),
+        const SizedBox(height: Space.s16),
+        Field(
+          label: 'Branches to watch',
+          controller: _branches,
+          hint: 'main, release/*',
+          onChanged: (typed) =>
+              model.change(bot.change(branches: _listOf(typed))),
+        ),
+        if (fixer.push) ...[
+          const SizedBox(height: Space.s12),
+          Field(
+            label: 'Branches a fix may be pushed to',
+            controller: _pushBranches,
+            hint: 'release/*',
+            onChanged: (typed) =>
+                model.change(bot.change(pushBranches: _listOf(typed))),
+          ),
+        ],
+        const SizedBox(height: Space.s12),
+        Field(
+          label: 'Time limit, in minutes',
+          controller: _minutes,
+          hint: 'No limit',
+          onChanged: (typed) => model.change(bot.change(minutes: typed)),
+        ),
+        const SizedBox(height: Space.s12),
+        Field(
+          label: 'Spend limit, in dollars',
+          controller: _spend,
+          hint: 'No limit',
+          onChanged: (typed) => model.change(bot.change(spend: typed)),
+        ),
+      ],
     );
   }
 }

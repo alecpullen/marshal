@@ -165,7 +165,7 @@ class _ClientDetail extends StatefulWidget {
 }
 
 class _ClientDetailState extends State<_ClientDetail> {
-  String? _project;
+  GrantProject? _project;
   FactoryGrantState? _state;
   MCPFactoryProjectGrant? _grant;
   var _loading = false;
@@ -174,7 +174,7 @@ class _ClientDetailState extends State<_ClientDetail> {
   String? _note;
   String? _error;
 
-  Future<void> _openGrant(String project) async {
+  Future<void> _openGrant(GrantProject project) async {
     setState(() {
       _project = project;
       _loading = true;
@@ -216,7 +216,7 @@ class _ClientDetailState extends State<_ClientDetail> {
         _saving = false;
         _state = saved;
         _grant = saved.grant;
-        _note = 'Saved for ${saved.projectID}.';
+        _note = 'Saved for ${_project?.root}.';
       });
     } catch (error) {
       // A stale write keeps the edit and says so; the editor stays open.
@@ -314,7 +314,7 @@ class _ClientDetailState extends State<_ClientDetail> {
       Rows([
         for (final project in widget.model.projects)
           RowItem(
-            name: project,
+            name: project.root,
             description: 'What this client may do in this project',
             value: 'Edit the grant',
             onTap: () => _openGrant(project),
@@ -352,7 +352,7 @@ class _ClientDetailState extends State<_ClientDetail> {
         ),
       ),
       const SizedBox(height: Space.s16),
-      Label('In $_project'),
+      Label('In ${_project?.root}'),
       const SizedBox(height: Space.s8),
       Rows([
         toggle('Read', 'Read the project’s work', grant.read, 'read'),

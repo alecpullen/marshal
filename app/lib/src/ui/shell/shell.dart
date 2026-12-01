@@ -32,7 +32,7 @@ import '../../model/stack_store.dart';
 import '../../model/thread_ref.dart' as model;
 import '../../model/thread_view_state.dart';
 import '../../model/work_item_model.dart'
-    show WorkItemView, WorkItemWorker, threadOfItem;
+    show WorkItemView, WorkItemWorker, retryProfiles, threadOfItem;
 import '../inbox/answerable_ask.dart';
 import '../inbox/inbox.dart' show Inbox;
 import '../factory/handoff_sheet.dart';
@@ -1332,6 +1332,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           now: widget.store.now,
           density: widget.density,
           onRetry: () => unawaited(factory.refresh(thread.host)),
+          // The profiles a retry may route to are the host's, read once when
+          // the item's screen opens (factory decision 7).
+          readProfiles: () =>
+              retryProfiles(widget.inbox.client(thread.host)),
         );
       }
       if (build != null && thread != null) {
@@ -2390,11 +2394,17 @@ class _WorkItemPlace extends StatefulWidget {
     this.now,
     this.density = Density.comfortable,
     this.onRetry,
+    this.readProfiles,
   });
 
   final model.ThreadRef thread;
   final FactoryStore factory;
   final PullsModel? pulls;
+
+  /// Reads the profiles the item's host serves, once, when the screen opens:
+  /// what a retry may route the implementer to. Null leaves the current
+  /// profile the retry's only choice (factory decision 7).
+  final Future<List<String>> Function()? readProfiles;
 
   /// The transcript a worker's conversation is read from, and its composer:
   /// F3's screen, embedded (F6 decision 6).
@@ -2422,10 +2432,23 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   /// item's activity is.
   WorkItemWorker? _worker;
 
+  /// The host's profiles, for a retry's menu. Read once when the item's screen
+  /// opens: the list is a property of the host, not of the item, so a poll
+  /// never reads it again (factory decision 7).
+  List<String> _profiles = const [];
+
   @override
   void initState() {
     super.initState();
     widget.factory.addListener(_changed);
+    final read = widget.readProfiles;
+    if (read != null) {
+      unawaited(
+        read().then((profiles) {
+          if (mounted) setState(() => _profiles = profiles);
+        }),
+      );
+    }
   }
 
   @override
@@ -2489,15 +2512,23 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
           answer: answer,
         ),
       ),
-      onRecover: (choice) => _command(
+      onRetryWork: (choice) => _command(
         () => store.retry(
           host,
           item.id,
-          reason: 'Continue',
+          reason: choice.note,
           rounds: choice.rounds,
-          profile: choice.model.isEmpty ? null : choice.model,
+          profile: choice.profile.isEmpty ? null : choice.profile,
         ),
       ),
+      onReconcile: ({bool stopped = false}) => _command(
+        () => store.reconcile(
+          host,
+          item.id,
+          stoppedWorker: stopped ? view.workerID : null,
+        ),
+      ),
+      profiles: _profiles,
       onComplete: () => _command(() => store.complete(host, item.id)),
       onMergeAndComplete: () => _merge(host, item.id),
       onReopen: () => _command(() => store.reopen(host, item.id)),

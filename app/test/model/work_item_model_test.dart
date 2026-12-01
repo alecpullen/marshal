@@ -254,7 +254,7 @@ void main() {
   test('one ask per pending draft, decision, recovery, completion', () {
     final decision = FactoryDecision.fromJson({
       'id': 'decision-1',
-      'kind': 'scope',
+      'kind': 'question',
       'question': 'Which inspection?',
       'reason': 'the plan names two',
       'effectId': 'effect-1',
@@ -274,6 +274,131 @@ void main() {
     expect(kinds(factoryItem(state: 'needs_input')), [AskKind.recovery]);
     expect(kinds(factoryItem(state: 'ready')), [AskKind.completion]);
     expect(kinds(factoryItem(state: 'implementing')), isEmpty);
+  });
+
+  /// One pending decision of [kind], as the bridge records it.
+  FactoryDecision decisionOf(String kind) => FactoryDecision.fromJson({
+    'id': 'decision-1',
+    'kind': kind,
+    'question': 'Which inspection?',
+    'reason': 'the plan names two',
+    'effectId': 'effect-1',
+    'createdAt': '2026-11-17T09:40:00Z',
+  });
+
+  test('a question is the one decision a person answers', () {
+    final asks = asksOf(
+      'local',
+      factoryItem(state: 'implementing', decision: decisionOf('question')),
+    );
+    final ask = asks.single;
+    expect(ask.kind, AskKind.decision);
+    expect(ask.id, 'item-1:decision');
+    expect(ask.title, 'Which inspection?');
+    expect(ask.body, 'the plan names two');
+    expect(ask.actions, [
+      const AskAction('Answer', primary: true, kind: AskActionKind.reply),
+    ]);
+  });
+
+  test('an unknown outcome is reconciled, and never answered', () {
+    final ask = asksOf(
+      'local',
+      factoryItem(
+        state: 'recovering',
+        decision: decisionOf('recovery'),
+        workers: [factoryWorker(agentId: 'agent-1')],
+      ),
+    ).single;
+    expect(ask.kind, AskKind.recovery);
+    expect(ask.id, 'item-1:recovery');
+    expect(ask.title, recoveryAskTitle);
+    expect(ask.body, 'the plan names two');
+    expect(ask.actions, [
+      const AskAction(checkAgainLabel, primary: true),
+      const AskAction(workerStoppedLabel),
+    ]);
+  });
+
+  test('an attestation is offered only where a worker is named', () {
+    final ask = asksOf(
+      'local',
+      factoryItem(state: 'recovering', decision: decisionOf('recovery')),
+    ).single;
+    expect(
+      ask.actions,
+      [const AskAction(checkAgainLabel, primary: true)],
+      reason: 'nothing names the worker a person would attest to',
+    );
+  });
+
+  test('a delivery choice is stated, and the Studio cannot answer it', () {
+    final ask = asksOf(
+      'local',
+      factoryItem(
+        state: 'needs_input',
+        decision: decisionOf('delivery_decision'),
+      ),
+    ).single;
+    expect(ask.kind, AskKind.recovery);
+    expect(ask.title, deliveryAskTitle);
+    expect(ask.actions, isEmpty, reason: 'no command answers one yet');
+    expect(ask.body, 'the plan names two $cannotAnswerYet');
+    expect(ask.body, endsWith(cannotAnswerYet));
+  });
+
+  test('a failure is offered a retry, and never an answer', () {
+    final ask = asksOf(
+      'local',
+      factoryItem(state: 'needs_input', decision: decisionOf('worker_failed')),
+    ).single;
+    expect(ask.kind, AskKind.recovery);
+    expect(ask.id, 'item-1:recovery');
+    expect(ask.title, failedAskTitle);
+    expect(ask.body, 'the plan names two');
+    expect(ask.actions, [const AskAction(retryLabel, primary: true)]);
+    expect(
+      ask.actions.map((action) => action.label),
+      isNot(contains('Answer')),
+      reason: 'the bridge answers only a question',
+    );
+  });
+
+  test('a stopping item is asked nothing about its decision', () {
+    final asks = asksOf(
+      'local',
+      factoryItem(state: 'stopping', decision: decisionOf('worker_failed')),
+    );
+    expect(asks, isEmpty, reason: 'the work is being stopped, not continued');
+  });
+
+  test('an item with no decision keeps the stall it already asked about', () {
+    final ask = asksOf('local', factoryItem(state: 'needs_input')).single;
+    expect(ask.kind, AskKind.recovery);
+    expect(ask.title, 'The work needs a recovery');
+  });
+
+  test('the view names the decision\u2019s kind and the last worker', () {
+    final view = WorkItemView.of(
+      'local',
+      factoryItem(
+        state: 'recovering',
+        decision: decisionOf('recovery'),
+        workers: [
+          factoryWorker(agentId: 'agent-1', role: 'implementer'),
+          factoryWorker(agentId: 'agent-2', role: 'reviewer'),
+        ],
+      ),
+    );
+    expect(view.decisionKind, 'recovery');
+    expect(view.decisionID, 'decision-1');
+    expect(view.workerID, 'agent-2', reason: 'the worker that ran last');
+    expect(
+      WorkItemView.of('local', factoryItem()).decisionKind,
+      isEmpty,
+      reason: 'no decision is no kind',
+    );
+    expect(WorkItemView.of('local', factoryItem()).workerID, isEmpty);
   });
 
   test('a finished item asks for nothing', () {

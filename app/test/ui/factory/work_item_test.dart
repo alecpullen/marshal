@@ -91,7 +91,7 @@ void main() {
 
   FactoryDecision decision() => FactoryDecision.fromJson({
     'id': 'decision-1',
-    'kind': 'scope',
+    'kind': 'question',
     'question': 'Which inspection does the inspector show?',
     'reason': 'the plan names both',
     'effectId': 'effect-1',

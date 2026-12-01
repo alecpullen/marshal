@@ -42,7 +42,9 @@ class WorkItemScreen extends StatefulWidget {
     this.conflict,
     this.onApprove,
     this.onAnswer,
-    this.onRecover,
+    this.onRetryWork,
+    this.onReconcile,
+    this.profiles = const [],
     this.onComplete,
     this.onMergeAndComplete,
     this.onReopen,
@@ -86,8 +88,17 @@ class WorkItemScreen extends StatefulWidget {
   /// Answers the decision with the person's words.
   final Future<void> Function(String answer)? onAnswer;
 
-  /// Recovers the item with the choice its form collected.
-  final Future<void> Function(RecoveryChoice choice)? onRecover;
+  /// Retries the failure with the settings the person chose.
+  final Future<void> Function(RecoveryChoice choice)? onRetryWork;
+
+  /// Reconciles an item whose outcome is not known, attesting the worker has
+  /// stopped when [stopped] (factory decision 7).
+  final Future<void> Function({bool stopped})? onReconcile;
+
+  /// The profiles the host serves, for the retry's menu: read once when the
+  /// screen opens, and empty when the list could not be read, which leaves
+  /// the current profile the only choice.
+  final List<String> profiles;
 
   /// Says the work counts as done.
   final Future<void> Function()? onComplete;
@@ -209,7 +220,9 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             conflict: widget.conflict,
             onApprove: widget.onApprove,
             onAnswer: widget.onAnswer,
-            onRecover: widget.onRecover,
+            onRetryWork: widget.onRetryWork,
+            onReconcile: widget.onReconcile,
+            profiles: widget.profiles,
             onComplete: widget.onComplete,
             onMergeAndComplete: widget.onMergeAndComplete,
             onReopen: widget.onReopen,

@@ -1341,6 +1341,23 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(state: kind),
     },
   ),
+  // What a work item waits for, one case per decision kind (factory decision
+  // 7): a failure it retries, an outcome nobody knows that it reconciles, and
+  // a delivery choice it cannot answer. The question it answers is the case
+  // above.
+  for (final (name, kind) in const [
+    ('a failure', 'worker_failed'),
+    ('an unknown outcome', 'recovery'),
+    ('a delivery choice', 'delivery_decision'),
+  ])
+    ScreenCase(
+      name: 'work item · $name',
+      ready: () => _workItemScreen(decisionKind: kind),
+      states: {
+        for (final state in requiredStates)
+          state: () => _workItemScreen(state: state, decisionKind: kind),
+      },
+    ),
   ScreenCase(
     name: 'planning',
     ready: () => _planningScreen(),
@@ -1970,7 +1987,13 @@ Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
 
 /// One work item as the enforcement tests pump it: a decision pending, one
 /// worker, a round with a passing check and a review finding, and its history.
-contract.FactoryItem _workItem() => contract.FactoryItem.fromJson({
+///
+/// [decisionKind] is the kind of decision it waits on, which decides what its
+/// ask offers (factory decision 7): a question is answered, a failure retried,
+/// an unknown outcome reconciled, and a delivery choice stated.
+contract.FactoryItem _workItem({
+  String decisionKind = 'question',
+}) => contract.FactoryItem.fromJson({
   'id': 'item-8',
   'title': 'Work item thread',
   'state': 'needs_input',
@@ -2068,7 +2091,7 @@ contract.FactoryItem _workItem() => contract.FactoryItem.fromJson({
   'effects': <Object?>[],
   'decision': {
     'id': 'decision-1',
-    'kind': 'scope',
+    'kind': decisionKind,
     'question': 'Which inspection does the inspector show?',
     'reason': 'the plan names both',
     'effectId': 'effect-implementer',
@@ -2096,11 +2119,18 @@ contract.FactoryItem _workItem() => contract.FactoryItem.fromJson({
 });
 
 /// The work item's thread, or one of its §7 states.
-Widget _workItemScreen({StateKind? state}) => WorkItemScreen(
-  item: wmodel.WorkItemView.of('local', _workItem()),
-  state: state,
-  now: shellNow,
-);
+Widget _workItemScreen({StateKind? state, String decisionKind = 'question'}) =>
+    WorkItemScreen(
+      item: wmodel.WorkItemView.of(
+        'local',
+        _workItem(decisionKind: decisionKind),
+      ),
+      state: state,
+      now: shellNow,
+      // The profiles a retry may route the implementer to, as its host serves
+      // them (factory decision 7).
+      profiles: const ['single', 'deep'],
+    );
 
 /// A planner whose routes answer from the fixture: one journaled turn, one
 /// question waiting on a person, and one frozen snapshot.

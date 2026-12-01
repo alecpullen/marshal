@@ -167,35 +167,108 @@ void main() {
     );
   });
 
-  test('recovery sends routing and rounds', () async {
+  test('a retry names the decision and sends no null route', () async {
+    final subject = item(state: 'needs_input', pending: decision());
+    final started = await start(subject);
+
+    await started.store.retry(
+      'local',
+      subject.id,
+      reason: 'Continue',
+      rounds: 2,
+    );
+
+    final body = lastCommand(started.fixture);
+    expect(body['kind'], 'retry');
+    expect(
+      body['decisionId'],
+      'decision-1',
+      reason: 'the retry answers the failure the item recorded',
+    );
+    expect(body['reason'], 'Continue');
+    expect(body['additionalRounds'], 2);
+    // The generated command always writes both routes, and the bridge reads a
+    // null one as invalid: a command that names no route sends neither key.
+    expect(body.containsKey('implementerRouting'), isFalse);
+    expect(body.containsKey('reviewerRouting'), isFalse);
+  });
+
+  test('a retry with a profile sends it for the implementer', () async {
+    final subject = item(state: 'needs_input', pending: decision());
+    final started = await start(subject);
+
+    await started.store.retry(
+      'local',
+      subject.id,
+      reason: 'Continue',
+      rounds: 1,
+      profile: 'deep',
+    );
+
+    final body = lastCommand(started.fixture);
+    expect(body['implementerRouting'], {'profile': 'deep'});
+    expect(
+      body.containsKey('reviewerRouting'),
+      isFalse,
+      reason: 'only the implementer is routed elsewhere',
+    );
+  });
+
+  test('a retry without a decision is never sent', () async {
     final subject = item(state: 'needs_input');
     final started = await start(subject);
 
-    await started.store.recover(
+    expect(
+      () => started.store.retry(
+        'local',
+        subject.id,
+        reason: 'Continue',
+        rounds: 1,
+      ),
+      throwsA(isA<StateError>()),
+      reason: 'an item with no decision has no failure to retry',
+    );
+    expect(
+      started.fixture.requests('local').where((r) => r.method == 'POST'),
+      isEmpty,
+      reason: 'a retry the bridge would refuse is never sent',
+    );
+  });
+
+  test('reconcile sends recover', () async {
+    final subject = item(state: 'recovering');
+    final started = await start(subject);
+
+    await started.store.reconcile('local', subject.id);
+
+    final body = lastCommand(started.fixture);
+    expect(body['kind'], 'recover');
+    expect(
+      body['confirmPreviousWorkerStopped'],
+      isFalse,
+      reason: 'nothing was attested about the worker',
+    );
+  });
+
+  test('an attestation names the worker', () async {
+    final subject = item(
+      state: 'recovering',
+      workers: [factoryWorker(agentId: 'agent-1')],
+    );
+    final started = await start(subject);
+
+    await started.store.reconcile(
       'local',
       subject.id,
-      model: 'deep',
-      fresh: true,
-      extraRounds: 2,
+      stoppedWorker: 'agent-1',
     );
 
     final body = lastCommand(started.fixture);
     expect(body['kind'], 'recover');
-    expect(body['reason'], 'fresh');
-    expect(body['additionalRounds'], 2);
-    expect(body['implementerRouting'], {'model': 'deep'});
-  });
-
-  test('a recovery with no model leaves the routing alone', () async {
-    final subject = item(state: 'needs_input');
-    final started = await start(subject);
-
-    await started.store.recover('local', subject.id, extraRounds: 1);
-
-    final body = lastCommand(started.fixture);
-    expect(body['reason'], 'continue');
-    expect(body['additionalRounds'], 1);
-    expect(body['implementerRouting'], isNull);
+    expect(body['confirmPreviousWorkerStopped'], isTrue);
+    // The bridge reads the worker out of the reason, and refuses an
+    // attestation that does not name it.
+    expect(body['reason'], 'The worker agent-1 has stopped');
   });
 
   testWidgets('a draft approval answers through the item', (tester) async {

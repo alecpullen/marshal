@@ -2490,12 +2490,12 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
         ),
       ),
       onRecover: (choice) => _command(
-        () => store.recover(
+        () => store.retry(
           host,
           item.id,
-          model: choice.model,
-          fresh: choice.fresh,
-          extraRounds: choice.rounds,
+          reason: 'Continue',
+          rounds: choice.rounds,
+          profile: choice.model.isEmpty ? null : choice.model,
         ),
       ),
       onComplete: () => _command(() => store.complete(host, item.id)),

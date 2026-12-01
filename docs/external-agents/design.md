@@ -10,13 +10,14 @@ Plans:
 | # | Plan | Status | Needs |
 |---|---|---|---|
 | 1 | [An external agent runs a Marshal session](plans/2026-12-01-ea-1-engine-plan.md) | approved 2026-12-01 | — |
-| 2 | Agents in Studio: Settings, the picker, the thread | to write | 1, and its live check |
+| 2 | [Agents in Studio: Settings, the picker, the thread](plans/2026-12-01-ea-2-studio-plan.md) | written, awaiting review | 1, and its live check |
 | 3 | Install from the ACP registry | to write | 2 |
 | 4 | External agents as factory workers | to write | 2 |
 | 5 | Plan first is a thread; the planner is retired | to write | 2 |
 | 6 | External agents in workspace containers | to write | 2 |
+| 7 | Mid-turn steering, and images in prompts | to write | 2 |
 
-Plans 3, 4, 5 and 6 do not depend on each other.
+Plans 3 to 7 do not depend on each other.
 
 ## The gap
 
@@ -240,8 +241,10 @@ An external agent gets a short list of ordinary variables (`PATH`, `HOME`, the
 locale, the temporary directory, XDG and the SSH agent), the names in
 `env_pass`, and the values in `env`. `ANTHROPIC_API_KEY` is not on the list, so a
 key exported for Marshal's own use does not quietly change how the agent bills.
-Values that are secret come from the keychain (plan 2), and never from a config
-read by the Studio.
+The Studio names variables to pass, and can neither read nor write a value.
+A value an agent needs, such as an API key, is kept in the keychain (plan 2), given
+to that agent's process alone, and never answered to a client. The Claude entry
+has none: it signs in with the user's own `claude` (D8).
 
 ### D8. The user's own Claude Code, unmodified, signed in by the user
 
@@ -264,7 +267,8 @@ read by the Studio.
   own words and the program to run.
 - The Studio labels the entry "Claude Agent", in plain text, with no logo.
 
-The same rule holds for every agent: each signs in with its own program.
+Another agent signs in with its own program too, or takes a key the user gives it
+(D7). Marshal starts no agent's login, and never calls `authenticate`.
 
 ### D9. Tool rows keep their own names
 
@@ -288,18 +292,9 @@ names what that plan creates.
 
 ### Plan 2 — Agents in Studio
 
-- `config/set_external_agents`, `config/probe_external_agent` and
-  `config/detect_external_agents` on the agent side; `GET` and `PUT
-  /api/agents-config`, probe and detect on the bridge; contract types and their
-  Dart module.
-- Settings › **Agents**: a list, detected agents to add with one press, a custom
-  command form, a test that runs `initialize` and shows the version, modes and
-  sign-in state, and D4's limits in plain words.
-- The composer's **Options** gain Agent, defaulting to Marshal, per project.
-- Thread headers and rows name the agent. The TUI's status line does too.
-- Keychain references for secret variables.
-- `SpawnRequest.agent` and `SpawnOptions.Agent`, sent as `externalAgent`.
-- Mid-turn steering where the agent supports it.
+[Written](plans/2026-12-01-ea-2-studio-plan.md). It settled that an agent's key is
+kept in the keychain and Claude takes none, that four agents are known, that a test opens a session and sends no prompt, that the composer asks D5's
+question, and that only a person's own start uses an external agent.
 
 ### Plan 3 — Install from the registry
 
@@ -341,6 +336,12 @@ names what that plan creates.
   container through the workspace's own secrets, never by mounting the host's
   home.
 - Egress rules name the hosts an agent needs.
+
+### Plan 7 — Steering and images
+
+- A queued message reaches a running turn where the agent supports it. Claude's
+  is the extension `_session/steering`.
+- Images, where `promptCapabilities.image` is advertised.
 
 ## Non-goals
 

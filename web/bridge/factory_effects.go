@@ -169,6 +169,11 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		}
 		head, tree, err := f.git.Seed(ctx, item, *e.Worker)
 		if err != nil {
+			// A refusal changed nothing, so it is retryable; only a seed that
+			// may have started writing keeps the uncertain classification.
+			if errors.Is(err, ErrFactoryRefused) {
+				return out, fmt.Errorf("seed: %w", err)
+			}
 			return out, fmt.Errorf("%w: seed: %v", ErrFactoryUncertain, err)
 		}
 		out.HeadSHA = head

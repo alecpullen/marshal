@@ -1,9 +1,11 @@
 package bridge
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // workspaceDirFor is the host directory bind-mounted at /work for one agent.
@@ -86,7 +88,38 @@ func (g *gitRunner) cloneTree(dir, mirror, url, ref string, keepDir bool) (strin
 			return "", fmt.Errorf("checkout %s: %w", ref, err)
 		}
 	}
+	if err := g.excludeMarshalDir(dir); err != nil {
+		clean()
+		return "", fmt.Errorf("exclude .marshal: %w", err)
+	}
 	return dir, nil
+}
+
+// excludeMarshalDir keeps the .marshal/ a session writes out of the checkout's
+// status without editing the repository's own tracked .gitignore (Decision 5):
+// the ignore lives in .git/info/exclude, which git never commits.
+//
+// It writes nothing when the repository already ignores
+// .marshal/config.toml. Excluding the directory would override a repository's
+// own "!.marshal/skills/" rule, because git cannot re-include a path beneath an
+// excluded directory; such a repository keeps its skills tracked and visible.
+func (g *gitRunner) excludeMarshalDir(dir string) error {
+	if _, err := g.run(dir, Credential{Kind: "none"}, "check-ignore", "-q", "--no-index", ".marshal/config.toml"); err == nil {
+		return nil
+	}
+	path := filepath.Join(dir, ".git", "info", "exclude")
+	body, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	rule := ".marshal/\n"
+	if len(body) > 0 && !strings.HasSuffix(string(body), "\n") {
+		rule = "\n" + rule
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(body, rule...), 0o644)
 }
 
 // RemoveTree deletes one agent's working tree. The shared mirror is left

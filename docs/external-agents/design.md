@@ -189,10 +189,31 @@ runs at the workspace root, where an agent's shell may have moved since. The
 Studio says this where an agent is added (plan 2), and only a workspace container
 (plan 6) confines one.
 
-### D5. An untrusted project runs no external agent
+### D5. The user allows external agents in each project
 
-An external agent loads the project's own settings and hooks. A session whose
-project is not trusted refuses the turn and says so.
+Amended 2026-12-01, after approval. The approved text gated a turn on
+`State.Trusted()`. That is wrong: it reports whether the project's
+`.marshal/config.toml` is trusted, so it is false for every project that has none,
+and a headless session can never change it. The engine would have refused almost
+everywhere.
+
+An external agent loads the project's own settings and hooks, and one driven by a
+program does not ask its own "do you trust this folder?" question first. So
+Marshal asks it.
+
+- A project is allowed when its `.marshal/config.toml` is trusted, or when the
+  user has allowed external agents there. Otherwise the turn is refused, naming
+  the command that allows it.
+- The permission is one per project root, for every external agent, kept in
+  `agent-projects.json` beside the trust store. It lets an agent run. It does not
+  apply the project's Marshal config, hooks or plugins, and trust still does not
+  come from the Studio.
+- It is given by `marshal agents allow [dir]`, and from plan 2 by the Studio,
+  where starting an agent in a project for the first time asks. A person in the
+  Studio can already open a shell there, so the permission adds no power to the
+  one who gives it. No agent, MCP client or container can give it.
+- A worktree of the project is the project. A checkout the bridge makes for a
+  registered repository is not, until plan 4 says whose permission covers it.
 
 ### D6. A turn is never sent twice
 

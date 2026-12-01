@@ -2,7 +2,8 @@
 
 Date: 2026-12-01. Status: approved 2026-12-01. Amended the same day with
 `program` and `program_env`, for the user's decision that Claude Code stays
-unmodified and is signed in to by its user (D8).
+unmodified and is signed in to by its user (D8). Amended again, **awaiting
+review**, with task 7: D5's approved gate would have refused almost every project.
 
 Base: `main` at `f253e166`.
 
@@ -94,7 +95,9 @@ follows a plan. "As `X` does" means `X` exists and is the model to copy.
 - **User-global sections.** `[skills] prefer_shared` in a project file is
   stripped before the merge, kept on disk and reported
   (`internal/app/config/layers.go:177`, `diagnostics.go:351`).
-- **Trust.** `State.Trusted()` is the session's project trust.
+- **Trust.** `State.Trusted()` says whether the project's `.marshal/config.toml`
+  is trusted. It is false for a project that has none (run on 2026-12-01), and
+  `HeadlessResolver` never grants it. It cannot be the only gate: see task 7.
 - **Exit analysis** runs through `rt.TurnRunner()` (`runtime.go:2137`).
 - **Test baseline** on this Mac, with `TMPDIR=/private/tmp`: the packages below
   pass, except `TestStackRoundTripBudget` in `internal/acp`, a laptop latency
@@ -145,6 +148,9 @@ ProjectExternalAgentsIgnored bool
 // ExternalAgentSession binds a session to the external agent that runs it.
 type ExternalAgentSession struct {
 	Agent string `json:"agent"`
+	// Title is the agent's title when the session was created, so a list can
+	// name it after the entry is renamed or removed.
+	Title string `json:"title,omitempty"`
 	// SessionID is the agent's own session, empty until it has one.
 	SessionID string `json:"sessionId,omitempty"`
 	// LastMessageID is the database ID (Message.DBID) of the newest message
@@ -234,6 +240,9 @@ type Deps struct {
 	Dial    Dial
 	Now     func() time.Time
 	Logger  *slog.Logger
+	// Allowed reports whether external agents may run in this project (D5). An
+	// error refuses the turn.
+	Allowed func() (bool, error)
 	// Snapshot captures the workspace at a turn's start; nil captures nothing.
 	Snapshot func(ctx context.Context)
 }
@@ -253,7 +262,7 @@ func (e *Engine) Close() error
 
 // Errors, wrapped by what Run returns.
 var (
-	ErrUntrusted    = errors.New("external agent: the project is not trusted")
+	ErrNotAllowed   = errors.New("external agent: not allowed in this project")
 	ErrUnconfigured = errors.New("external agent: not configured")
 	ErrProgram      = errors.New("external agent: a program it needs is not installed")
 	ErrSignIn       = errors.New("external agent: sign-in required")
@@ -344,6 +353,20 @@ func (t *Turn) Thought(s string)
 func (t *Turn) Update(v map[string]any)
 func (t *Turn) Ask(method string, params map[string]any) (json.RawMessage, error)
 func (t *Turn) Cancelled() <-chan struct{}
+```
+
+```go
+// internal/trust/agents.go (new)
+
+// AgentProjects is the set of projects external agents may run in (D5).
+type AgentProjects struct{ /* unexported */ }
+
+func NewAgentProjects(dataDir string) *AgentProjects
+
+func (p *AgentProjects) Allowed(dir string) (bool, error)
+func (p *AgentProjects) Allow(dir string) error
+func (p *AgentProjects) Revoke(dir string) error
+func (p *AgentProjects) List() ([]string, error) // sorted
 ```
 
 ```go
@@ -576,7 +599,7 @@ and a final answer in the session.
    - `session_info_update`: `State.SetTitleIfNotManual(title)` when it carries
      one.
    - `current_mode_update`: a changed mode the engine did not ask for is kept, for
-     task 7.
+     task 8.
    - anything else is ignored. A value that does not decode is dropped with a
      debug log; it never fails the turn.
 2. **Steps.** A step opens at the first text, thought or tool call when none is
@@ -794,9 +817,40 @@ passes. Then delete the registry line of step 1 and confirm
 
 **Verify:** `TMPDIR=/private/tmp go test ./internal/db -count=1` passes.
 
-Parallel-safe with: Task 2, 3, 4 and 5.
+Parallel-safe with: Task 2, 3, 4, 5 and 7.
 
-## Task 7: The engine
+## Task 7: Allowing a project
+
+**Goal:** the user allows external agents in a project, and takes it back.
+
+**Files:** `internal/trust/agents.go`, `agents_test.go`, `cmd/marshal/agents.go`,
+`agents_test.go` (all new), `cmd/marshal/main.go`.
+
+**Steps:**
+
+1. `AgentProjects` keeps `agent-projects.json` in the data directory: an object
+   from a canonical directory (`trust.Canonicalize`) to when it was allowed. It is
+   written as `Store.Save` writes the trust store, with mode 0600. A missing file
+   allows nothing. A file that does not decode is an error from every method, and
+   `Allow` never overwrites it.
+2. `marshal agents allow [dir]`, `revoke [dir]` and `list`. `dir` defaults to the
+   working directory and is resolved to its repository's root, as project state
+   is. A directory that is not in a repository is itself. `allow` prints
+   `External agents may run in <root>. They read this project's own agent settings
+   and hooks.` Both are idempotent. An unknown verb prints the usage and exits 2.
+3. Dispatch it in `main.go` beside the other subcommands.
+4. Tests: `TestAllowThenRevoke`, `TestAnUnlistedProjectIsNotAllowed`,
+   `TestASymlinkedRootIsTheSameProject`, `TestAnUnreadableFileIsAnError`,
+   `TestAllowNeverOverwritesAnUnreadableFile`, `TestTheFileIsPrivate`; and in
+   `cmd/marshal`: `TestAgentsAllowResolvesTheRepositoryRoot`,
+   `TestAgentsList`, `TestAgentsUnknownVerb`.
+
+**Verify:** `TMPDIR=/private/tmp go test ./internal/trust ./cmd/marshal -count=1`
+passes.
+
+Parallel-safe with: Task 2, 3, 4, 5 and 6.
+
+## Task 8: The engine
 
 **Goal:** `Engine.Run` runs a turn from prompt to final answer, and is honest
 about every way one can end.
@@ -806,8 +860,9 @@ about every way one can end.
 **Steps:**
 
 1. `Run`, in order:
-   1. An untrusted session is `ErrUntrusted`, before anything is written or
-      started: `<title> runs only in a project you trust`.
+   1. A project that `Allowed` refuses is `ErrNotAllowed`, before anything is
+      written or started: `<title> may not run in this project yet. Allow it with:
+      marshal agents allow <project root>`. An error from `Allowed` refuses too.
    2. `State.AddMessage(RoleUser, goal, ContentTypePlain)`, then
       `IncrementTurnIndex`, then `Snapshot` when it is set.
    3. `ensure` (step 2).
@@ -862,7 +917,9 @@ about every way one can end.
    A `Run` after it is refused.
 7. Tests, all with `extagenttest`:
    - `TestATurnRunsFromPromptToFinalAnswer`
-   - `TestAnUntrustedProjectIsRefused`: nothing is dialed, and no message added.
+   - `TestAProjectThatIsNotAllowedIsRefused`: nothing is dialed, and no message
+     added.
+   - `TestAnUnreadablePermissionRefuses`
    - `TestTheProcessIsReusedBetweenTurns`
    - `TestQueuedTextIsSentAfterTheTurn`
    - `TestQueuedTextStaysQueuedAfterACancel`
@@ -887,7 +944,7 @@ about every way one can end.
 **Verify:** `TMPDIR=/private/tmp go test ./internal/extagent/... -count=1 -race`
 passes.
 
-## Task 8: The runtime
+## Task 9: The runtime
 
 **Goal:** a runtime started with an external agent runs its turns on it, through
 a reload, a new session and a resume.
@@ -911,6 +968,8 @@ a reload, a new session and a resume.
    `rt.External = extagent.New(…)`, with:
    - `Resolve` reading `rt.Config` under `rt.mu`, so a reload is seen at the next
      turn;
+   - `Allowed` = `State.Trusted()`, or `trust.NewAgentProjects(rt.DataDir)`
+     allowing `rt.WorkingDir`, read at each turn;
    - `Store` over the runtime's database and the session id;
    - `Dial` = `StartProcess`, replaceable by an unexported option in tests;
    - `Snapshot` = the runner's turn-start capture when there is a runner, through
@@ -934,6 +993,8 @@ a reload, a new session and a resume.
     dial:
     - `TestAnExternalSessionRunsItsTurns`
     - `TestAnExternalSessionNeedsNoProvider`
+    - `TestAProjectWithNoConfigCanBeAllowed`: refused, then allowed, then run.
+    - `TestATrustedProjectNeedsNoPermission`
     - `TestAnUnknownExternalAgentFailsTheStart`: and no session row is left.
     - `TestAResumeComesBackToTheSameAgent`
     - `TestAResumeOpensWhenTheAgentIsGone`: the history reads, and a turn is
@@ -946,7 +1007,7 @@ a reload, a new session and a resume.
 
 **Verify:** `TMPDIR=/private/tmp go test ./internal/app -count=1` passes.
 
-## Task 9: The protocol
+## Task 10: The protocol
 
 **Goal:** a client starts a session on an external agent, and every existing
 method works on it.
@@ -989,7 +1050,7 @@ method works on it.
 ./internal/acpclient/... ./internal/launch -count=1` passes, apart from
 `TestStackRoundTripBudget`.
 
-## Task 10: Documentation
+## Task 11: Documentation
 
 **Goal:** the map and the architecture name the new package, and a user can
 configure an agent by hand.
@@ -1010,7 +1071,8 @@ configure an agent by hand.
    (`label = "Claude Agent"`, `command = "claude-agent-acp"`, `program = "claude"`,
    `program_env = "CLAUDE_CODE_EXECUTABLE"`, `ask_mode` and `act_mode` both
    `"default"`) and one for OpenCode (`command = "opencode"`,
-   `args = ["acp"]`, `ask_mode = "plan"`, `act_mode = "build"`); what D4 does and
+   `args = ["acp"]`, and no modes: what it offers was not read, and the live check
+   or plan 2's test names them); `marshal agents allow`; what D4 does and
    does not protect; what D7 passes; D8's sign-in rule; and how to undo each.
 4. `claude-acp-worker-design.md`: under its status line, one sentence saying that
    [docs/external-agents/design.md](../design.md) supersedes its worker boundary
@@ -1019,7 +1081,7 @@ configure an agent by hand.
 **Verify:** `go build ./...` with `CGO_ENABLED=1`, and every path the documents
 name exists.
 
-## Task 11: The live check
+## Task 12: The live check
 
 **Goal:** one command runs the engine against a real agent, and writes down what
 it saw. **The executor writes it and does not run it. The user does.**
@@ -1094,7 +1156,7 @@ it back:
 | the request is not merged over the known call | `TestAPartialRequestIsJudgedOnTheKnownCall` |
 | `switch_mode` goes through policy | `TestAModeSwitchIsRefused` |
 | `permission` picks `allow_always` first | `TestAllowAlwaysIsNeverChosen` |
-| the trust check is removed | `TestAnUntrustedProjectIsRefused` |
+| the permission check is removed | `TestAProjectThatIsNotAllowedIsRefused` |
 | a lost prompt is sent again | `TestALostTurnIsUncertainAndNotResent` |
 | `finish` writes a final for a cancelled turn | `TestACancelledTurnHasNoFinalAnswer` |
 | `ResolveProgram` looks beside the command | `TestAMissingProgramIsRefused` |

@@ -20,6 +20,7 @@ import 'src/model/environments_model.dart';
 import 'src/model/factory_store.dart';
 import 'src/model/fleet_store.dart';
 import 'src/model/general_model.dart';
+import 'src/model/handoff_choices.dart';
 import 'src/model/handoff_model.dart';
 import 'src/model/composer_model.dart';
 import 'src/model/hosts_model.dart';
@@ -348,16 +349,13 @@ Future<void> main() async {
                 final client = hosts.hosts
                     .firstWhere((owner) => owner.name == host)
                     .client;
-                var defaults = ProjectDefaults(hostID: host);
+                var defaults = const ProjectDefaults();
                 try {
                   final settings = await client.projectSettings(project);
-                  defaults = ProjectDefaults.fromSettings(
-                    settings.settings,
-                    hostID: host,
-                  );
+                  defaults = ProjectDefaults.fromSettings(settings.settings);
                 } catch (_) {
-                  // The sheet opens on the host alone, stating what the project
-                  // does not; a settings read must not leave the plan unhanded.
+                  // The sheet opens stating what the project does not; a
+                  // settings read must not leave the plan unhanded.
                 }
                 // The version this review is bound to: the combined one the
                 // bridge composes, so a settings change made while the review
@@ -375,6 +373,10 @@ Future<void> main() async {
                   title: title,
                   plan: plan,
                   spec: spec,
+                  // The host's own repositories and profiles are what a
+                  // handoff chooses from; until the sheet reads them it opens
+                  // on the project's defaults alone.
+                  choices: const HandoffChoices(),
                   settingsVersion: version,
                   readSettingsVersion: (root) =>
                       client.factorySettingsVersion(root),

@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/drafts_model.dart';
 import 'package:marshal_app/src/model/expected_checks.dart';
+import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
 import 'package:marshal_app/src/model/planning_model.dart';
 
@@ -65,11 +66,32 @@ const _snapshot = PlannerSnapshot(
   ],
 );
 
-/// A handoff for a project whose defaults name no repository: what a project
-/// states before anything is chosen.
+/// The one check these tests state: approval needs checks or an
+/// acknowledgement, exactly as the bridge does.
+const _build = [ExpectedCheck(kind: 'check_run', name: 'build', appID: 42)];
+
+/// The host's choices: one repository the factory can use, registered with
+/// `main`, and two profiles with `single` the default.
+const _choices = HandoffChoices(
+  repositories: [
+    HandoffRepository(
+      id: 'repo-1',
+      url: 'https://github.com/acme/one',
+      branch: 'main',
+      forge: 'github',
+      credential: RepositoryCredential.ready,
+    ),
+  ],
+  profiles: ['single', 'reviewer'],
+  defaultProfile: 'single',
+);
+
+/// A handoff on [_choices] for a project whose defaults name no repository:
+/// what a project states before anything is chosen.
 HandoffModel _handoff({
   List<FactoryCreate>? created,
   ProjectDefaults defaults = const ProjectDefaults(maxRounds: 3),
+  HandoffChoices choices = _choices,
   String plan = '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
   String spec = 'Ship the work item thread.',
   Future<FactoryItem> Function(FactoryCreate draft)? create,
@@ -89,6 +111,7 @@ HandoffModel _handoff({
     title: 'Work item thread',
     plan: plan,
     spec: spec,
+    choices: choices,
     reviewedSnapshot: snapshot,
     plannerID: plannerID,
     handoffSnapshot: handoffSnapshot,
@@ -99,32 +122,45 @@ HandoffModel _handoff({
   );
 }
 
+/// A project whose handoff is approvable: a repository, a stated check and the
+/// host's default profile.
+ProjectDefaults _approvable({
+  String repoID = 'repo-1',
+  String targetBranch = '',
+  List<ExpectedCheck> expectedChecks = _build,
+  int maxRounds = 3,
+}) => ProjectDefaults(
+  repoID: repoID,
+  targetBranch: targetBranch,
+  expectedChecks: expectedChecks,
+  maxRounds: maxRounds,
+);
+
 void main() {
   test('fields default from the project', () {
     final model = _handoff(
       defaults: const ProjectDefaults(
         repoID: 'repo-1',
         targetBranch: 'main',
-        implementerModel: 'local-fast',
-        reviewerModel: 'local-strong',
+        implementerRouting: {'profile': 'single'},
+        reviewerRouting: {'profile': 'reviewer'},
         expectedChecks: [
           ExpectedCheck(kind: 'check_run', name: 'build', appID: 42),
           ExpectedCheck(kind: 'commit_status', name: 'unit'),
         ],
         maxRounds: 4,
-        plannerAuthority: HandoffAuthority.ordering,
       ),
     );
     addTearDown(model.dispose);
 
     expect(model.sourceOf(HandoffField.repository), FieldSource.inherited);
     expect(model.words(HandoffField.repository), 'repo-1');
-    expect(model.words(HandoffField.implementer), 'local-fast');
-    expect(model.words(HandoffField.reviewer), 'local-strong');
+    expect(model.words(HandoffField.branch), 'main');
+    expect(model.words(HandoffField.implementer), 'single');
+    expect(model.words(HandoffField.reviewer), 'reviewer');
     expect(model.words(HandoffField.checks), 'build (App 42), unit');
     expect(model.words(HandoffField.rounds), '4');
     expect(model.words(HandoffField.environment), 'On this host');
-    expect(model.words(HandoffField.authority), HandoffAuthority.ordering);
     // Nothing was overridden, so the draft is the project's own settings.
     final draft = model.draft;
     expect(draft.config.repoID, 'repo-1');
@@ -139,9 +175,8 @@ void main() {
   });
 
   test('an override is marked', () {
-    final model = _handoff(
-      defaults: const ProjectDefaults(repoID: 'repo-1', maxRounds: 3),
-    );
+    final model = _handoff(defaults: _approvable());
+
     addTearDown(model.dispose);
 
     model.set(HandoffField.rounds, 7);
@@ -154,9 +189,7 @@ void main() {
   });
 
   test('reset returns to inherited', () {
-    final model = _handoff(
-      defaults: const ProjectDefaults(repoID: 'repo-1', maxRounds: 3),
-    );
+    final model = _handoff(defaults: _approvable());
     addTearDown(model.dispose);
 
     model.set(HandoffField.rounds, 7);
@@ -186,10 +219,7 @@ void main() {
 
   test('approve creates the item and opens its thread', () async {
     final created = <FactoryCreate>[];
-    final model = _handoff(
-      created: created,
-      defaults: const ProjectDefaults(repoID: 'repo-1', maxRounds: 3),
-    );
+    final model = _handoff(created: created, defaults: _approvable());
     addTearDown(model.dispose);
 
     expect(model.canApprove, isTrue);
@@ -207,19 +237,17 @@ void main() {
     expect(created.single.requestID, isNotEmpty);
   });
 
-  test('the consequence says what approving authorises', () {
+  test('the consequence says what creating the draft does', () {
     final model = _handoff(
-      defaults: const ProjectDefaults(
-        repoID: 'repo-1',
-        maxRounds: 2,
-        plannerAuthority: HandoffAuthority.nothing,
-      ),
+      defaults: _approvable(maxRounds: 2),
     );
     addTearDown(model.dispose);
 
     expect(model.consequence, contains('repo-1'));
     expect(model.consequence, contains('2 rounds'));
-    expect(model.consequence, contains(HandoffAuthority.nothing));
+    // The planner states nothing here, so the consequence promises nothing on
+    // its behalf: no authority the bridge does not act on.
+    expect(model.consequence, isNot(contains('The planner decides')));
   });
 
   test('a project\'s settings are what its handoff inherits', () {
@@ -229,29 +257,43 @@ void main() {
     // the repository is unstated and approval is blocked.
     final defaults = ProjectDefaults.fromSettings(
       ProjectSettings.fromJson({
-        'workspace': 'alpha',
+        'workspace': 'agent-ws',
+        'routing': {'profile': 'project-profile'},
         'intake': {'repoId': 'repo-1'},
         'factoryDefaults': {
           'targetBranch': 'main',
+          'workspace': 'factory-ws',
           'maxRounds': 5,
+          'ciPollSeconds': 45,
+          'ciWaitSeconds': 1200,
+          'implementerRouting': {'profile': 'single', 'model': 'big'},
+          'reviewerRouting': {'profile': 'reviewer'},
           'expectedChecks': [
             {'appId': 42, 'kind': 'check_run', 'name': 'build'},
             {'appId': 0, 'kind': 'commit_status', 'name': 'unit'},
           ],
         },
       }),
-      hostID: 'local',
     );
 
     expect(defaults.repoID, 'repo-1');
-    expect(defaults.hostID, 'local', reason: 'the project names no host');
     expect(defaults.targetBranch, 'main');
     expect(defaults.expectedChecks, [
       const ExpectedCheck(kind: 'check_run', name: 'build', appID: 42),
       const ExpectedCheck(kind: 'commit_status', name: 'unit'),
     ]);
     expect(defaults.maxRounds, 5);
-    expect(defaults.native, isTrue, reason: 'no workspace is named');
+    expect(defaults.agentProfile, 'project-profile');
+    expect(defaults.factoryWorkspace, 'factory-ws');
+    expect(defaults.agentWorkspace, 'agent-ws');
+    expect(defaults.ciPollSeconds, 45);
+    expect(defaults.ciWaitSeconds, 1200);
+    expect(
+      defaults.implementerRouting,
+      {'profile': 'single', 'model': 'big'},
+      reason: 'the project stores a route, overrides included',
+    );
+    expect(defaults.reviewerRouting, {'profile': 'reviewer'});
 
     final model = _handoff(defaults: defaults);
     addTearDown(model.dispose);
@@ -264,34 +306,65 @@ void main() {
       isTrue,
       reason: 'the repository is inherited, not left for the person to guess',
     );
-    expect(model.draft.config.repoID, 'repo-1');
-    expect(model.draft.config.targetBranch, 'main');
-    expect(model.draft.config.maxRounds, 5);
+    final draft = model.draft;
+    expect(draft.config.repoID, 'repo-1');
+    expect(draft.config.targetBranch, 'main');
+    expect(draft.config.maxRounds, 5);
+    expect(draft.config.workspace, 'factory-ws');
+    expect(draft.config.native, isFalse);
+    expect(draft.config.ciPollSeconds, 45);
+    expect(draft.config.ciWaitSeconds, 1200);
+  });
+
+  test('a project that states no intervals lets the bridge default them', () {
+    // 0 is what the bridge reads as "use your own": the sheet never invents a
+    // poll or a wait the project did not state.
+    final defaults = ProjectDefaults.fromSettings(
+      ProjectSettings.fromJson({
+        'intake': {'repoId': 'repo-1'},
+        'factoryDefaults': {'targetBranch': 'main'},
+      }),
+    );
+
+    expect(defaults.ciPollSeconds, 0);
+    expect(defaults.ciWaitSeconds, 0);
+    expect(defaults.maxRounds, 5, reason: 'the bridge\u2019s own default');
+
+    final model = _handoff(defaults: defaults);
+    addTearDown(model.dispose);
+    expect(model.draft.config.ciPollSeconds, 0);
+    expect(model.draft.config.ciWaitSeconds, 0);
   });
 
   test('a project that names a workspace runs its work there', () {
     final defaults = ProjectDefaults.fromSettings(
       ProjectSettings.fromJson({
+        'workspace': 'agent-ws',
         'intake': {'repoId': 'repo-1'},
-        'factoryDefaults': {'workspace': 'ws-1', 'hostId': 'builder'},
+        'factoryDefaults': {'workspace': 'ws-1'},
       }),
-      hostID: 'local',
     );
 
-    expect(defaults.workspace, 'ws-1');
-    expect(defaults.native, isFalse);
-    expect(defaults.hostID, 'builder', reason: 'the project names its host');
+    expect(defaults.factoryWorkspace, 'ws-1');
+    expect(defaults.agentWorkspace, 'agent-ws');
+
+    final model = _handoff(defaults: defaults);
+    addTearDown(model.dispose);
+    // The factory's own workspace is where its work runs, and it is the only
+    // environment there is.
+    expect(model.environmentOptions, [HandoffModel.workspaceEnvironment]);
+    expect(model.words(HandoffField.environment), 'In a workspace');
+    expect(model.draft.config.workspace, 'ws-1');
+    expect(model.draft.config.native, isFalse);
   });
 
   test('a project that states no defaults leaves the sheet saying so', () {
     final defaults = ProjectDefaults.fromSettings(
       ProjectSettings.fromJson({'intake': <String, dynamic>{}}),
-      hostID: 'local',
     );
 
     final model = _handoff(defaults: defaults);
     addTearDown(model.dispose);
-    expect(model.hostID, 'local');
     expect(model.words(HandoffField.repository), 'Not stated');
     expect(
       model.canApprove,
@@ -299,6 +372,8 @@ void main() {
       reason: 'the sheet blocks on what the project does not state',
     );
     expect(model.blockers, contains('Choose the repository the work is on.'));
+    // The host is never the screen's name: the bridge is `local` to itself.
+    expect(model.draft.config.hostID, 'local');
   });
 
   test('the checks keep their exact keys through the handoff', () {
@@ -354,9 +429,7 @@ void main() {
     // A project that states no checks is followed until the person says the
     // work needs none: the draft inherits rather than silently requiring
     // nothing.
-    final model = _handoff(
-      defaults: const ProjectDefaults(repoID: 'repo-1', maxRounds: 3),
-    );
+    final model = _handoff(defaults: _approvable(expectedChecks: const []));
     addTearDown(model.dispose);
 
     expect(model.noRequiredCIAcknowledged, isFalse);
@@ -403,9 +476,7 @@ void main() {
     // override to nothing. The row reads as inherited, and the draft says the
     // same — `inherit`, the project's checks still applying — rather than two
     // surfaces disagreeing about which work is being handed over.
-    final model = _handoff(
-      defaults: const ProjectDefaults(repoID: 'repo-1', maxRounds: 3),
-    );
+    final model = _handoff(defaults: _approvable(expectedChecks: const []));
     addTearDown(model.dispose);
 
     model.setChecksText('check_run:build:42');
@@ -424,15 +495,7 @@ void main() {
     // The acknowledgement clears the stated checks; taking it back leaves no
     // emptied override behind, so the row reads inherited — no Reset button
     // for a choice nobody made — and the project's own checks are back.
-    final model = _handoff(
-      defaults: const ProjectDefaults(
-        repoID: 'repo-1',
-        maxRounds: 3,
-        expectedChecks: [
-          ExpectedCheck(kind: 'check_run', name: 'build', appID: 42),
-        ],
-      ),
-    );
+    final model = _handoff(defaults: _approvable());
     addTearDown(model.dispose);
 
     model.setNoRequiredCIAcknowledged(true);
@@ -450,9 +513,7 @@ void main() {
     // A typo the parser refuses is neither shown away nor rewritten: the
     // text stays exactly as typed, the parser says what is wrong in its own
     // words, and nothing is approvable until it is fixed.
-    final model = _handoff(
-      defaults: const ProjectDefaults(repoID: 'repo-1', maxRounds: 3),
-    );
+    final model = _handoff(defaults: _approvable(expectedChecks: const []));
     addTearDown(model.dispose);
     const typed = 'check_run:build:42\nbuild without a kind';
 
@@ -503,7 +564,6 @@ void main() {
           ],
         },
       }),
-      hostID: 'local',
     );
 
     expect(defaults.expectedChecks, [
@@ -512,12 +572,366 @@ void main() {
     ]);
   });
 
+  test('the branch follows the repository until the person types one', () {
+    // The repository is where the pull request lands while nobody has said
+    // otherwise; a typed branch is the person's own and stops following.
+    final model = _handoff(
+      defaults: const ProjectDefaults(repoID: 'repo-1', expectedChecks: _build),
+      choices: const HandoffChoices(
+        repositories: [
+          HandoffRepository(
+            id: 'repo-1',
+            url: 'https://github.com/acme/one',
+            branch: 'main',
+            forge: 'github',
+            credential: RepositoryCredential.ready,
+          ),
+          HandoffRepository(
+            id: 'repo-2',
+            url: 'https://github.com/acme/two',
+            branch: 'release',
+            forge: 'github',
+            credential: RepositoryCredential.ready,
+          ),
+        ],
+        profiles: ['single'],
+        defaultProfile: 'single',
+      ),
+    );
+    addTearDown(model.dispose);
+
+    expect(model.words(HandoffField.branch), 'main');
+    expect(model.draft.config.targetBranch, 'main');
+    expect(model.sourceOf(HandoffField.branch), FieldSource.inherited);
+
+    // Choosing another repository moves the branch with it.
+    model.set(HandoffField.repository, 'repo-2');
+    expect(model.words(HandoffField.branch), 'release');
+
+    model.set(HandoffField.branch, 'trunk');
+    expect(model.sourceOf(HandoffField.branch), FieldSource.overridden);
+    expect(model.draft.config.targetBranch, 'trunk');
+
+    // And it stays typed while the repository moves under it.
+    model.set(HandoffField.repository, 'repo-1');
+    expect(model.draft.config.targetBranch, 'trunk');
+  });
+
+  test('a project\u2019s stated target branch is what the branch starts on', () {
+    final model = _handoff(defaults: _approvable(targetBranch: 'develop'));
+    addTearDown(model.dispose);
+
+    expect(model.words(HandoffField.branch), 'develop');
+    expect(model.draft.config.targetBranch, 'develop');
+  });
+
+  test('the branch is kept in a workspace', () {
+    // Where the work runs says nothing about where it lands: a workspace
+    // handoff states its target branch exactly as a native one does.
+    final model = _handoff(
+      defaults: ProjectDefaults(
+        repoID: 'repo-1',
+        factoryWorkspace: 'ws-1',
+        expectedChecks: _build,
+      ),
+    );
+    addTearDown(model.dispose);
+
+    expect(model.words(HandoffField.environment), 'In a workspace');
+    expect(model.draft.config.workspace, 'ws-1');
+    expect(model.draft.config.targetBranch, 'main');
+  });
+
+  test('the host a handoff names is local, whatever the screen calls it', () {
+    // A project may store any host id, and the Studio may call its host
+    // anything; the factory's own bridge is `local` to itself.
+    final defaults = ProjectDefaults.fromSettings(
+      ProjectSettings.fromJson({
+        'intake': {'repoId': 'repo-1'},
+        'factoryDefaults': {
+          'hostId': 'builder',
+          'targetBranch': 'main',
+        },
+      }),
+    );
+    final model = _handoff(defaults: defaults);
+    addTearDown(model.dispose);
+
+    expect(model.draft.config.hostID, 'local');
+  });
+
+  test('a stored route travels as stored until the profile is overridden', () {
+    // Decision 2: the sheet sends the profile it shows. An inherited route is
+    // the project's own object, overrides included; once the person picks
+    // another profile the route is that profile and nothing else.
+    final model = _handoff(
+      defaults: const ProjectDefaults(
+        repoID: 'repo-1',
+        implementerRouting: {'profile': 'single', 'model': 'big'},
+        reviewerRouting: {'profile': 'reviewer', 'temperature': 0.2},
+        expectedChecks: _build,
+      ),
+    );
+    addTearDown(model.dispose);
+
+    expect(model.draft.config.implementerRouting, {
+      'profile': 'single',
+      'model': 'big',
+    });
+    expect(model.draft.config.reviewerRouting, {
+      'profile': 'reviewer',
+      'temperature': 0.2,
+    });
+
+    model.set(HandoffField.implementer, 'reviewer');
+    expect(model.draft.config.implementerRouting, {'profile': 'reviewer'});
+    // The reviewer was not touched, so its route is still the stored one.
+    expect(model.draft.config.reviewerRouting, {
+      'profile': 'reviewer',
+      'temperature': 0.2,
+    });
+  });
+
+  test('a role with no stored route is sent as the profile it shows', () {
+    final model = _handoff(defaults: _approvable());
+    addTearDown(model.dispose);
+
+    expect(model.words(HandoffField.implementer), 'single');
+    expect(model.draft.config.implementerRouting, {'profile': 'single'});
+    expect(model.draft.config.reviewerRouting, {'profile': 'single'});
+  });
+
+  test('the project\u2019s own profile comes before the host\u2019s default', () {
+    final model = _handoff(
+      defaults: const ProjectDefaults(
+        repoID: 'repo-1',
+        agentProfile: 'reviewer',
+        expectedChecks: _build,
+      ),
+    );
+    addTearDown(model.dispose);
+
+    expect(model.words(HandoffField.implementer), 'reviewer');
+    expect(model.draft.config.implementerRouting, {'profile': 'reviewer'});
+  });
+
+  test('the environment is the host when the project has no workspace', () {
+    final model = _handoff(defaults: _approvable());
+    addTearDown(model.dispose);
+
+    expect(model.environmentOptions, [HandoffModel.nativeEnvironment]);
+    expect(model.words(HandoffField.environment), 'On this host');
+    expect(model.draft.config.native, isTrue);
+    expect(model.draft.config.workspace, '');
+  });
+
+  test('an agent workspace offers both environments', () {
+    // The project's own agents run in a workspace, but the factory may still
+    // run this work on the host; and the workspace it sends is that one, never
+    // a literal.
+    final model = _handoff(
+      defaults: ProjectDefaults(
+        repoID: 'repo-1',
+        agentWorkspace: 'agent-ws',
+        expectedChecks: _build,
+      ),
+    );
+    addTearDown(model.dispose);
+
+    expect(model.environmentOptions, [
+      HandoffModel.nativeEnvironment,
+      HandoffModel.workspaceEnvironment,
+    ]);
+    expect(model.words(HandoffField.environment), 'On this host');
+    expect(model.draft.config.native, isTrue);
+    expect(model.draft.config.workspace, '');
+
+    model.set(HandoffField.environment, HandoffModel.workspaceEnvironment);
+    expect(model.draft.config.native, isFalse);
+    expect(model.draft.config.workspace, 'agent-ws');
+  });
+
+  test('a factory workspace is the only environment there is', () {
+    final model = _handoff(
+      defaults: ProjectDefaults(
+        repoID: 'repo-1',
+        factoryWorkspace: 'factory-ws',
+        agentWorkspace: 'agent-ws',
+        expectedChecks: _build,
+      ),
+    );
+    addTearDown(model.dispose);
+
+    expect(model.environmentOptions, [HandoffModel.workspaceEnvironment]);
+    expect(model.words(HandoffField.environment), 'In a workspace');
+    expect(model.draft.config.workspace, 'factory-ws');
+    expect(model.draft.config.native, isFalse);
+  });
+
+  test('a host whose choices could not be read blocks the handoff', () {
+    final model = _handoff(
+      defaults: _approvable(),
+      choices: const HandoffChoices(failure: 'the bridge is unreachable'),
+    );
+    addTearDown(model.dispose);
+
+    expect(model.canApprove, isFalse);
+    expect(
+      model.blockers,
+      contains(
+        'The host\'s repositories and models could not be read: '
+        'the bridge is unreachable',
+      ),
+    );
+  });
+
+  test('a repository the host does not register blocks the handoff', () {
+    final model = _handoff(defaults: _approvable(repoID: 'repo-9'));
+    addTearDown(model.dispose);
+
+    expect(model.canApprove, isFalse);
+    expect(
+      model.blockers,
+      contains('repo-9 is not a connected repository.'),
+    );
+  });
+
+  test('a repository the factory cannot use blocks with its reason', () {
+    final model = _handoff(
+      defaults: _approvable(),
+      choices: const HandoffChoices(
+        repositories: [
+          HandoffRepository(
+            id: 'repo-1',
+            url: 'https://github.com/acme/one',
+            branch: 'main',
+            forge: 'github',
+            credential: RepositoryCredential.pushOnly,
+          ),
+        ],
+        profiles: ['single'],
+        defaultProfile: 'single',
+      ),
+    );
+    addTearDown(model.dispose);
+
+    expect(model.canApprove, isFalse);
+    expect(
+      model.blockers,
+      contains(
+        "repo-1's credential can push but cannot open pull requests. "
+        'Use a token.',
+      ),
+    );
+  });
+
+  test('an empty target branch blocks the handoff', () {
+    // A project and a repository that both state no branch: the bridge needs
+    // one, so the sheet asks for it rather than posting what is refused.
+    final model = _handoff(
+      defaults: _approvable(),
+      choices: const HandoffChoices(
+        repositories: [
+          HandoffRepository(
+            id: 'repo-1',
+            url: 'https://github.com/acme/one',
+            branch: '',
+            forge: 'github',
+            credential: RepositoryCredential.ready,
+          ),
+        ],
+        profiles: ['single'],
+        defaultProfile: 'single',
+      ),
+    );
+    addTearDown(model.dispose);
+
+    expect(model.canApprove, isFalse);
+    expect(
+      model.blockers,
+      contains('Name the branch the pull request lands on.'),
+    );
+
+    model.set(HandoffField.branch, 'main');
+    expect(model.canApprove, isTrue);
+    expect(model.draft.config.targetBranch, 'main');
+  });
+
+  test('a profile is required for each role', () {
+    final model = _handoff(
+      defaults: _approvable(),
+      choices: const HandoffChoices(
+        repositories: [
+          HandoffRepository(
+            id: 'repo-1',
+            url: 'https://github.com/acme/one',
+            branch: 'main',
+            forge: 'github',
+            credential: RepositoryCredential.ready,
+          ),
+        ],
+        profiles: [],
+      ),
+    );
+    addTearDown(model.dispose);
+
+    expect(model.canApprove, isFalse);
+    expect(
+      model.blockers,
+      containsAll([
+        'Choose a profile for the implementer.',
+        'Choose a profile for the reviewer.',
+      ]),
+    );
+  });
+
+  test('a profile the host does not have blocks the handoff', () {
+    final model = _handoff(
+      defaults: const ProjectDefaults(
+        repoID: 'repo-1',
+        implementerRouting: {'profile': 'gone'},
+        expectedChecks: _build,
+      ),
+    );
+    addTearDown(model.dispose);
+
+    expect(model.canApprove, isFalse);
+    expect(
+      model.blockers,
+      contains('The host has no profile named gone.'),
+    );
+
+    model.set(HandoffField.implementer, 'single');
+    expect(model.canApprove, isTrue);
+  });
+
+  test('checks or the acknowledgement are required', () {
+    // The bridge refuses an item that states no checks and does not
+    // acknowledge that none are required, so the sheet says it first.
+    final model = _handoff(defaults: _approvable(expectedChecks: const []));
+    addTearDown(model.dispose);
+
+    expect(
+      model.blockers,
+      contains(
+        'State the checks that must pass, or acknowledge that none is '
+        'required.',
+      ),
+    );
+
+    model.setNoRequiredCIAcknowledged(true);
+    expect(model.canApprove, isTrue);
+
+    model.setNoRequiredCIAcknowledged(false);
+    expect(model.canApprove, isFalse);
+  });
+
   test('a bound capture is what the snapshot route posts', () async {
     final created = <FactoryCreate>[];
     final handed = <(String, String, FactoryCreate)>[];
     final model = _handoff(
       created: created,
-      defaults: const ProjectDefaults(repoID: 'repo-1'),
+      defaults: _approvable(),
       // The sheet's own copy differs from the capture's, so the assertion
       // proves which one is sent.
       plan: '## Task 1\nThe editable copy.\n',
@@ -564,7 +978,7 @@ void main() {
     final handed = <FactoryCreate>[];
     final model = _handoff(
       created: created,
-      defaults: const ProjectDefaults(repoID: 'repo-1'),
+      defaults: _approvable(),
       handoffSnapshot: (plannerID, snapshotID, request) async {
         handed.add(request);
         return _item('item-frozen', request);
@@ -587,7 +1001,7 @@ void main() {
   test('two approvals in one review name the same request', () async {
     final posts = <FactoryCreate>[];
     final model = _handoff(
-      defaults: const ProjectDefaults(repoID: 'repo-1'),
+      defaults: _approvable(),
       create: (draft) async {
         posts.add(draft);
         return _item('item-9', draft);
@@ -606,7 +1020,7 @@ void main() {
   test('a new review names a different request', () async {
     final first = <FactoryCreate>[];
     final one = _handoff(
-      defaults: const ProjectDefaults(repoID: 'repo-1'),
+      defaults: _approvable(),
       create: (draft) async {
         first.add(draft);
         return _item('item-9', draft);
@@ -617,7 +1031,7 @@ void main() {
 
     final second = <FactoryCreate>[];
     final two = _handoff(
-      defaults: const ProjectDefaults(repoID: 'repo-1'),
+      defaults: _approvable(),
       create: (draft) async {
         second.add(draft);
         return _item('item-9', draft);
@@ -634,7 +1048,7 @@ void main() {
     () async {
       final posts = <FactoryCreate>[];
       final model = _handoff(
-        defaults: const ProjectDefaults(repoID: 'repo-1'),
+        defaults: _approvable(),
         create: (draft) async {
           posts.add(draft);
           throw StateError('the bridge refused the create');
@@ -680,11 +1094,12 @@ void main() {
     );
     addTearDown(drafts.dispose);
     final model = HandoffModel(
-      defaults: const ProjectDefaults(repoID: 'repo-1'),
+      defaults: _approvable(),
       projectRoot: '/home/u/marshal',
       title: 'Work item thread',
       plan: '## Task 1\nRead the item.\n',
       spec: 'Ship the work item thread.',
+      choices: _choices,
       drafts: drafts,
       create: (draft) async => _item('item-9', draft),
     );

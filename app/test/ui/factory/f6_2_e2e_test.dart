@@ -4,7 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart'
     show ProjectSettingsVersion;
 import 'package:marshal_app/src/client/contract.g.dart' hide CheckState;
+import 'package:marshal_app/src/model/expected_checks.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
+import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
 import 'package:marshal_app/src/model/planning_model.dart';
 import 'package:marshal_app/src/model/project_model.dart';
@@ -104,11 +106,32 @@ void main() {
     // One review sheet: what it inherits, one override and its reset, and what
     // approving authorises (F6 decision 8).
     final handoff = HandoffModel(
-      defaults: const ProjectDefaults(repoID: 'repo-1', hostID: 'local'),
+      defaults: const ProjectDefaults(
+        repoID: 'repo-1',
+        maxRounds: 3,
+        expectedChecks: [
+          ExpectedCheck(kind: 'check_run', name: 'build', appID: 42),
+        ],
+      ),
       projectRoot: '/home/u/alpha',
       title: 'Project page',
       plan: frozen.plan,
       spec: frozen.spec,
+      // The host's own repository and profile: the review is approvable only
+      // on what the bridge would accept.
+      choices: const HandoffChoices(
+        repositories: [
+          HandoffRepository(
+            id: 'repo-1',
+            url: 'https://github.com/acme/alpha',
+            branch: 'main',
+            forge: 'github',
+            credential: RepositoryCredential.ready,
+          ),
+        ],
+        profiles: ['single'],
+        defaultProfile: 'single',
+      ),
       create: (draft) => factory.create('local', draft),
     );
     addTearDown(handoff.dispose);

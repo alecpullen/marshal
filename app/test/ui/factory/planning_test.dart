@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/expected_checks.dart';
+import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
 import 'package:marshal_app/src/model/new_work_model.dart';
 import 'package:marshal_app/src/model/planning_model.dart';
@@ -175,11 +177,29 @@ Future<String?> _review(BuildContext context) async {
   // The real review, not a stand-in: the round trip this test proves is the
   // one the screen actually opens.
   final model = HandoffModel(
-    defaults: const ProjectDefaults(repoID: 'repo-1'),
+    defaults: const ProjectDefaults(
+      repoID: 'repo-1',
+      expectedChecks: [
+        ExpectedCheck(kind: 'check_run', name: 'build', appID: 42),
+      ],
+    ),
     projectRoot: '/home/u/marshal',
     title: 'Planning',
     plan: '## Task 1\nRead the item.\n',
     spec: 'Ship it.',
+    choices: const HandoffChoices(
+      repositories: [
+        HandoffRepository(
+          id: 'repo-1',
+          url: 'https://github.com/acme/one',
+          branch: 'main',
+          forge: 'github',
+          credential: RepositoryCredential.ready,
+        ),
+      ],
+      profiles: ['single'],
+      defaultProfile: 'single',
+    ),
     create: (draft) async => throw UnimplementedError(),
   );
   final item = await showHandoffSheet(context, model);

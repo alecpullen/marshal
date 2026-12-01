@@ -4,7 +4,9 @@ import '../client/contract.g.dart';
 import 'drafts_model.dart';
 import 'expected_checks.dart';
 import 'fleet_store.dart' show describeFailure;
+import 'handoff_choices.dart';
 import 'planning_model.dart';
+import 'project_model.dart' show ProjectDraft;
 
 // The create route and the defaults are passed in, so their fields stay
 // private: Dart has no private named parameter.
@@ -33,14 +35,17 @@ abstract final class HandoffField {
   /// What repository the work lands in.
   static const repository = 'Repository';
 
+  /// The branch the pull request lands on.
+  static const branch = 'Target branch';
+
   /// Where it runs: on this host, or in a workspace.
   static const environment = 'Environment';
 
-  /// The model the implementer runs as.
-  static const implementer = 'Implementer model';
+  /// The profile the implementer runs as.
+  static const implementer = 'Implementer profile';
 
-  /// The model the reviewer runs as.
-  static const reviewer = 'Reviewer model';
+  /// The profile the reviewer runs as.
+  static const reviewer = 'Reviewer profile';
 
   /// What must pass before the work is ready.
   static const checks = 'Expected checks';
@@ -48,19 +53,16 @@ abstract final class HandoffField {
   /// How many repair rounds it may take.
   static const rounds = 'Round allowance';
 
-  /// What the planner may decide alone.
-  static const authority = 'Planner authority';
-
   /// Every field, in the order the sheet draws them.
   static const all = [
     scope,
     repository,
+    branch,
     environment,
     implementer,
     reviewer,
     checks,
     rounds,
-    authority,
   ];
 }
 
@@ -75,34 +77,41 @@ abstract final class HandoffField {
 class ProjectDefaults {
   const ProjectDefaults({
     this.repoID = '',
-    this.hostID = '',
     this.targetBranch = '',
-    this.workspace = '',
-    this.native = true,
-    this.implementerModel = '',
-    this.reviewerModel = '',
+    this.implementerRouting,
+    this.reviewerRouting,
+    this.agentProfile = '',
+    this.factoryWorkspace = '',
+    this.agentWorkspace = '',
     this.expectedChecks = const [],
-    this.maxRounds = 3,
-    this.plannerAuthority = HandoffAuthority.nothing,
+    this.maxRounds = 5,
+    this.ciPollSeconds = 0,
+    this.ciWaitSeconds = 0,
   });
 
   /// The repository the project's work lands in. Empty means the project
   /// names none, and a handoff that leaves it empty is blocked.
   final String repoID;
 
-  final String hostID;
-
-  /// The branch a pull request lands on.
+  /// The branch a pull request lands on, as the project states it.
   final String targetBranch;
 
-  /// The workspace the work runs in, when it does not run natively.
-  final String workspace;
+  /// The implementer's route exactly as the project stores it, overrides and
+  /// all, or null when the project stores none.
+  final Object? implementerRouting;
 
-  /// Whether the work runs on this host.
-  final bool native;
+  /// The reviewer's route, as the project stores it.
+  final Object? reviewerRouting;
 
-  final String implementerModel;
-  final String reviewerModel;
+  /// The project's own routing profile: what an unstated role route falls back
+  /// to before the host's default.
+  final String agentProfile;
+
+  /// The workspace the project runs its factory work in, when it names one.
+  final String factoryWorkspace;
+
+  /// The workspace the project's own agents run in, when it names one.
+  final String agentWorkspace;
 
   /// Every check that must pass, exactly as the forge names it: its kind, its
   /// name and, for a `check_run`, the app that runs it.
@@ -111,34 +120,31 @@ class ProjectDefaults {
   /// How many repair rounds the work may take.
   final int maxRounds;
 
-  /// What the planner may decide alone.
-  final String plannerAuthority;
+  /// How long the factory polls for CI, in seconds. 0 lets the bridge state
+  /// its own default.
+  final int ciPollSeconds;
+
+  /// How long the factory waits for CI, in seconds. 0 lets the bridge state
+  /// its own default.
+  final int ciWaitSeconds;
 
   /// The factory defaults a project's settings state (F6 decision 8): what a
   /// handoff review inherits from the project the plan was made for.
   ///
-  /// Only what the document carries is inherited. The implementer's and
-  /// reviewer's profiles are left unstated because the document holds a
-  /// routing payload there rather than a profile name, and the planner's
-  /// authority has no project setting at all; the sheet says the project
-  /// states those not, and the person chooses them.
-  factory ProjectDefaults.fromSettings(
-    ProjectSettings settings, {
-    required String hostID,
-  }) {
+  /// The roles are inherited as the project stores them — a route with
+  /// overrides included — and the profile each one names is read out of that
+  /// object. A project that states nothing leaves the model on the host's own
+  /// default rather than inventing a project default.
+  factory ProjectDefaults.fromSettings(ProjectSettings settings) {
     final factory = settings.factoryDefaults;
-    final statedHost = (factory?.hostID ?? '').trim();
-    final workspace = (factory?.workspace ?? '').trim();
     return ProjectDefaults(
       repoID: (settings.intake.repoID ?? '').trim(),
-      // The host the factory runs on: the project's own, or the one that
-      // holds the project when the project names none.
-      hostID: statedHost.isEmpty ? hostID : statedHost,
       targetBranch: (factory?.targetBranch ?? '').trim(),
-      workspace: workspace,
-      // A project that names a workspace runs its factory work there; one
-      // that names none runs it on the host that holds the project.
-      native: workspace.isEmpty,
+      implementerRouting: factory?.implementerRouting,
+      reviewerRouting: factory?.reviewerRouting,
+      agentProfile: ProjectDraft.profileOf(settings.routing).trim(),
+      factoryWorkspace: (factory?.workspace ?? '').trim(),
+      agentWorkspace: (settings.workspace ?? '').trim(),
       expectedChecks: [
         // Every key the bridge sent is kept, in its order: a check with an
         // empty name is the bridge's to refuse, not this mapping's to drop.
@@ -146,24 +152,13 @@ class ProjectDefaults {
             in factory?.expectedChecks ?? const <FactoryCheckKey>[])
           ExpectedCheck.of(check),
       ],
-      maxRounds: factory?.maxRounds ?? 3,
+      // The bridge's own default, so a project that states no allowance hands
+      // over the same number the factory would have used.
+      maxRounds: factory?.maxRounds ?? 5,
+      ciPollSeconds: factory?.ciPollSeconds ?? 0,
+      ciWaitSeconds: factory?.ciWaitSeconds ?? 0,
     );
   }
-}
-
-/// What a planner may decide without asking (F6 decision 8).
-abstract final class HandoffAuthority {
-  /// Nothing: every decision that changes the work stops for a person.
-  static const nothing = 'Nothing without asking';
-
-  /// The order the plan's tasks are worked in, and how they are split.
-  static const ordering = 'The order of the plan';
-
-  /// Anything the plan itself already states.
-  static const plan = 'Anything the plan states';
-
-  /// Every value the sheet's menu offers.
-  static const options = [nothing, ordering, plan];
 }
 
 /// One handoff review (F6 decision 8): the plan a planning thread produced,
@@ -180,10 +175,9 @@ class HandoffModel extends ChangeNotifier {
     required this.title,
     required this.plan,
     required this.spec,
+    required this.choices,
     required Future<FactoryItem> Function(FactoryCreate draft) create,
-    List<String> repositories = const [],
     DraftsModel? drafts,
-    String? hostID,
     String? settingsVersion,
     Future<String> Function(String projectRoot)? readSettingsVersion,
     this.reviewedSnapshot,
@@ -196,9 +190,7 @@ class HandoffModel extends ChangeNotifier {
     handoffSnapshot,
   }) : _create = create,
        _handoffSnapshot = handoffSnapshot,
-       repositories = List.unmodifiable(repositories),
        drafts = drafts,
-       hostID = hostID ?? defaults.hostID,
        _reviewed = settingsVersion,
        _readVersion = readSettingsVersion,
        _overrides = {};
@@ -217,8 +209,12 @@ class HandoffModel extends ChangeNotifier {
   /// The specification text, verbatim.
   final String spec;
 
-  /// The host whose factory the item is created on.
-  final String hostID;
+  /// The host's repositories and profiles: what a handoff may choose from.
+  final HandoffChoices choices;
+
+  /// The host whose factory the item is created on. Every bridge is `local` to
+  /// itself, so the Studio always names that one (factory-ready decision 1).
+  static const localHost = 'local';
 
   final Future<FactoryItem> Function(FactoryCreate draft) _create;
 
@@ -244,11 +240,6 @@ class HandoffModel extends ChangeNotifier {
   /// snapshot, the planner it belongs to and the handoff route all present.
   bool get boundToSnapshot =>
       reviewedSnapshot != null && plannerID != null && _handoffSnapshot != null;
-
-  /// The repositories the bridge has registered, as ids: the choices the
-  /// sheet's repository menu offers. A project states no repository of its
-  /// own yet, so the person picks one and the choice is the override.
-  final List<String> repositories;
 
   /// The working draft this review autosaves as (F6 decision 10). Null leaves
   /// the review unsaved, which a host that keeps no drafts does.
@@ -358,15 +349,38 @@ class HandoffModel extends ChangeNotifier {
     return switch (field) {
       HandoffField.scope => title,
       HandoffField.repository => defaults.repoID,
-      HandoffField.environment => _environment(defaults),
-      HandoffField.implementer => defaults.implementerModel,
-      HandoffField.reviewer => defaults.reviewerModel,
+      HandoffField.branch => _defaultBranch,
+      HandoffField.environment => environmentOptions.first,
+      HandoffField.implementer => _defaultProfile(defaults.implementerRouting),
+      HandoffField.reviewer => _defaultProfile(defaults.reviewerRouting),
       HandoffField.checks => defaults.expectedChecks,
       HandoffField.rounds => defaults.maxRounds,
-      HandoffField.authority => defaults.plannerAuthority,
       _ => null,
     };
   }
+
+  /// The branch the field shows while nobody has typed one: the project's
+  /// target branch, else the branch the chosen repository was registered
+  /// with. It follows the repository until the person types their own, because
+  /// until then the repository is what decides where the pull request lands.
+  String get _defaultBranch {
+    final stated = defaults.targetBranch.trim();
+    if (stated.isNotEmpty) return stated;
+    return _repository?.branch ?? '';
+  }
+
+  /// The profile a role starts on: the one the project's route names, else the
+  /// project's own routing profile, else the host's default.
+  String _defaultProfile(Object? routing) {
+    final routed = ProjectDraft.profileOf(routing).trim();
+    if (routed.isNotEmpty) return routed;
+    final own = defaults.agentProfile.trim();
+    if (own.isNotEmpty) return own;
+    return choices.defaultProfile;
+  }
+
+  /// The chosen repository, when the host has one under that id.
+  HandoffRepository? get _repository => choices.repository(_repoID);
 
   /// The value [field] runs with, as words the sheet draws.
   String words(String field) => switch (valueOf(field)) {
@@ -492,10 +506,10 @@ class HandoffModel extends ChangeNotifier {
     plan: plan,
     spec: spec,
     repoID: _repoID,
-    targetBranchOverride: defaults.targetBranch,
+    targetBranchOverride: _branch,
     workspaceOverride: _workspace,
-    implementerOverride: _model(HandoffField.implementer),
-    reviewerOverride: _model(HandoffField.reviewer),
+    implementerOverride: _implementer,
+    reviewerOverride: _reviewer,
     reviewerInstructions: '',
     maxRoundsOverride: '$_rounds',
     ciPollOverride: '',
@@ -516,6 +530,11 @@ class HandoffModel extends ChangeNotifier {
 
   /// What stops approval, in plain words. Empty means the action may be
   /// pressed.
+  ///
+  /// Everything the bridge would refuse is stated here first: an unreadable
+  /// host, a repository it cannot use, a branch or a profile it cannot resolve,
+  /// and a work item that states no checks and does not acknowledge that none
+  /// are required.
   List<String> get blockers => List.unmodifiable([
     if (_repoID.isEmpty) 'Choose the repository the work is on.',
     if (planToSend.trim().isEmpty) 'There is no plan text to hand over.',
@@ -526,6 +545,21 @@ class HandoffModel extends ChangeNotifier {
     // shows the person as typed.
     ?checksError,
     ?settingsConflict,
+    if (choices.failure != null)
+      "The host's repositories and models could not be read: "
+          '${choices.failure}',
+    if (_repoID.isNotEmpty && _repository == null)
+      '$_repoID is not a connected repository.',
+    ?_repository?.problem,
+    if (_branch.isEmpty) 'Name the branch the pull request lands on.',
+    if (_implementer.isEmpty) 'Choose a profile for the implementer.',
+    if (_reviewer.isEmpty) 'Choose a profile for the reviewer.',
+    if (_implementer.isNotEmpty && !choices.hasProfile(_implementer))
+      'The host has no profile named $_implementer.',
+    if (_reviewer.isNotEmpty && !choices.hasProfile(_reviewer))
+      'The host has no profile named $_reviewer.',
+    if (_checks.isEmpty && !_noRequiredCIAcknowledged)
+      'State the checks that must pass, or acknowledge that none is required.',
   ]);
 
   /// Whether every field the bridge needs is stated.
@@ -573,7 +607,6 @@ class HandoffModel extends ChangeNotifier {
   /// rather than promising a started job.
   String get consequence {
     final rounds = _rounds;
-    final authority = valueOf(HandoffField.authority) as String;
     final snapshot = reviewedSnapshot;
     final draft = boundToSnapshot && snapshot != null
         ? 'This creates a factory draft from the frozen capture '
@@ -585,8 +618,7 @@ class HandoffModel extends ChangeNotifier {
     return '$draft Work starts when the item is approved in the factory; '
         'nothing runs before that. It then works on $_repoWords, repairs up to '
         '$rounds ${rounds == 1 ? 'round' : 'rounds'} and stops at a pull '
-        'request, and the reviewer reads the change. The planner decides '
-        '$authority alone.';
+        'request, and the reviewer reads the change.';
   }
 
   /// The draft the sheet's fields describe. The action posts exactly this.
@@ -598,19 +630,29 @@ class HandoffModel extends ChangeNotifier {
     config: FactoryConfig(
       repoID: _repoID,
       projectRoot: projectRoot,
-      hostID: hostID,
-      targetBranch: _targetBranch,
+      // Every bridge is `local` to itself, so the host a handoff names is that
+      // one whatever the screen calls it.
+      hostID: localHost,
+      targetBranch: _branch,
       workspace: _workspace,
       native: _native,
-      implementerRouting: _routing(_model(HandoffField.implementer)),
-      reviewerRouting: _routing(_model(HandoffField.reviewer)),
+      implementerRouting: _routing(
+        HandoffField.implementer,
+        defaults.implementerRouting,
+      ),
+      reviewerRouting: _routing(
+        HandoffField.reviewer,
+        defaults.reviewerRouting,
+      ),
       reviewerInstructions: '',
       implementerAuto: true,
       expectedChecks: [for (final check in _checks) check.toKey()],
       noRequiredCIAcknowledged: _noRequiredCIAcknowledged,
       maxRounds: _rounds,
-      ciPollSeconds: 30,
-      ciWaitSeconds: 900,
+      // The project's own intervals, and 0 where it states none: the bridge
+      // then applies its own defaults rather than the sheet inventing them.
+      ciPollSeconds: defaults.ciPollSeconds,
+      ciWaitSeconds: defaults.ciWaitSeconds,
     ),
     editSnapshot: editSnapshot,
   );
@@ -668,35 +710,61 @@ class HandoffModel extends ChangeNotifier {
   // the draft it builds.
   String get _repoID => (valueOf(HandoffField.repository) as String).trim();
   int get _rounds => (valueOf(HandoffField.rounds) as num).toInt();
-  String get _targetBranch =>
-      (valueOf(HandoffField.environment) as String) == _workspaceEnvironment
-      ? ''
-      : defaults.targetBranch;
+  String get _branch => (valueOf(HandoffField.branch) as String).trim();
+  String get _environmentValue => valueOf(HandoffField.environment) as String;
+
+  /// The workspace the draft names: the factory's own when the project has
+  /// one, else the project's agent workspace — never a literal this build
+  /// invents — and empty while the work runs on the host.
   String get _workspace =>
-      (valueOf(HandoffField.environment) as String) == _workspaceEnvironment
-      ? (defaults.workspace.isEmpty ? 'workspace' : defaults.workspace)
+      _environmentValue == workspaceEnvironment
+      ? (defaults.factoryWorkspace.isNotEmpty
+            ? defaults.factoryWorkspace
+            : defaults.agentWorkspace)
       : '';
-  bool get _native =>
-      (valueOf(HandoffField.environment) as String) != _workspaceEnvironment;
+  bool get _native => _workspace.isEmpty;
   List<ExpectedCheck> get _checks =>
       (valueOf(HandoffField.checks) as List<ExpectedCheck>).toList();
-  String _model(String field) => (valueOf(field) as String).trim();
+  String get _implementer =>
+      (valueOf(HandoffField.implementer) as String).trim();
+  String get _reviewer => (valueOf(HandoffField.reviewer) as String).trim();
 
   String get _repoWords => _repoID.isEmpty ? 'the repository' : _repoID;
 
-  /// The environment as the sheet words it.
-  static String _environment(ProjectDefaults defaults) =>
-      defaults.native ? nativeEnvironment : _workspaceEnvironment;
+  /// The environments this project's handoff may run in, the default first.
+  ///
+  /// A factory workspace is the only choice there is: that is where the
+  /// project's factory work runs. A project that names only an agent workspace
+  /// may still run this work on the host. A project that names neither has
+  /// nothing but the host, and no menu offers a workspace it does not have.
+  List<String> get environmentOptions {
+    if (defaults.factoryWorkspace.trim().isNotEmpty) {
+      return const [workspaceEnvironment];
+    }
+    if (defaults.agentWorkspace.trim().isNotEmpty) {
+      return const [nativeEnvironment, workspaceEnvironment];
+    }
+    return const [nativeEnvironment];
+  }
 
   /// The environment's two values: on this host, or in a workspace.
   static const nativeEnvironment = 'On this host';
-  static const _workspaceEnvironment = 'In a workspace';
+  static const workspaceEnvironment = 'In a workspace';
 
-  /// The environment choices the sheet offers.
-  static const environments = [nativeEnvironment, _workspaceEnvironment];
-
-  /// A model name as the bridge's routing payload, or null for the bridge's
-  /// own routing.
-  static Object? _routing(String model) =>
-      model.isEmpty ? null : {'model': model};
+  /// A role's route for the draft: the project's stored object while the field
+  /// is inherited, and the profile the sheet shows once it is the person's own.
+  ///
+  /// The stored object is what the project means, overrides included, so it
+  /// travels verbatim — but only while it names the profile the sheet displays.
+  /// A stored object that names none is not that route: the sheet shows the
+  /// profile it fell back to, and the draft then sends that one.
+  Object? _routing(String field, Object? stored) {
+    final profile = (valueOf(field) as String).trim();
+    if (!isOverridden(field) && stored != null) {
+      if (profile.isEmpty || ProjectDraft.profileOf(stored).trim() == profile) {
+        return stored;
+      }
+    }
+    return profile.isEmpty ? null : {'profile': profile};
+  }
 }

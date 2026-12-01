@@ -305,7 +305,8 @@ class _HandoffFormState extends State<HandoffForm> {
       value.length <= 8 ? value : value.substring(0, 8);
 
   /// The fields the sheet states itself: the scope is drawn above, and the
-  /// environment and authority are menus rather than typed values.
+  /// environment is a menu of what the project actually has rather than a
+  /// typed value.
   Map<String, Widget> _fields(BuildContext context) => {
     HandoffField.repository: _field(
       HandoffField.repository,
@@ -313,7 +314,7 @@ class _HandoffFormState extends State<HandoffForm> {
     ),
     HandoffField.environment: _menu(
       HandoffField.environment,
-      HandoffModel.environments,
+      widget.model.environmentOptions,
     ),
     HandoffField.implementer: _field(
       HandoffField.implementer,
@@ -325,10 +326,6 @@ class _HandoffFormState extends State<HandoffForm> {
     ),
     HandoffField.checks: _checksField(context),
     HandoffField.rounds: _field(HandoffField.rounds, hint: '3'),
-    HandoffField.authority: _menu(
-      HandoffField.authority,
-      HandoffAuthority.options,
-    ),
   };
 
   /// The expected checks: the raw lines the person types, the parser's own

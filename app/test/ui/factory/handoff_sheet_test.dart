@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/expected_checks.dart';
+import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
 import 'package:marshal_app/src/model/planning_model.dart';
 import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
@@ -74,6 +76,33 @@ const _documentsOnly = PlannerSnapshot(
   spec: 'Frozen specification.',
 );
 
+/// The host's choices: two repositories the factory can use, registered with
+/// `main`, and one profile that is also the default.
+const _choices = HandoffChoices(
+  repositories: [
+    HandoffRepository(
+      id: 'repo-1',
+      url: 'https://github.com/acme/one',
+      branch: 'main',
+      forge: 'github',
+      credential: RepositoryCredential.ready,
+    ),
+    HandoffRepository(
+      id: 'repo-2',
+      url: 'https://github.com/acme/two',
+      branch: 'main',
+      forge: 'github',
+      credential: RepositoryCredential.ready,
+    ),
+  ],
+  profiles: ['single'],
+  defaultProfile: 'single',
+);
+
+/// The one check the sheet's approvable reviews state: the bridge needs a
+/// check or the acknowledgement before it stores an item.
+const _checks = [ExpectedCheck(kind: 'check_run', name: 'build', appID: 42)];
+
 /// A handoff for a project whose defaults name no repository: the sheet opens
 /// blocked, which is what a person fixes first.
 HandoffModel _handoff({
@@ -95,7 +124,7 @@ HandoffModel _handoff({
   title: 'Work item thread',
   plan: plan,
   spec: 'Ship the work item thread.',
-  repositories: const ['repo-1', 'repo-2'],
+  choices: _choices,
   reviewedSnapshot: snapshot,
   plannerID: plannerID,
   handoffSnapshot: handoffSnapshot,
@@ -130,7 +159,7 @@ void main() {
     final model = _handoff(
       defaults: const ProjectDefaults(
         repoID: 'repo-1',
-        implementerModel: 'local-fast',
+        implementerRouting: {'profile': 'single'},
         maxRounds: 4,
       ),
     );
@@ -138,10 +167,12 @@ void main() {
     await tester.pumpWidget(_sheet(model));
     await tester.pump();
 
-    // The fields appear in the order the plan states them.
+    // The fields appear in the order the plan states them. The target branch
+    // row is the one field this build does not draw yet: it arrives with the
+    // sheet's choice rows, and its value travels until then.
     final names = [
       for (final field in HandoffField.all)
-        if (field != HandoffField.scope) field,
+        if (field != HandoffField.scope && field != HandoffField.branch) field,
     ];
     var last = -1.0;
     for (final name in names) {
@@ -230,7 +261,11 @@ void main() {
     tester,
   ) async {
     final posts = <FactoryCreate>[];
-    final model = _handoff(posts: posts);
+    final model = _handoff(
+      // The project states a check; the repository is what it does not state.
+      defaults: const ProjectDefaults(maxRounds: 3, expectedChecks: _checks),
+      posts: posts,
+    );
     addTearDown(model.dispose);
     await tester.pumpWidget(_sheet(model));
     await tester.pump();
@@ -334,7 +369,7 @@ void main() {
     tester,
   ) async {
     final model = _handoff(
-      defaults: const ProjectDefaults(repoID: 'repo-1'),
+      defaults: const ProjectDefaults(repoID: 'repo-1', expectedChecks: _checks),
       create: (draft) async =>
           throw StateError('the bridge refused the create'),
     );

@@ -1,7 +1,7 @@
 # External agents plan 2: agents in Studio — implementation plan
 
-Date: 2026-12-01. Status: approved 2026-12-01. Amended the same day, **awaiting
-review**, with ways out of repeated keychain prompts (task 2 and task 14).
+Date: 2026-12-01. Status: approved 2026-12-01. Amended the same day, and
+approved, with ways out of repeated keychain prompts (task 2 and task 14).
 
 Base: `main` at `58ca1a9a`, with [plan 1](2026-12-01-ea-1-engine-plan.md) applied
 first, **and its live check run**. Steps name plan 1's code by the functions its

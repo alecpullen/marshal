@@ -1,6 +1,6 @@
 # External agents plan 3: install from the ACP registry — implementation plan
 
-Date: 2026-12-01. Status: awaiting review.
+Date: 2026-12-01. Status: approved 2026-12-01.
 
 Base: `main` at `58ca1a9a`, with [plan 1](2026-12-01-ea-1-engine-plan.md) and
 [plan 2](2026-12-01-ea-2-studio-plan.md) applied first.

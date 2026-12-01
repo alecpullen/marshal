@@ -12,8 +12,8 @@ Plans:
 | 1 | [An external agent runs a Marshal session](plans/2026-12-01-ea-1-engine-plan.md) | approved 2026-12-01 | — |
 | 2 | [Agents in Studio: Settings, the picker, the thread](plans/2026-12-01-ea-2-studio-plan.md) | approved 2026-12-01 | 1, and its live check |
 | 3 | [Install from the ACP registry](plans/2026-12-01-ea-3-registry-plan.md) | approved 2026-12-01 | 2 |
-| 4 | External agents as factory workers | to write | 2 |
-| 5 | Plan first is a thread; the planner is retired | to write | 2 |
+| 4 | External agents as factory workers | to write, after the factory-ready plan's first real run | 2 |
+| 5 | [Plan first is a thread; the planner is retired](plans/2026-12-01-ea-5-plan-first-plan.md) | written, awaiting review | 2, and the factory-ready plan |
 | 6 | External agents in workspace containers | to write | 2 |
 | 7 | Mid-turn steering, and images in prompts | to write | 2 |
 
@@ -317,13 +317,11 @@ address and checksum, and that the previous version is kept.
 
 ### Plan 5 — Plan first is a thread
 
-- "Plan first" starts an ordinary agent in its own checkout, on any configured
-  agent, with the planning prompt.
-- Snapshot and handoff move from a planner id to an agent id.
-- Removed: `/api/planners` conversation routes, `PlannerService`'s turns and
-  events, `worker_acp.go`, `worker_backend.go`,
-  `MARSHAL_CLAUDE_ACP_ADAPTER`, and the planning thread's own transcript in the
-  app. Existing planner records stay readable until they are pruned.
+[Written](plans/2026-12-01-ea-5-plan-first-plan.md). It settled that a planning thread
+is an ordinary agent in Ask, in its own worktree when the project can have one; that
+the plan is the agent's last answer, edited and frozen by the person; that a handoff
+without files binds no base commit and one with files is refused when the branch has
+moved; and that the planner is removed, its blobs and unfinished trees kept.
 
 ### Plan 6 — Containers
 

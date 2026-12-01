@@ -519,7 +519,6 @@ class _Sections {
     _automations = PerHost<_Automations>(
       (host) => _Automations(
         _clientFor(host)!,
-        project: _projectFor(host),
         host: host,
         now: store.now,
         // A write in a section is a change the host's signals read: the
@@ -531,7 +530,6 @@ class _Sections {
     _library = PerHost<_Library>(
       (host) => _Library(
         _clientFor(host)!,
-        project: _projectFor(host),
         projects: [
           for (final project in store.projects(host: host)) project.root,
         ],
@@ -605,8 +603,9 @@ class _Sections {
     final client = _clientFor(host);
     if (client == null) return null;
     final models = _automations.of(host);
+    final bots = models.bots.of(_projectFor(host));
     return AutomationsPlace(
-      bots: (tabs, state) => models.project.isEmpty
+      bots: (tabs, state) => bots == null
           ? PlannedTab(
               name: 'Bots',
               note:
@@ -614,7 +613,7 @@ class _Sections {
                   'this fleet lists none yet.',
               tabs: tabs,
             )
-          : BotsTab(model: models.bots, tabs: tabs, state: state),
+          : BotsTab(model: bots, tabs: tabs, state: state),
       schedules: (tabs, state) =>
           SchedulesTab(model: models.schedules, tabs: tabs, state: state),
       watches: (tabs, state) =>
@@ -627,7 +626,7 @@ class _Sections {
       // holds them (F9 B4). Bots counts the project's forge rows; a fleet with
       // no project draws the planned tab, which has nothing to count.
       counts: {
-        0: models.project.isEmpty ? null : models.bots.items.length,
+        0: bots?.items.length,
         1: models.schedules.items.length,
         2: models.watches.items.length,
         3: models.recipes.items.length,
@@ -650,6 +649,7 @@ class _Sections {
     final client = _clientFor(host);
     if (client == null) return null;
     final models = _library.of(host);
+    final memory = models.memory.of(_projectFor(host));
     return LibraryPlace(
       skills: (tabs, state) =>
           SkillsTab(model: models.skills, tabs: tabs, state: state),
@@ -657,14 +657,14 @@ class _Sections {
           PluginsTab(model: models.plugins, tabs: tabs, state: state),
       mcp: (tabs, state) =>
           McpTab(model: models.clients, tabs: tabs, state: state),
-      memory: (tabs, state) => models.project.isEmpty
+      memory: (tabs, state) => memory == null
           ? PlannedLibraryTab(
               name: 'Memory',
               note:
                   'Memory is kept per project, and this fleet lists none yet.',
               tabs: tabs,
             )
-          : MemoryTab(model: models.memory, tabs: tabs, state: state),
+          : MemoryTab(model: memory, tabs: tabs, state: state),
       tab: section,
       state: state,
     );
@@ -719,39 +719,37 @@ class _Sections {
 class _Automations {
   _Automations(
     BridgeClient client, {
-    required String project,
     required String host,
     required DateTime now,
     void Function()? onWrote,
-  }) : project = project,
-       bots = BotsModel(client, project: project, now: now, onWrote: onWrote),
+  }) : bots = ForProject<BotsModel>((project) {
+         final model = BotsModel(
+           client,
+           project: project,
+           now: now,
+           onWrote: onWrote,
+         );
+         unawaited(model.load());
+         return model;
+       }, dispose: (model) => model.dispose()),
        schedules = SchedulesModel(client),
        watches = WatchesModel(client, host: host, now: now, onWrote: onWrote),
        recipes = RecipesModel(client) {
-    for (final model in <SectionModel<Object>>[
-      bots,
-      schedules,
-      watches,
-      recipes,
-    ]) {
+    for (final model in <SectionModel<Object>>[schedules, watches, recipes]) {
       unawaited(model.load());
     }
   }
 
-  final String project;
-  final BotsModel bots;
+  /// The bots are set per project, so they wait for the host to list one.
+  final ForProject<BotsModel> bots;
   final SchedulesModel schedules;
   final WatchesModel watches;
   final RecipesModel recipes;
 
   /// Disposes the four models this set built, and nothing that is not its own.
   void dispose() {
-    for (final model in <SectionModel<Object>>[
-      bots,
-      schedules,
-      watches,
-      recipes,
-    ]) {
+    bots.dispose();
+    for (final model in <SectionModel<Object>>[schedules, watches, recipes]) {
       model.dispose();
     }
   }
@@ -759,38 +757,31 @@ class _Automations {
 
 /// Library's four sections' models (F7 decision 5), read once.
 class _Library {
-  _Library(
-    BridgeClient client, {
-    required this.project,
-    required List<String> projects,
-  }) : skills = SkillsModel(client, scope: 'global'),
-       plugins = PluginsModel(client, scope: 'global'),
-       clients = ClientsModel(client, projects: projects),
-       memory = MemoryModel(client, project: project) {
-    for (final model in <SectionModel<Object>>[
-      skills,
-      plugins,
-      clients,
-      memory,
-    ]) {
+  _Library(BridgeClient client, {required List<String> projects})
+    : skills = SkillsModel(client, scope: 'global'),
+      plugins = PluginsModel(client, scope: 'global'),
+      clients = ClientsModel(client, projects: projects),
+      memory = ForProject<MemoryModel>((project) {
+        final model = MemoryModel(client, project: project);
+        unawaited(model.load());
+        return model;
+      }, dispose: (model) => model.dispose()) {
+    for (final model in <SectionModel<Object>>[skills, plugins, clients]) {
       unawaited(model.load());
     }
   }
 
-  final String project;
   final SkillsModel skills;
   final PluginsModel plugins;
   final ClientsModel clients;
-  final MemoryModel memory;
+
+  /// Memory is kept per project, so it waits for the host to list one.
+  final ForProject<MemoryModel> memory;
 
   /// Disposes the four models this set built, and nothing that is not its own.
   void dispose() {
-    for (final model in <SectionModel<Object>>[
-      skills,
-      plugins,
-      clients,
-      memory,
-    ]) {
+    memory.dispose();
+    for (final model in <SectionModel<Object>>[skills, plugins, clients]) {
       model.dispose();
     }
   }

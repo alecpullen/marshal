@@ -441,13 +441,14 @@ class BridgeClient {
   Future<ProjectAutomations> projectAutomations(String project) => _objectOf(
     '/api/projects/settings',
     ProjectAutomations.fromJson,
-    query: {'project': project},
+    query: {'root': project},
   );
 
   /// GET /api/automations/review/drafts: the held reviews, newest first.
   Future<List<ReviewDraft>> reviewDrafts({String? project, String? status}) =>
-      _listOf(
+      _listIn(
         '/api/automations/review/drafts',
+        'drafts',
         ReviewDraft.fromJson,
         query: {'project': ?project, 'status': ?status},
       );
@@ -510,8 +511,9 @@ class BridgeClient {
       });
 
   /// GET /api/automations/ci/history: the fixer's runs, newest first.
-  Future<List<CIHistory>> ciHistory({String? project}) => _listOf(
+  Future<List<CIHistory>> ciHistory({String? project}) => _listIn(
     '/api/automations/ci/history',
+    'history',
     CIHistory.fromJson,
     query: {'project': ?project},
   );
@@ -1680,6 +1682,20 @@ class BridgeClient {
   }) async {
     final response = await _send(Request(path: path, query: query));
     final values = _decode(response) as List<dynamic>;
+    return [
+      for (final value in values) fromJson(value as Map<String, dynamic>),
+    ];
+  }
+
+  /// A list the bridge answers inside an object, under [key].
+  Future<List<T>> _listIn<T>(
+    String path,
+    String key,
+    T Function(Map<String, dynamic> json) fromJson, {
+    Map<String, String> query = const {},
+  }) async {
+    final response = await _send(Request(path: path, query: query));
+    final values = _object(response)[key] as List<dynamic>;
     return [
       for (final value in values) fromJson(value as Map<String, dynamic>),
     ];

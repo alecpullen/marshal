@@ -91,4 +91,42 @@ void main() {
       'value for studio',
     ], reason: 'a second dispose releases nothing');
   });
+
+  test('a project value waits for a project, then is kept', () {
+    final built = <String>[];
+    final disposed = <String>[];
+    final forProject = ForProject<String>((project) {
+      built.add(project);
+      return 'value for $project';
+    }, dispose: disposed.add);
+
+    expect(forProject.of(''), isNull);
+    expect(built, isEmpty, reason: 'nothing is built against no project');
+
+    expect(forProject.of('/home/u/alpha'), 'value for /home/u/alpha');
+    expect(
+      forProject.of('/home/u/beta'),
+      'value for /home/u/alpha',
+      reason: 'a new first project must not drop an open edit',
+    );
+    expect(forProject.of(''), 'value for /home/u/alpha');
+    expect(built, ['/home/u/alpha']);
+
+    forProject.dispose();
+    forProject.dispose();
+    expect(disposed, ['value for /home/u/alpha']);
+  });
+
+  test('a project value never built is not disposed', () {
+    final disposed = <String>[];
+    final forProject = ForProject<String>(
+      (project) => project,
+      dispose: disposed.add,
+    );
+    expect(forProject.of(''), isNull);
+
+    forProject.dispose();
+
+    expect(disposed, isEmpty);
+  });
 }

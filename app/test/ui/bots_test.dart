@@ -10,6 +10,9 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../model/support.dart';
 
+/// The one project the scripted bridge has registered.
+const _project = '/home/u/marshal';
+
 /// A transport that answers canned routes and records what was asked.
 class _Scripted implements Transport {
   _Scripted(this._replies);
@@ -20,6 +23,20 @@ class _Scripted implements Transport {
   @override
   Future<Response> send(Request request) async {
     requests.add(request);
+    // The bridge looks a settings document up by its `root` and refuses a
+    // request that names none, in these words (web/bridge/projects.go).
+    if (request.path == '/api/projects/settings' &&
+        request.query['root'] != _project) {
+      final root = request.query['root'] ?? '';
+      return Response(
+        status: 400,
+        body: jsonEncode({
+          'error':
+              'bridge: invalid project settings: $root is not a registered '
+              'project',
+        }),
+      );
+    }
     return _replies['${request.method} ${request.path}'] ??
         Response(status: 404, body: jsonEncode({'error': 'no canned route'}));
   }
@@ -94,11 +111,13 @@ void main() {
         ),
         'GET /api/automations/review/drafts': Response(
           status: 200,
-          body: jsonEncode([draftJson()]),
+          body: jsonEncode({
+            'drafts': [draftJson()],
+          }),
         ),
         'GET /api/automations/ci/history': Response(
           status: 200,
-          body: jsonEncode(historyJson()),
+          body: jsonEncode({'history': historyJson()}),
         ),
         'POST /api/automations/review/drafts/d-1/post': ?post,
         'POST /api/automations/review/drafts/d-1/send-to-author': ?send,
@@ -111,7 +130,7 @@ void main() {
   }) async {
     final model = BotsModel(
       BridgeClient(transport),
-      project: '/home/u/marshal',
+      project: _project,
       now: now,
       onWrote: onWrote,
     );
@@ -139,6 +158,26 @@ void main() {
     await tester.tap(find.text('Make the scan report a file it cannot read'));
     await tester.pumpAndSettle();
   }
+
+  test('the section reads its project from the bridge', () async {
+    final transport = transportFor();
+    final model = await modelFor(transport);
+
+    expect(model.error, isNull);
+    expect(model.items.map((bot) => bot.kind), BotKind.values);
+    expect(model.items.every((bot) => bot.enabled), isTrue);
+    expect(model.drafts.single.id, 'd-1');
+    expect(model.items.last.history.single.id, 'c-1');
+
+    Map<String, String> queryOf(String path) =>
+        transport.requests.singleWhere((request) => request.path == path).query;
+    expect(queryOf('/api/projects/settings'), {'root': _project});
+    expect(queryOf('/api/automations/review/drafts'), {
+      'project': _project,
+      'status': 'draft',
+    });
+    expect(queryOf('/api/automations/ci/history'), {'project': _project});
+  });
 
   testWidgets('post posts the draft', (tester) async {
     final transport = transportFor(

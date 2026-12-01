@@ -69,7 +69,15 @@ func (r SessionRouting) Empty() bool { return r.Profile == "" && len(r.Overrides
 func (c Config) ValidateSessionRouting(r SessionRouting) error {
 	if r.Profile != "" {
 		if _, ok := c.AgentProfiles[r.Profile]; !ok {
-			return fmt.Errorf("unknown profile %q", r.Profile)
+			// The implicit default profile is valid by name: it is what
+			// RoutingConfig synthesizes for Profile.Default.
+			named := false
+			if r.Profile == c.Profile.Default {
+				_, named = c.implicitDefaultProfile()
+			}
+			if !named {
+				return fmt.Errorf("unknown profile %q", r.Profile)
+			}
 		}
 	}
 	for role, preset := range r.Overrides {

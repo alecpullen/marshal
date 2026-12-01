@@ -19,10 +19,15 @@ import (
 // [agent_profiles] section is needed for the common single-model case.
 func (c Config) RoutingConfig() routing.Config {
 	if c.SessionRouting.Profile != "" {
-		// A session profile is used as configured: the active-preset
-		// synthesis below would replace its bindings.
-		c.Profile.Default = c.SessionRouting.Profile
-		c.Profile.ActivePreset = ""
+		if _, stored := c.AgentProfiles[c.SessionRouting.Profile]; c.SessionRouting.Profile != c.Profile.Default || stored {
+			// A session profile is used as configured: the active-preset
+			// synthesis below would replace its bindings.
+			c.Profile.Default = c.SessionRouting.Profile
+			c.Profile.ActivePreset = ""
+		}
+		// Otherwise the session names the implicit default profile: it is
+		// not stored, and it means what the active preset synthesizes, so
+		// the synthesis below is left to run.
 	}
 	contextBudgets := make(map[routing.AgentRole]routing.ContextBudget, len(c.Agents))
 	for role, agentCfg := range c.Agents {
@@ -75,6 +80,20 @@ func (c Config) RoutingConfig() routing.Config {
 		rc = rc.WithRoleOverride(role, preset)
 	}
 	return rc
+}
+
+// implicitDefaultProfile returns the profile RoutingConfig synthesizes for
+// Profile.Default, and whether there is one: the default is not stored in
+// AgentProfiles, and a preset for it can be determined.
+func (c Config) implicitDefaultProfile() (*routing.AgentProfile, bool) {
+	if _, stored := c.AgentProfiles[c.Profile.Default]; stored {
+		return nil, false
+	}
+	p := synthesizeSingleModelProfile(c, c.AgentProfiles)
+	if p == nil {
+		return nil, false
+	}
+	return p, true
 }
 
 // synthesizeSingleModelProfile builds a single-model profile binding every

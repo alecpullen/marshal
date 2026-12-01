@@ -50,5 +50,6 @@ F0 was executed directly from its spec and has no plan.
 | 18 | [Studio places polish](2026-11-18-studio-places-polish-plan.md) | 15, 16 |
 | 19 | [Studio navigation: search, Settings, kept preferences](2026-11-18-studio-navigation-plan.md) | 15, 16, 18 |
 | 20 | [Agent-first Studio](2026-11-21-agent-first-studio-plan.md) | Existing Studio navigation, fleet and thread surfaces |
+| 21 | [The factory takes work from the Studio](2026-12-01-factory-ready-plan.md) | PR 216; not run by the factory, which it repairs |
 
 The Svelte Studio is frozen, bug fixes only, from the start of plan 2.

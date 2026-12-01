@@ -13,9 +13,9 @@ Plans:
 | 2 | [Agents in Studio: Settings, the picker, the thread](plans/2026-12-01-ea-2-studio-plan.md) | approved 2026-12-01 | 1, and its live check |
 | 3 | [Install from the ACP registry](plans/2026-12-01-ea-3-registry-plan.md) | approved 2026-12-01 | 2 |
 | 4 | External agents as factory workers | to write, after the factory-ready plan's first real run | 2 |
-| 5 | [Plan first is a thread; the planner is retired](plans/2026-12-01-ea-5-plan-first-plan.md) | written, awaiting review | 2, and the factory-ready plan |
-| 6 | External agents in workspace containers | to write | 2 |
-| 7 | Mid-turn steering, and images in prompts | to write | 2 |
+| 5 | [Plan first is a thread; the planner is retired](plans/2026-12-01-ea-5-plan-first-plan.md) | approved 2026-12-01 | 2, and the factory-ready plan |
+| 6 | External agents in workspace containers | to write, after the live check | 2 |
+| 7 | Mid-turn steering, and images in prompts | to write, after the live check | 2 |
 
 Plans 3 to 7 do not depend on each other.
 

@@ -1,6 +1,6 @@
 # External agents plan 5: Plan first is a thread — implementation plan
 
-Date: 2026-12-01. Status: awaiting review.
+Date: 2026-12-01. Status: approved 2026-12-01.
 
 Base: `main` at `58ca1a9a`, with these applied first:
 

@@ -44,7 +44,8 @@ class AutomationsPlace extends StatefulWidget {
     required this.recipes,
     this.tab = 0,
     this.state,
-    this.counts = const {},
+    this.counts,
+    this.changes,
     this.onNew,
   });
 
@@ -59,10 +60,14 @@ class AutomationsPlace extends StatefulWidget {
   /// The state the shell knows, shown by the tab that is open.
   final StateKind? state;
 
-  /// How many entries each tab has, by tab index (F9 B4). A tab with no count
-  /// draws none, and so does a place the shell cannot count — the planned Bots
-  /// tab of a fleet with no project.
-  final Map<int, int?> counts;
+  /// How many entries each tab has, by tab index (F9 B4), read each time the
+  /// place draws. A tab with no count draws none, and so does a place the
+  /// shell cannot count — the planned Bots tab of a fleet with no project.
+  final Map<int, int?> Function()? counts;
+
+  /// What the counts and the tabs are read from: the place draws again when it
+  /// changes, so a section read after the place opened is counted.
+  final Listenable? changes;
 
   /// Starts one kind of automation from the place's one New (F9 B4): tab 1
   /// opens a schedule's form, tab 2 the watch form. A recipe is made by
@@ -86,6 +91,16 @@ class _AutomationsPlaceState extends State<AutomationsPlace> {
 
   @override
   Widget build(BuildContext context) {
+    final changes = widget.changes;
+    if (changes == null) return _place(context);
+    return AnimatedBuilder(
+      animation: changes,
+      builder: (context, _) => _place(context),
+    );
+  }
+
+  Widget _place(BuildContext context) {
+    final counts = widget.counts?.call() ?? const <int, int?>{};
     // Schedules (1) and Watches (2) each draw their own New in the page
     // header, so the place's one New (F9 B4) belongs only to the tabs that
     // have no create of their own: Bots and Recipes.
@@ -93,7 +108,7 @@ class _AutomationsPlaceState extends State<AutomationsPlace> {
     final tabs = AutomationsTabs(
       items: [
         for (var i = 0; i < _labels.length; i++)
-          TabItem(_labels[i], count: widget.counts[i]),
+          TabItem(_labels[i], count: counts[i]),
       ],
       index: _tab,
       onChanged: _select,

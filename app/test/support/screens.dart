@@ -577,18 +577,17 @@ WatchesModel _watchesFixture() => WatchesModel.fixture(
 /// review, and the CI fixer with one recent run.
 BotsModel _botsFixture() => BotsModel.fixture(
   [
-    Bot(
-      kind: BotKind.review,
-      enabled: true,
-      repoID: 'acme/widgets',
-      summary: '1 review waits for you',
-      facts: const [
-        ('State', 'On'),
-        ('Repository', 'acme/widgets'),
-        ('Reviews', 'labelled ready · drafts too'),
-        ('Posts on its own', 'No: every review waits for you'),
-      ],
-      drafts: const [
+    const Bot.review(
+      project: '/home/u/marshal',
+      settings: ReviewBotSettings(
+        enabled: true,
+        repoID: 'acme/widgets',
+        labels: ['ready'],
+        skipDrafts: false,
+        autoPost: true,
+        holdSeverities: ['blocking'],
+      ),
+      drafts: [
         ReviewDraft(
           id: 'd-1',
           repoID: 'acme/widgets',
@@ -612,17 +611,15 @@ BotsModel _botsFixture() => BotsModel.fixture(
         ),
       ],
     ),
-    Bot(
-      kind: BotKind.fixer,
-      enabled: true,
-      repoID: 'acme/widgets',
-      summary: '1 run lately',
-      facts: const [
-        ('State', 'On'),
-        ('Repository', 'acme/widgets'),
-        ('Watches', 'main, release/*'),
-        ('Sends a fix', 'As a pull request'),
-      ],
+    Bot.fixer(
+      project: '/home/u/marshal',
+      settings: const CIFixerSettings(
+        enabled: true,
+        repoID: 'acme/widgets',
+        branches: ['main', 'release/*'],
+        push: true,
+        pushBranches: ['release/*'],
+      ),
       history: const [
         CIHistory(
           id: 'c-1',
@@ -637,8 +634,18 @@ BotsModel _botsFixture() => BotsModel.fixture(
         ),
       ],
     ),
+    // A second project, whose bots were never set up.
+    const Bot.review(project: '/home/u/gadgets'),
+    Bot.fixer(project: '/home/u/gadgets'),
   ],
-  project: '/home/u/marshal',
+  repositories: const [
+    Repo(
+      id: 'acme/widgets',
+      url: 'https://example.com/acme/widgets.git',
+      ownerID: 'owner-1',
+      forge: 'github',
+    ),
+  ],
   now: shellNow,
 );
 
@@ -693,7 +700,7 @@ Widget _library({StateKind? state, int tab = 0}) {
         createdAt: '2026-11-17T03:00:00Z',
       ),
     ],
-    projects: const ['/home/u/marshal'],
+    projects: const [(root: '/home/u/marshal', id: '111986a217d85cb5')],
   );
   final memory = MemoryModel.fixture(
     const [

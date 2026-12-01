@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show Listenable, kIsWeb;
 
 import 'src/client/bridge_client.dart';
 import 'src/client/contract.g.dart';
@@ -519,6 +519,7 @@ class _Sections {
     _automations = PerHost<_Automations>(
       (host) => _Automations(
         _clientFor(host)!,
+        projects: _rootsOf(host),
         host: host,
         now: store.now,
         // A write in a section is a change the host's signals read: the
@@ -528,12 +529,7 @@ class _Sections {
       dispose: (models) => models.dispose(),
     );
     _library = PerHost<_Library>(
-      (host) => _Library(
-        _clientFor(host)!,
-        projects: [
-          for (final project in store.projects(host: host)) project.root,
-        ],
-      ),
+      (host) => _Library(_clientFor(host)!, projects: _grantProjectsOf(host)),
       dispose: (models) => models.dispose(),
     );
     _settings = PerHost<_Settings>(
@@ -548,6 +544,10 @@ class _Sections {
     // A host whose profile was removed is forgotten from all three (spec D9).
     hosts.addListener(_hostsChanged);
     _hostsChanged();
+    // The projects a section lists are the host's as the fleet knows it now:
+    // a place opened before the first read, and a project added while it is
+    // open, are both told here.
+    store.addListener(_projectsChanged);
   }
 
   final HostRegistry hosts;
@@ -581,6 +581,32 @@ class _Sections {
       ..addAll(listed);
   }
 
+  /// The fleet changed: the sections that list a host's projects are given the
+  /// ones it has now. A host whose place was never opened has none to give.
+  void _projectsChanged() {
+    for (final host in hosts.hosts) {
+      final name = host.name;
+      if (_automations.holds(name)) {
+        unawaited(_automations.of(name).bots.setProjects(_rootsOf(name)));
+      }
+      if (_library.holds(name)) {
+        _library.of(name).clients.setProjects(_grantProjectsOf(name));
+      }
+    }
+  }
+
+  List<String> _rootsOf(String host) => [
+    for (final project in store.projects(host: host)) project.root,
+  ];
+
+  /// The projects of [host] a grant can be keyed by: the bridge names each by
+  /// an id of its own, and one it has not minted yet cannot be granted.
+  List<GrantProject> _grantProjectsOf(String host) => [
+    for (final project in store.projects(host: host))
+      if (project.mcpProjectID case final id? when id.isNotEmpty)
+        (root: project.root, id: id),
+  ];
+
   /// The client that reaches [host], or null when this fleet no longer lists
   /// it: a host can go away between the shell's build and this call.
   BridgeClient? _clientFor(String host) {
@@ -603,9 +629,17 @@ class _Sections {
     final client = _clientFor(host);
     if (client == null) return null;
     final models = _automations.of(host);
-    final bots = models.bots.of(_projectFor(host));
+    final bots = models.bots;
     return AutomationsPlace(
-      bots: (tabs, state) => bots == null
+      // Each section is read after its place is drawn, so the tabs' counts
+      // follow the models rather than the fleet that drew them.
+      changes: Listenable.merge([
+        bots,
+        models.schedules,
+        models.watches,
+        models.recipes,
+      ]),
+      bots: (tabs, state) => bots.projects.isEmpty
           ? PlannedTab(
               name: 'Bots',
               note:
@@ -625,8 +659,8 @@ class _Sections {
       // Each tab says how many entries it holds, from the model that already
       // holds them (F9 B4). Bots counts the project's forge rows; a fleet with
       // no project draws the planned tab, which has nothing to count.
-      counts: {
-        0: bots?.items.length,
+      counts: () => {
+        0: bots.projects.isEmpty ? null : bots.items.length,
         1: models.schedules.items.length,
         2: models.watches.items.length,
         3: models.recipes.items.length,
@@ -719,37 +753,37 @@ class _Sections {
 class _Automations {
   _Automations(
     BridgeClient client, {
+    required List<String> projects,
     required String host,
     required DateTime now,
     void Function()? onWrote,
-  }) : bots = ForProject<BotsModel>((project) {
-         final model = BotsModel(
-           client,
-           project: project,
-           now: now,
-           onWrote: onWrote,
-         );
-         unawaited(model.load());
-         return model;
-       }, dispose: (model) => model.dispose()),
+  }) : bots = BotsModel(client, projects: projects, now: now, onWrote: onWrote),
        schedules = SchedulesModel(client),
        watches = WatchesModel(client, host: host, now: now, onWrote: onWrote),
        recipes = RecipesModel(client) {
-    for (final model in <SectionModel<Object>>[schedules, watches, recipes]) {
+    for (final model in <SectionModel<Object>>[
+      bots,
+      schedules,
+      watches,
+      recipes,
+    ]) {
       unawaited(model.load());
     }
   }
 
-  /// The bots are set per project, so they wait for the host to list one.
-  final ForProject<BotsModel> bots;
+  final BotsModel bots;
   final SchedulesModel schedules;
   final WatchesModel watches;
   final RecipesModel recipes;
 
   /// Disposes the four models this set built, and nothing that is not its own.
   void dispose() {
-    bots.dispose();
-    for (final model in <SectionModel<Object>>[schedules, watches, recipes]) {
+    for (final model in <SectionModel<Object>>[
+      bots,
+      schedules,
+      watches,
+      recipes,
+    ]) {
       model.dispose();
     }
   }
@@ -757,7 +791,7 @@ class _Automations {
 
 /// Library's four sections' models (F7 decision 5), read once.
 class _Library {
-  _Library(BridgeClient client, {required List<String> projects})
+  _Library(BridgeClient client, {required List<GrantProject> projects})
     : skills = SkillsModel(client, scope: 'global'),
       plugins = PluginsModel(client, scope: 'global'),
       clients = ClientsModel(client, projects: projects),

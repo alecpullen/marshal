@@ -30,6 +30,9 @@ class _Scripted implements Transport {
   Stream<String> lines(Request request) => const Stream.empty();
 }
 
+/// The id the bridge keys the project's grants by, which is not its root.
+const _projectID = '111986a217d85cb5';
+
 /// The Library sections (F7 decision 5): a skill is previewed before it is
 /// confirmed, a promotion is the person's approval, a client's token is shown
 /// once, and a grant is saved per project.
@@ -197,7 +200,7 @@ void main() {
     });
     final model = ClientsModel(
       BridgeClient(transport),
-      projects: const ['/home/u/marshal'],
+      projects: const [(root: '/home/u/marshal', id: _projectID)],
     );
     addTearDown(model.dispose);
     await model.load();
@@ -228,15 +231,16 @@ void main() {
   testWidgets('a grant is saved per project', (tester) async {
     Map<String, Object?> grantJson({bool read = false}) => {
       'clientId': 'c-1',
-      'projectId': '/home/u/marshal',
+      'projectId': _projectID,
       'grant': {
-        'projectId': '/home/u/marshal',
+        'projectId': _projectID,
         'read': read,
         'createDraft': false,
         'editDraft': false,
         'answerQuestion': false,
         'approveAndQueue': false,
-        'approvalAuthority': 'none',
+        // The bridge's own words for a grant nothing was ever saved for.
+        'approvalAuthority': '',
       },
       'version': 'v1',
     };
@@ -252,18 +256,18 @@ void main() {
           },
         ]),
       ),
-      'GET /api/clients/c-1/factory-grants/%2Fhome%2Fu%2Fmarshal': Response(
+      'GET /api/clients/c-1/factory-grants/111986a217d85cb5': Response(
         status: 200,
         body: jsonEncode(grantJson()),
       ),
-      'PUT /api/clients/c-1/factory-grants/%2Fhome%2Fu%2Fmarshal': Response(
+      'PUT /api/clients/c-1/factory-grants/111986a217d85cb5': Response(
         status: 200,
         body: jsonEncode(grantJson(read: true)),
       ),
     });
     final model = ClientsModel(
       BridgeClient(transport),
-      projects: const ['/home/u/marshal'],
+      projects: const [(root: '/home/u/marshal', id: _projectID)],
     );
     addTearDown(model.dispose);
     await model.load();
@@ -286,11 +290,44 @@ void main() {
     expect(writes, hasLength(1));
     expect(
       writes.single.path,
-      '/api/clients/c-1/factory-grants/%2Fhome%2Fu%2Fmarshal',
+      '/api/clients/c-1/factory-grants/111986a217d85cb5',
     );
     final body = writes.single.body! as PutGrantRequest;
     expect(body.version, 'v1');
     expect(body.grant.read, isTrue);
+    expect(
+      (jsonDecode(jsonEncode(body)) as Map)['grant']['approvalAuthority'],
+      'none',
+      reason: 'the bridge refuses an authority it does not know',
+    );
     expect(find.textContaining('Saved for /home/u/marshal'), findsOneWidget);
+  });
+
+  testWidgets('a project that arrives late is listed in an open client', (
+    tester,
+  ) async {
+    final model = ClientsModel.fixture(const [
+      MCPClient(
+        id: 'c-1',
+        name: 'editor',
+        ownerID: 'owner-1',
+        createdAt: '2026-11-17T03:00:00Z',
+      ),
+    ]);
+    addTearDown(model.dispose);
+    await model.load();
+    await pump(tester, McpTab(model: model));
+    await tester.tap(find.text('editor'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('nothing to grant yet'), findsOneWidget);
+
+    var told = 0;
+    model.addListener(() => told++);
+    model.setProjects(const [(root: '/home/u/marshal', id: _projectID)]);
+    await tester.pumpAndSettle();
+    expect(find.text('/home/u/marshal'), findsOneWidget);
+
+    model.setProjects(const [(root: '/home/u/marshal', id: _projectID)]);
+    expect(told, 1, reason: 'the same list is not a change');
   });
 }

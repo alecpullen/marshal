@@ -5,6 +5,7 @@ import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/bots_model.dart';
 import 'package:marshal_app/src/model/inbox_model.dart' as inbox;
+import 'package:marshal_app/src/model/section_model.dart' show SaveState;
 import 'package:marshal_app/src/ui/automations/bots_tab.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -20,23 +21,71 @@ class _Scripted implements Transport {
   final Map<String, Response> _replies;
   final requests = <Request>[];
 
-  @override
-  Future<Response> send(Request request) async {
-    requests.add(request);
-    // The bridge looks a settings document up by its `root` and refuses a
-    // request that names none, in these words (web/bridge/projects.go).
-    if (request.path == '/api/projects/settings' &&
-        request.query['root'] != _project) {
-      final root = request.query['root'] ?? '';
-      return Response(
-        status: 400,
-        body: jsonEncode({
+  /// Every registered project's settings document, by root, and how many
+  /// times each was written: the version its ETag names.
+  final documents = <String, Map<String, dynamic>>{};
+  final _versions = <String, int>{};
+
+  /// Runs before a settings read is answered, once: how a test changes the
+  /// fleet while a read is in flight.
+  Future<void> Function()? beforeSettings;
+
+  List<Request> get writes => [
+    for (final request in requests)
+      if (request.method == 'PUT') request,
+  ];
+
+  /// Another client's write: the document, and a version nobody here has read.
+  void writeElsewhere(String root, Map<String, dynamic> document) {
+    documents[root] = document;
+    _versions[root] = (_versions[root] ?? 0) + 1;
+  }
+
+  String _tag(String root) => '"${_versions[root] ?? 0}"';
+
+  /// The settings routes, as web/bridge/projects.go answers them: a document
+  /// is looked up by its `root`, a write is conditional on the ETag it was
+  /// read with, and a root that names no project is refused in these words.
+  Future<Response> _settings(Request request) async {
+    final hook = beforeSettings;
+    beforeSettings = null;
+    await hook?.call();
+    final root = request.query['root'] ?? '';
+    if (!documents.containsKey(root)) {
+      throw BridgeFailure(
+        400,
+        jsonEncode({
           'error':
               'bridge: invalid project settings: $root is not a registered '
               'project',
         }),
       );
     }
+    if (request.method == 'PUT') {
+      if (request.headers['If-Match'] != _tag(root)) {
+        throw BridgeFailure(
+          412,
+          jsonEncode({
+            'error': 'project settings changed since the If-Match ETag',
+          }),
+        );
+      }
+      writeElsewhere(
+        root,
+        jsonDecode(jsonEncode(request.body)) as Map<String, dynamic>,
+      );
+    }
+    return Response(
+      status: 200,
+      headers: {'etag': _tag(root)},
+      body: jsonEncode(documents[root]),
+    );
+  }
+
+  @override
+  Future<Response> send(Request request) async {
+    requests.add(request);
+    if (request.path == '/api/projects/settings') return _settings(request);
     return _replies['${request.method} ${request.path}'] ??
         Response(status: 404, body: jsonEncode({'error': 'no canned route'}));
   }
@@ -72,7 +121,22 @@ void main() {
     'createdAt': '2026-11-17T03:00:00Z',
   };
 
-  Map<String, Object?> settingsJson() => {
+  /// Two repositories a bot can act on, and one that names no forge.
+  List<Object?> reposJson() => [
+    for (final (id, forge) in const [
+      ('acme/widgets', 'github'),
+      ('acme/gadgets', 'gitea'),
+      ('plain', null),
+    ])
+      {
+        'id': id,
+        'url': 'https://example.com/$id.git',
+        'ownerId': 'owner-1',
+        'forge': ?forge,
+      },
+  ];
+
+  Map<String, dynamic> settingsJson() => {
     'automations': {
       'reviewBot': {
         'enabled': true,
@@ -105,10 +169,7 @@ void main() {
 
   _Scripted transportFor({Response? post, Response? send, Response? discard}) =>
       _Scripted({
-        'GET /api/projects/settings': Response(
-          status: 200,
-          body: jsonEncode(settingsJson()),
-        ),
+        'GET /api/repos': Response(status: 200, body: jsonEncode(reposJson())),
         'GET /api/automations/review/drafts': Response(
           status: 200,
           body: jsonEncode({
@@ -122,15 +183,16 @@ void main() {
         'POST /api/automations/review/drafts/d-1/post': ?post,
         'POST /api/automations/review/drafts/d-1/send-to-author': ?send,
         'POST /api/automations/review/drafts/d-1/discard': ?discard,
-      });
+      })..documents[_project] = settingsJson();
 
   Future<BotsModel> modelFor(
     _Scripted transport, {
     void Function()? onWrote,
+    List<String> projects = const [_project],
   }) async {
     final model = BotsModel(
       BridgeClient(transport),
-      project: _project,
+      projects: projects,
       now: now,
       onWrote: onWrote,
     );
@@ -264,10 +326,15 @@ void main() {
       find.textContaining('never deletes, skips or disables a test'),
       findsOneWidget,
     );
-    // The rule is text, not a setting: no field stands in for it, and the
-    // automatic-fixing switch is a planned row.
-    expect(find.byType(Field), findsNothing);
-    expect(find.text('Automatic fixing'), findsOneWidget);
+    // The rule is text, not a setting: no row or field of the form names it.
+    for (final rows in tester.widgetList<Rows>(find.byType(Rows))) {
+      for (final item in rows.rows) {
+        expect(item.name, isNot(contains('test')));
+      }
+    }
+    for (final field in tester.widgetList<Field>(find.byType(Field))) {
+      expect(field.label, isNot(contains('test')));
+    }
   });
 
   test('posting a draft reports the write', () async {
@@ -334,6 +401,317 @@ void main() {
     expect(
       ask.actions.map((action) => action.label),
       containsAll(['Post', 'Send to the author’s agent', 'Discard']),
+    );
+  });
+
+  const other = '/home/u/gadgets';
+
+  testWidgets('every project’s bots are listed under its name', (tester) async {
+    final transport = transportFor()..documents[other] = {'intake': {}};
+    final model = await modelFor(transport, projects: [_project, other]);
+    await pump(tester, model);
+
+    expect(model.items, hasLength(4));
+    expect(
+      [
+        for (final label in tester.widgetList<Label>(find.byType(Label)))
+          label.text,
+      ],
+      ['marshal', 'gadgets'],
+    );
+    expect(model.items.first.enabled, isTrue);
+    expect(model.items.last.enabled, isFalse);
+  });
+
+  test('two projects of one name are told apart by their roots', () async {
+    const twin = '/srv/marshal';
+    final transport = transportFor()..documents[twin] = {'intake': {}};
+    final model = await modelFor(
+      transport,
+      projects: [
+        _project,
+        twin,
+        other,
+      ].where(transport.documents.containsKey).toList(),
+    );
+
+    expect(model.projectLabel(_project), _project);
+    expect(model.projectLabel(twin), twin);
+  });
+
+  test('a project that arrives late is read', () async {
+    final transport = transportFor();
+    final model = await modelFor(transport, projects: const []);
+    expect(model.items, isEmpty);
+    expect(
+      transport.requests,
+      isEmpty,
+      reason: 'nothing is asked of no project',
+    );
+
+    await model.setProjects(const [_project]);
+    expect(model.items, hasLength(2));
+
+    final asked = transport.requests.length;
+    await model.setProjects(const [_project]);
+    expect(
+      transport.requests,
+      hasLength(asked),
+      reason: 'the list is the same',
+    );
+  });
+
+  test('projects that change during a read are read again', () async {
+    final transport = transportFor()..documents[other] = {'intake': {}};
+    final model = BotsModel(
+      BridgeClient(transport),
+      projects: const [_project],
+      now: now,
+    );
+    addTearDown(model.dispose);
+    transport.beforeSettings = () => model.setProjects(const [other]);
+
+    await model.load();
+
+    expect({for (final bot in model.items) bot.project}, {other});
+  });
+
+  test('a project removed during a read is not a failure', () async {
+    final transport = transportFor()..documents[other] = {'intake': {}};
+    final model = BotsModel(
+      BridgeClient(transport),
+      projects: const [_project, other],
+      now: now,
+    );
+    addTearDown(model.dispose);
+    transport.beforeSettings = () async {
+      transport.documents.remove(other);
+      await model.setProjects(const [_project]);
+    };
+
+    await model.load();
+
+    expect(model.error, isNull);
+    expect({for (final bot in model.items) bot.project}, {_project});
+  });
+
+  test('a save changes the bot’s own key and nothing else', () async {
+    final transport = transportFor();
+    final document = jsonDecode(
+      jsonEncode({
+        ...settingsJson(),
+        'workspace': 'go',
+        'aKeyThisBuildDoesNotKnow': {'kept': true},
+      }),
+    ) as Map<String, dynamic>;
+    ((document['automations'] as Map)['reviewBot'] as Map).addAll(
+      <String, dynamic>{
+        'labels': ['ready'],
+        'routing': {'main': 'local'},
+        'aBotKeyThisBuildDoesNotKnow': 7,
+      },
+    );
+    transport.documents[_project] = document;
+    final model = await modelFor(transport);
+
+    final bot = model.items.first;
+    model.edit(bot);
+    model.change(bot.change(autoPost: true, labels: const []));
+    await model.save();
+
+    expect(model.saveState, SaveState.clean);
+    final stored = transport.documents[_project]!;
+    expect(stored['workspace'], 'go');
+    expect(stored['aKeyThisBuildDoesNotKnow'], {'kept': true});
+    final automations = stored['automations'] as Map;
+    expect(
+      automations['ciFixer'],
+      (settingsJson()['automations'] as Map)['ciFixer'],
+    );
+    final review = automations['reviewBot'] as Map;
+    expect(review['autoPost'], isTrue);
+    expect(review['routing'], {'main': 'local'});
+    expect(review['aBotKeyThisBuildDoesNotKnow'], 7);
+    expect(review['labels'], isEmpty, reason: 'an emptied list is written');
+    expect(model.items.first.review.autoPost, isTrue);
+    expect(model.items.first.drafts, hasLength(1), reason: 'the work is kept');
+  });
+
+  test('a second save names the version the first one left', () async {
+    final transport = transportFor();
+    final model = await modelFor(transport);
+    for (final bot in model.items) {
+      model.edit(bot);
+      model.change(bot.change(enabled: false));
+      await model.save();
+      expect(model.saveState, SaveState.clean);
+    }
+    final automations = transport.documents[_project]!['automations'] as Map;
+    expect((automations['reviewBot'] as Map)['enabled'], isFalse);
+    expect((automations['ciFixer'] as Map)['enabled'], isFalse);
+  });
+
+  test(
+    'a save over a change made elsewhere is stale and loses nothing',
+    () async {
+      final transport = transportFor();
+      final model = await modelFor(transport);
+      final bot = model.items.first;
+      model.edit(bot);
+      model.change(bot.change(skipDrafts: false));
+      transport.writeElsewhere(_project, {
+        ...settingsJson(),
+        'workspace': 'node',
+      });
+
+      await model.save();
+      expect(model.saveState, SaveState.stale);
+      expect(transport.documents[_project]!['workspace'], 'node');
+
+      await model.reloadAfterStale();
+      await model.save();
+      expect(model.saveState, SaveState.clean);
+      final stored = transport.documents[_project]!;
+      expect(stored['workspace'], 'node', reason: 'the other change survives');
+      expect(
+        ((stored['automations'] as Map)['reviewBot'] as Map)['skipDrafts'],
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'a save does not bring back a draft discarded while it was edited',
+    () async {
+      final transport = transportFor(
+        discard: const Response(status: 200, body: '{}'),
+      );
+      final model = await modelFor(transport);
+      final bot = model.items.first;
+      model.edit(bot);
+      model.change(bot.change(skipDrafts: false));
+      await model.discardDraft(bot.drafts.single);
+      await model.save();
+
+      expect(model.drafts, isEmpty);
+    },
+  );
+
+  for (final (what, edit, words) in <(String, Bot Function(Bot), String)>[
+    ('no repository', (bot) => bot.change(repoID: ''), 'Choose a repository'),
+    (
+      'no branch',
+      (bot) => bot.change(branches: const []),
+      'at least one branch',
+    ),
+    ('nowhere to push', (bot) => bot.change(push: true), 'pushed straight to'),
+    ('a word for minutes', (bot) => bot.change(minutes: 'ten'), 'minutes'),
+    ('a word for dollars', (bot) => bot.change(spend: 'lots'), 'dollars'),
+    ('endless dollars', (bot) => bot.change(spend: 'Infinity'), 'dollars'),
+  ]) {
+    test('a fixer with $what is refused and not sent', () async {
+      final transport = transportFor();
+      final model = await modelFor(transport);
+      final bot = model.items.last;
+      model.edit(bot);
+      model.change(edit(bot));
+      await model.save();
+
+      expect(model.saveState, SaveState.failed);
+      expect(model.saveError, contains(words));
+      expect(transport.writes, isEmpty);
+    });
+  }
+
+  test('the fixer’s limits are written, and cleared', () async {
+    final transport = transportFor();
+    final model = await modelFor(transport);
+    Map<dynamic, dynamic> stored() =>
+        (transport.documents[_project]!['automations'] as Map)['ciFixer']
+            as Map;
+
+    model.edit(model.items.last);
+    model.change(model.items.last.change(minutes: '30', spend: '2.5'));
+    await model.save();
+    expect((stored()['maxMinutes'], stored()['maxUsd']), (30, 2.5));
+    expect((model.items.last.minutes, model.items.last.spend), ('30', '2.5'));
+
+    model.edit(model.items.last);
+    model.change(model.items.last.change(minutes: '', spend: ''));
+    await model.save();
+    expect((stored()['maxMinutes'], stored()['maxUsd']), (0, 0));
+  });
+
+  testWidgets('a bot is turned on from its detail', (tester) async {
+    final transport = transportFor();
+    transport.documents[_project] = {
+      'intake': {'repoId': 'acme/gadgets'},
+    };
+    final model = await modelFor(transport);
+    await pump(tester, model);
+
+    await tester.tap(find.text('The review bot'));
+    await tester.pumpAndSettle();
+    expect(find.text('The review bot · marshal'), findsOneWidget);
+    expect(find.text('Choose a repository'), findsOneWidget);
+    await tester.tap(find.text('Review pull requests'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('acme/gadgets'),
+      findsOneWidget,
+      reason: 'the repository its issues come from is offered before a save',
+    );
+    expect(transport.writes, isEmpty, reason: 'nothing is sent before Save');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    final review =
+        (transport.documents[_project]!['automations'] as Map)['reviewBot']
+            as Map;
+    expect((review['enabled'], review['repoId']), (true, 'acme/gadgets'));
+    expect(find.text('1 review waits for you'), findsOneWidget);
+  });
+
+  testWidgets('only a repository that names its forge is offered', (
+    tester,
+  ) async {
+    final model = await modelFor(transportFor());
+    await pump(tester, model);
+    await tester.tap(find.text('The review bot'));
+    await tester.pumpAndSettle();
+
+    final menu = tester.widget<Menu>(find.byType(Menu));
+    expect(
+      [for (final choice in menu.choices) choice.name],
+      ['acme/widgets', 'acme/gadgets'],
+    );
+  });
+
+  testWidgets('automatic fixing is set in the fixer’s detail', (tester) async {
+    final transport = transportFor();
+    final model = await modelFor(transport);
+    await pump(tester, model);
+    await tester.tap(find.text('The CI fixer'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Automatic fixing'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Save'));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    final automations = transport.documents[_project]!['automations'] as Map;
+    expect(automations['autoFix'], isTrue);
+  });
+
+  test('two projects on one repository are said to be rivals', () async {
+    final transport = transportFor()..documents[other] = settingsJson();
+    final model = await modelFor(transport, projects: [_project, other]);
+
+    expect(model.rivalOf(model.items.first), other);
+    expect(model.rivalOf(model.items.first.change(enabled: false)), isNull);
+    expect(
+      model.rivalOf(model.items.first.change(repoID: 'acme/gadgets')),
+      isNull,
     );
   });
 }

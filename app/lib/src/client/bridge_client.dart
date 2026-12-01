@@ -436,13 +436,31 @@ class BridgeClient {
 
   // Bots: the review bot and the CI fixer (F7).
 
-  /// GET /api/projects/settings?project=…: the part of the project's settings
-  /// the Automations screens read.
-  Future<ProjectAutomations> projectAutomations(String project) => _objectOf(
-    '/api/projects/settings',
-    ProjectAutomations.fromJson,
-    query: {'root': project},
-  );
+  /// GET /api/projects/settings?root=…: the project's settings document as the
+  /// bridge sent it, with the ETag a write of it names.
+  Future<ProjectDocument> projectDocument(String root) async {
+    final response = await _readSettings(root);
+    return ProjectDocument(_object(response), etag: _etagOf(response));
+  }
+
+  /// PUT /api/projects/settings?root=…: the whole document, written over the
+  /// version [document] was read as. A version that moved since is refused
+  /// with 412, changing nothing. The answer is the document as stored.
+  Future<ProjectDocument> putProjectDocument(
+    String root,
+    ProjectDocument document,
+  ) async {
+    final response = await _send(
+      Request(
+        method: 'PUT',
+        path: '/api/projects/settings',
+        query: {'root': root},
+        body: document.json,
+        headers: {'If-Match': ?document.etag},
+      ),
+    );
+    return ProjectDocument(_object(response), etag: _etagOf(response));
+  }
 
   /// GET /api/automations/review/drafts: the held reviews, newest first.
   Future<List<ReviewDraft>> reviewDrafts({String? project, String? status}) =>
@@ -1716,6 +1734,50 @@ class BridgeClient {
   }) async {
     await _send(Request(method: 'PUT', path: path, query: query, body: body));
   }
+}
+
+/// One project's settings document as the bridge sent it, and the ETag that
+/// names that version.
+///
+/// It keeps the document's own JSON rather than a typed copy: the settings
+/// route replaces the document whole, and a host may run a newer bridge than
+/// this Studio was built with, so a key this build does not know must be
+/// written back as it was read.
+class ProjectDocument {
+  const ProjectDocument(this.json, {this.etag});
+
+  final Map<String, dynamic> json;
+  final String? etag;
+
+  /// The project's forge automations, or null when it has none.
+  Automations? get automations => ProjectAutomations.fromJson(json).automations;
+
+  /// The repository the project's issues come from, or empty.
+  String get intakeRepoID {
+    final intake = json['intake'];
+    final id = intake is Map<String, dynamic> ? intake['repoId'] : null;
+    return id is String ? id : '';
+  }
+
+  /// This document with some keys of one automation changed, under the same
+  /// version: every other key, at every level, is as it was read.
+  ProjectDocument withAutomation(String name, Map<String, dynamic> changed) {
+    final automations = _keys(json['automations']);
+    return _withAutomations({
+      ...automations,
+      name: {..._keys(automations[name]), ...changed},
+    });
+  }
+
+  /// This document with automatic fixing set, under the same version.
+  ProjectDocument withAutoFix(bool on) =>
+      _withAutomations({..._keys(json['automations']), 'autoFix': on});
+
+  ProjectDocument _withAutomations(Map<String, dynamic> automations) =>
+      ProjectDocument({...json, 'automations': automations}, etag: etag);
+
+  static Map<String, dynamic> _keys(Object? value) =>
+      value is Map<String, dynamic> ? value : const {};
 }
 
 /// One settings document and the ETag that names exactly it (F6 decision 12).

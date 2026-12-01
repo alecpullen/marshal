@@ -4,7 +4,7 @@ Date: 2026-12-01. Status: approved 2026-12-01. Amended the same day with
 `program` and `program_env`, for the user's decision that Claude Code stays
 unmodified and is signed in to by its user (D8). Amended again and
 approved, with task 7: D5's first gate would have refused almost every project.
-Amended a third time, **awaiting review**, for agents other than Claude: modes
+Amended a third time and approved, for agents other than Claude: modes
 given as config options, and Ask needs a mode (task 3 and task 8).
 
 Base: `main` at `f253e166`.

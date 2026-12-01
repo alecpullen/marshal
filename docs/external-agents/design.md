@@ -10,7 +10,7 @@ Plans:
 | # | Plan | Status | Needs |
 |---|---|---|---|
 | 1 | [An external agent runs a Marshal session](plans/2026-12-01-ea-1-engine-plan.md) | approved 2026-12-01 | — |
-| 2 | [Agents in Studio: Settings, the picker, the thread](plans/2026-12-01-ea-2-studio-plan.md) | written, awaiting review | 1, and its live check |
+| 2 | [Agents in Studio: Settings, the picker, the thread](plans/2026-12-01-ea-2-studio-plan.md) | approved 2026-12-01 | 1, and its live check |
 | 3 | Install from the ACP registry | to write | 2 |
 | 4 | External agents as factory workers | to write | 2 |
 | 5 | Plan first is a thread; the planner is retired | to write | 2 |

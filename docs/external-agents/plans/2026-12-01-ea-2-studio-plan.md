@@ -1,6 +1,6 @@
 # External agents plan 2: agents in Studio — implementation plan
 
-Date: 2026-12-01. Status: awaiting review.
+Date: 2026-12-01. Status: approved 2026-12-01.
 
 Base: `main` at `58ca1a9a`, with [plan 1](2026-12-01-ea-1-engine-plan.md) applied
 first, **and its live check run**. Steps name plan 1's code by the functions its

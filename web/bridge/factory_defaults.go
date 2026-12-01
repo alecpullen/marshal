@@ -42,6 +42,11 @@ import (
 // The retry path never calls this function: a retry replacement is an
 // explicit, operator-authored configuration and is taken as written.
 func (a *factoryAPI) factoryResolveDefaults(req FactoryCreate) (FactoryCreate, error) {
+	// A route the request wrote as JSON null states no route, so it inherits
+	// exactly as an omitted one does. req is a copy, so the request the
+	// journal hashed for a replay keeps its own bytes.
+	req.Config.ImplementerRouting = factoryUnsetRoute(req.Config.ImplementerRouting)
+	req.Config.ReviewerRouting = factoryUnsetRoute(req.Config.ReviewerRouting)
 	if a == nil || a.fleet == nil || a.fleet.ws == nil {
 		return req, nil
 	}

@@ -11,7 +11,7 @@ Plans:
 |---|---|---|---|
 | 1 | [An external agent runs a Marshal session](plans/2026-12-01-ea-1-engine-plan.md) | approved 2026-12-01 | — |
 | 2 | [Agents in Studio: Settings, the picker, the thread](plans/2026-12-01-ea-2-studio-plan.md) | approved 2026-12-01 | 1, and its live check |
-| 3 | Install from the ACP registry | to write | 2 |
+| 3 | [Install from the ACP registry](plans/2026-12-01-ea-3-registry-plan.md) | written, awaiting review | 2 |
 | 4 | External agents as factory workers | to write | 2 |
 | 5 | Plan first is a thread; the planner is retired | to write | 2 |
 | 6 | External agents in workspace containers | to write | 2 |
@@ -299,16 +299,10 @@ question, and that only a person's own start uses an external agent.
 
 ### Plan 3 — Install from the registry
 
-- The Claude entry is shown with instructions and is never installed (D8). Any
-  entry whose archive carries another vendor's program gets the same treatment.
-- The daemon's machine fetches the registry and caches it; the browser does not.
-- Only `binary` entries with a `sha256` install in the first release. An `npx` or
-  `uvx` entry is shown with the command to run by hand, because it resolves code
-  at every start.
-- A download goes to a staging directory, is checked before it is unpacked, and
-  moves into `<data dir>/agents/<id>/<version>/`. Archives with absolute or
-  escaping paths are refused.
-- Versions are pinned. An update is offered, never applied by itself.
+[Written](plans/2026-12-01-ea-3-registry-plan.md). It settled that only a binary with
+a checksum installs, that Claude and any archive that carries `claude` do not, that
+nothing is fetched until a person asks, that a person confirms one exact version,
+address and checksum, and that the previous version is kept.
 
 ### Plan 4 — Factory workers
 

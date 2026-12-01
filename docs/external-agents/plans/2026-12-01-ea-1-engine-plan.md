@@ -2,8 +2,10 @@
 
 Date: 2026-12-01. Status: approved 2026-12-01. Amended the same day with
 `program` and `program_env`, for the user's decision that Claude Code stays
-unmodified and is signed in to by its user (D8). Amended again, **awaiting
-review**, with task 7: D5's approved gate would have refused almost every project.
+unmodified and is signed in to by its user (D8). Amended again and
+approved, with task 7: D5's first gate would have refused almost every project.
+Amended a third time, **awaiting review**, for agents other than Claude: modes
+given as config options, and Ask needs a mode (task 3 and task 8).
 
 Base: `main` at `f253e166`.
 
@@ -86,6 +88,17 @@ follows a plan. "As `X` does" means `X` exists and is the model to copy.
   for an operation whose target Marshal cannot see. `writesOutsideWorkspace`
   (`:188`) treats a target of `ShellScopeUnknown` as outside, which requires
   System; task 5 uses that.
+- **Two ways of giving modes.** An agent offers its modes in `session/new`'s
+  `modes`, set by `session/set_mode`, or as a select in `configOptions`, set by
+  `session/set_config_option`, or both. Run on 2026-12-01: Gemini CLI 0.43.0
+  answers `modes` (`default`, `autoEdit`, `yolo`, `plan`). OpenCode 1.18.18 answers
+  no `modes`, and a config option `mode` (`build`, `plan`) that
+  `session/set_config_option` changes, refusing an unknown value. The Claude
+  adapter answers both. The schema says an option's `category` must not be needed
+  for correctness, so the option is found by its id first.
+- **An agent may not ask.** Nothing in ACP makes an agent request permission.
+  OpenCode's default mode is `build`. An agent left in its own mode in Ask could
+  write without Marshal hearing of it, so Ask requires a mode (task 8).
 - **Session state rows.** `session_state` holds key/value rows per session, as
   `SaveTodos` (`internal/db/todos.go:21`) uses. No schema change is needed.
 - **Resuming.** `startRuntime` takes `WithExistingSession` and reads the stored
@@ -190,7 +203,25 @@ type sessionResult struct {
 		CurrentModeID  string
 		AvailableModes []struct{ ID, Name string }
 	}
+	ConfigOptions []configOption
 }
+
+// configOption is one select the agent offers. Grouped options are flattened.
+type configOption struct {
+	ID, Category, Current string
+	Options               []struct{ Value, Name string }
+}
+
+// modeSet is how a session's mode is read and set, whichever way it is given.
+type modeSet struct {
+	Current  string
+	Modes    []struct{ ID, Name string }
+	ConfigID string // "" sets with session/set_mode
+}
+
+// modesOf prefers a config option named "mode", then the only option of category
+// "mode", then modes. An agent with none has an empty set.
+func modesOf(r sessionResult) modeSet
 
 // authRequiredCode is the JSON-RPC code ACP gives a call that needs sign-in.
 const authRequiredCode = -32000
@@ -325,6 +356,7 @@ func (p *permits) elicitation(ctx context.Context, raw json.RawMessage) (any, er
 // Agent is a scripted ACP agent over an in-memory connection.
 type Agent struct {
 	Modes       []string
+	ModeOption  bool // offers Modes as a config option instead
 	LoadSession bool
 	NeedsSignIn bool
 	// Turn runs one prompt; it sends updates and requests through the Turn.
@@ -545,7 +577,9 @@ its mode, prompt it and cancel it.
      `mcpServers` array, always sent.
    - `loadSession(ctx, id, cwd)`: `session/load`. While it runs, updates are
      discarded: they replay what the session already holds.
-   - `setMode(ctx, id, mode)`: `session/set_mode`.
+   - `setMode(ctx, id, set, mode)`: `session/set_config_option` with `configId` and
+     `value` when the set has a `ConfigID`, else `session/set_mode`. For the former,
+     the answer's options must show the mode as current, or it failed.
    - `prompt(ctx, id, text) (stopReason string, err error)`: one text block.
    - `cancel(id)`: the `session/cancel` notification.
    Each call has a context from its caller. `initialize`, `newSession`,
@@ -568,6 +602,10 @@ its mode, prompt it and cancel it.
    - `TestInitializeDeclaresOnlyFormElicitation`
    - `TestAnotherProtocolVersionIsRefused`
    - `TestNewSessionSendsAnEmptyServerList`
+   - `TestModesComeFromAConfigOption`, `TestModesComeFromModes`,
+     `TestAModeOptionIsFoundByItsIDBeforeItsCategory`,
+     `TestTwoOptionsOfCategoryModeAreNotGuessedBetween`,
+     `TestAConfigOptionThatDidNotChangeFailed`
    - `TestLoadDiscardsTheReplay`
    - `TestSignInIsItsOwnError`
    - `TestAnUnknownRequestIsMethodNotFound`
@@ -598,8 +636,8 @@ and a final answer in the session.
      `SetTurnContextWindow(size)`, each when positive.
    - `session_info_update`: `State.SetTitleIfNotManual(title)` when it carries
      one.
-   - `current_mode_update`: a changed mode the engine did not ask for is kept, for
-     task 8.
+   - `current_mode_update`, and `config_option_update` with a changed mode: a mode
+     the engine did not ask for is kept, for task 8.
    - anything else is ignored. A value that does not decode is dropped with a
      debug log; it never fails the turn.
 2. **Steps.** A step opens at the first text, thought or tool call when none is
@@ -891,9 +929,11 @@ about every way one can end.
      agent knows.
      The stored session id is dropped before anything else.
    - The binding is saved as soon as a session id is known, before the prompt.
-3. **Mode.** The session's interaction mode chooses `AskMode` or `ActMode`. An
-   empty one sets nothing. One that the agent does not offer is `ErrMode`:
-   `<title> has no mode "x" (it offers a, b)`. `session/set_mode` is sent when
+3. **Mode.** The session's interaction mode chooses `AskMode` or `ActMode`.
+   An empty `ActMode` sets nothing. **An empty `AskMode` refuses a turn in Ask**,
+   before the prompt: `<title> has no mode set for asking first. Set one, or switch
+   to Act.` (`ErrMode`). One that the agent does not offer is `ErrMode`:
+   `<title> has no mode "x" (it offers a, b)`. It is set when
    the current mode differs, and when the agent changed its own mode since.
    A failed set is `ErrMode`, and no prompt is sent.
 4. **How a turn ends:**
@@ -933,6 +973,9 @@ about every way one can end.
    - `TestAnAgentWithoutItsProgramIsNotDialed`
    - `TestAnUnconfiguredAgentIsRefused`
    - `TestTheModeFollowsTheSession`: Ask, then Act.
+   - `TestAskNeedsAMode`: no `ask_mode`, and no prompt was sent.
+   - `TestActNeedsNoMode`
+   - `TestAModeGivenAsAConfigOptionIsSet`
    - `TestAMissingModeSendsNoPrompt`
    - `TestAModeTheAgentChangedIsSetAgain`
    - `TestACancelWaitsForTheAgent`
@@ -1071,8 +1114,7 @@ configure an agent by hand.
    (`label = "Claude Agent"`, `command = "claude-agent-acp"`, `program = "claude"`,
    `program_env = "CLAUDE_CODE_EXECUTABLE"`, `ask_mode` and `act_mode` both
    `"default"`) and one for OpenCode (`command = "opencode"`,
-   `args = ["acp"]`, and no modes: what it offers was not read, and the live check
-   or plan 2's test names them); `marshal agents allow`; what D4 does and
+   `args = ["acp"]`, `ask_mode = "plan"`, `act_mode = "build"`); `marshal agents allow`; what D4 does and
    does not protect; what D7 passes; D8's sign-in rule; and how to undo each.
 4. `claude-acp-worker-design.md`: under its status line, one sentence saying that
    [docs/external-agents/design.md](../design.md) supersedes its worker boundary
@@ -1120,12 +1162,17 @@ it saw. **The executor writes it and does not run it. The user does.**
    MARSHAL_EXTAGENT_LIVE=1 MARSHAL_EXTAGENT_COMMAND=/path/to/claude-agent-acp \
      MARSHAL_EXTAGENT_PROGRAM=claude \
      MARSHAL_EXTAGENT_PROGRAM_ENV=CLAUDE_CODE_EXECUTABLE \
+     MARSHAL_EXTAGENT_ASK_MODE=default MARSHAL_EXTAGENT_ACT_MODE=default \
      CGO_ENABLED=1 go test -tags integration ./internal/extagent -run TestLiveAgent -v -count=1
    ```
 
+   the same for Gemini CLI (`MARSHAL_EXTAGENT_ARGS="--acp"`, modes `plan` and
+   `default`) and OpenCode (`MARSHAL_EXTAGENT_ARGS=acp`, modes `plan` and `build`),
+
    what it costs (about nine short turns), that it changes nothing outside its
-   temporary repository, and a table with one row for each of the nine, its
-   result column reading `not run`. A failed row is a result: it is recorded, and
+   temporary repository, and a table with one row for each of the nine and a
+   column for each agent, every cell reading `not run`. An agent that fails row 3
+   or 5 does not ask, and is not offered by plan 2. A failed row is a result: it is recorded, and
    plan 2 is adjusted before it is written.
 4. `TestLiveAgentIsSkippedByDefault` is not needed: `go vet -tags integration`
    proves the file compiles.
@@ -1159,6 +1206,8 @@ it back:
 | the permission check is removed | `TestAProjectThatIsNotAllowedIsRefused` |
 | a lost prompt is sent again | `TestALostTurnIsUncertainAndNotResent` |
 | `finish` writes a final for a cancelled turn | `TestACancelledTurnHasNoFinalAnswer` |
+| an empty `AskMode` sets nothing | `TestAskNeedsAMode` |
+| `modesOf` reads `modes` only | `TestModesComeFromAConfigOption` |
 | `ResolveProgram` looks beside the command | `TestAMissingProgramIsRefused` |
 | `Environment` passes everything | `TestEnvironmentPassesOnlyTheList` |
 | `host.go` still reads `rt.Runner` | `TestSessionNewStartsAnExternalAgent` |

@@ -109,8 +109,16 @@ Gathered on 2026-12-01. What was read and what was run are kept apart.
   Enterprise plan". Some integrators therefore run it without subscriptions.
 
 **Run: OpenCode.** `opencode acp` 1.18.18, already installed here, with a
-throwaway home. `initialize` only. It answered protocol 1, `loadSession`,
-`promptCapabilities`, and `close`, `fork`, `list` and `resume`.
+throwaway home. `initialize` and `session/new`, with no prompt. It answered protocol 1,
+`loadSession`, `promptCapabilities`, and `close`, `fork`, `list` and `resume`. It
+opens a session signed out, offers no `modes`, and offers `build` and `plan` as a
+config option.
+
+**Run: Gemini CLI.** `gemini --acp` 0.43.0, the same way. Signed out, `session/new`
+fails with -32000, `Gemini API key is missing or not configured.` With a made-up
+`GEMINI_API_KEY` in its environment it opens a session, and needs no
+`authenticate`. Its modes are `default`, `autoEdit`, `yolo` and `plan`. So an agent
+other than Claude can need a key in its environment (plan 2).
 
 **Read: the ACP registry.**
 `https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json`,
@@ -179,6 +187,10 @@ The agent is kept in a mode where it asks, and Marshal decides.
 - The user's denylist applies to commands an agent asks about.
 - An operation whose target Marshal cannot see is treated as outside the
   workspace, so Act does not allow it silently.
+- **Ask needs a mode.** Nothing in ACP makes an agent ask, so an agent with no mode
+  configured for asking first does not run in Ask.
+- An agent's modes are read from `modes` or from a config option, whichever it
+  gives.
 - A request to change the agent's own mode is refused. Claude offers its
   `bypassPermissions` mode this way.
 
@@ -191,7 +203,7 @@ Studio says this where an agent is added (plan 2), and only a workspace containe
 
 ### D5. The user allows external agents in each project
 
-Amended 2026-12-01, after approval. The approved text gated a turn on
+Amended 2026-12-01, and approved again. The first text gated a turn on
 `State.Trusted()`. That is wrong: it reports whether the project's
 `.marshal/config.toml` is trusted, so it is false for every project that has none,
 and a headless session can never change it. The engine would have refused almost

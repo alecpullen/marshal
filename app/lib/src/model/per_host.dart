@@ -46,3 +46,44 @@ class PerHost<T> {
     }
   }
 }
+
+/// One value that needs a host's project, built when the project is known.
+///
+/// A place can be opened before its host's first read lists a project, and
+/// [PerHost] keeps what it built then. The models that read a project are held
+/// here inside that set, so they are built when the project arrives rather than
+/// against none, and the models beside them keep their rows and any edit in
+/// progress.
+///
+/// The value is kept for the project it was built for: a list that changes
+/// afterwards must not drop an edit a person has open.
+class ForProject<T extends Object> {
+  ForProject(
+    T Function(String project) build, {
+    void Function(T value)? dispose,
+  }) : _build = build,
+       _release = dispose;
+
+  /// Builds the value for one project.
+  final T Function(String project) _build;
+
+  /// Releases the value; absent when there is nothing to release.
+  final void Function(T value)? _release;
+
+  T? _value;
+
+  /// The value, built for [project] the first time it names one, and null
+  /// until then: an empty [project] is a host that lists none yet.
+  T? of(String project) {
+    final built = _value;
+    if (built != null) return built;
+    return project.isEmpty ? null : _value = _build(project);
+  }
+
+  /// Disposes the value when one was built. A second call does nothing.
+  void dispose() {
+    final built = _value;
+    _value = null;
+    if (built != null) _release?.call(built);
+  }
+}

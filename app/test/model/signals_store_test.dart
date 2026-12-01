@@ -97,7 +97,9 @@ void main() {
   void serveEmpty(ModelFixture fixture, String host) {
     fixture.serve(host, '/api/watches', <Object>[]);
     fixture.serve(host, '/api/network/pending', {'pending': <Object>[]});
-    fixture.serve(host, '/api/automations/review/drafts', <Object>[]);
+    fixture.serve(host, '/api/automations/review/drafts', {
+      'drafts': <Object>[],
+    });
   }
 
   /// How many times [host]'s bridge was asked for [path].
@@ -164,9 +166,9 @@ void main() {
     final (:fixture, :inbox, :signals) = await start();
     serveEmpty(fixture, 'local');
     serveEmpty(fixture, 'studio');
-    fixture.serve('studio', '/api/automations/review/drafts', [
-      draftJson(id: 'd-1', agentID: 'a-2'),
-    ]);
+    fixture.serve('studio', '/api/automations/review/drafts', {
+      'drafts': [draftJson(id: 'd-1', agentID: 'a-2')],
+    });
 
     await signals.refresh('studio');
 
@@ -311,9 +313,9 @@ void main() {
     fixture.serve('local', '/api/network/pending', {
       'pending': [blockJson(agentID: 'a-1', host: 'api.example.com')],
     });
-    fixture.serve('local', '/api/automations/review/drafts', [
-      draftJson(id: 'd-1', agentID: 'a-1'),
-    ]);
+    fixture.serve('local', '/api/automations/review/drafts', {
+      'drafts': [draftJson(id: 'd-1', agentID: 'a-1')],
+    });
 
     await signals.refresh('local');
     expect(signals.tripped, hasLength(1));

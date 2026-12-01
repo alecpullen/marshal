@@ -244,7 +244,8 @@ key exported for Marshal's own use does not quietly change how the agent bills.
 The Studio names variables to pass, and can neither read nor write a value.
 A value an agent needs, such as an API key, is kept in the keychain (plan 2), given
 to that agent's process alone, and never answered to a client. The Claude entry
-has none: it signs in with the user's own `claude` (D8).
+has none: it signs in with the user's own `claude` (D8). A user who wants no
+keychain can choose a file only they can read; Marshal never chooses it for them.
 
 ### D8. The user's own Claude Code, unmodified, signed in by the user
 

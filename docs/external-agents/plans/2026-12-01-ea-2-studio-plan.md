@@ -1,6 +1,7 @@
 # External agents plan 2: agents in Studio — implementation plan
 
-Date: 2026-12-01. Status: approved 2026-12-01.
+Date: 2026-12-01. Status: approved 2026-12-01. Amended the same day, **awaiting
+review**, with ways out of repeated keychain prompts (task 2 and task 14).
 
 Base: `main` at `58ca1a9a`, with [plan 1](2026-12-01-ea-1-engine-plan.md) applied
 first, **and its live check run**. Steps name plan 1's code by the functions its
@@ -16,6 +17,23 @@ and design.md records them:
   and only a project's child resolves the user's shell (`projectenv.go`), so a key
   the user exports reaches some agents and not others. The user asked, on
   2026-12-01, for this to be built now rather than with the next agent.
+- **Repeated keychain prompts have three ways out.** Measured on 2026-12-01 with
+  this repository's keyring library, a throwaway keychain, prompts disabled, and two
+  builds of one program:
+
+  | How the item is stored | The build that wrote it reads it | Another build reads it |
+  |---|---|---|
+  | as `credentials.New` does now | no: it would prompt | no: it would prompt |
+  | trusting the program that wrote it | yes | no: it would prompt |
+  | the same, both builds signed with one self-signed identity | yes | yes |
+
+  So the store trusts the program that wrote an item (which is what *Always Allow*
+  does); a development build can be signed with a local identity, once set up; and
+  a user who wants no keychain at all can keep keys in a file only they can read.
+  Marshal never falls back to the file by itself.
+- **A refused read looks like a missing item.** With prompts disabled, the library
+  answered not found rather than an error, so no message may claim a key was never
+  set.
 - **Claude takes no key from Marshal.** It signs in with the user's own `claude`
   (D8), and Marshal offers it no place to put a secret. `env_pass` still works for
   a user who sets a variable themselves.
@@ -170,7 +188,13 @@ Secrets []string `toml:"secrets,omitempty" json:"secrets,omitempty"`
 // Secrets keeps agents' variables in the OS keychain.
 type Secrets struct{ /* unexported */ }
 
+// open is the keychain's, or the file's when the user chose it.
 func NewSecrets(open func() (credentials.Store, error)) *Secrets
+
+// FileStore is a credentials.Store in one file: 0600, in a directory that is 0700.
+// It lives here, not in internal/credentials, whose promise is never to write
+// plaintext.
+func FileStore(path string) credentials.Store
 
 // Values are NAME=value for each of names. A missing one is an error naming it.
 func (s *Secrets) Values(agent string, names []string) ([]string, error)
@@ -180,6 +204,11 @@ func (s *Secrets) Delete(agent, name string) error
 // TakesSecrets reports whether Marshal may hold a secret for cfg: never for an
 // agent that signs in with the user's own program.
 func TakesSecrets(cfg config.ExternalAgentConfig) bool
+
+// config: [credentials] agent_keys = "keychain" (the default) or "file".
+// User-global only, as [budgets] is.
+//   type CredentialsConfig struct { AgentKeys string `toml:"agent_keys"` }
+//   Config.Credentials CredentialsConfig
 
 // New engine Deps field: Secrets.Values, bound to the agent. nil has none.
 //   Secrets func(names []string) ([]string, error)
@@ -219,6 +248,7 @@ type externalAgentsResult struct {
 	Detected []detectedAgentView          `json:"detected"`
 	Projects []string                     `json:"projects"`          // D5's permissions
 	Allowed  bool                         `json:"allowed,omitempty"` // root's, when it was given
+	KeyStore string                       `json:"keyStore"`          // keychain, or file
 }
 
 type externalAgentView struct {
@@ -273,6 +303,7 @@ type ExternalAgents struct {
 	Agents   map[string]ExternalAgent `json:"agents"`
 	Detected []DetectedAgent          `json:"detected"`
 	Projects []string                 `json:"projects"`
+	KeyStore string                   `json:"keyStore"`
 	Allowed  bool                     `json:"allowed,omitempty"`
 }
 
@@ -494,8 +525,9 @@ nothing else.
 
 **Files:** `internal/extagent/secrets.go`, `secrets_test.go` (new),
 `internal/extagent/engine.go`, `engine_test.go`, `internal/app/external.go`,
-`external_test.go`, `internal/app/config/types.go`, `copy.go`,
-`external_agents_test.go`.
+`external_test.go`, `internal/app/config/types.go`, `file_types.go`, `merge.go`,
+`layers.go`, `save.go`, `copy.go`, `external_agents_test.go`,
+`internal/credentials/credentials.go`, `credentials_test.go`.
 
 **Steps:**
 
@@ -508,9 +540,21 @@ nothing else.
 2. `Secrets` opens the `marshal` service and keeps each value under
    `marshal:agent:<agent>:<NAME>`. `Values` registers each with
    `redact.RegisterSecret` before it returns. A store that cannot be opened is
-   `This machine has no keychain Marshal can use. Set <NAME> in your environment
-   and pass it instead.` A missing value is `<NAME> has no value. Set it in
-   Settings › Agents.` Both wrap `ErrSecret`.
+   `This machine has no keychain Marshal can use. Set <NAME> in your environment and
+   pass it, or keep agents' keys in a file: agent_keys = "file" under
+   [credentials].` A value that is not found is `<NAME> could not be read: it is not
+   set, or the keychain refused. Set it again in Settings › Agents.` Both wrap
+   `ErrSecret`.
+   `credentials.New` sets `KeychainTrustApplication`, so an item written from now on
+   is read without a prompt by the program that wrote it. It is the one change to
+   that package, and it covers provider and MCP sign-ins too. An item written before
+   keeps its own rule until it is written again.
+   With `agent_keys = "file"` the store is `FileStore` at
+   `<data dir>/agent-keys.json`, written to a temporary file and renamed. A file or
+   directory others can read is refused, not repaired: `<path> can be read by other
+   users.` Any other value of `agent_keys` fails the config, and a project file's is
+   ignored and reported, as `[budgets]` is. Changing it moves nothing: a key is set
+   again, because reading the old ones is what prompts.
 3. `TakesSecrets` is false when the command's base name is the command of a catalog
    entry with `OwnSignIn`, or when `ProgramEnv` is one's. A custom entry that runs
    the same adapter is therefore the same agent.
@@ -530,6 +574,10 @@ nothing else.
    `TestAMissingSecretIsRefusedBeforeDial`, `TestNoKeychainNamesTheWayOut`,
    `TestClaudeTakesNoSecret`, `TestACustomEntryForClaudeTakesNoSecret`,
    `TestASecretMayNotReplaceThePath`, `TestASecretSetTwiceIsRefused`,
+   `TestTheKeychainTrustsTheProgramThatWrote` (the config `credentials.New` opens
+   with, by its injected opener), `TestAKeyFileIsPrivate`,
+   `TestAKeyFileOthersCanReadIsRefused`, `TestNothingFallsBackToTheFile`,
+   `TestAProjectCannotChooseTheKeyStore`, `TestAnUnreadableKeyIsNotCalledUnset`,
    `TestSignInRestartsTheProcess`, `TestAQuietTurnDoesNotOpenTheKeychain`, and in
    `app`: `TestExternalSecretsUseTheInjectedResolver`.
 
@@ -865,7 +913,8 @@ component.
      and each stored name, `Set` or `Not set`, opening a write-only field as a
      provider's key does, with `Remove` once set. `Another variable` names one. The
      note: `Kept in this machine's keychain, given only to this agent, and never
-     shown again.`
+     shown again.`, or `Kept in a file only you can read, …` when `keyStore` is
+     `file`.
      For one that signs in by itself there is no field, and the words `Claude Agent
      signs in with claude itself. Marshal keeps nothing for it.`
    - `Test`: while it runs, `Testing`. Its answer says the name and version, the
@@ -1014,13 +1063,45 @@ Studio.
    10. The same from a browser on another machine, through the proxy, with the
        header naming the host.
    11. Gemini with a key set in Settings runs from an **installed** daemon, with
-       nothing exported. Rebuild the binary, restart the daemon: note whether the
-       keychain asks again. The key is in no log, no config file and no `ps`.
+       nothing exported, and the keychain does not ask. Rebuild unsigned and
+       restart: it asks, once. Set up `scripts/dev-sign.sh` and rebuild twice: it
+       does not ask the second time. With `agent_keys = "file"` it never asks. The key is in no log, no config file and no `ps`.
    12. At 390 pixels, Settings › Agents and the question fit.
    13. Removing the agent: its thread still reads, and a new turn is refused by
        name.
 
 **Verify:** every path the documents name exists, and `git diff --check` is clean.
+
+## Task 14: Signing a development build
+
+**Goal:** on a Mac, rebuilding does not make the keychain ask again.
+
+**Files:** `scripts/dev-sign.sh` (new), `scripts/dev-daemon.sh`, `docs/dev-loop.md`.
+
+**Steps:**
+
+1. `scripts/dev-sign.sh setup` (macOS only; elsewhere it says so and exits 0) makes
+   a keychain of its own, `~/Library/Keychains/marshal-dev.keychain-db`, with a
+   random password kept in `<data dir>/dev-sign/password`, 0600 in a 0700 directory.
+   It creates a self-signed code-signing certificate for ten years, named
+   `Marshal development`, imports it for `/usr/bin/codesign`, and sets the key's
+   partition list, all in that keychain. It does not add the keychain to the search
+   list and does not change the login keychain. Run again, it changes nothing.
+2. `scripts/dev-sign.sh sign FILE ID` unlocks that keychain and runs `codesign -f
+   -s <identity hash> --keychain <keychain> -i ID FILE`.
+   `scripts/dev-sign.sh remove` deletes the keychain and the password.
+3. `dev-daemon.sh`, after its build, signs `./marshal` as `dev.marshal.marshal` and
+   `./webbridge` as `dev.marshal.webbridge` when setup was done. A failure to sign
+   is a warning: the build is kept, and the keychain will ask.
+4. `docs/dev-loop.md` explains it: what it makes, how to undo it, that the identity
+   is this machine's alone and says nothing about who built a program, that setup
+   is never run by itself, and the file as the other way out.
+
+**Verify:** `bash -n scripts/dev-sign.sh scripts/dev-daemon.sh`, and `shellcheck` on
+both where it is installed. On Linux, `scripts/dev-sign.sh setup` exits 0 and makes
+nothing. The macOS run is `hands-on.md`'s row 11.
+
+Parallel-safe with: every task but 2.
 
 ## Final verification
 
@@ -1043,6 +1124,8 @@ it back:
 
 | Change | Test |
 |---|---|
+| the keychain stops trusting the writer | `TestTheKeychainTrustsTheProgramThatWrote` |
+| a failed keychain opens the file | `TestNothingFallsBackToTheFile` |
 | `Values` does not register a secret | `TestASecretIsRedacted` |
 | `TakesSecrets` checks the entry's name only | `TestACustomEntryForClaudeTakesNoSecret` |
 | the secret's name is saved before its value | `TestASecretIsStoredBeforeItIsNamed` |

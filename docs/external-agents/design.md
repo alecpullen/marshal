@@ -1,0 +1,338 @@
+# External agents — design
+
+Date: 2026-12-01. Status: approved 2026-12-01, with plan 1 and the choices under
+[Decided by the user](#decided-by-the-user).
+
+Authored against `main` at `f253e166`.
+
+Plans:
+
+| # | Plan | Status | Needs |
+|---|---|---|---|
+| 1 | [An external agent runs a Marshal session](plans/2026-12-01-ea-1-engine-plan.md) | approved 2026-12-01 | — |
+| 2 | Agents in Studio: Settings, the picker, the thread | to write | 1, and its live check |
+| 3 | Install from the ACP registry | to write | 2 |
+| 4 | External agents as factory workers | to write | 2 |
+| 5 | Plan first is a thread; the planner is retired | to write | 2 |
+| 6 | External agents in workspace containers | to write | 2 |
+
+Plans 3, 4, 5 and 6 do not depend on each other.
+
+## The gap
+
+A user cannot add an ACP agent to Marshal, or run one, from the Studio.
+
+- **No registry.** The one hook is `MARSHAL_CLAUDE_ACP_ADAPTER`
+  (`web/bridge/planner_service.go:37`): one absolute path per daemon, with no
+  arguments. `daemonEnv` (`cmd/marshal/daemon.go:698`) does not carry it into
+  the installed service.
+- **No sessions.** A spawn (`contract.SpawnRequest`) names no agent, and every
+  session is a `marshal acp` child.
+- **No factory workers.** `SpawnFactoryWorker` (`web/bridge/factory_workers.go:52`)
+  starts a Marshal agent.
+- **A planner nobody can return to.** There is no list route, the Studio holds
+  planners in memory (`shell.dart`, `_planners`), and resume is not built.
+
+## Decided by the user
+
+On 2026-12-01 the user chose:
+
+1. **An external agent runs inside a Marshal session**, not in the bridge. This
+   revises the [2026-11-15 worker design](../studio-fleet-factory/claude-acp-worker-design.md),
+   which put it behind the bridge's `WorkerBackend`.
+2. **The planner becomes a normal thread.** Its snapshots and factory handoff
+   stay. Its conversation half and the environment variable are retired.
+3. **Adding an agent** offers three ways: agents detected on the host, a custom
+   command, and install from the public ACP registry.
+4. **The live check is a plan task.** Nothing has run against a real Claude
+   adapter. Plan 1 ends with a check the user runs.
+5. **Claude Code stays unmodified, and users sign in to it themselves.** Marshal
+   takes no part in an agent's sign-in (D8).
+
+## Why inside a session
+
+The bridge reads a worker through a session's own surfaces. A factory turn, for
+example, reads `session/stack` before and after the prompt and takes the last
+`final` node as the report (`factoryFinal`, `factory_workers.go`). Threads,
+permissions, questions, diffs, worktrees, merge, resume and the TUI do the same.
+`WorkerBackend` has none of these, so the 2026-11-15 design would have needed a
+second version of each.
+
+All of them read `session.State`, and one interface fills it: `service.Runner`
+(`internal/acp/service/turns.go:17`), whose only required method is
+`Run(ctx, goal) error`. Two places choose it: `Runtime.TurnRunner`
+(`internal/app/turns.go:23`) and `newTurnManagerFor` (`internal/acp/host.go:224`).
+
+So an external agent is a second `service.Runner`. It drives the agent over ACP
+and writes the agent's work into the session. The bridge, the Studio and the TUI
+need to know only which agent a session uses.
+
+```
+Studio / TUI / factory
+        │  Marshal's ACP (unchanged)
+   marshal acp ── session.State, worktree, permissions, transcript
+        │  service.Runner
+   internal/extagent.Engine
+        │  standard ACP v1 over stdio
+   claude-agent-acp · codex-acp · gemini · opencode · any command
+```
+
+## Evidence
+
+Gathered on 2026-12-01. What was read and what was run are kept apart.
+
+**Read: the official Claude adapter.** `@agentclientprotocol/claude-agent-acp`
+0.113.0, from its published package. It was not run.
+
+- It serves ACP v1 to a v1 client, and v2 only when asked.
+- Its releases attach standalone executables that need no Node.js, with the
+  Claude CLI beside them. `CLAUDE_CODE_EXECUTABLE` selects another CLI.
+- It advertises `loadSession`, and `close`, `delete`, `fork`, `list` and
+  `resume` under `sessionCapabilities`.
+- Its modes are `default`, `acceptEdits` and `plan`, then `auto` and
+  `bypassPermissions` only when they are allowed. The bridge's planner requires
+  `bypassPermissions` or `default` by name, so it cannot drive another agent.
+- It asks `session/request_permission` with options whose `kind` is
+  `allow_once`, `allow_always` or `reject_once`.
+- **It asks its questions only of a client that declares form elicitation.** The
+  bridge's planner sends empty `clientCapabilities`
+  (`worker_acp.go`, `handshake`), so it would never be asked one.
+- Mid-turn steering is an extension, `_session/steering`.
+- Without a client terminal capability, it advertises no login method.
+- It runs the program `CLAUDE_CODE_EXECUTABLE` names before any other
+  (`claude-cli.js`), and says it may be installed with `--omit=optional`, which
+  leaves out the SDK's copy of the Claude CLI. A program named this way gets a
+  session's settings on its command line, and must be recent enough for the SDK
+  it is driven by: an old one fails at the start of a session.
+- It has a `--hide-claude-auth` flag, described in its source as for an
+  integration that "must never bill a claude.ai subscription, except a Claude
+  Enterprise plan". Some integrators therefore run it without subscriptions.
+
+**Run: OpenCode.** `opencode acp` 1.18.18, already installed here, with a
+throwaway home. `initialize` only. It answered protocol 1, `loadSession`,
+`promptCapabilities`, and `close`, `fork`, `list` and `resume`.
+
+**Read: the ACP registry.**
+`https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json`,
+version 1.0.0, lists 46 agents, each by `binary`, `npx` or `uvx`. The Claude
+entry's binaries carry a `sha256` per platform.
+
+**Read: Anthropic's terms.**
+
+- [Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview):
+  "Unless previously approved, Anthropic does not allow third party developers
+  to offer claude.ai login or rate limits for their products, including agents
+  built on the Claude Agent SDK." Menus may say "Claude Agent", or "Claude" in a
+  menu labelled "Agents". "Claude Code" is not permitted.
+- [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance):
+  developers may not collect, store or intermediate Claude.ai credentials. The
+  page also says the rules do not prevent "an end user from signing in to the
+  unmodified Claude Code binary with their own Claude subscription, including
+  where a platform hosts Claude Code".
+- The same page, on products that preinstall or run Claude Code: it "must be
+  installed and run as published by Anthropic, and customers may not remove,
+  disable, or restrict any authentication method built into it", each end user
+  authenticates with their own credential, and doing so "requires agreeing to our
+  Commercial Terms of Service", unless agreed otherwise. It says nothing about
+  one program starting a user's own installed copy.
+
+D8 follows from these. They are quoted, not interpreted by a lawyer; see
+[Open questions](#open-questions).
+
+## Decisions
+
+### D1. The engine is agent-side
+
+`internal/extagent` holds the ACP client, the process and the engine. It lives
+in the agent. `web/` stays standard library only and never spawns an external
+agent. An external agent's process is the child of the `marshal acp` that holds
+its session, and ends with it.
+
+### D2. Agents are user-global configuration
+
+`[external_agents.<name>]` in the user's config holds a command, arguments, an
+environment and its modes. A project file never sets it: a repository must not
+choose a program that runs on the user's machine. A project file that has the
+table keeps it on disk and gets a diagnostic, as `[skills] prefer_shared` does.
+
+The name is `external_agents` because `agents` and `custom_agents` already mean
+model bindings for roles.
+
+### D3. A session's agent is fixed when it is created
+
+`session/new` takes `externalAgent`. The session row records it, with the
+agent's own session id, so `session/load` and `session/resume` come back to the
+same agent. `/new` inside a runtime keeps the agent and starts a fresh
+conversation with it. An agent that is no longer configured refuses the turn and
+names itself; no other agent takes over.
+
+### D4. Marshal answers the agent's permission requests
+
+The agent is kept in a mode where it asks, and Marshal decides.
+
+- Each request is translated into a policy call, and the session's own rules
+  answer it: a deny rejects, an allow allows once, and a confirm becomes an
+  ordinary approval. Auto approves what it approves for a Marshal agent.
+- Marshal answers with `allow_once` and `reject_once` only. A standing answer
+  lives in Marshal's rules, not in the agent's.
+- Ask mode rejects every write and every command that is not a proven read.
+- The user's denylist applies to commands an agent asks about.
+- An operation whose target Marshal cannot see is treated as outside the
+  workspace, so Act does not allow it silently.
+- A request to change the agent's own mode is refused. Claude offers its
+  `bypassPermissions` mode this way.
+
+**What this does not do.** It is not a sandbox. An agent asks only about what its
+own configuration makes it ask about: a user's own `allow` rules in
+`~/.claude/settings.json` act without asking. And Marshal reads a command as if it
+runs at the workspace root, where an agent's shell may have moved since. The
+Studio says this where an agent is added (plan 2), and only a workspace container
+(plan 6) confines one.
+
+### D5. An untrusted project runs no external agent
+
+An external agent loads the project's own settings and hooks. A session whose
+project is not trusted refuses the turn and says so.
+
+### D6. A turn is never sent twice
+
+A turn whose process died is reported with an unknown outcome and is not resent.
+The next turn starts the process again and loads the agent's session. An agent
+that cannot load one starts a new conversation, and the transcript says that the
+agent does not remember what came before.
+
+### D7. The environment is chosen, not inherited
+
+An external agent gets a short list of ordinary variables (`PATH`, `HOME`, the
+locale, the temporary directory, XDG and the SSH agent), the names in
+`env_pass`, and the values in `env`. `ANTHROPIC_API_KEY` is not on the list, so a
+key exported for Marshal's own use does not quietly change how the agent bills.
+Values that are secret come from the keychain (plan 2), and never from a config
+read by the Studio.
+
+### D8. The user's own Claude Code, unmodified, signed in by the user
+
+- **The program is the user's.** The Claude adapter's release carries a copy of
+  the Claude CLI beside it. Marshal never runs that copy. The `claude` entry sets
+  `program = "claude"` and `program_env = "CLAUDE_CODE_EXECUTABLE"`: the engine
+  finds the user's installed `claude`, hands the adapter its path, and refuses the
+  turn when there is none. It never falls back to another copy.
+- **Marshal ships no Claude Code.** It does not download, bundle, copy, patch,
+  wrap or update it. Plan 3 does not install the Claude entry.
+- **The user signs in with `claude` itself**, in their own terminal. Marshal
+  offers no login, opens no login page, stores and reads no token, and declares
+  no login capability to the agent.
+- **Nothing is restricted.** Marshal never sets a variable or a flag that hides or
+  disables a way of signing in. D7 leaves `ANTHROPIC_API_KEY` out only so a key
+  meant for Marshal is not used by surprise; a user who wants it names it in
+  `env_pass`, and every sign-in `claude` has keeps working.
+- **No usage is paid for or passed on.** The agent bills whoever signed in.
+- When an agent answers that it needs signing in, the turn fails with the agent's
+  own words and the program to run.
+- The Studio labels the entry "Claude Agent", in plain text, with no logo.
+
+The same rule holds for every agent: each signs in with its own program.
+
+### D9. Tool rows keep their own names
+
+An external agent's tool calls are recorded as `ext.<kind>` (`ext.execute`,
+`ext.edit`, …), so an audit never claims that Marshal's own tool ran. The
+transcript's projection knows these names, and `ext.execute` reads as a command.
+
+### D10. Marshal's own models stay available
+
+A session with an external agent still holds a Marshal runner when a provider is
+configured. Titles, `/review`, custom agents and swarms keep using it. A machine
+with no provider at all can still run external agents.
+
+Exit analysis refuses: it grants temporary access to a runner Marshal controls,
+and an external agent is not one.
+
+## What each later plan decides
+
+Scope only. Each is written once the plan before it has been approved, because it
+names what that plan creates.
+
+### Plan 2 — Agents in Studio
+
+- `config/set_external_agents`, `config/probe_external_agent` and
+  `config/detect_external_agents` on the agent side; `GET` and `PUT
+  /api/agents-config`, probe and detect on the bridge; contract types and their
+  Dart module.
+- Settings › **Agents**: a list, detected agents to add with one press, a custom
+  command form, a test that runs `initialize` and shows the version, modes and
+  sign-in state, and D4's limits in plain words.
+- The composer's **Options** gain Agent, defaulting to Marshal, per project.
+- Thread headers and rows name the agent. The TUI's status line does too.
+- Keychain references for secret variables.
+- `SpawnRequest.agent` and `SpawnOptions.Agent`, sent as `externalAgent`.
+- Mid-turn steering where the agent supports it.
+
+### Plan 3 — Install from the registry
+
+- The Claude entry is shown with instructions and is never installed (D8). Any
+  entry whose archive carries another vendor's program gets the same treatment.
+- The daemon's machine fetches the registry and caches it; the browser does not.
+- Only `binary` entries with a `sha256` install in the first release. An `npx` or
+  `uvx` entry is shown with the command to run by hand, because it resolves code
+  at every start.
+- A download goes to a staging directory, is checked before it is unpacked, and
+  moves into `<data dir>/agents/<id>/<version>/`. Archives with absolute or
+  escaping paths are refused.
+- Versions are pinned. An update is offered, never applied by itself.
+
+### Plan 4 — Factory workers
+
+- `FactoryConfig.ImplementerAgent` and `ReviewerAgent`, omitted when empty so
+  existing journals keep their bytes, plus project defaults and the handoff
+  sheet. An approval freezes the agent's name and its resolved command.
+- `SpawnFactoryWorker` passes the agent. Report parsing, revision checks and the
+  dirty-reviewer refusal are unchanged, because they read the session.
+- Subagent settings cannot bind an external agent's own children. Preflight
+  refuses a snapshot that limits them, as `ErrFactoryUnsupported` does today.
+- The reviewer first, then the implementer, each behind its own live proof.
+
+### Plan 5 — Plan first is a thread
+
+- "Plan first" starts an ordinary agent in its own checkout, on any configured
+  agent, with the planning prompt.
+- Snapshot and handoff move from a planner id to an agent id.
+- Removed: `/api/planners` conversation routes, `PlannerService`'s turns and
+  events, `worker_acp.go`, `worker_backend.go`,
+  `MARSHAL_CLAUDE_ACP_ADAPTER`, and the planning thread's own transcript in the
+  app. Existing planner records stay readable until they are pruned.
+
+### Plan 6 — Containers
+
+- An agent's binary comes from the workspace image. Its credentials reach the
+  container through the workspace's own secrets, never by mounting the host's
+  home.
+- Egress rules name the hosts an agent needs.
+
+## Non-goals
+
+- Rendering an agent's own nested subagents as Marshal subagents.
+- An external agent as a role inside a swarm or an `/sdd` run.
+- Passing Marshal's MCP servers, skills or memories to an external agent. It
+  reads the repository's own instructions.
+- ACP v2, which its own documentation calls a preview.
+- Exposing `marshal acp` to other editors, which exists and is unchanged.
+
+## Open questions
+
+1. **Anthropic's terms, what is left.** D8 keeps Marshal on the side of the line
+   that the published pages describe as allowed. Two things they do not answer are
+   recorded, not resolved: the adapter is built on the Agent SDK, whose own page
+   restricts offering claude.ai login or limits in "agents built on the Claude
+   Agent SDK"; and the Commercial Terms condition above is written for products
+   that run Claude Code. The adapter's `--hide-claude-auth` flag shows that at
+   least one integrator reads the first as excluding subscriptions; D8's rule
+   against restricting a way of signing in keeps Marshal from setting it. Neither
+   blocks a plan. They matter to a user who
+   distributes Marshal or runs it for other people, and a written answer from
+   Anthropic is the only thing that settles them.
+2. **What real Claude turns look like.** Plan 1's live check answers it: tool-call
+   shapes, whether questions arrive, whether `session/load` restores a session
+   after the process is killed, and how usage is reported.
+3. **Cost.** An agent's reported usage is shown, but a subscription has no price
+   per token. Whether budgets should count it is plan 2's to propose.

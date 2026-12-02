@@ -858,9 +858,21 @@ class BridgeClient {
 
   /// The `vault:` prefix stripped and every slash kept, so a nested path is
   /// addressed as the bridge's own route does.
+  ///
+  /// A reference with an empty, `.` or `..` segment is refused here, as the
+  /// bridge refuses it (`validateSecretPath`): sent, its path would be one the
+  /// daemon's router rewrites, not the secret it names.
   String _secretPath(String ref) {
     final bare = ref.startsWith('vault:') ? ref.substring(6) : ref;
-    return '/api/secrets/${bare.split('/').map(Uri.encodeComponent).join('/')}';
+    final segments = bare.split('/');
+    if (segments.any((s) => s.isEmpty || s == '.' || s == '..')) {
+      throw ArgumentError.value(
+        ref,
+        'ref',
+        'a secret reference has no empty, . or .. segment',
+      );
+    }
+    return '/api/secrets/${segments.map(Uri.encodeComponent).join('/')}';
   }
 
   /// GET /api/network?view=hosts: the egress hosts with the rule that covers

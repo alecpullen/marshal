@@ -59,6 +59,49 @@ ForgePermits permitsFor(String kind) => switch (kind) {
   ),
 };
 
+/// The ids the bridge accepts for a credential: a letter or digit, then up to
+/// 63 more letters, digits, `.`, `_` or `-` (`idPattern`, web/bridge/repos_http.go).
+final _credentialIDPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$');
+
+/// The credential id a form suggests for the repository [repoID]: its id with
+/// `-token` after it, made into one the bridge accepts.
+///
+/// A repository registered by its local path has an id like
+/// `/home/me/projects/app`. Used as it is, that id put a `//` in the secret's
+/// path, which read as a sign-out in a browser. Each run of other characters
+/// becomes one `-`, leading and trailing ones are dropped, and the result is
+/// kept to 64 characters.
+String credentialIDFor(String repoID) {
+  const suffix = '-token';
+  var base = repoID
+      .replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '-')
+      .replaceAll(RegExp(r'^[^A-Za-z0-9]+'), '')
+      .replaceAll(RegExp(r'-+$'), '');
+  if (base.isEmpty) return 'repository$suffix';
+  if (base.length > 64 - suffix.length) {
+    base = base.substring(0, 64 - suffix.length).replaceAll(RegExp(r'-+$'), '');
+  }
+  return '$base$suffix';
+}
+
+/// Why the bridge would refuse [id] as a credential id, or null when it would
+/// not.
+String? credentialIDProblem(String id) => _credentialIDPattern.hasMatch(id)
+    ? null
+    : 'A credential id is 1 to 64 letters, digits, ".", "_" or "-", and starts '
+          'with a letter or a digit.';
+
+/// A value this Studio refuses before sending anything: its words are the
+/// whole message.
+class ConnectionInputError implements Exception {
+  const ConnectionInputError(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 /// How a new forge credential holds its secret, as a person chooses it. The
 /// bridge's own kinds are `vault`, `pat` and `ssh`; these say what each one
 /// asks of the person.
@@ -304,6 +347,11 @@ class ConnectionsModel extends SectionModel<Connection> {
     String? user,
     String? repoID,
   }) async {
+    // Checked before the token is stored: an id the bridge refuses would
+    // otherwise leave a secret behind with no credential naming it.
+    if (credentialIDProblem(id) case final problem?) {
+      throw ConnectionInputError(problem);
+    }
     final client = _bridge();
     final input = switch (source) {
       CredentialSource.pastedToken => CredentialInput(

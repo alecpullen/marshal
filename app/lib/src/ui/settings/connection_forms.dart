@@ -282,7 +282,7 @@ class CredentialForm extends StatefulWidget {
 }
 
 class _CredentialFormState extends State<CredentialForm> with _Submitting {
-  late final _id = TextEditingController(text: '${widget.repoID}-token');
+  late final _id = TextEditingController(text: credentialIDFor(widget.repoID));
   final _value = TextEditingController();
   var _source = CredentialSource.pastedToken;
 

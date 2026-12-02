@@ -180,7 +180,12 @@ func (s *Server) registerRepo(w http.ResponseWriter, r *http.Request) {
 	bad := func(msg string) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
 	}
-	if !idPattern.MatchString(body.ID) {
+	// A new id must match the pattern. An id already registered is accepted
+	// as it is: the v2 -> v3 workspace migration promoted each project to a
+	// repo whose id is its path (migrateWorkspace), and refusing that id here
+	// left such a repo impossible to update, so no credential could ever be
+	// attached to it.
+	if _, exists := s.fleet.ws.Repo(body.ID); !exists && !idPattern.MatchString(body.ID) {
 		bad("id must be 1-64 letters, digits, '.', '_' or '-'")
 		return
 	}

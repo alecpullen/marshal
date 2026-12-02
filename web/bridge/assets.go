@@ -199,11 +199,19 @@ func serveFile(w http.ResponseWriter, r *http.Request, name string, f fs.File) {
 	}
 	w.Header().Set("Content-Type", contentType)
 
-	if name == "index.html" {
+	switch {
+	case name == "index.html":
 		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-	} else if looksHashed(name) {
+	case looksHashed(name):
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		w.Header().Set("Expires", time.Now().Add(365*24*time.Hour).Format(http.TimeFormat))
+	default:
+		// A file whose name does not change with its contents (Flutter's
+		// main.dart.js and flutter_bootstrap.js) is revalidated on every use.
+		// With no policy a browser chooses its own freshness, and kept a
+		// rebuilt Studio's old code for hours after a redeploy, past a plain
+		// reload. Last-Modified makes the check a 304 when nothing changed.
+		w.Header().Set("Cache-Control", "no-cache")
 	}
 
 	// A file opened from a directory is an *os.File, which seeks and is

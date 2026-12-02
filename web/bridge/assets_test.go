@@ -26,6 +26,7 @@ func writeStudio(t *testing.T) (string, *Server) {
 	writeIndex(t, dir, studioIndex)
 	for name, body := range map[string]string{
 		"main.dart.js":             "// the engine",
+		"flutter_bootstrap.js":     "// the loader",
 		"assets/index-CPIn_Y0W.js": "// a hashed chunk",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), []byte(body), 0o644); err != nil {
@@ -171,6 +172,23 @@ func TestRootServesItsAssets(t *testing.T) {
 	}
 	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
 		t.Errorf("cache-control for %s = %q, want immutable", name, cc)
+	}
+}
+
+// TestAnUnhashedStudioFileIsRevalidated pins the cache policy of a file whose
+// name does not change with its contents. Flutter's main.dart.js is one: with
+// no Cache-Control a browser chose its own freshness and kept a rebuilt
+// Studio's old code past a reload. no-cache keeps it, but checks it each time.
+func TestAnUnhashedStudioFileIsRevalidated(t *testing.T) {
+	_, srv := writeStudio(t)
+	for _, name := range []string{"main.dart.js", "flutter_bootstrap.js"} {
+		rec := serve(srv, "/"+name)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /%s: status = %d, want 200", name, rec.Code)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+			t.Errorf("cache-control for %s = %q, want no-cache", name, cc)
+		}
 	}
 }
 

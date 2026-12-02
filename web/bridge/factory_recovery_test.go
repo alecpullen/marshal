@@ -163,16 +163,20 @@ func TestFactorySpawnFailureClassifies(t *testing.T) {
 // TestFactoryRecoverySpawnThatNeverRanBecomesRetryable releases an item an
 // uncertain spawn left recovering when no agent carries the spawn's ownership
 // tag: nothing was started, so the failure is definite and retryable. A spawn
-// whose worker is found, or whose observation failed, is not released this way.
+// whose worker is found, whose observation failed, or that is still executing
+// is not released this way.
 func TestFactoryRecoverySpawnThatNeverRanBecomesRetryable(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		observation FactoryObservation
+		inFlight    bool
 		wantNotRun  bool
 	}{
-		{"no tagged agent", FactoryObservation{}, true},
-		{"observation failed", FactoryObservation{Error: "boom"}, false},
-		{"a tagged agent exists", FactoryObservation{Workers: []FactoryWorker{{AgentID: "a", SessionID: "s", Role: "implementer", SpawnEffectID: "spawn-id"}}}, false},
+		{"no tagged agent", FactoryObservation{}, false, true},
+		{"observation failed", FactoryObservation{Error: "boom"}, false, false},
+		{"a tagged agent exists", FactoryObservation{Workers: []FactoryWorker{{AgentID: "a", SessionID: "s", Role: "implementer", SpawnEffectID: "spawn-id"}}}, false, false},
+		// A spawn still waiting for its slot has not written its tag yet.
+		{"the spawn is still executing", FactoryObservation{}, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, err := OpenFactoryStore(t.TempDir())
@@ -195,6 +199,9 @@ func TestFactoryRecoverySpawnThatNeverRanBecomesRetryable(t *testing.T) {
 				t.Fatal(err)
 			}
 			c := NewFactoryController(s, &recoveryEffects{observation: tc.observation}, time.Now)
+			if tc.inFlight {
+				c.execCancels["spawn-id"] = func() {}
+			}
 			if err := c.Recover(context.Background()); err != nil {
 				t.Fatal(err)
 			}

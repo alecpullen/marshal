@@ -304,9 +304,11 @@ func (s *Server) route(api http.Handler, w http.ResponseWriter, r *http.Request)
 	// here rather than redirected. A browser reads a redirect it did not ask
 	// for as the operator's proxy signing it out, so a malformed path built
 	// from an id would otherwise look like a sign-out that no reload clears.
-	if !apiPathIsClean(r.URL.Path) {
+	// The escaped path is the one the mux cleans: an escaped slash is part of
+	// one segment there, and a route answers it as an unknown id.
+	if escaped := r.URL.EscapedPath(); !apiPathIsClean(escaped) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": fmt.Sprintf("malformed path %q: it has an empty, . or .. segment", r.URL.Path),
+			"error": fmt.Sprintf("malformed path %q: it has an empty, . or .. segment", escaped),
 			"code":  "malformed_path",
 		})
 		return

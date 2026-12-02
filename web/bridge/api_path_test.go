@@ -41,6 +41,20 @@ func TestAPIPathWithEmptySegmentIsRefusedNotRedirected(t *testing.T) {
 	}
 }
 
+// TestAPIPathWithAnEscapedSlashReachesItsRoute keeps an escaped slash inside
+// one segment, as the mux reads it: the route answers the id, not this check.
+func TestAPIPathWithAnEscapedSlashReachesItsRoute(t *testing.T) {
+	srv, _, _, _ := newTestServer(t)
+	req := httptest.NewRequest(http.MethodPut, "/api/secrets/git/..%2Fx", strings.NewReader(`{"value":"x"}`))
+	req.Host = "localhost"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if strings.Contains(rec.Body.String(), "malformed_path") {
+		t.Fatalf("an escaped slash was refused as a malformed path: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 // TestAPIPathCleanAllowsATrailingSlash keeps the routes whose pattern ends in
 // a slash reachable: only a path the mux would rewrite is refused.
 func TestAPIPathCleanAllowsATrailingSlash(t *testing.T) {

@@ -256,7 +256,13 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 	} else {
 		switch last.Kind {
 		case "spawn":
-			if last.WorkerRole == "implementer" && len(i.PRs) == 0 {
+			if last.Outcome != nil && last.Outcome.Error != "" {
+				// A failed spawn made no worker, so the retry spawns again:
+				// moving on would hand the next step a worker that is not
+				// there.
+				kind = "spawn"
+				role = last.WorkerRole
+			} else if last.WorkerRole == "implementer" && len(i.PRs) == 0 {
 				kind = "seed"
 				role = "implementer"
 			} else if last.WorkerRole == "reviewer" {
@@ -267,7 +273,11 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 				role = "implementer"
 			}
 		case "seed":
-			if last.Outcome != nil && last.Outcome.Error != "" {
+			if last.Outcome != nil && last.Outcome.Error != "" && factoryWorker(i, "implementer") == nil {
+				// A seed refused for want of a worker is retried by making
+				// one first; retrying the seed alone would be refused again.
+				kind = "spawn"
+			} else if last.Outcome != nil && last.Outcome.Error != "" {
 				kind = "seed"
 			} else {
 				kind = "publish"

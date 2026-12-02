@@ -86,6 +86,25 @@ enumerates.
   re-run the narrowest checks (the area's `go test` / `flutter test`, plus
   `flutter analyze`) before saying it is done.
 
+## Gate before pushing
+
+The CI formatting check is **global**, and work split across tasks misses it:
+each task's diff looks formatted, but the tree as a whole does not have to be.
+Run both formatters over everything, not just the files you touched.
+
+```bash
+(cd app && dart format lib test)      # CI: --output=none --set-exit-if-changed
+go=$(git diff --name-only origin/main...HEAD -- '*.go')
+[ -n "$go" ] && gofmt -l $go
+```
+
+`dart format` exits non-zero when it rewrites anything; `gofmt -l` prints a
+path per unformatted file. Both must come back clean before you push.
+
+This is worth its own step because of how it fails: the job dies on a step that
+never reached `flutter test`, so the red check says nothing about whether the
+code works. A branch can sit at "failing CI" for commits at a time over whitespace.
+
 ## Report
 
 Say what was verified, what was fixed, and what was deliberately left. A

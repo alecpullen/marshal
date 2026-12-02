@@ -114,6 +114,32 @@ func factorySeedDidNotRun(item FactoryItem, o FactoryObservation) bool {
 	return o.Error == "" && !o.Dirty && item.BaseSHA != "" && o.HeadSHA == item.BaseSHA
 }
 
+// executing reports whether an execution of the effect id is in flight in this
+// controller.
+func (c *FactoryController) executing(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.execCancels[id]
+	return ok
+}
+
+// factorySpawnDidNotRun reports whether an uncertain spawn provably made no
+// worker. A spawn persists its ownership tag before any runtime can begin work,
+// and the tag is the only evidence recovery accepts for it (Observe), so an
+// observation that read cleanly and found no agent carrying this effect's tag
+// proves nothing was started.
+func factorySpawnDidNotRun(e FactoryEffect, o FactoryObservation) bool {
+	if o.Error != "" {
+		return false
+	}
+	for _, w := range o.Workers {
+		if w.SpawnEffectID == e.ID {
+			return false
+		}
+	}
+	return true
+}
+
 func recoveryStopConfirmed(item FactoryItem, obs FactoryObservation) bool {
 	for _, w := range item.Workers {
 		if !w.Parked && (!obs.RuntimeKnown || !obs.TurnIdle || !obs.ActiveWorkKnown || !obs.WorkIdle) {
@@ -448,6 +474,27 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 				}, c.now())
 				if err == nil {
 					return c.internalUpdate(item, "seed_not_run", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
+				}
+			}
+			if e.Kind == "spawn" && !c.executing(e.ID) && factorySpawnDidNotRun(e, obs) {
+				// No agent carries this spawn's ownership tag, so it started
+				// nothing. Record a definite failure so the operator can retry
+				// it instead of leaving the item uncertain forever.
+				//
+				// Only a spawn with no execution in flight: a recover sent while
+				// a spawn still waits for its slot would otherwise mark it not
+				// run, and the spawn would then start a worker no item owns. A
+				// spawn that completes between this check and the write below
+				// changes the item's version, so the write conflicts.
+				copy := factoryCopy(item)
+				copy.Effects[len(copy.Effects)-1].Status = "dispatched"
+				next, err := CompleteFactoryEffect(copy, e.ID, FactoryOutcome{
+					EffectID:  e.ID,
+					Error:     "spawn did not run: no agent carries its ownership tag",
+					Confirmed: true,
+				}, c.now())
+				if err == nil {
+					return c.internalUpdate(item, "spawn_not_run", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
 				}
 			}
 			if attest && e.Kind != "spawn" && len(item.Workers) > 0 && strings.Contains(reason, item.Workers[len(item.Workers)-1].AgentID) && !obs.RuntimeKnown {

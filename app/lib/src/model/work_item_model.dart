@@ -351,10 +351,7 @@ List<Ask> asksOf(String host, FactoryItem item) {
           _ => failedAskTitle,
         },
         body: decision.kind == 'delivery_decision'
-            ? [
-                if (reason.isNotEmpty) reason,
-                cannotAnswerYet,
-              ].join('\n\n')
+            ? [if (reason.isNotEmpty) reason, cannotAnswerYet].join('\n\n')
             : reason,
         actions: switch (decision.kind) {
           // The outcome is not known, so the person either reads it again or

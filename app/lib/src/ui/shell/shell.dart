@@ -1334,8 +1334,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           onRetry: () => unawaited(factory.refresh(thread.host)),
           // The profiles a retry may route to are the host's, read once when
           // the item's screen opens (factory decision 7).
-          readProfiles: () =>
-              retryProfiles(widget.inbox.client(thread.host)),
+          readProfiles: () => retryProfiles(widget.inbox.client(thread.host)),
         );
       }
       if (build != null && thread != null) {

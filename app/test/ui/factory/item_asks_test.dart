@@ -409,7 +409,10 @@ void main() {
 
     // The rounds and the note are the person's own.
     await tester.enterText(find.byType(EditableText).first, '2');
-    await tester.enterText(find.byType(EditableText).at(1), 'Try the smaller fix');
+    await tester.enterText(
+      find.byType(EditableText).at(1),
+      'Try the smaller fix',
+    );
     await tester.pump();
 
     await tester.tap(find.text(retryLabel));
@@ -468,8 +471,7 @@ void main() {
           ),
         ),
         now: now,
-        onReconcile: ({bool stopped = false}) async =>
-            reconciles.add(stopped),
+        onReconcile: ({bool stopped = false}) async => reconciles.add(stopped),
       ),
       width: 900,
       height: 1800,
@@ -484,7 +486,9 @@ void main() {
     await tester.tap(find.text(workerStoppedLabel));
     await tester.pump();
     expect(find.text(workerStoppedLoss), findsOneWidget);
-    expect(reconciles, [false], reason: 'nothing is sent before the person says');
+    expect(reconciles, [
+      false,
+    ], reason: 'nothing is sent before the person says');
 
     await tester.tap(find.widgetWithText(Btn, workerStoppedLabel).last);
     await tester.pump();

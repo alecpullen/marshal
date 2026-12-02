@@ -36,8 +36,7 @@ void main() {
     test(
       'ui shots',
       () {},
-      skip:
-          'set UI_SHOTS_DIR to capture screens (scripts/ui-shots.sh does it)',
+      skip: 'set UI_SHOTS_DIR to capture screens (scripts/ui-shots.sh does it)',
     );
     return;
   }
@@ -58,7 +57,8 @@ void main() {
   final height =
       int.tryParse(Platform.environment['UI_SHOTS_HEIGHT'] ?? '') ?? 900;
   final brightness =
-      (Platform.environment['UI_SHOTS_BRIGHTNESS'] ?? '').toLowerCase() == 'dark'
+      (Platform.environment['UI_SHOTS_BRIGHTNESS'] ?? '').toLowerCase() ==
+          'dark'
       ? Brightness.dark
       : Brightness.light;
 

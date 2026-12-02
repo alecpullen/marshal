@@ -716,8 +716,7 @@ class HandoffModel extends ChangeNotifier {
   /// The workspace the draft names: the factory's own when the project has
   /// one, else the project's agent workspace — never a literal this build
   /// invents — and empty while the work runs on the host.
-  String get _workspace =>
-      _environmentValue == workspaceEnvironment
+  String get _workspace => _environmentValue == workspaceEnvironment
       ? (defaults.factoryWorkspace.isNotEmpty
             ? defaults.factoryWorkspace
             : defaults.agentWorkspace)

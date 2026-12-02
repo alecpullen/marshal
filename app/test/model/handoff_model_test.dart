@@ -238,9 +238,7 @@ void main() {
   });
 
   test('the consequence says what creating the draft does', () {
-    final model = _handoff(
-      defaults: _approvable(maxRounds: 2),
-    );
+    final model = _handoff(defaults: _approvable(maxRounds: 2));
     addTearDown(model.dispose);
 
     expect(model.consequence, contains('repo-1'));
@@ -288,11 +286,10 @@ void main() {
     expect(defaults.agentWorkspace, 'agent-ws');
     expect(defaults.ciPollSeconds, 45);
     expect(defaults.ciWaitSeconds, 1200);
-    expect(
-      defaults.implementerRouting,
-      {'profile': 'single', 'model': 'big'},
-      reason: 'the project stores a route, overrides included',
-    );
+    expect(defaults.implementerRouting, {
+      'profile': 'single',
+      'model': 'big',
+    }, reason: 'the project stores a route, overrides included');
     expect(defaults.reviewerRouting, {'profile': 'reviewer'});
 
     final model = _handoff(defaults: defaults);
@@ -617,13 +614,16 @@ void main() {
     expect(model.draft.config.targetBranch, 'trunk');
   });
 
-  test('a project\u2019s stated target branch is what the branch starts on', () {
-    final model = _handoff(defaults: _approvable(targetBranch: 'develop'));
-    addTearDown(model.dispose);
+  test(
+    'a project\u2019s stated target branch is what the branch starts on',
+    () {
+      final model = _handoff(defaults: _approvable(targetBranch: 'develop'));
+      addTearDown(model.dispose);
 
-    expect(model.words(HandoffField.branch), 'develop');
-    expect(model.draft.config.targetBranch, 'develop');
-  });
+      expect(model.words(HandoffField.branch), 'develop');
+      expect(model.draft.config.targetBranch, 'develop');
+    },
+  );
 
   test('the branch is kept in a workspace', () {
     // Where the work runs says nothing about where it lands: a workspace
@@ -648,10 +648,7 @@ void main() {
     final defaults = ProjectDefaults.fromSettings(
       ProjectSettings.fromJson({
         'intake': {'repoId': 'repo-1'},
-        'factoryDefaults': {
-          'hostId': 'builder',
-          'targetBranch': 'main',
-        },
+        'factoryDefaults': {'hostId': 'builder', 'targetBranch': 'main'},
       }),
     );
     final model = _handoff(defaults: defaults);
@@ -701,19 +698,22 @@ void main() {
     expect(model.draft.config.reviewerRouting, {'profile': 'single'});
   });
 
-  test('the project\u2019s own profile comes before the host\u2019s default', () {
-    final model = _handoff(
-      defaults: const ProjectDefaults(
-        repoID: 'repo-1',
-        agentProfile: 'reviewer',
-        expectedChecks: _build,
-      ),
-    );
-    addTearDown(model.dispose);
+  test(
+    'the project\u2019s own profile comes before the host\u2019s default',
+    () {
+      final model = _handoff(
+        defaults: const ProjectDefaults(
+          repoID: 'repo-1',
+          agentProfile: 'reviewer',
+          expectedChecks: _build,
+        ),
+      );
+      addTearDown(model.dispose);
 
-    expect(model.words(HandoffField.implementer), 'reviewer');
-    expect(model.draft.config.implementerRouting, {'profile': 'reviewer'});
-  });
+      expect(model.words(HandoffField.implementer), 'reviewer');
+      expect(model.draft.config.implementerRouting, {'profile': 'reviewer'});
+    },
+  );
 
   test('the environment is the host when the project has no workspace', () {
     final model = _handoff(defaults: _approvable());
@@ -790,10 +790,7 @@ void main() {
     addTearDown(model.dispose);
 
     expect(model.canApprove, isFalse);
-    expect(
-      model.blockers,
-      contains('repo-9 is not a connected repository.'),
-    );
+    expect(model.blockers, contains('repo-9 is not a connected repository.'));
   });
 
   test('a repository the factory cannot use blocks with its reason', () {
@@ -896,10 +893,7 @@ void main() {
     addTearDown(model.dispose);
 
     expect(model.canApprove, isFalse);
-    expect(
-      model.blockers,
-      contains('The host has no profile named gone.'),
-    );
+    expect(model.blockers, contains('The host has no profile named gone.'));
 
     model.set(HandoffField.implementer, 'single');
     expect(model.canApprove, isTrue);

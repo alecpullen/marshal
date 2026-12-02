@@ -325,11 +325,9 @@ void main() {
       'local',
       factoryItem(state: 'recovering', decision: decisionOf('recovery')),
     ).single;
-    expect(
-      ask.actions,
-      [const AskAction(checkAgainLabel, primary: true)],
-      reason: 'nothing names the worker a person would attest to',
-    );
+    expect(ask.actions, [
+      const AskAction(checkAgainLabel, primary: true),
+    ], reason: 'nothing names the worker a person would attest to');
   });
 
   test('a delivery choice is stated, and the Studio cannot answer it', () {

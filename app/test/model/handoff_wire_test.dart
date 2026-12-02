@@ -50,7 +50,8 @@ void main() {
       plan: '## Task 1\nAdd the endpoint.\n\n## Task 2\nCover it.\n',
       spec: 'The alpha service answers GET /health.',
       choices: _choices,
-      create: (_) async => throw UnimplementedError('the fixture is never posted'),
+      create: (_) async =>
+          throw UnimplementedError('the fixture is never posted'),
     );
     addTearDown(model.dispose);
     // No checks, and the acknowledgement that none is required: the shape a

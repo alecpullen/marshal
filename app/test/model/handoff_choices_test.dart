@@ -279,7 +279,10 @@ void main() {
 
   test('a repository is looked up by its id', () {
     final choices = HandoffChoices.of(
-      repos: [_repo(id: 'repo-1', credRef: 'cred-1'), _repo(id: 'repo-2')],
+      repos: [
+        _repo(id: 'repo-1', credRef: 'cred-1'),
+        _repo(id: 'repo-2'),
+      ],
       credentials: [_credential()],
       models: _models(),
     );

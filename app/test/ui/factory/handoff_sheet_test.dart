@@ -144,8 +144,9 @@ Widget _sheet(HandoffModel model) => EmberApp(
 Finder get _action => find.widgetWithText(Btn, 'Create the factory draft');
 
 /// The row the sheet draws [field] in: its name, its source and its control.
-Finder _row(String field) =>
-    find.ancestor(of: find.text(field).first, matching: find.byType(Column)).first;
+Finder _row(String field) => find
+    .ancestor(of: find.text(field).first, matching: find.byType(Column))
+    .first;
 
 /// The menu the sheet draws for [field], or null when it draws none.
 Menu? _menuOf(WidgetTester tester, String field) {
@@ -345,14 +346,14 @@ void main() {
     // repository the factory can use explains itself with its URL.
     final menu = _menuOf(tester, HandoffField.repository);
     expect(menu, isNotNull);
-    expect([for (final choice in menu!.choices) choice.name], [
-      'repo-1',
-      'repo-2',
-    ]);
-    expect([for (final choice in menu.choices) choice.explanation], [
-      'https://github.com/acme/one',
-      'https://github.com/acme/two',
-    ]);
+    expect(
+      [for (final choice in menu!.choices) choice.name],
+      ['repo-1', 'repo-2'],
+    );
+    expect(
+      [for (final choice in menu.choices) choice.explanation],
+      ['https://github.com/acme/one', 'https://github.com/acme/two'],
+    );
 
     // Choosing one is a live control: what it picks is what the draft sends.
     await _choose(tester, HandoffField.repository, 'repo-2');
@@ -396,7 +397,10 @@ void main() {
     tester,
   ) async {
     final model = _handoff(
-      choices: const HandoffChoices(profiles: ['single'], defaultProfile: 'single'),
+      choices: const HandoffChoices(
+        profiles: ['single'],
+        defaultProfile: 'single',
+      ),
     );
     addTearDown(model.dispose);
     await tester.pumpWidget(_sheet(model));
@@ -441,10 +445,10 @@ void main() {
     // The host's own profiles are what each role may name.
     final menu = _menuOf(tester, HandoffField.implementer);
     expect(menu, isNotNull);
-    expect([for (final choice in menu!.choices) choice.name], [
-      'single',
-      'strict',
-    ]);
+    expect(
+      [for (final choice in menu!.choices) choice.name],
+      ['single', 'strict'],
+    );
     expect(model.draft.config.implementerRouting, {'profile': 'single'});
 
     await _choose(tester, HandoffField.implementer, 'strict');
@@ -581,7 +585,10 @@ void main() {
     tester,
   ) async {
     final model = _handoff(
-      defaults: const ProjectDefaults(repoID: 'repo-1', expectedChecks: _checks),
+      defaults: const ProjectDefaults(
+        repoID: 'repo-1',
+        expectedChecks: _checks,
+      ),
       create: (draft) async =>
           throw StateError('the bridge refused the create'),
     );

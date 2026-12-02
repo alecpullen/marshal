@@ -69,10 +69,7 @@ class HandoffForm extends StatefulWidget {
 
 class _HandoffFormState extends State<HandoffForm> {
   late final Map<String, TextEditingController> _controllers = {
-    for (final field in const [
-      HandoffField.branch,
-      HandoffField.checks,
-    ])
+    for (final field in const [HandoffField.branch, HandoffField.checks])
       field: TextEditingController(text: _text(field)),
     HandoffField.rounds: TextEditingController(
       text: '${widget.model.valueOf(HandoffField.rounds)}',
@@ -368,10 +365,8 @@ class _HandoffFormState extends State<HandoffForm> {
   }
 
   /// A role's profile, chosen from the profiles the host serves.
-  Widget _profiles(String field) => _menu(
-    field,
-    _options(field, widget.model.choices.profiles),
-  );
+  Widget _profiles(String field) =>
+      _menu(field, _options(field, widget.model.choices.profiles));
 
   /// The menu's choices for a field whose values are plain words.
   List<MenuChoice> _options(String field, List<String> options) {
@@ -495,10 +490,7 @@ class _HandoffFormState extends State<HandoffForm> {
   /// a menu that opens on nothing: the row's blockers say what is missing.
   Widget _menu(String field, List<MenuChoice> choices) {
     if (choices.isEmpty) {
-      return Text(
-        widget.model.words(field),
-        style: Ember.of(context).body,
-      );
+      return Text(widget.model.words(field), style: Ember.of(context).body);
     }
     return Menu(
       choices: choices,

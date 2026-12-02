@@ -38,7 +38,7 @@ func TestProjectSkillsParse(t *testing.T) {
 	for _, skill := range projectSkills(t) {
 		idx.Set(skill.Name, skill)
 	}
-	for _, want := range []string{"debugging-marshal", "marshal-skill-authoring"} {
+	for _, want := range []string{"debugging-marshal", "marshal-reviewing-work", "marshal-skill-authoring"} {
 		if _, ok := idx.Load(want); !ok {
 			t.Errorf("%s not found in project skills", want)
 		}

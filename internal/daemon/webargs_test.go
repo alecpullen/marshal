@@ -98,6 +98,56 @@ func TestArgsWriteNoWebFlagsByDefault(t *testing.T) {
 	}
 }
 
+// TestArgsWriteTheSecretsKey pins the pair an installed daemon's unit carries
+// (decision 4): the local backend and the key file beside the state directory.
+// They sit after the values the user set — --projects-dir is the last of those
+// — and before the helper flags that close the list.
+func TestArgsWriteTheSecretsKey(t *testing.T) {
+	spec := UnitSpec{
+		Webbridge: "/bin/webbridge",
+		Marshal:   "/bin/marshal",
+		Paths: Paths{
+			Socket:   "/d/marshal.sock",
+			StateDir: "/d/state",
+			Registry: "/d/fleet.json",
+		},
+		IdleSessionTimeout: time.Minute,
+		ProjectsDir:        "~/code",
+		SecretsKey:         "/d/secrets.key",
+	}
+
+	argv := spec.Args()
+	at := argvIndexOf(t, argv, "--projects-dir")
+	secrets := argvIndexOf(t, argv, "--secrets")
+	if secrets < at {
+		t.Errorf("args = %q, want --secrets after --projects-dir", argv)
+	}
+	if secrets+1 >= len(argv) || argv[secrets+1] != "local" {
+		t.Fatalf("args = %q, want --secrets followed by local", argv)
+	}
+	key := argvIndexOf(t, argv, "--secrets-key-file")
+	if key != secrets+2 {
+		t.Errorf("args = %q, want --secrets-key-file directly after --secrets local", argv)
+	}
+	if key+1 >= len(argv) || argv[key+1] != "/d/secrets.key" {
+		t.Fatalf("args = %q, want --secrets-key-file followed by the key path", argv)
+	}
+	// The helper flags still have the last word.
+	if last := argv[len(argv)-1]; last != "--tunnels" {
+		t.Errorf("args end with %q, want --tunnels", last)
+	}
+
+	// A unit with no key writes neither flag: the pair is one setting, and a
+	// unit that names no key must not name a backend that needs one.
+	spec.SecretsKey = ""
+	joined := strings.Join(spec.Args(), " ")
+	for _, flag := range []string{"--secrets", "--secrets-key-file"} {
+		if strings.Contains(joined, flag) {
+			t.Errorf("args without a key carry %s: %q", flag, joined)
+		}
+	}
+}
+
 // argvIndexOf is the position of flag in argv, or a fatal failure: the tests
 // above are about arguments that must be there.
 func argvIndexOf(t *testing.T, argv []string, flag string) int {

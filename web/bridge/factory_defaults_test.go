@@ -92,6 +92,35 @@ func TestFactoryAgentRoutingProfileOnly(t *testing.T) {
 	}
 }
 
+// TestFactoryResolveDefaultsReadsANullRouteAsUnset pins resolution's reading of
+// a route a request writes as the JSON literal null. A null route states no
+// route, so the project's routing profile applies exactly as it would to an
+// omitted field — and because resolution works on a copy of the request, the
+// request keeps the bytes the journal hashed for a replay.
+func TestFactoryResolveDefaultsReadsANullRouteAsUnset(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	f.putSettings(t, f.root, ProjectSettings{Routing: json.RawMessage(`{"profile":"chosen"}`)})
+	req := f.handoff("create-null-route", f.root)
+	req.Config.ImplementerRouting = json.RawMessage(`null`)
+	req.Config.ReviewerRouting = json.RawMessage(`null`)
+	implementerBefore := append(json.RawMessage(nil), req.Config.ImplementerRouting...)
+	reviewerBefore := append(json.RawMessage(nil), req.Config.ReviewerRouting...)
+	resolved := f.resolve(t, req)
+	// The project's profile reached both routes, which is what a null route
+	// failing to inherit would have prevented.
+	assertFactoryRoutes(t, resolved, `{"profile":"chosen"}`)
+	// The request itself still carries the literal it wrote: resolution copied
+	// the configuration, it did not rewrite it.
+	if !bytes.Equal(req.Config.ImplementerRouting, implementerBefore) || !bytes.Equal(req.Config.ReviewerRouting, reviewerBefore) {
+		t.Fatalf("request routes = %q/%q, want the %q/%q it carried", req.Config.ImplementerRouting, req.Config.ReviewerRouting, implementerBefore, reviewerBefore)
+	}
+	// Unset, not literal-null: the resolved route is the profile's own bytes
+	// rather than the four bytes the request wrote.
+	if bytes.Equal(resolved.ImplementerRouting, []byte("null")) || bytes.Equal(resolved.ReviewerRouting, []byte("null")) {
+		t.Fatalf("resolved routes = %q/%q, want the project's profile", resolved.ImplementerRouting, resolved.ReviewerRouting)
+	}
+}
+
 // TestFactoryDefaultsApplyPerTypeUnsetRules pins the per-type definition of
 // "unset" from the specification's §4.3: a string default applies to an empty
 // handoff string, an int default to a zero one, a json.RawMessage default to a

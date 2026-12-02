@@ -23,9 +23,109 @@ type factoryRouteSelection struct {
 	hasReviewer    bool
 }
 
+// factoryRouteBinding is one role's binding inside a routing profile, as the
+// route rules read it. It carries the custom agent as well as the preset
+// because a role bound to an agent alone is bound: the agent's
+// EffectiveBinding says so, and a reader that ignored the name would fall
+// through to the implementer's preset and check a preset the role never runs.
+type factoryRouteBinding struct {
+	Preset      string `json:"preset"`
+	CustomAgent string `json:"customAgent"`
+}
+
+// bound reports whether the binding binds anything, which is what
+// EffectiveBinding tests: a role with neither a preset nor a custom agent is
+// unbound and falls through to the implementer.
+func (b factoryRouteBinding) bound() bool {
+	return b.Preset != "" || b.CustomAgent != ""
+}
+
+// factoryRoutePreset is a model preset as the route rules read it.
+type factoryRoutePreset struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+}
+
+// factoryUnsetRoute returns nil for a route that is absent or JSON null, and
+// the route unchanged otherwise.
+//
+// A route a request writes as null states no route at all. Reading it as an
+// explicit value would make an older client's inherited route fail the
+// explicit-routing rule, so resolution treats it exactly as an omitted field
+// and the project's defaults apply. Only resolution reads it this way: a retry
+// command that means "inherit" must omit the field, which
+// factoryRouteSelectionOf still refuses to read from null.
+func factoryUnsetRoute(route json.RawMessage) json.RawMessage {
+	if bytes.Equal(bytes.TrimSpace(route), []byte("null")) {
+		return nil
+	}
+	return route
+}
+
+// factoryImplicitDefaultBindings synthesises the profile a configuration's
+// default names but does not store: every role bound to the active preset, or
+// — when no preset is active — to the only preset there is. That is the
+// profile the agent builds for the same default, so naming it validates here.
+//
+// It reports false when the name is not the default, or when no preset can be
+// determined, which leaves the caller's "unknown profile" refusal to report
+// it: a default that cannot be resolved names no profile at all.
+func factoryImplicitDefaultBindings(profile, defaultProfile, activePreset string, presets map[string]factoryRoutePreset) (map[string]factoryRouteBinding, bool) {
+	if defaultProfile == "" || profile != defaultProfile {
+		return nil, false
+	}
+	preset := activePreset
+	if preset == "" {
+		if len(presets) != 1 {
+			return nil, false
+		}
+		for name := range presets {
+			preset = name
+		}
+	}
+	// Only the implementer is stated: a role the synthesised profile does not
+	// bind uses the implementer's binding, exactly as a stored profile's
+	// unbound role does.
+	return map[string]factoryRouteBinding{"implementer": {Preset: preset}}, true
+}
+
+// factoryRolePreset returns the preset a profile binds one role to. A role the
+// profile does not bind uses the profile's implementer binding, which is the
+// agent's EffectiveBinding rule: a profile that states only an implementer
+// serves every other role from it. A binding that names nothing is not a
+// binding, so it falls through to the same fallback, and an empty result is
+// the caller's "model preset unavailable" refusal.
+//
+// A binding that names a custom agent and no preset is bound, so it does not
+// fall through: the agent runs that role on the profile's own preset, which
+// this payload cannot name and therefore cannot check. Answering with its
+// preset would validate a preset against the wrong role, so it answers empty
+// and the caller refuses — the same refusal this route met when only
+// implementer bindings were read.
+func factoryRolePreset(bindings map[string]factoryRouteBinding, role string) string {
+	bound := func(r string) (factoryRouteBinding, bool) {
+		b, ok := bindings[r]
+		if !ok || !b.bound() {
+			return factoryRouteBinding{}, false
+		}
+		return b, true
+	}
+	if b, ok := bound(role); ok {
+		return b.Preset
+	}
+	if b, ok := bound("implementer"); ok {
+		return b.Preset
+	}
+	return ""
+}
+
 // factoryValidateRoutes applies the route rules to both routes of a
 // configuration: an explicit routing profile, a known profile, a resolvable
 // preset, a configured provider and its credential.
+//
+// A profile the configuration's default names is known by name even when it is
+// not stored, and a role the profile does not bind uses its implementer
+// binding.
 //
 // The preflight and the route-only retry both call this, so "the same rules
 // apply" is a structural property rather than a convention. Every message
@@ -45,14 +145,10 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 			Type      string `json:"type"`
 			APIKeyEnv string `json:"apiKeyEnv"`
 		} `json:"providers"`
-		Presets map[string]struct {
-			Provider string `json:"provider"`
-			Model    string `json:"model"`
-		} `json:"presets"`
-		Profiles map[string]map[string]struct {
-			Preset string `json:"preset"`
-		} `json:"profiles"`
-		DefaultProfile string `json:"defaultProfile"`
+		Presets        map[string]factoryRoutePreset             `json:"presets"`
+		Profiles       map[string]map[string]factoryRouteBinding `json:"profiles"`
+		DefaultProfile string                                    `json:"defaultProfile"`
+		ActivePreset   string                                    `json:"activePreset"`
 	}
 	if json.Unmarshal(raw, &modelConfig) != nil {
 		return fmt.Errorf("%w: invalid model configuration", ErrFactoryUnavailable)
@@ -78,11 +174,16 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 		}
 		bindings, ok := modelConfig.Profiles[profile]
 		if !ok {
+			// The implicit default profile is valid by name: it is the profile
+			// the agent synthesises for defaultProfile, so it is not stored.
+			bindings, ok = factoryImplicitDefaultBindings(profile, modelConfig.DefaultProfile, modelConfig.ActivePreset, modelConfig.Presets)
+		}
+		if !ok {
 			return fmt.Errorf("%w: unknown %s routing profile", errFactoryConfig, role)
 		}
 		preset := selection.Overrides[role]
 		if preset == "" {
-			preset = bindings[role].Preset
+			preset = factoryRolePreset(bindings, role)
 		}
 		p, ok := modelConfig.Presets[preset]
 		if !ok || p.Model == "" || p.Provider == "" {

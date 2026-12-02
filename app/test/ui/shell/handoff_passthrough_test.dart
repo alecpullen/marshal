@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
 import 'package:marshal_app/src/model/planning_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
@@ -87,6 +88,21 @@ void main() {
         title: title,
         plan: plan,
         spec: spec,
+        // The host's own choices: the review is built as the Studio builds
+        // it, on what the bridge offers.
+        choices: const HandoffChoices(
+          repositories: [
+            HandoffRepository(
+              id: 'repo-1',
+              url: 'https://github.com/acme/one',
+              branch: 'main',
+              forge: 'github',
+              credential: RepositoryCredential.ready,
+            ),
+          ],
+          profiles: ['single'],
+          defaultProfile: 'single',
+        ),
         reviewedSnapshot: snapshot,
         plannerID: plannerID,
         handoffSnapshot: (planner, snapshotID, request) =>

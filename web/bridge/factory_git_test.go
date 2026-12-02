@@ -2,11 +2,14 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func gitText(t *testing.T, dir string, args ...string) string {
@@ -120,4 +123,171 @@ func TestFactorySeedAndPublish(t *testing.T) {
 			t.Fatal("unexpected branch published")
 		}
 	})
+}
+
+// TestFactorySeedRefusesADirtyCheckout holds a seed to a definite refusal: it
+// changed nothing, so the effect is retryable rather than uncertain, and the
+// refusal names the paths git status listed (Decision 6).
+func TestFactorySeedRefusesADirtyCheckout(t *testing.T) {
+	g, item, worker, work, _ := factoryGitFixture(t)
+	if err := os.WriteFile(filepath.Join(work, "unreviewed.txt"), []byte("user\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := g.Seed(context.Background(), item, worker)
+	if !errors.Is(err, ErrFactoryRefused) {
+		t.Fatalf("a dirty seed is not refused: %v", err)
+	}
+	if !strings.Contains(err.Error(), "unreviewed.txt") {
+		t.Fatalf("the refusal does not name the dirty path: %v", err)
+	}
+	if gitText(t, work, "symbolic-ref", "--quiet", "--short", "HEAD") != "main" {
+		t.Fatal("a refused seed created or switched a branch")
+	}
+}
+
+// factorySeedRefusalEffects is the controller's seam for the retryability test:
+// only the seed is real, so the refusal the controller classifies is the one
+// factoryEffects produces. The other effects are stubs.
+type factorySeedRefusalEffects struct{ seed FactoryEffects }
+
+func (f *factorySeedRefusalEffects) Observe(_ context.Context, i FactoryItem) (FactoryObservation, error) {
+	// The first item's worker holds the dispatch slot until the item is asked
+	// to stop; the second item has no worker at all.
+	live := len(i.Workers) > 0 && !i.Workers[0].Parked && i.State != "stopping"
+	return FactoryObservation{RuntimeKnown: true, TurnIdle: !live, ActiveWorkKnown: true, WorkIdle: !live}, nil
+}
+
+func (f *factorySeedRefusalEffects) Execute(ctx context.Context, i FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
+	if e.Kind == "seed" {
+		return f.seed.Execute(ctx, i, e)
+	}
+	out := FactoryOutcome{EffectID: e.ID, Confirmed: true}
+	if e.Kind == "spawn" {
+		out.Worker = &FactoryWorker{AgentID: "worker-" + i.ID, SessionID: "session-" + i.ID, Role: e.WorkerRole, SpawnEffectID: e.ID}
+	}
+	return out, nil
+}
+
+// TestFactoryRefusedSeedIsRetryable proves a refused seed does not block the
+// queue the way an uncertain outcome does: its effect is completed with an
+// error, the decision is worker_failed, and the next item is dispatched once
+// the refused one is stopped.
+func TestFactoryRefusedSeedIsRetryable(t *testing.T) {
+	ctx := context.Background()
+	bare := newBareRepoFixture(t)
+	work := filepath.Join(t.TempDir(), "checkout")
+	gitText(t, "", "clone", bare, work)
+	gitText(t, work, "config", "user.email", "test@example.com")
+	gitText(t, work, "config", "user.name", "Test")
+	base := gitText(t, work, "rev-parse", "HEAD")
+	// The session's own untracked file is what makes the seed refuse.
+	if err := os.WriteFile(filepath.Join(work, "unreviewed.txt"), []byte("user\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ws := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
+	if err := ws.PutRepo(Repo{ID: "repo", URL: bare, Branch: "main", OwnerID: DefaultOwnerID}); err != nil {
+		t.Fatal(err)
+	}
+	fleet := NewFleet(ws, "", nil, t.TempDir(), Limits{}, "")
+	t.Cleanup(func() { fleet.Close() })
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	first, err := s.Create(factoryReq(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := FactoryWorker{AgentID: "agent-1", SessionID: "s-1", Role: "implementer", SpawnEffectID: "spawn-1"}
+	if err := ws.PutAgent(Agent{ID: worker.AgentID, SessionID: worker.SessionID, Project: work, SourceKind: "git", SourceRef: "repo", FactoryItemID: first.ID, FactoryRole: worker.Role, FactorySpawnEffectID: worker.SpawnEffectID}); err != nil {
+		t.Fatal(err)
+	}
+	fleet.runtimes[worker.AgentID] = &agentRuntime{id: worker.AgentID, root: work, sessionID: worker.SessionID, sourceKind: "git"}
+	fleet.sessionAgent[worker.SessionID] = worker.AgentID
+	first, err = s.Update(first.ID, "prepare-seed", first.Version, json.RawMessage(`{"kind":"prepare"}`), func(dst *FactoryItem) error {
+		dst.State = "preparing"
+		dst.BaseSHA = base
+		dst.Branch = "marshal/factory/" + dst.ID
+		req := factoryReq()
+		req.Config.TargetBranch = "main"
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: time.Now()}}
+		dst.Workers = []FactoryWorker{worker}
+		dst.Effects = []FactoryEffect{{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", Outcome: &FactoryOutcome{EffectID: "spawn-1", Confirmed: true, Worker: &worker}}}
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondReq := factoryReq()
+	secondReq.RequestID = "create-second"
+	second, err := s.Create(secondReq, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err = s.Update(second.ID, "queue-second", second.Version, json.RawMessage(`{"kind":"queue"}`), func(dst *FactoryItem) error {
+		dst.State = "queued"
+		dst.BaseSHA = "base"
+		dst.Branch = "marshal/factory/" + dst.ID
+		dst.ApprovedAt = time.Now()
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	effects := &factorySeedRefusalEffects{seed: NewFactoryEffects(fleet)}
+	c := NewFactoryController(s, effects, time.Now)
+	c.admitAfterRecovery()
+	if err := c.tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	refused, err := s.Get(first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := refused.Effects[len(refused.Effects)-1]
+	if last.Kind != "seed" || last.Status != "completed" || last.Outcome == nil || !strings.Contains(last.Outcome.Error, "unreviewed.txt") {
+		t.Fatalf("refused seed is not a completed failure: %+v", last)
+	}
+	if refused.Decision == nil || refused.Decision.Kind != "worker_failed" {
+		t.Fatalf("refused seed is not actionable: %+v", refused.Decision)
+	}
+	// The refused item still holds the dispatch slot, so the queue waits.
+	if err := c.tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waiting, err := s.Get(second.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(waiting.Effects) != 0 {
+		t.Fatalf("the queue advanced past a live item: %+v", waiting.Effects)
+	}
+	if _, err := c.Command(ctx, first.ID, FactoryCommand{RequestID: "stop-refused", Kind: "stop", ExpectedVersion: refused.Version}); err != nil {
+		t.Fatal(err)
+	}
+	for n := 0; n < 6; n++ {
+		if err := c.tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if waiting, err = s.Get(second.ID); err != nil {
+			t.Fatal(err)
+		}
+		if len(waiting.Effects) > 0 {
+			break
+		}
+	}
+	stopped, err := s.Get(first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stopped.State != "stopped" {
+		t.Fatalf("the refused item was not stopped: %s", stopped.State)
+	}
+	if len(waiting.Effects) != 1 || waiting.Effects[0].Kind != "spawn" || waiting.Effects[0].Status != "completed" {
+		t.Fatalf("the next item was not dispatched: %+v", waiting.Effects)
+	}
 }

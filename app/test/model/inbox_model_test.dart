@@ -976,7 +976,7 @@ void main() {
             workers: [factoryWorker(agentId: 'agent-1')],
             decision: FactoryDecision(
               id: 'd-1',
-              kind: 'decision',
+              kind: 'question',
               question: 'Should the worker rebase?',
               reason: 'The branch was cut from an old base.',
               effectID: 'effect-1',
@@ -1100,7 +1100,7 @@ void main() {
             id: 'item-decision',
             decision: FactoryDecision(
               id: 'd-1',
-              kind: 'decision',
+              kind: 'question',
               question: 'Should the worker rebase?',
               reason: 'The branch was cut from an old base.',
               effectID: 'effect-1',

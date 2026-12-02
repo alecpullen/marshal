@@ -1,18 +1,19 @@
 import '../../model/inbox_model.dart' as model;
 import '../../model/merge_target.dart';
 import '../../model/work_item_model.dart';
+import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
 import 'recovery_form.dart';
 
 /// What the item waits on a person for, as the cards its thread pins at the
-/// top (F6 decision 5).
+/// top (F6 decision 5, factory decision 7).
 ///
 /// Each of the four asks states the consequence of every choice it offers: a
 /// draft says what approving authorises, a decision takes the person's answer,
-/// a recovery carries its settings inline, and a completion says whether the
-/// work is done. An action taken shows as pending until the item changes, and
-/// a version conflict leaves the action available with the reason beside it —
-/// the person decides again on what is there now.
+/// a failure carries the retry's settings inline, and a completion says
+/// whether the work is done. An action taken shows as pending until the item
+/// changes, and a version conflict leaves the action available with the reason
+/// beside it — the person decides again on what is there now.
 ///
 /// What the person is writing and what is in flight live in a
 /// [WorkItemAskDraft], which the item's screen owns: the card is rebuilt by
@@ -25,9 +26,11 @@ class ItemAsks extends StatefulWidget {
     required this.now,
     this.draft,
     this.conflict,
+    this.profiles = const [],
     this.onApprove,
     this.onAnswer,
-    this.onRecover,
+    this.onRetryWork,
+    this.onReconcile,
     this.onComplete,
     this.onMergeAndComplete,
     this.onReopen,
@@ -47,14 +50,23 @@ class ItemAsks extends StatefulWidget {
   /// not an error the person made.
   final String? conflict;
 
+  /// The profiles the host serves, for the retry's profile menu. Empty leaves
+  /// the current profile the only choice, which is what an unreadable list is
+  /// worth (factory decision 7).
+  final List<String> profiles;
+
   /// Approves a draft and starts it.
   final Future<void> Function()? onApprove;
 
   /// Answers the decision with the person's words.
   final Future<void> Function(String answer)? onAnswer;
 
-  /// Recovers the item with the choice the form collected.
-  final Future<void> Function(RecoveryChoice choice)? onRecover;
+  /// Retries the failure with the settings the person chose.
+  final Future<void> Function(RecoveryChoice choice)? onRetryWork;
+
+  /// Reconciles an item whose outcome is not known, attesting the worker has
+  /// stopped when [stopped].
+  final Future<void> Function({bool stopped})? onReconcile;
 
   /// Says the work counts as done.
   final Future<void> Function()? onComplete;
@@ -72,11 +84,22 @@ class ItemAsks extends StatefulWidget {
   State<ItemAsks> createState() => _ItemAsksState();
 }
 
+/// What the attesting confirmation says is lost: the worker that is still
+/// running, and the work it is doing.
+const workerStoppedLoss =
+    'If it is still running, its work and the next attempt will collide.';
+
 class _ItemAsksState extends State<ItemAsks> {
   /// The person's unsaved work: the screen's when it keeps one, so a poll or a
   /// worker drill-in does not lose it.
   late WorkItemAskDraft _draft;
   bool _ownsDraft = false;
+
+  /// What the retry's fields hold now: the card's one action sends them.
+  RecoveryChoice _choice = const RecoveryChoice();
+
+  /// The ask whose attestation is waiting for the person to confirm it.
+  String? _attesting;
 
   @override
   void initState() {
@@ -179,13 +202,25 @@ class _ItemAsksState extends State<ItemAsks> {
             onChanged: (_) => setState(() {}),
           ),
         ],
-        if (ask.kind == model.AskKind.recovery) ...[
+        // The retry's fields belong to the one ask that retries; a failure
+        // that only reconciles has no command that carries them (factory
+        // decision 7).
+        if (_retries(ask)) ...[
           const SizedBox(height: Space.s12),
           RecoveryForm(
+            profiles: widget.profiles,
             enabled: enabled,
-            onSubmit: (choice) => _run(ask.id, () async {
-              await widget.onRecover?.call(choice);
-            }),
+            onChanged: (choice) => setState(() => _choice = choice),
+          ),
+        ],
+        if (_attesting == ask.id) ...[
+          const SizedBox(height: Space.s8),
+          ConfirmAction(
+            question: 'Attest that the worker has stopped?',
+            loss: workerStoppedLoss,
+            confirmLabel: workerStoppedLabel,
+            onConfirm: () => _attest(ask),
+            onCancel: () => setState(() => _attesting = null),
           ),
         ],
         if (pending) ...[
@@ -199,13 +234,28 @@ class _ItemAsksState extends State<ItemAsks> {
     );
   }
 
+  /// Whether [ask] is the one that retries: the ask a failure builds, which is
+  /// the only one whose fields a command carries.
+  static bool _retries(model.Ask ask) =>
+      ask.kind == model.AskKind.recovery &&
+      ask.actions.any((action) => action.label == retryLabel);
+
+  /// Attests that the worker has stopped, once the person confirmed the loss.
+  void _attest(model.Ask ask) {
+    setState(() => _attesting = null);
+    _run(ask.id, () async {
+      await widget.onReconcile?.call(stopped: true);
+    });
+  }
+
   /// One action of [ask]: offered while nothing is in flight, and drawn
   /// disabled with its reason when the item cannot take it.
   ///
-  /// A completion's merge needs the reviewed identity the item holds, and a
-  /// decision's answer needs words. With neither, the action is drawn disabled
-  /// and says why rather than offering a control that would do nothing or a
-  /// command the bridge would refuse (web/bridge/factory_completion_batch.go).
+  /// A completion's merge needs the reviewed identity the item holds, a
+  /// decision's answer needs words, and a retry needs a round and a note.
+  /// With none of them, the action is drawn disabled and says why rather than
+  /// offering a control that would do nothing or a command the bridge would
+  /// refuse (web/bridge/factory_completion_batch.go).
   AskAction _action(model.Ask ask, model.AskAction action, bool enabled) {
     final blocked =
         ask.kind == model.AskKind.completion &&
@@ -215,17 +265,20 @@ class _ItemAsksState extends State<ItemAsks> {
         ask.kind == model.AskKind.decision &&
         action.kind == model.AskActionKind.reply &&
         _draft.answer.text.trim().isEmpty;
+    final problem = _retries(ask) && action.label == retryLabel
+        ? retryProblem(_choice)
+        : null;
     return AskAction(
       action.label,
       primary: action.primary,
-      onTap: enabled && !blocked && !unanswered
+      onTap: enabled && !blocked && !unanswered && problem == null
           ? () => _act(ask, action)
           : null,
       note: blocked
           ? noMergeTargetNote
           : unanswered
           ? _emptyAnswerNote
-          : null,
+          : problem,
     );
   }
 
@@ -236,7 +289,7 @@ class _ItemAsksState extends State<ItemAsks> {
   /// not worth a round trip.
   static const _emptyAnswerNote = 'Type your answer first';
 
-  /// What one action does. A recovery's own settings are sent by its form.
+  /// What one action does. A retry sends the fields its form holds.
   void _act(model.Ask ask, model.AskAction action) {
     switch (ask.kind) {
       case model.AskKind.approvalDraft:
@@ -269,6 +322,23 @@ class _ItemAsksState extends State<ItemAsks> {
             });
         }
       case model.AskKind.recovery:
+        // A failure is retried, an unknown outcome reconciled, and an
+        // attestation confirmed before it is sent (factory decision 7).
+        switch (action.label) {
+          case retryLabel:
+            _run(ask.id, () async {
+              await widget.onRetryWork?.call(_choice);
+            });
+          case checkAgainLabel:
+          case continueLabel:
+            _run(ask.id, () async {
+              await widget.onReconcile?.call();
+            });
+          case workerStoppedLabel:
+            setState(() => _attesting = ask.id);
+          default:
+            return;
+        }
       case model.AskKind.approval:
       case model.AskKind.question:
       case model.AskKind.intake:

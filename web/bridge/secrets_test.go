@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -139,6 +140,63 @@ func TestLocalProviderRefusesBadKeyLength(t *testing.T) {
 	os.WriteFile(key, []byte("short"), 0o600)
 	if _, err := NewLocalProvider(filepath.Join(root, "state"), key); err == nil {
 		t.Fatal("short key accepted")
+	}
+}
+
+// TestLocalProviderReadsEnvReferences: a reference made under the environment
+// backend still resolves on the local one (decision 4), so the git/env secrets
+// a user already has do not stop working when their daemon starts storing
+// secrets locally.
+func TestLocalProviderReadsEnvReferences(t *testing.T) {
+	ctx := context.Background()
+	p, _, _ := newTestLocal(t)
+	t.Setenv("MARSHAL_TEST_GIT_TOKEN", "from-env")
+	if err := p.Put(ctx, "local", "git/other", []byte("stored")); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := p.Get(ctx, "local", "env/MARSHAL_TEST_GIT_TOKEN")
+	if err != nil || string(got) != "from-env" {
+		t.Fatalf("Get env/ = %q, %v, want the environment's value", got, err)
+	}
+	// An unset variable is not found, as it is on the env backend.
+	if _, err := p.Get(ctx, "local", "env/MARSHAL_TEST_UNSET"); !errors.Is(err, ErrSecretNotFound) {
+		t.Fatalf("Get unset env/ = %v, want ErrSecretNotFound", err)
+	}
+	// The owner is not part of an environment name: another owner reads the
+	// same variable, and neither reads a stored entry through env/.
+	if got, err := p.Get(ctx, "someone", "env/MARSHAL_TEST_GIT_TOKEN"); err != nil || string(got) != "from-env" {
+		t.Fatalf("Get env/ as another owner = %q, %v", got, err)
+	}
+	// The store is untouched: the entry written before still opens, and the
+	// environment read did not need the key.
+	if got, err := p.Get(ctx, "local", "git/other"); err != nil || string(got) != "stored" {
+		t.Fatalf("Get git/other = %q, %v", got, err)
+	}
+}
+
+// TestLocalProviderRefusesToWriteEnv: the environment namespace stays
+// read-only on the local backend, because a value stored under an env/
+// reference would never be read.
+func TestLocalProviderRefusesToWriteEnv(t *testing.T) {
+	ctx := context.Background()
+	p, state, _ := newTestLocal(t)
+	t.Setenv("MARSHAL_TEST_GIT_TOKEN", "from-env")
+
+	err := p.Put(ctx, "local", "env/MARSHAL_TEST_GIT_TOKEN", []byte("stored"))
+	if err == nil {
+		t.Fatal("the local provider stored an env/ reference")
+	}
+	if !strings.Contains(err.Error(), "env/") {
+		t.Errorf("Put failed with %q, want it to name the env/ prefix", err)
+	}
+	// The variable, not the refused value, is still what Get answers.
+	if got, err := p.Get(ctx, "local", "env/MARSHAL_TEST_GIT_TOKEN"); err != nil || string(got) != "from-env" {
+		t.Fatalf("Get env/ = %q, %v, want the environment's value", got, err)
+	}
+	// Nothing was written at all, so no store file exists to hold it.
+	if data, err := os.ReadFile(filepath.Join(state, "secrets", "store.json")); err == nil {
+		t.Fatalf("a refused env/ write created the store: %s", data)
 	}
 }
 

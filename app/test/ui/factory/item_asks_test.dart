@@ -31,7 +31,7 @@ void main() {
 
   FactoryDecision decision() => FactoryDecision.fromJson({
     'id': 'decision-1',
-    'kind': 'scope',
+    'kind': 'question',
     'question': 'Which inspection does the inspector show?',
     'reason': 'the plan names both',
     'effectId': 'effect-1',
@@ -167,35 +167,108 @@ void main() {
     );
   });
 
-  test('recovery sends routing and rounds', () async {
+  test('a retry names the decision and sends no null route', () async {
+    final subject = item(state: 'needs_input', pending: decision());
+    final started = await start(subject);
+
+    await started.store.retry(
+      'local',
+      subject.id,
+      reason: 'Continue',
+      rounds: 2,
+    );
+
+    final body = lastCommand(started.fixture);
+    expect(body['kind'], 'retry');
+    expect(
+      body['decisionId'],
+      'decision-1',
+      reason: 'the retry answers the failure the item recorded',
+    );
+    expect(body['reason'], 'Continue');
+    expect(body['additionalRounds'], 2);
+    // The generated command always writes both routes, and the bridge reads a
+    // null one as invalid: a command that names no route sends neither key.
+    expect(body.containsKey('implementerRouting'), isFalse);
+    expect(body.containsKey('reviewerRouting'), isFalse);
+  });
+
+  test('a retry with a profile sends it for the implementer', () async {
+    final subject = item(state: 'needs_input', pending: decision());
+    final started = await start(subject);
+
+    await started.store.retry(
+      'local',
+      subject.id,
+      reason: 'Continue',
+      rounds: 1,
+      profile: 'deep',
+    );
+
+    final body = lastCommand(started.fixture);
+    expect(body['implementerRouting'], {'profile': 'deep'});
+    expect(
+      body.containsKey('reviewerRouting'),
+      isFalse,
+      reason: 'only the implementer is routed elsewhere',
+    );
+  });
+
+  test('a retry without a decision is never sent', () async {
     final subject = item(state: 'needs_input');
     final started = await start(subject);
 
-    await started.store.recover(
+    expect(
+      () => started.store.retry(
+        'local',
+        subject.id,
+        reason: 'Continue',
+        rounds: 1,
+      ),
+      throwsA(isA<StateError>()),
+      reason: 'an item with no decision has no failure to retry',
+    );
+    expect(
+      started.fixture.requests('local').where((r) => r.method == 'POST'),
+      isEmpty,
+      reason: 'a retry the bridge would refuse is never sent',
+    );
+  });
+
+  test('reconcile sends recover', () async {
+    final subject = item(state: 'recovering');
+    final started = await start(subject);
+
+    await started.store.reconcile('local', subject.id);
+
+    final body = lastCommand(started.fixture);
+    expect(body['kind'], 'recover');
+    expect(
+      body['confirmPreviousWorkerStopped'],
+      isFalse,
+      reason: 'nothing was attested about the worker',
+    );
+  });
+
+  test('an attestation names the worker', () async {
+    final subject = item(
+      state: 'recovering',
+      workers: [factoryWorker(agentId: 'agent-1')],
+    );
+    final started = await start(subject);
+
+    await started.store.reconcile(
       'local',
       subject.id,
-      model: 'deep',
-      fresh: true,
-      extraRounds: 2,
+      stoppedWorker: 'agent-1',
     );
 
     final body = lastCommand(started.fixture);
     expect(body['kind'], 'recover');
-    expect(body['reason'], 'fresh');
-    expect(body['additionalRounds'], 2);
-    expect(body['implementerRouting'], {'model': 'deep'});
-  });
-
-  test('a recovery with no model leaves the routing alone', () async {
-    final subject = item(state: 'needs_input');
-    final started = await start(subject);
-
-    await started.store.recover('local', subject.id, extraRounds: 1);
-
-    final body = lastCommand(started.fixture);
-    expect(body['reason'], 'continue');
-    expect(body['additionalRounds'], 1);
-    expect(body['implementerRouting'], isNull);
+    expect(body['confirmPreviousWorkerStopped'], isTrue);
+    // The bridge reads the worker out of the reason, and refuses an
+    // attestation that does not name it.
+    expect(body['reason'], 'The worker agent-1 has stopped');
   });
 
   testWidgets('a draft approval answers through the item', (tester) async {
@@ -290,26 +363,158 @@ void main() {
     expect(answered, 'the rounds');
   });
 
-  testWidgets('a recovery submits its choice', (tester) async {
+  /// A decision that records a failure: what the Studio retries (factory
+  /// decision 7).
+  FactoryDecision failure() => FactoryDecision.fromJson({
+    'id': 'decision-2',
+    'kind': 'worker_failed',
+    'question': '',
+    'reason': 'the implementer ran out of rounds',
+    'effectId': 'effect-1',
+    'createdAt': '2026-11-17T11:00:00Z',
+  });
+
+  /// A decision whose outcome nobody knows: what the Studio reconciles.
+  FactoryDecision unknownOutcome() => FactoryDecision.fromJson({
+    'id': 'decision-3',
+    'kind': 'recovery',
+    'question': '',
+    'reason': 'the seed may or may not have run',
+    'effectId': 'effect-1',
+    'createdAt': '2026-11-17T11:00:00Z',
+  });
+
+  testWidgets('a retry sends its profile, rounds and note', (tester) async {
     RecoveryChoice? chosen;
     await pumpKit(
       tester,
       ItemAsks(
-        item: WorkItemView.of('local', item(state: 'needs_input')),
+        item: WorkItemView.of(
+          'local',
+          item(state: 'needs_input', pending: failure()),
+        ),
         now: now,
-        onRecover: (choice) async => chosen = choice,
+        profiles: const ['deep', 'fast'],
+        onRetryWork: (choice) async => chosen = choice,
       ),
       width: 900,
-      height: 1600,
+      height: 1800,
     );
-    await tester.enterText(find.byType(EditableText).first, 'deep');
-    await tester.tap(find.text('Start fresh').last);
+
+    // The profile is chosen from what the host serves.
+    await tester.tap(find.text(keepProfileLabel));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('deep').last);
+    await tester.pumpAndSettle();
+
+    // The rounds and the note are the person's own.
+    await tester.enterText(find.byType(EditableText).first, '2');
+    await tester.enterText(
+      find.byType(EditableText).at(1),
+      'Try the smaller fix',
+    );
     await tester.pump();
-    await tester.tap(find.text('Start fresh').last);
+
+    await tester.tap(find.text(retryLabel));
     await tester.pump();
+
     expect(chosen, isNotNull);
-    expect(chosen!.model, 'deep');
-    expect(chosen!.fresh, isTrue);
+    expect(chosen!.profile, 'deep');
+    expect(chosen!.rounds, 2);
+    expect(chosen!.note, 'Try the smaller fix');
+  });
+
+  testWidgets('a retry needs at least one round', (tester) async {
+    var retries = 0;
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(state: 'needs_input', pending: failure()),
+        ),
+        now: now,
+        onRetryWork: (_) async => retries++,
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    await tester.enterText(find.byType(EditableText).first, '0');
+    await tester.pump();
+
+    // A retry with no round is drawn disabled, and says which field is wrong.
+    final retry = tester.widget<Btn>(find.widgetWithText(Btn, retryLabel));
+    expect(retry.onTap, isNull, reason: 'a retry with no round is not offered');
+    expect(
+      hasTip(tester, find.widgetWithText(Btn, retryLabel), needsRoundsNote),
+      isTrue,
+      reason: 'a disabled retry says why it cannot be sent',
+    );
+
+    await tester.tap(find.text(retryLabel));
+    await tester.pump();
+    expect(retries, 0, reason: 'a retry the bridge would refuse is never sent');
+  });
+
+  testWidgets('an attestation confirms first', (tester) async {
+    final reconciles = <bool>[];
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'recovering',
+            pending: unknownOutcome(),
+            workers: [factoryWorker(agentId: 'agent-1')],
+          ),
+        ),
+        now: now,
+        onReconcile: ({bool stopped = false}) async => reconciles.add(stopped),
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    // Checking again reads what happened; it asserts nothing about the worker.
+    await tester.tap(find.text(checkAgainLabel));
+    await tester.pump();
+    expect(reconciles, [false]);
+
+    // Attesting to a stopped worker asks first, and says what it costs.
+    await tester.tap(find.text(workerStoppedLabel));
+    await tester.pump();
+    expect(find.text(workerStoppedLoss), findsOneWidget);
+    expect(reconciles, [
+      false,
+    ], reason: 'nothing is sent before the person says');
+
+    await tester.tap(find.widgetWithText(Btn, workerStoppedLabel).last);
+    await tester.pump();
+    expect(reconciles, [false, true]);
+  });
+
+  testWidgets('a failure is never offered an answer', (tester) async {
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of(
+          'local',
+          item(state: 'needs_input', pending: failure()),
+        ),
+        now: now,
+        onAnswer: (_) async {},
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    // The bridge answers only a question, so a failure has no answer control
+    // and no field to type one into (finding 17).
+    expect(find.text('Answer'), findsNothing);
+    expect(find.text('Your answer'), findsNothing);
+    expect(find.text(retryLabel), findsOneWidget);
   });
 
   testWidgets('a completion offers complete, merge and reopen', (tester) async {

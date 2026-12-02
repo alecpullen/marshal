@@ -306,24 +306,60 @@ class FactoryStore extends ChangeNotifier {
     _command({'kind': 'answer', 'decisionId': decisionID, 'answer': answer}),
   );
 
-  /// Recovers an item that stalled or ran out of rounds: on the same context
-  /// or a fresh one, optionally on another model, with more rounds allowed.
-  Future<FactoryItem> recover(
+  /// Retries the failure the item is blocked on: the decision that recorded
+  /// it, more rounds allowed, and optionally another profile for the
+  /// implementer alone.
+  ///
+  /// A retry answers a known failure, so it names the item's decision and the
+  /// bridge continues from it. An item with no decision has no failure to
+  /// retry — [reconcile] is the command for an unknown outcome (decision 7) —
+  /// and nothing is sent.
+  Future<FactoryItem> retry(
     String host,
     String id, {
-    String? model,
-    bool fresh = false,
-    int extraRounds = 0,
+    required String reason,
+    required int rounds,
+    String? profile,
   }) {
-    final name = model?.trim() ?? '';
+    final decision = byId(host, id)?.decision;
+    if (decision == null) {
+      throw StateError('the item holds no decision to retry');
+    }
+    final name = profile?.trim() ?? '';
+    return command(
+      host,
+      id,
+      _command({
+        'kind': 'retry',
+        'decisionId': decision.id,
+        'reason': reason,
+        'additionalRounds': rounds,
+        if (name.isNotEmpty) 'implementerRouting': {'profile': name},
+      }),
+    );
+  }
+
+  /// Reconciles an item whose outcome is not known: the bridge reads what
+  /// actually happened rather than trusting what was recorded.
+  ///
+  /// [stoppedWorker] attests that the worker is no longer running. The bridge
+  /// accepts that attestation only when the reason names that worker, so the
+  /// reason is built here from the id the person confirmed.
+  Future<FactoryItem> reconcile(
+    String host,
+    String id, {
+    String? stoppedWorker,
+  }) {
+    final worker = stoppedWorker?.trim() ?? '';
     return command(
       host,
       id,
       _command({
         'kind': 'recover',
-        'reason': fresh ? 'fresh' : 'continue',
-        'additionalRounds': extraRounds,
-        if (name.isNotEmpty) 'implementerRouting': {'model': name},
+        'reason': worker.isEmpty
+            ? 'Continue'
+            : 'The worker $worker has stopped',
+        if (worker.isNotEmpty) 'confirmPreviousWorkerStopped': true,
       }),
     );
   }

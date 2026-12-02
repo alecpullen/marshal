@@ -1,40 +1,71 @@
 import '../kit/kit.dart';
 
-/// What a person chose to do about an item that stalled or ran out of rounds
-/// (F6 decision 5).
+/// What a person retries a failure with (factory decision 7): the profile the
+/// implementer alone runs on, how many more rounds it may take, and the note
+/// the retry carries as its reason.
 class RecoveryChoice {
-  const RecoveryChoice({this.model = '', this.fresh = false, this.rounds = 0});
+  const RecoveryChoice({
+    this.profile = '',
+    this.rounds = 1,
+    this.note = 'Continue',
+  });
 
-  /// The model to continue on, or empty to leave the routing alone.
-  final String model;
-
-  /// Start on a fresh context rather than continuing the one that stalled.
-  final bool fresh;
+  /// The profile to run the implementer on, or empty to keep the one the item
+  /// already has.
+  final String profile;
 
   /// How many more rounds to allow.
   final int rounds;
 
+  /// Why the work goes on, in the person's own words: the retry's reason.
+  final String note;
+
   @override
   String toString() =>
-      'RecoveryChoice(${model.isEmpty ? 'same model' : model}, '
-      '${fresh ? 'fresh' : 'continue'}, +$rounds)';
+      'RecoveryChoice('
+      '${profile.isEmpty ? 'current profile' : profile}, +$rounds, "$note")';
 }
 
-/// A recovery's settings, inline in its ask card: the model to continue on,
-/// whether to continue the context or start fresh, and how many more rounds to
-/// allow.
+/// Why [choice] cannot be sent, in words, or null when it can.
+String? retryProblem(RecoveryChoice choice) {
+  if (choice.rounds < 1) return needsRoundsNote;
+  if (choice.note.trim().isEmpty) return needsNoteNote;
+  return null;
+}
+
+/// Why a retry with no round is drawn disabled.
+const needsRoundsNote = 'A retry needs at least one round';
+
+/// Why a retry with nothing to say is drawn disabled.
+const needsNoteNote = 'A retry needs a note';
+
+/// The profile choice that keeps the routing the item already has.
+const keepProfileLabel = 'Keep the current profile';
+
+/// A retry's settings, inline in its ask card: the profile the implementer
+/// runs on, how many more rounds to allow, and the note that says why.
 ///
-/// The card carries them because recovery is a decision about *how* the work
+/// The card carries them because a retry is a decision about *how* the work
 /// goes on, and a person who has to open another screen to make it has lost
-/// the diagnosis they were reading.
+/// the failure they were reading. What the person chose is reported as they
+/// choose it: the card's one action is the retry, and it sends these fields.
 class RecoveryForm extends StatefulWidget {
-  const RecoveryForm({super.key, required this.onSubmit, this.enabled = true});
+  const RecoveryForm({
+    super.key,
+    required this.profiles,
+    required this.onChanged,
+    this.enabled = true,
+  });
 
-  /// Sends the choice. Null-safe: the form's submit is disabled when the host
-  /// gave no handler.
-  final void Function(RecoveryChoice choice)? onSubmit;
+  /// The profiles the host serves, offered under [keepProfileLabel]. Empty
+  /// leaves the current profile as the only choice, which is what an
+  /// unreadable list is worth rather than a menu that offers nothing.
+  final List<String> profiles;
 
-  /// Whether the form can be used now: false while its command is in flight.
+  /// Reports what the fields hold now, on every change.
+  final ValueChanged<RecoveryChoice> onChanged;
+
+  /// Whether the fields can be used now: false while the retry is in flight.
   final bool enabled;
 
   @override
@@ -42,75 +73,92 @@ class RecoveryForm extends StatefulWidget {
 }
 
 class _RecoveryFormState extends State<RecoveryForm> {
-  final _model = TextEditingController();
   final _rounds = TextEditingController(text: '1');
-  bool _fresh = false;
+  final _note = TextEditingController(text: 'Continue');
 
-  static const _continueLabel = 'Continue this context';
-  static const _freshLabel = 'Start fresh';
+  /// The profile chosen, or empty for the one the item already has.
+  String _profile = '';
 
   @override
   void dispose() {
-    _model.dispose();
     _rounds.dispose();
+    _note.dispose();
     super.dispose();
   }
 
-  /// One of the two context choices: the selected one is the primary button.
-  Widget _context(
-    String label, {
-    required bool selected,
-    required VoidCallback onTap,
-  }) {
-    final tap = widget.enabled ? onTap : null;
-    return selected ? Btn.primary(label, onTap: tap) : Btn(label, onTap: tap);
+  /// The choice the fields hold now: what the retry sends, and what decides
+  /// whether it can be sent at all.
+  RecoveryChoice get _choice => RecoveryChoice(
+    profile: _profile,
+    rounds: int.tryParse(_rounds.text.trim()) ?? 0,
+    note: _note.text.trim(),
+  );
+
+  void _report() => widget.onChanged(_choice);
+
+  void _choose(String profile) {
+    setState(() => _profile = profile);
+    _report();
+  }
+
+  /// The profile menu: the current profile first, because keeping it is the
+  /// answer that changes nothing else.
+  Widget _profileMenu() {
+    final e = Ember.of(context);
+    final keep = _profile.isEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Profile', style: e.small.tint(e.muted)),
+        const SizedBox(height: Space.s6),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Menu(
+            choices: [
+              MenuChoice(
+                keepProfileLabel,
+                'The routing it already has',
+                onSelect: () => _choose(''),
+              ),
+              for (final profile in widget.profiles)
+                MenuChoice(
+                  profile,
+                  profile == _profile ? 'The profile in force' : 'Use $profile',
+                  onSelect: () => _choose(profile),
+                ),
+            ],
+            anchor: (context, toggle) => Btn(
+              keep ? keepProfileLabel : _profile,
+              icon: Glyphs.chevron_down,
+              onTap: widget.enabled ? toggle : null,
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final submit = widget.onSubmit;
-    final rounds = int.tryParse(_rounds.text.trim()) ?? 0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        _profileMenu(),
+        const SizedBox(height: Space.s12),
         Field(
-          label: 'Model',
-          controller: _model,
-          hint: 'Leave it empty to keep the one that stalled',
+          label: 'Extra rounds',
+          controller: _rounds,
+          hint: '1',
+          enabled: widget.enabled,
+          onChanged: (_) => _report(),
         ),
         const SizedBox(height: Space.s12),
-        Row(
-          children: [
-            _context(
-              _continueLabel,
-              selected: !_fresh,
-              onTap: () => setState(() => _fresh = false),
-            ),
-            const SizedBox(width: Space.s8),
-            _context(
-              _freshLabel,
-              selected: _fresh,
-              onTap: () => setState(() => _fresh = true),
-            ),
-          ],
-        ),
-        const SizedBox(height: Space.s12),
-        Field(label: 'Extra rounds', controller: _rounds, hint: '1'),
-        const SizedBox(height: Space.s12),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: Btn.primary(
-            _fresh ? _freshLabel : _continueLabel,
-            onTap: submit == null || !widget.enabled
-                ? null
-                : () => submit(
-                    RecoveryChoice(
-                      model: _model.text.trim(),
-                      fresh: _fresh,
-                      rounds: rounds,
-                    ),
-                  ),
-          ),
+        Field(
+          label: 'Note',
+          controller: _note,
+          hint: 'Why the work goes on',
+          enabled: widget.enabled,
+          onChanged: (_) => _report(),
         ),
       ],
     );

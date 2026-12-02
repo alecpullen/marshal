@@ -1341,6 +1341,23 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(state: kind),
     },
   ),
+  // What a work item waits for, one case per decision kind (factory decision
+  // 7): a failure it retries, an outcome nobody knows that it reconciles, and
+  // a delivery choice it cannot answer. The question it answers is the case
+  // above.
+  for (final (name, kind) in const [
+    ('a failure', 'worker_failed'),
+    ('an unknown outcome', 'recovery'),
+    ('a delivery choice', 'delivery_decision'),
+  ])
+    ScreenCase(
+      name: 'work item · $name',
+      ready: () => _workItemScreen(decisionKind: kind),
+      states: {
+        for (final state in requiredStates)
+          state: () => _workItemScreen(state: state, decisionKind: kind),
+      },
+    ),
   ScreenCase(
     name: 'planning',
     ready: () => _planningScreen(),
@@ -1970,137 +1987,149 @@ Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
 
 /// One work item as the enforcement tests pump it: a decision pending, one
 /// worker, a round with a passing check and a review finding, and its history.
-contract.FactoryItem _workItem() => contract.FactoryItem.fromJson({
-  'id': 'item-8',
-  'title': 'Work item thread',
-  'state': 'needs_input',
-  'stage': 'implement',
-  'repoId': 'repo-1',
-  'projectRoot': '/home/u/alpha',
-  'hostId': 'local',
-  'branch': 'factory/item-8',
-  'baseSha': 'base-1',
-  'version': 4,
-  'draft': {
-    'requestId': 'req-1',
-    'title': 'Work item thread',
-    'plan': '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
-    'spec': 'Ship the work item thread.',
-    'config': {
+///
+/// [decisionKind] is the kind of decision it waits on, which decides what its
+/// ask offers (factory decision 7): a question is answered, a failure retried,
+/// an unknown outcome reconciled, and a delivery choice stated.
+contract.FactoryItem _workItem({String decisionKind = 'question'}) =>
+    contract.FactoryItem.fromJson({
+      'id': 'item-8',
+      'title': 'Work item thread',
+      'state': 'needs_input',
+      'stage': 'implement',
       'repoId': 'repo-1',
       'projectRoot': '/home/u/alpha',
       'hostId': 'local',
-      'targetBranch': 'main',
-      'workspace': '',
-      'native': true,
-      'implementerRouting': null,
-      'reviewerRouting': null,
-      'reviewerInstructions': '',
-      'implementerAuto': true,
-      'expectedChecks': <Object?>[],
-      'noRequiredCiAcknowledged': true,
-      'maxRounds': 3,
-      'ciPollSeconds': 30,
-      'ciWaitSeconds': 900,
-    },
-  },
-  'approvals': <Object?>[],
-  'grants': <Object?>[],
-  'rounds': <Object?>[
-    {
-      'number': 1,
-      'approvalRevision': 1,
-      'implementEffectId': 'effect-implementer',
+      'branch': 'factory/item-8',
       'baseSha': 'base-1',
-      'headSha': 'head-1',
-      'treeSha': 'tree-1',
-      'ci': {
-        'headSha': 'head-1',
-        'checks': <Object?>[
-          {
-            'key': {'kind': 'check_run', 'name': 'test', 'appId': 7},
-            'id': 'check-test',
-            'sha': 'head-1',
-            'status': 'completed',
-            'conclusion': 'success',
-            'url': '',
-            'logTail': '',
+      'version': 4,
+      'draft': {
+        'requestId': 'req-1',
+        'title': 'Work item thread',
+        'plan': '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
+        'spec': 'Ship the work item thread.',
+        'config': {
+          'repoId': 'repo-1',
+          'projectRoot': '/home/u/alpha',
+          'hostId': 'local',
+          'targetBranch': 'main',
+          'workspace': '',
+          'native': true,
+          'implementerRouting': null,
+          'reviewerRouting': null,
+          'reviewerInstructions': '',
+          'implementerAuto': true,
+          'expectedChecks': <Object?>[],
+          'noRequiredCiAcknowledged': true,
+          'maxRounds': 3,
+          'ciPollSeconds': 30,
+          'ciWaitSeconds': 900,
+        },
+      },
+      'approvals': <Object?>[],
+      'grants': <Object?>[],
+      'rounds': <Object?>[
+        {
+          'number': 1,
+          'approvalRevision': 1,
+          'implementEffectId': 'effect-implementer',
+          'baseSha': 'base-1',
+          'headSha': 'head-1',
+          'treeSha': 'tree-1',
+          'ci': {
+            'headSha': 'head-1',
+            'checks': <Object?>[
+              {
+                'key': {'kind': 'check_run', 'name': 'test', 'appId': 7},
+                'id': 'check-test',
+                'sha': 'head-1',
+                'status': 'completed',
+                'conclusion': 'success',
+                'url': '',
+                'logTail': '',
+                'observedAt': '2026-11-17T04:00:00Z',
+              },
+            ],
+            'complete': true,
             'observedAt': '2026-11-17T04:00:00Z',
           },
-        ],
-        'complete': true,
-        'observedAt': '2026-11-17T04:00:00Z',
-      },
-      'implementation': null,
-      'review': {
-        'operationId': 'effect-reviewer',
-        'outcome': 'approved',
-        'summary': 'One finding.',
-        'question': '',
-        'reason': '',
-        'baseSha': 'base-1',
-        'headSha': 'head-1',
-        'inputsAccessible': true,
-        'findings': <Object?>[
-          {
-            'severity': 'minor',
-            'path': 'app/lib/src/ui/factory/work_item_screen.dart',
-            'line': 42,
-            'title': 'Name the stage in words',
+          'implementation': null,
+          'review': {
+            'operationId': 'effect-reviewer',
+            'outcome': 'approved',
+            'summary': 'One finding.',
+            'question': '',
+            'reason': '',
+            'baseSha': 'base-1',
+            'headSha': 'head-1',
+            'inputsAccessible': true,
+            'findings': <Object?>[
+              {
+                'severity': 'minor',
+                'path': 'app/lib/src/ui/factory/work_item_screen.dart',
+                'line': 42,
+                'title': 'Name the stage in words',
+              },
+            ],
           },
-        ],
+          'startedAt': '2026-11-17T03:50:00Z',
+          'finishedAt': '2026-11-17T04:00:00Z',
+        },
+      ],
+      'workers': <Object?>[
+        {
+          'agentId': 'agent-imp',
+          'sessionId': 'sess-imp',
+          'role': 'implementer',
+          'spawnEffectId': 'effect-implementer',
+          'parked': false,
+          'subagents': {'enabled': false, 'concurrency': 0},
+        },
+      ],
+      'prs': <Object?>[],
+      'effects': <Object?>[],
+      'decision': {
+        'id': 'decision-1',
+        'kind': decisionKind,
+        'question': 'Which inspection does the inspector show?',
+        'reason': 'the plan names both',
+        'effectId': 'effect-implementer',
+        'createdAt': '2026-11-17T04:05:00Z',
       },
-      'startedAt': '2026-11-17T03:50:00Z',
-      'finishedAt': '2026-11-17T04:00:00Z',
-    },
-  ],
-  'workers': <Object?>[
-    {
-      'agentId': 'agent-imp',
-      'sessionId': 'sess-imp',
-      'role': 'implementer',
-      'spawnEffectId': 'effect-implementer',
-      'parked': false,
-      'subagents': {'enabled': false, 'concurrency': 0},
-    },
-  ],
-  'prs': <Object?>[],
-  'effects': <Object?>[],
-  'decision': {
-    'id': 'decision-1',
-    'kind': 'scope',
-    'question': 'Which inspection does the inspector show?',
-    'reason': 'the plan names both',
-    'effectId': 'effect-implementer',
-    'createdAt': '2026-11-17T04:05:00Z',
-  },
-  'history': <Object?>[
-    {
-      'sequence': 1,
-      'at': '2026-11-17T03:40:00Z',
-      'kind': 'created',
-      'message': 'the draft was created',
-      'effectId': '',
-    },
-    {
-      'sequence': 2,
-      'at': '2026-11-17T03:50:00Z',
-      'kind': 'implement_started',
-      'message': 'the implementer started',
-      'effectId': 'effect-implementer',
-    },
-  ],
-  'createdAt': '2026-11-17T03:40:00Z',
-  'approvedAt': '2026-11-17T03:45:00Z',
-  'updatedAt': '2026-11-17T04:05:00Z',
-});
+      'history': <Object?>[
+        {
+          'sequence': 1,
+          'at': '2026-11-17T03:40:00Z',
+          'kind': 'created',
+          'message': 'the draft was created',
+          'effectId': '',
+        },
+        {
+          'sequence': 2,
+          'at': '2026-11-17T03:50:00Z',
+          'kind': 'implement_started',
+          'message': 'the implementer started',
+          'effectId': 'effect-implementer',
+        },
+      ],
+      'createdAt': '2026-11-17T03:40:00Z',
+      'approvedAt': '2026-11-17T03:45:00Z',
+      'updatedAt': '2026-11-17T04:05:00Z',
+    });
 
 /// The work item's thread, or one of its §7 states.
-Widget _workItemScreen({StateKind? state}) => WorkItemScreen(
-  item: wmodel.WorkItemView.of('local', _workItem()),
-  state: state,
-  now: shellNow,
-);
+Widget _workItemScreen({StateKind? state, String decisionKind = 'question'}) =>
+    WorkItemScreen(
+      item: wmodel.WorkItemView.of(
+        'local',
+        _workItem(decisionKind: decisionKind),
+      ),
+      state: state,
+      now: shellNow,
+      // The profiles a retry may route the implementer to, as its host serves
+      // them (factory decision 7).
+      profiles: const ['single', 'deep'],
+    );
 
 /// A planner whose routes answer from the fixture: one journaled turn, one
 /// question waiting on a person, and one frozen snapshot.

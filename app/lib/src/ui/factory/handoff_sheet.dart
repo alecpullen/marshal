@@ -69,12 +69,7 @@ class HandoffForm extends StatefulWidget {
 
 class _HandoffFormState extends State<HandoffForm> {
   late final Map<String, TextEditingController> _controllers = {
-    for (final field in const [
-      HandoffField.repository,
-      HandoffField.implementer,
-      HandoffField.reviewer,
-      HandoffField.checks,
-    ])
+    for (final field in const [HandoffField.branch, HandoffField.checks])
       field: TextEditingController(text: _text(field)),
     HandoffField.rounds: TextEditingController(
       text: '${widget.model.valueOf(HandoffField.rounds)}',
@@ -304,32 +299,87 @@ class _HandoffFormState extends State<HandoffForm> {
   static String _short(String value) =>
       value.length <= 8 ? value : value.substring(0, 8);
 
-  /// The fields the sheet states itself: the scope is drawn above, and the
-  /// environment and authority are menus rather than typed values.
+  /// The fields the sheet states itself: the scope is drawn above, and each of
+  /// the rest is a control the person can change — the repository and both
+  /// profiles from what the host offers, the branch and the allowance typed.
   Map<String, Widget> _fields(BuildContext context) => {
-    HandoffField.repository: _field(
-      HandoffField.repository,
-      hint: 'The repository the work lands in',
-    ),
-    HandoffField.environment: _menu(
-      HandoffField.environment,
-      HandoffModel.environments,
-    ),
-    HandoffField.implementer: _field(
-      HandoffField.implementer,
-      hint: 'The project default',
-    ),
-    HandoffField.reviewer: _field(
-      HandoffField.reviewer,
-      hint: 'The project default',
-    ),
+    HandoffField.repository: _repositories(),
+    HandoffField.branch: _field(HandoffField.branch, hint: 'main'),
+    HandoffField.environment: _environment(),
+    HandoffField.implementer: _profiles(HandoffField.implementer),
+    HandoffField.reviewer: _profiles(HandoffField.reviewer),
     HandoffField.checks: _checksField(context),
     HandoffField.rounds: _field(HandoffField.rounds, hint: '3'),
-    HandoffField.authority: _menu(
-      HandoffField.authority,
-      HandoffAuthority.options,
-    ),
   };
+
+  /// The host's repositories, as a menu: each offers the id it is registered
+  /// as and, underneath, what choosing it means — why the factory cannot use
+  /// it, or the URL it points at.
+  ///
+  /// A host with none says where one is connected rather than drawing a menu
+  /// that offers nothing. A host that could not be read says that instead:
+  /// the list is empty for both reasons, and only one of them is the person's
+  /// to fix (design-system.md §7, unavailable is not empty).
+  Widget _repositories() {
+    final choices = widget.model.choices;
+    if (choices.failure != null) {
+      return Text(
+        'Unavailable until the host can be read.',
+        style: Ember.of(context).body,
+      );
+    }
+    final repositories = choices.repositories;
+    if (repositories.isEmpty) {
+      return Text(
+        'No repository is connected. Connect one in Settings, under '
+        'Connections.',
+        style: Ember.of(context).body,
+      );
+    }
+    return _menu(HandoffField.repository, [
+      for (final repository in repositories)
+        MenuChoice(
+          repository.id,
+          // Why the factory cannot use it says more than its URL does.
+          repository.problem ?? repository.url,
+          onSelect: () =>
+              widget.model.set(HandoffField.repository, repository.id),
+        ),
+    ]);
+  }
+
+  /// Where the work runs: a menu only when the project has both places to run
+  /// it, and otherwise the one it has, stated rather than offered.
+  Widget _environment() {
+    final options = widget.model.environmentOptions;
+    if (options.length < 2) {
+      return Text(
+        widget.model.words(HandoffField.environment),
+        style: Ember.of(context).body,
+      );
+    }
+    return _menu(
+      HandoffField.environment,
+      _options(HandoffField.environment, options),
+    );
+  }
+
+  /// A role's profile, chosen from the profiles the host serves.
+  Widget _profiles(String field) =>
+      _menu(field, _options(field, widget.model.choices.profiles));
+
+  /// The menu's choices for a field whose values are plain words.
+  List<MenuChoice> _options(String field, List<String> options) {
+    final current = widget.model.valueOf(field);
+    return [
+      for (final option in options)
+        MenuChoice(
+          option,
+          option == current ? 'The value in force' : 'Use $option',
+          onSelect: () => widget.model.set(field, option),
+        ),
+    ];
+  }
 
   /// The expected checks: the raw lines the person types, the parser's own
   /// words under text it refuses, and the one control that acknowledges the
@@ -346,7 +396,8 @@ class _HandoffFormState extends State<HandoffForm> {
         // multiline field in `mono` — the same field the project editor's raw
         // mode uses — rather than a single line that would join them.
         Field.multiline(
-          label: HandoffField.checks,
+          // The row names it; a label here would say the name twice.
+          label: null,
           controller: _controllers[HandoffField.checks],
           hint: 'One per line, e.g. check_run:build:42',
           mono: true,
@@ -422,27 +473,32 @@ class _HandoffFormState extends State<HandoffForm> {
   }
 
   /// A field the person types into.
+  ///
+  /// The row that holds it already names it, so the field draws no label of
+  /// its own: two of them in one row read as the same name twice.
   Widget _field(String field, {required String hint}) => Field(
-    label: field,
+    label: null,
     controller: _controllers[field],
     hint: hint,
     onChanged: (text) => widget.model.set(field, _valueOf(field, text)),
   );
 
-  /// A field with a fixed set of values, as the kit's menu.
-  Widget _menu(String field, List<String> options) {
-    final current = widget.model.valueOf(field);
+  /// A field with a fixed set of values, as the kit's menu, labelled with the
+  /// value in force.
+  ///
+  /// A field the host offers nothing for is drawn as that value rather than as
+  /// a menu that opens on nothing: the row's blockers say what is missing.
+  Widget _menu(String field, List<MenuChoice> choices) {
+    if (choices.isEmpty) {
+      return Text(widget.model.words(field), style: Ember.of(context).body);
+    }
     return Menu(
-      choices: [
-        for (final option in options)
-          MenuChoice(
-            option,
-            option == current ? 'The value in force' : 'Use $option',
-            onSelect: () => widget.model.set(field, option),
-          ),
-      ],
-      anchor: (context, toggle) =>
-          Btn('$current', icon: Glyphs.chevron_down, onTap: toggle),
+      choices: choices,
+      anchor: (context, toggle) => Btn(
+        widget.model.words(field),
+        icon: Glyphs.chevron_down,
+        onTap: toggle,
+      ),
     );
   }
 

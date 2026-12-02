@@ -1,14 +1,41 @@
 package config
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // marshalIgnoreEntry is the line written into .gitignore.
 const marshalIgnoreEntry = ".marshal/"
+
+// gitIgnoreProbeTimeout bounds the check-ignore probe so a hung git can never
+// stall the session start that calls it.
+const gitIgnoreProbeTimeout = 2 * time.Second
+
+// gitAlreadyIgnores reports whether git itself says .marshal/config.toml is
+// ignored in workingDir. It answers false for every other outcome — not
+// ignored, a repository git refuses to read, or no git binary at all — so the
+// caller falls back to its own line scan.
+//
+// --no-index makes git answer from its exclusion patterns (including
+// .git/info/exclude and a parent directory's .gitignore) rather than from the
+// index, and the probe asks about config.toml because the nested
+// .marshal/.gitignore a session writes does not cover it: a session's own file
+// can never answer for the repository.
+func gitAlreadyIgnores(workingDir string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), gitIgnoreProbeTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "git", "check-ignore", "-q", "--no-index", ".marshal/config.toml")
+	cmd.Dir = workingDir
+	cmd.Stdin = nil
+	return cmd.Run() == nil
+}
 
 // EnsureMarshalIgnored appends .marshal/ to the repository's .gitignore
 // when it is not already covered AND no project config exists yet.
@@ -26,6 +53,12 @@ func EnsureMarshalIgnored(workingDir string) error {
 		return nil
 	}
 	if _, err := os.Stat(filepath.Join(workingDir, ".marshal", "config.toml")); err == nil {
+		return nil
+	}
+	// The repository may already ignore Marshal's config by some pattern of its
+	// own (.marshal/*, an .git/info/exclude entry, a parent directory's file).
+	// Marshal edits a tracked .gitignore only when git says it must.
+	if gitAlreadyIgnores(workingDir) {
 		return nil
 	}
 

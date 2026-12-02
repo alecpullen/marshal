@@ -1,0 +1,23 @@
+{
+  "requestId": "fixture-request",
+  "title": "Add the alpha endpoint",
+  "plan": "## Task 1\nAdd the endpoint.\n\n## Task 2\nCover it.\n",
+  "spec": "The alpha service answers GET /health.",
+  "config": {
+    "repoId": "alpha",
+    "projectRoot": "{{root}}",
+    "hostId": "local",
+    "targetBranch": "main",
+    "workspace": "",
+    "native": true,
+    "implementerRouting": {"profile": "single"},
+    "reviewerRouting": {"profile": "single"},
+    "reviewerInstructions": "",
+    "implementerAuto": true,
+    "expectedChecks": [],
+    "noRequiredCiAcknowledged": true,
+    "maxRounds": 5,
+    "ciPollSeconds": 0,
+    "ciWaitSeconds": 0
+  }
+}

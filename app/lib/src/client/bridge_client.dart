@@ -1296,12 +1296,20 @@ class BridgeClient {
 
   /// POST /api/factory/items/{id}/commands: everything a person does to an
   /// item. The answer is the item as the command left it.
+  ///
+  /// A route the command does not name is left out of the body: the generated
+  /// type always writes both, and the bridge reads a JSON null as an invalid
+  /// route rather than as "unchanged". A command that names one sends it.
   Future<FactoryItem> factoryCommand(String id, FactoryCommand command) async {
+    final json = command.toJson();
+    for (final route in const ['implementerRouting', 'reviewerRouting']) {
+      if (json[route] == null) json.remove(route);
+    }
     final body = await _objectOf<Map<String, dynamic>>(
       '/api/factory/items/${Uri.encodeComponent(id)}/commands',
       (json) => json,
       method: 'POST',
-      body: command,
+      body: json,
     );
     return FactoryItem.fromJson(body['item'] as Map<String, dynamic>);
   }

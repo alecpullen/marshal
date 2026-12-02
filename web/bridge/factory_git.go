@@ -87,39 +87,48 @@ type factorySeedEdit struct {
 func (g *factoryGit) Seed(ctx context.Context, item FactoryItem, worker FactoryWorker) (head, tree string, err error) {
 	a, rt, err := g.checkout(item, worker)
 	if err != nil {
-		return "", "", err
+		return "", "", factorySeedRefused(err)
 	}
 	if worker.Role != "implementer" || item.BaseSHA == "" || len(item.Approvals) == 0 {
-		return "", "", fmt.Errorf("factory: seed requires an approved implementer and base")
+		return "", "", factorySeedRefused(fmt.Errorf("factory: seed requires an approved implementer and base"))
 	}
 	old, _, _, dirty, err := g.state(ctx, a.Project)
+	status := ""
 	if err != nil { // A prepared checkout starts detached; read HEAD without a branch.
 		old, err = g.git(ctx, a.Project, "rev-parse", "HEAD")
 		if err != nil {
-			return "", "", err
+			return "", "", factorySeedRefused(err)
 		}
-		status, e := g.git(ctx, a.Project, "status", "--porcelain", "--untracked-files=all")
-		if e != nil {
-			return "", "", e
+		if status, err = g.git(ctx, a.Project, "status", "--porcelain", "--untracked-files=all"); err != nil {
+			return "", "", factorySeedRefused(err)
 		}
 		dirty = status != ""
+	} else if dirty {
+		// Only the failing case needs the paths: state reports the tree dirty
+		// without keeping what git listed.
+		if status, err = g.git(ctx, a.Project, "status", "--porcelain", "--untracked-files=all"); err != nil {
+			return "", "", factorySeedRefused(err)
+		}
 	}
 	if dirty || old != item.BaseSHA {
-		return "", "", fmt.Errorf("factory: seed checkout is dirty or not at approved base")
+		return "", "", factorySeedRefused(factorySeedCheckoutRefusal(status, old, item.BaseSHA))
 	}
 	ap := item.Approvals[len(item.Approvals)-1]
 	if ap.EditSnapshot != nil && ap.EditSnapshot.BaseCommit != item.BaseSHA {
-		return "", "", fmt.Errorf("factory: snapshot base does not match approved base")
+		return "", "", factorySeedRefused(fmt.Errorf("factory: snapshot base does not match approved base"))
 	}
 	// The whole selection is verified before the branch is created: a seed that
 	// cannot be applied in full must not leave a half-written branch behind.
 	edits, err := g.preflightSeed(ctx, a.Project, item.BaseSHA, ap.EditSnapshot)
 	if err != nil {
-		return "", "", err
+		return "", "", factorySeedRefused(err)
 	}
 	if _, err = g.git(ctx, a.Project, "show-ref", "--verify", "refs/heads/"+item.Branch); err == nil {
-		return "", "", fmt.Errorf("factory: branch already exists")
+		return "", "", factorySeedRefused(fmt.Errorf("factory: branch already exists"))
 	}
+	// The branch is created here: every refusal above changed nothing, and
+	// everything from this point on is an outcome the journal must treat as
+	// uncertain rather than retryable (Decision 6).
 	if _, err = g.git(ctx, a.Project, "switch", "-c", item.Branch); err != nil {
 		return "", "", err
 	}
@@ -180,6 +189,62 @@ func (g *factoryGit) Seed(ctx context.Context, item FactoryItem, worker FactoryW
 		return "", "", err
 	}
 	return head, tree, nil
+}
+
+// factorySeedRefused marks a seed error as a refusal: the seed stopped before it
+// created the branch, so nothing changed and the effect is retryable rather
+// than uncertain (Decision 6).
+func factorySeedRefused(err error) error {
+	if errors.Is(err, ErrFactoryRefused) {
+		return err
+	}
+	return fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+}
+
+// factorySeedCheckoutRefusal explains why a seed refused its checkout: a dirty
+// tree names up to three of the paths git status listed, and a head that is not
+// the approved base names both commits.
+func factorySeedCheckoutRefusal(status, head, base string) error {
+	var why []string
+	if paths := factorySeedStatusPaths(status, 3); len(paths) > 0 {
+		why = append(why, "dirty: "+strings.Join(paths, ", "))
+	}
+	if head != base {
+		why = append(why, fmt.Sprintf("head %s is not the approved base %s", factorySeedShortSHA(head), factorySeedShortSHA(base)))
+	}
+	if len(why) == 0 {
+		why = append(why, "not at approved base")
+	}
+	return fmt.Errorf("factory: seed checkout is not usable: %s", strings.Join(why, "; "))
+}
+
+// factorySeedStatusPaths names at most limit paths from `git status --porcelain`
+// output. A rename keeps the whole "old -> new" field: either side identifies
+// the change.
+func factorySeedStatusPaths(status string, limit int) []string {
+	var paths []string
+	for _, line := range strings.Split(status, "\n") {
+		if len(line) < 4 {
+			continue
+		}
+		if p := strings.TrimSpace(line[3:]); p != "" {
+			paths = append(paths, p)
+		}
+		if len(paths) == limit {
+			break
+		}
+	}
+	return paths
+}
+
+func factorySeedShortSHA(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	if sha == "" {
+		return "(none)"
+	}
+	return sha
 }
 
 // raw runs git and returns its output untrimmed, because a seed compares bytes.

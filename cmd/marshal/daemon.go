@@ -243,6 +243,13 @@ func runDaemonInstall(ctx context.Context, args []string, stdout, stderr io.Writ
 	for _, key := range retired {
 		fmt.Fprintf(stderr, "marshal daemon install: daemon.%s is retired and ignored; %s\n", key, daemonRetiredHint(key))
 	}
+	// Decision 4: the daemon stores its secrets locally, encrypted, with a key
+	// made at install beside the state directory. The key must be on disk
+	// before the unit naming it is loaded, or the daemon starts with no
+	// writable backend.
+	if err := daemonEnsureSecretsKey(spec.SecretsKey); err != nil {
+		return err
+	}
 	if err := m.Install(ctx, spec); err != nil {
 		return err
 	}
@@ -518,10 +525,11 @@ func daemonUnitSpec(webbridgeOverride, home string) (daemon.UnitSpec, []string, 
 	if err != nil {
 		return daemon.UnitSpec{}, nil, err
 	}
+	paths := daemon.PathsFor(home)
 	return daemon.UnitSpec{
 		Webbridge:          webbridge,
 		Marshal:            marshal,
-		Paths:              daemon.PathsFor(home),
+		Paths:              paths,
 		Env:                daemonEnv(),
 		IdleSessionTimeout: cfg.Daemon.IdleSessionTimeout,
 		Egress:             cfg.Daemon.Egress,
@@ -531,7 +539,56 @@ func daemonUnitSpec(webbridgeOverride, home string) (daemon.UnitSpec, []string, 
 		PreviewListen:      previewListen,
 		PreviewURL:         previewURL,
 		ProjectsDir:        strings.TrimSpace(cfg.Daemon.ProjectsDir),
+		SecretsKey:         paths.SecretsKey,
 	}, cfg.Daemon.Retired, nil
+}
+
+// secretsKeyBytes is the length of the daemon's secrets key: the 32 bytes
+// web/bridge's local provider reads and nothing else.
+const secretsKeyBytes = 32
+
+// daemonEnsureSecretsKey makes the daemon's secrets key when it has none, and
+// keeps the one it has (decision 4).
+//
+// The key decrypts every secret the daemon stored, so a reinstall never
+// replaces it: a fresh key would orphan every entry. A key that exists and is
+// readable by group or other fails the install instead, because the file may
+// already have been read and repairing it quietly would hide that — and
+// because NewLocalProvider refuses that mode, so the daemon started on it
+// would fail rather than store anything. The sentence names the command to run.
+func daemonEnsureSecretsKey(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("marshal daemon install: make %s: %w", filepath.Dir(path), err)
+	}
+	info, err := os.Stat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		if err := bridge.GenerateKeyFile(path); err != nil {
+			return fmt.Errorf("marshal daemon install: make the secrets key %s: %w", path, err)
+		}
+		return nil
+	case err != nil:
+		return fmt.Errorf("marshal daemon install: read the secrets key %s: %w", path, err)
+	}
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		return fmt.Errorf("marshal daemon install: the secrets key %s has mode %o; it must be 0600: chmod 600 %s", path, perm, path)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("marshal daemon install: the secrets key %s is not a regular file", path)
+	}
+	// The daemon's own provider reads exactly 32 bytes from a key it can open
+	// (web/bridge/secrets_local.go), so a key this install accepts but the
+	// provider cannot read would load a unit against a secret store that
+	// fails at start. Check it here, where the operator still has a sentence
+	// to read, rather than leaving them with a service that does not answer.
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("marshal daemon install: read the secrets key %s: %w", path, err)
+	}
+	if len(raw) != secretsKeyBytes {
+		return fmt.Errorf("marshal daemon install: the secrets key %s holds %d bytes; it must hold %d: rm %s && marshal daemon install", path, len(raw), secretsKeyBytes, path)
+	}
+	return nil
 }
 
 // daemonRetiredHint is what a retired [daemon] key is to be replaced with

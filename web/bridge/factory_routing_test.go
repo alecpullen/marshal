@@ -109,6 +109,162 @@ func TestFactoryValidateRoutesNamesTheFailingRole(t *testing.T) {
 	}
 }
 
+// TestFactoryValidateRoutesAcceptsTheImplicitDefault pins the default profile's
+// validity by name. The agent synthesises a profile for defaultProfile instead
+// of storing one, so a configuration that names it stores no profile of that
+// name; the route rules accept it and give it the active preset, or the only
+// preset when no preset is active.
+func TestFactoryValidateRoutesAcceptsTheImplicitDefault(t *testing.T) {
+	route := json.RawMessage(`{"profile":"default"}`)
+	for _, tc := range []struct {
+		name    string
+		active  string
+		presets map[string]any
+	}{
+		{
+			name:   "the active preset",
+			active: "test/model",
+			presets: map[string]any{
+				"test/model":  map[string]any{"provider": "test", "model": "model"},
+				"other/model": map[string]any{"provider": "test", "model": "other"},
+			},
+		},
+		{
+			name:    "the only preset",
+			presets: map[string]any{"test/model": map[string]any{"provider": "test", "model": "model"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := map[string]any{
+				"providers":      map[string]any{"test": map[string]any{"type": "openai_compatible", "hasKey": true}},
+				"presets":        tc.presets,
+				"profiles":       map[string]any{},
+				"defaultProfile": "default",
+			}
+			if tc.active != "" {
+				cfg["activePreset"] = tc.active
+			}
+			api := factoryRoutingAPI(t, cfg)
+			if err := api.factoryValidateRoutes(context.Background(), FactoryConfig{ImplementerRouting: route, ReviewerRouting: route}); err != nil {
+				t.Fatalf("the implicit default profile was refused: %v", err)
+			}
+		})
+	}
+}
+
+// TestFactoryValidateRoutesRefusesAnImplicitDefaultWithNoPreset pins the limit
+// of the rule above: the default is valid by name only when the preset it means
+// can be determined. With no active preset and more than one preset there is
+// nothing to synthesise, so the name does not resolve.
+func TestFactoryValidateRoutesRefusesAnImplicitDefaultWithNoPreset(t *testing.T) {
+	api := factoryRoutingAPI(t, map[string]any{
+		"providers": map[string]any{"test": map[string]any{"type": "openai_compatible", "hasKey": true}},
+		"presets": map[string]any{
+			"test/model":  map[string]any{"provider": "test", "model": "model"},
+			"other/model": map[string]any{"provider": "test", "model": "other"},
+		},
+		"profiles": map[string]any{"stored": map[string]any{
+			"implementer": map[string]any{"preset": "test/model"},
+			"reviewer":    map[string]any{"preset": "test/model"},
+		}},
+		"defaultProfile": "default",
+	})
+	implicit, stored := json.RawMessage(`{"profile":"default"}`), json.RawMessage(`{"profile":"stored"}`)
+	for _, role := range []string{"implementer", "reviewer"} {
+		t.Run(role, func(t *testing.T) {
+			conf := FactoryConfig{ImplementerRouting: stored, ReviewerRouting: stored}
+			if role == "implementer" {
+				conf.ImplementerRouting = implicit
+			} else {
+				conf.ReviewerRouting = implicit
+			}
+			err := api.factoryValidateRoutes(context.Background(), conf)
+			want := errFactoryConfig.Error() + ": unknown " + role + " routing profile"
+			if !errors.Is(err, errFactoryConfig) || err == nil || err.Error() != want {
+				t.Fatalf("error = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
+// TestFactoryValidateRoutesFallsBackToTheImplementer pins the profile rule the
+// agent already applies: a profile that binds only its implementer serves every
+// other role from that binding, and a selection override still wins over both.
+func TestFactoryValidateRoutesFallsBackToTheImplementer(t *testing.T) {
+	api := factoryRoutingAPI(t, map[string]any{
+		"providers": map[string]any{"test": map[string]any{"type": "openai_compatible", "hasKey": true}},
+		"presets": map[string]any{
+			"test/model":  map[string]any{"provider": "test", "model": "model"},
+			"other/model": map[string]any{"provider": "test", "model": "other"},
+		},
+		"profiles": map[string]any{"implementer-only": map[string]any{
+			"implementer": map[string]any{"preset": "test/model"},
+		}},
+		"defaultProfile": "implementer-only",
+	})
+	route := json.RawMessage(`{"profile":"implementer-only"}`)
+	if err := api.factoryValidateRoutes(context.Background(), FactoryConfig{ImplementerRouting: route, ReviewerRouting: route}); err != nil {
+		t.Fatalf("a profile binding only the implementer refused the reviewer: %v", err)
+	}
+	// An override wins over the implementer's binding; it is checked in its own
+	// right, so one naming a preset that does not resolve still fails.
+	override := json.RawMessage(`{"profile":"implementer-only","overrides":{"reviewer":"other/model"}}`)
+	if err := api.factoryValidateRoutes(context.Background(), FactoryConfig{ImplementerRouting: route, ReviewerRouting: override}); err != nil {
+		t.Fatalf("reviewer override refused: %v", err)
+	}
+	bad := json.RawMessage(`{"profile":"implementer-only","overrides":{"reviewer":"absent"}}`)
+	err := api.factoryValidateRoutes(context.Background(), FactoryConfig{ImplementerRouting: route, ReviewerRouting: bad})
+	want := errFactoryConfig.Error() + ": reviewer model preset unavailable"
+	if !errors.Is(err, errFactoryConfig) || err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
+	}
+}
+
+// TestFactoryValidateRoutesRefusesACustomAgentBinding pins the mirror of
+// EffectiveBinding that the fallback rule claims. A role bound to a custom
+// agent and no preset is bound, so it must not be served from the
+// implementer's preset; the route payload cannot name that agent's own
+// preset, so the role is refused rather than checked against a preset it will
+// never run.
+func TestFactoryValidateRoutesRefusesACustomAgentBinding(t *testing.T) {
+	api := factoryRoutingAPI(t, map[string]any{
+		"providers": map[string]any{"test": map[string]any{"type": "openai_compatible", "hasKey": true}},
+		"presets": map[string]any{
+			"test/model": map[string]any{"provider": "test", "model": "model"},
+		},
+		"profiles": map[string]any{
+			// The reviewer names an agent where the implementer names a
+			// preset: the reviewer must not inherit the preset.
+			"agent-reviewer": map[string]any{
+				"implementer": map[string]any{"preset": "test/model"},
+				"reviewer":    map[string]any{"customAgent": "picker"},
+			},
+			// An implementer bound to an agent alone leaves nothing to check.
+			"agent-implementer": map[string]any{
+				"implementer": map[string]any{"customAgent": "builder"},
+			},
+		},
+		"defaultProfile": "agent-reviewer",
+	})
+	for _, tc := range []struct {
+		name    string
+		profile string
+		role    string
+	}{
+		{"a reviewer bound to an agent", "agent-reviewer", "reviewer"},
+		{"an implementer bound to an agent", "agent-implementer", "implementer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			route := json.RawMessage(`{"profile":"` + tc.profile + `"}`)
+			err := api.factoryValidateRoutes(context.Background(), FactoryConfig{ImplementerRouting: route, ReviewerRouting: route})
+			want := errFactoryConfig.Error() + ": " + tc.role + " model preset unavailable"
+			if !errors.Is(err, errFactoryConfig) || err == nil || err.Error() != want {
+				t.Fatalf("error = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
 func TestFactoryRouteSelectionRejectsANullRoute(t *testing.T) {
 	for _, field := range []string{"implementerRouting", "reviewerRouting"} {
 		var cmd FactoryCommand

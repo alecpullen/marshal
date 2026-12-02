@@ -151,14 +151,25 @@ label so `--status` can report when it predates `./marshal`.
 
 ## The daemon's state
 
-The daemon holds no secret: the web listener it serves the Studio on has none,
-and the proxy in front of it authenticates the browser (D13).
+The web listener the daemon serves the Studio on carries no credential of its
+own: the proxy in front of it authenticates the browser (D13). The secrets it
+keeps for its agents — a git credential, an injected token — are stored
+locally, each entry encrypted with AES-256-GCM, under the state directory.
 
 | Path | Contents |
 |---|---|
 | `$data_dir/daemon/fleet.json` | the fleet |
 | `$data_dir/daemon/webbridge.log` | `append:` stdout/stderr |
+| `$data_dir/daemon/secrets.key` | the key the stored secrets are sealed with |
 | `$data_dir/daemon/state` | `--state-dir` |
+
+The key sits beside the state directory, not inside it, so a backup of
+`state/` carries the ciphertext without the key that opens it: backing the
+secrets up means copying `secrets.key` as well. `marshal daemon install` makes
+the key when there is none — mode `0600` — and keeps the one that is there,
+because a new key would orphan every stored secret; a key that group or other
+can read fails the install and names the `chmod 600` to run. `marshal daemon
+uninstall` keeps it, as it keeps the data.
 
 `$data_dir` is `MARSHAL_DATA_DIR`, else `$XDG_DATA_HOME/marshal`, else
 `~/.local/share/marshal`.

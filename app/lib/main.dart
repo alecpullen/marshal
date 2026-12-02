@@ -20,6 +20,7 @@ import 'src/model/environments_model.dart';
 import 'src/model/factory_store.dart';
 import 'src/model/fleet_store.dart';
 import 'src/model/general_model.dart';
+import 'src/model/handoff_choices.dart';
 import 'src/model/handoff_model.dart';
 import 'src/model/composer_model.dart';
 import 'src/model/hosts_model.dart';
@@ -348,16 +349,13 @@ Future<void> main() async {
                 final client = hosts.hosts
                     .firstWhere((owner) => owner.name == host)
                     .client;
-                var defaults = ProjectDefaults(hostID: host);
+                var defaults = const ProjectDefaults();
                 try {
                   final settings = await client.projectSettings(project);
-                  defaults = ProjectDefaults.fromSettings(
-                    settings.settings,
-                    hostID: host,
-                  );
+                  defaults = ProjectDefaults.fromSettings(settings.settings);
                 } catch (_) {
-                  // The sheet opens on the host alone, stating what the project
-                  // does not; a settings read must not leave the plan unhanded.
+                  // The sheet opens stating what the project does not; a
+                  // settings read must not leave the plan unhanded.
                 }
                 // The version this review is bound to: the combined one the
                 // bridge composes, so a settings change made while the review
@@ -369,12 +367,34 @@ Future<void> main() async {
                 } catch (_) {
                   version = null;
                 }
+                // What the host offers a handoff: its repositories, the
+                // credentials they are reached with and the profiles it
+                // serves, read together because each is a shape the choices
+                // join the others to. A read that fails still opens the sheet,
+                // which says what could not be read and blocks approval: a
+                // review that refuses to open states nothing.
+                HandoffChoices choices;
+                try {
+                  final answers = await Future.wait<Object>([
+                    client.repos(),
+                    client.credentials(),
+                    client.models(),
+                  ]);
+                  choices = HandoffChoices.of(
+                    repos: answers[0] as List<Repo>,
+                    credentials: answers[1] as List<Credential>,
+                    models: answers[2] as ModelsConfig,
+                  );
+                } catch (error) {
+                  choices = HandoffChoices(failure: describeFailure(error));
+                }
                 return HandoffModel(
                   defaults: defaults,
                   projectRoot: project,
                   title: title,
                   plan: plan,
                   spec: spec,
+                  choices: choices,
                   settingsVersion: version,
                   readSettingsVersion: (root) =>
                       client.factorySettingsVersion(root),

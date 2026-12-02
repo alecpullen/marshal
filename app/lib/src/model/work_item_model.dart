@@ -1,3 +1,4 @@
+import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import 'attention.dart';
 import 'inbox_model.dart';
@@ -243,6 +244,41 @@ String roleWords(String role) => switch (role) {
   _ => role.isEmpty ? 'A worker' : 'The ${role.toLowerCase()}',
 };
 
+/// The last worker's agent id, or "": what an attestation names, because the
+/// worker that was running is the one a person says has stopped.
+String workerIDOf(FactoryItem item) =>
+    item.workers.isEmpty ? '' : item.workers.last.agentID;
+
+/// The profiles [client]'s host serves, for a retry's menu: its stored
+/// profiles, sorted, read once when an item's screen opens.
+///
+/// A list that cannot be read is empty rather than an error: the retry then
+/// offers `Keep the current profile` alone, because a menu of names nobody
+/// read would be worse than the one choice that changes nothing (factory
+/// decision 7).
+Future<List<String>> retryProfiles(BridgeClient client) async {
+  try {
+    final models = await client.models();
+    return List.unmodifiable(models.profiles.keys.toList()..sort());
+  } catch (_) {
+    return const [];
+  }
+}
+
+/// The words the asks of an item are built with, so the screen matches on them
+/// rather than spelling them again (F6 decision 5, factory decision 7).
+const retryLabel = 'Retry';
+const checkAgainLabel = 'Check again';
+const continueLabel = 'Continue';
+const workerStoppedLabel = 'The worker has stopped';
+const failedAskTitle = 'The work stopped';
+const recoveryAskTitle = 'What happened is not known';
+const deliveryAskTitle = 'A change waits for a delivery choice';
+
+/// What the Studio can say about a delivery choice: it cannot answer one, and
+/// the ask says so rather than offering a control that would be refused.
+const cannotAnswerYet = 'The Studio cannot answer this yet.';
+
 /// What the item waits on a person for, as the asks its thread pins at the
 /// top (F6 decision 5): a draft awaiting approval, a decision, a recovery, a
 /// completion assessment. At most one of each, and none for an item that is
@@ -274,8 +310,13 @@ List<Ask> asksOf(String host, FactoryItem item) {
     );
   }
 
+  // The bridge answers a decision only when its kind is exactly a question
+  // (`web/bridge/factory_controller.go`). Every other kind says what the work
+  // waits for, and offers the one command that kind can take: a retry for a
+  // failure, a reconciliation for an outcome nobody knows, and nothing for a
+  // delivery choice this build cannot answer (factory decision 7).
   final decision = item.decision;
-  if (decision != null) {
+  if (decision != null && decision.kind == 'question') {
     asks.add(
       Ask(
         host: host,
@@ -295,6 +336,40 @@ List<Ask> asksOf(String host, FactoryItem item) {
         scope: AskScope.projectWide,
       ),
     );
+  } else if (decision != null && item.state != 'stopping') {
+    final stopped = workerIDOf(item);
+    final reason = decision.reason.trim();
+    asks.add(
+      Ask(
+        host: host,
+        id: '${item.id}:recovery',
+        kind: AskKind.recovery,
+        thread: thread,
+        title: switch (decision.kind) {
+          'recovery' => recoveryAskTitle,
+          'delivery_decision' => deliveryAskTitle,
+          _ => failedAskTitle,
+        },
+        body: decision.kind == 'delivery_decision'
+            ? [if (reason.isNotEmpty) reason, cannotAnswerYet].join('\n\n')
+            : reason,
+        actions: switch (decision.kind) {
+          // The outcome is not known, so the person either reads it again or
+          // attests the worker stopped and the next attempt may start.
+          'recovery' => [
+            const AskAction(checkAgainLabel, primary: true),
+            if (stopped.isNotEmpty) const AskAction(workerStoppedLabel),
+          ],
+          // No command the bridge accepts answers a delivery choice yet.
+          'delivery_decision' => const <AskAction>[],
+          _ => const [AskAction(retryLabel, primary: true)],
+        },
+        since: DateTime.tryParse(decision.createdAt) ?? since,
+        source: AskSource.factory,
+        project: item.projectRoot,
+        scope: AskScope.projectWide,
+      ),
+    );
   }
 
   if (item.state == 'needs_input' && decision == null) {
@@ -307,8 +382,11 @@ List<Ask> asksOf(String host, FactoryItem item) {
         title: 'The work needs a recovery',
         body: recoveryDetail(item),
         actions: const [
-          AskAction('Continue', primary: true),
-          AskAction('Start fresh', kind: AskActionKind.reply),
+          // Continuing reconciles, which is the only command this state can
+          // take: it wakes the scheduler and records a decision when the
+          // observation leaves one open. A "start fresh" context choice is
+          // not offered, because no command carries one (factory decision 7).
+          AskAction(continueLabel, primary: true),
         ],
         since: since,
         source: AskSource.factory,
@@ -501,6 +579,8 @@ class WorkItemView {
     required this.lastActive,
     required this.version,
     required this.decisionID,
+    required this.decisionKind,
+    required this.workerID,
     required this.revision,
     required this.baseHash,
     required this.plan,
@@ -533,6 +613,8 @@ class WorkItemView {
       lastActive: lastActiveOfItem(item),
       version: item.version,
       decisionID: item.decision?.id ?? '',
+      decisionKind: item.decision?.kind ?? '',
+      workerID: workerIDOf(item),
       revision: approval?.revision ?? 0,
       baseHash: approval?.planHash ?? '',
       plan: approval?.plan ?? item.draft.plan,
@@ -597,6 +679,13 @@ class WorkItemView {
   /// The decision the item is blocked on, or "" when it is blocked on none:
   /// what an answer names.
   final String decisionID;
+
+  /// The decision's kind, or "" when there is no decision: which of the two
+  /// commands the item waits for (factory decision 7).
+  final String decisionKind;
+
+  /// The last worker's agent id, or "": what an attestation names.
+  final String workerID;
 
   /// The approved revision a plan change is proposed against, and its hash:
   /// a proposal that names a base the item no longer holds is refused rather

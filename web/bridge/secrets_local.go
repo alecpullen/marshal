@@ -146,9 +146,15 @@ func (p *localProvider) save(m map[string]localEntry) error {
 	return os.Rename(tmp.Name(), p.path)
 }
 
-func (p *localProvider) Get(_ context.Context, owner, ref string) ([]byte, error) {
+func (p *localProvider) Get(ctx context.Context, owner, ref string) ([]byte, error) {
 	if err := validateSecretPath(ref); err != nil {
 		return nil, err
+	}
+	// Decision 4: a reference made under the environment backend still
+	// resolves here, so the git/env secrets a user already has keep working
+	// once their daemon stores secrets locally.
+	if strings.HasPrefix(ref, envCredentialPrefix) {
+		return envProvider{}.Get(ctx, owner, ref)
 	}
 	sp := storagePath(owner, ref)
 	p.mu.Lock()
@@ -186,6 +192,11 @@ func (p *localProvider) Get(_ context.Context, owner, ref string) ([]byte, error
 func (p *localProvider) Put(_ context.Context, owner, ref string, value []byte) error {
 	if err := validateSecretPath(ref); err != nil {
 		return err
+	}
+	// The environment namespace is read-only here as well: an env/ reference
+	// names a variable, so a value stored under it would never be read.
+	if strings.HasPrefix(ref, envCredentialPrefix) {
+		return fmt.Errorf("%s references are read from the environment and cannot be stored locally", envCredentialPrefix)
 	}
 	sp := storagePath(owner, ref)
 	g, err := p.gcm()

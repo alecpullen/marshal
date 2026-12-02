@@ -381,6 +381,45 @@ void main() {
     });
   });
 
+  test('a host that appears after start is read at once', () async {
+    // In a browser the hosts are discovered after the store has started, so
+    // its first read finds none. Plan 22's item on alec-strix stayed out of
+    // the Studio until the next idle poll, a minute later.
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        factoryItems: [factoryItem(id: 'item-1')],
+      ),
+    ]);
+    final client = fixture.registry.hosts.single.client;
+    var discovered = false;
+    final registry = HostRegistry(
+      discovery: () async => [
+        if (discovered)
+          HostSpec(name: 'local', kind: HostKind.local, client: client),
+      ],
+      fleetFor: (_) => fixture.registry.hosts.single.fleet,
+    );
+    addTearDown(registry.dispose);
+    final factory = FactoryStore(
+      registry,
+      idlePoll: const Duration(hours: 1),
+      now: fixture.clock.now,
+    );
+    addTearDown(factory.dispose);
+
+    factory.start();
+    await settle();
+    expect(factory.items(), isEmpty, reason: 'no host is known yet');
+
+    discovered = true;
+    await registry.discover();
+    await settle();
+
+    expect([for (final item in factory.items()) item.id], ['item-1']);
+    expect(factory.loaded('local'), isTrue);
+  });
+
   test('a successful read records when it happened', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(

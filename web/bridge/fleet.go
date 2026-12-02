@@ -32,6 +32,11 @@ var ErrUnregisteredRepo = errors.New("bridge: repo is not registered")
 // does not track. The HTTP layer maps it to 404.
 var ErrUnknownAgent = errors.New("bridge: unknown agent")
 
+// ErrNoAgentSlot is a spawn that gave up waiting for a concurrency slot. It
+// fails before the agent's record or ownership is persisted and removes the
+// tree it made, so nothing it started survives: the spawn did not happen.
+var ErrNoAgentSlot = errors.New("wait for an agent slot")
+
 // ErrUnknownPending is returned for an intake submission id the workspace
 // does not hold — already approved, denied, or expired. The HTTP layer
 // maps it to 404.
@@ -1776,7 +1781,7 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	defer cancelSlot()
 	if err := f.slots.acquire(slotCtx); err != nil {
 		cleanTree()
-		return "", fmt.Errorf("wait for an agent slot: %w", err)
+		return "", fmt.Errorf("%w: all %d are in use after %s: %v", ErrNoAgentSlot, f.slots.limit, slotWait, err)
 	}
 	if tag != nil {
 		// Persist ownership before any runtime can begin work.

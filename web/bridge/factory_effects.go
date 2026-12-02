@@ -160,7 +160,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 	case "spawn":
 		w, err := f.fleet.SpawnFactoryWorker(ctx, item, e.WorkerRole, e.ID)
 		if err != nil {
-			return out, fmt.Errorf("%w: spawn: %v", ErrFactoryUncertain, err)
+			return out, factorySpawnFailure(err)
 		}
 		out.Worker = &w
 	case "seed":
@@ -382,4 +382,15 @@ func (f *factoryEffects) Cancel(ctx context.Context, item FactoryItem) error {
 		}
 	}
 	return nil
+}
+
+// factorySpawnFailure classifies a spawn that returned an error. One that never
+// got an agent slot persisted nothing, so it is a refusal the operator can
+// retry. Anything else may have left a worker behind, and stays uncertain until
+// recovery finds it or proves it absent.
+func factorySpawnFailure(err error) error {
+	if errors.Is(err, ErrNoAgentSlot) {
+		return fmt.Errorf("%w: spawn: %v", ErrFactoryRefused, err)
+	}
+	return fmt.Errorf("%w: spawn: %v", ErrFactoryUncertain, err)
 }

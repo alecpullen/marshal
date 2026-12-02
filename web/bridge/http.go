@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -299,7 +300,30 @@ func (s *Server) route(api http.Handler, w http.ResponseWriter, r *http.Request)
 		s.studioHandler().ServeHTTP(w, r)
 		return
 	}
+	// An API path the mux would clean (an empty, . or .. segment) is refused
+	// here rather than redirected. A browser reads a redirect it did not ask
+	// for as the operator's proxy signing it out, so a malformed path built
+	// from an id would otherwise look like a sign-out that no reload clears.
+	// The escaped path is the one the mux cleans: an escaped slash is part of
+	// one segment there, and a route answers it as an unknown id.
+	if escaped := r.URL.EscapedPath(); !apiPathIsClean(escaped) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": fmt.Sprintf("malformed path %q: it has an empty, . or .. segment", escaped),
+			"code":  "malformed_path",
+		})
+		return
+	}
 	api.ServeHTTP(w, r)
+}
+
+// apiPathIsClean reports whether p is already in the form the mux cleans paths
+// to, a trailing slash allowed.
+func apiPathIsClean(p string) bool {
+	clean := path.Clean(p)
+	if strings.HasSuffix(p, "/") && clean != "/" {
+		clean += "/"
+	}
+	return clean == p
 }
 
 func (s *Server) routes() {

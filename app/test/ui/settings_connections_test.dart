@@ -254,6 +254,73 @@ void main() {
       expect(find.textContaining('needs you'), findsNothing);
     });
 
+    testWidgets('a repository named by its path suggests an id the bridge '
+        'accepts', (tester) async {
+      // A repository registered by its local path once made the form suggest
+      // `/home/me/projects/app-token`, whose secret path held a `//`: the
+      // daemon redirected it, and a browser read that as a sign-out.
+      final bridge = _Bridge()
+        ..repos.add({
+          'id': '/home/me/projects/app',
+          'url': '/home/me/projects/app',
+          'ownerId': 'o',
+        });
+      await open(tester, bridge: bridge);
+
+      await tester.tap(find.text('/home/me/projects/app'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Choose a credential'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('A new credential'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.widgetWithText(Field, 'Token'), 'ghp_secret');
+      await tester.pump();
+      await tester.tap(find.text('Save credential'));
+      await tester.pumpAndSettle();
+
+      expect(bridge.order, [
+        'PUT /api/secrets/git/home-me-projects-app-token',
+        'POST /api/credentials',
+        'POST /api/repos',
+      ]);
+      expect(
+        bridge.sent('POST', '/api/credentials').single['id'],
+        'home-me-projects-app-token',
+      );
+    });
+
+    testWidgets('an id the bridge would refuse is refused before anything is '
+        'sent', (tester) async {
+      final bridge = _Bridge()
+        ..repos.add({
+          'id': 'acme-widgets',
+          'url': 'github.com/acme/widgets',
+          'ownerId': 'o',
+          'forge': 'github',
+        });
+      await open(tester, bridge: bridge);
+
+      await tester.tap(find.text('acme-widgets'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Choose a credential'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('A new credential'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.widgetWithText(Field, 'Name'), 'a/b');
+      await tester.enterText(find.widgetWithText(Field, 'Token'), 'ghp_secret');
+      await tester.pump();
+      await tester.tap(find.text('Save credential'));
+      await tester.pumpAndSettle();
+
+      // Nothing reached the bridge, so no secret was left without a
+      // credential naming it, and the form says why.
+      expect(bridge.order, isEmpty);
+      expect(find.textContaining('A credential id is 1 to 64'), findsOneWidget);
+      expect(find.text('Save credential'), findsOneWidget);
+    });
+
     testWidgets('the bridge\'s refusal stays with what was typed', (
       tester,
     ) async {

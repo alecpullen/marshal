@@ -28,6 +28,16 @@ void main() {
     client = BridgeClient(transport);
   });
 
+  test('a secret reference with an empty segment is never sent', () async {
+    // Sent, `git//x` would be a path the daemon's router redirects, and a
+    // browser reads a redirect as a sign-out.
+    for (final ref in ['vault:git//x', 'vault:git/./x', 'vault:git/../x']) {
+      expect(() => client.putSecret(ref, 'v'), throwsArgumentError);
+      expect(() => client.deleteSecret(ref), throwsArgumentError);
+    }
+    expect(fake.requests, isEmpty);
+  });
+
   test('daemon reads the daemon document', () async {
     fake.reply(
       'GET',

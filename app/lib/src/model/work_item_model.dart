@@ -269,6 +269,7 @@ Future<List<String>> retryProfiles(BridgeClient client) async {
 /// rather than spelling them again (F6 decision 5, factory decision 7).
 const retryLabel = 'Retry';
 const checkAgainLabel = 'Check again';
+const continueLabel = 'Continue';
 const workerStoppedLabel = 'The worker has stopped';
 const failedAskTitle = 'The work stopped';
 const recoveryAskTitle = 'What happened is not known';
@@ -353,7 +354,7 @@ List<Ask> asksOf(String host, FactoryItem item) {
             ? [
                 if (reason.isNotEmpty) reason,
                 cannotAnswerYet,
-              ].join(' ')
+              ].join('\n\n')
             : reason,
         actions: switch (decision.kind) {
           // The outcome is not known, so the person either reads it again or
@@ -384,8 +385,11 @@ List<Ask> asksOf(String host, FactoryItem item) {
         title: 'The work needs a recovery',
         body: recoveryDetail(item),
         actions: const [
-          AskAction('Continue', primary: true),
-          AskAction('Start fresh', kind: AskActionKind.reply),
+          // Continuing reconciles, which is the only command this state can
+          // take: it wakes the scheduler and records a decision when the
+          // observation leaves one open. A "start fresh" context choice is
+          // not offered, because no command carries one (factory decision 7).
+          AskAction(continueLabel, primary: true),
         ],
         since: since,
         source: AskSource.factory,

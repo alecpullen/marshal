@@ -330,6 +330,7 @@ class _ItemAsksState extends State<ItemAsks> {
               await widget.onRetryWork?.call(_choice);
             });
           case checkAgainLabel:
+          case continueLabel:
             _run(ask.id, () async {
               await widget.onReconcile?.call();
             });

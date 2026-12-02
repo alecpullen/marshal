@@ -343,7 +343,11 @@ void main() {
     expect(ask.kind, AskKind.recovery);
     expect(ask.title, deliveryAskTitle);
     expect(ask.actions, isEmpty, reason: 'no command answers one yet');
-    expect(ask.body, 'the plan names two $cannotAnswerYet');
+    expect(
+      ask.body,
+      'the plan names two\n\n$cannotAnswerYet',
+      reason: 'the Studio says its own part in its own paragraph',
+    );
     expect(ask.body, endsWith(cannotAnswerYet));
   });
 
@@ -376,6 +380,13 @@ void main() {
     final ask = asksOf('local', factoryItem(state: 'needs_input')).single;
     expect(ask.kind, AskKind.recovery);
     expect(ask.title, 'The work needs a recovery');
+    expect(
+      ask.actions,
+      [const AskAction(continueLabel, primary: true)],
+      reason:
+          'continuing reconciles, which is the one command this state takes; '
+          'no context choice is offered because none is carried',
+    );
   });
 
   test('the view names the decision\u2019s kind and the last worker', () {

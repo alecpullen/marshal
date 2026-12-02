@@ -151,6 +151,14 @@ func TestEnsureMarshalIgnoredAddsNewlineBeforeAppending(t *testing.T) {
 // git what a repository already ignores.
 func realGitRepo(t *testing.T) string {
 	t.Helper()
+	// A developer's own git config must not answer for the fixture: an
+	// excludes file that already covers .marshal/ would make the probe
+	// succeed in a repository that ignores nothing, and the test would fail
+	// on that machine alone. These are set on the process, not just the child,
+	// because EnsureMarshalIgnored runs its own probe.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	dir := t.TempDir()
 	cmd := exec.Command("git", "init", "-q", dir)
 	cmd.Env = append(os.Environ(),

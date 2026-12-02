@@ -543,6 +543,10 @@ func daemonUnitSpec(webbridgeOverride, home string) (daemon.UnitSpec, []string, 
 	}, cfg.Daemon.Retired, nil
 }
 
+// secretsKeyBytes is the length of the daemon's secrets key: the 32 bytes
+// web/bridge's local provider reads and nothing else.
+const secretsKeyBytes = 32
+
 // daemonEnsureSecretsKey makes the daemon's secrets key when it has none, and
 // keeps the one it has (decision 4).
 //
@@ -568,6 +572,21 @@ func daemonEnsureSecretsKey(path string) error {
 	}
 	if perm := info.Mode().Perm(); perm&0o077 != 0 {
 		return fmt.Errorf("marshal daemon install: the secrets key %s has mode %o; it must be 0600: chmod 600 %s", path, perm, path)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("marshal daemon install: the secrets key %s is not a regular file", path)
+	}
+	// The daemon's own provider reads exactly 32 bytes from a key it can open
+	// (web/bridge/secrets_local.go), so a key this install accepts but the
+	// provider cannot read would load a unit against a secret store that
+	// fails at start. Check it here, where the operator still has a sentence
+	// to read, rather than leaving them with a service that does not answer.
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("marshal daemon install: read the secrets key %s: %w", path, err)
+	}
+	if len(raw) != secretsKeyBytes {
+		return fmt.Errorf("marshal daemon install: the secrets key %s holds %d bytes; it must hold %d: rm %s && marshal daemon install", path, len(raw), secretsKeyBytes, path)
 	}
 	return nil
 }

@@ -2542,6 +2542,75 @@ func TestDaemonInstallRefusesAReadableKey(t *testing.T) {
 	}
 }
 
+// TestDaemonInstallRefusesAnUnusableKey: a key exist that the daemon's own
+// provider would refuse fails the install here, where the operator still has a
+// sentence to read, instead of loading a unit against a secret store that fails
+// at start. Nothing reaches the service manager.
+func TestDaemonInstallRefusesAnUnusableKey(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  []byte
+	}{
+		{"truncated", []byte("0123456789abcdef")},
+		{"empty", nil},
+		{"too long", bytes.Repeat([]byte("k"), 33)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := daemonTestEnv(t)
+			paths := daemon.PathsFor(home)
+			if err := os.MkdirAll(paths.Dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(paths.SecretsKey, tc.key, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			calls, err := daemonInstallRunCounting(t)
+			if err == nil {
+				t.Fatal("install accepted a secrets key the daemon cannot read")
+			}
+			if calls != 0 {
+				t.Errorf("install reached the service manager %d times, want 0", calls)
+			}
+			for _, want := range []string{paths.SecretsKey, "must hold 32"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("install failed with %q, want it to carry %q", err, want)
+				}
+			}
+			// The key is named, never rewritten: the sentence says how to make
+			// a new one, and a reinstall would otherwise rotate it silently.
+			after, readErr := os.ReadFile(paths.SecretsKey)
+			if readErr != nil {
+				t.Fatalf("the refused install removed the key: %v", readErr)
+			}
+			if !bytes.Equal(after, tc.key) {
+				t.Errorf("the refused install rewrote the key: %q, want %q", after, tc.key)
+			}
+		})
+	}
+}
+
+// TestDaemonInstallRefusesAKeyThatIsNotAFile: a directory where the key should
+// be passes the mode check and fails the daemon, so it is refused here.
+func TestDaemonInstallRefusesAKeyThatIsNotAFile(t *testing.T) {
+	home := daemonTestEnv(t)
+	paths := daemon.PathsFor(home)
+	if err := os.MkdirAll(paths.SecretsKey, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	calls, err := daemonInstallRunCounting(t)
+	if err == nil {
+		t.Fatal("install accepted a directory as the secrets key")
+	}
+	if calls != 0 {
+		t.Errorf("install reached the service manager %d times, want 0", calls)
+	}
+	if !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("install failed with %q, want it to say the key is not a regular file", err)
+	}
+}
+
 // TestDaemonStatusReportsTheWebListener pins the four forms of the status's
 // web line (D10, D13): off, not listening with its reason, a unix socket, and
 // an address — which every account on the machine can reach.

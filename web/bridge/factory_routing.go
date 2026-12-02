@@ -24,9 +24,20 @@ type factoryRouteSelection struct {
 }
 
 // factoryRouteBinding is one role's binding inside a routing profile, as the
-// route rules read it.
+// route rules read it. It carries the custom agent as well as the preset
+// because a role bound to an agent alone is bound: the agent's
+// EffectiveBinding says so, and a reader that ignored the name would fall
+// through to the implementer's preset and check a preset the role never runs.
 type factoryRouteBinding struct {
-	Preset string `json:"preset"`
+	Preset      string `json:"preset"`
+	CustomAgent string `json:"customAgent"`
+}
+
+// bound reports whether the binding binds anything, which is what
+// EffectiveBinding tests: a role with neither a preset nor a custom agent is
+// unbound and falls through to the implementer.
+func (b factoryRouteBinding) bound() bool {
+	return b.Preset != "" || b.CustomAgent != ""
 }
 
 // factoryRoutePreset is a model preset as the route rules read it.
@@ -81,14 +92,31 @@ func factoryImplicitDefaultBindings(profile, defaultProfile, activePreset string
 // factoryRolePreset returns the preset a profile binds one role to. A role the
 // profile does not bind uses the profile's implementer binding, which is the
 // agent's EffectiveBinding rule: a profile that states only an implementer
-// serves every other role from it. A binding that names no preset is not a
+// serves every other role from it. A binding that names nothing is not a
 // binding, so it falls through to the same fallback, and an empty result is
 // the caller's "model preset unavailable" refusal.
+//
+// A binding that names a custom agent and no preset is bound, so it does not
+// fall through: the agent runs that role on the profile's own preset, which
+// this payload cannot name and therefore cannot check. Answering with its
+// preset would validate a preset against the wrong role, so it answers empty
+// and the caller refuses — the same refusal this route met when only
+// implementer bindings were read.
 func factoryRolePreset(bindings map[string]factoryRouteBinding, role string) string {
-	if binding, ok := bindings[role]; ok && binding.Preset != "" {
-		return binding.Preset
+	bound := func(r string) (factoryRouteBinding, bool) {
+		b, ok := bindings[r]
+		if !ok || !b.bound() {
+			return factoryRouteBinding{}, false
+		}
+		return b, true
 	}
-	return bindings["implementer"].Preset
+	if b, ok := bound(role); ok {
+		return b.Preset
+	}
+	if b, ok := bound("implementer"); ok {
+		return b.Preset
+	}
+	return ""
 }
 
 // factoryValidateRoutes applies the route rules to both routes of a

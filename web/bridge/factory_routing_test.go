@@ -220,6 +220,51 @@ func TestFactoryValidateRoutesFallsBackToTheImplementer(t *testing.T) {
 	}
 }
 
+// TestFactoryValidateRoutesRefusesACustomAgentBinding pins the mirror of
+// EffectiveBinding that the fallback rule claims. A role bound to a custom
+// agent and no preset is bound, so it must not be served from the
+// implementer's preset; the route payload cannot name that agent's own
+// preset, so the role is refused rather than checked against a preset it will
+// never run.
+func TestFactoryValidateRoutesRefusesACustomAgentBinding(t *testing.T) {
+	api := factoryRoutingAPI(t, map[string]any{
+		"providers": map[string]any{"test": map[string]any{"type": "openai_compatible", "hasKey": true}},
+		"presets": map[string]any{
+			"test/model": map[string]any{"provider": "test", "model": "model"},
+		},
+		"profiles": map[string]any{
+			// The reviewer names an agent where the implementer names a
+			// preset: the reviewer must not inherit the preset.
+			"agent-reviewer": map[string]any{
+				"implementer": map[string]any{"preset": "test/model"},
+				"reviewer":    map[string]any{"customAgent": "picker"},
+			},
+			// An implementer bound to an agent alone leaves nothing to check.
+			"agent-implementer": map[string]any{
+				"implementer": map[string]any{"customAgent": "builder"},
+			},
+		},
+		"defaultProfile": "agent-reviewer",
+	})
+	for _, tc := range []struct {
+		name    string
+		profile string
+		role    string
+	}{
+		{"a reviewer bound to an agent", "agent-reviewer", "reviewer"},
+		{"an implementer bound to an agent", "agent-implementer", "implementer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			route := json.RawMessage(`{"profile":"` + tc.profile + `"}`)
+			err := api.factoryValidateRoutes(context.Background(), FactoryConfig{ImplementerRouting: route, ReviewerRouting: route})
+			want := errFactoryConfig.Error() + ": " + tc.role + " model preset unavailable"
+			if !errors.Is(err, errFactoryConfig) || err == nil || err.Error() != want {
+				t.Fatalf("error = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
 func TestFactoryRouteSelectionRejectsANullRoute(t *testing.T) {
 	for _, field := range []string{"implementerRouting", "reviewerRouting"} {
 		var cmd FactoryCommand

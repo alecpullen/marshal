@@ -166,9 +166,14 @@ Future<void> _choose(WidgetTester tester, String field, String choice) async {
   await tester.pumpAndSettle();
 }
 
+/// The typed field the row named [field] draws: the row names it, so the
+/// field itself draws no label to find it by.
+Finder _fieldOf(String field) =>
+    find.descendant(of: _row(field), matching: find.byType(Field));
+
 /// Types [value] into the field named [field].
 Future<void> _enter(WidgetTester tester, String field, String value) async {
-  final target = find.widgetWithText(Field, field);
+  final target = _fieldOf(field);
   await tester.ensureVisible(target);
   await tester.pump();
   await tester.enterText(
@@ -214,6 +219,25 @@ void main() {
     // The consequence states what the action does, and the repository it
     // lands in.
     expect(find.textContaining('repo-1'), findsWidgets);
+  });
+
+  testWidgets('a typed field is named once, by its row', (tester) async {
+    final model = _handoff(
+      defaults: const ProjectDefaults(repoID: 'repo-1', maxRounds: 4),
+    );
+    addTearDown(model.dispose);
+    await tester.pumpWidget(_sheet(model));
+    await tester.pump();
+
+    // The row names the field, and the field inside it does not say the name
+    // again: two labels in one row read as a heading and a repeated heading.
+    for (final field in [
+      HandoffField.branch,
+      HandoffField.checks,
+      HandoffField.rounds,
+    ]) {
+      expect(find.text(field), findsOneWidget, reason: '$field is drawn twice');
+    }
   });
 
   testWidgets('the action names the create and says work has not started', (
@@ -458,12 +482,19 @@ void main() {
       ),
       findsOneWidget,
     );
+    // The row says the read failed; it does not claim the host has none and
+    // send the person to Settings for something they cannot fix there
+    // (design-system.md §7: unavailable is not empty).
+    expect(
+      find.text('Unavailable until the host can be read.'),
+      findsOneWidget,
+    );
     expect(
       find.text(
         'No repository is connected. Connect one in Settings, under '
         'Connections.',
       ),
-      findsOneWidget,
+      findsNothing,
     );
   });
 
@@ -608,7 +639,7 @@ void main() {
     await tester.pump();
 
     const typed = 'check_run:build:42\nbuild without a kind';
-    final checks = find.widgetWithText(Field, HandoffField.checks);
+    final checks = _fieldOf(HandoffField.checks);
     await tester.enterText(
       find.descendant(of: checks, matching: find.byType(EditableText)),
       typed,
@@ -648,7 +679,7 @@ void main() {
     await tester.pumpWidget(_sheet(model));
     await tester.pump();
 
-    final checks = find.widgetWithText(Field, HandoffField.checks);
+    final checks = _fieldOf(HandoffField.checks);
     await tester.enterText(
       find.descendant(of: checks, matching: find.byType(EditableText)),
       'check_run:build:42',
@@ -701,9 +732,7 @@ void main() {
         findsOneWidget,
       );
       expect(
-        tester
-            .widget<Field>(find.widgetWithText(Field, HandoffField.checks))
-            .enabled,
+        tester.widget<Field>(_fieldOf(HandoffField.checks)).enabled,
         isFalse,
       );
 
@@ -713,9 +742,7 @@ void main() {
       expect(model.noRequiredCIAcknowledged, isFalse);
       expect(model.draftContent.checksMode, 'inherit');
       expect(
-        tester
-            .widget<Field>(find.widgetWithText(Field, HandoffField.checks))
-            .enabled,
+        tester.widget<Field>(_fieldOf(HandoffField.checks)).enabled,
         isTrue,
       );
     },

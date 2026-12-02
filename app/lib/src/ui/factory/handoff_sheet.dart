@@ -320,9 +320,18 @@ class _HandoffFormState extends State<HandoffForm> {
   /// it, or the URL it points at.
   ///
   /// A host with none says where one is connected rather than drawing a menu
-  /// that offers nothing.
+  /// that offers nothing. A host that could not be read says that instead:
+  /// the list is empty for both reasons, and only one of them is the person's
+  /// to fix (design-system.md §7, unavailable is not empty).
   Widget _repositories() {
-    final repositories = widget.model.choices.repositories;
+    final choices = widget.model.choices;
+    if (choices.failure != null) {
+      return Text(
+        'Unavailable until the host can be read.',
+        style: Ember.of(context).body,
+      );
+    }
+    final repositories = choices.repositories;
     if (repositories.isEmpty) {
       return Text(
         'No repository is connected. Connect one in Settings, under '
@@ -392,7 +401,8 @@ class _HandoffFormState extends State<HandoffForm> {
         // multiline field in `mono` — the same field the project editor's raw
         // mode uses — rather than a single line that would join them.
         Field.multiline(
-          label: HandoffField.checks,
+          // The row names it; a label here would say the name twice.
+          label: null,
           controller: _controllers[HandoffField.checks],
           hint: 'One per line, e.g. check_run:build:42',
           mono: true,
@@ -468,8 +478,11 @@ class _HandoffFormState extends State<HandoffForm> {
   }
 
   /// A field the person types into.
+  ///
+  /// The row that holds it already names it, so the field draws no label of
+  /// its own: two of them in one row read as the same name twice.
   Widget _field(String field, {required String hint}) => Field(
-    label: field,
+    label: null,
     controller: _controllers[field],
     hint: hint,
     onChanged: (text) => widget.model.set(field, _valueOf(field, text)),

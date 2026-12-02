@@ -449,4 +449,7 @@ published go in `.docs-archive/` (gitignored).
 
 When asked to review code or completed work in this repository, dispatch a
 reviewer subagent with `agent.run` instead of reviewing inline, unless the
-change is trivially small.
+change is trivially small. `.marshal/skills/marshal-reviewing-work.md` is the
+procedure for it: one reviewer per area with disjoint paths, then a visual
+pass over the PNGs `scripts/ui-shots.sh` renders. Subagents cannot see images,
+so the lead does that lane.

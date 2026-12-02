@@ -51,5 +51,12 @@ F0 was executed directly from its spec and has no plan.
 | 19 | [Studio navigation: search, Settings, kept preferences](2026-11-18-studio-navigation-plan.md) | 15, 16, 18 |
 | 20 | [Agent-first Studio](2026-11-21-agent-first-studio-plan.md) | Existing Studio navigation, fleet and thread surfaces |
 | 21 | [The factory takes work from the Studio](2026-12-01-factory-ready-plan.md) | PR 216; not run by the factory, which it repairs |
+| 22 | [A handoff is kept as a working draft](2026-12-03-working-drafts-plan.md) | 21; the factory's first plan |
+| 23 | [The Studio is checked against a real bridge](2026-12-03-real-bridge-checks-plan.md) | 22 |
+| 24 | [Settings saves what it shows](2026-12-03-settings-saves-plan.md) | 21; may run beside 22 and 23 |
+| 25 | [Marshal's factory access, and reads of every host](2026-12-03-marshal-access-and-every-host-plan.md) | 24 |
+| 26 | [First run: from an empty daemon to a first agent](2026-12-03-first-run-plan.md) | 24 |
+| 27 | [Agent control: subagents, Hold, budgets, deleting](2026-12-03-agent-control-plan.md) | `docs/external-agents/` plan 2 |
+| 28 | [The composer: commands, mentions, attachments](2026-12-03-composer-plan.md) | `docs/external-agents/` plan 2 |
 
 The Svelte Studio is frozen, bug fixes only, from the start of plan 2.

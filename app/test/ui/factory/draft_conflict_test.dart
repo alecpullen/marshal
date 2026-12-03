@@ -65,6 +65,7 @@ DraftsModel _model({BridgeFailure? saveFailure, String state = 'editing'}) {
     read: (id) async => _draft(id, version: 5, title: 'Their title'),
     list: (root) async => [held],
     remove: (id, request) async {},
+    convert: (id, request) async => WorkingDraftConversion(draft: held),
   );
   model.adopt(_draft('d-1', version: 3, state: state));
   return model;

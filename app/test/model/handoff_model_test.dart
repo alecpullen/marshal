@@ -1085,6 +1085,7 @@ void main() {
       read: (id) async => throw UnimplementedError(),
       list: (root) async => const [],
       remove: (id, request) async {},
+      convert: (id, request) async => throw UnimplementedError(),
     );
     addTearDown(drafts.dispose);
     final model = HandoffModel(

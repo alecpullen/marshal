@@ -34,13 +34,14 @@ WorkingDraft _draft(
   int version = 1,
   String title = 'Mine',
   String state = 'editing',
+  String updatedAt = '2026-11-17T04:00:00Z',
 }) => WorkingDraft(
   id: id,
   projectRoot: '/home/u/marshal',
   version: version,
   state: state,
   content: _content(title),
-  updatedAt: '2026-11-17T04:00:00Z',
+  updatedAt: updatedAt,
 );
 
 /// A drafts model whose every route is recorded, so a test asserts exactly
@@ -49,6 +50,7 @@ class _Routes {
   final creates = <WorkingDraftCreateRequest>[];
   final saves = <WorkingDraftSaveRequest>[];
   final reads = <String>[];
+  final conversions = <WorkingDraftConvertRequest>[];
 
   /// The draft the bridge already holds: what a save is compared against and
   /// what a conflict read answers.
@@ -58,6 +60,15 @@ class _Routes {
   /// bridge would give.
   BridgeFailure? saveFailure;
   BridgeFailure? createFailure;
+
+  /// What a conversion answers: the failure the bridge would give, and the
+  /// state the draft is left in for the read-back to find.
+  BridgeFailure? convertFailure;
+  String convertState = 'converted';
+
+  /// Whether a failed conversion leaves the stored draft where it was. True is
+  /// a request the bridge never accepted, so the same version is retried.
+  bool convertKeepsDraft = false;
 
   /// When set, a save waits for it before answering, so a test can look at the
   /// model while the write is in flight.
@@ -90,6 +101,35 @@ class _Routes {
         },
         list: (root) async => [held],
         remove: (id, request) async {},
+        convert: (id, request) async {
+          conversions.add(request);
+          if (convertFailure != null && convertKeepsDraft) throw convertFailure!;
+          if (convertFailure != null) {
+            // A refusal returns the draft to editing carrying the reason; an
+            // unknown outcome leaves it converting. The caller reads it back.
+            held = WorkingDraft(
+              id: id,
+              projectRoot: held.projectRoot,
+              version: held.version + 2,
+              state: convertState,
+              content: held.content,
+              updatedAt: held.updatedAt,
+              factoryItemID: convertState == 'converted' ? 'item-9' : '',
+              error: convertState == 'editing' ? 'the factory refused it' : '',
+            );
+            throw convertFailure!;
+          }
+          held = WorkingDraft(
+            id: id,
+            projectRoot: held.projectRoot,
+            version: held.version + 2,
+            state: 'converted',
+            content: held.content,
+            updatedAt: held.updatedAt,
+            factoryItemID: 'item-9',
+          );
+          return WorkingDraftConversion(draft: held, item: null);
+        },
       );
 }
 
@@ -104,6 +144,9 @@ void main() {
       read: (id) async => _draft(id),
       list: (root) async => const [],
       remove: (id, request) async {},
+      convert: (id, request) async => WorkingDraftConversion(
+        draft: _draft(id),
+      ),
     );
     addTearDown(model.dispose);
     expect(model.autosave, const Duration(seconds: 2));
@@ -308,6 +351,9 @@ void main() {
           read: (id) async => _draft(id),
           list: (root) async => const [],
           remove: (id, request) async {},
+          convert: (id, request) async => WorkingDraftConversion(
+            draft: _draft(id),
+          ),
         );
         addTearDown(model.dispose);
         model.adopt(_draft('d-1', version: 3));
@@ -404,6 +450,162 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 40));
       expect(routes.saves, isEmpty, reason: 'a converted draft takes no save');
       expect(model.persistence, DraftPersistence.readOnly);
+    });
+  });
+
+  group('conversion', () {
+    test('convert saves what is queued first', () async {
+      final routes = _Routes();
+      final model = routes.model(autosave: const Duration(seconds: 30));
+      addTearDown(model.dispose);
+      model.adopt(_draft('d-1', version: 3));
+      model.scheduleSave(_content('Typed'));
+
+      final item = await model.convert(settingsVersion: '"settings-1"');
+
+      expect(routes.saves, hasLength(1), reason: 'the queued edit is written');
+      expect(routes.conversions, hasLength(1));
+      expect(
+        routes.conversions.single.expectedVersion,
+        4,
+        reason: 'the version the save produced, not the stale one',
+      );
+      expect(
+        routes.conversions.single.settingsVersion,
+        '"settings-1"',
+        reason: 'the version the review displayed is what is sent',
+      );
+      expect(item, 'item-9');
+    });
+
+    test('a converted draft names its item', () async {
+      final routes = _Routes();
+      final model = routes.model(autosave: const Duration(seconds: 30));
+      addTearDown(model.dispose);
+      model.adopt(_draft('d-1', version: 3));
+
+      expect(await model.convert(settingsVersion: '"s"'), 'item-9');
+      expect(model.conversion, DraftConversion.converted);
+      expect(model.itemID, 'item-9');
+      expect(model.conversionWords, isNull, reason: 'nothing to report');
+      expect(model.editable, isFalse, reason: 'a converted draft is read only');
+    });
+
+    test('a refused conversion keeps the draft editable and says why', () async {
+      final routes = _Routes()
+        ..convertFailure = BridgeFailure(409, 'conflict')
+        ..convertState = 'editing';
+      final model = routes.model(autosave: const Duration(seconds: 30));
+      addTearDown(model.dispose);
+      model.adopt(_draft('d-1', version: 3));
+
+      expect(await model.convert(settingsVersion: '"s"'), isNull);
+
+      // The answer is the draft's own state and the reason it carries: the
+      // bridge put it back in editing, so the review can be corrected.
+      expect(model.conversion, DraftConversion.refused);
+      expect(model.conversionWords, 'the factory refused it');
+      expect(model.itemID, isNull);
+      expect(model.editable, isTrue);
+      expect(model.persistence, DraftPersistence.saved);
+    });
+
+    test('an unknown outcome is uncertain, not failed', () async {
+      final routes = _Routes()
+        ..convertFailure = BridgeFailure(409, 'uncertain')
+        ..convertState = 'converting';
+      final model = routes.model(autosave: const Duration(seconds: 30));
+      addTearDown(model.dispose);
+      model.adopt(_draft('d-1', version: 3));
+
+      expect(await model.convert(settingsVersion: '"s"'), isNull);
+
+      // Converting is neither a success nor a failure: the text is read only
+      // and the words say the bridge has not decided.
+      expect(model.conversion, DraftConversion.uncertain);
+      expect(model.conversionWords, contains('has not said whether'));
+      expect(model.itemID, isNull);
+      expect(model.persistence, DraftPersistence.readOnly);
+      expect(model.persistenceLabel, 'Converting, read only');
+    });
+
+    test('a retry of the same version sends the same request id', () async {
+      final routes = _Routes()
+        ..convertFailure = BridgeFailure(503, 'unavailable')
+        ..convertKeepsDraft = true;
+      final model = routes.model(autosave: const Duration(seconds: 30));
+      addTearDown(model.dispose);
+      model.adopt(_draft('d-1', version: 3));
+
+      expect(await model.convert(settingsVersion: '"s"'), isNull);
+      expect(await model.convert(settingsVersion: '"s"'), isNull);
+
+      expect(routes.conversions, hasLength(2));
+      expect(
+        routes.conversions.last.requestID,
+        routes.conversions.first.requestID,
+        reason: 'the same version replays its request instead of reserving '
+            'a second',
+      );
+      expect(routes.conversions.last.expectedVersion, 3);
+    });
+
+    test('the list leaves out converted drafts', () async {
+      final model = DraftsModel(
+        projectRoot: '/home/u/marshal',
+        create: (request) async => _draft('d-1'),
+        save: (id, request) async => _draft(id),
+        read: (id) async => _draft(id),
+        list: (root) async => [
+          _draft('d-old', title: 'Older', updatedAt: '2026-11-17T01:00:00Z'),
+          _draft('d-new', title: 'Newer', updatedAt: '2026-11-17T03:00:00Z'),
+          _draft(
+            'd-converting',
+            title: 'Converting',
+            state: 'converting',
+            updatedAt: '2026-11-17T02:00:00Z',
+          ),
+          _draft(
+            'd-converted',
+            title: 'Done',
+            state: 'converted',
+            updatedAt: '2026-11-17T04:00:00Z',
+          ),
+        ],
+        remove: (id, request) async {},
+        convert: (id, request) async => WorkingDraftConversion(
+          draft: _draft(id),
+        ),
+      );
+      addTearDown(model.dispose);
+
+      await model.load();
+
+      // A converted draft is on the board as its item, so the menu of work to
+      // reopen does not offer it again; the converting one is still unfinished.
+      expect(model.drafts.map((draft) => draft.id), [
+        'd-new',
+        'd-converting',
+        'd-old',
+      ]);
+      expect(model.drafts.every((draft) => draft.id.isNotEmpty), isTrue);
+    });
+
+    test('a conflict stops a conversion', () async {
+      final routes = _Routes()..saveFailure = BridgeFailure(409, 'conflict');
+      routes.held = _draft('d-1', version: 5, title: 'Theirs');
+      final model = routes.model(autosave: const Duration(seconds: 30));
+      addTearDown(model.dispose);
+      model.adopt(_draft('d-1', version: 3));
+      model.scheduleSave(_content('Mine'));
+
+      expect(await model.convert(settingsVersion: '"s"'), isNull);
+
+      // The text on screen is not the draft the bridge holds, so nothing is
+      // frozen: the choice between the two versions comes first.
+      expect(routes.conversions, isEmpty);
+      expect(model.conflict, DraftConflict.changedElsewhere);
+      expect(model.conversion, DraftConversion.none);
     });
   });
 }

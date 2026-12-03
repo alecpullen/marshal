@@ -200,7 +200,7 @@ void main() {
       const StartPlace(Place(PlaceKind.thread, host: 'local', id: 'a-1')),
     );
     expect(startPlace(path: '/inbox').place, const Place(PlaceKind.inbox));
-    expect(startPlace(path: '/').place, const Place.overview());
+    expect(startPlace(path: '/').place, const Place.floor());
     // An unknown path is still a link that cannot be honoured.
     expect(startPlace(path: '/bogus').notice, isNull);
   });

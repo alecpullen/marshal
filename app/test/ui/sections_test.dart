@@ -143,7 +143,7 @@ void main() {
         home: Shell(
           nav: NavModel(
             fixed: const [
-              NavPlace(kind: PlaceKind.overview, label: 'Overview'),
+              NavPlace(kind: PlaceKind.floor, label: 'Factory floor'),
             ],
             projects: const [],
           ),
@@ -163,7 +163,7 @@ void main() {
       ),
     );
 
-    await tester.tap(find.text('Overview'));
+    await tester.tap(find.byTooltip('Factory floor'));
     await tester.pumpAndSettle();
     expect(find.text('Leave without saving?'), findsOneWidget);
     expect(selected, isEmpty);
@@ -174,11 +174,11 @@ void main() {
     expect(selected, isEmpty);
     expect(model.hasUnsavedEdits, isTrue);
 
-    await tester.tap(find.text('Overview'));
+    await tester.tap(find.byTooltip('Factory floor'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Discard the edit'));
     await tester.pumpAndSettle();
-    expect(selected.single.kind, PlaceKind.overview);
+    expect(selected.single.kind, PlaceKind.floor);
     expect(model.hasUnsavedEdits, isFalse);
   });
 

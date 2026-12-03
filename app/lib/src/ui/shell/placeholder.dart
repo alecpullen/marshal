@@ -20,6 +20,8 @@ String placeTitle(Place place, NavModel nav) => _about(place, nav).$1;
 /// The name and the phase's promise for [place].
 (String, String) _about(Place place, NavModel nav) {
   switch (place.kind) {
+    case PlaceKind.floor:
+      return ('Factory floor', 'The Factory floor opens in the main shell');
     case PlaceKind.overview:
       // F2's Overview lands with the next step of this phase.
       return (

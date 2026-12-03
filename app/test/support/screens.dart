@@ -51,10 +51,12 @@ import 'package:marshal_app/src/model/attention.dart';
 import 'package:marshal_app/src/model/bots_model.dart';
 import 'package:marshal_app/src/model/clients_model.dart';
 import 'package:marshal_app/src/model/connections_model.dart';
+import 'package:marshal_app/src/model/dag_model.dart';
 import 'package:marshal_app/src/model/environment_model.dart';
 import 'package:marshal_app/src/model/environments_model.dart';
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
+import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/general_model.dart';
 import 'package:marshal_app/src/model/hosts_model.dart';
 import 'package:marshal_app/src/model/library_model.dart';
@@ -69,6 +71,7 @@ import 'package:marshal_app/src/model/inspect_model.dart';
 import 'package:marshal_app/src/model/inspector_state.dart';
 import 'package:marshal_app/src/model/preview_model.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
+import 'package:marshal_app/src/model/rack_model.dart';
 import 'package:marshal_app/src/model/terminal_session.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
@@ -92,6 +95,7 @@ import 'package:marshal_app/src/ui/automations/recipes_tab.dart';
 import 'package:marshal_app/src/ui/automations/schedules_tab.dart';
 import 'package:marshal_app/src/ui/automations/watches_tab.dart';
 import 'package:marshal_app/src/ui/debug/connection_check.dart';
+import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
 import 'package:marshal_app/src/ui/library/library_place.dart';
 import 'package:marshal_app/src/ui/library/mcp_tab.dart';
@@ -132,7 +136,14 @@ import 'package:marshal_app/src/client/bridge_client.dart'
     show ProjectSettingsVersion;
 import 'package:marshal_app/src/model/project_model.dart';
 
-import '../model/support.dart' show agent, factoryItem;
+import '../model/support.dart'
+    show
+        agent,
+        factoryCheck,
+        factoryCI,
+        factoryItem,
+        factoryRound,
+        factoryWorker;
 
 /// One screen the enforcement tests pump: its ready state with fixture data,
 /// and one case for each §7 state it handles.
@@ -219,6 +230,11 @@ model.ThreadRef _shellThread(
 NavModel shellNavFor(Place place) => NavModel(
   fixed: [
     NavPlace(
+      kind: PlaceKind.floor,
+      label: 'Factory floor',
+      active: place.kind == PlaceKind.floor,
+    ),
+    NavPlace(
       kind: PlaceKind.marshal,
       label: 'Marshal',
       active: place.kind == PlaceKind.marshal,
@@ -289,7 +305,7 @@ NavModel shellNavFor(Place place) => NavModel(
 );
 
 /// The shell with its fixture data, in [state] when one is given.
-Widget _shell({StateKind? state, Place place = const Place.overview()}) {
+Widget _shell({StateKind? state, Place place = const Place.floor()}) {
   final nav = shellNavFor(place);
   return Shell(
     nav: nav,
@@ -299,7 +315,9 @@ Widget _shell({StateKind? state, Place place = const Place.overview()}) {
     now: shellNow,
     onRetry: () {},
     onSelect: (_) {},
-    content: (_) => plannedPlace(place, nav),
+    content: (_) => place.kind == PlaceKind.floor
+        ? _floorScreen(state: state)
+        : plannedPlace(place, nav),
   );
 }
 
@@ -1324,6 +1342,13 @@ final screens = <ScreenCase>[
     ready: () => _overview(),
     states: {
       for (final kind in requiredStates) kind: () => _overview(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'factory floor',
+    ready: () => _floorScreen(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
     },
   ),
   ScreenCase(
@@ -2427,4 +2452,193 @@ Widget _projectScreen({int tab = 0, StateKind? state}) => ProjectPage(
   state: state,
   now: shellNow,
   initialTab: tab,
+);
+
+FloorModel _floorModel() {
+  final planItem = factoryItem(
+    id: 'wo-15',
+    title: 'Prioritize intake queue labels',
+    state: 'queued',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final multiPrItem = factoryItem(
+    id: 'wo-12',
+    title: 'Factory floor DAG & conduits',
+    state: 'implementing',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    workers: [
+      factoryWorker(
+        agentId: 'ag-impl-1',
+        sessionId: 'sess-impl-1',
+        role: 'implementer',
+        spawnEffectId: 'effect-1',
+      ),
+    ],
+    rounds: [
+      factoryRound(
+        number: 1,
+        ci: factoryCI(
+          checks: [factoryCheck(name: 'flutter_test')],
+        ),
+      ),
+    ],
+    prs: [
+      contract.FactoryPR.fromJson({
+        'number': 101,
+        'url': 'https://forge.test/acme/marshal/pull/101',
+        'nodeId': 'node-101',
+        'headRef': 'factory/wo-12-tokens',
+        'baseRef': 'main',
+        'headSha': 'sha101a',
+        'baseSha': 'base-1',
+        'state': 'merged',
+        'draft': false,
+      }),
+      contract.FactoryPR.fromJson({
+        'number': 102,
+        'url': 'https://forge.test/acme/marshal/pull/102',
+        'nodeId': 'node-102',
+        'headRef': 'factory/wo-12-kit',
+        'baseRef': 'factory/wo-12-tokens',
+        'headSha': 'head-1',
+        'baseSha': 'sha101a',
+        'state': 'open',
+        'draft': false,
+      }),
+      contract.FactoryPR.fromJson({
+        'number': 103,
+        'url': 'https://forge.test/acme/marshal/pull/103',
+        'nodeId': 'node-103',
+        'headRef': 'factory/wo-12-screen',
+        'baseRef': 'factory/wo-12-kit',
+        'headSha': 'sha103c',
+        'baseSha': 'head-1',
+        'state': 'open',
+        'draft': true,
+      }),
+    ],
+    decision: contract.FactoryDecision.fromJson({
+      'id': 'dec-1',
+      'kind': 'question',
+      'question': 'Keep the inspector docked at 1080px?',
+      'reason': 'Medium breakpoint opens the inspector inside a sheet.',
+      'effectId': 'effect-1',
+      'createdAt': '2026-11-17T04:02:00Z',
+    }),
+  );
+  final reviewItem = factoryItem(
+    id: 'wo-13',
+    title: 'Telemetry host reachability chips',
+    state: 'reviewing',
+    project: '/home/u/widgets',
+    repo: 'acme/widgets',
+    workers: [
+      factoryWorker(
+        agentId: 'ag-rev-1',
+        sessionId: 'sess-rev-1',
+        role: 'reviewer',
+      ),
+    ],
+  );
+  final readyItem = factoryItem(
+    id: 'wo-14',
+    title: 'Worker rack TUI attach handoff',
+    state: 'ready',
+    project: '/home/u/widgets',
+    repo: 'acme/widgets',
+    workers: [
+      factoryWorker(
+        agentId: 'ag-impl-2',
+        sessionId: 'sess-impl-2',
+        role: 'implementer',
+      ),
+    ],
+    prs: [
+      contract.FactoryPR.fromJson({
+        'number': 104,
+        'url': 'https://forge.test/acme/widgets/pull/104',
+        'nodeId': 'node-104',
+        'headRef': 'factory/wo-14-rack',
+        'baseRef': 'main',
+        'headSha': 'sha104d',
+        'baseSha': 'base-1',
+        'state': 'open',
+        'draft': false,
+      }),
+    ],
+  );
+
+  final floor = buildFloorModel(
+    items: [
+      (host: 'studio-box', item: planItem),
+      (host: 'studio-box', item: multiPrItem),
+      (host: 'mac-mini', item: reviewItem),
+      (host: 'studio-box', item: readyItem),
+    ],
+    independentAgents: [
+      model.threadFor(
+        'mac-mini',
+        agent(
+          id: 'ag-coord-1',
+          name: 'Floor coordinator',
+          project: '/home/u/marshal',
+          status: contract.AgentState.agentRunning,
+          activity: 'Balancing host queues',
+        ),
+      ),
+    ],
+    hosts: [
+      HostCapacity(
+        host: 'studio-box',
+        reach: HostReach.live,
+        lastContact: shellNow,
+        threads: 3,
+        needsYou: 1,
+      ),
+      HostCapacity(
+        host: 'mac-mini',
+        reach: HostReach.live,
+        lastContact: shellNow,
+        threads: 2,
+        needsYou: 0,
+      ),
+      HostCapacity(
+        host: 'build-arm',
+        reach: HostReach.unreachable,
+        lastContact: shellNow.subtract(const Duration(minutes: 6)),
+        threads: 0,
+        needsYou: 0,
+      ),
+    ],
+    needsYouCount: 1,
+    readyPullCount: 1,
+    spend: const SpendSummary(
+      day: '2026-11-17',
+      spentUSD: 4.2,
+      capUSD: 10,
+      blocked: false,
+    ),
+    selectedItemId: multiPrItem.id,
+  );
+  final FloorDagNode? _ = floor.selectedNode;
+  final List<RackSlot> __ = floor.rack;
+  assert(floor.rack.length == 4);
+  return floor;
+}
+
+Widget _floorScreen({StateKind? state}) => FloorScreen(
+  model: _floorModel(),
+  now: shellNow,
+  state: state,
+  staleAge: state == StateKind.stale ? '4m' : null,
+  onRetry: () {},
+  onNewWorkOrder: () {},
+  onSelectOrder: (_, _) {},
+  onSelectNode: (_) {},
+  onSelectProject: (_) {},
+  onSelectHost: (_) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: (_, _) {},
 );

@@ -378,7 +378,9 @@ func newTreeTrie(entries []eligibleEntry) *treeTrie {
 // ref that retains it is written, and the ref is the last thing written. An
 // interrupted capture therefore leaves unreachable objects and no ref, which is
 // invisible to rollback and reclaimable as a whole generation — never a ref
-// naming objects that are not there.
+// naming objects that are not there. Blobs are published in windows as the
+// capture goes (see flushWhenFull), so an interrupted capture keeps the work it
+// finished and a retry skips it.
 func (m *Manager) captureToGeneration(ctx context.Context, cat *Catalog, generationID string, plan *capturePlan, req CaptureRequest) (*captureResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, interruptedCapture(err)
@@ -437,6 +439,12 @@ func (m *Manager) captureToGeneration(ctx context.Context, cat *Catalog, generat
 			leaf.file.Mode = actualGitMode(req.WorkspaceRoot, entry)
 		}
 		result.Blobs++
+		// Publish the blobs written so far once a window is full, so a capture
+		// that is cut short leaves its progress behind for the retry instead
+		// of discarding it (see flushWhenFull).
+		if err := writer.flushWhenFull(); err != nil {
+			return nil, err
+		}
 	}
 
 	// Build and write the trees bottom-up.

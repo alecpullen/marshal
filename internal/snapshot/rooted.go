@@ -172,6 +172,10 @@ func (r *Rooted) Diff(ctx context.Context, hash string) (string, error) {
 func (r *Rooted) Restore(ctx context.Context, hash string) error { return r.svc().Restore(ctx, hash) }
 func (r *Rooted) Enabled() bool                                  { return r.svc().Enabled() }
 
+// ColdCapture reports whether the active root's next capture is likely its
+// first. See Service.ColdCapture.
+func (r *Rooted) ColdCapture() bool { return r.svc().ColdCapture() }
+
 // LookupSnapshot resolves a hash against the active root's workspace, across
 // every v2 generation and any pending legacy repository.
 //

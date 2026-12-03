@@ -510,6 +510,16 @@ const (
 	// does inside its command deadline.
 	verifyBatchMaxObjects = 256
 	verifyBatchMaxBytes   = 64 << 20
+	// incrementalFlushObjects and incrementalFlushBytes bound how much queued
+	// blob work a capture holds back before it publishes it (flushWhenFull). A
+	// capture that is cut short loses at most one such window, and every blob
+	// published before it is kept for the retry. They are far below the
+	// verification limits on purpose: a batch costs one Git process, so
+	// publishing in windows of a few dozen objects adds a handful of processes
+	// to a capture of thousands, in exchange for progress that survives a
+	// timeout.
+	incrementalFlushObjects = 64
+	incrementalFlushBytes   = 8 << 20
 )
 
 // newObjectWriter builds a writer for one generation repository.
@@ -1317,6 +1327,32 @@ func (w *objectWriter) flushPending() error {
 	w.pending = nil
 	w.pendingByHash = nil
 	return nil
+}
+
+// flushWhenFull publishes the queued objects once they reach an incremental
+// window, and does nothing before that.
+//
+// A capture used to hold every object back until the end and publish them
+// together, so one that ran out of time published nothing: the next attempt
+// started from zero and ran out of time the same way, which on a slow disk
+// meant a large workspace could never be captured at all. Publishing in windows
+// keeps what was written. An object published ahead of its snapshot is only an
+// unreachable object, which a retry then finds already present (and verified)
+// and skips, and which the store already treats as reclaimable with its
+// generation; the ref is still the last thing written, after every object has
+// been through the final flushPending.
+func (w *objectWriter) flushWhenFull() error {
+	if len(w.pending) == 0 {
+		return nil
+	}
+	var queued int64
+	for _, obj := range w.pending {
+		queued += obj.contentLen
+	}
+	if len(w.pending) < incrementalFlushObjects && queued < incrementalFlushBytes {
+		return nil
+	}
+	return w.flushPending()
 }
 
 // countingReader counts the bytes read through it.

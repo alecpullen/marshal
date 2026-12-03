@@ -111,6 +111,44 @@ func TestService_TrackReturnsHash(t *testing.T) {
 	}
 }
 
+// A service reports its next capture as cold until one has published, so the
+// agent can give a workspace's first capture a longer bound. A failed capture
+// leaves it cold; a disabled service is never cold, because it never captures.
+func TestService_ColdCaptureUntilFirstPublish(t *testing.T) {
+	requireServiceGit(t)
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(t.TempDir(), dir, 2_000_000, []string{}, testLogger())
+	if !svc.ColdCapture() {
+		t.Fatal("a service that has captured nothing is not cold")
+	}
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := svc.Track(cancelled); err == nil {
+		t.Fatal("a capture under a cancelled context succeeded")
+	}
+	if !svc.ColdCapture() {
+		t.Fatal("a failed capture warmed the service")
+	}
+
+	if _, err := svc.Track(context.Background()); err != nil {
+		t.Fatalf("Track: %v", err)
+	}
+	if svc.ColdCapture() {
+		t.Fatal("a service that has published a snapshot is still cold")
+	}
+
+	disabled := New(t.TempDir(), dir, 2_000_000, []string{}, testLogger())
+	disabled.enabled = false
+	if disabled.ColdCapture() {
+		t.Fatal("a disabled service reports a cold capture")
+	}
+}
+
 // Diff compares the snapshot against the live work tree and reports the change.
 func TestService_DiffShowsChange(t *testing.T) {
 	requireServiceGit(t)

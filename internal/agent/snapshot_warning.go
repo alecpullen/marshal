@@ -58,7 +58,24 @@ const (
 	// tool-call path, so it gets a bound of its own rather than inheriting the
 	// manager's 30s command deadline.
 	snapshotCaptureDeadline = 5 * time.Second
+
+	// snapshotColdCaptureDeadline bounds a workspace's first pre-write capture.
+	// That capture has every file to write and sync, so on a slow disk it needs
+	// far longer than the incremental captures after it. Bounding it at five
+	// seconds made it fail every time and, because a failed capture backs the
+	// workspace off, retry only rarely: the workspace never got a snapshot at
+	// all. It is paid once per workspace, and matches the manager's own command
+	// deadline, which a turn-start capture already runs under.
+	snapshotColdCaptureDeadline = 30 * time.Second
 )
+
+// coldCaptureSnapshotter is the optional surface of a Snapshotter that knows
+// whether its next capture is likely the workspace's first. The one in
+// internal/snapshot implements it; a Snapshotter that does not is always bounded
+// by snapshotCaptureDeadline.
+type coldCaptureSnapshotter interface {
+	ColdCapture() bool
+}
 
 // SnapshotPhase names where a snapshot operation was attempted. It only
 // changes the warning's wording; every phase shares one policy.
@@ -630,6 +647,12 @@ func (w *SnapshotWarningState) ReportMaintenance(st *session.State, phase Snapsh
 //
 // snapshotCaptureTimeout is the pre-write bound, with the test seam applied.
 func (r *Runner) snapshotCaptureTimeout() time.Duration {
+	if cold, ok := r.Snapshotter.(coldCaptureSnapshotter); ok && cold.ColdCapture() {
+		if r.SnapshotColdCaptureDeadline > 0 {
+			return r.SnapshotColdCaptureDeadline
+		}
+		return snapshotColdCaptureDeadline
+	}
 	if r.SnapshotCaptureDeadline > 0 {
 		return r.SnapshotCaptureDeadline
 	}

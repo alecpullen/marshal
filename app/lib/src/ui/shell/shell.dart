@@ -1226,7 +1226,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     unawaited(Clipboard.setData(ClipboardData(text: command)));
     _tuiNoticeTimer?.cancel();
     setState(() => _tuiNotice = 'Copied for TUI: $command');
-    _tuiNoticeTimer = Timer(const Duration(seconds: 5), () {
+    _tuiNoticeTimer = Timer(const Duration(seconds: 6), () {
       if (!mounted) return;
       setState(() => _tuiNotice = null);
     });
@@ -2013,6 +2013,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             model: composerModel,
             project: project,
             host: host,
+            inSheet: true,
             onStarted: (agentId) {
               Navigator.of(context).maybePop();
               final targetHost = composerModel.host;

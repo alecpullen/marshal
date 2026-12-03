@@ -47,6 +47,8 @@ Future<void> _pump(
   double width = 1000,
   String? createLabel,
   String Function()? blank,
+  List<Widget> actions = const [],
+  StateAction? emptyAction,
   String Function(String item)? group,
 }) async {
   tester.view.physicalSize = Size(width, 900);
@@ -60,6 +62,8 @@ Future<void> _pump(
         model: model,
         createLabel: createLabel,
         blank: blank,
+        actions: actions,
+        emptyAction: emptyAction,
         group: group,
         row: (item, onTap) => RowItem(
           name: item,
@@ -270,8 +274,37 @@ void main() {
     expect(find.text('Editing nightly'), findsOneWidget);
   });
 
-  testWidgets('an empty list with a create offers the create', (tester) async {
-    final model = _Section([]);
+  testWidgets(
+    'an empty list with a create offers one create in the empty state',
+    (tester) async {
+      final model = _Section([]);
+      await model.load();
+      await _pump(
+        tester,
+        model,
+        createLabel: 'New schedule',
+        blank: () => 'a new schedule',
+      );
+
+      // When empty, only StateMessage.empty offers the create action (no
+      // duplicate primary button in the page header).
+      expect(find.text('New schedule'), findsOneWidget);
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(StateMessage),
+          matching: find.text('New schedule'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Editing a new schedule'), findsOneWidget);
+    },
+  );
+
+  testWidgets('a non-empty list shows the header create button', (
+    tester,
+  ) async {
+    final model = _Section(['nightly']);
     await model.load();
     await _pump(
       tester,
@@ -280,18 +313,49 @@ void main() {
       blank: () => 'a new schedule',
     );
 
-    // The header's create and the empty state's are the same one, so the
-    // empty list offers it too (§7).
-    expect(find.text('New schedule'), findsNWidgets(2));
-
-    await tester.tap(
+    expect(find.text('New schedule'), findsOneWidget);
+    expect(
       find.descendant(
         of: find.byType(StateMessage),
         matching: find.text('New schedule'),
       ),
+      findsNothing,
     );
+
+    await tester.tap(find.text('New schedule'));
     await tester.pumpAndSettle();
     expect(find.text('Editing a new schedule'), findsOneWidget);
+  });
+
+  testWidgets('an empty list omits a matching header action button', (
+    tester,
+  ) async {
+    final model = _Section([]);
+    await model.load();
+    var opened = 0;
+    await _pump(
+      tester,
+      model,
+      actions: [Btn('New watch', onTap: () => opened++)],
+      emptyAction: StateAction('New watch', onTap: () => opened++),
+    );
+
+    expect(find.text('New watch'), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(StateMessage),
+        matching: find.text('New watch'),
+      ),
+    );
+    expect(opened, 1);
+
+    model.rows = ['the gate'];
+    await model.load();
+    await tester.pump();
+    expect(find.text('New watch'), findsOneWidget);
+    expect(find.byType(StateMessage), findsNothing);
+    await tester.tap(find.text('New watch'));
+    expect(opened, 2);
   });
 
   testWidgets('an empty list without one reads again', (tester) async {

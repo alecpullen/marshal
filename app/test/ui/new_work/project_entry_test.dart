@@ -511,4 +511,68 @@ void main() {
     expect(posted.single, contains('Fix the login redirect'));
     expect(find.text('Step in a-new'), findsOneWidget);
   });
+
+  testWidgets(
+    'ProjectComposer inSheet with workItem renders work order brief and Review handoff without duplicate heading',
+    (tester) async {
+      const root = '/home/u/a/marshal';
+      final fixture = await tester.runAsync(
+        () => ModelFixture.start([
+          FixtureHost(name: 'local', projects: [project(root)]),
+        ], now: now),
+      );
+      final bridge = fixture!.bridges['local']!;
+      bridge
+        ..reply(
+          'GET',
+          '/api/prompts/recent',
+          const FakeReply(200, body: '{"prompts":[]}'),
+        )
+        ..reply('GET', '/api/recipes', const FakeReply(200, body: '[]'));
+
+      final model = NewWorkModel.forProject(
+        project(root),
+        fixture.clientFor('local'),
+        host: 'local',
+      )..selectKind(NewWorkKind.workItem);
+      addTearDown(model.dispose);
+
+      String? handedOff;
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: Sheet(
+            title: 'New work order',
+            child: ProjectComposer(
+              model: model,
+              project: root,
+              host: 'local',
+              inSheet: true,
+              onWorkItem: (prompt) => handedOff = prompt,
+            ),
+          ),
+        ),
+      );
+      await settleIo(tester);
+
+      expect(find.text('New work order'), findsOneWidget);
+      expect(find.text('Start a new agent'), findsNothing);
+      expect(find.text('Work order brief'), findsOneWidget);
+      expect(find.text('Review handoff'), findsOneWidget);
+      expect(find.text('Send'), findsNothing);
+
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(ProjectComposer),
+          matching: find.byType(EditableText),
+        ),
+        'Ship work order brief',
+      );
+      await tester.pump();
+      await tester.tap(find.text('Review handoff'));
+      await tester.pump();
+
+      expect(handedOff, 'Ship work order brief');
+    },
+  );
 }

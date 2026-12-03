@@ -578,7 +578,48 @@ void main() {
     // title, empty state or planned note still says the old word.
     expect(find.widgetWithText(PageBody, 'Needs you'), findsOneWidget);
     expect(find.text('Inbox'), findsNothing);
+    expect(
+      find.text(
+        'Decisions, approvals and ready pull requests across the fleet',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Nothing is waiting on you'), findsNothing);
     expect(find.text('Nothing is waiting on you.'), findsOneWidget);
+  });
+
+  testWidgets('the subtitle counts asks and ready pull requests', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      show(const [], pulls: [pullView(number: 131, title: 'Quiet capture')]),
+    );
+    expect(find.text('1 ready pull request'), findsOneWidget);
+
+    await tester.pumpWidget(
+      show([
+        ask(id: 's-1', kind: model.AskKind.intake, actions: ['Start']),
+      ]),
+    );
+    expect(find.text('1 ask to look at'), findsOneWidget);
+
+    await tester.pumpWidget(
+      show(
+        [
+          ask(
+            id: 'tc-1',
+            kind: model.AskKind.approval,
+            actions: ['Approve once', 'Deny'],
+          ),
+          ask(id: 's-1', kind: model.AskKind.intake, actions: ['Start']),
+        ],
+        pulls: [pullView(number: 131, title: 'Quiet capture')],
+      ),
+    );
+    expect(
+      find.text('2 asks · 1 blocking work · 1 ready pull request'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('an inline answer removes the ask only after confirmation', (

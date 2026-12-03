@@ -336,11 +336,11 @@ void main() {
       ),
     );
 
-    // Schedules draws its own New in the page header, so the place's one New
-    // is not drawn beside it: the tab offers exactly one way to create. The
-    // list is empty, so the empty state offers that same create too (§7).
+    // Schedules draws its own New, so the place's one New is not drawn beside
+    // it. On an empty list, SectionPage omits the duplicate header button so
+    // the empty state offers the single create action (§7).
     expect(find.text('New automation'), findsNothing);
-    expect(find.text('New schedule'), findsNWidgets(2));
+    expect(find.text('New schedule'), findsOneWidget);
   });
 
   testWidgets('the menu offers only the kinds that can be made', (

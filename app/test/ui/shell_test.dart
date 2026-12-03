@@ -1286,4 +1286,172 @@ void main() {
 
     expect(opens, 2, reason: 'Reopen opens the session again');
   });
+
+  testWidgets(
+    'Settings sidebar omits thread search and duplicate host switcher',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final (shell, _) = hostShellAt(const Place(PlaceKind.settings));
+      await tester.pumpWidget(
+        EmberApp(brightness: Brightness.light, home: shell),
+      );
+      await tester.pump();
+
+      final sidebar = find.byType(Sidebar);
+      expect(sidebar, findsOneWidget);
+      expect(
+        find.descendant(of: sidebar, matching: find.byType(HostSwitcher)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: sidebar, matching: find.byType(Field)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: sidebar,
+          matching: find.text('Search threads and places'),
+        ),
+        findsNothing,
+      );
+      // The content area's own host switcher remains intact.
+      expect(find.byType(HostSwitcher), findsOneWidget);
+    },
+  );
+
+  testWidgets('Overview and Factory floor use distinct icons in Sidebar', (
+    tester,
+  ) async {
+    final (sidebar, _) = sidebarAt(const Place.overview());
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: sidebar),
+    );
+
+    final floorRow = tester.widget<NavRow>(
+      find.widgetWithText(NavRow, 'Factory floor'),
+    );
+    final overviewRow = tester.widget<NavRow>(
+      find.widgetWithText(NavRow, 'Overview'),
+    );
+    expect(floorRow.icon, Glyphs.square_grid_2x2);
+    expect(overviewRow.icon, isNot(floorRow.icon));
+    expect(overviewRow.icon, Glyphs.gauge);
+  });
+
+  testWidgets(
+    'Copied for TUI banner stays visible past 5s and dismisses at 6s',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+
+      final store = FleetStore(HostRegistry(discovery: () async => []));
+      addTearDown(store.dispose);
+      final asks = InboxModel(
+        store,
+        client: (host) => throw StateError('no host answers'),
+      );
+      addTearDown(asks.dispose);
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: Studio(store: store, inbox: asks),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(find.byTooltip('Open Fleet in TUI'));
+      await tester.pump();
+      expect(find.text('Copied for TUI: marshal fleet'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 5));
+      expect(find.text('Copied for TUI: marshal fleet'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Copied for TUI: marshal fleet'), findsNothing);
+    },
+  );
+
+  testWidgets('New work order on Factory floor opens Work Order modal', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final started = await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/marshal')],
+          agents: [agent(id: 'a-1', project: '/home/u/marshal')],
+        ),
+      ], now: DateTime.utc(2026, 11, 17, 12)),
+    );
+    final fixture = started!;
+    await tester.runAsync(() => fixture.refresh());
+    fixture.bridges['local']!
+      ..reply(
+        'GET',
+        '/api/prompts/recent',
+        const FakeReply(200, body: '{"prompts":[]}'),
+      )
+      ..reply('GET', '/api/recipes', const FakeReply(200, body: '[]'));
+    final inboxModel = inbox.InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+    );
+    addTearDown(inboxModel.dispose);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          store: fixture.store,
+          inbox: inboxModel,
+          newWorkFor: (host, root) => NewWorkModel.forProject(
+            project(root),
+            fixture.clientFor(host),
+            host: host,
+          ),
+        ),
+      ),
+    );
+    for (var i = 0; i < 8; i++) {
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 30)),
+      );
+    }
+    await tester.pump();
+
+    await tester.tap(find.text('New work order'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.byType(Sheet), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(Sheet),
+        matching: find.text('New work order'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Work order brief'), findsOneWidget);
+    expect(find.text('Review handoff'), findsOneWidget);
+    expect(find.text('Start a new agent'), findsNothing);
+    expect(find.text('Send'), findsNothing);
+  });
 }

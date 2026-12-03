@@ -187,6 +187,13 @@ before its next `publish`, or at once when it is waiting for CI or at ready.
 `Publish` gains the lease: it pushes with `--force-with-lease` naming the
 expected remote head, only for a restack.
 
+An item with no needs whose PR conflicts with its target branch is already
+handled by PR 231: a repair round merges the target's head (never a rebase),
+and that round's base moves to the merged commit while the PR-side checks
+compare with the base the forge recorded (`factoryRoundPRBase`). A stacked
+item restacks instead, and reads the same `FactoryPR.Mergeable`, which PR 231
+adds; plan 3 reuses it rather than adding it again.
+
 ### 4.4 Ready
 
 An item with needs can be marked ready only while every need is met. If a need

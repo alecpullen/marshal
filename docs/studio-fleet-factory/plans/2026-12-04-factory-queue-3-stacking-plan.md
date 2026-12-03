@@ -90,7 +90,7 @@ type FactoryStackNeed struct {
 	Merged  bool   `json:"merged,omitempty"`
 }
 // FactoryItem gains:  Stack *FactoryStack `json:"stack,omitempty"`
-// FactoryPR gains:    Mergeable string    `json:"mergeable,omitempty"` // clean | conflicting | unknown
+// FactoryPR.Mergeable (clean | conflicting | unknown) comes from PR 231.
 // FactoryRound gains: CarriedReviewFrom string `json:"carriedReviewFrom,omitempty"` // the head the carried review saw
 
 // web/bridge/factory_forge.go
@@ -193,8 +193,10 @@ tests
    A is ready, B stacked and waiting for CI; A takes a repair round and becomes
    ready at a new head; B is rebased onto it and published, with no `conflict`
    decision.
-2. `GetFactoryPR` fills `Mergeable` from the forge (`clean`, `conflicting`,
-   `unknown` while the forge is computing).
+2. `GetFactoryPR` already fills `Mergeable` once PR 231 has merged (`clean`,
+   `conflicting`, `unknown` while the forge is computing); if it has not, add it
+   as PR 231 does. An item without needs keeps PR 231's merge repair; only a
+   stacked item restacks.
 3. `factoryRestackNeeded` is true when a need's current head differs from the
    one in `Stack`, a need merged, or the PR is `conflicting`. In
    `AdvanceFactory`, when the observed PR base SHA differs from the saved one

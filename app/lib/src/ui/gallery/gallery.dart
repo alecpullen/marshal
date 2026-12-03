@@ -116,6 +116,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Menu', _menus()),
         ..._section('Sheet', [Box(child: _sheet(context))]),
         ..._section('Tip', [_tip(e)]),
+        ..._section('Factory Floor', _factoryFloor(e)),
         ..._section('SectionPage', [_sectionPage()]),
       ],
     );
@@ -1206,6 +1207,185 @@ class _GalleryState extends State<Gallery> {
       ),
     ],
   );
+
+  /// Factory Floor primitives: Surface, Rail, TelemetryBar, PipelineBay,
+  /// OrderCard, DagCanvas, WorkerRack, and TuiAttachBtn.
+  List<Widget> _factoryFloor(Ember e) => [
+    _row([
+      Surface(
+        level: SurfaceLevel.surface,
+        child: Text('Surface · surface', style: e.body),
+      ),
+      Surface(
+        level: SurfaceLevel.card,
+        tone: SurfaceTone.active,
+        child: Text('Surface · active card', style: e.body),
+      ),
+      TuiAttachBtn(
+        command: 'marshal attach ag-42 --host studio-box',
+        onTap: _noop,
+      ),
+      TuiAttachBtn(
+        command: 'marshal attach ag-42',
+        compact: true,
+        onTap: _noop,
+      ),
+    ]),
+    TelemetryBar(
+      title: 'Floor',
+      subtitle: '3 active',
+      hosts: [
+        HostChip(
+          label: 'studio-box',
+          status: Status.running,
+          tooltip: 'studio-box: 2 workers running',
+          onTap: _noop,
+        ),
+        const HostChip(
+          label: 'mac-mini',
+          status: Status.ready,
+          tooltip: 'mac-mini: ready',
+        ),
+      ],
+      spendLabel: r'$4.20 / $10',
+      spendFraction: 0.42,
+      spendTooltip: 'Daily spend: 42% of cap',
+      filter: const Pill('All'),
+      primaryAction: Btn.primary('New order', onTap: _noop),
+    ),
+    SizedBox(
+      height: Layout.dagNodeWidth,
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: Rail(
+          items: [
+            RailItem(
+              icon: Glyphs.square_grid_2x2,
+              tooltip: 'Factory floor',
+              active: true,
+              onTap: _noop,
+            ),
+            RailItem(
+              icon: Glyphs.tray,
+              tooltip: 'Needs you',
+              count: 2,
+              countTone: Status.needsYou,
+              onTap: _noop,
+            ),
+          ],
+          footer: [
+            RailItem(
+              icon: Glyphs.chevron_right,
+              tooltip: 'Open in TUI',
+              onTap: _noop,
+            ),
+          ],
+        ),
+      ),
+    ),
+    PipelineBay(
+      ordinal: '02',
+      label: 'Build',
+      count: 2,
+      children: [
+        OrderCard(
+          code: 'WO-12',
+          project: 'marshal',
+          title: 'Factory Floor kit primitives',
+          status: Status.running,
+          doneSteps: 2,
+          totalSteps: 4,
+          progressLabel: '2/4 PRs',
+          summaryLabel: 'Implementer active',
+          summaryStatus: Status.running,
+          selected: true,
+          onTap: _noop,
+        ),
+        OrderCard(
+          code: 'WO-13',
+          project: 'web',
+          title: 'Bridge contract parity checks',
+          status: Status.needsYou,
+          doneSteps: 1,
+          totalSteps: 3,
+          progressLabel: '1/3 PRs',
+          summaryLabel: 'Decision waiting',
+          summaryStatus: Status.needsYou,
+          onTap: _noop,
+        ),
+      ],
+    ),
+    const PipelineBay(
+      ordinal: '04',
+      label: 'Ship',
+      count: 0,
+      children: [],
+    ),
+    DagCanvas(
+      nodes: [
+        DagNodeData(
+          id: 'ff-1',
+          badge: 'PR #101',
+          title: 'Tokens and rules',
+          status: Status.ready,
+          layer: 0,
+          index: 0,
+          workerLabel: 'impl · studio-box',
+          metricLabel: '4m',
+          onTap: _noop,
+        ),
+        DagNodeData(
+          id: 'ff-2',
+          badge: 'PR #102',
+          title: 'Floor kit primitives',
+          status: Status.running,
+          layer: 1,
+          index: 0,
+          workerLabel: 'impl · studio-box',
+          metricLabel: '2m',
+          selected: true,
+          onTap: _noop,
+        ),
+        const DagNodeData(
+          id: 'ff-3',
+          badge: 'PR #103',
+          title: 'Verify & ship',
+          status: Status.idle,
+          layer: 2,
+          index: 0,
+          workerLabel: 'queued',
+          metricLabel: '—',
+        ),
+      ],
+      edges: const [
+        DagEdgeData(from: 'ff-1', to: 'ff-2', status: Status.ready),
+        DagEdgeData(from: 'ff-2', to: 'ff-3', status: Status.running),
+      ],
+    ),
+    WorkerRack(
+      label: 'Workers',
+      hint: 'Click a slot to open in TUI',
+      slots: [
+        RackSlotData(
+          slotCode: 'W1',
+          host: 'studio-box',
+          role: 'Implementer',
+          detail: 'WO-12 · PR #102',
+          status: Status.running,
+          tooltip: 'marshal attach ag-1 --host studio-box',
+          onTap: _noop,
+        ),
+        const RackSlotData(
+          slotCode: 'W2',
+          host: 'mac-mini',
+          role: 'Reviewer',
+          detail: 'WO-13 · Decision',
+          status: Status.needsYou,
+          tooltip: 'marshal attach ag-2 --host mac-mini',
+        ),
+      ],
+    ),
+  ];
 
   /// The one list-and-detail pattern of F7 (decision 2), drawn from a
   /// fixture section: every section of Automations, Library and Settings is

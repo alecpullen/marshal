@@ -1,0 +1,410 @@
+import 'dart:math' as math;
+
+import 'package:flutter/rendering.dart';
+import 'package:flutter/widgets.dart';
+
+import '../tokens.dart';
+import 'dot.dart';
+import 'hairline.dart';
+import 'meter.dart';
+import 'surface.dart';
+import 'tip.dart';
+import 'vocabulary.dart';
+
+/// A compact host status chip shown inside [TelemetryBar].
+@immutable
+class HostChip {
+  const HostChip({
+    required this.label,
+    required this.status,
+    required this.tooltip,
+    this.onTap,
+  });
+
+  final String label;
+  final Status status;
+  final String tooltip;
+  final VoidCallback? onTap;
+}
+
+/// 48px Factory Floor telemetry header bar (factory-floor.md §5).
+class TelemetryBar extends StatelessWidget {
+  const TelemetryBar({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.hosts = const [],
+    this.spendLabel,
+    this.spendFraction,
+    this.spendTooltip,
+    this.filter,
+    this.primaryAction,
+  });
+
+  final String title;
+  final String? subtitle;
+  final List<HostChip> hosts;
+  final String? spendLabel;
+  final double? spendFraction;
+  final String? spendTooltip;
+  final Widget? filter;
+  final Widget? primaryAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wideEnough = constraints.maxWidth >= Layout.narrow;
+        final hasSpend =
+            wideEnough && (spendLabel != null || spendFraction != null);
+        return Surface.flush(
+          level: SurfaceLevel.surface,
+          bordered: false,
+          radius: Radii.bar,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(
+                  minHeight: Layout.telemetryBar - Sizes.border,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: Space.s16),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _SequentialHeader(
+                          hasSubtitle: subtitle != null,
+                          hasHosts: wideEnough && hosts.isNotEmpty,
+                          children: [
+                            Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: e.strong,
+                            ),
+                            if (subtitle != null)
+                              Text(
+                                subtitle!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: e.monoSmall.tint(e.muted),
+                              ),
+                            if (wideEnough && hosts.isNotEmpty)
+                              LayoutBuilder(
+                                builder: (context, hostBox) {
+                                  final avail = hostBox.maxWidth;
+                                  if (avail < Layout.telemetryBar) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  final maxChips =
+                                      ((avail + Space.s6) ~/
+                                              (Layout.telemetryBar + Space.s6))
+                                          .clamp(0, hosts.length);
+                                  if (maxChips == 0) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  return _HostChipsStrip(
+                                    children: [
+                                      for (var i = 0; i < maxChips; i++)
+                                        _HostChipTile(hosts[i]),
+                                    ],
+                                  );
+                                },
+                              ),
+                          ],
+                        ),
+                      ),
+                      if (filter != null) ...[
+                        const SizedBox(width: Space.s12),
+                        filter!,
+                      ],
+                      if (hasSpend) ...[
+                        const SizedBox(width: Space.s12),
+                        _SpendIndicator(
+                          label: spendLabel,
+                          fraction: spendFraction,
+                          tooltip: spendTooltip,
+                        ),
+                      ],
+                      if (primaryAction != null) ...[
+                        const SizedBox(width: Space.s12),
+                        primaryAction!,
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              const Hairline(),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _HostChipTile extends StatelessWidget {
+  const _HostChipTile(this.chip);
+
+  final HostChip chip;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return Tip(
+      message: chip.tooltip,
+      child: Surface(
+        level: SurfaceLevel.card,
+        tone: SurfaceTone.plain,
+        radius: Radii.full,
+        padding: const EdgeInsets.symmetric(
+          horizontal: Space.s8,
+          vertical: Space.s4,
+        ),
+        onTap: chip.onTap,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Dot(chip.status, tooltip: chip.tooltip),
+            const SizedBox(width: Space.s4),
+            Flexible(
+              child: Text(
+                chip.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: e.monoSmall,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SpendIndicator extends StatelessWidget {
+  const _SpendIndicator({
+    this.label,
+    this.fraction,
+    this.tooltip,
+  });
+
+  final String? label;
+  final double? fraction;
+  final String? tooltip;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final share = fraction;
+    if (share == null) {
+      final text = Text(label ?? '', style: e.monoSmall.tint(e.muted));
+      return tooltip == null ? text : Tip(message: tooltip!, child: text);
+    }
+    return SizedBox(
+      width: MediaQuery.textScalerOf(
+        context,
+      ).scale(Space.s32 + Space.s32 + Space.s32 + Space.s32),
+      child: Meter(
+        label: '',
+        value: label ?? '${(share.clamp(0.0, 1.0) * 100).round()}%',
+        fraction: share,
+        tooltip: tooltip,
+      ),
+    );
+  }
+}
+
+class _HeaderParentData extends ContainerBoxParentData<RenderBox> {}
+
+/// Lays out title, optional subtitle, and optional host-chips strip
+/// sequentially so earlier labels take only their intrinsic width and leave
+/// full room for host chips unless space is genuinely constrained.
+class _SequentialHeader extends MultiChildRenderObjectWidget {
+  const _SequentialHeader({
+    required this.hasSubtitle,
+    required this.hasHosts,
+    required super.children,
+  });
+
+  final bool hasSubtitle;
+  final bool hasHosts;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderSequentialHeader(hasSubtitle: hasSubtitle, hasHosts: hasHosts);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderSequentialHeader renderObject,
+  ) {
+    renderObject
+      ..hasSubtitle = hasSubtitle
+      ..hasHosts = hasHosts;
+  }
+}
+
+class _RenderSequentialHeader extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _HeaderParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _HeaderParentData> {
+  _RenderSequentialHeader({required bool hasSubtitle, required bool hasHosts})
+    : _hasSubtitle = hasSubtitle,
+      _hasHosts = hasHosts;
+
+  bool _hasSubtitle;
+  bool get hasSubtitle => _hasSubtitle;
+  set hasSubtitle(bool value) {
+    if (_hasSubtitle == value) return;
+    _hasSubtitle = value;
+    markNeedsLayout();
+  }
+
+  bool _hasHosts;
+  bool get hasHosts => _hasHosts;
+  set hasHosts(bool value) {
+    if (_hasHosts == value) return;
+    _hasHosts = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _HeaderParentData) {
+      child.parentData = _HeaderParentData();
+    }
+  }
+
+  @override
+  void performLayout() {
+    final maxW = constraints.maxWidth;
+    var x = 0.0;
+    var maxH = 0.0;
+    final positioned = <RenderBox>[];
+    final xs = <double>[];
+
+    var index = 0;
+    var child = firstChild;
+    while (child != null) {
+      final isHosts = _hasHosts && index == (_hasSubtitle ? 2 : 1);
+      final gap = index == 0 ? 0.0 : (isHosts ? Space.s16 : Space.s8);
+      final avail = math.max(0.0, maxW - x - gap);
+      child.layout(BoxConstraints(maxWidth: avail), parentUsesSize: true);
+      if (child.size.width > 0 || !isHosts) {
+        final startX = x + (index == 0 ? 0.0 : gap);
+        positioned.add(child);
+        xs.add(startX);
+        x = startX + child.size.width;
+        maxH = math.max(maxH, child.size.height);
+      } else {
+        positioned.add(child);
+        xs.add(x);
+      }
+      child = childAfter(child);
+      index++;
+    }
+
+    for (var i = 0; i < positioned.length; i++) {
+      final c = positioned[i];
+      final pd = c.parentData! as _HeaderParentData;
+      pd.offset = Offset(xs[i], (maxH - c.size.height) / 2);
+    }
+
+    size = constraints.constrain(Size(x, maxH));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) =>
+      defaultPaint(context, offset);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
+}
+
+/// Lays out host chips at their full natural width whenever they fit, and
+/// water-fills remaining space only when constrained.
+class _HostChipsStrip extends MultiChildRenderObjectWidget {
+  const _HostChipsStrip({required super.children});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderHostChipsStrip();
+}
+
+class _RenderHostChipsStrip extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _HeaderParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _HeaderParentData> {
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _HeaderParentData) {
+      child.parentData = _HeaderParentData();
+    }
+  }
+
+  @override
+  void performLayout() {
+    final maxW = constraints.maxWidth;
+    final children = <RenderBox>[];
+    var child = firstChild;
+    while (child != null) {
+      children.add(child);
+      child = childAfter(child);
+    }
+    if (children.isEmpty) {
+      size = constraints.constrain(Size.zero);
+      return;
+    }
+
+    final intrinsic = [
+      for (final c in children) c.getMaxIntrinsicWidth(double.infinity),
+    ];
+    final totalGaps = Space.s6 * math.max(0, children.length - 1);
+    final free = math.max(0.0, maxW - totalGaps);
+    final alloc = List<double>.filled(children.length, 0);
+
+    final order = [for (var i = 0; i < children.length; i++) i]
+      ..sort((a, b) => intrinsic[a].compareTo(intrinsic[b]));
+    var remaining = free;
+    var left = children.length;
+    for (final i in order) {
+      final fair = remaining / left;
+      final w = math.min(intrinsic[i], fair);
+      alloc[i] = w;
+      remaining -= w;
+      left--;
+    }
+
+    var x = 0.0;
+    var maxH = 0.0;
+    final xs = <double>[];
+    for (var i = 0; i < children.length; i++) {
+      if (i > 0) x += Space.s6;
+      final c = children[i];
+      c.layout(BoxConstraints(maxWidth: alloc[i]), parentUsesSize: true);
+      xs.add(x);
+      x += c.size.width;
+      maxH = math.max(maxH, c.size.height);
+    }
+
+    for (var i = 0; i < children.length; i++) {
+      final c = children[i];
+      final pd = c.parentData! as _HeaderParentData;
+      pd.offset = Offset(xs[i], (maxH - c.size.height) / 2);
+    }
+
+    size = constraints.constrain(Size(x, maxH));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) =>
+      defaultPaint(context, offset);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
+}

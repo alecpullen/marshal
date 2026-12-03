@@ -75,4 +75,48 @@ void main() {
           'bridge tests this file as the request the Studio posts',
     );
   });
+
+  // The same review, kept as a working draft rather than posted: the Go half is
+  // TestStudioWorkingDraftConvertsAsTheSheetCreates in web/bridge, which
+  // converts this file and compares the item it makes with the one
+  // studio_factory_create.json makes. Both files describe one handoff, so a
+  // change to the draft or the request has to be made in both.
+  test('the draft the review saves is the fixture the bridge reads', () {
+    // This project states no target branch, no routing and no round allowance:
+    // the branch is the repository's and the profiles are the host's default,
+    // so both are stored — a blank there would inherit nothing — while the
+    // rounds stay blank, because the project decides them at conversion.
+    final model = HandoffModel(
+      defaults: const ProjectDefaults(repoID: 'alpha'),
+      projectRoot: _root,
+      title: 'Add the alpha endpoint',
+      plan: '## Task 1\nAdd the endpoint.\n\n## Task 2\nCover it.\n',
+      spec: 'The alpha service answers GET /health.',
+      choices: _choices,
+      create: (_) async =>
+          throw UnimplementedError('the fixture is never posted'),
+    );
+    addTearDown(model.dispose);
+    model.setNoRequiredCIAcknowledged(true);
+
+    // The review the fixture records: the branch the sheet had to choose, the
+    // profiles the host's default supplied, and the round allowance left to
+    // the project — which is why the draft stores it blank.
+    expect(model.valueOf(HandoffField.branch), 'main');
+    expect(model.valueOf(HandoffField.implementer), 'single');
+    expect(model.draftContent.maxRoundsOverride, '');
+
+    final saved = jsonDecode(jsonEncode(model.draftContent.toJson()));
+
+    final file = File('../web/bridge/testdata/studio_working_draft.json');
+    expect(file.existsSync(), isTrue, reason: '${file.path} is missing');
+    expect(
+      jsonDecode(file.readAsStringSync()),
+      equals(saved),
+      reason:
+          'the draft the review saves and ${file.path} have drifted apart; '
+          'the bridge converts this file and compares the item it makes with '
+          'the one the create fixture makes',
+    );
+  });
 }

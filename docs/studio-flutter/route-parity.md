@@ -83,6 +83,7 @@ issues, and so does a route the client issues that has no row.
 | GET | `/api/factory/working-drafts/X` | workingDraft |  |
 | PUT | `/api/factory/working-drafts/X` | saveWorkingDraft |  |
 | DELETE | `/api/factory/working-drafts/X` | deleteWorkingDraft |  |
+| POST | `/api/factory/working-drafts/X/convert` | convertWorkingDraft | turns the reviewed draft into its work item |
 | GET | `/api/factory/working-drafts/installation` | — | dropped: the installation draft is the web client’s onboarding; the app has no onboarding screen |
 | GET | `/api/hosts` | hosts | the browser's discovery reads the hosts the daemon forwards to |
 | POST | `/api/hosts` | addHost | the Studio adds a host on the daemon's machine, which runs `marshal fleet add` |

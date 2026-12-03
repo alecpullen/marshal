@@ -1287,36 +1287,40 @@ void main() {
     expect(opens, 2, reason: 'Reopen opens the session again');
   });
 
-  testWidgets('Settings sidebar omits thread search and duplicate host switcher', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(1200, 900);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+  testWidgets(
+    'Settings sidebar omits thread search and duplicate host switcher',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
 
-    final (shell, _) = hostShellAt(const Place(PlaceKind.settings));
-    await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: shell),
-    );
-    await tester.pump();
+      final (shell, _) = hostShellAt(const Place(PlaceKind.settings));
+      await tester.pumpWidget(
+        EmberApp(brightness: Brightness.light, home: shell),
+      );
+      await tester.pump();
 
-    final sidebar = find.byType(Sidebar);
-    expect(sidebar, findsOneWidget);
-    expect(
-      find.descendant(of: sidebar, matching: find.byType(HostSwitcher)),
-      findsNothing,
-    );
-    expect(
-      find.descendant(of: sidebar, matching: find.byType(Field)),
-      findsNothing,
-    );
-    expect(
-      find.descendant(of: sidebar, matching: find.text('Search threads and places')),
-      findsNothing,
-    );
-    // The content area's own host switcher remains intact.
-    expect(find.byType(HostSwitcher), findsOneWidget);
-  });
+      final sidebar = find.byType(Sidebar);
+      expect(sidebar, findsOneWidget);
+      expect(
+        find.descendant(of: sidebar, matching: find.byType(HostSwitcher)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: sidebar, matching: find.byType(Field)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: sidebar,
+          matching: find.text('Search threads and places'),
+        ),
+        findsNothing,
+      );
+      // The content area's own host switcher remains intact.
+      expect(find.byType(HostSwitcher), findsOneWidget);
+    },
+  );
 
   testWidgets('Overview and Factory floor use distinct icons in Sidebar', (
     tester,
@@ -1337,47 +1341,48 @@ void main() {
     expect(overviewRow.icon, Glyphs.gauge);
   });
 
-  testWidgets('Copied for TUI banner stays visible past 5s and dismisses at 6s', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(1200, 900);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+  testWidgets(
+    'Copied for TUI banner stays visible past 5s and dismisses at 6s',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
 
-    final messenger = tester.binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-      return null;
-    });
-    addTearDown(
-      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
-    );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
 
-    final store = FleetStore(HostRegistry(discovery: () async => []));
-    addTearDown(store.dispose);
-    final asks = InboxModel(
-      store,
-      client: (host) => throw StateError('no host answers'),
-    );
-    addTearDown(asks.dispose);
+      final store = FleetStore(HostRegistry(discovery: () async => []));
+      addTearDown(store.dispose);
+      final asks = InboxModel(
+        store,
+        client: (host) => throw StateError('no host answers'),
+      );
+      addTearDown(asks.dispose);
 
-    await tester.pumpWidget(
-      EmberApp(
-        brightness: Brightness.light,
-        home: Studio(store: store, inbox: asks),
-      ),
-    );
-    await tester.pump();
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: Studio(store: store, inbox: asks),
+        ),
+      );
+      await tester.pump();
 
-    await tester.tap(find.byTooltip('Open Fleet in TUI'));
-    await tester.pump();
-    expect(find.text('Copied for TUI: marshal fleet'), findsOneWidget);
+      await tester.tap(find.byTooltip('Open Fleet in TUI'));
+      await tester.pump();
+      expect(find.text('Copied for TUI: marshal fleet'), findsOneWidget);
 
-    await tester.pump(const Duration(seconds: 5));
-    expect(find.text('Copied for TUI: marshal fleet'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 5));
+      expect(find.text('Copied for TUI: marshal fleet'), findsOneWidget);
 
-    await tester.pump(const Duration(seconds: 1));
-    expect(find.text('Copied for TUI: marshal fleet'), findsNothing);
-  });
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Copied for TUI: marshal fleet'), findsNothing);
+    },
+  );
 
   testWidgets('New work order on Factory floor opens Work Order modal', (
     tester,

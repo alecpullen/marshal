@@ -289,9 +289,7 @@ void main() {
       expect(find.text('Nothing in this station'), findsNWidgets(4));
       expect(find.byType(OrderCard), findsNothing);
 
-      final emptyState = tester.widget<StateMessage>(
-        find.byType(StateMessage),
-      );
+      final emptyState = tester.widget<StateMessage>(find.byType(StateMessage));
       expect(emptyState.kind, StateKind.empty);
       expect(find.text('New work order'), findsOneWidget);
 

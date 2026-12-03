@@ -274,31 +274,32 @@ void main() {
     expect(find.text('Editing nightly'), findsOneWidget);
   });
 
-  testWidgets('an empty list with a create offers one create in the empty state', (
-    tester,
-  ) async {
-    final model = _Section([]);
-    await model.load();
-    await _pump(
-      tester,
-      model,
-      createLabel: 'New schedule',
-      blank: () => 'a new schedule',
-    );
+  testWidgets(
+    'an empty list with a create offers one create in the empty state',
+    (tester) async {
+      final model = _Section([]);
+      await model.load();
+      await _pump(
+        tester,
+        model,
+        createLabel: 'New schedule',
+        blank: () => 'a new schedule',
+      );
 
-    // When empty, only StateMessage.empty offers the create action (no
-    // duplicate primary button in the page header).
-    expect(find.text('New schedule'), findsOneWidget);
+      // When empty, only StateMessage.empty offers the create action (no
+      // duplicate primary button in the page header).
+      expect(find.text('New schedule'), findsOneWidget);
 
-    await tester.tap(
-      find.descendant(
-        of: find.byType(StateMessage),
-        matching: find.text('New schedule'),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Editing a new schedule'), findsOneWidget);
-  });
+      await tester.tap(
+        find.descendant(
+          of: find.byType(StateMessage),
+          matching: find.text('New schedule'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Editing a new schedule'), findsOneWidget);
+    },
+  );
 
   testWidgets('a non-empty list shows the header create button', (
     tester,

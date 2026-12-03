@@ -579,7 +579,9 @@ void main() {
     expect(find.widgetWithText(PageBody, 'Needs you'), findsOneWidget);
     expect(find.text('Inbox'), findsNothing);
     expect(
-      find.text('Decisions, approvals and ready pull requests across the fleet'),
+      find.text(
+        'Decisions, approvals and ready pull requests across the fleet',
+      ),
       findsOneWidget,
     );
     expect(find.text('Nothing is waiting on you'), findsNothing);

@@ -247,6 +247,55 @@ func TestFactoryAdvanceRetriesFailedSeed(t *testing.T) {
 	}
 }
 
+// TestFactoryAdvanceRetriesFailedSpawn pins that a retry after a spawn that
+// made no worker spawns again, and that a seed refused for want of a worker
+// does too. Plan 22's first retry on alec-strix moved past a spawn that did not
+// run to a seed with no worker, and every retry after it re-seeded with none.
+func TestFactoryAdvanceRetriesFailedSpawn(t *testing.T) {
+	now := time.Now().UTC()
+	obs := FactoryObservation{RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, HeadSHA: "base", TreeSHA: "tree", BaseSHA: "base", ObservedAt: now}
+	failed := func(id, msg string) *FactoryOutcome {
+		return &FactoryOutcome{EffectID: id, Error: msg, Confirmed: true}
+	}
+	for _, tc := range []struct {
+		name    string
+		workers []FactoryWorker
+		effects []FactoryEffect
+		want    string
+	}{
+		{"a failed spawn spawns again", nil,
+			[]FactoryEffect{{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", Outcome: failed("spawn-1", "spawn did not run")}}, "spawn"},
+		{"a seed with no worker spawns first", nil,
+			[]FactoryEffect{
+				{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", Outcome: failed("spawn-1", "spawn did not run")},
+				{ID: "seed-2", Kind: "seed", Status: "completed", WorkerRole: "implementer", Outcome: failed("seed-2", "seed worker missing")},
+			}, "spawn"},
+		{"a seed with its worker retries the seed", []FactoryWorker{{AgentID: "worker", SessionID: "session", Role: "implementer", SpawnEffectID: "spawn-1"}},
+			[]FactoryEffect{{ID: "seed-2", Kind: "seed", Status: "completed", WorkerRole: "implementer", Outcome: failed("seed-2", "seed did not run")}}, "seed"},
+		{"a spawn that worked seeds", []FactoryWorker{{AgentID: "worker", SessionID: "session", Role: "implementer", SpawnEffectID: "spawn-1"}},
+			[]FactoryEffect{{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", Outcome: &FactoryOutcome{EffectID: "spawn-1", Confirmed: true}}}, "seed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := loopItem()
+			i.State = "preparing"
+			i.PRs = nil
+			i.Rounds = nil
+			i.Workers = tc.workers
+			i.Effects = tc.effects
+			_, e, err := AdvanceFactory(i, obs, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e == nil || e.Kind != tc.want {
+				t.Fatalf("wanted %s, got %+v", tc.want, e)
+			}
+			if e.Kind == "spawn" && e.WorkerRole != "implementer" {
+				t.Fatalf("respawn role = %q, want implementer", e.WorkerRole)
+			}
+		})
+	}
+}
+
 func TestFactoryRecoveryParkedAndStopped(t *testing.T) {
 	i := loopItem()
 	i.State = "stopping"

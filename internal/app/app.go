@@ -376,6 +376,11 @@ type routedProviderResolver struct {
 	// copy below carries the same value forward, so no rebuild can fall back
 	// to the process-wide default after an isolated startup.
 	auth provider.AuthResolver
+	// vision is what every runner built from this resolver needs to carry
+	// images (see visionWiring). nil in construction-only fixtures; the root
+	// runtime sets it once its image store and override registry exist, and
+	// the copies below carry it forward.
+	vision *visionWiring
 }
 
 // dbMemoryProvider adapts stored project memories for context-pack
@@ -462,6 +467,7 @@ func (r *routedProviderResolver) withSessionID(sessionID string) *routedProvider
 		providers: r.providers,
 		sessionID: sessionID,
 		auth:      r.auth,
+		vision:    r.vision,
 	}
 }
 
@@ -485,6 +491,7 @@ func (r *routedProviderResolver) withRoleOverrides(overrides map[routing.AgentRo
 		mu:        r.mu,        // shared mutex (pointer)
 		sessionID: r.sessionID,
 		auth:      r.auth,
+		vision:    r.vision,
 	}
 }
 
@@ -1443,30 +1450,37 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 	runner.MetricsObserver = recorder
 	runner.Pricing = parentPricing
 
-	// The same override registry the router above reads: a learned rejection
-	// recorded here is what the next turn's route resolution sees, and its
-	// lock is what keeps a background child's route read from racing this
-	// runner's write.
-	runner.VisionOverrides = visionOverrides
-	// The request gate drops a ref whose bytes the store no longer holds, so
-	// a transcript replayed after a sweep degrades to text instead of failing
-	// every turn at encode time.
-	runner.ImageSource = images
-	if dataDir != "" {
-		runner.SaveVisionOverrides = func(o modelcache.CapabilityOverrides) error {
-			return modelcache.SaveOverrides(dataDir, o)
-		}
-	}
 	// HashProvider on both sides: the runner's write must match the router's
 	// read, or a learned rejection would never expire with a repointed
 	// endpoint and never apply to one that did not change.
-	runner.ProviderConfigHash = func(providerName string) string {
+	providerConfigHash := func(providerName string) string {
 		pc, ok := cfg.Providers[providerName]
 		if !ok {
 			return ""
 		}
 		return modelcache.HashProvider(pc)
 	}
+	// One wiring for the root runner and every runner built from the resolver
+	// (agent.run children, swarm and pipeline roles, the plan author). The
+	// override registry is the one the router above reads: a rejection learned
+	// here is what the next turn's route resolution sees, and its lock is what
+	// keeps a background child's route read from racing this runner's write.
+	// The image store lets the request gate drop a ref whose bytes the store no
+	// longer holds, so a transcript replayed after a sweep degrades to text
+	// instead of failing every turn at encode time, and lets the encoders
+	// resolve a ref a child's image.view just stored.
+	vision := &visionWiring{
+		images:     images,
+		overrides:  visionOverrides,
+		configHash: providerConfigHash,
+	}
+	if dataDir != "" {
+		vision.save = func(o modelcache.CapabilityOverrides) error {
+			return modelcache.SaveOverrides(dataDir, o)
+		}
+	}
+	resolver.vision = vision
+	resolver.applyVision(runner)
 
 	runner.ModelProbe = modelProbe
 
@@ -1940,6 +1954,9 @@ func (s roleRunnerSpec) newRunner(role agent.AgentRole, scope swarm.RegistryScop
 	}
 	r := agent.NewRunner(p, toolReg, pol, runnerState, route.Preset.Model)
 	r.Role = role
+	// Images: a role worker's image.view stores into the conversation's store,
+	// and its request must resolve the ref from there.
+	s.resolver.applyVision(r)
 	// Synchronous role workers (pipeline implementer/reviewer, swarm roles)
 	// inherit the parent operation's stop group: a user stopping the running
 	// turn must reach the commands this worker launched, and those commands
@@ -2233,6 +2250,7 @@ func buildPlanAuthorFactory(cfg config.Config, state *session.State, reg *regist
 
 		childRunner := agent.NewRunner(p, childReg, childPol, childState, route.Preset.Model)
 		childRunner.Role = agent.RoleSDDPlanAuthor
+		resolver.applyVision(childRunner)
 		childRunner.ActorLabel = "plan author"
 		// The plan author runs synchronously inside the parent's SDD operation,
 		// so it inherits that operation's stop group: a user stopping the turn
@@ -2720,6 +2738,18 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 		}
 		child := agent.NewRunner(childProvider, roReg, childPol, childState, model)
 		child.Role = role
+		// Without this the child's image.view stores an image its own request
+		// then cannot resolve: the encoder fails with ErrVisionUnsupported
+		// before anything is sent.
+		resolver.applyVision(child)
+		// A child on an explicitly resolved route that cannot carry images
+		// must not be offered the tool that produces them, as a role runner
+		// is not. A child on the default model has no route here; its own
+		// request gate drops tool-result images when its resolved route is
+		// vision-off.
+		if targetRoute.Preset.Name != "" && !targetRoute.Vision {
+			child.Registry = agent.DenylistView(child.Registry, []string{"image.view"})
+		}
 		child.NarrationPrompt = cfg.Agent.NarrationPrompt
 		child.IntentNudge = cfg.Agent.IntentNudge
 		if req.Agent != "" {

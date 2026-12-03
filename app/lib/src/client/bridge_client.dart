@@ -1568,6 +1568,27 @@ class BridgeClient {
     body: request,
   );
 
+  /// POST /api/factory/working-drafts/{id}/convert: turn one exact reviewed
+  /// version of a draft into one ordinary factory draft.
+  ///
+  /// A request that names no `factoryRequest` accepts the bridge's own reading
+  /// of the stored content, which is what this client sends: the review on
+  /// screen is the draft the bridge just saved. The settings version is the one
+  /// the review displayed, so a project whose defaults moved is refused rather
+  /// than converted against values nobody looked at.
+  Future<WorkingDraftConversion> convertWorkingDraft(
+    String id,
+    WorkingDraftConvertRequest request,
+  ) async {
+    final answer = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/working-drafts/${Uri.encodeComponent(id)}/convert',
+      (json) => json,
+      method: 'POST',
+      body: request,
+    );
+    return WorkingDraftConversion.fromJson(answer);
+  }
+
   /// The `{"draft": {...}}` envelope every working-draft write answers with.
   Future<WorkingDraft> _draftOf(
     String path, {

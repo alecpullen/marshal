@@ -253,6 +253,10 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect) (string, error) 
 				return "", fmt.Errorf("factory: missing previous round evidence")
 			}
 			fmt.Fprintf(&b, "Repair round %d from reviewed head %s. Diagnose and address the combined evidence below.\n", effect.Round, prev.HeadSHA)
+			if target, ok := factoryConflictRepairTarget(item, effect); ok {
+				branch := factoryTargetBranch(item)
+				fmt.Fprintf(&b, "The delivery pull request conflicts with its target branch %s, so the forge runs no checks on it until the conflict is resolved. Merge commit %s of %s into your branch: run git fetch origin %s, then git merge %s. Always merge; never rebase and never force-push. Resolve the conflicts so that both sides' intent is kept: what the target branch changed and what this work changed. Run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", branch, target, branch, branch, target)
+			}
 			if prev.CI != nil {
 				for _, check := range prev.CI.Checks {
 					if check.Conclusion == "failure" || check.Conclusion == "error" {
@@ -291,4 +295,16 @@ func factoryReportFieldsPrompt(kind, continuationID string) string {
 	b.WriteString(".\n")
 	b.WriteString("A complete report must also include narration with issue, approach, existingBehaviour, alternatives, tradeoffs, choice, verification, limitations, and excerpts, each excerpt carrying path, lang and code.\n")
 	return b.String()
+}
+
+// factoryConflictRepairTarget reports whether the implement effect is a
+// conflict repair's round, and the target branch commit it merges. Such a round
+// follows the resume that was derived with the pr_conflicting event.
+func factoryConflictRepairTarget(item FactoryItem, effect FactoryEffect) (string, bool) {
+	for n := 1; n < len(item.Effects); n++ {
+		if item.Effects[n].ID == effect.ID {
+			return factoryConflictResume(item, item.Effects[n-1])
+		}
+	}
+	return "", false
 }

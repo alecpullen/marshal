@@ -185,7 +185,13 @@ type factoryGitHubPR struct {
 	Merged   bool       `json:"merged"`
 	MergedAt *time.Time `json:"merged_at"`
 	Draft    bool       `json:"draft"`
-	Head     struct {
+	// Mergeable and MergeableState are what GitHub computed about merging the
+	// pull request into its base. GitHub computes them lazily, so Mergeable is
+	// null until it has; a single-pull-request read carries them and a list does
+	// not.
+	Mergeable      *bool  `json:"mergeable"`
+	MergeableState string `json:"mergeable_state"`
+	Head           struct {
 		Ref  string `json:"ref"`
 		SHA  string `json:"sha"`
 		Repo struct {
@@ -204,6 +210,22 @@ func (p factoryGitHubPR) factory() FactoryPR {
 		state = "merged"
 	}
 	return FactoryPR{Number: p.Number, URL: p.URL, NodeID: p.Node, State: state, Draft: p.Draft, HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA, BaseRef: p.Base.Ref, BaseSHA: p.Base.SHA}
+}
+
+// mergeability maps GitHub's answer onto the three the factory acts on.
+// Conflicts are "conflicting" and a pull request GitHub says can merge is
+// "clean", whatever else keeps it from merging (checks, reviews, a stale
+// branch). A null, which is GitHub saying it has not computed it yet, is
+// "unknown": waiting is the right answer to that, and a repair is not.
+func (p factoryGitHubPR) mergeability() string {
+	switch {
+	case p.MergeableState == "dirty", p.Mergeable != nil && !*p.Mergeable:
+		return "conflicting"
+	case p.Mergeable != nil && *p.Mergeable:
+		return "clean"
+	default:
+		return "unknown"
+	}
 }
 func (g *githubForge) FindFactoryPR(ctx context.Context, repo Repo, head, base string, cred Credential) (*FactoryPR, error) {
 	root, err := factoryRepoPath(repo)
@@ -254,7 +276,9 @@ func (g *githubForge) GetFactoryPR(ctx context.Context, repo Repo, number int, c
 	if p.Number != number || p.Node == "" {
 		return FactoryPR{}, fmt.Errorf("incomplete factory PR response")
 	}
-	return p.factory(), nil
+	pr := p.factory()
+	pr.Mergeable = p.mergeability()
+	return pr, nil
 }
 func (g *githubForge) SetFactoryDraft(ctx context.Context, repo Repo, pr FactoryPR, draft bool, cred Credential) error {
 	if pr.NodeID == "" {

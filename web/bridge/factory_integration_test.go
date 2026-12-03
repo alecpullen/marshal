@@ -27,6 +27,7 @@ type deliveryHarness struct {
 	server                                    *httptest.Server
 	created, draft                            bool
 	description                               string
+	mergeable                                 string
 	creates, implements, reviews, mutations   int
 	loseKind                                  string
 	cancelTurn, readyRace                     bool
@@ -167,7 +168,11 @@ func (h *deliveryHarness) github(w http.ResponseWriter, r *http.Request) {
 		if h.readyRace && !h.draft || h.forcePRHead {
 			head = "external-head"
 		}
-		p := fmt.Sprintf(`{"number":1,"html_url":"https://github.com/o/r/pull/1","node_id":"node","state":"open","draft":%t,"head":{"ref":%q,"sha":%q},"base":{"ref":"main","sha":%q}}`, h.draft, "marshal/factory/"+h.id, head, h.base)
+		mergeable := ""
+		if h.mergeable != "" {
+			mergeable = `"mergeable":` + h.mergeable + `,`
+		}
+		p := fmt.Sprintf(`{"number":1,"html_url":"https://github.com/o/r/pull/1","node_id":"node","state":"open","draft":%t,%s"head":{"ref":%q,"sha":%q},"base":{"ref":"main","sha":%q}}`, h.draft, mergeable, "marshal/factory/"+h.id, head, h.base)
 		if strings.HasSuffix(r.URL.Path, "/pulls") {
 			fmt.Fprint(w, "["+p+"]")
 		} else {
@@ -611,5 +616,51 @@ func TestFactoryEndToEndInterrupted(t *testing.T) {
 				t.Fatalf("blind replay of %s: before=%v after=%v", kind, before, []int{forge.creates, h.implements, h.reviews, forge.mutations, len(after.Effects)})
 			}
 		})
+	}
+}
+
+// TestFactoryObserveReadsTheTargetHeadForAConflictingPR proves the observation
+// names the target branch's current head, read from the remote and not taken
+// from the item's recorded base, when GitHub says the delivery PR conflicts,
+// and reads nothing of the kind for a PR that does not.
+func TestFactoryObserveReadsTheTargetHeadForAConflictingPR(t *testing.T) {
+	h := newDeliveryHarness(t)
+	h.created = true
+	i, err := h.store.Get(h.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i.PRs = []FactoryPR{{Number: 1, NodeID: "node", HeadRef: i.Branch, BaseRef: "main", State: "open", Draft: true, BaseSHA: h.base}}
+
+	// Main moves on after the item's base was recorded.
+	work := filepath.Join(t.TempDir(), "main")
+	gitText(t, "", "clone", h.bare, work)
+	gitText(t, work, "config", "user.email", "fixture@example.com")
+	gitText(t, work, "config", "user.name", "Fixture")
+	gitText(t, work, "push", "origin", "HEAD:refs/heads/"+i.Branch)
+	gitText(t, work, "commit", "--allow-empty", "-m", "main moves")
+	gitText(t, work, "push", "origin", "HEAD:main")
+	moved := gitText(t, work, "rev-parse", "HEAD")
+	if moved == h.base {
+		t.Fatal("main did not move")
+	}
+
+	for _, tc := range []struct{ mergeable, wantState, wantHead string }{
+		{"false", "conflicting", moved},
+		{"true", "clean", ""},
+		{"null", "unknown", ""},
+		{"", "unknown", ""},
+	} {
+		h.mergeable = tc.mergeable
+		o, err := h.effects.Observe(context.Background(), i)
+		if err != nil {
+			t.Fatalf("mergeable %q: %v", tc.mergeable, err)
+		}
+		if o.PR == nil || o.PR.Mergeable != tc.wantState {
+			t.Fatalf("mergeable %q: PR %+v, want %s", tc.mergeable, o.PR, tc.wantState)
+		}
+		if o.TargetHead != tc.wantHead {
+			t.Fatalf("mergeable %q: target head %q, want %q", tc.mergeable, o.TargetHead, tc.wantHead)
+		}
 	}
 }

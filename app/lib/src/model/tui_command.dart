@@ -1,9 +1,6 @@
 /// Formats the exact CLI command to attach a terminal TUI to a worker or
 /// fleet. Uses single-quoted shell escaping only when host or id needs it.
-String tuiAttachCommand({
-  required String agentId,
-  required String host,
-}) {
+String tuiAttachCommand({required String agentId, required String host}) {
   final id = agentId.trim();
   final targetHost = host.trim();
   if (targetHost.isEmpty || targetHost == 'local') {

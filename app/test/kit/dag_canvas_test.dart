@@ -74,95 +74,96 @@ void main() {
     expect(find.byType(Dot), findsNothing);
   });
 
-  testWidgets('multi-layer DAG positions layers left to right and paints conduits', (
-    tester,
-  ) async {
-    var taps = 0;
-    await pumpKit(
-      tester,
-      SizedBox(
-        width: 900,
-        child: DagCanvas(
-          nodes: sampleNodes(onTapFirst: () => taps++),
-          edges: sampleEdges,
-        ),
-      ),
-      width: 1000,
-    );
-
-    final n1 = tester.getTopLeft(find.text('Token elevations'));
-    final n2 = tester.getTopLeft(find.text('Floor kit primitives'));
-    final n3 = tester.getTopLeft(find.text('Model projections'));
-    final n4 = tester.getTopLeft(find.text('Ship gate'));
-
-    expect(n2.dx, greaterThan(n1.dx));
-    expect(n3.dx, closeTo(n2.dx, 0.01));
-    expect(n3.dy, greaterThan(n2.dy));
-    expect(n4.dx, greaterThan(n2.dx));
-
-    // Selected node borders in accent.
-    final selectedSurface = tester
-        .widgetList<Surface>(find.byType(Surface))
-        .where((s) => s.level == SurfaceLevel.card)
-        .elementAt(1);
-    expect(selectedSurface.tone, SurfaceTone.selected);
-    expect(
-      borderColour(
-        decorationUnder(
-          tester,
-          find.ancestor(
-            of: find.text('Floor kit primitives'),
-            matching: find.byType(Surface),
-          ).first,
-        ),
-      ),
-      e.accent,
-    );
-
-    // Conduits + dot grid painted.
-    final painters = tester
-        .widgetList<CustomPaint>(
-          find.descendant(
-            of: find.byType(DagCanvas),
-            matching: find.byType(CustomPaint),
+  testWidgets(
+    'multi-layer DAG positions layers left to right and paints conduits',
+    (tester) async {
+      var taps = 0;
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 900,
+          child: DagCanvas(
+            nodes: sampleNodes(onTapFirst: () => taps++),
+            edges: sampleEdges,
           ),
-        )
-        .where((p) => p.painter != null);
-    expect(painters.length, greaterThanOrEqualTo(2));
+        ),
+        width: 1000,
+      );
 
-    await tester.tap(find.text('Token elevations'));
-    expect(taps, 1);
-  });
+      final n1 = tester.getTopLeft(find.text('Token elevations'));
+      final n2 = tester.getTopLeft(find.text('Floor kit primitives'));
+      final n3 = tester.getTopLeft(find.text('Model projections'));
+      final n4 = tester.getTopLeft(find.text('Ship gate'));
+
+      expect(n2.dx, greaterThan(n1.dx));
+      expect(n3.dx, closeTo(n2.dx, 0.01));
+      expect(n3.dy, greaterThan(n2.dy));
+      expect(n4.dx, greaterThan(n2.dx));
+
+      // Selected node borders in accent.
+      final selectedSurface = tester
+          .widgetList<Surface>(find.byType(Surface))
+          .where((s) => s.level == SurfaceLevel.card)
+          .elementAt(1);
+      expect(selectedSurface.tone, SurfaceTone.selected);
+      expect(
+        borderColour(
+          decorationUnder(
+            tester,
+            find
+                .ancestor(
+                  of: find.text('Floor kit primitives'),
+                  matching: find.byType(Surface),
+                )
+                .first,
+          ),
+        ),
+        e.accent,
+      );
+
+      // Conduits + dot grid painted.
+      final painters = tester
+          .widgetList<CustomPaint>(
+            find.descendant(
+              of: find.byType(DagCanvas),
+              matching: find.byType(CustomPaint),
+            ),
+          )
+          .where((p) => p.painter != null);
+      expect(painters.length, greaterThanOrEqualTo(2));
+
+      await tester.tap(find.text('Token elevations'));
+      expect(taps, 1);
+    },
+  );
 
   for (final width in [390.0, 800.0, 1440.0]) {
     for (final scale in [1.0, 2.0]) {
-      testWidgets('no overflow or horizontal scroll at $width px, scale $scale', (
-        tester,
-      ) async {
-        final errors = <FlutterErrorDetails>[];
-        final oldHandler = FlutterError.onError;
-        FlutterError.onError = (d) => errors.add(d);
-        addTearDown(() => FlutterError.onError = oldHandler);
+      testWidgets(
+        'no overflow or horizontal scroll at $width px, scale $scale',
+        (tester) async {
+          final errors = <FlutterErrorDetails>[];
+          final oldHandler = FlutterError.onError;
+          FlutterError.onError = (d) => errors.add(d);
+          addTearDown(() => FlutterError.onError = oldHandler);
 
-        await pumpKit(
-          tester,
-          MediaQuery(
-            data: MediaQueryData(textScaler: TextScaler.linear(scale)),
-            child: SizedBox(
-              width: width,
-              child: DagCanvas(
-                nodes: sampleNodes(),
-                edges: sampleEdges,
+          await pumpKit(
+            tester,
+            MediaQuery(
+              data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+              child: SizedBox(
+                width: width,
+                child: DagCanvas(nodes: sampleNodes(), edges: sampleEdges),
               ),
             ),
-          ),
-          width: width + 64,
-          height: 1200,
-        );
+            width: width + 64,
+            height: 1200,
+          );
 
-        expect(errors, isEmpty);
-        expect(find.byType(Scrollable), findsNothing);
-      });
+          expect(errors, isEmpty);
+          expect(find.byType(Scrollable), findsNothing);
+        },
+      );
     }
   }
 }

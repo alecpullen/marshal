@@ -1315,12 +1315,7 @@ class _GalleryState extends State<Gallery> {
         ),
       ],
     ),
-    const PipelineBay(
-      ordinal: '04',
-      label: 'Ship',
-      count: 0,
-      children: [],
-    ),
+    const PipelineBay(ordinal: '04', label: 'Ship', count: 0, children: []),
     DagCanvas(
       nodes: [
         DagNodeData(

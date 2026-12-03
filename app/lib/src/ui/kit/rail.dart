@@ -29,11 +29,7 @@ class RailItem {
 
 /// 52px desktop vertical icon navigation rail (factory-floor.md §5).
 class Rail extends StatelessWidget {
-  const Rail({
-    super.key,
-    required this.items,
-    this.footer = const [],
-  });
+  const Rail({super.key, required this.items, this.footer = const []});
 
   final List<RailItem> items;
   final List<RailItem> footer;

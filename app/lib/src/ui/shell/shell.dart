@@ -1956,7 +1956,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       onOpenTranscript: (host, id) =>
           navigation.go(Place(PlaceKind.thread, host: host, id: id)),
       inspectorBuilder: (order, node) => _FloorInspectorHost(
-        key: ValueKey('floor-inspector/${order.host}/${order.item.id}/${node.id}'),
+        key: ValueKey(
+          'floor-inspector/${order.host}/${order.item.id}/${node.id}',
+        ),
         order: order,
         node: node,
         now: store.now,
@@ -2014,7 +2016,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             onStarted: (agentId) {
               Navigator.of(context).maybePop();
               final targetHost = composerModel.host;
-              final targetProject = composerModel.choices['Project'] ?? project!;
+              final targetProject =
+                  composerModel.choices['Project'] ?? project!;
               _memory
                 ..rememberProject(targetHost, targetProject)
                 ..rememberThread(targetHost, targetProject, agentId);
@@ -2025,7 +2028,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             onPlanned: (planner) {
               Navigator.of(context).maybePop();
               final targetHost = composerModel.host;
-              final targetProject = composerModel.choices['Project'] ?? project!;
+              final targetProject =
+                  composerModel.choices['Project'] ?? project!;
               _rememberPlanner(targetHost, targetProject, planner);
               navigation.go(
                 Place(PlaceKind.thread, host: targetHost, id: planner.id),
@@ -2034,14 +2038,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             onWorkItem: (prompt) {
               Navigator.of(context).maybePop();
               final targetHost = composerModel.host;
-              final targetProject = composerModel.choices['Project'] ?? project!;
+              final targetProject =
+                  composerModel.choices['Project'] ?? project!;
               unawaited(
-                _openNewWorkItem(
-                  navigation,
-                  targetHost,
-                  targetProject,
-                  prompt,
-                ),
+                _openNewWorkItem(navigation, targetHost, targetProject, prompt),
               );
             },
           ),

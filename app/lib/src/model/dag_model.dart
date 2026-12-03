@@ -170,10 +170,10 @@ FloorDag _buildMultiPrDag(FactoryItem item) {
         workerLabel: worker != null
             ? roleWords(worker.role)
             : (pr.state == 'merged'
-                ? 'Merged'
-                : (pr.state == 'closed'
-                    ? 'Closed'
-                    : (pr.draft ? 'Draft' : 'Open'))),
+                  ? 'Merged'
+                  : (pr.state == 'closed'
+                        ? 'Closed'
+                        : (pr.draft ? 'Draft' : 'Open'))),
         metricLabel: _prChecksMetric(pr, checks),
         detail: hasDecision
             ? _decisionDetail(item.decision!)
@@ -256,15 +256,16 @@ FloorDag _buildStageDag(FactoryItem item) {
     } else {
       detail = switch (stage) {
         Stage.plan => planSummary(planText),
-        Stage.implement => item.rounds.isNotEmpty
-            ? 'Round ${item.rounds.length} of ${config.maxRounds}'
-            : 'Target ${config.targetBranch}',
-        Stage.review => item.rounds.isNotEmpty
-            ? recoveryDetail(item)
-            : 'Awaiting review',
-        Stage.ready => completionDetail(item).isNotEmpty
-            ? completionDetail(item)
-            : 'Target ${config.targetBranch}',
+        Stage.implement =>
+          item.rounds.isNotEmpty
+              ? 'Round ${item.rounds.length} of ${config.maxRounds}'
+              : 'Target ${config.targetBranch}',
+        Stage.review =>
+          item.rounds.isNotEmpty ? recoveryDetail(item) : 'Awaiting review',
+        Stage.ready =>
+          completionDetail(item).isNotEmpty
+              ? completionDetail(item)
+              : 'Target ${config.targetBranch}',
       };
     }
 
@@ -438,10 +439,7 @@ String _prMetricLabel(FactoryPR pr) {
   return sha.isEmpty ? '#${pr.number}' : '#${pr.number} · $sha';
 }
 
-String _prChecksMetric(
-  FactoryPR pr,
-  (FactoryCI?, List<FactoryCheck>) checks,
-) {
+String _prChecksMetric(FactoryPR pr, (FactoryCI?, List<FactoryCheck>) checks) {
   final (_, matched) = checks;
   if (matched.isNotEmpty) {
     final passed = matched.where(_isCheckPassed).length;

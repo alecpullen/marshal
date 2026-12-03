@@ -55,11 +55,7 @@ void main() {
       state: 'reviewing',
       project: '/home/u/widgets',
       workers: [
-        factoryWorker(
-          agentId: 'ag-rev',
-          sessionId: 's-rev',
-          role: 'reviewer',
-        ),
+        factoryWorker(agentId: 'ag-rev', sessionId: 's-rev', role: 'reviewer'),
       ],
     );
     final readyItem = factoryItem(

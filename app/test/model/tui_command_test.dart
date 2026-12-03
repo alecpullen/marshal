@@ -35,10 +35,10 @@ void main() {
     expect(tuiFleetCommand(), 'marshal fleet');
     expect(tuiFleetCommand(host: ''), 'marshal fleet');
     expect(tuiFleetCommand(host: '  local  '), 'marshal fleet');
-    expect(tuiFleetCommand(host: 'studio-box'), 'marshal fleet --host studio-box');
     expect(
-      tuiFleetCommand(host: 'box one'),
-      "marshal fleet --host 'box one'",
+      tuiFleetCommand(host: 'studio-box'),
+      'marshal fleet --host studio-box',
     );
+    expect(tuiFleetCommand(host: 'box one'), "marshal fleet --host 'box one'");
   });
 }

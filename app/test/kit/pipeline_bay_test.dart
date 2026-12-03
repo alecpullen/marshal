@@ -6,31 +6,32 @@ import '../support/kit.dart';
 void main() {
   final e = tokens();
 
-  testWidgets('empty bay shows ordinal, uppercased label, count, and empty text', (
-    tester,
-  ) async {
-    await pumpKit(
-      tester,
-      const SizedBox(
-        width: 280,
-        child: PipelineBay(
-          ordinal: '01',
-          label: 'Intake',
-          count: 0,
-          children: [],
+  testWidgets(
+    'empty bay shows ordinal, uppercased label, count, and empty text',
+    (tester) async {
+      await pumpKit(
+        tester,
+        const SizedBox(
+          width: 280,
+          child: PipelineBay(
+            ordinal: '01',
+            label: 'Intake',
+            count: 0,
+            children: [],
+          ),
         ),
-      ),
-    );
+      );
 
-    expect(find.text('01'), findsOneWidget);
-    expect(find.text('INTAKE'), findsOneWidget);
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('Nothing in this station'), findsOneWidget);
-    expect(styleOf(tester, '01'), e.monoSmall.tint(e.accent));
+      expect(find.text('01'), findsOneWidget);
+      expect(find.text('INTAKE'), findsOneWidget);
+      expect(find.text('0'), findsOneWidget);
+      expect(find.text('Nothing in this station'), findsOneWidget);
+      expect(styleOf(tester, '01'), e.monoSmall.tint(e.accent));
 
-    final surface = tester.widget<Surface>(find.byType(Surface));
-    expect(surface.level, SurfaceLevel.surface);
-  });
+      final surface = tester.widget<Surface>(find.byType(Surface));
+      expect(surface.level, SurfaceLevel.surface);
+    },
+  );
 
   testWidgets('populated bay renders children with gaps', (tester) async {
     await pumpKit(

@@ -266,11 +266,8 @@ Future<List<String>> retryProfiles(BridgeClient client) async {
 }
 
 /// Sends a steering directive to a running worker session on [client].
-Future<void> steerWorker(
-  BridgeClient client,
-  String sessionId,
-  String text,
-) => client.steer(sessionId, SteerRequest(text: text));
+Future<void> steerWorker(BridgeClient client, String sessionId, String text) =>
+    client.steer(sessionId, SteerRequest(text: text));
 
 /// The words the asks of an item are built with, so the screen matches on them
 /// rather than spelling them again (F6 decision 5, factory decision 7).

@@ -2477,9 +2477,7 @@ FloorModel _floorModel() {
     rounds: [
       factoryRound(
         number: 1,
-        ci: factoryCI(
-          checks: [factoryCheck(name: 'flutter_test')],
-        ),
+        ci: factoryCI(checks: [factoryCheck(name: 'flutter_test')]),
       ),
     ],
     prs: [

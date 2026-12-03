@@ -83,7 +83,9 @@ void main() {
     expect(implOrder.progressLabel, '1 PR');
     expect(implOrder.summaryLabel, 'Implementing');
 
-    final repairOrder = model.allOrders.firstWhere((o) => o.item.id == 'beta-2');
+    final repairOrder = model.allOrders.firstWhere(
+      (o) => o.item.id == 'beta-2',
+    );
     expect(repairOrder.progressLabel, 'Round 2');
     expect(repairOrder.summaryLabel, 'Repair 2/3');
   });
@@ -131,10 +133,10 @@ void main() {
     );
     expect(explicit.selectedOrder?.item.id, 'item-new');
     expect(explicit.selectedNode?.id, 'plan');
-    expect(
-      explicit.byStage[Stage.implement]!.map((o) => o.item.id),
-      ['item-new', 'item-old'],
-    );
+    expect(explicit.byStage[Stage.implement]!.map((o) => o.item.id), [
+      'item-new',
+      'item-old',
+    ]);
 
     // Disappeared item & node fall back to needsYou order and its default node.
     final fallback = buildFloorModel(

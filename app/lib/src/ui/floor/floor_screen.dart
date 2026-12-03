@@ -489,11 +489,7 @@ class _FloorScreenState extends State<FloorScreen> {
     ];
     final edges = [
       for (final edge in order.dag.edges)
-        DagEdgeData(
-          from: edge.from,
-          to: edge.to,
-          status: _status(edge.status),
-        ),
+        DagEdgeData(from: edge.from, to: edge.to, status: _status(edge.status)),
     ];
 
     final canvas = DagCanvas(nodes: nodes, edges: edges);

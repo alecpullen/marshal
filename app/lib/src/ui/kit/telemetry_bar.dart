@@ -185,11 +185,7 @@ class _HostChipTile extends StatelessWidget {
 }
 
 class _SpendIndicator extends StatelessWidget {
-  const _SpendIndicator({
-    this.label,
-    this.fraction,
-    this.tooltip,
-  });
+  const _SpendIndicator({this.label, this.fraction, this.tooltip});
 
   final String? label;
   final double? fraction;
@@ -204,9 +200,8 @@ class _SpendIndicator extends StatelessWidget {
       return tooltip == null ? text : Tip(message: tooltip!, child: text);
     }
     return SizedBox(
-      width: MediaQuery.textScalerOf(
-        context,
-      ).scale(Space.s32 + Space.s32 + Space.s32 + Space.s32),
+      width: MediaQuery.textScalerOf(context)
+          .scale(Space.s32 + Space.s32 + Space.s32 + Space.s32),
       child: Meter(
         label: '',
         value: label ?? '${(share.clamp(0.0, 1.0) * 100).round()}%',

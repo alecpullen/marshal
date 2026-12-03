@@ -129,9 +129,7 @@ void main() {
     final runningItem = factoryItem(
       id: 'item-run',
       state: 'implementing',
-      workers: [
-        factoryWorker(agentId: 'agent-run', role: 'implementer'),
-      ],
+      workers: [factoryWorker(agentId: 'agent-run', role: 'implementer')],
     );
 
     final rack = buildWorkerRack(

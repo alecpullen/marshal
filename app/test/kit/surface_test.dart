@@ -5,26 +5,27 @@ import 'package:marshal_app/src/ui/kit/press.dart';
 import '../support/kit.dart';
 
 void main() {
-  testWidgets('each SurfaceLevel resolves its exact Ember colour in light and dark', (
-    tester,
-  ) async {
-    for (final brightness in [Brightness.light, Brightness.dark]) {
-      final e = tokens(brightness);
-      for (final (level, expected) in [
-        (SurfaceLevel.bg, e.bg),
-        (SurfaceLevel.surface, e.surface),
-        (SurfaceLevel.card, e.card),
-      ]) {
-        await pumpKit(
-          tester,
-          Surface(level: level, child: const Text('x')),
-          brightness: brightness,
-        );
-        final d = decorationUnder(tester, find.byType(Surface));
-        expect(d.color, expected, reason: '$brightness $level');
+  testWidgets(
+    'each SurfaceLevel resolves its exact Ember colour in light and dark',
+    (tester) async {
+      for (final brightness in [Brightness.light, Brightness.dark]) {
+        final e = tokens(brightness);
+        for (final (level, expected) in [
+          (SurfaceLevel.bg, e.bg),
+          (SurfaceLevel.surface, e.surface),
+          (SurfaceLevel.card, e.card),
+        ]) {
+          await pumpKit(
+            tester,
+            Surface(level: level, child: const Text('x')),
+            brightness: brightness,
+          );
+          final d = decorationUnder(tester, find.byType(Surface));
+          expect(d.color, expected, reason: '$brightness $level');
+        }
       }
-    }
-  });
+    },
+  );
 
   testWidgets('each SurfaceTone resolves its exact border colour', (
     tester,
@@ -38,10 +39,7 @@ void main() {
       (SurfaceTone.attention, e.attention),
       (SurfaceTone.failing, e.failing),
     ]) {
-      await pumpKit(
-        tester,
-        Surface(tone: tone, child: const Text('x')),
-      );
+      await pumpKit(tester, Surface(tone: tone, child: const Text('x')));
       final d = decorationUnder(tester, find.byType(Surface));
       expect(borderColour(d), expected, reason: '$tone');
     }

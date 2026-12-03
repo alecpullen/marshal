@@ -183,13 +183,11 @@ class _LayeredDag extends StatelessWidget {
     final columns =
         nodes.map((n) => n.layer).reduce((a, b) => a > b ? a : b) + 1;
     final rows = nodes.map((n) => n.index).reduce((a, b) => a > b ? a : b) + 1;
-    final nodeHeight = MediaQuery.textScalerOf(
-      context,
-    ).scale(Layout.dagNodeHeight);
-    final columnWidth =
-        ((maxWidth - Space.s24 * (columns - 1)) / columns)
-            .clamp(0.0, Layout.dagNodeWidth)
-            .toDouble();
+    final nodeHeight = MediaQuery.textScalerOf(context)
+        .scale(Layout.dagNodeHeight);
+    final columnWidth = ((maxWidth - Space.s24 * (columns - 1)) / columns)
+        .clamp(0.0, Layout.dagNodeWidth)
+        .toDouble();
     final totalWidth = columns * columnWidth + (columns - 1) * Space.s24;
     final totalHeight = rows * nodeHeight + (rows - 1) * Space.s16;
     final places = {for (final n in nodes) n.id: n};
@@ -208,9 +206,7 @@ class _LayeredDag extends StatelessWidget {
                   places: places,
                   columnWidth: columnWidth,
                   nodeHeight: nodeHeight,
-                  colors: {
-                    for (final s in Status.values) s: _edgeColor(e, s),
-                  },
+                  colors: {for (final s in Status.values) s: _edgeColor(e, s)},
                 ),
               ),
             ),
@@ -325,10 +321,7 @@ class _DotGridPainter extends CustomPainter {
       ..style = PaintingStyle.fill;
     for (var x = step / 2; x < size.width; x += step) {
       for (var y = step / 2; y < size.height; y += step) {
-        canvas.drawRect(
-          Rect.fromLTWH(x, y, Sizes.border, Sizes.border),
-          paint,
-        );
+        canvas.drawRect(Rect.fromLTWH(x, y, Sizes.border, Sizes.border), paint);
       }
     }
   }
@@ -397,14 +390,7 @@ class _ConduitPainter extends CustomPainter {
       final dx = (end.dx - start.dx) / 2;
       final path = Path()
         ..moveTo(start.dx, start.dy)
-        ..cubicTo(
-          start.dx + dx,
-          start.dy,
-          end.dx - dx,
-          end.dy,
-          end.dx,
-          end.dy,
-        );
+        ..cubicTo(start.dx + dx, start.dy, end.dx - dx, end.dy, end.dx, end.dy);
       canvas.drawPath(
         path,
         Paint()

@@ -795,9 +795,7 @@ void main() {
     expect(find.text('live'), findsOneWidget);
   });
 
-  testWidgets('the wide layout draws the rail and no app bar', (
-    tester,
-  ) async {
+  testWidgets('the wide layout draws the rail and no app bar', (tester) async {
     final (shell, _) = shellAt(const Place.floor());
     await tester.pumpWidget(
       EmberApp(brightness: Brightness.light, home: shell),
@@ -1007,10 +1005,12 @@ void main() {
     expect(left(find.byType(Field)), edge);
     expect(
       left(
-        find.descendant(
-          of: find.byType(Sidebar),
-          matching: find.byIcon(Glyphs.square_grid_2x2),
-        ).first,
+        find
+            .descendant(
+              of: find.byType(Sidebar),
+              matching: find.byIcon(Glyphs.square_grid_2x2),
+            )
+            .first,
       ),
       edge,
     );

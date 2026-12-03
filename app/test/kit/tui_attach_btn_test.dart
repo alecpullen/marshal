@@ -8,10 +8,7 @@ void main() {
   const cmd = 'marshal attach ag-42 --host studio-box';
 
   testWidgets('tooltip contains the exact command', (tester) async {
-    await pumpKit(
-      tester,
-      TuiAttachBtn(command: cmd, onTap: () {}),
-    );
+    await pumpKit(tester, TuiAttachBtn(command: cmd, onTap: () {}));
     expect(
       hasTip(
         tester,
@@ -25,10 +22,7 @@ void main() {
   testWidgets('compact mode shows TUI and default mode shows Open in TUI', (
     tester,
   ) async {
-    await pumpKit(
-      tester,
-      TuiAttachBtn(command: cmd, onTap: () {}),
-    );
+    await pumpKit(tester, TuiAttachBtn(command: cmd, onTap: () {}));
     expect(find.text('Open in TUI'), findsOneWidget);
     expect(find.text('TUI'), findsNothing);
     expect(styleOf(tester, 'Open in TUI'), e.monoSmall.tint(e.accent));
@@ -44,10 +38,7 @@ void main() {
 
   testWidgets('tapping fires onTap', (tester) async {
     var taps = 0;
-    await pumpKit(
-      tester,
-      TuiAttachBtn(command: cmd, onTap: () => taps++),
-    );
+    await pumpKit(tester, TuiAttachBtn(command: cmd, onTap: () => taps++));
     await tester.tap(find.text('Open in TUI'));
     expect(taps, 1);
   });

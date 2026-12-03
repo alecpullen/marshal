@@ -6,7 +6,9 @@ import '../support/kit.dart';
 void main() {
   final e = tokens();
 
-  testWidgets('active item uses accent and inactive uses muted', (tester) async {
+  testWidgets('active item uses accent and inactive uses muted', (
+    tester,
+  ) async {
     await pumpKit(
       tester,
       Rail(
@@ -68,43 +70,44 @@ void main() {
     expect(styleOf(tester, '3'), e.monoSmall.tint(e.onAccent));
   });
 
-  testWidgets('every item and footer item has a Tip and tapping invokes onTap', (
-    tester,
-  ) async {
-    var tappedItem = 0;
-    var tappedFooter = 0;
-    await pumpKit(
-      tester,
-      Rail(
-        items: [
-          RailItem(
-            icon: Glyphs.square_grid_2x2,
-            tooltip: 'Factory floor',
-            onTap: () => tappedItem++,
-          ),
-        ],
-        footer: [
-          RailItem(
-            icon: Glyphs.chevron_right,
-            tooltip: 'Open in TUI',
-            onTap: () => tappedFooter++,
-          ),
-        ],
-      ),
-    );
+  testWidgets(
+    'every item and footer item has a Tip and tapping invokes onTap',
+    (tester) async {
+      var tappedItem = 0;
+      var tappedFooter = 0;
+      await pumpKit(
+        tester,
+        Rail(
+          items: [
+            RailItem(
+              icon: Glyphs.square_grid_2x2,
+              tooltip: 'Factory floor',
+              onTap: () => tappedItem++,
+            ),
+          ],
+          footer: [
+            RailItem(
+              icon: Glyphs.chevron_right,
+              tooltip: 'Open in TUI',
+              onTap: () => tappedFooter++,
+            ),
+          ],
+        ),
+      );
 
-    expect(
-      hasTip(tester, find.byIcon(Glyphs.square_grid_2x2), 'Factory floor'),
-      isTrue,
-    );
-    expect(
-      hasTip(tester, find.byIcon(Glyphs.chevron_right), 'Open in TUI'),
-      isTrue,
-    );
+      expect(
+        hasTip(tester, find.byIcon(Glyphs.square_grid_2x2), 'Factory floor'),
+        isTrue,
+      );
+      expect(
+        hasTip(tester, find.byIcon(Glyphs.chevron_right), 'Open in TUI'),
+        isTrue,
+      );
 
-    await tester.tap(find.byIcon(Glyphs.square_grid_2x2));
-    await tester.tap(find.byIcon(Glyphs.chevron_right));
-    expect(tappedItem, 1);
-    expect(tappedFooter, 1);
-  });
+      await tester.tap(find.byIcon(Glyphs.square_grid_2x2));
+      await tester.tap(find.byIcon(Glyphs.chevron_right));
+      expect(tappedItem, 1);
+      expect(tappedFooter, 1);
+    },
+  );
 }

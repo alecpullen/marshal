@@ -204,6 +204,15 @@ func (a *factoryAPI) factorySettingsVersion(ctx context.Context, root string) (s
 	return a.factorySettingsVersionOf(root, a.factorySessionSubagents(ctx))
 }
 
+// FactorySettingsVersion is the composed version a review displays and an
+// approval echoes back, read without a caller's context: the project's ETag
+// together with the control session's reported subagent digest. It is the
+// settingsVersionSource a working-draft conversion rechecks through, so a
+// conversion compares exactly the version its preflight returned.
+func (a *factoryAPI) FactorySettingsVersion(root string) (string, error) {
+	return a.factorySettingsVersion(context.Background(), root)
+}
+
 // factorySettingsVersionOf composes the version from an already-read runtime
 // report, so an approval that needs the report for resolution as well reads
 // the control session once.

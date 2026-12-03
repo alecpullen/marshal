@@ -14,10 +14,17 @@ import (
 
 // fakeSettingsVersion is the project-settings version seam with one token a
 // test can move, so a conversion can be raced against a settings write.
+//
+// The token is the project's ETag; digest stands in for the session's reported
+// subagent defaults, which the real seam appends to it. FactorySettingsVersion
+// answers the composed value the preflight returns, so a converter and a fake
+// factory built on the same fake agree on the version unless a test moves one
+// half.
 type fakeSettingsVersion struct {
-	mu    sync.Mutex
-	token string
-	err   error
+	mu     sync.Mutex
+	token  string
+	digest string
+	err    error
 }
 
 func (f *fakeSettingsVersion) ProjectSettingsETag(root string) (string, error) {
@@ -26,10 +33,34 @@ func (f *fakeSettingsVersion) ProjectSettingsETag(root string) (string, error) {
 	return f.token, f.err
 }
 
+func (f *fakeSettingsVersion) FactorySettingsVersion(root string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.composedLocked()
+}
+
+// composedLocked is the version a review displays: the ETag, and the digest of
+// the session's reported defaults when there is one.
+func (f *fakeSettingsVersion) composedLocked() (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
+	if f.digest == "" {
+		return f.token, nil
+	}
+	return f.token + ":" + f.digest, nil
+}
+
 func (f *fakeSettingsVersion) set(token string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.token = token
+}
+
+func (f *fakeSettingsVersion) setDigest(digest string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.digest = digest
 }
 
 // fakeFrozenFactory is the factory seam with a journal of its own, so every
@@ -88,7 +119,7 @@ func (f *fakeFrozenFactory) prepareLocked(req FactoryCreate) (FactoryCreate, str
 	if err := factoryNormalize(&resolved); err != nil {
 		return FactoryCreate{}, "", fmt.Errorf("%w: %v", errFactoryInput, err)
 	}
-	token, err := f.settings.ProjectSettingsETag(resolved.Config.ProjectRoot)
+	token, err := f.settings.FactorySettingsVersion(resolved.Config.ProjectRoot)
 	if err != nil {
 		return FactoryCreate{}, "", err
 	}
@@ -770,6 +801,63 @@ func TestWorkingDraftConvertFactoryUnavailable(t *testing.T) {
 	}
 	if n := f.factory.itemCount(); n != 1 {
 		t.Fatalf("factory journal holds %d items", n)
+	}
+}
+
+// TestWorkingDraftRefusesASettingsChangeDuringReservation changes the version a
+// conversion was reviewed at between the preflight that read it and the recheck
+// that follows the reservation. Nothing has reached the factory, so the draft
+// must come back editable carrying the reason, and no item may exist.
+//
+// Both halves of the composed version are exercised: a write to the project's
+// settings, and a change to what the control session reports. The second is the
+// case a bridge whose control session reports subagent defaults must get right,
+// because it is the half the workspace's ETag does not carry.
+func TestWorkingDraftRefusesASettingsChangeDuringReservation(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(*fakeSettingsVersion)
+	}{
+		{name: "project-settings", change: func(s *fakeSettingsVersion) { s.set(`"settings-2"`) }},
+		{name: "session-digest", change: func(s *fakeSettingsVersion) { s.setDigest("digest-2") }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newConvertFixture(t)
+			f.settings.setDigest("digest-1")
+			draft := f.createDraft(convertTestContent())
+
+			// The review read this version; the settings then move while the
+			// intent is being reserved.
+			reviewed, err := f.settings.FactorySettingsVersion(f.root)
+			if err != nil {
+				t.Fatalf("read the reviewed version: %v", err)
+			}
+			if reviewed != `"settings-1":digest-1` {
+				t.Fatalf("reviewed version = %q, want the composed token", reviewed)
+			}
+			f.factory.prepareHook = func() { tc.change(f.settings) }
+
+			failed, item, err := f.converter.Convert(context.Background(), draft.ID, "convert-1", draft.Version, FactoryCreate{}, reviewed)
+			if !errors.Is(err, ErrWorkingDraftConflict) {
+				t.Fatalf("settings changed during the reserve: %v", err)
+			}
+			if item != nil {
+				t.Fatalf("a conflicted conversion produced an item: %+v", item)
+			}
+			if failed.State != workingDraftEditing || failed.Version != draft.Version+2 {
+				t.Fatalf("the refused reservation was not released: %+v", failed)
+			}
+			if failed.Error == "" {
+				t.Fatal("a refused conversion must carry a reason")
+			}
+			if _, creates := f.factory.calls(); creates != 0 {
+				t.Fatal("a conflicted conversion reached the factory")
+			}
+			if pending, err := f.store.convertingDrafts(); err != nil || len(pending) != 0 {
+				t.Fatalf("a refused reservation was left pending: %v %+v", err, pending)
+			}
+		})
 	}
 }
 

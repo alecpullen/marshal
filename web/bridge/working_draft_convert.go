@@ -42,11 +42,15 @@ type frozenFactoryCreator interface {
 	CreateFrozen(FactoryCreate, FactoryCreate) (FactoryItem, error)
 }
 
-// settingsVersionSource is the conditional-write token of a project's settings,
-// which is the exact version a conversion is reviewed against. *Workspace
-// implements it.
+// settingsVersionSource is the version a conversion is reviewed against: the
+// same composed token a review surface displays and an approval echoes back.
+// It is not the project's ETag alone — a control session that reports subagent
+// defaults contributes their digest — so this seam and the preflight must read
+// the version through one method or a conversion of a bridge reporting defaults
+// can never match the version it was reviewed at. *factoryAPI implements it.
 type settingsVersionSource interface {
-	ProjectSettingsETag(root string) (string, error)
+	// FactorySettingsVersion is the version PrepareFrozen returns for root.
+	FactorySettingsVersion(root string) (string, error)
 }
 
 // workingDraftConverter converts working drafts into factory drafts. It is
@@ -201,7 +205,7 @@ func (c *workingDraftConverter) Convert(ctx context.Context, id, requestID strin
 	// the reservation is released back to editing and the next conversion is
 	// reviewed against the settings that now apply. Leaving it reserved would
 	// admit no save, delete, or conversion until the next restart.
-	current, err := c.settings.ProjectSettingsETag(draft.ProjectRoot)
+	current, err := c.settings.FactorySettingsVersion(draft.ProjectRoot)
 	if err != nil {
 		return c.abandonReservation(id, requestID, "project settings unavailable; review the conversion again")
 	}

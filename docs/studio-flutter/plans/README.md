@@ -58,5 +58,6 @@ F0 was executed directly from its spec and has no plan.
 | 26 | [First run: from an empty daemon to a first agent](2026-12-03-first-run-plan.md) | 24 |
 | 27 | [Agent control: subagents, Hold, budgets, deleting](2026-12-03-agent-control-plan.md) | `docs/external-agents/` plan 2 |
 | 28 | [The composer: commands, mentions, attachments](2026-12-03-composer-plan.md) | `docs/external-agents/` plan 2 |
+| 29 | [A project chooses its models](2026-12-04-project-models-plan.md) | 22, 24 |
 
 The Svelte Studio is frozen, bug fixes only, from the start of plan 2.

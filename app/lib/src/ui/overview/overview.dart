@@ -1,5 +1,6 @@
 import '../../model/age.dart';
 import '../../model/fleet_store.dart' show HostView;
+import '../../model/nav_model.dart' show projectName;
 import '../../model/overview_model.dart';
 import '../../model/place.dart';
 import '../../model/pulls_model.dart';
@@ -318,15 +319,21 @@ class Overview extends StatelessWidget {
 
   /// Every thread with a turn in flight, most recently active first.
   List<Widget> _running(BuildContext context) {
+    final e = Ember.of(context);
     final running = overview.running;
     return [
-      Label('Running now', count: running.length),
+      Row(
+        children: [
+          if (running.isNotEmpty) ...[
+            const Dot(Status.running, tooltip: 'Running now'),
+            const SizedBox(width: Space.s8),
+          ],
+          Expanded(child: Label('Running now', count: running.length)),
+        ],
+      ),
       const SizedBox(height: Space.s12),
       if (running.isEmpty)
-        Text(
-          'No turn is in flight.',
-          style: Ember.of(context).body.tint(Ember.of(context).muted),
-        )
+        Text('No turn is in flight.', style: e.body.tint(e.muted))
       else
         Wrap(
           spacing: Space.s8,
@@ -335,43 +342,44 @@ class Overview extends StatelessWidget {
             for (final thread in running)
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: Layout.inspector),
-                child: Box(
+                child: Surface(
+                  level: SurfaceLevel.card,
+                  tone: SurfaceTone.active,
                   onTap: _thread(thread),
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
                     children: [
+                      LiveRow(
+                        headline: thread.title,
+                        detail:
+                            (thread.headline.isNotEmpty ||
+                                thread.stepsDone != null)
+                            ? _detail(thread)
+                            : null,
+                      ),
+                      const SizedBox(height: Space.s4),
                       Row(
-                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Dot(Status.running),
-                          const SizedBox(width: Space.s8),
-                          Flexible(
+                          Expanded(
                             child: Text(
-                              thread.title,
+                              [
+                                if (thread.project.isNotEmpty)
+                                  projectName(thread.project),
+                                thread.host,
+                              ].join(' · '),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: Ember.of(context).bodyStrong,
+                              style: e.monoSmall.tint(e.muted),
                             ),
                           ),
                           const SizedBox(width: Space.s8),
                           Text(
                             relativeAge(thread.lastActive, now),
-                            style: Ember.of(context).monoSmall
-                                .tint(Ember.of(context).muted),
+                            style: e.monoSmall.tint(e.muted),
                           ),
                         ],
                       ),
-                      if (thread.headline.isNotEmpty ||
-                          thread.stepsDone != null) ...[
-                        const SizedBox(height: Space.s4),
-                        Text(
-                          _detail(thread),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Ember.of(context).small
-                              .tint(Ember.of(context).muted),
-                        ),
-                      ],
                     ],
                   ),
                 ),

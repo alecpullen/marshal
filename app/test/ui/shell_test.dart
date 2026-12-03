@@ -8,6 +8,7 @@ import 'package:marshal_app/src/client/host.dart'
     show HostKind, HostReach, HostRegistry;
 import 'package:marshal_app/src/model/fleet_store.dart'
     show FleetStore, HostView;
+import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/general_model.dart';
 import 'package:marshal_app/src/model/hosts_model.dart';
 import 'package:marshal_app/src/model/inbox_model.dart' as inbox;
@@ -17,8 +18,10 @@ import 'package:marshal_app/src/client/event_stream.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart' show Density;
+import 'package:marshal_app/src/ui/floor/floor_inspector.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
+import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
@@ -1453,5 +1456,149 @@ void main() {
     expect(find.text('Review handoff'), findsOneWidget);
     expect(find.text('Start a new agent'), findsNothing);
     expect(find.text('Send'), findsNothing);
+  });
+
+  group('Floor popup transcript modal', () {
+    Future<({ModelFixture fixture, FactoryStore factory, InboxModel inbox})>
+    pumpFloorStudio(WidgetTester tester, {List<String>? clipboard}) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      if (clipboard != null) {
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
+          if (call.method == 'Clipboard.setData') {
+            final args = call.arguments as Map<dynamic, dynamic>;
+            clipboard.add(args['text'] as String);
+          }
+          return null;
+        });
+        addTearDown(
+          () =>
+              messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+        );
+      }
+
+      final item = factoryItem(
+        id: 'wo-impl',
+        title: 'Factory floor live modal',
+        state: 'implementing',
+        project: '/home/u/marshal',
+        workers: [
+          factoryWorker(
+            agentId: 'ag-impl',
+            sessionId: 'sess-impl',
+            role: 'implementer',
+          ),
+        ],
+      );
+      final started = await tester.runAsync(
+        () => ModelFixture.start([
+          FixtureHost(
+            name: 'local',
+            projects: [project('/home/u/marshal')],
+            agents: [agent(id: 'a-1', project: '/home/u/marshal')],
+            factoryItems: [item],
+          ),
+        ], now: DateTime.utc(2026, 11, 17, 12)),
+      );
+      final fixture = started!;
+      await tester.runAsync(() => fixture.refresh());
+      final factoryStore = FactoryStore(
+        fixture.registry,
+        now: fixture.clock.now,
+      );
+      addTearDown(factoryStore.dispose);
+      await tester.runAsync(() => factoryStore.refresh('local'));
+
+      final inboxModel = inbox.InboxModel(
+        fixture.store,
+        client: fixture.clientFor,
+      );
+      addTearDown(inboxModel.dispose);
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: Studio(
+            store: fixture.store,
+            inbox: inboxModel,
+            factory: factoryStore,
+            threadStore: (thread) => _emptyStore(thread.id),
+          ),
+        ),
+      );
+      for (var i = 0; i < 6; i++) {
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+      }
+      await tester.pump();
+
+      return (fixture: fixture, factory: factoryStore, inbox: inboxModel);
+    }
+
+    testWidgets(
+      'Open transcript in FloorInspector opens Sheet modal without leaving FloorScreen and Copy TUI cmd copies command',
+      (tester) async {
+        final clipboard = <String>[];
+        await pumpFloorStudio(tester, clipboard: clipboard);
+
+        expect(find.byType(FloorScreen), findsOneWidget);
+        expect(find.byType(FloorInspector), findsOneWidget);
+
+        await tester.tap(find.text('Open transcript'));
+        await tester.pump();
+
+        expect(find.byType(Sheet), findsOneWidget);
+        expect(find.byType(Transcript), findsOneWidget);
+        expect(find.byType(FloorScreen), findsOneWidget);
+        expect(find.byType(ThreadScreen), findsNothing);
+
+        await tester.tap(find.text('Copy TUI cmd'));
+        await tester.pump();
+
+        expect(clipboard, ['marshal attach ag-impl']);
+        expect(find.text('Copied'), findsOneWidget);
+        expect(
+          find.text('Copied for TUI: marshal attach ag-impl'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'clicking worker slot in WorkerRack opens popup transcript modal with Copy TUI cmd',
+      (tester) async {
+        final clipboard = <String>[];
+        await pumpFloorStudio(tester, clipboard: clipboard);
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(WorkerRack),
+            matching: find.text('Implementer'),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.byType(Sheet), findsOneWidget);
+        expect(find.byType(Transcript), findsOneWidget);
+        expect(find.text('Copy TUI cmd'), findsOneWidget);
+        expect(find.byType(FloorScreen), findsOneWidget);
+
+        await tester.tap(find.text('Copy TUI cmd'));
+        await tester.pump();
+
+        expect(clipboard, ['marshal attach ag-impl']);
+        expect(
+          find.text('Copied for TUI: marshal attach ag-impl'),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }

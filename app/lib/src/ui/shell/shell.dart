@@ -36,9 +36,19 @@ import '../../model/thread_ref.dart' as model;
 import '../../model/thread_view_state.dart';
 import '../../model/tui_command.dart';
 import '../../model/work_item_model.dart'
-    show WorkItemView, WorkItemWorker, retryProfiles, steerWorker, threadOfItem;
+    show
+        WorkItemView,
+        WorkItemWorker,
+        WorkerState,
+        retryProfiles,
+        roleWords,
+        statusOfItem,
+        steerWorker,
+        threadOfItem,
+        workerStateOf;
 import '../floor/floor_inspector.dart';
 import '../floor/floor_screen.dart';
+import '../floor/transcript_modal.dart';
 import '../inbox/answerable_ask.dart';
 import '../inbox/inbox.dart' show Inbox;
 import '../factory/handoff_sheet.dart';
@@ -1953,8 +1963,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         _floorHostFilter = _floorHostFilter == host ? null : host;
       }),
       onAttachTui: _copyTuiCommand,
-      onOpenTranscript: (host, id) =>
-          navigation.go(Place(PlaceKind.thread, host: host, id: id)),
+      onOpenTranscript: (host, id) => unawaited(
+        _openFloorTranscriptModal(context, navigation, host: host, id: id),
+      ),
       inspectorBuilder: (order, node) => _FloorInspectorHost(
         key: ValueKey(
           'floor-inspector/${order.host}/${order.item.id}/${node.id}',
@@ -1971,8 +1982,140 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           final id = (node.agentId != null && node.agentId!.isNotEmpty)
               ? node.agentId!
               : order.item.id;
-          navigation.go(Place(PlaceKind.thread, host: order.host, id: id));
+          final orderTitle = order.item.title.trim().isEmpty
+              ? order.code
+              : order.item.title.trim();
+          unawaited(
+            _openFloorTranscriptModal(
+              context,
+              navigation,
+              host: order.host,
+              id: id,
+              title: '${node.title} · $orderTitle',
+              subtitle: node.workerLabel.isNotEmpty
+                  ? '${order.host} · ${node.workerLabel}'
+                  : '${order.host} · ${order.code} · ${node.badge}',
+              status: node.status,
+            ),
+          );
         },
+      ),
+    );
+  }
+
+  model.ThreadRef _resolveFloorThread(
+    String host,
+    String id, {
+    String? title,
+    String? subtitle,
+    model.ThreadStatus? status,
+  }) {
+    final direct = _threadOn(host, id);
+    if (direct != null) {
+      return model.ThreadRef(
+        host: direct.host,
+        id: direct.id,
+        project: direct.project,
+        title: title ?? direct.title,
+        kind: direct.kind,
+        status: status ?? direct.status,
+        headline: subtitle ?? direct.headline,
+        stepsDone: direct.stepsDone,
+        lastActive: direct.lastActive,
+        planning: direct.planning,
+        closed: direct.closed,
+        messageCount: direct.messageCount,
+      );
+    }
+
+    final factory = widget.factory;
+    if (factory != null) {
+      for (final item in factory.items(host: host)) {
+        for (final worker in item.workers) {
+          if (worker.agentID != id && worker.sessionID != id) continue;
+          final itemTitle = item.title.trim().isNotEmpty
+              ? item.title.trim()
+              : item.id;
+          final workerStatus = switch (workerStateOf(item, worker)) {
+            WorkerState.working => model.ThreadStatus.running,
+            WorkerState.failed => model.ThreadStatus.failed,
+            WorkerState.finished => model.ThreadStatus.ready,
+            WorkerState.parked => model.ThreadStatus.idle,
+            WorkerState.unknown => statusOfItem(item),
+          };
+          final resolvedId = worker.sessionID.isNotEmpty
+              ? worker.sessionID
+              : worker.agentID;
+          return model.ThreadRef(
+            host: host,
+            id: resolvedId,
+            project: item.projectRoot,
+            title: title ?? '${roleWords(worker.role)} · $itemTitle',
+            kind: model.ThreadKind.agent,
+            status: status ?? workerStatus,
+            headline: subtitle ?? itemTitle,
+            lastActive: widget.store.now,
+          );
+        }
+      }
+    }
+
+    return model.ThreadRef(
+      host: host,
+      id: id,
+      project: '',
+      title: title ?? id,
+      kind: model.ThreadKind.agent,
+      status: status ?? model.ThreadStatus.idle,
+      headline: subtitle ?? '',
+      lastActive: widget.store.now,
+    );
+  }
+
+  Future<void> _openFloorTranscriptModal(
+    BuildContext context,
+    PlaceNavigation navigation, {
+    required String host,
+    required String id,
+    String? title,
+    String? subtitle,
+    model.ThreadStatus? status,
+  }) async {
+    final resolved = _resolveFloorThread(
+      host,
+      id,
+      title: title,
+      subtitle: subtitle,
+      status: status,
+    );
+    final modalTitle =
+        title ?? (resolved.title.isNotEmpty ? resolved.title : id);
+    final modalSubtitle =
+        subtitle ??
+        (resolved.headline.isNotEmpty
+            ? '$host · ${resolved.headline}'
+            : '$host · ${resolved.id}');
+    final command = tuiAttachCommand(agentId: id, host: host);
+    await Sheet.show<void>(
+      context,
+      buildTranscriptModalSheet(
+        title: modalTitle,
+        subtitle: modalSubtitle,
+        status: _modalStatus(status ?? resolved.status),
+        tuiCommand: command,
+        onCopyTui: () => _copyTuiCommand(command),
+        onOpenFullPage: () {
+          Navigator.of(context).maybePop();
+          navigation.go(Place(PlaceKind.thread, host: host, id: id));
+        },
+        onClose: () => Navigator.of(context).maybePop(),
+        transcript: _TranscriptModalBody(
+          thread: resolved,
+          now: widget.store.now,
+          density: widget.density,
+          threadStore: widget.threadStore,
+          composerFor: widget.composerFor,
+        ),
       ),
     );
   }
@@ -3370,6 +3513,106 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
       onSteerPlanner: steerId == null
           ? null
           : (text) => widget.steerWorker(steerId, text),
+    );
+  }
+}
+
+Status _modalStatus(model.ThreadStatus status) => switch (status) {
+  model.ThreadStatus.needsYou => Status.needsYou,
+  model.ThreadStatus.running => Status.running,
+  model.ThreadStatus.ready => Status.ready,
+  model.ThreadStatus.failed => Status.failed,
+  model.ThreadStatus.idle => Status.idle,
+};
+
+class _TranscriptModalBody extends StatefulWidget {
+  const _TranscriptModalBody({
+    required this.thread,
+    required this.now,
+    required this.density,
+    this.threadStore,
+    this.composerFor,
+  });
+
+  final model.ThreadRef thread;
+  final DateTime now;
+  final Density density;
+  final StackStore Function(model.ThreadRef thread)? threadStore;
+  final ComposerModel Function(model.ThreadRef thread, ThreadViewState view)?
+  composerFor;
+
+  @override
+  State<_TranscriptModalBody> createState() => _TranscriptModalBodyState();
+}
+
+class _TranscriptModalBodyState extends State<_TranscriptModalBody> {
+  StackStore? _store;
+  late final ThreadViewState _view = ThreadViewState()
+    ..density = widget.density;
+  ComposerModel? _composer;
+
+  bool get _turnRunning =>
+      widget.thread.status == model.ThreadStatus.running ||
+      widget.thread.status == model.ThreadStatus.needsYou;
+
+  @override
+  void initState() {
+    super.initState();
+    final buildStore = widget.threadStore;
+    if (buildStore != null) {
+      final store = buildStore(widget.thread)..start();
+      _store = store;
+      _composer = widget.composerFor?.call(widget.thread, _view);
+      _composer?.setRunning(_turnRunning);
+      final composer = _composer;
+      if (composer != null) unawaited(composer.refreshAccess());
+    }
+  }
+
+  @override
+  void didUpdateWidget(_TranscriptModalBody old) {
+    super.didUpdateWidget(old);
+    if (old.thread.status != widget.thread.status) {
+      _composer?.setRunning(_turnRunning);
+    }
+  }
+
+  @override
+  void dispose() {
+    _store
+      ?..stop()
+      ..dispose();
+    _view.dispose();
+    _composer?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final store = _store;
+    if (store == null) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(Space.s16),
+          child: StateMessage.unavailable(host: widget.thread.host),
+        ),
+      );
+    }
+    final composer = _composer;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: Transcript(store: store, view: _view, now: widget.now),
+        ),
+        if (composer != null) ...[
+          const Hairline(),
+          Padding(
+            padding: const EdgeInsets.all(Space.s12),
+            child: ThreadComposer(model: composer, view: _view),
+          ),
+        ],
+      ],
     );
   }
 }

@@ -302,6 +302,15 @@ class _FloorScreenState extends State<FloorScreen> {
     };
   }
 
+  int _runningCount(FloorModel model) {
+    if (model.rack.isNotEmpty) {
+      return model.rack.where((s) => s.status == ThreadStatus.running).length;
+    }
+    return model.allOrders
+        .where((o) => o.status == ThreadStatus.running)
+        .length;
+  }
+
   TelemetryBar _telemetryBar(
     FloorModel model, {
     required bool showPrimaryAction,
@@ -324,6 +333,7 @@ class _FloorScreenState extends State<FloorScreen> {
     return TelemetryBar(
       title: 'Factory floor',
       subtitle: '$count active ${count == 1 ? 'order' : 'orders'}',
+      runningCount: _runningCount(model),
       hosts: [
         for (final h in model.hosts)
           HostChip(
@@ -348,12 +358,33 @@ class _FloorScreenState extends State<FloorScreen> {
   Widget _narrowStatusStrip(BuildContext context, FloorModel model) {
     final e = Ember.of(context);
     final count = model.allOrders.length;
+    final runningCount = _runningCount(model);
     final filterMenu = _filterMenu(model);
-    final summary = Text(
-      '$count active ${count == 1 ? 'order' : 'orders'}',
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: e.monoSmall.tint(e.muted),
+    final summary = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(
+          child: Text(
+            '$count active ${count == 1 ? 'order' : 'orders'}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: e.monoSmall.tint(e.muted),
+          ),
+        ),
+        if (runningCount > 0) ...[
+          const SizedBox(width: Space.s8),
+          Dot(Status.running, tooltip: '$runningCount running'),
+          const SizedBox(width: Space.s6),
+          Flexible(
+            child: Text(
+              '$runningCount running',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: e.monoSmall.tint(e.active),
+            ),
+          ),
+        ],
+      ],
     );
 
     return Surface.flush(
@@ -373,9 +404,14 @@ class _FloorScreenState extends State<FloorScreen> {
                 : Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Flexible(child: summary),
+                      Expanded(child: summary),
                       const SizedBox(width: Space.s12),
-                      Flexible(child: filterMenu),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          maxWidth: Layout.dagNodeWidth,
+                        ),
+                        child: filterMenu,
+                      ),
                     ],
                   ),
           ),
@@ -657,7 +693,7 @@ class _FloorScreenState extends State<FloorScreen> {
   Widget _workerRack(FloorModel model) {
     return WorkerRack(
       label: 'Workers',
-      hint: 'Click a slot to open in TUI',
+      hint: 'Click a worker to inspect transcript or copy TUI command',
       slots: [
         for (final slot in model.rack)
           RackSlotData(
@@ -666,8 +702,10 @@ class _FloorScreenState extends State<FloorScreen> {
             role: slot.role,
             detail: slot.detail,
             status: _status(slot.status),
-            tooltip: tuiAttachCommand(agentId: slot.agentId, host: slot.host),
-            onTap: widget.onAttachTui != null
+            tooltip: '${slot.role} on ${slot.host} · ${slot.detail}',
+            onTap: widget.onOpenTranscript != null
+                ? () => widget.onOpenTranscript!(slot.host, slot.agentId)
+                : widget.onAttachTui != null
                 ? () => widget.onAttachTui!(
                     tuiAttachCommand(agentId: slot.agentId, host: slot.host),
                   )

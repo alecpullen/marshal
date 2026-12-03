@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'dot.dart';
+import 'running_bar.dart';
 import 'vocabulary.dart';
 
 /// The row work is happening on (design-system.md §5): the running dot, what
@@ -63,6 +64,10 @@ class LiveRow extends StatelessWidget {
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
                   ),
+                ],
+                if (!failed) ...[
+                  const SizedBox(height: Space.s4),
+                  RunningBar(tooltip: '$headline running'),
                 ],
               ],
             ),

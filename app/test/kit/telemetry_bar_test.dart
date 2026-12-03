@@ -4,29 +4,33 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import '../support/kit.dart';
 
 void main() {
-  Widget buildBar({VoidCallback? onHostTap, VoidCallback? onAction}) =>
-      TelemetryBar(
-        title: 'Factory floor',
-        subtitle: '3 active',
-        hosts: [
-          HostChip(
-            label: 'studio-box',
-            status: Status.running,
-            tooltip: 'studio-box: 2 workers running',
-            onTap: onHostTap,
-          ),
-          const HostChip(
-            label: 'mac-mini',
-            status: Status.ready,
-            tooltip: 'mac-mini: ready',
-          ),
-        ],
-        spendLabel: r'$4.20 / $10',
-        spendFraction: 0.42,
-        spendTooltip: 'Daily spend: 42% of cap',
-        filter: const Pill('All projects'),
-        primaryAction: Btn.primary('New work order', onTap: onAction ?? () {}),
-      );
+  Widget buildBar({
+    VoidCallback? onHostTap,
+    VoidCallback? onAction,
+    int runningCount = 0,
+  }) => TelemetryBar(
+    title: 'Factory floor',
+    subtitle: '3 active',
+    runningCount: runningCount,
+    hosts: [
+      HostChip(
+        label: 'studio-box',
+        status: Status.running,
+        tooltip: 'studio-box: 2 workers running',
+        onTap: onHostTap,
+      ),
+      const HostChip(
+        label: 'mac-mini',
+        status: Status.ready,
+        tooltip: 'mac-mini: ready',
+      ),
+    ],
+    spendLabel: r'$4.20 / $10',
+    spendFraction: 0.42,
+    spendTooltip: 'Daily spend: 42% of cap',
+    filter: const Pill('All projects'),
+    primaryAction: Btn.primary('New work order', onTap: onAction ?? () {}),
+  );
 
   for (final width in [390.0, 800.0, 1440.0]) {
     testWidgets('renders cleanly without overflow at $width px', (
@@ -88,4 +92,54 @@ void main() {
     expect(hostTaps, 1);
     expect(actionTaps, 1);
   });
+
+  testWidgets(
+    'runningCount shows live pill when wide and hides cleanly when tight',
+    (tester) async {
+      await pumpKit(
+        tester,
+        SizedBox(width: 1000, child: buildBar(runningCount: 2)),
+        width: 1100,
+      );
+      expect(find.text('2 running'), findsOneWidget);
+
+      for (final width in [390.0, 800.0, 1440.0]) {
+        await pumpKit(
+          tester,
+          SizedBox(width: width, child: buildBar(runningCount: 2)),
+          width: width + 64,
+        );
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'overflow at $width, scale 1.0',
+        );
+      }
+
+      for (final width in [390.0, 800.0, 1440.0]) {
+        await pumpKit(
+          tester,
+          MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(2.0)),
+            child: SizedBox(
+              width: width,
+              child: TelemetryBar(
+                title: 'Floor',
+                subtitle: '3 active',
+                runningCount: 2,
+                filter: const Pill('All'),
+                primaryAction: Btn.primary('New order', onTap: () {}),
+              ),
+            ),
+          ),
+          width: width + 64,
+        );
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'overflow at $width, scale 2.0',
+        );
+      }
+    },
+  );
 }

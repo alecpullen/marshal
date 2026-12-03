@@ -369,10 +369,84 @@ void main() {
       expect(find.byType(TelemetryBar), findsNothing);
       expect(find.text('Factory floor'), findsNothing);
       expect(find.text('0 active orders'), findsOneWidget);
+      expect(find.text('1 running'), findsOneWidget);
       expect(find.byType(PipelineBay), findsNothing);
       expect(find.byType(StateMessage), findsOneWidget);
       expect(find.text('New work order'), findsOneWidget);
       expect(find.byType(WorkerRack), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'tapping rack slot prefers onOpenTranscript over onAttachTui and shows running pill',
+    (tester) async {
+      final floor = sampleFloor();
+      (String, String)? openedTranscript;
+      String? attachedCommand;
+
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: floor,
+          now: now,
+          onOpenTranscript: (host, id) => openedTranscript = (host, id),
+          onAttachTui: (cmd) => attachedCommand = cmd,
+        ),
+        width: 1440,
+        height: 900,
+      );
+
+      final rack = tester.widget<WorkerRack>(find.byType(WorkerRack));
+      expect(
+        rack.hint,
+        'Click a worker to inspect transcript or copy TUI command',
+      );
+      final implSlot = rack.slots.firstWhere((s) => s.role == 'Implementer');
+      expect(
+        implSlot.tooltip,
+        'Implementer on studio-box · Stacked PR DAG & conduits',
+      );
+
+      final expectedRunning = floor.rack
+          .where((s) => s.status == ThreadStatus.running)
+          .length;
+      expect(find.text('$expectedRunning running'), findsOneWidget);
+      expect(
+        tester.widget<TelemetryBar>(find.byType(TelemetryBar)).runningCount,
+        expectedRunning,
+      );
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(WorkerRack),
+          matching: find.text('Implementer'),
+        ),
+      );
+      await tester.pump();
+      expect(openedTranscript, ('studio-box', 'ag-impl'));
+      expect(attachedCommand, isNull);
+    },
+  );
+
+  testWidgets(
+    'narrow strip displays running count beside order count when work is running',
+    (tester) async {
+      final floor = sampleFloor();
+      final expectedRunning = floor.rack
+          .where((s) => s.status == ThreadStatus.running)
+          .length;
+
+      await pumpKit(
+        tester,
+        FloorScreen(model: floor, now: now, onSelectProject: (_) {}),
+        width: 390,
+        height: 900,
+      );
+
+      expect(find.text('4 active orders'), findsOneWidget);
+      expect(find.text('$expectedRunning running'), findsOneWidget);
+      expect(find.text('All projects'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     },
   );
 }

@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'dot.dart';
+import 'running_bar.dart';
 import 'segments.dart';
 import 'surface.dart';
 import 'vocabulary.dart';
@@ -38,9 +39,17 @@ class OrderCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
+    final tone = selected
+        ? SurfaceTone.selected
+        : switch (status) {
+            Status.running => SurfaceTone.active,
+            Status.needsYou => SurfaceTone.attention,
+            Status.failed => SurfaceTone.failing,
+            Status.ready || Status.idle => SurfaceTone.plain,
+          };
     return Surface(
       level: SurfaceLevel.card,
-      tone: selected ? SurfaceTone.selected : SurfaceTone.plain,
+      tone: tone,
       padding: const EdgeInsets.all(Space.s12),
       onTap: onTap,
       child: Column(
@@ -70,6 +79,10 @@ class OrderCard extends StatelessWidget {
           ),
           const SizedBox(height: Space.s8),
           Segments(done: doneSteps, total: totalSteps, status: status),
+          if (status == Status.running) ...[
+            const SizedBox(height: Space.s6),
+            RunningBar(tooltip: '$title running'),
+          ],
           const SizedBox(height: Space.s8),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,

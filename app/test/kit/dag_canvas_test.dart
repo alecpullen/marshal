@@ -166,4 +166,81 @@ void main() {
       );
     }
   }
+
+  testWidgets('running node displays RunningBar with badge tooltip', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 900,
+        child: DagCanvas(nodes: sampleNodes(), edges: sampleEdges),
+      ),
+      width: 1000,
+    );
+
+    expect(find.byType(RunningBar), findsOneWidget);
+    final bar = tester.widget<RunningBar>(find.byType(RunningBar));
+    expect(bar.tooltip, 'PR #102 running');
+  });
+
+  testWidgets('active conduits animate and respect reduced motion', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 900,
+        child: DagCanvas(nodes: sampleNodes(), edges: sampleEdges),
+      ),
+      width: 1000,
+    );
+    expect(tester.hasRunningAnimations, isTrue);
+
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 900,
+        child: DagCanvas(nodes: sampleNodes(), edges: sampleEdges),
+      ),
+      width: 1000,
+      reduceMotion: true,
+    );
+    expect(tester.hasRunningAnimations, isFalse);
+
+    // Non-running DAG has no running animations even with motion enabled.
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 900,
+        child: DagCanvas(
+          nodes: [
+            DagNodeData(
+              id: 'a',
+              badge: 'PR #1',
+              title: 'Done',
+              status: Status.ready,
+              layer: 0,
+              index: 0,
+              workerLabel: 'impl',
+              metricLabel: '1m',
+            ),
+            DagNodeData(
+              id: 'b',
+              badge: 'PR #2',
+              title: 'Next',
+              status: Status.idle,
+              layer: 1,
+              index: 0,
+              workerLabel: 'queued',
+              metricLabel: '—',
+            ),
+          ],
+          edges: [DagEdgeData(from: 'a', to: 'b', status: Status.ready)],
+        ),
+      ),
+      width: 1000,
+    );
+    expect(tester.hasRunningAnimations, isFalse);
+  });
 }

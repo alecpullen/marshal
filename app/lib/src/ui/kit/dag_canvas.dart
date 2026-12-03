@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'dot.dart';
+import 'running_bar.dart';
 import 'surface.dart';
 import 'vocabulary.dart';
 
@@ -166,7 +167,7 @@ class _NarrowDag extends StatelessWidget {
   }
 }
 
-class _LayeredDag extends StatelessWidget {
+class _LayeredDag extends StatefulWidget {
   const _LayeredDag({
     required this.nodes,
     required this.edges,
@@ -178,19 +179,63 @@ class _LayeredDag extends StatelessWidget {
   final double maxWidth;
 
   @override
+  State<_LayeredDag> createState() => _LayeredDagState();
+}
+
+class _LayeredDagState extends State<_LayeredDag>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _flow = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1200),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(_LayeredDag old) {
+    super.didUpdateWidget(old);
+    _sync();
+  }
+
+  void _sync() {
+    final still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final hasRunning = widget.edges.any((e) => e.status == Status.running);
+    if (hasRunning && !still) {
+      if (!_flow.isAnimating) _flow.repeat();
+    } else {
+      _flow
+        ..stop()
+        ..value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _flow.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
+    final still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final columns =
-        nodes.map((n) => n.layer).reduce((a, b) => a > b ? a : b) + 1;
-    final rows = nodes.map((n) => n.index).reduce((a, b) => a > b ? a : b) + 1;
+        widget.nodes.map((n) => n.layer).reduce((a, b) => a > b ? a : b) + 1;
+    final rows =
+        widget.nodes.map((n) => n.index).reduce((a, b) => a > b ? a : b) + 1;
     final nodeHeight = MediaQuery.textScalerOf(context)
         .scale(Layout.dagNodeHeight);
-    final columnWidth = ((maxWidth - Space.s24 * (columns - 1)) / columns)
-        .clamp(0.0, Layout.dagNodeWidth)
-        .toDouble();
+    final columnWidth =
+        ((widget.maxWidth - Space.s24 * (columns - 1)) / columns)
+            .clamp(0.0, Layout.dagNodeWidth)
+            .toDouble();
     final totalWidth = columns * columnWidth + (columns - 1) * Space.s24;
     final totalHeight = rows * nodeHeight + (rows - 1) * Space.s16;
-    final places = {for (final n in nodes) n.id: n};
+    final places = {for (final n in widget.nodes) n.id: n};
 
     return Align(
       alignment: Alignment.topLeft,
@@ -200,17 +245,24 @@ class _LayeredDag extends StatelessWidget {
         child: Stack(
           children: [
             Positioned.fill(
-              child: CustomPaint(
-                painter: _ConduitPainter(
-                  edges: edges,
-                  places: places,
-                  columnWidth: columnWidth,
-                  nodeHeight: nodeHeight,
-                  colors: {for (final s in Status.values) s: _edgeColor(e, s)},
+              child: AnimatedBuilder(
+                animation: _flow,
+                builder: (context, _) => CustomPaint(
+                  painter: _ConduitPainter(
+                    edges: widget.edges,
+                    places: places,
+                    columnWidth: columnWidth,
+                    nodeHeight: nodeHeight,
+                    colors: {
+                      for (final s in Status.values) s: _edgeColor(e, s),
+                    },
+                    activeBorderColor: e.activeBorder,
+                    phase: still ? 0 : _flow.value,
+                  ),
                 ),
               ),
             ),
-            for (final node in nodes)
+            for (final node in widget.nodes)
               Positioned(
                 left: node.layer * (columnWidth + Space.s24),
                 top: node.index * (nodeHeight + Space.s16),
@@ -262,28 +314,38 @@ class _DagNodeCard extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
-          Row(
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                flex: 2,
-                child: Text(
-                  node.workerLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.monoSmall.tint(e.muted),
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    flex: 2,
+                    child: Text(
+                      node.workerLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: e.monoSmall.tint(e.muted),
+                    ),
+                  ),
+                  const SizedBox(width: Space.s6),
+                  Flexible(
+                    flex: 1,
+                    child: Text(
+                      node.metricLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.end,
+                      style: e.monoSmall.tint(e.muted),
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(width: Space.s6),
-              Flexible(
-                flex: 1,
-                child: Text(
-                  node.metricLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.end,
-                  style: e.monoSmall.tint(e.muted),
-                ),
-              ),
+              if (node.status == Status.running) ...[
+                const SizedBox(height: Space.s4),
+                RunningBar(tooltip: '${node.badge} running'),
+              ],
             ],
           ),
         ],
@@ -364,6 +426,8 @@ class _ConduitPainter extends CustomPainter {
     required this.columnWidth,
     required this.nodeHeight,
     required this.colors,
+    required this.activeBorderColor,
+    required this.phase,
   });
 
   final List<DagEdgeData> edges;
@@ -371,6 +435,8 @@ class _ConduitPainter extends CustomPainter {
   final double columnWidth;
   final double nodeHeight;
   final Map<Status, Color> colors;
+  final Color activeBorderColor;
+  final double phase;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -391,15 +457,45 @@ class _ConduitPainter extends CustomPainter {
       final path = Path()
         ..moveTo(start.dx, start.dy)
         ..cubicTo(start.dx + dx, start.dy, end.dx - dx, end.dy, end.dx, end.dy);
-      canvas.drawPath(
-        path,
-        Paint()
+
+      if (edge.status == Status.running) {
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = activeBorderColor
+            ..strokeWidth = Sizes.border
+            ..style = PaintingStyle.stroke,
+        );
+        final dashPaint = Paint()
           ..color = color
-          ..strokeWidth = edge.status == Status.running
-              ? Space.s2
-              : Sizes.border
-          ..style = PaintingStyle.stroke,
-      );
+          ..strokeWidth = Space.s2
+          ..style = PaintingStyle.stroke
+          ..strokeCap = StrokeCap.round;
+        final step = Space.s8 + Space.s6;
+        final shift = phase * step;
+        for (final metric in path.computeMetrics()) {
+          for (var d = shift - step; d < metric.length; d += step) {
+            final dashStart = d < 0 ? 0.0 : d;
+            final dashEnd = d + Space.s8 > metric.length
+                ? metric.length
+                : d + Space.s8;
+            if (dashEnd > dashStart) {
+              canvas.drawPath(
+                metric.extractPath(dashStart, dashEnd),
+                dashPaint,
+              );
+            }
+          }
+        }
+      } else {
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = color
+            ..strokeWidth = Sizes.border
+            ..style = PaintingStyle.stroke,
+        );
+      }
       canvas.drawCircle(
         end,
         Space.s2,
@@ -416,5 +512,7 @@ class _ConduitPainter extends CustomPainter {
       old.places != places ||
       old.columnWidth != columnWidth ||
       old.nodeHeight != nodeHeight ||
-      old.colors != colors;
+      old.colors != colors ||
+      old.activeBorderColor != activeBorderColor ||
+      old.phase != phase;
 }

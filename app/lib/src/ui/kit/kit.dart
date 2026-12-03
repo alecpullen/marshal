@@ -62,6 +62,7 @@ export 'pipeline_bay.dart';
 export 'pr_card.dart';
 export 'rail.dart';
 export 'rows.dart';
+export 'running_bar.dart';
 export 'segments.dart';
 export 'sheet.dart';
 export 'spark.dart';

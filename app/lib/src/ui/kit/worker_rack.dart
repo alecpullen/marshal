@@ -4,6 +4,7 @@ import '../tokens.dart';
 import 'dot.dart';
 import 'hairline.dart';
 import 'label.dart';
+import 'running_bar.dart';
 import 'surface.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
@@ -119,46 +120,59 @@ class _RackSlotCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
+    final tone = switch (slot.status) {
+      Status.running => SurfaceTone.active,
+      Status.needsYou => SurfaceTone.attention,
+      Status.failed => SurfaceTone.failing,
+      Status.ready => SurfaceTone.ok,
+      Status.idle => SurfaceTone.plain,
+    };
     return Tip(
       message: slot.tooltip,
       child: Surface(
         level: SurfaceLevel.card,
-        tone: SurfaceTone.plain,
+        tone: tone,
         padding: const EdgeInsets.all(Space.s8),
         onTap: slot.onTap,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(
-                  child: Text(
-                    '${slot.slotCode} · ${slot.host}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.monoSmall.tint(e.muted),
+        child: IntrinsicWidth(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      '${slot.slotCode} · ${slot.host}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: e.monoSmall.tint(e.muted),
+                    ),
                   ),
-                ),
-                const SizedBox(width: Space.s8),
-                Dot(slot.status, tooltip: slot.tooltip),
+                  const SizedBox(width: Space.s8),
+                  Dot(slot.status, tooltip: slot.tooltip),
+                ],
+              ),
+              const SizedBox(height: Space.s2),
+              Text(
+                slot.role,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: e.bodyStrong,
+              ),
+              Text(
+                slot.detail,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: e.monoSmall.tint(e.muted),
+              ),
+              if (slot.status == Status.running) ...[
+                const SizedBox(height: Space.s6),
+                RunningBar(tooltip: '${slot.role} running'),
               ],
-            ),
-            const SizedBox(height: Space.s2),
-            Text(
-              slot.role,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: e.bodyStrong,
-            ),
-            Text(
-              slot.detail,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: e.monoSmall.tint(e.muted),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

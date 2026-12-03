@@ -23,6 +23,7 @@ import 'src/model/general_model.dart';
 import 'src/model/handoff_choices.dart';
 import 'src/model/handoff_model.dart';
 import 'src/model/composer_model.dart';
+import 'src/model/drafts_model.dart';
 import 'src/model/hosts_model.dart';
 import 'src/model/inbox_model.dart';
 import 'src/model/inspector_state.dart';
@@ -345,7 +346,16 @@ Future<void> main() async {
           // bytes and verified hashes are what the item is built from. The
           // new-work dialog passes no capture and keeps the create route.
           handoffFor:
-              (host, project, title, plan, spec, {plannerID, snapshot}) async {
+              (
+                host,
+                project,
+                title,
+                plan,
+                spec, {
+                plannerID,
+                snapshot,
+                draft,
+              }) async {
                 final client = hosts.hosts
                     .firstWhere((owner) => owner.name == host)
                     .client;
@@ -388,6 +398,18 @@ Future<void> main() async {
                 } catch (error) {
                   choices = HandoffChoices(failure: describeFailure(error));
                 }
+                // A review that is not bound to a capture is kept as a working
+                // draft: it autosaves into the project's drafts, and approving
+                // converts that draft rather than posting a second handoff
+                // beside it. A capture-bound review keeps its own route and
+                // saves nothing, because its plan and spec are the capture's.
+                final DraftsModel? drafts = snapshot == null
+                    ? draftsOn(client, project)
+                    : null;
+                // Reopening a draft from the composer's menu adopts exactly
+                // the version the bridge holds, so the sheet's edits go back to
+                // that draft rather than to a new one.
+                if (drafts != null && draft != null) drafts.adopt(draft);
                 return HandoffModel(
                   defaults: defaults,
                   projectRoot: project,
@@ -395,16 +417,24 @@ Future<void> main() async {
                   plan: plan,
                   spec: spec,
                   choices: choices,
+                  drafts: drafts,
+                  restoring: draft?.content,
                   settingsVersion: version,
                   readSettingsVersion: (root) =>
                       client.factorySettingsVersion(root),
-                  create: (draft) => factory.create(host, draft),
+                  create: (request) => factory.create(host, request),
                   reviewedSnapshot: snapshot,
                   plannerID: plannerID,
                   handoffSnapshot: (planner, snapshotID, request) =>
                       factory.handoff(host, planner, snapshotID, request),
                 );
               },
+          // One project's working drafts, for the composer's Drafts menu: the
+          // same store a review opened from that composer autosaves into.
+          draftsFor: (host, project) => draftsOn(
+            hosts.hosts.firstWhere((owner) => owner.name == host).client,
+            project,
+          ),
           // Answers a plan run's question, for a run opened from a project
           // page's list (F6 decision 12).
           answerRunFor: (host, agentID, answer) => hosts.hosts
@@ -516,6 +546,23 @@ ProjectStatus _newWorkProject(FleetStore store, String host, String root) {
     isolation: 'available',
   );
 }
+
+/// One project's working drafts on [client] (F6 decision 10): the store a
+/// review started from the composer autosaves into, and the list its Drafts
+/// menu reopens.
+///
+/// Every route is the bridge's own, so the draft a review keeps and the draft
+/// it converts are the same document: the autosave writes the editor's
+/// choices, and approving converts exactly the version the sheet displayed.
+DraftsModel draftsOn(BridgeClient client, String project) => DraftsModel(
+  projectRoot: project,
+  create: client.createWorkingDraft,
+  save: client.saveWorkingDraft,
+  read: client.workingDraft,
+  list: client.workingDrafts,
+  remove: client.deleteWorkingDraft,
+  convert: client.convertWorkingDraft,
+);
 
 /// The three sectioned places F7 built, each built for the host that answers.
 ///

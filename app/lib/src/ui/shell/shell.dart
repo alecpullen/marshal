@@ -4,6 +4,7 @@ import 'package:flutter/services.dart' show SystemNavigator;
 
 import '../../model/age.dart';
 import '../../model/composer_model.dart';
+import '../../model/drafts_model.dart';
 import '../../model/factory_store.dart';
 import '../../model/handoff_model.dart';
 import '../../model/marshal_model.dart';
@@ -77,7 +78,13 @@ typedef HandoffBuilder = Future<HandoffModel> Function(
   String spec, {
   String? plannerID,
   PlannerSnapshot? snapshot,
+  WorkingDraft? draft,
 });
+
+/// Builds one project's working drafts on [host] (F6 decision 10): the drafts
+/// the composer's menu offers to reopen, and the store a review started from
+/// the composer autosaves into.
+typedef DraftsBuilder = DraftsModel Function(String host, String project);
 
 /// Builds a per-host place for [host] (spec D1): Automations, Library and
 /// Settings each read one bridge, so each is built from the host the
@@ -622,6 +629,7 @@ class Studio extends StatefulWidget {
     this.newProjectFor,
     this.planningFor,
     this.handoffFor,
+    this.draftsFor,
     this.sourceHandoffFor,
     this.runFor,
     this.answerRunFor,
@@ -725,6 +733,12 @@ class Studio extends StatefulWidget {
   /// It is asynchronous because what the review inherits is the project's own
   /// settings, read when the person hands the plan off (F6 decision 12).
   final HandoffBuilder? handoffFor;
+
+  /// Builds one project's working drafts (F6 decision 10): the store a review
+  /// started from the composer autosaves into, and the list its Drafts menu
+  /// reopens. Null leaves the review unsaved and the menu out, which is what a
+  /// host that keeps no drafts looks like.
+  final DraftsBuilder? draftsFor;
 
   /// Builds the handoff one project thread is the source of (agent-first Studio,
   /// tasks 7-8), for the band its transcript draws above the conversation. Null
@@ -1674,6 +1688,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     host: host,
     project: root,
     build: build,
+    draftsFor: widget.draftsFor,
+    now: widget.store.now,
     onStarted: (host, root, agentId) {
       _memory
         ..rememberProject(host, root)
@@ -1686,6 +1702,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     },
     onWorkItem: (host, root, prompt) =>
         unawaited(_openNewWorkItem(navigation, host, root, prompt)),
+    onOpenDraft: (host, root, draft) => unawaited(
+      _openNewWorkItem(navigation, host, root, draft.content.plan, draft: draft),
+    ),
     onOpenProject: (host, root) =>
         navigation.go(Place.conversation(host: host, id: root)),
   );
@@ -1700,22 +1719,41 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     PlaceNavigation navigation,
     String host,
     String project,
-    String prompt,
-  ) async {
+    String prompt, {
+    WorkingDraft? draft,
+  }) async {
     final build = widget.handoffFor;
     if (build == null) return;
-    final model = await build(host, project, _titleOf(prompt), prompt, '');
+    // A draft the menu reopened brings its own title, plan and spec; a prompt
+    // typed here brings the text that is the plan.
+    final model = await build(
+      host,
+      project,
+      draft?.content.title ?? _titleOf(prompt),
+      draft?.content.plan ?? prompt,
+      draft?.content.spec ?? '',
+      draft: draft,
+    );
     // The project's settings are read before the sheet opens, so the place may
     // be gone by now; the review is disposed rather than opened on a dead
     // context.
     if (!mounted) {
+      model.drafts?.dispose();
       model.dispose();
       return;
     }
     final item = await showHandoffSheet(context, model);
+    // The form flushes as it closes, and the store is disposed only after that
+    // write has landed: a draft disposed mid-save would lose the last edit.
+    await model.flush();
+    final drafts = model.drafts;
+    // A kept draft converts into the item, and the bridge answers its id rather
+    // than the item itself, so the id is the place to open.
+    final opened = item ?? model.convertedItemID;
     model.dispose();
-    if (item != null) {
-      navigation.go(Place(PlaceKind.thread, host: host, id: item));
+    drafts?.dispose();
+    if (opened != null) {
+      navigation.go(Place(PlaceKind.thread, host: host, id: opened));
     }
   }
 
@@ -1761,9 +1799,12 @@ class _ComposerPlace extends StatefulWidget {
     required this.host,
     required this.project,
     required this.build,
+    this.draftsFor,
+    this.now,
     this.onStarted,
     this.onPlanned,
     this.onWorkItem,
+    this.onOpenDraft,
     this.onOpenProject,
   });
 
@@ -1771,12 +1812,23 @@ class _ComposerPlace extends StatefulWidget {
   final String project;
   final NewWorkModel Function(String host, String project) build;
 
+  /// Builds the project's working drafts, so the composer's menu can offer
+  /// them and the review it opens can autosave into them. Null leaves the menu
+  /// out rather than listing drafts this build cannot read.
+  final DraftsBuilder? draftsFor;
+
+  /// The clock a draft's saved time is read against, as the Studio's store
+  /// names it.
+  final DateTime? now;
+
   /// What Send started, on the host and project the model names *now* — the
   /// Host and Project chips may have moved them since the place opened.
   final void Function(String host, String project, String agentId)? onStarted;
   final void Function(String host, String project, StartedPlanner planner)?
   onPlanned;
   final void Function(String host, String project, String prompt)? onWorkItem;
+  final void Function(String host, String project, WorkingDraft draft)?
+  onOpenDraft;
   final void Function(String host, String project)? onOpenProject;
 
   @override
@@ -1787,8 +1839,23 @@ class _ComposerPlaceState extends State<_ComposerPlace> {
   /// The composer's model: built once for this place, and disposed with it.
   late final NewWorkModel _model = widget.build(widget.host, widget.project);
 
+  /// The project's working drafts, built once and reloaded when the Project
+  /// chip moves to another project: a draft never moves between projects, so
+  /// neither does the list.
+  DraftsModel? _drafts;
+  String? _draftsRoot;
+
+  @override
+  void initState() {
+    super.initState();
+    _model.addListener(_projectChanged);
+    _buildDrafts();
+  }
+
   @override
   void dispose() {
+    _model.removeListener(_projectChanged);
+    _drafts?.dispose();
     _model.dispose();
     super.dispose();
   }
@@ -1796,11 +1863,60 @@ class _ComposerPlaceState extends State<_ComposerPlace> {
   /// The project the composer would start in now, as its chip names it.
   String get _project => _model.choices['Project'] ?? widget.project;
 
+  /// The project whose drafts are loaded, which follows the Project chip.
+  String get _draftsProject => _model.choices['Project'] ?? widget.project;
+
+  /// Follows the Project chip: the drafts of the project the composer moved to
+  /// are what its menu lists.
+  void _projectChanged() {
+    if (widget.draftsFor == null) return;
+    if (_draftsProject == _draftsRoot) return;
+    setState(_buildDrafts);
+  }
+
+  /// Builds the drafts of the project the composer names now, and reads them,
+  /// so the menu offers what the bridge holds rather than what this build
+  /// remembered.
+  void _buildDrafts() {
+    final build = widget.draftsFor;
+    if (build == null) return;
+    final root = _draftsProject;
+    _drafts?.dispose();
+    final drafts = build(_model.host, root);
+    _drafts = drafts;
+    _draftsRoot = root;
+    unawaited(drafts.load());
+  }
+
+  /// Opens one draft the menu listed: its full state is read by id, so the
+  /// sheet shows the version the bridge holds rather than the summary the menu
+  /// was built from.
+  Future<void> _openDraft(DraftVersion version) async {
+    final drafts = _drafts;
+    if (drafts == null) return;
+    final root = _draftsRoot ?? widget.project;
+    final WorkingDraft draft;
+    try {
+      draft = await drafts.read(version.id);
+    } catch (_) {
+      // A draft that cannot be read is not opened: the menu said the bridge
+      // had it, and a sheet built from nothing would offer a second copy.
+      return;
+    }
+    if (!mounted) return;
+    widget.onOpenDraft?.call(_model.host, root, draft);
+  }
+
   @override
   Widget build(BuildContext context) => ProjectComposer(
     model: _model,
     project: widget.project,
     host: widget.host,
+    now: widget.now,
+    drafts: _drafts?.drafts ?? const [],
+    onOpenDraft: _drafts == null
+        ? null
+        : (draft) => unawaited(_openDraft(draft)),
     onStarted: (agentId) =>
         widget.onStarted?.call(_model.host, _project, agentId),
     onPlanned: (planner) =>

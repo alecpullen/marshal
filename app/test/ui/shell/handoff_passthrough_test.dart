@@ -76,6 +76,7 @@ void main() {
       String spec, {
       String? plannerID,
       PlannerSnapshot? snapshot,
+      WorkingDraft? draft,
     }) async {
       seen = (host, project, title);
       seenPlan = plan;

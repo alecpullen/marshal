@@ -6,6 +6,10 @@ import '../client/contract.g.dart';
 import '../client/transport.dart';
 import 'fleet_store.dart' show describeFailure;
 
+// A reopened draft is a wire draft: ui/ reads model/ and never client/, so the
+// two types a screen names are exported from here rather than imported there.
+export '../client/contract.g.dart' show WorkingDraft, WorkingDraftContent;
+
 // The routes are functions passed in, so their fields stay private: Dart has
 // no private named parameter.
 // ignore_for_file: prefer_initializing_formals
@@ -383,6 +387,11 @@ class DraftsModel extends ChangeNotifier {
     _timer = Timer(autosave, () => unawaited(saveNow()));
   }
 
+  /// Reads one draft's full state by id, which is what reopening a draft the
+  /// menu listed does: the list carries the name and the time, and the sheet
+  /// shows the version the bridge holds now.
+  Future<WorkingDraft> read(String id) => _read(id);
+
   /// Saves the queued content now. Closing the sheet calls this, so a draft is
   /// never lost to a timer that had not fired.
   Future<void> saveNow() async {
@@ -446,10 +455,15 @@ class DraftsModel extends ChangeNotifier {
   /// The conversion request id of one draft version. Minted once and reused, so
   /// a retry of the same version replays: a lost answer finishes the one
   /// handoff instead of reserving a second.
+  ///
+  /// A draft left `converting` is the same reviewed handoff already reserved —
+  /// its version moved, but nothing new was reviewed — so it keeps the request
+  /// that reserved it rather than naming a second one.
   String _conversionRequestID(WorkingDraft draft) {
-    if (_conversionVersion == draft.version && _conversionRequest != null) {
-      return _conversionRequest!;
-    }
+    final replay =
+        _conversionRequest != null &&
+        (_conversionVersion == draft.version || draft.state == 'converting');
+    if (replay) return _conversionRequest!;
     _conversionVersion = draft.version;
     _conversionRequest = _requestID();
     return _conversionRequest!;

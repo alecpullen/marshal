@@ -1,8 +1,11 @@
 import 'dart:async';
 
+import '../../model/drafts_model.dart';
 import '../../model/expected_checks.dart';
 import '../../model/handoff_model.dart';
+import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
+import 'draft_conflict.dart';
 
 /// Shows the handoff review (F6 decision 8) and returns the item it created,
 /// if approving created one.
@@ -18,10 +21,26 @@ Sheet handoffSheet(BuildContext context, HandoffModel model) => Sheet(
   title: 'Hand to the factory',
   actions: [
     _ApproveAction(model: model),
-    Btn('Cancel', onTap: () => Navigator.of(context).maybePop()),
+    _CheckAgainAction(model: model),
+    _CloseAction(model: model),
   ],
   child: HandoffForm(model: model),
 );
+
+/// Approves the review and closes it once there is something to open.
+///
+/// A refusal or an unknown outcome leaves the sheet where it is, so the person
+/// reads the bridge's reason rather than a closed sheet that said nothing. The
+/// last edit is written before the sheet goes: whoever opened the review
+/// disposes its store when the sheet is gone, and a store disposed before the
+/// flush lands would lose an edit.
+Future<void> _approveAndClose(BuildContext context, HandoffModel model) async {
+  final item = await model.approve();
+  final opened = item?.id ?? model.convertedItemID;
+  if (opened == null) return;
+  await model.flush();
+  if (context.mounted) Navigator.of(context).maybePop(opened);
+}
 
 /// The sheet's one primary action: creating the factory draft, disabled while
 /// the model says what stops it, and saying that in its tooltip.
@@ -44,16 +63,54 @@ class _ApproveAction extends StatelessWidget {
       'Create the factory draft',
       onTap: blocker != null
           ? null
-          : () async {
-              final item = await model.approve();
-              if (item != null && context.mounted) {
-                Navigator.of(context).maybePop(item.id);
-              }
-            },
+          : () => unawaited(_approveAndClose(context, model)),
     );
     if (blocker == null) return approve;
     return Tip(message: blocker, child: approve);
   }
+}
+
+/// Asking the bridge again after an outcome it could not establish.
+///
+/// The same draft version replays its conversion, so pressing this can never
+/// make a second item; it is offered only while the outcome is unknown.
+class _CheckAgainAction extends StatelessWidget {
+  const _CheckAgainAction({required this.model});
+
+  final HandoffModel model;
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: model,
+    builder: (context, _) => model.conversionOutcome == DraftConversion.uncertain
+        ? Btn(
+            'Check again',
+            onTap: () => unawaited(_approveAndClose(context, model)),
+          )
+        : const SizedBox.shrink(),
+  );
+}
+
+/// Leaving the review: "Keep as a draft" once the bridge holds one, and
+/// "Cancel" when nothing has been written.
+class _CloseAction extends StatelessWidget {
+  const _CloseAction({required this.model});
+
+  final HandoffModel model;
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: model,
+    builder: (context, _) => Btn(
+      model.keepsDraft && model.drafts?.draft != null
+          ? 'Keep as a draft'
+          : 'Cancel',
+      onTap: () async {
+        await model.flush();
+        if (context.mounted) Navigator.of(context).maybePop();
+      },
+    ),
+  );
 }
 
 /// The sheet's body: every field in order, the blockers, the consequence, and
@@ -99,8 +156,9 @@ class _HandoffFormState extends State<HandoffForm> {
 
   @override
   void dispose() {
-    // Closing the sheet saves what the autosave window had not yet written.
-    unawaited(widget.model.flush());
+    // The sheet flushes before it pops (see _HandoffSheetState._close), so the
+    // last edit is written while the store is still alive; nothing is written
+    // from here, where nobody could wait for it.
     widget.model.removeListener(_changed);
     for (final controller in _controllers.values) {
       controller.dispose();
@@ -134,8 +192,26 @@ class _HandoffFormState extends State<HandoffForm> {
         ),
         const SizedBox(height: Space.s4),
         Text(_planSummary(model), style: e.small.tint(e.muted)),
+        if (model.keepsDraft && model.drafts != null) ...[
+          const SizedBox(height: Space.s8),
+          // Where the draft stands: whether another device sees this text, and
+          // that a review which is never approved is still kept.
+          DraftPersistenceLine(drafts: model.drafts!),
+        ],
         const SizedBox(height: Space.s16),
         _evidence(context, model),
+        if (model.keepsDraft && model.drafts != null) ...[
+          const SizedBox(height: Space.s16),
+          // A save the bridge refused: both versions, and the choice between
+          // them. Taking theirs replaces the form with what the bridge holds.
+          DraftConflictBar(
+            drafts: model.drafts!,
+            onDecision: () {
+              final content = model.drafts!.draft?.content;
+              if (content != null) model.restore(content);
+            },
+          ),
+        ],
         const SizedBox(height: Space.s16),
         Box.flush(
           child: Column(
@@ -163,6 +239,10 @@ class _HandoffFormState extends State<HandoffForm> {
         if (model.failure != null) ...[
           const SizedBox(height: Space.s8),
           Text(model.failure!, style: e.small.tint(e.err)),
+        ],
+        if (model.keepsDraft && model.drafts?.draft != null) ...[
+          const SizedBox(height: Space.s12),
+          _DiscardDraft(model: model),
         ],
       ],
     );
@@ -522,5 +602,49 @@ class _HandoffFormState extends State<HandoffForm> {
     ).allMatches(text).length;
     if (tasks == 0) return 'A plan without numbered tasks';
     return '$tasks ${tasks == 1 ? 'task' : 'tasks'}';
+  }
+}
+
+/// Deleting the draft behind the review, which confirms in place and names
+/// what it costs (design-system.md §9: a destructive action is plain, and its
+/// confirmation says what will be lost).
+///
+/// It is only drawn once the bridge holds a draft: before the first autosave
+/// there is nothing to discard, and cancelling leaves nothing behind.
+class _DiscardDraft extends StatefulWidget {
+  const _DiscardDraft({required this.model});
+
+  final HandoffModel model;
+
+  @override
+  State<_DiscardDraft> createState() => _DiscardDraftState();
+}
+
+class _DiscardDraftState extends State<_DiscardDraft> {
+  bool _confirming = false;
+
+  Future<void> _discard() async {
+    await widget.model.drafts?.delete();
+    if (!mounted) return;
+    await widget.model.flush();
+    if (!mounted) return;
+    Navigator.of(context).maybePop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_confirming) {
+      return Btn(
+        'Discard draft',
+        onTap: () => setState(() => _confirming = true),
+      );
+    }
+    return ConfirmAction(
+      question: 'Discard this draft?',
+      loss: 'The plan and its settings are deleted from the bridge.',
+      confirmLabel: 'Discard draft',
+      onConfirm: () => unawaited(_discard()),
+      onCancel: () => setState(() => _confirming = false),
+    );
   }
 }

@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/transport.dart';
+import 'package:marshal_app/src/model/drafts_model.dart';
 import 'package:marshal_app/src/model/expected_checks.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
@@ -111,6 +113,8 @@ HandoffModel _handoff({
   HandoffChoices choices = _choices,
   String plan = '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
   Future<FactoryItem> Function(FactoryCreate draft)? create,
+  DraftsModel? drafts,
+  WorkingDraftContent? restoring,
   PlannerSnapshot? snapshot,
   String? plannerID,
   Future<FactoryItem> Function(
@@ -126,6 +130,8 @@ HandoffModel _handoff({
   plan: plan,
   spec: 'Ship the work item thread.',
   choices: choices,
+  drafts: drafts,
+  restoring: restoring,
   reviewedSnapshot: snapshot,
   plannerID: plannerID,
   handoffSnapshot: handoffSnapshot,
@@ -754,4 +760,320 @@ void main() {
       );
     },
   );
+
+  group('the review is a working draft', () {
+    testWidgets('a work item is saved after the first edit', (tester) async {
+      final store = _DraftStore();
+      final model = _handoff(
+        defaults: const ProjectDefaults(repoID: 'repo-1', expectedChecks: _checks),
+        drafts: store.model(autosave: const Duration(milliseconds: 10)),
+      );
+      addTearDown(model.dispose);
+      await tester.pumpWidget(_sheet(model));
+      await tester.pump();
+
+      // Nothing was written while the review was only open.
+      expect(store.creates, isEmpty);
+      expect(find.text('Only in this editor'), findsOneWidget);
+
+      model.set(HandoffField.rounds, 6);
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.pumpAndSettle();
+
+      // The first edit is what makes a draft: the bridge holds the choice the
+      // sheet shows, and the line says so.
+      expect(store.creates, hasLength(1));
+      expect(store.creates.single.content.maxRoundsOverride, '6');
+      expect(find.text('Saved to the bridge'), findsOneWidget);
+      expect(find.text('Keep as a draft'), findsOneWidget);
+    });
+
+    testWidgets('cancelling an untouched review leaves no draft', (
+      tester,
+    ) async {
+      final store = _DraftStore();
+      final popped = <String?>[];
+      final model = _handoff(
+        defaults: const ProjectDefaults(repoID: 'repo-1', expectedChecks: _checks),
+        drafts: store.adopted(),
+      );
+      addTearDown(model.dispose);
+      await _pumpWithRoute(tester, model, popped);
+
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      // Opening the sheet and changing one's mind writes nothing: there is no
+      // draft to leave behind.
+      expect(store.creates, isEmpty);
+      expect(popped, [null]);
+    });
+
+    testWidgets('a draft reopens with its fields', (tester) async {
+      // What the review saved is what it shows: the branch and the round
+      // allowance the person chose, and the checks they typed.
+      final content = WorkingDraftContent.fromJson({
+        'title': 'Work item thread',
+        'plan': '## Task 1\nRead the item.\n',
+        'spec': '',
+        'repoId': 'repo-1',
+        'targetBranchOverride': 'release',
+        'workspaceOverride': '',
+        'implementerOverride': 'single',
+        'reviewerOverride': 'single',
+        'reviewerInstructions': '',
+        'maxRoundsOverride': '6',
+        'ciPollOverride': '',
+        'ciWaitOverride': '',
+        'checksMode': 'none',
+        'expectedChecksText': '',
+        'native': true,
+        'nativeChosen': true,
+        'implementerAuto': false,
+        'noRequiredCiAcknowledged': true,
+      });
+      final model = _handoff(
+        defaults: const ProjectDefaults(repoID: 'repo-1', maxRounds: 3),
+        restoring: content,
+      );
+      addTearDown(model.dispose);
+
+      expect(model.valueOf(HandoffField.branch), 'release');
+      expect(model.valueOf(HandoffField.rounds), 6);
+      expect(model.noRequiredCIAcknowledged, isTrue);
+
+      await tester.pumpWidget(_sheet(model));
+      await tester.pump();
+
+      // The field shows the branch the draft stored, in the row the sheet
+      // draws it in.
+      expect(
+        find.descendant(
+          of: _row(HandoffField.branch),
+          matching: find.text('release'),
+        ),
+        findsOneWidget,
+      );
+      // An acknowledged draft reopens acknowledged: the checks field says the
+      // work needs none, and offers to take that back.
+      expect(find.text('Withdraw the acknowledgement'), findsOneWidget);
+    });
+
+    testWidgets('discarding confirms, then deletes', (tester) async {
+      final store = _DraftStore(held: true);
+      final popped = <String?>[];
+      final model = _handoff(
+        defaults: const ProjectDefaults(repoID: 'repo-1', expectedChecks: _checks),
+        drafts: store.adopted(),
+      );
+      addTearDown(model.dispose);
+      await _pumpWithRoute(tester, model, popped);
+
+      final discard = find.text('Discard draft');
+      await tester.ensureVisible(discard);
+      await tester.pumpAndSettle();
+      await tester.tap(discard);
+      await tester.pumpAndSettle();
+
+      // The confirmation names what will be lost before anything is deleted.
+      expect(find.text('Discard this draft?'), findsOneWidget);
+      expect(
+        find.text('The plan and its settings are deleted from the bridge.'),
+        findsOneWidget,
+      );
+      expect(store.deletes, isEmpty);
+
+      final confirm = find.widgetWithText(Btn, 'Discard draft').last;
+      await tester.ensureVisible(confirm);
+      await tester.pumpAndSettle();
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+
+      expect(store.deletes, ['d-1']);
+      expect(popped, [null]);
+    });
+
+    testWidgets('approving a draft opens its item', (tester) async {
+      final store = _DraftStore(held: true);
+      final popped = <String?>[];
+      final model = _handoff(
+        defaults: const ProjectDefaults(repoID: 'repo-1', expectedChecks: _checks),
+        drafts: store.adopted(),
+      );
+      addTearDown(model.dispose);
+      await _pumpWithRoute(tester, model, popped);
+
+      await tester.tap(_action);
+      await tester.pumpAndSettle();
+
+      // The draft is converted, not posted beside: the sheet closes on the
+      // item the conversion named.
+      expect(store.converts, hasLength(1));
+      expect(store.posts, isEmpty);
+      expect(popped, ['item-9']);
+    });
+
+    testWidgets('an uncertain conversion offers check again', (tester) async {
+      final store = _DraftStore(held: true, outcome: DraftConversion.uncertain);
+      final popped = <String?>[];
+      final model = _handoff(
+        defaults: const ProjectDefaults(repoID: 'repo-1', expectedChecks: _checks),
+        drafts: store.adopted(),
+      );
+      addTearDown(model.dispose);
+      await _pumpWithRoute(tester, model, popped);
+
+      await tester.tap(_action);
+      await tester.pumpAndSettle();
+
+      // The outcome is unknown, so the sheet stays, says so, and offers to ask
+      // again — which replays the same conversion rather than starting another.
+      expect(popped, isEmpty);
+      expect(find.textContaining('has not said whether'), findsOneWidget);
+      expect(find.text('Check again'), findsOneWidget);
+
+      await tester.tap(find.text('Check again'));
+      await tester.pumpAndSettle();
+      expect(store.converts, hasLength(2));
+      expect(
+        store.converts.last.requestID,
+        store.converts.first.requestID,
+        reason: 'the same draft version replays its request',
+      );
+    });
+  });
+}
+
+/// A drafts store that records every write and holds one editing draft, so the
+/// sheet can be driven without a bridge.
+class _DraftStore {
+  _DraftStore({bool held = false, this.outcome = DraftConversion.converted})
+    : _held = held
+        ? WorkingDraft(
+            id: 'd-1',
+            projectRoot: '/home/u/marshal',
+            version: 2,
+            state: 'editing',
+            content: WorkingDraftContent.fromJson(const {
+              'title': 'Work item thread',
+              'plan': '## Task 1\nRead the item.\n',
+              'spec': '',
+              'repoId': 'repo-1',
+              'targetBranchOverride': '',
+              'workspaceOverride': '',
+              'implementerOverride': '',
+              'reviewerOverride': '',
+              'reviewerInstructions': '',
+              'maxRoundsOverride': '',
+              'ciPollOverride': '',
+              'ciWaitOverride': '',
+              'checksMode': 'inherit',
+              'expectedChecksText': '',
+              'native': true,
+              'nativeChosen': true,
+              'implementerAuto': true,
+              'noRequiredCiAcknowledged': false,
+            }),
+            updatedAt: '2026-11-17T04:00:00Z',
+          )
+        : null;
+
+  final DraftConversion outcome;
+  final creates = <WorkingDraftCreateRequest>[];
+  final deletes = <String>[];
+  final converts = <WorkingDraftConvertRequest>[];
+  final posts = <FactoryCreate>[];
+  WorkingDraft? _held;
+
+  DraftsModel model({Duration autosave = const Duration(seconds: 30)}) =>
+      DraftsModel(
+        projectRoot: '/home/u/marshal',
+        autosave: autosave,
+        create: (request) async {
+          creates.add(request);
+          _held = WorkingDraft(
+            id: 'd-1',
+            projectRoot: request.projectRoot,
+            version: 1,
+            state: 'editing',
+            content: request.content,
+            updatedAt: '2026-11-17T04:00:00Z',
+          );
+          return _held!;
+        },
+        save: (id, request) async {
+          _held = WorkingDraft(
+            id: id,
+            projectRoot: _held?.projectRoot ?? '/home/u/marshal',
+            version: (_held?.version ?? 1) + 1,
+            state: 'editing',
+            content: request.content,
+            updatedAt: '2026-11-17T04:00:00Z',
+          );
+          return _held!;
+        },
+        read: (id) async => _held!,
+        list: (root) async => [?_held],
+        remove: (id, request) async => deletes.add(id),
+        convert: (id, request) async {
+          converts.add(request);
+          final held = _held!;
+          if (outcome == DraftConversion.uncertain) {
+            _held = WorkingDraft(
+              id: id,
+              projectRoot: held.projectRoot,
+              version: held.version + 1,
+              state: 'converting',
+              content: held.content,
+              updatedAt: held.updatedAt,
+            );
+            throw BridgeFailure(409, 'conflict');
+          }
+          _held = WorkingDraft(
+            id: id,
+            projectRoot: held.projectRoot,
+            version: held.version + 2,
+            state: 'converted',
+            content: held.content,
+            updatedAt: held.updatedAt,
+            factoryItemID: 'item-9',
+          );
+          return WorkingDraftConversion(draft: _held!, item: null);
+        },
+      );
+
+  /// The review's drafts model with its draft already adopted, which is what
+  /// reopening one from the composer's menu does.
+  DraftsModel adopted({Duration autosave = const Duration(seconds: 30)}) {
+    final model = this.model(autosave: autosave);
+    final held = _held;
+    if (held != null) model.adopt(held);
+    return model;
+  }
+}
+
+/// Pumps the sheet on a route of its own, so a test can read what the sheet
+/// answered as it closed.
+Future<void> _pumpWithRoute(
+  WidgetTester tester,
+  HandoffModel model,
+  List<String?> popped,
+) async {
+  await tester.pumpWidget(
+    EmberApp(
+      brightness: Brightness.light,
+      home: Builder(
+        builder: (context) => Btn(
+          'Open the review',
+          onTap: () async {
+            final answer = await showHandoffSheet(context, model);
+            popped.add(answer);
+          },
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Open the review'));
+  await tester.pumpAndSettle();
 }

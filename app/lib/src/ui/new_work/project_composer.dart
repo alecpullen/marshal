@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../model/age.dart';
 import '../../model/drafts_model.dart';
 import '../../model/nav_model.dart' show projectName;
 import '../../model/new_work_model.dart';
@@ -25,6 +26,7 @@ class ProjectComposer extends StatefulWidget {
     required this.host,
     this.drafts = const [],
     this.onOpenDraft,
+    this.now,
     this.onStarted,
     this.onPlanned,
     this.onWorkItem,
@@ -42,6 +44,10 @@ class ProjectComposer extends StatefulWidget {
   /// from Options rather than retyped.
   final List<DraftVersion> drafts;
   final void Function(DraftVersion draft)? onOpenDraft;
+
+  /// The clock a draft's saved time is read against. Null reads the device
+  /// clock, which is what the app does outside a test.
+  final DateTime? now;
 
   /// What Send started: the agent, a planner, or — for a work item — the
   /// prompt the handoff review is opened with.
@@ -305,7 +311,12 @@ class _ProjectComposerState extends State<ProjectComposer> {
                 draft.title.trim().isEmpty
                     ? 'Untitled work'
                     : draft.title.trim(),
-                'Open version ${draft.version ?? 'unsaved'}',
+                // Where the draft stands, in the same words the sheet uses: a
+                // draft whose conversion the bridge has not finished says so
+                // rather than offering the time it was last saved.
+                draft.state == 'converting'
+                    ? 'Converting'
+                    : _savedWords(draft),
                 onSelect: () => widget.onOpenDraft?.call(draft),
               ),
           ], empty: 'No unfinished drafts'),
@@ -324,6 +335,15 @@ class _ProjectComposerState extends State<ProjectComposer> {
 
   /// One of the lists that fill the prompt, as a button that opens it. A list
   /// with nothing in it opens one line saying which kind of empty it is.
+  /// "Saved 4m", from the draft's own timestamp: a menu entry says how long
+  /// ago the bridge wrote it. A stamp this build cannot read says only that it
+  /// was saved, never a time it made up.
+  String _savedWords(DraftVersion draft) {
+    final at = DateTime.tryParse(draft.updatedAt);
+    if (at == null) return 'Saved';
+    return 'Saved ${relativeAge(at, widget.now ?? DateTime.now())}';
+  }
+
   Widget _fillMenu(
     String label,
     List<MenuChoice> choices, {

@@ -20,7 +20,10 @@ document disagree, this document wins; F0 brings the code into line.
    way to show status. A second way needs a reason written here.
 2. **Borders group, fill marks state.** Panels and chrome are separated by a
    one-pixel border. A background fill appears only for selection, hover,
-   code, and a changed diff line. Never tint a panel, a header or a bar.
+   code, a changed diff line, or `surface` and `card` elevation fills **only**
+   through the kit's `Surface` component (`SurfaceLevel.surface` for structural
+   chrome and bays; `SurfaceLevel.card` for selectable cards and DAG nodes).
+   Never draw ad-hoc tinted headers or arbitrary fills in screens.
 3. **Colour means status.** Amber needs you, green passed, red failed, coral
    is the action. Nothing is coloured to decorate or to tell categories
    apart. Roles and kinds are named in words and icons.
@@ -38,16 +41,19 @@ other file contains a colour value.
 
 | Token | Dark | Light | Use |
 |---|---|---|---|
-| `bg` | `#151414` | `#FBF8F4` | Every surface. There is one background |
-| `border` | `#2B2928` | `#E5DDD3` | Every border and hairline |
-| `fg` | `#ECE7E1` | `#2A2420` | Text; the running state; neutral data marks |
-| `muted` | `#9E9790` | `#75695F` | Secondary text |
-| `faint` | `#6A645F` | `#8A7E73` | Decoration only: chevrons, placeholders, pending marks |
-| `accent` | `#F0865E` | `#BF4A22` | Primary action, selection, the current tab |
+| `bg` | `#0C0D10` | `#F7F4EE` | Ground canvas (DAG floor, app root) |
+| `surface` | `#12141A` | `#EFEBE3` | Structural chrome: icon rail, telemetry bar, pipeline bays, inspector drawer, worker rack |
+| `card` | `#181B23` | `#FFFFFF` | Selectable objects: work-order cards, DAG nodes, rack slots |
+| `border` | `#262B36` | `#DDD6CA` | Every 1px border and hairline |
+| `fg` | `#ECE9E4` | `#1E1B18` | Primary text and neutral data marks |
+| `muted` | `#9EA4B0` | `#5C544C` | Secondary text, labels, metadata |
+| `faint` | `#757C8C` | `#756C63` | Decoration only: chevrons, placeholders, pending marks, idle dots |
+| `accent` | `#F0865E` | `#AD3D17` | Primary action, selection border/ring, active rail item, TUI handoff affordance |
 | `onAccent` | `#1B0F0A` | `#FFFFFF` | Text and icons on `accent` |
-| `ok` | `#6FBF8E` | `#2C7A52` | Passed, ready, done |
-| `warn` | `#E2B04A` | `#8F6300` | Needs you |
-| `err` | `#E0606E` | `#B8324A` | Failed, blocked, destructive |
+| `active` | `#4CC3F7` | `#036399` | Running conduits, active worker pulse, live progress bar |
+| `ok` | `#63C794` | `#1E6B45` | Verified, passed, ready to ship |
+| `warn` | `#E8B64F` | `#805200` | Needs decision, egress gate, paused on human |
+| `err` | `#EB6B7A` | `#AD2840` | Failed check, stalled repair, unreachable host |
 
 Derived, defined once in `tokens.dart` and nowhere else:
 
@@ -60,6 +66,9 @@ Derived, defined once in `tokens.dart` and nowhere else:
 | `diffAdded` | `ok` at 12% | An added line |
 | `attention` | `warn` at 55% | The border of something that needs you |
 | `failing` | `err` at 55% | The border of something that failed |
+| `activeBorder` | `active` at 45% | Border of a running DAG node or active conduit |
+| `okBorder` | `ok` at 45% | Border of a verified DAG node or ready-to-ship banner |
+| `canvasDot` | `fg` at 7% dark, 10% light | Subtle dot-grid background inside `DagCanvas` only |
 | `scrim` | black at 45% dark, 30% light | What a sheet dims behind it |
 | `none` | fully transparent | An absent underline. Not a colour, the lack of one (added in F0) |
 
@@ -72,26 +81,27 @@ eight.
 
 | ANSI | Token | Dark | Light |
 |---|---|---|---|
-| black | `faint` | `#6A645F` | `#8A7E73` |
-| red | `err` | `#E0606E` | `#B8324A` |
-| green | `ok` | `#6FBF8E` | `#2C7A52` |
-| yellow | `warn` | `#E2B04A` | `#8F6300` |
-| white | `fg` | `#ECE7E1` | `#2A2420` |
-| blue | `termBlue` | `#7AA6DA` | `#2F6294` |
-| magenta | `termMagenta` | `#C49ADB` | `#7E4A9E` |
-| cyan | `termCyan` | `#6FBFC4` | `#1F6F75` |
+| black | `faint` | `#757C8C` | `#756C63` |
+| red | `err` | `#EB6B7A` | `#AD2840` |
+| green | `ok` | `#63C794` | `#1E6B45` |
+| yellow | `warn` | `#E8B64F` | `#805200` |
+| white | `fg` | `#ECE9E4` | `#1E1B18` |
+| blue | `termBlue` | `#7AA6DA` | `#2A5A8A` |
+| magenta | `termMagenta` | `#C49ADB` | `#764496` |
+| cyan | `termCyan` | `#6FBFC4` | `#1C666B` |
 
-Each of the three new tokens meets 4.5:1 on `bg` in its theme. They must not
+Each of the three new tokens meets 4.5:1 on `bg`, `surface`, and `card` in its theme. They must not
 be used for anything else: no status, no accent, no chart. A rule in
 `design_rules_test.dart` fails on a reference outside `tokens.dart` and
 `terminal_view.dart`.
 
 Rules:
 
-- `fg`, `muted`, `accent`, `ok`, `warn` and `err` meet 4.5:1 on `bg` in both
-  themes. `faint` meets 3:1 and so **never carries information by itself**:
-  anything a user must read is `muted` or `fg`.
-- Running is `fg` with the pulse. It has no colour of its own.
+- `fg`, `muted`, `accent`, `active`, `ok`, `warn`, `err`, `termBlue`,
+  `termMagenta`, and `termCyan` meet `>= 4.5:1` on `bg`, `surface`, and `card`
+  in both themes. `faint` meets `>= 3:1` on all three surfaces and so **never
+  carries information by itself**: anything a user must read is `muted` or `fg`.
+- Running is `active` with the pulse and the word `Running`.
 - There are no role colours, no category colours and no gradients.
 - Light and dark follow the system unless the user chooses one. Every
   screen works in both; neither is the afterthought.
@@ -153,7 +163,12 @@ Rules:
 | Layout | Value |
 |---|---|
 | Sidebar | 252 wide |
+| Rail | 52 wide |
+| Telemetry bar | 48 tall |
+| DAG node | 200 × 84 |
+| Worker rack | 96 tall |
 | Inspector | 400 wide docked |
+| Floor inspector | 360 wide docked |
 | Reading column | 760 maximum |
 | Page | 1180 maximum; 860 for a single list |
 | Page padding | 24 sides, 20 top |
@@ -210,6 +225,14 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `Menu` | A popover of choices | Each item is a name and one line of explanation |
 | `Sheet` | A dialog or bottom sheet; it dims what is behind it with `scrim` | One per screen at most |
 | `Composer` | The field a thread is driven from | The draft, the mode and model chips, Stop while running, Send or Steer; the mode chip is left out while the mode is not known, as the model chip is when no model is named. A read-only session is one line saying why |
+| `Surface` | An elevated surface container (`SurfaceLevel.bg`, `surface`, `card`) | Only container permitted to carry surface fill; optional border and tone (`plain`, `selected`, `active`, `ok`, `attention`, `failing`) |
+| `Rail` | A 52px desktop vertical icon navigation rail | `RailItem` icons carry required tooltips, an active accent bar, an optional count badge, and a trailing footer slot |
+| `TelemetryBar` | A 48px Factory Floor header bar | Title, optional subtitle, host status chips, optional spend `Meter`, filter chip slot, and single primary action button |
+| `PipelineBay` | A numbered assembly-line station column | Ordinal, label, count, `SurfaceLevel.surface`, vertical stack of children, and empty placeholder |
+| `OrderCard` | A selectable work-order card | `SurfaceLevel.card`, accent selection border, code/project mono header, status `Dot`, title, `Segments` progress strip, and footer facts |
+| `DagCanvas` | An interactive layered DAG on the `canvasDot` grid | Cubic Bezier status conduits and clickable node cards; fits columns on wide/medium and stacks vertically on narrow with no horizontal scroll |
+| `WorkerRack` | A horizontal strip of live worker slot tiles | Shows host, role, status `Dot`, task detail, and tap callback across wrapped cards |
+| `TuiAttachBtn` | A standardized `Open in TUI` handoff button | Required tooltip naming the exact `marshal attach …` command |
 
 Added in F2: `NavRow`, the sidebar's row (an icon or a disclosure chevron, a
 label, an optional count; the selected row is filled and its icon is
@@ -222,19 +245,24 @@ sidebar's rows are its sections, in the design's order under a `Back` row
 (F7 decision 7): a section is a place, so its row is filled while that section
 is open, and the page beside the sidebar draws the open section alone.
 
-### Navigation (added for the agent-first Studio)
+### Navigation (updated for Factory Floor)
 
-The sidebar has two tiers.
+Desktop (`width >= Layout.narrow`) uses the **Slim Icon Rail** (`Rail`,
+`Layout.rail` = 52px) as its primary chrome, except when **Settings** is open
+(Settings keeps its section-list `Sidebar` so its ten sections remain one
+click apart under a `Back` row). **Factory floor** (`/floor`, and `/`
+resolves to it) is the default home place. The rail holds **Factory floor**,
+**Needs you** (with its live ask count), **Pull requests** (with its ready
+count), **Automations**, **Library**, **Settings**, and a trailing **Open
+Fleet in TUI** shortcut (`marshal fleet`) at the foot.
 
-**Primary navigation** is **Marshal** and the three fleet screens: Marshal,
-Overview, **Needs you** and Pull requests, in that order. They sit above the
-project tree in the desktop sidebar and in the narrow layout's navigation
-panel, so each is one action away at every width; the narrow layout also keeps
-its app-bar button to Needs you. Needs you is the name of the place the code
-still calls the inbox: its kind, the `#inbox` route, the `/inbox` link and
-`Place.inbox()` are unchanged, so a link written before the rename opens Needs
-you. The search matches the words on a row, so it finds Needs you and no longer
-finds the old word.
+Below `Layout.narrow`, the rail collapses to a compact top app bar with a
+drawer toggle opening the `Sidebar` panel, **New**, and **Needs you** one tap
+away. The `Sidebar` and `nav_model.dart` preserve two tiers (`Factory floor`,
+`Marshal`, `Overview`, `Needs you`, `Pull requests` above the project tree;
+`Automations`, `Library`, and `Settings` at its foot), and every legacy deep
+link (`/overview`, `/inbox`, `/pulls`, `/project/...`, `/conversation/...`,
+`/thread/...`, `/marshal/...`) continues to resolve.
 
 Marshal is the agent-first Studio's own conversation (task 5): a host-local
 coordinated task whose links name the task (`/marshal/<host>/<task>`) and whose
@@ -244,12 +272,6 @@ the composer, shows the read-only attention result as rows that open the ask or
 review at its own host and project, and never says "nothing needs you" over a
 source it could not read; the transcript and composer are the thread's, not a
 second pair.
-
-**Secondary navigation** is everything else: Automations, Library and Settings
-at the foot of the sidebar, and the boards and management views reached from
-the project rows and their own links. A management view never takes a primary
-slot. One above the tree would push the fleet screens out of sight, and the
-queue they show is what the operator opens Studio to answer.
 
 Renaming a place is a change to this document and to the label the model
 gives it (`nav_model.dart`), never a second spelling in a screen: every row,
@@ -348,7 +370,7 @@ Five statuses, used for threads, agents, checks and pull requests alike:
 | Status | Colour | Shape | Word |
 |---|---|---|---|
 | Needs you | `warn` | filled dot | Needs you |
-| Running | `fg`, pulsing | filled dot | Running |
+| Running | `active`, pulsing | filled dot | Running |
 | Ready | `ok` | filled dot or check | Ready |
 | Failed | `err` | filled dot or cross | Failed |
 | Idle | `faint` | hollow dot | Idle |

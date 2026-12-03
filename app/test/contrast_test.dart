@@ -15,19 +15,22 @@ void main() {
     // Token | Dark | Light, copied from the document's table. Changing a
     // value means changing the document and this table together.
     const table = {
-      'bg': (0xFF151414, 0xFFFBF8F4),
-      'border': (0xFF2B2928, 0xFFE5DDD3),
-      'fg': (0xFFECE7E1, 0xFF2A2420),
-      'muted': (0xFF9E9790, 0xFF75695F),
-      'faint': (0xFF6A645F, 0xFF8A7E73),
-      'accent': (0xFFF0865E, 0xFFBF4A22),
+      'bg': (0xFF0C0D10, 0xFFF7F4EE),
+      'surface': (0xFF12141A, 0xFFEFEBE3),
+      'card': (0xFF181B23, 0xFFFFFFFF),
+      'border': (0xFF262B36, 0xFFDDD6CA),
+      'fg': (0xFFECE9E4, 0xFF1E1B18),
+      'muted': (0xFF9EA4B0, 0xFF5C544C),
+      'faint': (0xFF757C8C, 0xFF756C63),
+      'accent': (0xFFF0865E, 0xFFAD3D17),
       'onAccent': (0xFF1B0F0A, 0xFFFFFFFF),
-      'ok': (0xFF6FBF8E, 0xFF2C7A52),
-      'warn': (0xFFE2B04A, 0xFF8F6300),
-      'err': (0xFFE0606E, 0xFFB8324A),
-      'termBlue': (0xFF7AA6DA, 0xFF2F6294),
-      'termMagenta': (0xFFC49ADB, 0xFF7E4A9E),
-      'termCyan': (0xFF6FBFC4, 0xFF1F6F75),
+      'active': (0xFF4CC3F7, 0xFF036399),
+      'ok': (0xFF63C794, 0xFF1E6B45),
+      'warn': (0xFFE8B64F, 0xFF805200),
+      'err': (0xFFEB6B7A, 0xFFAD2840),
+      'termBlue': (0xFF7AA6DA, 0xFF2A5A8A),
+      'termMagenta': (0xFFC49ADB, 0xFF764496),
+      'termCyan': (0xFF6FBFC4, 0xFF1C666B),
     };
 
     for (final MapEntry(key: name, value: (dark, light)) in table.entries) {
@@ -47,43 +50,51 @@ void main() {
         _alpha(e.diffAdded, e.ok, 0.12);
         _alpha(e.attention, e.warn, 0.55);
         _alpha(e.failing, e.err, 0.55);
+        _alpha(e.activeBorder, e.active, 0.45);
+        _alpha(e.okBorder, e.ok, 0.45);
+        _alpha(e.canvasDot, e.fg, dark ? 0.07 : 0.10);
         _alpha(e.scrim, const Color(0xFF000000), dark ? 0.45 : 0.30);
       }
     });
   });
 
-  group('contrast on bg meets §2 in both themes', () {
+  group('contrast on bg, surface, and card meets §2 in both themes', () {
     for (final MapEntry(key: theme, value: e) in themes.entries) {
-      // §2: these meet 4.5:1 on bg.
-      for (final name in [
-        'fg',
-        'muted',
-        'accent',
-        'ok',
-        'warn',
-        'err',
-        'termBlue',
-        'termMagenta',
-        'termCyan',
-      ]) {
-        test('$theme $name on bg is at least 4.5:1', () {
-          final ratio = contrast(_palette(e)[name]!, e.bg);
+      final palette = _palette(e);
+      for (final surfaceName in ['bg', 'surface', 'card']) {
+        final surface = palette[surfaceName]!;
+        // §2: these meet 4.5:1 on bg, surface, and card.
+        for (final name in [
+          'fg',
+          'muted',
+          'accent',
+          'active',
+          'ok',
+          'warn',
+          'err',
+          'termBlue',
+          'termMagenta',
+          'termCyan',
+        ]) {
+          test('$theme $name on $surfaceName is at least 4.5:1', () {
+            final ratio = contrast(palette[name]!, surface);
+            expect(
+              ratio,
+              greaterThanOrEqualTo(4.5),
+              reason: '$name is ${ratio.toStringAsFixed(2)}:1 on $surfaceName',
+            );
+          });
+        }
+        // §2: faint meets 3:1 and so never carries information alone.
+        test('$theme faint on $surfaceName is at least 3:1', () {
+          final ratio = contrast(e.faint, surface);
           expect(
             ratio,
-            greaterThanOrEqualTo(4.5),
-            reason: '$name is ${ratio.toStringAsFixed(2)}:1 on bg',
+            greaterThanOrEqualTo(3.0),
+            reason: 'faint is ${ratio.toStringAsFixed(2)}:1 on $surfaceName',
           );
         });
       }
-      // §2: faint meets 3:1 and so never carries information alone.
-      test('$theme faint on bg is at least 3:1', () {
-        final ratio = contrast(e.faint, e.bg);
-        expect(
-          ratio,
-          greaterThanOrEqualTo(3.0),
-          reason: 'faint is ${ratio.toStringAsFixed(2)}:1 on bg',
-        );
-      });
       // onAccent is "text and icons on accent": a primary button's label.
       test('$theme onAccent on accent is at least 4.5:1', () {
         final ratio = contrast(e.onAccent, e.accent);
@@ -108,12 +119,15 @@ void main() {
 
 Map<String, Color> _palette(Ember e) => {
   'bg': e.bg,
+  'surface': e.surface,
+  'card': e.card,
   'border': e.border,
   'fg': e.fg,
   'muted': e.muted,
   'faint': e.faint,
   'accent': e.accent,
   'onAccent': e.onAccent,
+  'active': e.active,
   'ok': e.ok,
   'warn': e.warn,
   'err': e.err,

@@ -28,7 +28,7 @@ void main() {
       CheckState.running.icon,
       CheckState.pending.icon,
     ]);
-    expect(icons.map((i) => i.color), [e.ok, e.err, e.fg, e.border]);
+    expect(icons.map((i) => i.color), [e.ok, e.err, e.active, e.border]);
 
     final tops = [
       for (final check in checks) tester.getTopLeft(find.text(check.name)).dy,

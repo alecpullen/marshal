@@ -29,12 +29,15 @@ final class Ember {
   const Ember._({
     required this.brightness,
     required this.bg,
+    required this.surface,
+    required this.card,
     required this.border,
     required this.fg,
     required this.muted,
     required this.faint,
     required this.accent,
     required this.onAccent,
+    required this.active,
     required this.ok,
     required this.warn,
     required this.err,
@@ -45,16 +48,19 @@ final class Ember {
 
   static const dark = Ember._(
     brightness: Brightness.dark,
-    bg: Color(0xFF151414),
-    border: Color(0xFF2B2928),
-    fg: Color(0xFFECE7E1),
-    muted: Color(0xFF9E9790),
-    faint: Color(0xFF6A645F),
+    bg: Color(0xFF0C0D10),
+    surface: Color(0xFF12141A),
+    card: Color(0xFF181B23),
+    border: Color(0xFF262B36),
+    fg: Color(0xFFECE9E4),
+    muted: Color(0xFF9EA4B0),
+    faint: Color(0xFF757C8C),
     accent: Color(0xFFF0865E),
     onAccent: Color(0xFF1B0F0A),
-    ok: Color(0xFF6FBF8E),
-    warn: Color(0xFFE2B04A),
-    err: Color(0xFFE0606E),
+    active: Color(0xFF4CC3F7),
+    ok: Color(0xFF63C794),
+    warn: Color(0xFFE8B64F),
+    err: Color(0xFFEB6B7A),
     termBlue: Color(0xFF7AA6DA),
     termMagenta: Color(0xFFC49ADB),
     termCyan: Color(0xFF6FBFC4),
@@ -62,19 +68,22 @@ final class Ember {
 
   static const light = Ember._(
     brightness: Brightness.light,
-    bg: Color(0xFFFBF8F4),
-    border: Color(0xFFE5DDD3),
-    fg: Color(0xFF2A2420),
-    muted: Color(0xFF75695F),
-    faint: Color(0xFF8A7E73),
-    accent: Color(0xFFBF4A22),
+    bg: Color(0xFFF7F4EE),
+    surface: Color(0xFFEFEBE3),
+    card: Color(0xFFFFFFFF),
+    border: Color(0xFFDDD6CA),
+    fg: Color(0xFF1E1B18),
+    muted: Color(0xFF5C544C),
+    faint: Color(0xFF756C63),
+    accent: Color(0xFFAD3D17),
     onAccent: Color(0xFFFFFFFF),
-    ok: Color(0xFF2C7A52),
-    warn: Color(0xFF8F6300),
-    err: Color(0xFFB8324A),
-    termBlue: Color(0xFF2F6294),
-    termMagenta: Color(0xFF7E4A9E),
-    termCyan: Color(0xFF1F6F75),
+    active: Color(0xFF036399),
+    ok: Color(0xFF1E6B45),
+    warn: Color(0xFF805200),
+    err: Color(0xFFAD2840),
+    termBlue: Color(0xFF2A5A8A),
+    termMagenta: Color(0xFF764496),
+    termCyan: Color(0xFF1C666B),
   );
 
   /// The tokens for [brightness].
@@ -100,13 +109,19 @@ final class Ember {
 
   // §2 — the palette.
 
-  /// Every surface. There is one background.
+  /// Ground canvas (DAG floor, app root).
   final Color bg;
+
+  /// Structural chrome: icon rail, telemetry bar, pipeline bays, inspector drawer, worker rack.
+  final Color surface;
+
+  /// Selectable objects: work-order cards, DAG nodes, rack slots.
+  final Color card;
 
   /// Every border and hairline.
   final Color border;
 
-  /// Text; the running state; neutral data marks.
+  /// Primary text and neutral data marks.
   final Color fg;
 
   /// Secondary text.
@@ -121,6 +136,9 @@ final class Ember {
 
   /// Text and icons on [accent].
   final Color onAccent;
+
+  /// Running conduits, active worker pulse, live progress bar.
+  final Color active;
 
   /// Passed, ready, done.
   final Color ok;
@@ -168,6 +186,15 @@ final class Ember {
 
   /// The border of something that failed.
   Color get failing => err.withValues(alpha: 0.55);
+
+  /// Border of a running DAG node or active conduit.
+  Color get activeBorder => active.withValues(alpha: 0.45);
+
+  /// Border of a verified DAG node or ready-to-ship banner.
+  Color get okBorder => ok.withValues(alpha: 0.45);
+
+  /// Subtle dot-grid mark inside DagCanvas only.
+  Color get canvasDot => fg.withValues(alpha: isDark ? 0.07 : 0.10);
 
   /// What a sheet draws over everything behind it: black at 45% in dark,
   /// 30% in light.
@@ -327,7 +354,7 @@ final class Ember {
       onSecondary: onAccent,
       error: err,
       onError: bg,
-      surface: bg,
+      surface: surface,
       onSurface: fg,
       outline: border,
       outlineVariant: border,
@@ -435,4 +462,20 @@ abstract final class Layout {
 
   /// Below this the inspector becomes a sheet.
   static const double medium = 1080;
+
+  /// Slim vertical icon rail on desktop.
+  static const double rail = 52;
+
+  /// Top Factory Floor telemetry bar height.
+  static const double telemetryBar = 48;
+
+  /// Fixed width and height of one DAG node card.
+  static const double dagNodeWidth = 200;
+  static const double dagNodeHeight = 84;
+
+  /// Bottom live worker rack strip height.
+  static const double rackHeight = 96;
+
+  /// Docked Factory Floor station inspector drawer width.
+  static const double inspectorFloor = 360;
 }

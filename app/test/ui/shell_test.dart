@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart'
-    show LogicalKeyboardKey, MethodCall, SystemChannels, TextInputAction;
+    show LogicalKeyboardKey, SystemChannels, TextInputAction;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/host.dart'

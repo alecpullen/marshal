@@ -252,7 +252,10 @@ class _RenderSequentialHeader extends RenderBox
         ContainerRenderObjectMixin<RenderBox, _HeaderParentData>,
         RenderBoxContainerDefaultsMixin<RenderBox, _HeaderParentData> {
   _RenderSequentialHeader({required bool hasSubtitle, required bool hasHosts})
+    // Dart has no private named parameter.
+    // ignore: prefer_initializing_formals
     : _hasSubtitle = hasSubtitle,
+      // ignore: prefer_initializing_formals
       _hasHosts = hasHosts;
 
   bool _hasSubtitle;

@@ -51,7 +51,6 @@ import 'package:marshal_app/src/model/attention.dart';
 import 'package:marshal_app/src/model/bots_model.dart';
 import 'package:marshal_app/src/model/clients_model.dart';
 import 'package:marshal_app/src/model/connections_model.dart';
-import 'package:marshal_app/src/model/dag_model.dart';
 import 'package:marshal_app/src/model/environment_model.dart';
 import 'package:marshal_app/src/model/environments_model.dart';
 import 'package:marshal_app/src/model/fleet_store.dart'
@@ -71,7 +70,6 @@ import 'package:marshal_app/src/model/inspect_model.dart';
 import 'package:marshal_app/src/model/inspector_state.dart';
 import 'package:marshal_app/src/model/preview_model.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
-import 'package:marshal_app/src/model/rack_model.dart';
 import 'package:marshal_app/src/model/terminal_session.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
@@ -2622,8 +2620,6 @@ FloorModel _floorModel() {
     ),
     selectedItemId: multiPrItem.id,
   );
-  final FloorDagNode? _ = floor.selectedNode;
-  final List<RackSlot> __ = floor.rack;
   assert(floor.rack.length == 4);
   return floor;
 }

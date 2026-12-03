@@ -257,6 +257,9 @@ type Runner struct {
 	// snapshotCaptureDeadline; tests inject a short bound and a fake snapshotter
 	// so the timeout is exercised without spending five real seconds.
 	SnapshotCaptureDeadline time.Duration
+	// SnapshotColdCaptureDeadline bounds the pre-write capture of a workspace
+	// that has no snapshot yet. Zero uses snapshotColdCaptureDeadline.
+	SnapshotColdCaptureDeadline time.Duration
 	// Sleep backs the reconnect wait loop's backoff. Nil means a ctx-aware
 	// time.Sleep; tests substitute an instant (or clock-advancing) fake so
 	// reconnect behaviour can be exercised without real waiting.

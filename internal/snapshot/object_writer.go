@@ -485,6 +485,12 @@ type objectWriter struct {
 
 	hashVerified int
 	deduped      int
+
+	// donors are the loose-object directories of other workspaces' stores a
+	// missing blob may be hard-linked from (see linkFromDonor), and linked
+	// counts how many were.
+	donors []string
+	linked int
 }
 
 // pendingObject is a written, in-process-verified object awaiting Git
@@ -581,6 +587,10 @@ func (w *objectWriter) queue(obj pendingObject) {
 
 // Stats reports how many objects Git confirmed and how many already existed.
 func (w *objectWriter) Stats() (verified, deduped int) { return w.hashVerified, w.deduped }
+
+// Linked reports how many blobs were hard-linked from a donor store instead of
+// written.
+func (w *objectWriter) Linked() int { return w.linked }
 
 // cleanup removes every partially written object file. A failure must not leave
 // more than the admitted allowance behind, and an unaccounted temp file is
@@ -747,6 +757,13 @@ func (w *objectWriter) writeBlob(src blobSource) (string, error) {
 			return "", err
 		}
 		if known {
+			return hash, nil
+		}
+		linked, err := w.linkFromDonor(hash, dst, header, size, data)
+		if err != nil {
+			return "", err
+		}
+		if linked {
 			return hash, nil
 		}
 		buffered = data

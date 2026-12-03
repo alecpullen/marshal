@@ -94,7 +94,7 @@ class _FloorScreenState extends State<FloorScreen> {
                 children: [
                   bar,
                   Expanded(child: _centeredState(emptyMessage)),
-                  if (rack != null) rack,
+                  ?rack,
                 ],
               );
             }
@@ -129,7 +129,7 @@ class _FloorScreenState extends State<FloorScreen> {
                     ),
                   ),
                 ),
-                if (rack != null) rack,
+                ?rack,
               ],
             );
           }

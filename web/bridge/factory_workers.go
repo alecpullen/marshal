@@ -522,10 +522,7 @@ func BuildFactoryContinuationPrompt(item FactoryItem, effect FactoryEffect, dele
 		b.WriteString("Stay inside the approved scope; do not push or merge.\n")
 	}
 	fmt.Fprintf(&b, "Emit a fresh report for the original operation %s and the same candidate. The report written before the children settled is not this result.\n", effect.ID)
-	fmt.Fprintf(&b, "Finish with a fenced JSON block containing continuationId (%q), operationId, outcome (complete or needs_input), summary, question, reason, baseSha, headSha, inputsAccessible, and findings.\n", delegated.ContinuationID)
-	if effect.Kind == "implement" {
-		b.WriteString("A complete report must also include narration with issue, approach, existingBehaviour, alternatives, tradeoffs, choice, verification, limitations, and excerpts, each excerpt carrying path, lang and code.\n")
-	}
+	b.WriteString(factoryReportFieldsPrompt(effect.Kind, delegated.ContinuationID))
 	return b.String(), nil
 }
 

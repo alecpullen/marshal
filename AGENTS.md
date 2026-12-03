@@ -357,8 +357,11 @@ These tests hold the line, in `app/test/` (`cd app && flutter test`):
 `design_rules_test.dart`, `tooltips_test.dart`, `states_test.dart`,
 `overflow_test.dart`, `gallery_test.dart`, `contrast_test.dart`,
 `fonts_test.dart`, `boundary_test.dart` and one `kit/<component>_test.dart`
-per component. The gallery goldens are pinned to macOS (regenerate there
-with `flutter test --update-goldens test/gallery_test.dart`). As with
+per component. The gallery goldens are pinned to Linux — the host CI's `app`
+job runs on (`ubuntu-latest`) — because the test engine rasterizes the bundled
+Geist fonts through the host's text stack and macOS gives different pixels;
+elsewhere the golden tests are skipped and say why. Regenerate on Linux with
+`flutter test --update-goldens test/gallery_test.dart`. As with
 `TestWebIsStdlibOnly`, a failure is fixed by using the kit or extending the
 system, never by an exception in the test.
 

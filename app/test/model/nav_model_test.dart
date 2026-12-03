@@ -51,6 +51,7 @@ void main() {
     expect(
       [for (final place in model.fixed) place.label],
       [
+        'Factory floor',
         'Marshal',
         'Overview',
         'Needs you',
@@ -63,6 +64,7 @@ void main() {
     expect(
       [for (final place in model.fixed) place.kind],
       [
+        PlaceKind.floor,
         PlaceKind.marshal,
         PlaceKind.overview,
         PlaceKind.inbox,
@@ -72,11 +74,11 @@ void main() {
         PlaceKind.settings,
       ],
     );
-    // All seven open a place now: F5 brought Pull requests, F7 brought
-    // Automations, Library and Settings, and the agent-first Studio brought
-    // Marshal. The model carries no "planned" flag — a place that cannot be
-    // drawn says so on the screen, not in the sidebar.
-    expect(navAboveProjects, 4);
+    // All eight open a place now: FF-5 brought Factory floor, F5 brought Pull
+    // requests, F7 brought Automations, Library and Settings, and the
+    // agent-first Studio brought Marshal. The model carries no "planned" flag —
+    // a place that cannot be drawn says so on the screen, not in the sidebar.
+    expect(navAboveProjects, 5);
   });
 
   test('the current place is the active row', () async {
@@ -89,6 +91,7 @@ void main() {
         if (row.active) row.kind,
     ];
 
+    expect(active(const Place.floor()), [PlaceKind.floor]);
     expect(active(const Place.overview()), [PlaceKind.overview]);
     expect(active(const Place(PlaceKind.inbox)), [PlaceKind.inbox]);
     expect(active(const Place(PlaceKind.pulls)), [PlaceKind.pulls]);
@@ -335,27 +338,24 @@ void main() {
     expect(active.single.label, 'Needs you');
   });
 
-  test(
-    'Marshal, Overview, Needs you and Pull requests are primary navigation',
-    () async {
-      final fixture = await ModelFixture.start([
-        const FixtureHost(name: 'local', projects: []),
-      ], now: now);
-      final fixed = buildNavModel(const Place.overview(), fixture.store).fixed;
+  test('Factory floor, Marshal, Overview, Needs you and Pull requests are primary navigation', () async {
+    final fixture = await ModelFixture.start([
+      const FixtureHost(name: 'local', projects: []),
+    ], now: now);
+    final fixed = buildNavModel(const Place.overview(), fixture.store).fixed;
 
-      // Marshal and the fleet screens sit above the project tree, and the
-      // management places stay reachable at its foot rather than competing
-      // with them.
-      expect(
-        [for (final row in fixed.take(navAboveProjects)) row.label],
-        ['Marshal', 'Overview', 'Needs you', 'Pull requests'],
-      );
-      expect(
-        [for (final row in fixed.skip(navAboveProjects)) row.kind],
-        [PlaceKind.automations, PlaceKind.library, PlaceKind.settings],
-      );
-    },
-  );
+    // Factory floor, Marshal and the fleet screens sit above the project
+    // tree, and the management places stay reachable at its foot rather than
+    // competing with them.
+    expect(
+      [for (final row in fixed.take(navAboveProjects)) row.label],
+      ['Factory floor', 'Marshal', 'Overview', 'Needs you', 'Pull requests'],
+    );
+    expect(
+      [for (final row in fixed.skip(navAboveProjects)) row.kind],
+      [PlaceKind.automations, PlaceKind.library, PlaceKind.settings],
+    );
+  });
 
   test('two hosts are one tree', () async {
     final fixture = await ModelFixture.start([

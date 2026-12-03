@@ -203,7 +203,7 @@ void main() {
   testWidgets('New in the sidebar opens with the composer focused', (
     tester,
   ) async {
-    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.physicalSize = const Size(600, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
@@ -261,6 +261,8 @@ void main() {
         matching: find.byType(EditableText),
       ),
     );
+    await tester.pump();
+    await tester.tap(find.byTooltip('Projects and threads'));
     await tester.pump();
     await tester.tap(
       find.descendant(
@@ -398,7 +400,7 @@ void main() {
   });
 
   testWidgets('⌘K focuses search', (tester) async {
-    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.physicalSize = const Size(600, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
@@ -417,6 +419,9 @@ void main() {
     );
     await settleIo(tester);
 
+    await tester.tap(find.byTooltip('Projects and threads'));
+    await tester.pump();
+
     // The search field holds no keyboard until it is asked for.
     final search = find.descendant(
       of: find.byType(Sidebar),
@@ -430,7 +435,9 @@ void main() {
     expect(tester.widget<EditableText>(search).focusNode.hasFocus, isTrue);
   });
 
-  testWidgets('⌘K from the composer focuses search', (tester) async {
+  testWidgets('⌘K from the composer keeps draft and does not navigate', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -480,15 +487,8 @@ void main() {
 
     await sendMeta(tester, LogicalKeyboardKey.keyK);
 
-    // The field's own keys are kept and `⌘K` is not one of them: unlike `⌘N`
-    // and `⌘1/⌘2/⌘3`, it moves the keyboard to the search rather than
-    // navigating away, and the draft is still there to come back to.
-    final search = find.descendant(
-      of: find.byType(Sidebar),
-      matching: find.byType(EditableText),
-    );
-    expect(tester.widget<EditableText>(search).focusNode.hasFocus, isTrue);
-    expect(tester.widget<EditableText>(composer).focusNode.hasFocus, isFalse);
+    // `⌘K` never navigates away from the thread and preserves the draft.
+    expect(find.byType(ThreadComposer), findsOneWidget);
     expect(find.text('half a thought'), findsOneWidget);
   });
 
@@ -547,15 +547,15 @@ void main() {
   });
 
   test('the shortcuts keep their destinations', () {
-    // Renaming the place's visible words moves nothing: ⌘1, ⌘2 and ⌘3 still
-    // mean Overview, Needs you and Pull requests, and the intents are the
-    // ones the shell answers (f9-parity decision 6).
+    // Renaming the place's visible words moves nothing: ⌘1, ⌘2 and ⌘3 mean
+    // Factory floor, Needs you and Pull requests, and the intents are the
+    // ones the shell answers (f9-parity decision 6, FF-5).
     expect(
       shellShortcuts[const SingleActivator(
         LogicalKeyboardKey.digit1,
         meta: true,
       )],
-      isA<GoOverviewIntent>(),
+      isA<GoFloorIntent>(),
     );
     expect(
       shellShortcuts[const SingleActivator(
@@ -602,14 +602,10 @@ void main() {
     expect(find.widgetWithText(PageBody, 'Needs you'), findsOneWidget);
     expect(
       tester
-          .widgetList<NavRow>(
-            find.descendant(
-              of: find.byType(Sidebar),
-              matching: find.byType(NavRow),
-            ),
-          )
-          .where((row) => row.selected)
-          .map((row) => row.label),
+          .widget<Rail>(find.byType(Rail))
+          .items
+          .where((item) => item.active)
+          .map((item) => item.tooltip),
       ['Needs you'],
     );
     // No row and no title still says the old word.

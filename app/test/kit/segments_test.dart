@@ -24,7 +24,7 @@ void main() {
     expect(colours(tester), [e.ok, e.ok, e.warn, e.border, e.border]);
   });
 
-  testWidgets('running is fg; all done is all ok', (tester) async {
+  testWidgets('running is active; all done is all ok', (tester) async {
     await pumpKit(
       tester,
       const SizedBox(
@@ -32,7 +32,7 @@ void main() {
         child: Segments(done: 1, total: 3, status: Status.running),
       ),
     );
-    expect(colours(tester), [e.ok, e.fg, e.border]);
+    expect(colours(tester), [e.ok, e.active, e.border]);
 
     await pumpKit(
       tester,

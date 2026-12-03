@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 /// same widget for now, and a planned place draws the message that says which
 /// phase brings it.
 enum PlaceKind {
+  floor,
   overview,
   inbox,
   pulls,
@@ -87,6 +88,9 @@ class Place {
          draft == null || (kind == PlaceKind.marshal && id == null),
          'only a Marshal place has a draft, and a draft names no task',
        );
+
+  /// The Factory Floor: Studio's default home screen.
+  const Place.floor() : this(PlaceKind.floor);
 
   /// The overview: the fleet at a glance.
   const Place.overview() : this(PlaceKind.overview);
@@ -260,6 +264,7 @@ int sectionIndex(Place place) {
 /// reaches the screen that would open it (F8 decision 2). `/` still parses to
 /// the overview, because anything this build does not know does.
 const _segments = {
+  PlaceKind.floor: 'floor',
   PlaceKind.overview: 'overview',
   PlaceKind.inbox: 'inbox',
   PlaceKind.pulls: 'pulls',
@@ -269,8 +274,8 @@ const _segments = {
 };
 
 /// The place [path] names. Anything this build does not know — a place a
-/// later phase adds, a truncated deep link — is the overview: a link that
-/// cannot be honoured shows the fleet rather than nothing.
+/// later phase adds, a truncated deep link — is the Factory Floor: a link that
+/// cannot be honoured shows the floor rather than nothing.
 ///
 /// [path] is the part below the studio's base, so `/inbox` rather than
 /// `/next/inbox`; a fragment is ignored, and the query carries the keys in
@@ -285,7 +290,7 @@ Place parsePlace(String path) {
       parts.add(Uri.decodeComponent(raw));
     } on ArgumentError {
       // A malformed escape is not a place this build can honour.
-      return const Place.overview();
+      return const Place.floor();
     }
   }
   final query = linkQuery(path);
@@ -317,9 +322,13 @@ Map<String, String> linkQuery(String path) {
 
 /// The place [parts] name, with no query.
 Place _placeOf(List<String> parts) {
-  if (parts.isEmpty) return const Place.overview();
+  if (parts.isEmpty) return const Place.floor();
 
   switch (parts.first) {
+    case 'floor':
+      return parts.length == 1 ? const Place.floor() : _unknown;
+    case 'overview':
+      return parts.length == 1 ? const Place.overview() : _unknown;
     case 'inbox':
       return parts.length == 1 ? const Place(PlaceKind.inbox) : _unknown;
     case 'pulls':
@@ -377,7 +386,7 @@ Place _sectioned(PlaceKind kind, List<String> parts) {
   return Place(kind, section: parts[1]);
 }
 
-const _unknown = Place.overview();
+const _unknown = Place.floor();
 
 /// The path that names [place], the inverse of [parsePlace] for every place
 /// that carries its target, its query keys in order.

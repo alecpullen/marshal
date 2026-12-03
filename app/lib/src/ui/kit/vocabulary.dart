@@ -18,11 +18,12 @@ enum Status {
   /// What the status is called wherever it is spelled out.
   final String word;
 
-  /// Its colour: amber needs you, neutral running (the pulse shows it), green
-  /// ready, red failed, faint idle (drawn hollow, so never colour alone).
+  /// Its colour: amber needs you, active running (with the pulse and word
+  /// Running), green ready, red failed, faint idle (drawn hollow, so never
+  /// colour alone).
   Color color(Ember e) => switch (this) {
     Status.needsYou => e.warn,
-    Status.running => e.fg,
+    Status.running => e.active,
     Status.ready => e.ok,
     Status.failed => e.err,
     Status.idle => e.faint,
@@ -55,12 +56,12 @@ enum CheckState {
   final String word;
   final IconData icon;
 
-  /// Passed is `ok`, failed `err`, running `fg` and pending `border`: a
+  /// Passed is `ok`, failed `err`, running `active` and pending `border`: a
   /// pending mark is decoration until it runs.
   Color color(Ember e) => switch (this) {
     CheckState.passed => e.ok,
     CheckState.failed => e.err,
-    CheckState.running => e.fg,
+    CheckState.running => e.active,
     CheckState.pending => e.border,
   };
 }

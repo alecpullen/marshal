@@ -88,6 +88,10 @@ void main() {
     );
     addTearDown(inboxModel.dispose);
 
+    tester.view.physicalSize = const Size(600, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
     await tester.pumpWidget(
       EmberApp(
         brightness: Brightness.light,
@@ -104,6 +108,8 @@ void main() {
     );
     await settleIo(tester);
 
+    await tester.tap(find.byTooltip('Projects and threads'));
+    await tester.pump();
     await tester.tap(find.byTooltip('Add a project'));
     await settleIo(tester);
     expect(find.text('Add a project'), findsOneWidget);
@@ -181,6 +187,10 @@ void main() {
     );
     addTearDown(inboxModel.dispose);
 
+    tester.view.physicalSize = const Size(600, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
     await tester.pumpWidget(
       EmberApp(
         brightness: Brightness.light,
@@ -196,6 +206,8 @@ void main() {
       ),
     );
     await settleIo(tester);
+    await tester.tap(find.byTooltip('Projects and threads'));
+    await tester.pump();
     await tester.tap(find.byTooltip('Add a project'));
     await settleIo(tester);
 

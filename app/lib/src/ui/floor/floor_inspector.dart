@@ -1,0 +1,328 @@
+import '../../model/dag_model.dart';
+import '../../model/fleet_store.dart' show describeFailure;
+import '../../model/floor_model.dart';
+import '../../model/thread_ref.dart';
+import '../../model/tui_command.dart';
+import '../../model/work_item_model.dart';
+import '../factory/item_asks.dart';
+import '../factory/recovery_form.dart' show RecoveryChoice;
+import '../kit/kit.dart';
+
+/// Contextual right-hand Station Inspector drawer for a selected work order
+/// and DAG node (factory-floor.md §3–§4).
+class FloorInspector extends StatefulWidget {
+  const FloorInspector({
+    super.key,
+    required this.order,
+    required this.node,
+    required this.now,
+    this.itemView,
+    this.profiles = const [],
+    this.conflict,
+    this.onAttachTui,
+    this.onOpenTranscript,
+    this.onApprove,
+    this.onAnswer,
+    this.onRetryWork,
+    this.onReconcile,
+    this.onComplete,
+    this.onMergeAndComplete,
+    this.onReopen,
+    this.onProposeChange,
+    this.onSteerPlanner,
+  });
+
+  final FloorOrderSummary order;
+  final FloorDagNode node;
+  final DateTime now;
+  final WorkItemView? itemView;
+  final List<String> profiles;
+  final String? conflict;
+  final void Function(String command)? onAttachTui;
+  final VoidCallback? onOpenTranscript;
+  final Future<void> Function()? onApprove;
+  final Future<void> Function(String answer)? onAnswer;
+  final Future<void> Function(RecoveryChoice choice)? onRetryWork;
+  final Future<void> Function({bool stopped})? onReconcile;
+  final Future<void> Function()? onComplete;
+  final Future<void> Function()? onMergeAndComplete;
+  final Future<void> Function()? onReopen;
+  final VoidCallback? onProposeChange;
+  final Future<void> Function(String text)? onSteerPlanner;
+
+  @override
+  State<FloorInspector> createState() => _FloorInspectorState();
+}
+
+class _FloorInspectorState extends State<FloorInspector> {
+  final _steer = TextEditingController();
+  bool _sending = false;
+  String? _steerError;
+
+  @override
+  void dispose() {
+    _steer.dispose();
+    super.dispose();
+  }
+
+  String? get _attachCommand {
+    final agentId = widget.node.agentId?.trim() ?? '';
+    if (agentId.isEmpty) return null;
+    return tuiAttachCommand(agentId: agentId, host: widget.order.host);
+  }
+
+  Future<void> _sendSteer() async {
+    final steer = widget.onSteerPlanner;
+    final text = _steer.text.trim();
+    if (steer == null || text.isEmpty || _sending) return;
+    setState(() {
+      _sending = true;
+      _steerError = null;
+    });
+    try {
+      await steer(text);
+      if (!mounted) return;
+      _steer.clear();
+      setState(() {
+        _sending = false;
+        _steerError = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _sending = false;
+        _steerError = describeFailure(error);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final node = widget.node;
+    final order = widget.order;
+    final itemView = widget.itemView;
+    final attachCommand = _attachCommand;
+    final activeWorkers = order.item.workers.where((w) => !w.parked).length;
+    final nodeStatus = _status(node.status);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final bounded = constraints.hasBoundedHeight;
+        final body = Padding(
+          padding: const EdgeInsets.all(Space.s16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (itemView != null && itemView.asks.isNotEmpty) ...[
+                ItemAsks(
+                  item: itemView,
+                  now: widget.now,
+                  conflict: widget.conflict,
+                  profiles: widget.profiles,
+                  onApprove: widget.onApprove,
+                  onAnswer: widget.onAnswer,
+                  onRetryWork: widget.onRetryWork,
+                  onReconcile: widget.onReconcile,
+                  onComplete: widget.onComplete,
+                  onMergeAndComplete: widget.onMergeAndComplete,
+                  onReopen: widget.onReopen,
+                  onProposeChange: widget.onProposeChange,
+                ),
+                const SizedBox(height: Space.s16),
+              ],
+              Surface(
+                level: SurfaceLevel.card,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Dot(nodeStatus, tooltip: nodeStatus.word),
+                        const SizedBox(width: Space.s8),
+                        Expanded(
+                          child: Text(nodeStatus.word, style: e.bodyStrong),
+                        ),
+                        if (node.metricLabel.isNotEmpty) ...[
+                          const SizedBox(width: Space.s8),
+                          Flexible(
+                            child: Text(
+                              node.metricLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.end,
+                              style: e.monoSmall.tint(e.muted),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    if (node.detail.isNotEmpty) ...[
+                      const SizedBox(height: Space.s8),
+                      Text(node.detail, style: e.body),
+                    ],
+                    if (node.workerLabel.isNotEmpty) ...[
+                      const SizedBox(height: Space.s8),
+                      Text(node.workerLabel, style: e.monoSmall.tint(e.muted)),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: Space.s16),
+              const Label('Contract'),
+              const SizedBox(height: Space.s8),
+              Rows([
+                RowItem(
+                  name: 'Host',
+                  description: 'Where this work order runs',
+                  value: order.host,
+                  mono: true,
+                ),
+                RowItem(
+                  name: 'Branch',
+                  description: 'Working branch for the pull request',
+                  value: order.item.branch,
+                  mono: true,
+                ),
+                RowItem(
+                  name: 'Repository',
+                  description: 'Target repository',
+                  value: order.item.repoID,
+                  mono: true,
+                ),
+                RowItem(
+                  name: 'Active workers',
+                  description: 'Unparked workers assigned to this order',
+                  value: '$activeWorkers',
+                ),
+              ]),
+              if (widget.onOpenTranscript != null) ...[
+                const SizedBox(height: Space.s16),
+                Wrap(
+                  spacing: Space.s8,
+                  runSpacing: Space.s8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Btn('Open transcript', onTap: widget.onOpenTranscript),
+                    if (attachCommand != null && widget.onAttachTui != null)
+                      TuiAttachBtn(
+                        command: attachCommand,
+                        onTap: () => widget.onAttachTui!(attachCommand),
+                      ),
+                  ],
+                ),
+              ],
+              if (widget.onSteerPlanner != null) ...[
+                const SizedBox(height: Space.s16),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Expanded(
+                      child: Field(
+                        label: 'Steer planner',
+                        controller: _steer,
+                        hint: 'Send one-off directive',
+                        enabled: !_sending,
+                        onChanged: (_) => setState(() {}),
+                        onSubmitted: (_) => _sendSteer(),
+                      ),
+                    ),
+                    const SizedBox(width: Space.s8),
+                    Btn(
+                      'Send',
+                      onTap: _sending || _steer.text.trim().isEmpty
+                          ? null
+                          : _sendSteer,
+                    ),
+                  ],
+                ),
+                if (_steerError != null) ...[
+                  const SizedBox(height: Space.s4),
+                  Text(_steerError!, style: e.small.tint(e.err)),
+                ],
+              ],
+            ],
+          ),
+        );
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: bounded ? MainAxisSize.max : MainAxisSize.min,
+          children: [
+            _header(e, order, node, attachCommand),
+            if (bounded)
+              Expanded(child: SingleChildScrollView(child: body))
+            else
+              body,
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _header(
+    Ember e,
+    FloorOrderSummary order,
+    FloorDagNode node,
+    String? attachCommand,
+  ) {
+    return Surface.flush(
+      level: SurfaceLevel.surface,
+      bordered: false,
+      radius: Radii.bar,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(Space.s16),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '${order.code} · ${node.badge}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: e.monoSmall.tint(e.muted),
+                      ),
+                      const SizedBox(height: Space.s4),
+                      Text(
+                        node.title,
+                        style: e.strong,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
+                ),
+                if (attachCommand != null && widget.onAttachTui != null) ...[
+                  const SizedBox(width: Space.s8),
+                  TuiAttachBtn(
+                    command: attachCommand,
+                    compact: true,
+                    onTap: () => widget.onAttachTui!(attachCommand),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const Hairline(),
+        ],
+      ),
+    );
+  }
+}
+
+Status _status(ThreadStatus status) => switch (status) {
+  ThreadStatus.needsYou => Status.needsYou,
+  ThreadStatus.running => Status.running,
+  ThreadStatus.ready => Status.ready,
+  ThreadStatus.failed => Status.failed,
+  ThreadStatus.idle => Status.idle,
+};

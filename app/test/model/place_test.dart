@@ -6,6 +6,7 @@ import 'package:marshal_app/src/model/place.dart';
 /// button and a pasted deep link all land on the place they name.
 void main() {
   const everyPlace = [
+    Place.floor(),
     Place.overview(),
     Place(PlaceKind.inbox),
     Place(PlaceKind.pulls),
@@ -46,6 +47,7 @@ void main() {
   });
 
   test('the paths are the ones the design names', () {
+    expect(formatPlace(const Place.floor()), '/floor');
     expect(formatPlace(const Place.overview()), '/overview');
     expect(formatPlace(const Place(PlaceKind.inbox)), '/inbox');
     expect(formatPlace(const Place(PlaceKind.pulls)), '/pulls');
@@ -63,7 +65,7 @@ void main() {
     );
   });
 
-  test('unknown path is overview', () {
+  test('unknown path is floor', () {
     for (final path in const [
       '/nothing',
       '/inbox/extra',
@@ -71,10 +73,10 @@ void main() {
       '/thread/local/a-1/step',
       '/pulls/today',
     ]) {
-      expect(parsePlace(path), const Place.overview(), reason: path);
+      expect(parsePlace(path), const Place.floor(), reason: path);
     }
     // A malformed escape cannot name a place either.
-    expect(parsePlace('/project/%ZZ'), const Place.overview());
+    expect(parsePlace('/project/%ZZ'), const Place.floor());
   });
 
   test('a thread named without its host is still the thread', () {
@@ -95,7 +97,9 @@ void main() {
     expect(parsePlace('/inbox/'), const Place(PlaceKind.inbox));
     expect(parsePlace('/inbox?filter=blocking'), const Place(PlaceKind.inbox));
     expect(parsePlace('/thread/local/a-1#top'), everyPlace.last);
-    expect(parsePlace(''), const Place.overview());
-    expect(parsePlace('/'), const Place.overview());
+    expect(parsePlace(''), const Place.floor());
+    expect(parsePlace('/'), const Place.floor());
+    expect(parsePlace('/floor'), const Place.floor());
+    expect(parsePlace('/overview'), const Place.overview());
   });
 }

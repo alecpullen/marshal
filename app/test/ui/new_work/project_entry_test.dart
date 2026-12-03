@@ -126,7 +126,7 @@ void main() {
     StartPlace? startPage,
     Place? initialPlace,
   }) async {
-    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.physicalSize = const Size(600, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
@@ -173,6 +173,11 @@ void main() {
   Finder sidebarRow(String name) =>
       find.descendant(of: find.byType(Sidebar), matching: find.text(name));
 
+  Future<void> openDrawer(WidgetTester tester) async {
+    await tester.tap(find.byTooltip('Projects and threads'));
+    await tester.pump();
+  }
+
   testWidgets('two same-named projects on different hosts open their own', (
     tester,
   ) async {
@@ -217,6 +222,7 @@ void main() {
       ..rememberThread('local', localRoot, 'a-local');
 
     await pumpStudio(tester, fixture!, memory: store.memory);
+    await openDrawer(tester);
 
     // Both sidebar rows say "marshal"; the local one is first (rows sort by
     // name, then by id).
@@ -238,6 +244,7 @@ void main() {
       project: studioRoot,
     ), reason: 'the project selected last is remembered with its host');
 
+    await openDrawer(tester);
     await tester.tap(sidebarRow('marshal').at(0));
     await settleIo(tester);
 
@@ -292,6 +299,7 @@ void main() {
       ..rememberThread('local', root, 'sess_1');
 
     await pumpStudio(tester, fixture, memory: store.memory);
+    await openDrawer(tester);
     await tester.tap(sidebarRow('marshal'));
     await settleIo(tester);
 
@@ -326,6 +334,7 @@ void main() {
 
     final store = memoryStore();
     await pumpStudio(tester, fixture!, memory: store.memory);
+    await openDrawer(tester);
     await tester.tap(sidebarRow('marshal'));
     await settleIo(tester);
 
@@ -374,6 +383,7 @@ void main() {
     );
     expect(find.byType(Overview), findsOneWidget);
 
+    await openDrawer(tester);
     await tester.tap(sidebarRow('marshal'));
     await settleIo(tester);
     expect(find.byType(ProjectComposer), findsOneWidget);
@@ -457,6 +467,7 @@ void main() {
     final store = memoryStore();
     await pumpStudio(tester, fixture, memory: store.memory);
 
+    await openDrawer(tester);
     await tester.tap(sidebarRow('marshal'));
     await settleIo(tester);
 

@@ -11,6 +11,10 @@ class NewWorkIntent extends Intent {
   const NewWorkIntent();
 }
 
+class GoFloorIntent extends Intent {
+  const GoFloorIntent();
+}
+
 class GoOverviewIntent extends Intent {
   const GoOverviewIntent();
 }
@@ -30,8 +34,8 @@ class FocusSearchIntent extends Intent {
   const FocusSearchIntent();
 }
 
-/// The shell's shortcuts (f9-parity.md decision 6): ⌘N, ⌘1/⌘2/⌘3 for Overview,
-/// Needs you and Pull requests, and ⌘K for the sidebar's search.
+/// The shell's shortcuts (f9-parity.md decision 6): ⌘N, ⌘1/⌘2/⌘3 for Factory
+/// floor, Needs you and Pull requests, and ⌘K for the sidebar's search.
 ///
 /// `GoInboxIntent` is still the name of ⌘2's intent and `PlaceKind.inbox` is
 /// still the name of the place it opens: the rename is visible words only,
@@ -40,7 +44,7 @@ final Map<ShortcutActivator, Intent> shellShortcuts = {
   const SingleActivator(LogicalKeyboardKey.keyN, meta: true):
       const NewWorkIntent(),
   const SingleActivator(LogicalKeyboardKey.digit1, meta: true):
-      const GoOverviewIntent(),
+      const GoFloorIntent(),
   const SingleActivator(LogicalKeyboardKey.digit2, meta: true):
       const GoInboxIntent(),
   const SingleActivator(LogicalKeyboardKey.digit3, meta: true):

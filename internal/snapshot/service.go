@@ -467,6 +467,7 @@ func (s *Service) Track(ctx context.Context) (string, error) {
 			Ignore:        s.ignore,
 			MaxFileBytes:  s.maxFile,
 			Bounds:        defaultCaptureBounds(),
+			DonorRoots:    donorRootsFor(s.workTree),
 		})
 		return captureErr
 	})

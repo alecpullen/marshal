@@ -70,6 +70,11 @@ type CaptureRequest struct {
 	Author    string
 	Committer string
 
+	// DonorRoots are other workspaces whose stores may supply a blob this
+	// workspace's own store lacks, by hard link (see donor.go). The service
+	// sets it to the repository's main checkout for a linked worktree.
+	DonorRoots []string
+
 	// beforePublish, when set, runs AFTER every object is durable and BEFORE
 	// the publication ref is written. It is the publication-intent hook: the
 	// intent has to be recorded before the ref exists, because a crash between
@@ -140,6 +145,8 @@ type captureResult struct {
 	Trees   int
 	// Deduped counts objects that already existed and were verified.
 	Deduped int
+	// Linked counts blobs hard-linked from a donor store rather than written.
+	Linked int
 	// Verified counts objects whose hash Git independently confirmed.
 	Verified int
 	// Spent is the budget's charged total, which can never exceed the
@@ -413,6 +420,7 @@ func (m *Manager) captureToGeneration(ctx context.Context, cat *Catalog, generat
 	// Git agreement is batched for the whole capture and completed by
 	// flushPending below, before the crash boundary.
 	writer.deferGit = true
+	writer.donors = m.donorObjectDirs(req.DonorRoots, cat.Workspace())
 
 	result := &captureResult{Allowance: req.Allowance, Entries: len(plan.Entries)}
 
@@ -504,6 +512,7 @@ func (m *Manager) captureToGeneration(ctx context.Context, cat *Catalog, generat
 	result.Hash = commitHash
 	result.Verified = verified
 	result.Deduped = deduped
+	result.Linked = writer.Linked()
 	result.Spent = budget.Spent()
 	return result, nil
 }

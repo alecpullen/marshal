@@ -527,10 +527,15 @@ func TestFactorySubagentRealSession(t *testing.T) {
 	// delegated-subtask prompt, and the runtime never offered it agent.run —
 	// a child cannot delegate further, so it cannot exceed the worker's
 	// authority.
+	//
+	// agent.run returns its handle before the child's own turn starts, so the
+	// child's first model request is not ordered before the waiting turn the
+	// factory journals above: wait for the request rather than assume it, as
+	// every other cross-session fact here is waited for.
+	h.until("the child's own turn", func() bool {
+		return len(h.prov.requestsOfKind(kindChild)) > 0
+	})
 	childRequests := h.prov.requestsOfKind(kindChild)
-	if len(childRequests) == 0 {
-		t.Fatal("the child never ran a turn of its own")
-	}
 	childSystem := childRequests[0].Req.systemText()
 	if !strings.Contains(childSystem, "ad-hoc subtask delegated") {
 		t.Fatal("the child's request does not carry the delegated-subtask prompt")

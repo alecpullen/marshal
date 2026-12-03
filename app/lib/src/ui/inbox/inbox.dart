@@ -268,11 +268,25 @@ class _InboxState extends State<Inbox> {
   /// The line under the title: what is waiting, in the design system's words.
   String _subtitle() {
     final waiting = widget.asks.length;
-    if (waiting == 0) return 'Nothing is waiting on you';
-    final blocking = widget.asks.where((ask) => ask.blocking).length;
-    final noun = waiting == 1 ? 'ask' : 'asks';
-    if (blocking == 0) return '$waiting $noun to look at';
-    return '$waiting $noun · $blocking blocking work';
+    final ready = _ready.length;
+    if (waiting == 0 && ready == 0) {
+      return 'Decisions, approvals and ready pull requests across the fleet';
+    }
+    final parts = <String>[];
+    if (waiting > 0) {
+      final blocking = widget.asks.where((ask) => ask.blocking).length;
+      final noun = waiting == 1 ? 'ask' : 'asks';
+      parts.add(
+        blocking == 0
+            ? '$waiting $noun to look at'
+            : '$waiting $noun · $blocking blocking work',
+      );
+    }
+    if (ready > 0) {
+      final prNoun = ready == 1 ? 'ready pull request' : 'ready pull requests';
+      parts.add('$ready $prNoun');
+    }
+    return parts.join(' · ');
   }
 
   Widget _stateMessage(StateKind state) {

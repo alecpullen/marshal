@@ -60,8 +60,16 @@ class _FloorScreenState extends State<FloorScreen> {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth;
-          final wideEnoughForBarExtras = width >= Layout.narrow;
-          final bar = _telemetryBar(model, wideEnough: wideEnoughForBarExtras);
+          final isNarrow = width < Layout.narrow;
+          final isWide = width >= Layout.medium;
+          final isMedium = !isNarrow && !isWide;
+          final isEmpty =
+              state == StateKind.empty ||
+              (state == null && model.allOrders.isEmpty);
+
+          final bar = isNarrow
+              ? _narrowStatusStrip(context, model)
+              : _telemetryBar(model, showPrimaryAction: !isEmpty);
 
           if (state == StateKind.loading ||
               state == StateKind.error ||
@@ -77,83 +85,61 @@ class _FloorScreenState extends State<FloorScreen> {
             );
           }
 
-          if (state == StateKind.empty ||
-              (state == null && model.allOrders.isEmpty)) {
+          if (isEmpty) {
+            final emptyMessage = _stateMessage(StateKind.empty, model);
+            final rack = model.rack.isNotEmpty ? _workerRack(model) : null;
+            if (isNarrow) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  bar,
+                  Expanded(child: _centeredState(emptyMessage)),
+                  if (rack != null) rack,
+                ],
+              );
+            }
+            final emptyBayLayout = _bayLayout(
+              _pipelineBays(model, emptyOnly: true),
+              isWide: isWide,
+              isMedium: isMedium,
+            );
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 bar,
                 Expanded(
-                  child: _centeredState(
-                    StateMessage.empty(
-                      message:
-                          widget.stateDetail ??
-                          'No active work orders on the factory floor.',
-                      action: StateAction(
-                        widget.onNewWorkOrder != null
-                            ? 'New work order'
-                            : 'Try again',
-                        onTap: widget.onNewWorkOrder ?? widget.onRetry ?? () {},
-                      ),
+                  child: LayoutBuilder(
+                    builder: (context, area) => Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: area.maxHeight / 2,
+                          ),
+                          child: SingleChildScrollView(
+                            child: Padding(
+                              padding: const EdgeInsets.all(Space.s16),
+                              child: emptyBayLayout,
+                            ),
+                          ),
+                        ),
+                        const Hairline(),
+                        Expanded(child: _centeredState(emptyMessage)),
+                      ],
                     ),
                   ),
                 ),
+                if (rack != null) rack,
               ],
             );
           }
-
-          final filterMenu = _filterMenu(model);
-          final isWide = width >= Layout.medium;
-          final isMedium = width >= Layout.narrow && width < Layout.medium;
 
           final bays = _pipelineBays(model);
-          final Widget bayLayout;
-          if (isWide) {
-            bayLayout = Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (var i = 0; i < bays.length; i++) ...[
-                  if (i > 0) const SizedBox(width: Space.s12),
-                  Expanded(child: bays[i]),
-                ],
-              ],
-            );
-          } else if (isMedium) {
-            bayLayout = Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(child: bays[0]),
-                    const SizedBox(width: Space.s12),
-                    Expanded(child: bays[1]),
-                  ],
-                ),
-                const SizedBox(height: Space.s12),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(child: bays[2]),
-                    const SizedBox(width: Space.s12),
-                    Expanded(child: bays[3]),
-                  ],
-                ),
-              ],
-            );
-          } else {
-            bayLayout = Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var i = 0; i < bays.length; i++) ...[
-                  if (i > 0) const SizedBox(height: Space.s12),
-                  bays[i],
-                ],
-              ],
-            );
-          }
+          final bayLayout = _bayLayout(
+            bays,
+            isWide: isWide,
+            isMedium: isMedium,
+          );
 
           final dagSection = _dagSection(
             context,
@@ -216,19 +202,6 @@ class _FloorScreenState extends State<FloorScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               bar,
-              if (!wideEnoughForBarExtras && filterMenu != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    Space.s16,
-                    Space.s8,
-                    Space.s16,
-                    0,
-                  ),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: filterMenu,
-                  ),
-                ),
               if (state == StateKind.stale)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
@@ -274,12 +247,19 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
-  Widget _centeredState(Widget child) => SingleChildScrollView(
-    padding: const EdgeInsets.all(Space.s24),
-    child: Center(
+  Widget _centeredState(Widget child) => LayoutBuilder(
+    builder: (context, box) => SingleChildScrollView(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: Layout.reading),
-        child: child,
+        constraints: BoxConstraints(minHeight: box.maxHeight),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(Space.s24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: Layout.reading),
+              child: child,
+            ),
+          ),
+        ),
       ),
     ),
   );
@@ -322,7 +302,10 @@ class _FloorScreenState extends State<FloorScreen> {
     };
   }
 
-  TelemetryBar _telemetryBar(FloorModel model, {required bool wideEnough}) {
+  TelemetryBar _telemetryBar(
+    FloorModel model, {
+    required bool showPrimaryAction,
+  }) {
     final count = model.allOrders.length;
     final spend = model.spend;
     final spendLabel = spend != null
@@ -355,10 +338,50 @@ class _FloorScreenState extends State<FloorScreen> {
       spendLabel: spendLabel,
       spendFraction: spendFraction,
       spendTooltip: spendTooltip,
-      filter: wideEnough ? _filterMenu(model) : null,
-      primaryAction: widget.onNewWorkOrder != null
+      filter: _filterMenu(model),
+      primaryAction: showPrimaryAction && widget.onNewWorkOrder != null
           ? Btn.primary('New work order', onTap: widget.onNewWorkOrder)
           : null,
+    );
+  }
+
+  Widget _narrowStatusStrip(BuildContext context, FloorModel model) {
+    final e = Ember.of(context);
+    final count = model.allOrders.length;
+    final filterMenu = _filterMenu(model);
+    final summary = Text(
+      '$count active ${count == 1 ? 'order' : 'orders'}',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: e.monoSmall.tint(e.muted),
+    );
+
+    return Surface.flush(
+      level: SurfaceLevel.surface,
+      bordered: false,
+      radius: Radii.bar,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.s16,
+              vertical: Space.s8,
+            ),
+            child: filterMenu == null
+                ? Row(children: [Expanded(child: summary)])
+                : Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Flexible(child: summary),
+                      const SizedBox(width: Space.s12),
+                      Flexible(child: filterMenu),
+                    ],
+                  ),
+          ),
+          const Hairline(),
+        ],
+      ),
     );
   }
 
@@ -388,7 +411,60 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
-  List<PipelineBay> _pipelineBays(FloorModel model) {
+  Widget _bayLayout(
+    List<PipelineBay> bays, {
+    required bool isWide,
+    required bool isMedium,
+  }) {
+    if (isWide) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (var i = 0; i < bays.length; i++) ...[
+            if (i > 0) const SizedBox(width: Space.s12),
+            Expanded(child: bays[i]),
+          ],
+        ],
+      );
+    }
+    if (isMedium) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: bays[0]),
+              const SizedBox(width: Space.s12),
+              Expanded(child: bays[1]),
+            ],
+          ),
+          const SizedBox(height: Space.s12),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: bays[2]),
+              const SizedBox(width: Space.s12),
+              Expanded(child: bays[3]),
+            ],
+          ),
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < bays.length; i++) ...[
+          if (i > 0) const SizedBox(height: Space.s12),
+          bays[i],
+        ],
+      ],
+    );
+  }
+
+  List<PipelineBay> _pipelineBays(FloorModel model, {bool emptyOnly = false}) {
     const stations = [
       (Stage.plan, '01', 'Plan'),
       (Stage.implement, '02', 'Implement'),
@@ -397,7 +473,7 @@ class _FloorScreenState extends State<FloorScreen> {
     ];
     return [
       for (final (stage, ordinal, label) in stations)
-        _bayFor(model, stage, ordinal, label),
+        _bayFor(model, stage, ordinal, label, emptyOnly: emptyOnly),
     ];
   }
 
@@ -405,9 +481,12 @@ class _FloorScreenState extends State<FloorScreen> {
     FloorModel model,
     Stage stage,
     String ordinal,
-    String label,
-  ) {
-    final orders = model.byStage[stage] ?? const <FloorOrderSummary>[];
+    String label, {
+    bool emptyOnly = false,
+  }) {
+    final orders = emptyOnly
+        ? const <FloorOrderSummary>[]
+        : (model.byStage[stage] ?? const <FloorOrderSummary>[]);
     return PipelineBay(
       ordinal: ordinal,
       label: label,

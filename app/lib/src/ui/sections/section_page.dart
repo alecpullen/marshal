@@ -112,13 +112,19 @@ class SectionPage<T> extends StatelessWidget {
         final tabs = this.tabs;
         final create = createLabel;
         final blank = this.blank;
+        final empty = _isEmptyState;
+        final duplicateLabel = empty ? emptyAction?.label : null;
         return PageBody(
           title: title,
           subtitle: subtitle,
           actions: [
-            if (create != null && blank != null)
+            if (!empty && create != null && blank != null)
               Btn.primary(create, onTap: () => _open(context, blank())),
-            ...actions,
+            for (final action in actions)
+              if (duplicateLabel == null ||
+                  action is! Btn ||
+                  action.label != duplicateLabel)
+                action,
           ],
           width: PageWidth.list,
           children: [
@@ -151,6 +157,15 @@ class SectionPage<T> extends StatelessWidget {
       },
     );
   }
+
+  /// Whether [_content] is rendering [StateMessage.empty], which already
+  /// carries the section's create or empty action.
+  bool get _isEmptyState =>
+      state == StateKind.empty ||
+      (state == null &&
+          model.items.isEmpty &&
+          !model.loading &&
+          model.error == null);
 
   /// The rows, or the state that stands in for them.
   List<Widget> _content(BuildContext context) {

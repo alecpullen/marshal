@@ -3,6 +3,7 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
+import 'package:marshal_app/src/model/thread_ref.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -223,6 +224,157 @@ void main() {
           .map((m) => m.kind)
           .toList();
       expect(messages, contains(kind));
+      if (kind == StateKind.empty) {
+        expect(messages, [StateKind.empty]);
+        expect(find.byType(PipelineBay), findsNWidgets(4));
+        expect(find.byType(OrderCard), findsNothing);
+        expect(find.text('New work order'), findsOneWidget);
+      }
     });
   }
+
+  FloorModel idleFloor({bool withRack = false}) => buildFloorModel(
+    items: const [],
+    independentAgents: withRack
+        ? [
+            threadFor(
+              'studio-box',
+              agent(
+                id: 'ag-coord-1',
+                name: 'Floor coordinator',
+                project: '/home/u/marshal',
+                status: AgentState.agentRunning,
+                activity: 'Watching repo queue',
+              ),
+            ),
+          ]
+        : const [],
+    hosts: [
+      HostCapacity(
+        host: 'studio-box',
+        reach: HostReach.live,
+        lastContact: now,
+        threads: withRack ? 1 : 0,
+        needsYou: 0,
+      ),
+    ],
+    needsYouCount: 0,
+    readyPullCount: 0,
+  );
+
+  testWidgets(
+    'idle floor on desktop keeps 4 empty bays, empty state, active rack, and one CTA',
+    (tester) async {
+      String? attached;
+      var newWorkOrderTaps = 0;
+
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: idleFloor(withRack: true),
+          now: now,
+          onNewWorkOrder: () => newWorkOrderTaps++,
+          onAttachTui: (cmd) => attached = cmd,
+        ),
+        width: 1440,
+        height: 900,
+      );
+
+      expect(find.byType(TelemetryBar), findsOneWidget);
+      expect(find.byType(PipelineBay), findsNWidgets(4));
+      expect(find.text('PLAN'), findsOneWidget);
+      expect(find.text('IMPLEMENT'), findsOneWidget);
+      expect(find.text('REVIEW'), findsOneWidget);
+      expect(find.text('READY'), findsOneWidget);
+      expect(find.text('Nothing in this station'), findsNWidgets(4));
+      expect(find.byType(OrderCard), findsNothing);
+
+      final emptyState = tester.widget<StateMessage>(
+        find.byType(StateMessage),
+      );
+      expect(emptyState.kind, StateKind.empty);
+      expect(find.text('New work order'), findsOneWidget);
+
+      await tester.tap(find.text('New work order'));
+      await tester.pump();
+      expect(newWorkOrderTaps, 1);
+
+      expect(find.byType(WorkerRack), findsOneWidget);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(WorkerRack),
+          matching: find.text('Watching repo queue'),
+        ),
+      );
+      await tester.pump();
+      expect(attached, 'marshal attach ag-coord-1 --host studio-box');
+    },
+  );
+
+  testWidgets('idle floor without rack omits WorkerRack', (tester) async {
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: idleFloor(withRack: false),
+        now: now,
+        onNewWorkOrder: () {},
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(find.byType(PipelineBay), findsNWidgets(4));
+    expect(find.byType(StateMessage), findsOneWidget);
+    expect(find.byType(WorkerRack), findsNothing);
+  });
+
+  testWidgets(
+    'narrow floor at 390px renders compact status strip without duplicate header or CTA',
+    (tester) async {
+      final floor = sampleFloor();
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: floor,
+          now: now,
+          onNewWorkOrder: () {},
+          onSelectProject: (_) {},
+          onAttachTui: (_) {},
+        ),
+        width: 390,
+        height: 900,
+      );
+
+      expect(find.byType(TelemetryBar), findsNothing);
+      expect(find.text('Factory floor'), findsNothing);
+      expect(find.text('New work order'), findsNothing);
+      expect(find.text('4 active orders'), findsOneWidget);
+      expect(find.text('All projects'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'idle narrow floor at 390px omits empty bays and keeps rack when active',
+    (tester) async {
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: idleFloor(withRack: true),
+          now: now,
+          onNewWorkOrder: () {},
+          onAttachTui: (_) {},
+        ),
+        width: 390,
+        height: 900,
+      );
+
+      expect(find.byType(TelemetryBar), findsNothing);
+      expect(find.text('Factory floor'), findsNothing);
+      expect(find.text('0 active orders'), findsOneWidget);
+      expect(find.byType(PipelineBay), findsNothing);
+      expect(find.byType(StateMessage), findsOneWidget);
+      expect(find.text('New work order'), findsOneWidget);
+      expect(find.byType(WorkerRack), findsOneWidget);
+    },
+  );
 }

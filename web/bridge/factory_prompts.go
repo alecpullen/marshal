@@ -37,14 +37,36 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 		Summary          string            `json:"summary"`
 		Question         string            `json:"question"`
 		Reason           string            `json:"reason"`
-		BaseSHA          string            `json:"baseSha"`
-		HeadSHA          string            `json:"headSha"`
-		InputsAccessible *bool             `json:"inputsAccessible"`
-		Findings         *[]ReviewFinding  `json:"findings"`
 		Narration        *FactoryNarration `json:"narration"`
+		BaseSHA          string            `json:"-"`
+		HeadSHA          string            `json:"-"`
+		InputsAccessible *bool             `json:"-"`
+		Findings         *[]ReviewFinding  `json:"-"`
 	}
 	if err := json.Unmarshal([]byte(block), &wire); err != nil {
 		return FactoryReport{}, fmt.Errorf("factory: malformed report: %w", err)
+	}
+	// baseSha, headSha, inputsAccessible and findings belong to a reviewer's
+	// report. An implementer is not asked for them and nothing reads them, so
+	// whatever shape they arrive in must not cost it its report.
+	if role == "reviewer" {
+		var evidence struct {
+			BaseSHA          string          `json:"baseSha"`
+			HeadSHA          string          `json:"headSha"`
+			InputsAccessible *bool           `json:"inputsAccessible"`
+			Findings         json.RawMessage `json:"findings"`
+		}
+		if err := json.Unmarshal([]byte(block), &evidence); err != nil {
+			return FactoryReport{}, fmt.Errorf("factory: malformed report: %w", err)
+		}
+		wire.BaseSHA, wire.HeadSHA, wire.InputsAccessible = evidence.BaseSHA, evidence.HeadSHA, evidence.InputsAccessible
+		if len(evidence.Findings) > 0 && string(evidence.Findings) != "null" {
+			var findings []ReviewFinding
+			if err := json.Unmarshal(evidence.Findings, &findings); err != nil {
+				return FactoryReport{}, fmt.Errorf("factory: malformed report: findings must be an array of objects with severity and title: %w", err)
+			}
+			wire.Findings = &findings
+		}
 	}
 	if operationID == "" || wire.OperationID != operationID {
 		return FactoryReport{}, fmt.Errorf("factory: report operation does not match")
@@ -246,9 +268,27 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect) (string, error) 
 			b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
 		}
 	}
-	b.WriteString("Finish with a fenced JSON block containing operationId, outcome (complete or needs_input), summary, question, reason, baseSha, headSha, inputsAccessible, and findings.\n")
-	if effect.Kind == "implement" {
-		b.WriteString("A complete report must also include narration with issue, approach, existingBehaviour, alternatives, tradeoffs, choice, verification, limitations, and excerpts, each excerpt carrying path, lang and code.\n")
-	}
+	b.WriteString(factoryReportFieldsPrompt(effect.Kind, ""))
 	return b.String(), nil
+}
+
+// factoryReportFieldsPrompt tells a worker which fields its final JSON block
+// carries. A reviewer reports its evidence and findings; an implementer
+// reports its outcome and narration, and is never asked for findings. A
+// non-empty continuationID is named first, for a continuation turn.
+func factoryReportFieldsPrompt(kind, continuationID string) string {
+	var b strings.Builder
+	b.WriteString("Finish with a fenced JSON block containing ")
+	if continuationID != "" {
+		fmt.Fprintf(&b, "continuationId (%q), ", continuationID)
+	}
+	b.WriteString("operationId, outcome (complete or needs_input), summary, question, reason")
+	if kind == "review" {
+		b.WriteString(", baseSha, headSha, inputsAccessible, and findings.\n")
+		b.WriteString("findings is an array with one object per finding, each with severity (blocking, should-fix or nit), title, and optionally path, line and body. Use [] when there are none. Never write a finding as a plain string.\n")
+		return b.String()
+	}
+	b.WriteString(".\n")
+	b.WriteString("A complete report must also include narration with issue, approach, existingBehaviour, alternatives, tradeoffs, choice, verification, limitations, and excerpts, each excerpt carrying path, lang and code.\n")
+	return b.String()
 }

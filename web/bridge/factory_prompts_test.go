@@ -294,3 +294,97 @@ func TestFactoryPromptNamesNarrationFields(t *testing.T) {
 		t.Fatalf("reviewer prompt asks for a narration: %s", review)
 	}
 }
+
+// implementerReportWithFindings is a completed implementer report that also
+// carries the given raw JSON as its findings, omitted when empty.
+func implementerReportWithFindings(findings string) string {
+	field := ""
+	if findings != "" {
+		field = `,"findings":` + findings
+	}
+	return "```json\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"implemented\"" + field + ",\"narration\":{\"issue\":\"i\",\"approach\":\"a\"}}\n```"
+}
+
+func TestParseFactoryReportImplementerIgnoresReviewerOnlyFields(t *testing.T) {
+	for _, tc := range []struct{ name, findings string }{
+		{"string findings", `["a string"]`},
+		{"object findings", `[{"title":"a finding","severity":"nit"}]`},
+		{"findings without a title", `[{"severity":"bogus"}]`},
+		{"null findings", `null`},
+		{"no findings", ``},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report, err := ParseFactoryReport(implementerReportWithFindings(tc.findings), "op-1", "implementer", "", "")
+			if err != nil {
+				t.Fatalf("implementer report refused for findings %s: %v", tc.findings, err)
+			}
+			if report.Outcome != "complete" || report.Narration == nil || len(report.Findings) != 0 {
+				t.Fatalf("report=%+v", report)
+			}
+		})
+	}
+	odd := "```json\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"implemented\",\"baseSha\":7,\"headSha\":[1],\"inputsAccessible\":\"yes\",\"findings\":\"none\",\"narration\":{\"issue\":\"i\",\"approach\":\"a\"}}\n```"
+	if _, err := ParseFactoryReport(odd, "op-1", "implementer", "", ""); err != nil {
+		t.Fatalf("implementer report refused for reviewer-only fields of any shape: %v", err)
+	}
+}
+
+func TestParseFactoryReportReviewerRefusesMalformedFindings(t *testing.T) {
+	review := func(findings string) string {
+		return "```json\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"reviewed\",\"baseSha\":\"base\",\"headSha\":\"head\",\"inputsAccessible\":true,\"findings\":" + findings + "}\n```"
+	}
+	_, err := ParseFactoryReport(review(`["a string"]`), "op-1", "reviewer", "base", "head")
+	if err == nil || !strings.Contains(err.Error(), "findings") {
+		t.Fatalf("err=%v, want a refusal that names findings", err)
+	}
+	report, err := ParseFactoryReport(review(`[{"severity":"should-fix","title":"t","path":"a.go","line":3,"body":"b"}]`), "op-1", "reviewer", "base", "head")
+	if err != nil || len(report.Findings) != 1 || report.Findings[0].Title != "t" || !report.InputsAccessible || report.BaseSHA != "base" || report.HeadSHA != "head" {
+		t.Fatalf("report=%+v err=%v", report, err)
+	}
+	for name, findings := range map[string]string{
+		"no title":         `[{"severity":"nit"}]`,
+		"unknown severity": `[{"severity":"huge","title":"t"}]`,
+	} {
+		if _, err := ParseFactoryReport(review(findings), "op-1", "reviewer", "base", "head"); err == nil {
+			t.Fatalf("%s: reviewer finding accepted", name)
+		}
+	}
+}
+
+func TestFactoryPromptsSplitReportFieldsByRole(t *testing.T) {
+	i := loopItem()
+	implement, err := BuildFactoryPrompt(i, *factoryNext(&i, "implement", "implementer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, word := range []string{"findings", "inputsAccessible", "baseSha", "headSha"} {
+		if strings.Contains(implement, word) {
+			t.Fatalf("implementer prompt asks for %q: %s", word, implement)
+		}
+	}
+	review, err := BuildFactoryPrompt(i, *factoryNext(&i, "review", "reviewer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, word := range []string{"findings", "severity", "blocking", "should-fix", "nit", "title", "inputsAccessible", "baseSha", "headSha"} {
+		if !strings.Contains(review, word) {
+			t.Fatalf("reviewer prompt does not name %q: %s", word, review)
+		}
+	}
+	delegated := FactoryDelegatedTurn{EffectID: "op-1", ContinuationID: "c-1"}
+	for _, tc := range []struct {
+		kind, role string
+		reviewer   bool
+	}{{"implement", "implementer", false}, {"review", "reviewer", true}} {
+		prompt, err := BuildFactoryContinuationPrompt(i, FactoryEffect{ID: "op-1", Kind: tc.kind}, delegated, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(prompt, "findings") && strings.Contains(prompt, "severity"); got != tc.reviewer {
+			t.Fatalf("%s continuation prompt names finding shape=%v, want %v: %s", tc.role, got, tc.reviewer, prompt)
+		}
+		if !tc.reviewer && strings.Contains(prompt, "inputsAccessible") {
+			t.Fatalf("implementer continuation asks for inputsAccessible: %s", prompt)
+		}
+	}
+}

@@ -19,11 +19,11 @@ void main() {
               code: 'WO-1',
               project: 'marshal',
               title: 'Unselected order',
-              status: Status.running,
+              status: Status.idle,
               doneSteps: 1,
               totalSteps: 4,
               progressLabel: '1/4',
-              summaryLabel: 'Running',
+              summaryLabel: 'Queued',
               onTap: () {},
             ),
             OrderCard(
@@ -105,5 +105,63 @@ void main() {
     );
 
     expect(errors, isEmpty);
+  });
+
+  testWidgets('status maps card tone and shows RunningBar when running', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 280,
+        child: Column(
+          children: [
+            OrderCard(
+              code: 'WO-10',
+              project: 'marshal',
+              title: 'Running order',
+              status: Status.running,
+              doneSteps: 1,
+              totalSteps: 3,
+              progressLabel: '1/3',
+              summaryLabel: 'Active',
+              onTap: () {},
+            ),
+            OrderCard(
+              code: 'WO-11',
+              project: 'marshal',
+              title: 'Needs attention',
+              status: Status.needsYou,
+              doneSteps: 1,
+              totalSteps: 3,
+              progressLabel: '1/3',
+              summaryLabel: 'Decision',
+              onTap: () {},
+            ),
+            OrderCard(
+              code: 'WO-12',
+              project: 'marshal',
+              title: 'Failed order',
+              status: Status.failed,
+              doneSteps: 1,
+              totalSteps: 3,
+              progressLabel: '1/3',
+              summaryLabel: 'Failed',
+              onTap: () {},
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final cards = find.byType(OrderCard);
+    expect(borderColour(decorationUnder(tester, cards.at(0))), e.activeBorder);
+    expect(borderColour(decorationUnder(tester, cards.at(1))), e.attention);
+    expect(borderColour(decorationUnder(tester, cards.at(2))), e.failing);
+    expect(find.byType(RunningBar), findsOneWidget);
+    expect(
+      tester.widget<RunningBar>(find.byType(RunningBar)).tooltip,
+      'Running order running',
+    );
   });
 }

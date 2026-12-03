@@ -39,6 +39,7 @@ class TelemetryBar extends StatelessWidget {
     this.spendTooltip,
     this.filter,
     this.primaryAction,
+    this.runningCount = 0,
   });
 
   final String title;
@@ -49,6 +50,7 @@ class TelemetryBar extends StatelessWidget {
   final String? spendTooltip;
   final Widget? filter;
   final Widget? primaryAction;
+  final int runningCount;
 
   @override
   Widget build(BuildContext context) {
@@ -76,6 +78,7 @@ class TelemetryBar extends StatelessWidget {
                       Expanded(
                         child: _SequentialHeader(
                           hasSubtitle: subtitle != null,
+                          hasRunning: runningCount > 0,
                           hasHosts: wideEnough && hosts.isNotEmpty,
                           children: [
                             Text(
@@ -91,6 +94,8 @@ class TelemetryBar extends StatelessWidget {
                                 overflow: TextOverflow.ellipsis,
                                 style: e.monoSmall.tint(e.muted),
                               ),
+                            if (runningCount > 0)
+                              _RunningPill(count: runningCount),
                             if (wideEnough && hosts.isNotEmpty)
                               LayoutBuilder(
                                 builder: (context, hostBox) {
@@ -212,24 +217,81 @@ class _SpendIndicator extends StatelessWidget {
   }
 }
 
+class _RunningPill extends StatelessWidget {
+  const _RunningPill({required this.count});
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final label = '$count running';
+    final style = e.monoSmall.tint(e.active);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final painter = TextPainter(
+          text: TextSpan(text: label, style: style),
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+          maxLines: 1,
+        )..layout();
+        final needed =
+            painter.width +
+            Dot.size +
+            Space.s4 +
+            Space.s8 * 2 +
+            Sizes.border * 2 +
+            Space.s2;
+        if (box.maxWidth < needed) {
+          return const SizedBox.shrink();
+        }
+        return Surface(
+          level: SurfaceLevel.card,
+          tone: SurfaceTone.active,
+          radius: Radii.full,
+          padding: const EdgeInsets.symmetric(
+            horizontal: Space.s8,
+            vertical: Space.s4,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Dot(Status.running, tooltip: label),
+              const SizedBox(width: Space.s4),
+              Text(label, maxLines: 1, style: style),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
 class _HeaderParentData extends ContainerBoxParentData<RenderBox> {}
 
-/// Lays out title, optional subtitle, and optional host-chips strip
-/// sequentially so earlier labels take only their intrinsic width and leave
-/// full room for host chips unless space is genuinely constrained.
+/// Lays out title, optional subtitle, optional running pill, and optional
+/// host-chips strip sequentially so earlier labels take only their intrinsic
+/// width and leave full room for host chips unless space is genuinely
+/// constrained.
 class _SequentialHeader extends MultiChildRenderObjectWidget {
   const _SequentialHeader({
     required this.hasSubtitle,
+    required this.hasRunning,
     required this.hasHosts,
     required super.children,
   });
 
   final bool hasSubtitle;
+  final bool hasRunning;
   final bool hasHosts;
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      _RenderSequentialHeader(hasSubtitle: hasSubtitle, hasHosts: hasHosts);
+      _RenderSequentialHeader(
+        hasSubtitle: hasSubtitle,
+        hasRunning: hasRunning,
+        hasHosts: hasHosts,
+      );
 
   @override
   void updateRenderObject(
@@ -238,6 +300,7 @@ class _SequentialHeader extends MultiChildRenderObjectWidget {
   ) {
     renderObject
       ..hasSubtitle = hasSubtitle
+      ..hasRunning = hasRunning
       ..hasHosts = hasHosts;
   }
 }
@@ -246,18 +309,31 @@ class _RenderSequentialHeader extends RenderBox
     with
         ContainerRenderObjectMixin<RenderBox, _HeaderParentData>,
         RenderBoxContainerDefaultsMixin<RenderBox, _HeaderParentData> {
-  _RenderSequentialHeader({required bool hasSubtitle, required bool hasHosts})
-    // Dart has no private named parameter.
+  _RenderSequentialHeader({
+    required bool hasSubtitle,
+    required bool hasRunning,
+    required bool hasHosts,
+  }) // Dart has no private named parameter.
     // ignore: prefer_initializing_formals
     : _hasSubtitle = hasSubtitle,
-      // ignore: prefer_initializing_formals
-      _hasHosts = hasHosts;
+       // ignore: prefer_initializing_formals
+       _hasRunning = hasRunning,
+       // ignore: prefer_initializing_formals
+       _hasHosts = hasHosts;
 
   bool _hasSubtitle;
   bool get hasSubtitle => _hasSubtitle;
   set hasSubtitle(bool value) {
     if (_hasSubtitle == value) return;
     _hasSubtitle = value;
+    markNeedsLayout();
+  }
+
+  bool _hasRunning;
+  bool get hasRunning => _hasRunning;
+  set hasRunning(bool value) {
+    if (_hasRunning == value) return;
+    _hasRunning = value;
     markNeedsLayout();
   }
 
@@ -284,14 +360,15 @@ class _RenderSequentialHeader extends RenderBox
     final positioned = <RenderBox>[];
     final xs = <double>[];
 
+    final hostsIndex = (_hasSubtitle ? 1 : 0) + (_hasRunning ? 1 : 0) + 1;
     var index = 0;
     var child = firstChild;
     while (child != null) {
-      final isHosts = _hasHosts && index == (_hasSubtitle ? 2 : 1);
+      final isHosts = _hasHosts && index == hostsIndex;
       final gap = index == 0 ? 0.0 : (isHosts ? Space.s16 : Space.s8);
       final avail = math.max(0.0, maxW - x - gap);
       child.layout(BoxConstraints(maxWidth: avail), parentUsesSize: true);
-      if (child.size.width > 0 || !isHosts) {
+      if (child.size.width > 0) {
         final startX = x + (index == 0 ? 0.0 : gap);
         positioned.add(child);
         xs.add(startX);

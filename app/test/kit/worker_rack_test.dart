@@ -74,6 +74,23 @@ void main() {
 
       await tester.tap(find.text('Implementer'));
       expect(taps, 1);
+
+      final e = tokens();
+      final slots = find.descendant(
+        of: find.byType(WorkerRack),
+        matching: find.byType(Surface),
+      );
+      // Surface[0] is the WorkerRack outer container; [1] is W1, [2] is W2.
+      expect(
+        borderColour(decorationUnder(tester, slots.at(1))),
+        e.activeBorder,
+      );
+      expect(borderColour(decorationUnder(tester, slots.at(2))), e.attention);
+      expect(find.byType(RunningBar), findsOneWidget);
+      expect(
+        tester.widget<RunningBar>(find.byType(RunningBar)).tooltip,
+        'Implementer running',
+      );
     },
   );
 

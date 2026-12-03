@@ -195,6 +195,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `IconBtn` | An icon-only button | Tooltip is required by its constructor |
 | `Pill` | A small outlined chip | A fact or a setting, never an action that leaves the screen |
 | `Dot` | A status dot | The five statuses only; tooltip names the status |
+| `RunningBar` | A 2px (`Space.s2`) sweeping activity bar (`kit/running_bar.dart`) | Drawn in `active` exclusively on `Status.running` cards/nodes/rows; stops on reduced motion |
 | `Label` | An uppercase section label | Optional count and one trailing link |
 | `Tabs` | Underlined text tabs | Views of one object. Never used for navigation between objects |
 | `Segments` | Progress as steps | Done is `ok`, current is the status colour, pending is `border` |
@@ -427,8 +428,7 @@ the daemon confirms it. A sent message is not shown as done work.
 - **Keyboard.** Everything reachable by mouse is reachable by keyboard, with
   one visible focus ring in `accent`. Shortcuts are listed in one place and
   shown in tooltips.
-- **Motion.** The running dot pulses. Nothing else animates. Reduced motion
-  stops the pulse.
+- **Motion.** Running work animates through three subtle, functional cues: the pulsing `Dot`, flowing active `DagCanvas` conduits, and `RunningBar`'s sweeping track. Nothing else animates. Reduced motion stops all three immediately.
 - **Selection.** Conversation text can be selected and copied, including
   while it streams.
 - **Pointer.** Anything clickable shows the pointer cursor and a hover fill.

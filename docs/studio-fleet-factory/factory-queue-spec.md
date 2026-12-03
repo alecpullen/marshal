@@ -1,0 +1,365 @@
+# Factory queue and backlog — feature specification
+
+Date: 2026-12-04
+Status: implementation specification drafted from the
+[design](factory-queue-design.md), for review. Plans:
+[1 lanes](plans/2026-12-04-factory-queue-1-lanes-plan.md),
+[2 rank and edges](plans/2026-12-04-factory-queue-2-edges-plan.md),
+[3 stacking](plans/2026-12-04-factory-queue-3-stacking-plan.md),
+[4 backlog](plans/2026-12-04-factory-queue-4-backlog-plan.md),
+[5 Studio](plans/2026-12-04-factory-queue-5-studio-plan.md).
+
+Authored against `main` at `5d1c29ea`. "Decision N" refers to the design.
+
+## 1. Outcome
+
+A host's factory runs several work items at once, up to a number of lanes the
+person sets. Items are started in an order the person ranks, and an item can
+name the items it needs: it starts once they are ready, built on their work, and
+is kept on top of them until they merge. Several drafts can be approved
+together with their edges. Each project has a ranked backlog of work not yet
+planned, which the person, the Studio and permitted MCP clients add to, and
+from which a working draft is started.
+
+Approval, answers, retries and merges stay where they are today: the person's,
+or an MCP client's only where its existing grant already allows it. Nothing in
+this slice merges a pull request automatically.
+
+## 2. Model
+
+### 2.1 Work item fields
+
+`FactoryItem` gains, each optional so an item journalled before them replays
+unchanged:
+
+- `rank`: a fractional-index string. Items sort by `rank` ascending; an item
+  without one sorts after every ranked item, by `approvedAt`, then `id` (the
+  order today). Moving one item writes only that item: its new rank sorts
+  between its new neighbours' ranks. Ranks are compared bytewise.
+- `needs`: the ids of the items this one builds on (§4).
+- `notAlongside`: the ids of items this one never runs beside (§3.4). The
+  relation is symmetric: the scheduler reads it from both items.
+- `stack`: where the item stands on its needs (§4), absent for an item with
+  none.
+- `backlogEntryId`: the backlog entry it was started from (§6), if any.
+
+`FactoryCreate` gains `needs`, `notAlongside` and `backlogEntryId`, applied
+when a draft is created or replaced. `FactoryEffect` gains `resumeTo`, the
+step a parked worker resumes into (§3.3).
+
+### 2.2 Host settings
+
+A new `FactoryHostSettings` holds `lanes`, an integer from 1 to the daemon's
+agent-slot limit, default 1. It is kept by the factory store beside its journal
+(`<state>/factory/v1/host-settings.json`), read with an ETag and written with
+`If-Match`. A missing file is the default. A stored value above the slot limit
+is honoured as the slot limit and reported as such.
+
+## 3. Scheduling
+
+### 3.1 Lanes
+
+A lane is one live factory worker. An item holds a lane while any of its
+workers is not parked, and while a `spawn` or `resume` effect of its own is
+prepared, dispatched or uncertain. An item waiting for CI, at ready, or waiting
+on the person holds none. Before the controller dispatches a `spawn` or a
+`resume`, it counts the lanes held by every item; when they equal `lanes`, the
+effect stays prepared and is dispatched on a later tick, and the item records
+nothing new. No other effect needs a lane: it runs on a worker that already
+holds one, or on none (`seed` and `publish` use the parked checkout through the
+worker that holds the lane; `create_pr`, `set_ready` and `set_draft` use none).
+
+At one lane this differs from today in one way, on purpose: an item waiting
+for CI, at ready or waiting on the person no longer stops the next item from
+starting.
+
+### 3.2 Order
+
+Each tick the controller considers every item it owns, not one. An item with a
+dispatched or uncertain effect is left alone; others are not held up by it.
+Items are visited in this order:
+
+1. items with a dispatched effect to reconcile, a stop, or a closure (today's
+   first loops, unchanged);
+2. items already started (they have at least one effect), by rank;
+3. queued items not yet started whose edges allow a start (§3.4, §4.1), by
+   rank.
+
+When a lane frees, the first item in that order whose next effect needs a lane
+gets it. An item visited in step 3 is started only if a lane is free when its
+`spawn` is about to be dispatched.
+
+Effects that run synchronously (`seed`, `publish`, `create_pr`, `set_ready`,
+`set_draft`, `park`, `resume`, `spawn`, and plan 3's `stack` and `restack`)
+still run inside the tick, one after
+another; `implement` and `review` still run in their own goroutine. The
+controller's poll delay is the smallest `ciPollSeconds` among items waiting for
+CI or at ready.
+
+### 3.3 An item waiting on the person parks its worker
+
+When an item has a decision and a worker that is not parked, and the worker's
+turn and work are observed idle, the controller journals a `park` effect for
+that worker, with `resumeTo` set to the effect kind the item's next step would
+have been had the decision been resolved without a replacement: the kind
+`AdvanceFactory` derives for the item with its decision cleared. A worker whose
+idleness cannot be observed is left live, and the item keeps its lane.
+
+After an answer or a retry clears the decision, any step that needs a parked
+worker's checkout or session is preceded by a `resume` of that worker. After
+the `resume` completes, the next step is the last park's `resumeTo` when the
+decision it parked for is the one that was cleared, and otherwise what
+`AdvanceFactory` derives today. A park and its resume are recorded in history
+as `parked_waiting` and `resumed_after_waiting`.
+
+### 3.4 Not alongside
+
+Two items joined by a not-alongside edge never hold lanes at the same time.
+When the higher-ranked one holds a lane, the other's `spawn` or `resume` waits.
+This is for contention that is not about code: a shared environment, a heavy
+build. Plans that would touch the same files use a need instead, because two
+items branched from the same base conflict at merge whether or not they ran at
+the same time.
+
+## 4. Needs and stacks
+
+### 4.1 When a need is met
+
+A need on item A is:
+
+- **met** while A is `ready`, or A's delivery PR is merged;
+- **failed** when A is `stopped`, or `closed` without a merged delivery PR, or
+  deleted;
+- **waiting** otherwise, including while A is a draft or queued.
+
+A queued item starts only when every need is met. An item whose need fails
+gets a decision of kind `need_failed` naming the need; it is resolved by the
+command `drop_need`, which removes the edge, or by `stop`.
+
+### 4.2 The base
+
+When an item with needs is about to start, its base is fixed:
+
+- one unmerged need: that need's ready head, and the PR base is the need's
+  branch;
+- several unmerged needs: the controller makes a merge commit of their ready
+  heads, in rank order, on a branch `marshal/factory/<item id>/base`, pushes it,
+  and uses that commit; the PR base is that branch. If the merge conflicts,
+  nothing is pushed and the item gets a `need_conflict` decision naming the two
+  needs that conflict; it is resolved by `drop_need` or `stop`;
+- needs all merged: the target branch's head, as today.
+
+`stack` records the PR base branch, the kind (`need`, `integration` or
+`target`), and for each need the head the base was made from. `BaseSHA` is the
+base commit, as today, so a round's review base and the reviewer's diff are
+B's own work.
+
+The worker's checkout must contain the base commit: a spawn whose clone cannot
+see the need's head fetches the need's branch first.
+
+The delivery PR is created against `stack`'s base branch, not the target
+branch.
+
+### 4.3 Restacking
+
+A stacked item is restacked when a need's head differs from the head its base
+was made from, or a need merges, or the forge reports its PR conflicting with
+its base. A restack is a new effect, `restack`, run on the implementer's
+checkout at the item's next boundary: after its current effect completes and
+before its next `publish`, or at once when it is waiting for CI or at ready.
+
+- The new base is made as in §4.2 from the needs' current heads; merged needs
+  contribute the target branch's head.
+- The item's own commits (those after its old base) are rebased onto the new
+  base.
+- A clean rebase is published with a lease on the old remote head, and the
+  item returns to waiting for CI. When the rebased commits have the same patch
+  ids as before (`git patch-id --stable`), the last review is carried to the new
+  head, journalled with both heads, and satisfies the ready check; otherwise
+  the item is reviewed again.
+- A conflicted rebase is aborted and the item takes an implementer turn whose
+  prompt names the conflicting paths and the new base; that turn's result is
+  published and reviewed as a repair round. It does not consume a round of the
+  item's allowance.
+- A ready item that is restacked first returns its PR to draft through the
+  existing `set_draft`.
+
+`Publish` gains the lease: it pushes with `--force-with-lease` naming the
+expected remote head, only for a restack.
+
+### 4.4 Ready
+
+An item with needs can be marked ready only while every need is met. If a need
+leaves ready, a ready dependent returns its PR to draft through `set_draft` and
+waits; one still working keeps working.
+
+### 4.5 Merges
+
+When a need merges, the controller retargets each dependent whose PR base is
+that need's branch to the need's own base branch, through a new optional forge
+capability, `SetFactoryPRBase`, then restacks it (§4.3). A forge without the
+capability gives the dependent a `retarget_unavailable` decision. When an
+integration branch's last need merges, the dependent is retargeted to the
+target branch and the integration branch is deleted.
+
+A merge command for an item whose PR base is not the target branch is refused
+with a reason naming the needs to merge first. The Studio offers the needs'
+merges first, in rank order, each as its own completion command, then the
+item's once it has been retargeted.
+
+### 4.6 The reviewer's context
+
+`BuildFactoryPrompt` gains, for a review of an item with needs, a "Built on"
+section: for each need, its title, its PR number and URL, and its last
+implementation narration's `issue` and `approach`, each cut to 1,000 runes.
+The reviewer is told to review only the diff from the review base.
+
+## 5. Edges, ranks and programmes
+
+### 5.1 Commands
+
+New item command kinds, each with `expectedVersion` and a `requestId`:
+
+- `rank`, with `queue.before` or `queue.after` naming a neighbour, or neither
+  for the bottom. It is allowed for any item that is not closed.
+- `set_edges`, with `queue.needs` and `queue.notAlongside`, replacing both
+  lists. Needs may change only while the item has no effects. Not-alongside may
+  change at any time.
+- `drop_need`, with `queue.itemId`, resolving `need_failed` or `need_conflict`.
+
+### 5.2 Rules
+
+An edge names an item in the same repository, never the item itself; a need may
+not create a cycle among needs. A dangling id is refused when the edge is made;
+a need whose item is later deleted fails (§4.1). Every rule is checked when an
+edge is made, by create, replace or `set_edges`, under the store's lock, so two
+racing writes cannot make a cycle.
+
+An approval sets the item's rank to the bottom of the queue when it has none.
+
+### 5.3 Programmes
+
+A programme is a set of drafts approved in one action from the Studio. There is
+no programme record: the Studio sends one `approve` command per item, needs
+first, each with the request id `<programme request id>:<item id>`, so a
+repeated action replays rather than approving twice. A programme that stops
+part way is shown as partly approved, and repeating it approves the rest. An
+item approved before its needs waits for them like any other.
+
+## 6. Backlog
+
+### 6.1 Entries
+
+`BacklogEntry` has an id, project root, title (required, at most 200 runes),
+notes (markdown, at most 64 KiB), tags (at most 16, each at most 40 runes),
+links, rank, state, source, a started record, a note, version and timestamps.
+
+- A link has a kind (`issue`, `pr`, `item`, `finding`, `entry`, `url`), a
+  reference and an optional title. A finding's reference is its item id, round
+  number and finding index.
+- The state is `open`, `started`, `done` or `dropped`.
+- The source is the person or an MCP client by its id.
+- The started record holds the working draft id or factory item id the entry
+  became.
+
+### 6.2 Store
+
+A `BacklogStore` journal at `<state>/factory/backlog/v1/journal.jsonl`,
+following `WorkingDraftStore`: checksummed records, request-id replay,
+`expectedVersion` on every write, one owner lock. Deleting writes a tombstone;
+a list leaves tombstones out.
+
+### 6.3 Life of an entry
+
+- **Start** (Studio): creates a working draft whose plan is the entry's notes
+  and title is its title, and marks the entry started with the draft's id.
+- **Start** (MCP): `factory_create_draft` with `backlogEntryId` marks the entry
+  started with the item's id, in the same request.
+- A working draft converted to an item moves the started record to the item.
+- When the item's completion status becomes `complete`, the entry becomes `done`.
+  When the item is closed without completion, or its draft is deleted, the entry
+  returns to `open` with a note saying which and when.
+- **Drop** sets `dropped`; **reopen** sets `open`. Only open entries can be
+  started.
+
+### 6.4 From a review
+
+The item page offers "Add to backlog" on a review finding. It creates an entry
+whose title is the finding's title, whose notes are its body and path, and
+which links the finding and its item.
+
+## 7. Interfaces
+
+### 7.1 HTTP
+
+- `GET /api/factory/host-settings`, `PUT /api/factory/host-settings`.
+- `GET /api/factory/queue`: the lanes, the lanes held, and for each item the
+  controller owns its rank, whether it holds a lane, and why it is waiting:
+  `lane`, `need` (with the need ids), `not_alongside` (with the item id),
+  `ci`, `person`, or none.
+- `POST /api/factory/items/{id}/commands` accepts §5.1's kinds.
+- `GET /api/factory/backlog?project=<root>`, `POST /api/factory/backlog`,
+  `GET|PUT|DELETE /api/factory/backlog/{id}`,
+  `POST /api/factory/backlog/{id}/start`.
+
+Every new wire type is in `web/bridge/contract` and the Dart module is
+regenerated.
+
+### 7.2 MCP
+
+- `factory_create_draft` and `factory_update_draft` accept `needs`,
+  `notAlongside` and `backlogEntryId`, under `createDraft` and `editDraft`.
+- New tools `factory_backlog_list`, `factory_backlog_add` and
+  `factory_backlog_update`, under a new optional grant capability, `backlog`,
+  absent meaning none. `factory_backlog_update` may edit, drop and reopen; it
+  cannot delete.
+- Approving remains `factory_approve_and_queue`, under `approveAndQueue`, one
+  item per call.
+
+## 8. Studio
+
+- **Settings › Factory**: lanes, with the slot limit beside it.
+- **Factory Floor › Queue**: the lanes and the item in each; the ranked waiting
+  list, draggable, each row saying why it waits; edges drawn on the DAG canvas
+  between orders.
+- **Approve together**: select drafts, set needs and not-alongside, approve in
+  one action (§5.3).
+- **Work item**: what it needs and what needs it, its stack's state, and the
+  merge order (§4.5).
+- **Project › Backlog**: list, drag to rank, quick add, start, drop, reopen,
+  and the entry each item came from.
+
+Every new screen handles loading, empty, stale, error and unavailable, and is
+registered in `app/test/support/screens.dart`.
+
+## 9. Compatibility
+
+An item without the new fields behaves as today apart from §3.1's one
+difference. Journals written before this slice replay byte for byte. A daemon
+whose host settings file is missing runs one lane. A client that never sends
+the new commands never sees an edge.
+
+## 10. Verification
+
+Use fake clocks, isolated stores, scripted workers and disposable Git
+repositories. Test, at least:
+
+- one lane; then three lanes with five items, edges and ranks;
+- parking a waiting item and resuming into the right step, including plan 22's
+  case (an implementer whose report was refused, retried into `publish`);
+- not-alongside from both sides;
+- a need met, waiting and failed;
+- one need, several needs, and a conflicting pair;
+- a restack after a need's repair, clean and conflicted;
+- a need merged by merge commit and by squash;
+- retargeting, and a forge without it;
+- refusing an early merge;
+- the reviewer's "Built on" section;
+- cycle and cross-repository refusals;
+- a programme interrupted and repeated;
+- the backlog's whole life, including the MCP capability and a draft deleted;
+- restart at every new durable boundary;
+- legacy journal replay.
+
+Prove the scheduler change by mutation: put back the global early return and
+watch a two-lane test fail.

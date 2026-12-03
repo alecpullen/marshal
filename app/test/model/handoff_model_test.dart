@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/drafts_model.dart';
 import 'package:marshal_app/src/model/expected_checks.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
@@ -95,6 +96,8 @@ HandoffModel _handoff({
   String plan = '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
   String spec = 'Ship the work item thread.',
   Future<FactoryItem> Function(FactoryCreate draft)? create,
+  DraftsModel? drafts,
+  WorkingDraftContent? restoring,
   PlannerSnapshot? snapshot,
   String? plannerID,
   Future<FactoryItem> Function(
@@ -104,7 +107,7 @@ HandoffModel _handoff({
   )?
   handoffSnapshot,
 }) {
-  final drafts = created ?? <FactoryCreate>[];
+  final drafts_ = created ?? <FactoryCreate>[];
   return HandoffModel(
     defaults: defaults,
     projectRoot: '/home/u/marshal',
@@ -112,11 +115,13 @@ HandoffModel _handoff({
     plan: plan,
     spec: spec,
     choices: choices,
+    drafts: drafts,
+    restoring: restoring,
     reviewedSnapshot: snapshot,
     plannerID: plannerID,
     handoffSnapshot: handoffSnapshot,
     create: (draft) async {
-      drafts.add(draft);
+      drafts_.add(draft);
       return create == null ? _item('item-9', draft) : create(draft);
     },
   );
@@ -407,18 +412,16 @@ void main() {
         ('check_run', 'Windows:Build', 1234),
       ],
     );
-    // The working draft holds the same keys, as the canonical raw lines.
+    // The working draft holds the person's choice, not the value the sheet
+    // happened to display: nothing was overridden, so the checks are inherited
+    // and the project's own keys apply again at conversion.
     final content = model.draftContent;
-    expect(content.checksMode, 'custom');
+    expect(content.checksMode, 'inherit');
     expect(content.noRequiredCIAcknowledged, isFalse);
     expect(
       content.expectedChecksText,
-      [
-        'check_run:build:42',
-        'check_run:build:7',
-        'commit_status:ci:lint',
-        'check_run:Windows:Build:1234',
-      ].join('\n'),
+      '',
+      reason: 'an inherited field stores no text, so the project is followed',
     );
   });
 
@@ -502,8 +505,12 @@ void main() {
     expect(model.isOverridden(HandoffField.checks), isFalse);
     expect(model.sourceOf(HandoffField.checks), FieldSource.inherited);
     expect(model.words(HandoffField.checks), 'build (App 42)');
-    expect(model.draftContent.expectedChecksText, 'check_run:build:42');
-    expect(model.draftContent.checksMode, isNot('none'));
+    expect(
+      model.draftContent.expectedChecksText,
+      '',
+      reason: 'inherited checks store no text; the project supplies them',
+    );
+    expect(model.draftContent.checksMode, 'inherit');
   });
 
   test('checks text that does not parse is kept as typed', () {
@@ -527,9 +534,10 @@ void main() {
       model.blockers.where((blocker) => blocker.contains('is neither')),
       isNotEmpty,
     );
-    // The draft states the text as canonical lines rather than the typo,
-    // which cannot be posted as a set of checks.
-    expect(model.draftContent.expectedChecksText, 'check_run:build:42');
+    // The draft stores what the person typed, verbatim: reopening it shows
+    // the typo they still have to fix rather than a silently repaired line.
+    // Approving is what refuses it; storing it is not approving it.
+    expect(model.draftContent.expectedChecksText, typed);
 
     // Fixing the text clears the refusal and the draft follows it again.
     model.setChecksText('check_run:build:42');
@@ -1107,5 +1115,320 @@ void main() {
 
     expect(creates, hasLength(1));
     expect(creates.single.content.maxRoundsOverride, '5');
+  });
+
+  // A draft stores the person's choice, not the value the sheet happened to
+  // display: a blank override follows the project at conversion, and a value
+  // the sheet had to choose because the project states none is stored, because
+  // a blank there would inherit nothing.
+  group('draftContent stores choices', () {
+    test('a branch the project states is stored blank', () {
+      final model = _handoff(
+        defaults: _approvable(targetBranch: 'main'),
+      );
+      addTearDown(model.dispose);
+
+      expect(model.valueOf(HandoffField.branch), 'main', reason: 'shown');
+      expect(model.draftContent.targetBranchOverride, '');
+      expect(model.isOverridden(HandoffField.branch), isFalse);
+    });
+
+    test('a repository branch the project states none of is stored', () {
+      final model = _handoff(defaults: _approvable());
+      addTearDown(model.dispose);
+
+      // The sheet had to choose: nothing else states where work lands.
+      expect(model.valueOf(HandoffField.branch), 'main');
+      expect(model.draftContent.targetBranchOverride, 'main');
+    });
+
+    test('a chosen branch is stored', () {
+      final model = _handoff(defaults: _approvable(targetBranch: 'main'));
+      addTearDown(model.dispose);
+
+      model.set(HandoffField.branch, 'release');
+
+      expect(model.draftContent.targetBranchOverride, 'release');
+    });
+
+    test('a profile the project routes is stored blank', () {
+      final model = _handoff(
+        defaults: const ProjectDefaults(
+          repoID: 'repo-1',
+          implementerRouting: {'profile': 'single'},
+          expectedChecks: _build,
+        ),
+      );
+      addTearDown(model.dispose);
+
+      expect(model.valueOf(HandoffField.implementer), 'single');
+      expect(model.draftContent.implementerOverride, '');
+    });
+
+    test("a profile the project's own setting supplies is stored blank", () {
+      final model = _handoff(
+        defaults: const ProjectDefaults(
+          repoID: 'repo-1',
+          agentProfile: 'reviewer',
+          expectedChecks: _build,
+        ),
+      );
+      addTearDown(model.dispose);
+
+      expect(model.valueOf(HandoffField.implementer), 'reviewer');
+      expect(model.draftContent.implementerOverride, '');
+    });
+
+    test("the host's default profile is stored when the project states none", () {
+      final model = _handoff(defaults: _approvable());
+      addTearDown(model.dispose);
+
+      expect(model.valueOf(HandoffField.implementer), 'single');
+      expect(model.draftContent.implementerOverride, 'single');
+      expect(model.draftContent.reviewerOverride, 'single');
+    });
+
+    test('a chosen profile is stored', () {
+      final model = _handoff(defaults: _approvable());
+      addTearDown(model.dispose);
+
+      model.set(HandoffField.reviewer, 'reviewer');
+
+      expect(model.draftContent.reviewerOverride, 'reviewer');
+    });
+
+    test('an inherited round allowance is stored blank', () {
+      final model = _handoff(defaults: _approvable(maxRounds: 3));
+      addTearDown(model.dispose);
+
+      expect(model.valueOf(HandoffField.rounds), 3);
+      expect(model.draftContent.maxRoundsOverride, '');
+    });
+
+    test('a chosen round allowance is stored', () {
+      final model = _handoff(defaults: _approvable(maxRounds: 3));
+      addTearDown(model.dispose);
+
+      model.set(HandoffField.rounds, 7);
+
+      expect(model.draftContent.maxRoundsOverride, '7');
+    });
+
+    test('the checks state which of the three shapes the review holds', () {
+      final model = _handoff(defaults: _approvable());
+      addTearDown(model.dispose);
+
+      // The project states them and nobody has said otherwise.
+      expect(model.draftContent.checksMode, 'inherit');
+      expect(model.draftContent.expectedChecksText, '');
+
+      // Typed by the person: stored verbatim, as their own.
+      model.setChecksText('commit_status:ci:lint');
+      expect(model.draftContent.checksMode, 'custom');
+      expect(model.draftContent.expectedChecksText, 'commit_status:ci:lint');
+
+      // Acknowledged as requiring none.
+      model.setNoRequiredCIAcknowledged(true);
+      expect(model.draftContent.checksMode, 'none');
+      expect(model.draftContent.noRequiredCIAcknowledged, isTrue);
+    });
+  });
+
+  test('a draft read back shows the same review', () {
+    // What the review saves is what reopening it shows: a round trip through
+    // draftContent and restoring must not move a single choice.
+    final model = _handoff(defaults: _approvable());
+    addTearDown(model.dispose);
+    model.set(HandoffField.branch, 'release');
+    model.set(HandoffField.implementer, 'reviewer');
+    model.set(HandoffField.rounds, 7);
+    model.setChecksText('check_run:build:42\ncommit_status:ci:lint');
+
+    final content = model.draftContent;
+    final reopened = _handoff(defaults: _approvable(), restoring: content);
+    addTearDown(reopened.dispose);
+
+    expect(reopened.draftContent.toJson(), content.toJson());
+    expect(reopened.draft.config.toJson(), model.draft.config.toJson());
+  });
+
+  test('an inherited stored route stays the project’s after a round trip', () {
+    // A project that stores its own routing object keeps it: the draft stores
+    // a blank override while the field is inherited, so converting it sends
+    // the stored object again rather than a profile name with the overrides
+    // stripped off it.
+    const routing = {
+      'profile': 'single',
+      'implementer': {'preset': 'local/one'},
+    };
+    final model = _handoff(
+      defaults: const ProjectDefaults(
+        repoID: 'repo-1',
+        implementerRouting: routing,
+        expectedChecks: _build,
+      ),
+    );
+    addTearDown(model.dispose);
+
+    final content = model.draftContent;
+    expect(content.implementerOverride, '', reason: 'inherited');
+
+    final reopened = _handoff(
+      defaults: const ProjectDefaults(
+        repoID: 'repo-1',
+        implementerRouting: routing,
+        expectedChecks: _build,
+      ),
+      restoring: content,
+    );
+    addTearDown(reopened.dispose);
+
+    expect(reopened.draft.config.implementerRouting, routing);
+    expect(reopened.isOverridden(HandoffField.implementer), isFalse);
+  });
+
+  group('approving a kept draft', () {
+    /// A drafts model holding one editing draft whose conversion answers
+    /// [conversion], so approving can be driven without a bridge.
+    DraftsModel keptDraft({
+      List<WorkingDraftConvertRequest>? sent,
+      DraftConversion outcome = DraftConversion.converted,
+      String? failure,
+    }) {
+      final held = WorkingDraft(
+        id: 'd-1',
+        projectRoot: '/home/u/marshal',
+        version: 2,
+        state: 'editing',
+        content: WorkingDraftContent.fromJson(
+          _handoff(defaults: _approvable()).draftContent.toJson(),
+        ),
+        updatedAt: '2026-11-17T04:00:00Z',
+      );
+      final model = DraftsModel(
+        projectRoot: '/home/u/marshal',
+        autosave: const Duration(seconds: 30),
+        create: (request) async => held,
+        save: (id, request) async => held,
+        read: (id) async => WorkingDraft(
+          id: id,
+          projectRoot: held.projectRoot,
+          version: held.version + 2,
+          state: switch (outcome) {
+            DraftConversion.converted => 'converted',
+            DraftConversion.uncertain => 'converting',
+            _ => 'editing',
+          },
+          content: held.content,
+          updatedAt: held.updatedAt,
+          factoryItemID: outcome == DraftConversion.converted ? 'item-9' : '',
+          error: outcome == DraftConversion.refused ? 'the factory refused it' : '',
+        ),
+        list: (root) async => [held],
+        remove: (id, request) async {},
+        convert: (id, request) async {
+          sent?.add(request);
+          if (outcome == DraftConversion.converted) {
+            final done = WorkingDraft(
+              id: id,
+              projectRoot: held.projectRoot,
+              version: held.version + 2,
+              state: 'converted',
+              content: held.content,
+              updatedAt: held.updatedAt,
+              factoryItemID: 'item-9',
+            );
+            return WorkingDraftConversion(draft: done, item: null);
+          }
+          throw BridgeFailure(409, 'conflict');
+        },
+      );
+      model.adopt(held);
+      return model;
+    }
+
+    test('approving a kept draft converts it', () async {
+      final sent = <WorkingDraftConvertRequest>[];
+      final drafts = keptDraft(sent: sent);
+      addTearDown(drafts.dispose);
+      final posts = <FactoryCreate>[];
+      final model = _handoff(
+        created: posts,
+        drafts: drafts,
+        defaults: _approvable(),
+      );
+      addTearDown(model.dispose);
+      expect(model.keepsDraft, isTrue);
+
+      final item = await model.approve();
+
+      // The draft is converted, not posted: one handoff, not an item beside a
+      // draft that stays editing for ever.
+      expect(posts, isEmpty);
+      expect(sent, hasLength(1));
+      expect(sent.single.expectedVersion, 2);
+      expect(sent.single.factoryRequest, isNull);
+      expect(model.convertedItemID, 'item-9');
+      expect(model.conversionOutcome, DraftConversion.converted);
+      expect(drafts.conversion, DraftConversion.converted);
+      // The bridge answered an id, not an item, so approving answers no item.
+      expect(item, isNull);
+    });
+
+    test('a refused conversion leaves the review failed and editable', () async {
+      final drafts = keptDraft(outcome: DraftConversion.refused);
+      addTearDown(drafts.dispose);
+      final model = _handoff(drafts: drafts, defaults: _approvable());
+      addTearDown(model.dispose);
+
+      expect(await model.approve(), isNull);
+
+      expect(model.conversionOutcome, DraftConversion.refused);
+      expect(model.failure, 'the factory refused it');
+      expect(model.convertedItemID, isNull);
+      expect(model.canApprove, isTrue, reason: 'the review can be fixed');
+    });
+
+    test('an uncertain conversion keeps approving available to replay', () async {
+      final drafts = keptDraft(outcome: DraftConversion.uncertain);
+      addTearDown(drafts.dispose);
+      final model = _handoff(drafts: drafts, defaults: _approvable());
+      addTearDown(model.dispose);
+
+      expect(await model.approve(), isNull);
+
+      expect(model.conversionOutcome, DraftConversion.uncertain);
+      expect(model.failure, contains('has not said whether'));
+      expect(model.canApprove, isTrue, reason: 'pressing again replays it');
+    });
+
+    test('approving a capture-bound review still posts the handoff', () async {
+      // A review opened from a planning thread keeps its capture route and
+      // saves nothing: the capture is already durable, and the bridge rewrites
+      // the plan and spec from it.
+      final handoffs = <(String, String, FactoryCreate)>[];
+      final drafts = keptDraft();
+      addTearDown(drafts.dispose);
+      final model = _handoff(
+        drafts: drafts,
+        defaults: _approvable(),
+        snapshot: _snapshot,
+        plannerID: 'planner-1',
+        handoffSnapshot: (planner, snapshot, request) async {
+          handoffs.add((planner, snapshot, request));
+          return _item('item-9', request);
+        },
+      );
+      addTearDown(model.dispose);
+
+      expect(model.keepsDraft, isFalse);
+      final item = await model.approve();
+
+      expect(handoffs, hasLength(1));
+      expect(handoffs.single.$1, 'planner-1');
+      expect(handoffs.single.$2, 'snap-1');
+      expect(item?.id, 'item-9');
+      expect(drafts.conversion, DraftConversion.none);
+    });
   });
 }

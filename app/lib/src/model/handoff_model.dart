@@ -182,6 +182,7 @@ class HandoffModel extends ChangeNotifier {
     Future<String> Function(String projectRoot)? readSettingsVersion,
     this.reviewedSnapshot,
     this.plannerID,
+    WorkingDraftContent? restoring,
     Future<FactoryItem> Function(
       String plannerID,
       String snapshotID,
@@ -193,7 +194,12 @@ class HandoffModel extends ChangeNotifier {
        drafts = drafts,
        _reviewed = settingsVersion,
        _readVersion = readSettingsVersion,
-       _overrides = {};
+       _overrides = {} {
+    // A review reopened from a working draft shows the draft's choices, not
+    // the project's defaults: every non-blank field the draft stored becomes
+    // this review's own value.
+    if (restoring != null) _applyStored(restoring);
+  }
 
   /// The project's factory defaults: what every unset field inherits.
   final ProjectDefaults defaults;
@@ -244,10 +250,25 @@ class HandoffModel extends ChangeNotifier {
   /// The working draft this review autosaves as (F6 decision 10). Null leaves
   /// the review unsaved, which a host that keeps no drafts does.
   final DraftsModel? drafts;
+
+  /// Whether this review is kept as a working draft: the host keeps drafts and
+  /// the review is not bound to a capture.
+  ///
+  /// A capture-bound review is not one: its plan and spec are the frozen
+  /// artifacts of a planning thread, which are already durable, and the
+  /// handoff route rewrites them from the capture. Saving an editable copy of
+  /// them would offer a second, different text to approve.
+  bool get keepsDraft => drafts != null && !boundToSnapshot;
+
   final Map<String, Object?> _overrides;
 
   String? _failure;
   FactoryItem? _created;
+
+  /// The item a kept draft became when approving converted it, and where that
+  /// conversion stands.
+  String? _convertedItemID;
+  DraftConversion _conversionOutcome = DraftConversion.none;
 
   /// The request id this review posts, made once and kept for the review's
   /// lifetime: a deliberate retry after an uncertain failure replays the same
@@ -499,34 +520,140 @@ class HandoffModel extends ChangeNotifier {
   /// made inside the autosave window is not lost to a timer.
   Future<void> flush() async => drafts?.saveNow();
 
-  /// The review as a working draft holds it: the editor's own values, with a
+  /// The review as a working draft holds it: the person's choices, with a
   /// blank override meaning "follow the project's".
+  ///
+  /// A field the project states is stored blank while it is inherited, because
+  /// a blank is what follows the project when the draft is converted — storing
+  /// the displayed value instead would freeze today's default into tomorrow's
+  /// handoff. A value the sheet had to choose because the project states none
+  /// (a repository's own branch, the host's default profile) is stored, because
+  /// a blank there would inherit nothing.
   WorkingDraftContent get draftContent => WorkingDraftContent(
     title: title,
     plan: plan,
     spec: spec,
     repoID: _repoID,
-    targetBranchOverride: _branch,
+    targetBranchOverride: _storedBranch,
     workspaceOverride: _workspace,
-    implementerOverride: _implementer,
-    reviewerOverride: _reviewer,
+    implementerOverride: _storedProfile(
+      HandoffField.implementer,
+      defaults.implementerRouting,
+      _implementer,
+    ),
+    reviewerOverride: _storedProfile(
+      HandoffField.reviewer,
+      defaults.reviewerRouting,
+      _reviewer,
+    ),
     reviewerInstructions: '',
-    maxRoundsOverride: '$_rounds',
+    maxRoundsOverride: isOverridden(HandoffField.rounds) ? '$_rounds' : '',
     ciPollOverride: '',
     ciWaitOverride: '',
     // The checks mode states which of the three shapes the review holds: the
-    // person acknowledged that nothing is required ('none'), the project
-    // states its own checks ('custom'), or neither — the item follows the
-    // project rather than silently requiring nothing ('inherit').
+    // person acknowledged that nothing is required ('none'), they typed checks
+    // of their own ('custom'), or the project's own checks are followed
+    // ('inherit').
     checksMode: _noRequiredCIAcknowledged
         ? 'none'
-        : (_checks.isEmpty ? 'inherit' : 'custom'),
-    expectedChecksText: formatExpectedChecks(_checks),
+        : (isOverridden(HandoffField.checks) ? 'custom' : 'inherit'),
+    expectedChecksText: isOverridden(HandoffField.checks) && !_overriddenChecksEmpty
+        ? checksText
+        : '',
     native: _native,
     nativeChosen: true,
     implementerAuto: true,
     noRequiredCIAcknowledged: _noRequiredCIAcknowledged,
   );
+
+  /// The branch the draft stores: the person's own when they typed one, else
+  /// the branch the sheet shows only if the project states none. A project
+  /// that states a target branch is followed, so its branch is not frozen.
+  String get _storedBranch {
+    if (isOverridden(HandoffField.branch)) return _branch;
+    return defaults.targetBranch.trim().isEmpty ? _branch : '';
+  }
+
+  /// The profile a role stores: the person's own when they chose one, else the
+  /// profile the sheet falls back to only if neither the project's route nor
+  /// the project's own profile supplies it. The host's default is the only
+  /// value left, and a blank would inherit nothing.
+  String _storedProfile(String field, Object? stored, String shown) {
+    if (isOverridden(field)) return shown;
+    final routed = ProjectDraft.profileOf(stored).trim();
+    if (routed.isNotEmpty || defaults.agentProfile.trim().isNotEmpty) return '';
+    return shown;
+  }
+
+  /// Whether the checks field is overridden by an empty set, which is the
+  /// acknowledgement's own shape rather than typed text.
+  bool get _overriddenChecksEmpty =>
+      _overrides[HandoffField.checks] is List<ExpectedCheck> &&
+      (_overrides[HandoffField.checks] as List<ExpectedCheck>).isEmpty;
+
+  /// Puts back the choices a working draft holds: what a person sees when they
+  /// reopen it, and what taking the bridge's version applies after a conflict.
+  ///
+  /// Every non-blank field the draft stored becomes an override, so the review
+  /// reads as the person left it rather than as the project's defaults with
+  /// their name on them. A blank one stays inherited, which is what it meant.
+  /// Nothing is autosaved: reading a draft back is not an edit.
+  void restore(WorkingDraftContent content) {
+    if (!_applyStored(content)) return;
+    notifyListeners();
+  }
+
+  /// Applies [content]'s choices and answers whether anything changed, so a
+  /// reopening does not notify over a draft identical to the defaults.
+  bool _applyStored(WorkingDraftContent content) {
+    var changed = false;
+    void override(String field, Object value) {
+      _overrides[field] = value;
+      changed = true;
+    }
+
+    if (content.repoID.trim().isNotEmpty) {
+      override(HandoffField.repository, content.repoID.trim());
+    }
+    final branch = content.targetBranchOverride.trim();
+    if (branch.isNotEmpty) override(HandoffField.branch, branch);
+    final implementer = content.implementerOverride.trim();
+    if (implementer.isNotEmpty) {
+      override(HandoffField.implementer, implementer);
+    }
+    final reviewer = content.reviewerOverride.trim();
+    if (reviewer.isNotEmpty) override(HandoffField.reviewer, reviewer);
+    final rounds = int.tryParse(content.maxRoundsOverride.trim());
+    if (rounds != null) override(HandoffField.rounds, rounds);
+    // The environment the draft ran in: a native run is the host, and anything
+    // else is a workspace the project names. An unchosen native flag says
+    // nothing, exactly as it does on the wire.
+    if (content.native && content.nativeChosen) {
+      if (_overrides[HandoffField.environment] != nativeEnvironment) {
+        override(HandoffField.environment, nativeEnvironment);
+      }
+    }
+    switch (content.checksMode) {
+      case 'none':
+        _noRequiredCIAcknowledged = true;
+        _checksText = null;
+        _overrides[HandoffField.checks] = const <ExpectedCheck>[];
+        changed = true;
+      case 'custom':
+        // Typed text is kept verbatim, so a draft saved mid-edit reopens with
+        // what the person actually wrote rather than what happened to parse.
+        final text = content.expectedChecksText;
+        if (text.isNotEmpty) {
+          _checksText = text;
+          _overrides[HandoffField.checks] = parseExpectedChecks(text).checks;
+          _noRequiredCIAcknowledged = false;
+          changed = true;
+        }
+      default:
+        break;
+    }
+    return changed;
+  }
 
   /// What stops approval, in plain words. Empty means the action may be
   /// pressed.
@@ -684,7 +811,13 @@ class HandoffModel extends ChangeNotifier {
       return null;
     }
     _failure = null;
+    _convertedItemID = null;
     notifyListeners();
+    // A review kept as a working draft is approved by converting that draft:
+    // the bridge builds the item from the content it stored, so the item and
+    // the draft become one handoff instead of two. A review with no draft, or
+    // one bound to a capture, still posts its own request.
+    if (keepsDraft) return _convertKeptDraft();
     final request = draft;
     final snapshot = reviewedSnapshot;
     final planner = plannerID;
@@ -701,6 +834,53 @@ class HandoffModel extends ChangeNotifier {
     notifyListeners();
     return _created;
   }
+
+  /// Converts the working draft this review holds and reports what happened.
+  ///
+  /// A refusal leaves the draft editable with the bridge's reason in
+  /// [failure]; an unknown outcome says so and leaves approving available, so
+  /// pressing again replays the same conversion rather than starting a second
+  /// one. The item the conversion names is [convertedItemID]: the bridge
+  /// answers an id, and inventing a whole item here would say more than the
+  /// bridge did.
+  Future<FactoryItem?> _convertKeptDraft() async {
+    final store = drafts!;
+    // The version the review displayed is the one the conversion is bound to,
+    // so a project whose settings moved is refused rather than converted
+    // against values nobody read.
+    final String? id;
+    try {
+      id = await store.convert(settingsVersion: _reviewed ?? _current);
+    } catch (error) {
+      _failure = describeFailure(error);
+      _conversionOutcome = DraftConversion.uncertain;
+      notifyListeners();
+      return null;
+    }
+    _conversionOutcome = store.conversion;
+    switch (store.conversion) {
+      case DraftConversion.converted:
+        _convertedItemID = id ?? store.itemID;
+        _failure = null;
+      case DraftConversion.refused:
+        _failure = store.conversionWords ?? store.failure;
+      case DraftConversion.uncertain:
+        _failure = store.conversionWords;
+      case DraftConversion.none:
+        // Nothing was sent: a conflict or an unwritten edit stands, and the
+        // draft's own failure says which.
+        _failure = store.failure;
+    }
+    notifyListeners();
+    return _created;
+  }
+
+  /// The item a kept draft became, once approving converted it. Null when
+  /// nothing has converted.
+  String? get convertedItemID => _convertedItemID;
+
+  /// Where the last conversion of a kept draft stands.
+  DraftConversion get conversionOutcome => _conversionOutcome;
 
   /// An id or a digest, short enough to read on one line.
   static String _short(String value) =>

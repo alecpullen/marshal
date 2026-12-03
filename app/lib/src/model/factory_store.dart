@@ -47,6 +47,14 @@ class FactoryStore extends ChangeNotifier {
   final _generations = <String, int>{};
   Timer? _timer;
   bool _reading = false;
+
+  /// Whether [start] has been called: a host that appears after it is read at
+  /// once, rather than at the next poll.
+  bool _started = false;
+
+  /// Whether a read was asked for while one was running. It runs again when
+  /// that one ends, so a host that appeared mid-read is not left for a poll.
+  bool _again = false;
   bool _disposed = false;
   int _requests = 0;
 
@@ -170,6 +178,7 @@ class FactoryStore extends ChangeNotifier {
   /// Starts polling. It is idempotent, and the first read happens at once so a
   /// screen is not blank for a poll interval.
   void start() {
+    _started = true;
     _schedule(Duration.zero);
   }
 
@@ -181,31 +190,46 @@ class FactoryStore extends ChangeNotifier {
 
   /// Reads [host]'s items now, or every host's when [host] is null.
   Future<void> refresh([String? host]) async {
-    if (_disposed || _reading) return;
+    if (_disposed) return;
+    if (_reading) {
+      _again = true;
+      return;
+    }
     _reading = true;
     try {
-      for (final name in (host != null ? [host] : hosts)) {
-        final owner = _ownerOf(name);
-        if (owner == null) continue;
-        final generation = (_generations[name] ?? 0) + 1;
-        _generations[name] = generation;
-        try {
-          final items = await owner.client.factoryItems();
-          if (_disposed || _generations[name] != generation) continue;
-          _items[name] = List.unmodifiable(items);
-          _loaded.add(name);
-          _lastRead[name] = _now();
-          _failure.remove(name);
-        } catch (error) {
-          if (_disposed || _generations[name] != generation) continue;
-          _failure[name] = describeFailure(error);
-        }
-      }
+      var names = host != null ? [host] : hosts;
+      do {
+        _again = false;
+        await _read(names);
+        names = hosts;
+      } while (_again && !_disposed);
     } finally {
       _reading = false;
     }
     if (_disposed) return;
     notifyListeners();
+  }
+
+  /// Reads each of [names] once, keeping what answered and why the rest did
+  /// not.
+  Future<void> _read(List<String> names) async {
+    for (final name in names) {
+      final owner = _ownerOf(name);
+      if (owner == null) continue;
+      final generation = (_generations[name] ?? 0) + 1;
+      _generations[name] = generation;
+      try {
+        final items = await owner.client.factoryItems();
+        if (_disposed || _generations[name] != generation) continue;
+        _items[name] = List.unmodifiable(items);
+        _loaded.add(name);
+        _lastRead[name] = _now();
+        _failure.remove(name);
+      } catch (error) {
+        if (_disposed || _generations[name] != generation) continue;
+        _failure[name] = describeFailure(error);
+      }
+    }
   }
 
   /// Sends one command for [host]'s item and keeps what it answered.
@@ -533,10 +557,18 @@ class FactoryStore extends ChangeNotifier {
       _conflicts.removeWhere((key, _) => key.startsWith('$name|'));
       dropped = true;
     }
+    var added = false;
     for (final owner in _hosts.hosts) {
-      _items.putIfAbsent(owner.name, () => const []);
+      if (_items.containsKey(owner.name)) continue;
+      _items[owner.name] = const [];
+      added = true;
     }
     if (dropped) notifyListeners();
+    // In a browser the hosts are discovered after the store starts, so the
+    // first read finds none. Without this, a page showed no work item until the
+    // next poll, up to a minute later, and a person looking for one saw
+    // nothing.
+    if (added && _started) unawaited(refresh());
   }
 
   @override

@@ -141,6 +141,11 @@ type FactoryObservation struct {
 	CI         *FactoryCI            `json:"ci"`
 	Error      string                `json:"error"`
 	ObservedAt time.Time             `json:"observedAt"`
+	// TargetHead is the head of the item's target branch as the remote has it
+	// now. It is read only while the delivery PR conflicts with that branch,
+	// because only a repair of that conflict has a use for it; otherwise it is
+	// empty.
+	TargetHead string `json:"targetHead,omitempty"`
 }
 
 // Approval authority origin values, recorded in provenance so an entry says

@@ -246,6 +246,13 @@ type FactoryPR struct {
 	BaseSHA string `json:"baseSha"`
 	State   string `json:"state"`
 	Draft   bool   `json:"draft"`
+	// Mergeable is what the forge said about merging the pull request into its
+	// base at the moment it was read: "clean", "conflicting" or "unknown". A
+	// forge computes it lazily, so "not yet computed" is "unknown" and never
+	// "conflicting". It is an observation, not a property the factory owns, and
+	// it is omitted when absent, so a record journalled before it existed keeps
+	// its bytes.
+	Mergeable string `json:"mergeable,omitempty"`
 }
 
 type FactoryCheckKey struct {

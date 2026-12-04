@@ -12,6 +12,7 @@ import 'src/client/preference_store.dart';
 import 'src/menu/desktop_stub.dart'
     if (dart.library.io) 'src/menu/desktop.dart';
 import 'src/model/access_model.dart';
+import 'src/model/backlog_model.dart';
 import 'src/model/bots_model.dart';
 import 'src/model/clients_model.dart';
 import 'src/model/connections_model.dart';
@@ -452,6 +453,12 @@ Future<void> main() async {
               },
             );
           },
+          // A project's backlog (queue spec §8): the ranked work that is not a
+          // plan yet, read and written through the same host's client.
+          backlogFor: (host, root) => BacklogModel(
+            hosts.hosts.firstWhere((owner) => owner.name == host).client,
+            projectRoot: root,
+          ),
         ),
       ),
     ),

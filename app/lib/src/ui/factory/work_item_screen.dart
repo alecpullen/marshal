@@ -51,6 +51,7 @@ class WorkItemScreen extends StatefulWidget {
     this.onStop,
     this.onOpenWorker,
     this.onProposeChange,
+    this.onAddToBacklog,
     this.pullActionsFor,
   });
 
@@ -117,6 +118,14 @@ class WorkItemScreen extends StatefulWidget {
 
   /// Opens the revision sheet (F6 plan 1, task 5).
   final VoidCallback? onProposeChange;
+
+  /// Sends one review finding to the project's backlog (queue spec §6.4), and
+  /// answers where it went in words. Null leaves the findings as facts.
+  final Future<({String words, bool ok})> Function(
+    WorkItemFinding finding,
+    int index,
+  )?
+  onAddToBacklog;
 
   /// What each pull request card's buttons do.
   final PrActions Function(BuildContext context, PullView pull)? pullActionsFor;
@@ -294,7 +303,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   Widget _tabContent(BuildContext context) => switch (_tab) {
     0 => PlanTab(item: widget.item, onProposeChange: widget.onProposeChange),
     1 => AgentsTab(item: widget.item, onOpen: widget.onOpenWorker),
-    2 => ChecksTab(item: widget.item),
+    2 => ChecksTab(item: widget.item, onAddToBacklog: widget.onAddToBacklog),
     3 =>
       widget.changes ??
           StateMessage.unavailable(

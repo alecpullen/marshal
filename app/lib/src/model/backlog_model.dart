@@ -158,6 +158,27 @@ class BacklogModel extends ChangeNotifier {
     }
   }
 
+  /// Adds an entry from one of a work item's review findings (spec §6.4): the
+  /// finding's title, its body and path as the notes, and the two links that
+  /// say which finding on which item it came from.
+  ///
+  /// The link types are the bridge's, so building them lives here rather than
+  /// in `ui/`, which reads `model/` and never `client/`.
+  Future<BacklogEntry?> addFinding({
+    required String itemID,
+    required String itemTitle,
+    required int index,
+    required String title,
+    required String notes,
+  }) => add(
+    title: title,
+    notes: notes,
+    links: [
+      BacklogLink(kind: 'finding', ref: '$itemID/$index', title: title),
+      BacklogLink(kind: 'item', ref: itemID, title: itemTitle),
+    ],
+  );
+
   /// Edits an entry's title, notes, tags or links, over the version it was read
   /// at.
   ///

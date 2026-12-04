@@ -218,7 +218,7 @@ func (c subagentWorkspaceConfig) runSetup(ctx context.Context, state *session.St
 	if jobs == nil {
 		return errors.New("owned workspace setup is unavailable: the conversation's command service is not installed")
 	}
-	warnings, err := native.RunSetupPlan(ctx, rec.SetupPlan, child.Registry, child.Authorizer, jobs)
+	warnings, err := native.RunSetupPlan(ctx, rec.SetupPlan, child.Registry, child.Authorizer, jobs, childCommandUse(rec))
 	if err != nil {
 		return fmt.Errorf("required workspace setup did not run: %w", err)
 	}
@@ -226,6 +226,24 @@ func (c subagentWorkspaceConfig) runSetup(ctx context.Context, state *session.St
 		return fmt.Errorf("required workspace setup failed: %s", strings.Join(warnings, "; "))
 	}
 	return nil
+}
+
+// childCommandUse is the root-use callback a child's setup hooks take their
+// command uses through: the child's repository and identity, so each hook's
+// note records its own started process beside the child's lease. A child with
+// no recorded repository (a non-git fixture) acquires nothing.
+func childCommandUse(rec subagentwork.Record) native.WorkspaceUseFunc {
+	repository := strings.TrimSpace(rec.Binding.Repository)
+	if repository == "" {
+		return nil
+	}
+	return func(ctx context.Context, root, kind string) (*worktree.UseLease, error) {
+		return worktree.AcquireWorkspaceUse(ctx, repository, root, worktree.UseIdentity{
+			OwnerSessionID: rec.OwnerSessionID,
+			ActorID:        rec.TaskKey,
+			Kind:           kind,
+		})
+	}
 }
 
 // subagentRecordOutcome maps a finished child to the record's execution

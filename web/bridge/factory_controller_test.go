@@ -944,6 +944,88 @@ func TestFactoryLoopReadyMonitorDuringModelTurn(t *testing.T) {
 		}
 	}
 }
+
+// rivalObserveEffects makes one rival write to the item it is asked to observe:
+// the ready monitor and the tick both observe a ready item, so one of their
+// writes is always refused by the item's version.
+type rivalObserveEffects struct {
+	loopEffects
+	once  sync.Once
+	rival func(FactoryItem)
+}
+
+func (f *rivalObserveEffects) Observe(ctx context.Context, i FactoryItem) (FactoryObservation, error) {
+	f.once.Do(func() { f.rival(i) })
+	return f.loopEffects.Observe(ctx, i)
+}
+
+// TestFactoryConflictOnOneItemDoesNotStopTheTick is the race the ready monitor
+// and the tick can always have: both observe a ready item's pull request, and
+// whichever writes second is refused by the item's version. A refusal is that
+// item's business, not the tick's: the items behind it are still scheduled, and
+// the loop survives to the next pass (spec §3.2). Before the per-item tick, the
+// single picked item was never a ready one, so this race did not arise.
+func TestFactoryConflictOnOneItemDoesNotStopTheTick(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 18, 0, 0, 0, time.UTC)
+	// The item the rival wins is a ready one, which carries no approval time and
+	// so is scheduled first.
+	req := factoryReq()
+	req.RequestID = "ready-rival"
+	ready, err := s.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready, err = s.Update(ready.ID, "ready-state", ready.Version, json.RawMessage(`{"ready":true}`), func(dst *FactoryItem) error {
+		dst.State = "ready"
+		dst.BaseSHA = "base"
+		dst.PRs = []FactoryPR{{Number: 1, HeadRef: "marshal/factory/item", BaseRef: "main", State: "open", Draft: false, HeadSHA: "old", BaseSHA: "base"}}
+		dst.Effects = []FactoryEffect{{ID: "ready", Kind: "set_ready", Status: "completed", Outcome: &FactoryOutcome{EffectID: "ready", Confirmed: true}}}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	behind := blockedFactoryItem(t, s, "behind")
+	f := &rivalObserveEffects{
+		loopEffects: loopEffects{store: s, observation: FactoryObservation{PR: &FactoryPR{Number: 1, HeadRef: "marshal/factory/item", BaseRef: "main", State: "open", Draft: false, HeadSHA: "new", BaseSHA: "base"}}},
+	}
+	// The rival write lands between the tick's snapshot and the write the tick
+	// makes from it, which is exactly how the ready monitor's write lands.
+	f.rival = func(i FactoryItem) {
+		current, err := s.Get(i.ID)
+		if err != nil {
+			return
+		}
+		_, _ = s.Update(i.ID, "rival-write", current.Version, json.RawMessage(`{"rival":true}`), func(*FactoryItem) error { return nil }, now)
+	}
+	c := NewFactoryController(s, f, func() time.Time { return now })
+	c.admitAfterRecovery()
+	if err := c.tick(context.Background()); err != nil {
+		t.Fatalf("a lost race on %q ended the tick: %v", ready.ID, err)
+	}
+	// The item behind the loser was still scheduled: its prepared implement was
+	// dispatched, and the scripted effect completes it at once.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		got, err := s.Get(behind.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Effects) > 0 && got.Effects[len(got.Effects)-1].Status != "prepared" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the item behind the conflict was never scheduled: %+v", got.Effects)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestFactoryLoopFailedCICleanReviewRepairs(t *testing.T) {
 	now := time.Now().UTC()
 	i := loopItem()

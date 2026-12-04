@@ -1534,6 +1534,15 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// skipped: it is not a reason to stop the items behind it.
 	for _, item := range factoryScheduleOrder(items) {
 		if err := c.scheduleItem(ctx, item); err != nil {
+			// Losing a write to another observer of the same item — the ready
+			// monitor watching its pull request, a completion, a person's
+			// command — is not this tick's failure. The winner's journal entry
+			// is the truth, the item is revisited next pass, and the items
+			// behind it must still be scheduled (spec §3.2). The closure pass
+			// above tolerates the same conflict for the same reason.
+			if errors.Is(err, ErrFactoryConflict) {
+				continue
+			}
 			return err
 		}
 	}

@@ -7,6 +7,7 @@ import '../../model/age.dart';
 import '../../model/backlog_model.dart';
 import '../../model/composer_model.dart';
 import '../../model/dag_model.dart';
+import '../../model/drafts_model.dart' show DraftVersion;
 import '../../model/factory_store.dart';
 import '../../model/floor_model.dart';
 import '../../model/handoff_model.dart';
@@ -708,6 +709,25 @@ StateKind? fleetStateKind({
   return null;
 }
 
+/// What a queue read that failed before anything was read says, in the design
+/// system's states (§7): a host the fleet cannot reach, or a bridge that
+/// cannot serve the queue at all, is `unavailable`; a token the host refuses is
+/// `unauthorized`; anything else is an error this Studio cannot explain.
+///
+/// A live bridge with no queue route answers 404, which is the same fact from
+/// the reader's side as a host that is away: this daemon offers no queue here.
+StateKind queueFailureState({
+  required String? reach,
+  required bool unavailable,
+}) {
+  if (unavailable) return StateKind.unavailable;
+  return switch (reach) {
+    'unreachable' => StateKind.unavailable,
+    'unauthorized' => StateKind.unauthorized,
+    _ => StateKind.error,
+  };
+}
+
 /// The Studio: what the fleet holds, drawn at one place.
 ///
 /// It is the one place that reads the stores, and it hands the shell data
@@ -1031,11 +1051,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               .where((held) => held.name == host)
               .map((held) => held.reach.name)
               .firstOrNull;
-    return switch (reach) {
-      'unreachable' => StateKind.unavailable,
-      'unauthorized' => StateKind.unauthorized,
-      _ => StateKind.error,
-    };
+    return queueFailureState(reach: reach, unavailable: queue.unavailable);
   }
 
   /// What the queue's state says, in words: the bridge's own when a read
@@ -1651,6 +1667,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         onNewWork: widget.newWorkFor == null
             ? null
             : () => navigation.go(Place.conversation(host: host, id: root)),
+        // A backlog entry's Start creates a working draft, and opening that
+        // draft's review is what Start ends in (queue spec §6.3): the same
+        // review a draft reopened from the composer's Drafts menu opens.
+        onOpenDraft: widget.handoffFor == null
+            ? null
+            : (draft) => unawaited(_openDraftReview(host, root, draft)),
       );
     }
     if (place.kind == PlaceKind.thread) {
@@ -2100,6 +2122,38 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     if (item != null) {
       navigation.go(Place(PlaceKind.thread, host: host, id: item));
     }
+  }
+
+  /// Opens the review of a working draft a backlog entry was started as (queue
+  /// spec §6.3): a draft is an unfinished handoff, so its review is the handoff
+  /// sheet with the draft's own title, plan and spec — the same sheet the
+  /// composer's Drafts menu opens a draft into.
+  ///
+  /// Nothing is created here: the draft already exists, and the review decides
+  /// what handing it on does.
+  Future<void> _openDraftReview(
+    String host,
+    String project,
+    DraftVersion draft,
+  ) async {
+    final build = widget.handoffFor;
+    if (build == null) return;
+    final model = await build(
+      host,
+      project,
+      draft.title,
+      draft.plan,
+      draft.spec,
+    );
+    // The project's settings are read before the sheet opens, so the place may
+    // be gone by now; the review is disposed rather than opened on a dead
+    // context.
+    if (!mounted) {
+      model.dispose();
+      return;
+    }
+    await showHandoffSheet(context, model);
+    model.dispose();
   }
 
   /// The title a work item started from a prompt takes: its first line, so the
@@ -3262,6 +3316,9 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
           final entry = await backlog.addFinding(
             itemID: view.id,
             itemTitle: view.title,
+            // The round the review came from, so the entry's link names it
+            // (queue spec §6.1).
+            round: finding.round,
             index: index,
             title: finding.title,
             notes: finding.detail,
@@ -3498,6 +3555,7 @@ class _ProjectPlace extends StatefulWidget {
     this.onOpenRun,
     this.onOpenAutomations,
     this.onNewWork,
+    this.onOpenDraft,
   });
 
   final String root;
@@ -3520,6 +3578,11 @@ class _ProjectPlace extends StatefulWidget {
 
   /// Opens the Studio's new-work dialog for this project: the page's "New".
   final VoidCallback? onNewWork;
+
+  /// Opens the working draft a backlog entry was started as, the way the
+  /// composer's Drafts menu opens one (queue spec §6.3). Null leaves the
+  /// entry's sheet saying where the draft went.
+  final void Function(DraftVersion draft)? onOpenDraft;
 
   @override
   State<_ProjectPlace> createState() => _ProjectPlaceState();
@@ -3611,6 +3674,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
       ),
       onNewWork: widget.onNewWork,
       backlog: _backlog,
+      onOpenDraft: widget.onOpenDraft,
       observedChecks:
           factory?.observedChecks(
             projectRoot: widget.root,

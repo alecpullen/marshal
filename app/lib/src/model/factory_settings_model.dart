@@ -25,6 +25,7 @@ class FactorySettingsModel extends ChangeNotifier {
     _lanes = lanes;
     _slotLimit = slotLimit;
     _chosen = _clamp(lanes);
+    _opened = _chosen;
   }
 
   final BridgeClient? _client;
@@ -39,6 +40,16 @@ class FactorySettingsModel extends ChangeNotifier {
   String? _saveError;
   String? _note;
   int _chosen = 1;
+
+  /// The count the section opened with: the effective one, which is the
+  /// host's own kept between one lane and its slots.
+  ///
+  /// It is what an unsaved edit is measured against rather than the stored
+  /// count, because a stored count above the slot limit is honoured as the
+  /// limit (spec §2.2) and preserved: the section is not dirty for showing
+  /// the limit, and saving it would write the limit over the stored count
+  /// nobody asked to change.
+  int _opened = 1;
 
   /// The lanes the host holds now.
   int get lanes => _lanes;
@@ -70,7 +81,7 @@ class FactorySettingsModel extends ChangeNotifier {
   String? get note => _note;
 
   /// Whether the count on screen is one the host has not accepted.
-  bool get hasUnsavedEdits => _loaded && _chosen != _lanes;
+  bool get hasUnsavedEdits => _loaded && _chosen != _opened;
 
   /// Sets the count to save, kept between one lane and the host's slots: a
   /// lane count the host cannot run is not offered.
@@ -107,7 +118,9 @@ class FactorySettingsModel extends ChangeNotifier {
   Future<void> save() async {
     if (_saving || !_loaded) return;
     final chosen = _chosen;
-    if (chosen == _lanes) return;
+    // Nothing was changed here: a count above the slot limit is shown as the
+    // limit and kept as it is, so saving it would write a value nobody chose.
+    if (chosen == _opened) return;
     _saving = true;
     _saveError = null;
     _note = null;
@@ -116,6 +129,7 @@ class FactorySettingsModel extends ChangeNotifier {
       final client = _client;
       if (client == null) {
         _lanes = chosen;
+        _opened = chosen;
         _note = _saved(chosen);
       } else {
         _apply(
@@ -164,6 +178,7 @@ class FactorySettingsModel extends ChangeNotifier {
     _slotLimit = state.slotLimit;
     _eTag = state.eTag;
     _chosen = _clamp(_lanes);
+    _opened = _chosen;
     _loaded = true;
   }
 }

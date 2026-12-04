@@ -121,6 +121,10 @@ class _Backlog implements Transport {
       entries[at] = started;
       return _json({'entry': started, 'draft': draft()});
     }
+    if (request.method == 'GET' &&
+        path.startsWith('/api/factory/working-drafts/')) {
+      return _json({'draft': draft()});
+    }
     if (request.method == 'DELETE') {
       final id = path.split('/').last;
       entries.removeWhere((each) => each['id'] == id);
@@ -280,6 +284,33 @@ void main() {
     expect(model.entryOf('entry-1')?.state, 'started');
   });
 
+  testWidgets('a started entry opens its draft', (tester) async {
+    final bridge = _Backlog(
+      entries: [
+        entry(
+          id: 'entry-1',
+          state: 'started',
+          started: {'draftId': 'draft-1'},
+        ),
+      ],
+    );
+    final model = _model(bridge);
+    addTearDown(model.dispose);
+    final opened = <DraftVersion>[];
+
+    await _pump(tester, model, onOpenDraft: opened.add);
+    await tester.tap(find.text('Tidy the docs'));
+    await tester.pumpAndSettle();
+
+    // A started entry has no Start to offer, so tapping it opens the working
+    // draft its start record names rather than its own sheet.
+    expect(bridge.calls, contains('GET /api/factory/working-drafts/draft-1'));
+    expect(opened, hasLength(1));
+    expect(opened.single.title, 'Tidy the docs');
+    expect(opened.single.version, 1);
+    expect(find.text('Backlog entry'), findsNothing);
+  });
+
   testWidgets('a finding becomes an entry', (tester) async {
     final bridge = _Backlog(entries: const []);
     final model = _model(bridge);
@@ -294,6 +325,7 @@ void main() {
           final created = await model.addFinding(
             itemID: item.id,
             itemTitle: item.title,
+            round: finding.round,
             index: index,
             title: finding.title,
             notes: finding.detail,
@@ -321,6 +353,12 @@ void main() {
     expect(
       [for (final link in body.links!) link.kind],
       ['finding', 'item'],
+    );
+    // The finding's link names the item, the round the review came from and
+    // the finding's index in it (spec §6.1).
+    expect(
+      [for (final link in body.links!) link.ref],
+      ['item-1/1/0', 'item-1'],
     );
     // It says where it went.
     expect(

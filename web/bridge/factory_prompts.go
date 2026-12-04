@@ -340,6 +340,9 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...facto
 				branch := factoryTargetBranch(item)
 				fmt.Fprintf(&b, "The delivery pull request conflicts with its target branch %s, so the forge runs no checks on it until the conflict is resolved. Merge commit %s of %s into your branch: run git fetch origin %s, then git merge %s. Always merge; never rebase and never force-push. Resolve the conflicts so that both sides' intent is kept: what the target branch changed and what this work changed. Run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", branch, target, branch, branch, target)
 			}
+			if oldBase, newBase, reason, ok := factoryRestackConflict(item, effect); ok {
+				fmt.Fprintf(&b, "This item is built on other ready work that moved, and the factory could not replay this item's own commits onto it: %s. Run git rebase --onto %s %s in the checkout, resolve each conflict so that both sides' intent is kept — what this item changed and what its needs changed — and continue the rebase to the end. Never force-push and never merge the new base in: the factory rebases and publishes for you. Run the relevant tests and commit nothing that is not part of the resolution.\n", reason, newBase, oldBase)
+			}
 			if prev.CI != nil {
 				for _, check := range prev.CI.Checks {
 					if check.Conclusion == "failure" || check.Conclusion == "error" {
@@ -392,4 +395,23 @@ func factoryConflictRepairTarget(item FactoryItem, effect FactoryEffect) (string
 		}
 	}
 	return "", false
+}
+
+// factoryRestackConflict reports whether the implement effect is the turn a
+// restack's conflict became, with the base the item stands on, the base its
+// commits are replayed from, and the reason the restack named — which carries
+// the conflicting paths. Such a round follows the restack effect directly
+// (spec §4.3).
+func factoryRestackConflict(item FactoryItem, effect FactoryEffect) (oldBase, newBase, reason string, ok bool) {
+	for n := 1; n < len(item.Effects); n++ {
+		if item.Effects[n].ID != effect.ID {
+			continue
+		}
+		prev := item.Effects[n-1]
+		if !factoryRestackRepair(&prev) {
+			return "", "", "", false
+		}
+		return prev.ExpectedBase, prev.Outcome.BaseSHA, prev.Outcome.Error, true
+	}
+	return "", "", "", false
 }

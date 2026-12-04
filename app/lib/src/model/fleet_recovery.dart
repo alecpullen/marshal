@@ -57,6 +57,19 @@ class RecoveryRow {
   /// theirs. A waiting or recovering record is the fleet's to move.
   bool get canResume => action == RecoveryAction.recoveryActionResume;
 
+  /// Whether pausing it is the operator's to send. The fleet can park what it
+  /// holds or is about to hold — a record waiting for capacity, or one it
+  /// brought back — while one it already parked has nothing left to park, one
+  /// it is bringing back is the fleet's to finish, and one it could not prove
+  /// either way has no runtime at all: that record's action is the resume.
+  bool get canPause => switch (state) {
+    RecoveryState.recoveryWaiting || RecoveryState.recoveryReady => true,
+    RecoveryState.recoveryPaused ||
+    RecoveryState.recoveryRecovering ||
+    RecoveryState.recoveryNeedsIntervention ||
+    RecoveryState.unknown => false,
+  };
+
   /// The state in the operator's words. A state this build does not know is
   /// reported as in recovery rather than guessed at.
   String get stateWord => switch (state) {
@@ -78,6 +91,128 @@ class RecoveryRow {
   /// The row's second line: the daemon's reason, or what the state means when
   /// it gave none.
   String get detail => reason.isNotEmpty ? reason : stateWord;
+}
+
+/// The capability a daemon advertises when it serves the operator's explicit
+/// pause and resume (contract.CapabilityRecoveryControl, web/bridge's
+/// daemoninfo.go).
+const recoveryControlCapability = 'recoveryControl';
+
+/// Whether a daemon that reported [capabilities] serves the control.
+///
+/// The routes are additive: a daemon older than them lists no capability, and
+/// the surface hides the control rather than offering a button that would
+/// answer 404.
+bool daemonOffersRecoveryControl(Iterable<String>? capabilities) =>
+    capabilities?.contains(recoveryControlCapability) ?? false;
+
+/// The delay the bridge asks for when it answers a lifecycle write 503: its
+/// `Retry-After: 2` (web/bridge/http.go's writeErr). The typed client reports
+/// the status and the daemon's own words rather than response headers, so the
+/// hint a surface uses is the one the daemon documents.
+const recoveryRetryHint = Duration(seconds: 2);
+
+/// Where one pause or resume the operator sent stands.
+enum RecoverySendState {
+  /// The request is in flight, and nothing has come back yet.
+  sending,
+  /// The daemon accepted it. Its answer is the agent's new row.
+  accepted,
+  /// The daemon refused it: the action does not apply to this agent's state,
+  /// and its own words say why.
+  conflict,
+  /// The record's start-up recovery is still driving it. The same request
+  /// succeeds once the attempt settles, so it is worth sending again after
+  /// [RecoverySend.retryAfter].
+  stillRecovering,
+  /// The daemon could not be asked: it predates the routes, or answered
+  /// something the control cannot read.
+  unavailable,
+}
+
+/// One pause or resume the operator sent, in the operator's words.
+///
+/// The panel takes it as a value (design-system.md §5): the words are decided
+/// here, once, so an accepted action, a refusal in the bridge's own words and
+/// a retry hint read the same wherever they are shown.
+@immutable
+class RecoverySend {
+  const RecoverySend({
+    required this.agentId,
+    required this.pause,
+    required this.state,
+    this.detail = '',
+    this.retryAfter,
+  });
+
+  /// One send still in flight, before any answer arrived.
+  const RecoverySend.sending({required this.agentId, required this.pause})
+    : state = RecoverySendState.sending,
+      detail = '',
+      retryAfter = null;
+
+  /// The send [status] — the HTTP answer a failed pause or resume came back
+  /// with — left it in. `detail` is the bridge's own words for a refusal.
+  factory RecoverySend.refused(
+    String agentId, {
+    required bool pause,
+    required int status,
+    String detail = '',
+  }) => RecoverySend(
+    agentId: agentId,
+    pause: pause,
+    state: switch (status) {
+      409 => RecoverySendState.conflict,
+      503 => RecoverySendState.stillRecovering,
+      _ => RecoverySendState.unavailable,
+    },
+    // A 404 is a daemon older than the routes rather than a refusal, and its
+    // message is a bare "404 page not found": the panel says what that means
+    // instead of showing it.
+    detail: status == 404 ? '' : detail,
+    retryAfter: status == 503 ? recoveryRetryHint : null,
+  );
+
+  /// The agent the operator acted on.
+  final String agentId;
+
+  /// Whether this was a pause rather than a resume, so the words name the
+  /// action the operator actually sent.
+  final bool pause;
+
+  final RecoverySendState state;
+
+  /// The bridge's own words, when it gave any: what a refusal says, as it is.
+  final String detail;
+
+  /// How long to wait before sending the same request again, when the daemon
+  /// hinted one — the record is still recovering and nothing was changed.
+  final Duration? retryAfter;
+
+  /// Whether the request is in flight, so the control that sent it waits
+  /// rather than sending it twice.
+  bool get sending => state == RecoverySendState.sending;
+
+  /// Whether the same request is worth sending again after [retryAfter]: the
+  /// daemon changed nothing, and its recovery will settle.
+  bool get retryable => state == RecoverySendState.stillRecovering;
+
+  /// The one line the panel shows for it. Empty while the request is in
+  /// flight and after it was accepted: the row itself says what happened,
+  /// because it is the daemon's answer.
+  String get words => switch (state) {
+    RecoverySendState.sending => pause ? 'Pausing…' : 'Resuming…',
+    RecoverySendState.accepted => '',
+    RecoverySendState.conflict =>
+      detail.isNotEmpty ? detail : 'The daemon will not do that to this record now.',
+    RecoverySendState.stillRecovering =>
+      'Still recovering — the daemon asks to try again in '
+          '${retryAfter?.inSeconds ?? recoveryRetryHint.inSeconds}s.',
+    RecoverySendState.unavailable =>
+      detail.isNotEmpty
+          ? detail
+          : 'This daemon has no pause or resume; update it to control recovery.',
+  };
 }
 
 /// Every agent the bridge reported recovery for, in the order it reported

@@ -230,7 +230,11 @@ func TestTheDaemonOmitsRecoveryItDoesNotHave(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("socket /api/daemon = %d %s", rec.Code, rec.Body)
 	}
-	if strings.Contains(rec.Body.String(), "recovery") {
+	// The summary field itself, not the word: the daemon advertises the
+	// recoveryControl capability whether or not it holds anything retained
+	// (daemoninfo.go), and that is a statement about its routes rather than a
+	// recovery summary it does not have.
+	if strings.Contains(rec.Body.String(), `"recovery":`) {
 		t.Fatalf("a daemon with nothing in recovery answers %s", rec.Body)
 	}
 }

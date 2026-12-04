@@ -106,6 +106,15 @@ func (s *Server) capabilities() []string {
 	if s.receipts.durable() {
 		caps = append(caps, contract.CapabilitySendReceipts)
 	}
+	if s.fleet != nil {
+		// The operator's explicit pause and resume over a retained record
+		// (recovery.go's lifecycleConflict and http.go's two routes). It is a
+		// property of this daemon, not of its instance identity, so it is
+		// listed before the identity check below: a client shows the control
+		// only where the routes exist, rather than offering a button that
+		// would answer 404.
+		caps = append(caps, contract.CapabilityRecoveryControl)
+	}
 	if s.instanceIdentity() == "" {
 		return caps
 	}

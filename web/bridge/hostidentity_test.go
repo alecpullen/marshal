@@ -112,6 +112,10 @@ func TestTheDaemonMintsOneInstanceIdentity(t *testing.T) {
 	}
 	want := []string{
 		contract.CapabilitySendReceipts,
+		// The operator's explicit pause and resume over a retained record
+		// (plan 1.3's closing gap): a property of the daemon's routes rather
+		// than of its identity, so it is listed before them.
+		contract.CapabilityRecoveryControl,
 		contract.CapabilityInstanceIdentity,
 		contract.CapabilityWorkRefs,
 		// The server setup report (plan 6 task 2) rides on the instance

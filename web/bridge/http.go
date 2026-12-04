@@ -464,6 +464,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/agents/{id}/merge", s.agentMerge)
 	s.mux.HandleFunc("POST /api/agents/{id}/discard", s.agentDiscard)
 	s.mux.HandleFunc("POST /api/agents/{id}/exit", s.agentExit)
+	// The operator's explicit lifecycle control over a retained record (plan
+	// 1.3's gap): pause parks it and keeps the record, resume restores the
+	// same record, its session and its checkout. Both answer the agent as GET
+	// /api/agents reports it, and both are ordinary /api/ routes, so the
+	// socket, the web listener and a host forward all carry them.
+	s.mux.HandleFunc("POST /api/agents/{id}/pause", s.agentPause)
+	s.mux.HandleFunc("POST /api/agents/{id}/resume", s.agentResume)
 	s.mux.HandleFunc("GET /api/agents/{id}/patch", s.agentPatch)
 	s.mux.HandleFunc("GET /api/sessions", s.listSessions)
 	// The index is a literal segment, so it is more specific than
@@ -608,6 +615,13 @@ func writeErr(w http.ResponseWriter, err error) {
 		// whose spawn may exist — without parsing prose.
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": "spawn_request_conflict"})
 	case errors.Is(err, ErrFactoryConflict):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	case errors.Is(err, ErrLifecycleNotApplicable):
+		// The action does not apply to this agent's state: nothing was written
+		// and nothing was started, parked or removed. The bridge's own words
+		// say which state, so the client shows them as they are (plan 1.3's
+		// control). A still-recovering agent is not this: it answers 503 with
+		// a Retry-After below, because the same write does succeed later.
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 	case errors.As(err, &running):
 		// The refusal names the fix that is already running.
@@ -1044,6 +1058,60 @@ func (s *Server) agentDiscard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, contract.ActionStatus{Status: "discarded"})
+}
+
+// agentPause and agentResume are the operator's explicit lifecycle control
+// over a retained record: the action plan 1.3's agent view advertises, which
+// nothing could send until now.
+//
+// They call Fleet.Pause and Fleet.Resume — the same lifecycle the fleet's own
+// recovery uses, never a second implementation — and answer the agent exactly
+// as GET /api/agents reports it, so a client replaces its row instead of
+// guessing what the action did. The lifecycle's own write already persisted
+// the operator's intent, so a 202 means the intent is on disk and the runtime
+// follows it.
+//
+// The status codes are the honest ones: 202 accepted, 409 when the action does
+// not apply to this agent's state (in the bridge's own words, nothing
+// written), 404 for an unknown agent, and 503 with a Retry-After while the
+// agent's start-up recovery is still driving it.
+func (s *Server) agentPause(w http.ResponseWriter, r *http.Request) {
+	s.agentLifecycle(w, r, true)
+}
+
+func (s *Server) agentResume(w http.ResponseWriter, r *http.Request) {
+	s.agentLifecycle(w, r, false)
+}
+
+// agentLifecycle applies one explicit pause or resume and answers the agent's
+// row. The two routes differ only in which lifecycle operation they ask for:
+// the answers, the refusals and the retryable conflict are the same, because
+// they are the same operation on one record.
+func (s *Server) agentLifecycle(w http.ResponseWriter, r *http.Request, pause bool) {
+	id := r.PathValue("id")
+	if err := s.fleet.lifecycleConflict(id, pause); err != nil {
+		writeErr(w, err)
+		return
+	}
+	var err error
+	if pause {
+		err = s.fleet.Pause(id)
+	} else {
+		err = s.fleet.Resume(r.Context(), id)
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	status, ok := s.fleet.AgentStatusOf(id)
+	if !ok {
+		// Retired between the action and the read: the action applied, and the
+		// record it applied to is gone. The fleet's own answer for a record it
+		// does not hold is the honest one.
+		writeErr(w, fmt.Errorf("%w: agent %s", ErrUnknownAgent, id))
+		return
+	}
+	writeJSON(w, http.StatusAccepted, status)
 }
 
 func (s *Server) agentExit(w http.ResponseWriter, r *http.Request) {

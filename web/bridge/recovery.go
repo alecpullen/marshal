@@ -431,6 +431,70 @@ func (f *Fleet) RecoveryView(a Agent) *contract.AgentRecovery {
 	}
 }
 
+// ErrLifecycleNotApplicable is what an explicit pause or resume answers when
+// the operation does not apply to the agent's state. Nothing was written and
+// nothing was started, parked or removed, so it is a definite refusal: the
+// bridge's own words say why, and another attempt changes nothing until the
+// agent's state does.
+var ErrLifecycleNotApplicable = errors.New("bridge: the lifecycle action does not apply to this agent")
+
+// lifecycleConflict reports why an explicit pause or resume does not apply to
+// this agent's state, in the bridge's own words, or nil when it does.
+//
+// It is only the gate in front of Fleet.Pause and Fleet.Resume: the lifecycle
+// is theirs, and this says whether sending it here makes sense at all. The
+// three refusals are the states a lifecycle write cannot act on:
+//
+//   - a Factory worker's parking belongs to its Factory item, which owns the
+//     worker's whole lifecycle (a pause written here would not survive a
+//     restart, because Pause never persists a Factory worker's intent);
+//   - a Factory worker parked with a live runtime is the Factory's to settle
+//     before anyone resumes it;
+//   - a record waiting for a capacity slot is the fleet's to move. Resuming it
+//     explicitly would take a slot out of order, and the operator has a wait
+//     rather than an action (the contract reports action "wait" for it).
+//
+// A still-recovering agent is not refused here: Pause and Resume answer it
+// 503 with a Retry-After through beginLifecycle, which is the honest answer —
+// the same write does succeed once the attempt settles.
+func (f *Fleet) lifecycleConflict(id string, pause bool) error {
+	a, ok := f.ws.Agent(id)
+	if !ok {
+		return fmt.Errorf("%w: agent %s", ErrUnknownAgent, id)
+	}
+	if a.FactoryItemID != "" {
+		if pause {
+			return fmt.Errorf("%w: agent %s belongs to a Factory item, which owns whether it is parked",
+				ErrLifecycleNotApplicable, id)
+		}
+		if _, err := f.runtimeForAgent(id); err == nil && a.FactoryParked {
+			return fmt.Errorf("%w: Factory worker %s is parked with a live or uncertain runtime, and only its Factory item may resume it",
+				ErrLifecycleNotApplicable, id)
+		}
+		return nil
+	}
+	if !pause && f.Recovery(id) == RecoveryWaiting {
+		return fmt.Errorf("%w: agent %s is waiting for a capacity slot, and the fleet admits it when one frees",
+			ErrLifecycleNotApplicable, id)
+	}
+	return nil
+}
+
+// AgentStatusOf reports one agent exactly as GET /api/agents reports it, so an
+// explicit lifecycle action answers with the row a client already knows how to
+// read. It is built by the same Snapshot the fleet list serves, so the two can
+// never describe an agent differently.
+//
+// It reports false for an agent the workspace no longer holds.
+func (f *Fleet) AgentStatusOf(id string) (AgentStatus, bool) {
+	for _, st := range f.Snapshot() {
+		if st.ID == id {
+			return st, true
+		}
+	}
+	return AgentStatus{}, false
+}
+
 // retainedCheckout is the directory whose files survive whatever happened to
 // the agent's runtime: the private tree a git-sourced agent was given, or the
 // project itself for a local one, which never had a tree of its own to lose

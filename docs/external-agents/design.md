@@ -314,6 +314,17 @@ a checksum installs, that Claude and any archive that carries `claude` do not, t
 nothing is fetched until a person asks, that a person confirms one exact version,
 address and checksum, and that the previous version is kept.
 
+Implemented: `internal/agentregistry` (the registry, its cache, this machine's
+platform, the download and unpack, and the installed versions), the five
+`config/*` methods in `internal/acp/agent_registry.go`, the six
+`/api/external-agents/registry…` routes and their client methods, and the audit
+events `external_agent_installed`, `external_agent_rolled_back` and
+`external_agents_changed`. Installed agents live in
+`<data dir>/agents/<id>/<version>/`, and the registry is cached in
+`<data dir>/agents/registry.json`. The Studio's `Browse agents` sheet is task 9.
+Its hands-on run has not been made either, and is rows 14 to 25 of
+[hands-on.md](hands-on.md).
+
 ### Plan 4 — Factory workers
 
 - `FactoryConfig.ImplementerAgent` and `ReviewerAgent`, omitted when empty so

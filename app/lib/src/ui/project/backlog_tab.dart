@@ -224,6 +224,7 @@ class _BacklogTabState extends State<BacklogTab> {
                   open[n].id,
                   open[n].state,
                   open[n].started?.itemID,
+                  open[n].started?.draftID,
                 ),
               ),
           ],
@@ -255,6 +256,7 @@ class _BacklogTabState extends State<BacklogTab> {
                 clientID: entry.source.clientID,
                 state: entry.state,
                 itemID: entry.started?.itemID,
+                draftID: entry.started?.draftID,
               ),
           ]),
         ],
@@ -262,14 +264,38 @@ class _BacklogTabState extends State<BacklogTab> {
     ];
   }
 
-  /// What a row does when tapped: a started entry opens the item it became,
-  /// when the page has one to open; every other row opens the entry's sheet.
-  VoidCallback _tapFor(String id, String state, String? itemID) {
-    final item = itemID ?? '';
-    final openItem = widget.onOpenItem;
-    return state == 'started' && item.isNotEmpty && openItem != null
-        ? () => openItem(item)
-        : () => _open(id);
+  /// What a row does when tapped: a started entry opens the work it became —
+  /// the draft a start created, or the item a converted draft became, when the
+  /// page has one to open. Only an entry that is not started (open or dropped)
+  /// opens its own sheet, which offers Start and the rest.
+  VoidCallback _tapFor(
+    String id,
+    String state,
+    String? itemID,
+    String? draftID,
+  ) {
+    if (state == 'started') {
+      final item = itemID ?? '';
+      final openItem = widget.onOpenItem;
+      if (item.isNotEmpty && openItem != null) return () => openItem(item);
+      final draft = draftID ?? '';
+      if (draft.isNotEmpty && widget.onOpenDraft != null) {
+        return () => unawaited(_openDraft(draft));
+      }
+    }
+    return () => _open(id);
+  }
+
+  /// Opens the working draft a start created, as the composer's Drafts menu
+  /// does (spec §6.3): the row holds the draft's id, so it is read and its
+  /// review opened. A draft the bridge cannot answer for leaves the tab as it
+  /// was, saying why through the model's failure.
+  Future<void> _openDraft(String draftID) async {
+    final open = widget.onOpenDraft;
+    if (open == null) return;
+    final draft = await widget.backlog.draftOf(draftID);
+    if (!mounted || draft == null) return;
+    open(draft);
   }
 
   /// Ranks one entry between its neighbours: the bridge stores the rank, so a
@@ -302,12 +328,13 @@ class _BacklogTabState extends State<BacklogTab> {
     required String? clientID,
     required String state,
     required String? itemID,
+    required String? draftID,
   }) {
     return RowItem(
       name: title,
       description: _about(tags, sourceKey, clientID),
       value: BacklogTab.stateWord(state),
-      onTap: _tapFor(id, state, itemID),
+      onTap: _tapFor(id, state, itemID, draftID),
     );
   }
 

@@ -359,4 +359,47 @@ void main() {
     expect(itemThree, hasLength(1));
     expect(itemThree.single['kind'], 'approve');
   });
+
+  test('a bridge with no queue route is unavailable, not an error', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    // A live bridge of an older build: it answers everything else, and has no
+    // queue route to answer with.
+    fixture.bridges['local']!.reply(
+      'GET',
+      '/api/factory/queue',
+      const FakeReply(404, body: '{"error":"no such route"}'),
+    );
+    final queue = QueueModel(
+      fixture.registry,
+      factory,
+      host: 'local',
+      now: fixture.clock.now,
+    );
+    addTearDown(queue.dispose);
+
+    await queue.refresh();
+
+    expect(queue.loaded, isFalse);
+    expect(queue.failure, isNotNull);
+    expect(
+      queue.unavailable,
+      isTrue,
+      reason: 'a bridge with no queue route offers no queue here',
+    );
+
+    // A bridge that does serve the queue is not unavailable.
+    fixture.serve('local', '/api/factory/queue', queueStatus(const []));
+    await queue.refresh();
+    expect(queue.loaded, isTrue);
+    expect(queue.unavailable, isFalse);
+    expect(queue.failure, isNull);
+  });
 }

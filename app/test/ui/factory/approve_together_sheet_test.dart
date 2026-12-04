@@ -113,6 +113,53 @@ void main() {
     expect(find.text('Approve the rest'), findsNothing);
   });
 
+  testWidgets('a programme that stops at its first item shows the partial '
+      'result', (tester) async {
+    final asked = <List<String>>[];
+    await pumpKit(
+      tester,
+      ApproveTogetherSheet(
+        drafts: [draft('wo-1'), draft('wo-2'), draft('wo-3')],
+        approve: (ids) async* {
+          asked.add(ids);
+          if (asked.length == 1) {
+            // The first order is refused, so nothing after it was tried.
+            yield const ProgrammeStep(
+              itemID: 'wo-1',
+              state: ProgrammeStepState.refused,
+              failure: 'wo-1 needs wo-1',
+            );
+            return;
+          }
+          for (final id in ids) {
+            yield ProgrammeStep(itemID: id, state: ProgrammeStepState.approved);
+          }
+        },
+      ),
+      height: 900,
+    );
+
+    for (var picked = 0; picked < 3; picked++) {
+      await tester.tap(find.widgetWithText(Btn, 'Select').first);
+      await tester.pump();
+    }
+    await tester.tap(find.text('Approve the 3 selected'));
+    await tester.pumpAndSettle();
+
+    // A programme that stopped part way is shown as partly approved, even
+    // when the refusal came first and nothing was approved yet (spec §5.3).
+    expect(find.text('Refused: wo-1 needs wo-1'), findsOneWidget);
+    expect(find.text('0 of 3 approved'), findsOneWidget);
+    expect(find.text('Approve the rest'), findsOneWidget);
+
+    // The same programme again continues from the refusal.
+    await tester.tap(find.text('Approve the rest'));
+    await tester.pumpAndSettle();
+    expect(asked.last, ['wo-1', 'wo-2', 'wo-3']);
+    expect(find.text('Approve the rest'), findsNothing);
+    expect(find.text('Approved'), findsNWidgets(3));
+  });
+
   testWidgets('a submission is grouped in its order', (tester) async {
     await pumpKit(
       tester,

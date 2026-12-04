@@ -88,6 +88,45 @@ void main() {
     expect(fewer.onTap, isNull, reason: 'no host runs fewer than one lane');
   });
 
+  testWidgets('a stored lane count above the slot limit is not an unsaved '
+      'edit', (tester) async {
+    final transport = _Scripted({
+      'GET /api/factory/host-settings': [
+        Response(
+          status: 200,
+          body: _settings(lanes: 12, etag: 'v1', slotLimit: 8),
+        ),
+      ],
+    });
+    final model = FactorySettingsModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+
+    await pump(tester, FactorySection(model: model));
+
+    // The stored count is honoured as the limit (spec §2.2), and the section
+    // is not dirty for showing it: nothing was changed here.
+    expect(model.lanes, 12);
+    expect(model.chosen, 8);
+    expect(model.hasUnsavedEdits, isFalse);
+    final save = tester.widget<Btn>(find.widgetWithText(Btn, 'Save the lanes'));
+    expect(
+      save.onTap,
+      isNull,
+      reason: 'showing the limit over a larger stored count is not an edit',
+    );
+
+    // Saving anyway writes nothing: the stored count is preserved rather than
+    // replaced by the limit.
+    await model.save();
+    expect(
+      transport.requests.where((request) => request.method == 'PUT'),
+      isEmpty,
+      reason: 'no one changed the count, so no count is written',
+    );
+    expect(model.lanes, 12);
+  });
+
   testWidgets('a stale lanes save reloads', (tester) async {
     final transport = _Scripted({
       'GET /api/factory/host-settings': [

@@ -577,12 +577,17 @@ class WorkItemCheck {
 
 /// One review finding as a work item's screen draws it.
 class WorkItemFinding {
-  const WorkItemFinding(this.title, this.detail);
+  const WorkItemFinding(this.title, this.detail, {this.round = 0});
 
   final String title;
 
   /// Severity and the file it names, in one line.
   final String detail;
+
+  /// The round the finding came from: the review's own round number, which a
+  /// backlog entry made from it names beside the item (queue spec §6.1). Zero
+  /// when this build cannot read the round the review came from.
+  final int round;
 }
 
 /// One of the approved revision's settings, in words.
@@ -827,6 +832,7 @@ class WorkItemView {
               if ((finding.path ?? '').isNotEmpty)
                 '${finding.path}${(finding.line ?? 0) > 0 ? ':${finding.line}' : ''}',
             ].join(' · '),
+            round: round?.number ?? 0,
           ),
       ],
       activity: activityOf(item),

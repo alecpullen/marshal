@@ -335,8 +335,12 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
     );
   }
 
-  /// What a programme that stopped short says: how many were approved, and the
-  /// action that starts the same programme again to continue.
+  /// What a programme that stopped part way says: how many were approved, and
+  /// the action that starts the same programme again to continue.
+  ///
+  /// A refusal is what makes it partial (spec §5.3), even when it came first
+  /// and nothing was approved: a programme that stopped at its first item is
+  /// shown as partly approved — none of them yet — rather than as no result.
   Widget? _result(BuildContext context) {
     final e = Ember.of(context);
     final ran = _ran;
@@ -344,7 +348,10 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
     final approved = _steps.values
         .where((step) => step.state == ProgrammeStepState.approved)
         .length;
-    if (approved == 0 || approved == ran.length) return null;
+    final refused = _steps.values.any(
+      (step) => step.state == ProgrammeStepState.refused,
+    );
+    if (!refused || approved == ran.length) return null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,

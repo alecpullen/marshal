@@ -119,6 +119,7 @@ class QueueModel extends ChangeNotifier {
   FactoryQueueStatus? _queue;
   List<QueueRow> _rows = const [];
   String? _readFailure;
+  bool _readUnavailable = false;
   bool _loaded = false;
   bool _reading = false;
   bool _again = false;
@@ -160,6 +161,14 @@ class QueueModel extends ChangeNotifier {
 
   /// Why the last read failed, in the bridge's words, or null.
   String? get failure => _readFailure;
+
+  /// Whether the last read failed because the bridge cannot serve the queue at
+  /// all — no such route (404), not implemented (501), or unavailable (503) —
+  /// rather than because its answer could not be read.
+  ///
+  /// A live host that answers that way does not offer the queue here, which is
+  /// a different thing from a failure this Studio cannot explain.
+  bool get unavailable => _readUnavailable;
 
   /// One row, or null when the queue does not list the item.
   QueueRow? rowOf(String itemID) {
@@ -446,13 +455,21 @@ class QueueModel extends ChangeNotifier {
       _queue = status;
       _loaded = true;
       _readFailure = null;
+      _readUnavailable = false;
     } catch (error) {
       if (_disposed) return;
       _readFailure = describeFailure(error);
+      _readUnavailable = _servesNoQueue(error);
     }
     _apply();
     notifyListeners();
   }
+
+  /// Whether [error] is a bridge that cannot serve the queue at all, rather
+  /// than one whose answer this Studio could not read.
+  static bool _servesNoQueue(Object error) =>
+      error is BridgeFailure &&
+      (error.status == 404 || error.status == 501 || error.status == 503);
 
   /// Rebuilds the rows from the last queue read and the store's items.
   void _apply() {

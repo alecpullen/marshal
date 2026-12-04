@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import '../client/transport.dart';
+import 'drafts_model.dart' show DraftVersion;
 import 'fleet_store.dart' show describeFailure;
 
 /// An edit a stale version refused: the text the person typed, kept so it can
@@ -167,6 +168,7 @@ class BacklogModel extends ChangeNotifier {
   Future<BacklogEntry?> addFinding({
     required String itemID,
     required String itemTitle,
+    required int round,
     required int index,
     required String title,
     required String notes,
@@ -174,10 +176,22 @@ class BacklogModel extends ChangeNotifier {
     title: title,
     notes: notes,
     links: [
-      BacklogLink(kind: 'finding', ref: '$itemID/$index', title: title),
+      BacklogLink(
+        kind: 'finding',
+        ref: _findingRef(itemID, round, index),
+        title: title,
+      ),
       BacklogLink(kind: 'item', ref: itemID, title: itemTitle),
     ],
   );
+
+  /// What a finding's link names: the item, the round the finding came from
+  /// and its index in that round's review (spec §6.1).
+  ///
+  /// A finding whose round this build cannot read names the item and its
+  /// index only, rather than a round it cannot claim.
+  static String _findingRef(String itemID, int round, int index) =>
+      round > 0 ? '$itemID/$round/$index' : '$itemID/$index';
 
   /// Edits an entry's title, notes, tags or links, over the version it was read
   /// at.
@@ -309,6 +323,26 @@ class BacklogModel extends ChangeNotifier {
       }
       _fail(failure);
       return null;
+    } catch (error) {
+      _fail(error);
+      return null;
+    }
+  }
+
+  /// Reads the working draft a start created (spec §6.3), so an entry that is
+  /// already started can open the draft's review: the entry records the
+  /// draft's id, not its text.
+  ///
+  /// Null when the bridge refused the read, with [failure] saying why. A draft
+  /// that is gone is not an entry that moved: the entry is unchanged, and only
+  /// the review could not be opened.
+  Future<DraftVersion?> draftOf(String id) async {
+    try {
+      final draft = await _bridge.workingDraft(id);
+      if (_disposed) return null;
+      _failure = null;
+      notifyListeners();
+      return DraftVersion.of(draft);
     } catch (error) {
       _fail(error);
       return null;

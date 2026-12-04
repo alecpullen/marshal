@@ -25,7 +25,7 @@ import '../../model/place.dart';
 import '../../model/place_host.dart' show placeHost;
 import '../../model/per_host.dart';
 import '../../model/plan_handoff_model.dart';
-import '../../model/planning_model.dart';
+import '../../model/plan_snapshot.dart';
 import '../../model/project_model.dart';
 import '../../model/queue_model.dart';
 import '../../model/route_translation.dart';
@@ -60,7 +60,6 @@ import '../inbox/inbox.dart' show Inbox;
 import '../factory/approve_together_sheet.dart';
 import '../factory/edges_sheet.dart';
 import '../factory/handoff_sheet.dart';
-import '../factory/planning_screen.dart';
 import '../factory/revision_sheet.dart';
 import '../factory/run_screen.dart';
 import '../factory/work_item_screen.dart';
@@ -100,8 +99,8 @@ typedef HandoffBuilder = Future<HandoffModel> Function(
   String title,
   String plan,
   String spec, {
-  String? plannerID,
-  PlannerSnapshot? snapshot,
+  String? agentID,
+  PlanSnapshot? snapshot,
 });
 
 /// Builds a planning thread's plan handoff: the plan it starts from, the files
@@ -766,7 +765,6 @@ class Studio extends StatefulWidget {
     this.shareFor,
     this.inspectorFor,
     this.newProjectFor,
-    this.planningFor,
     this.handoffFor,
     this.planHandoffFor,
     this.sourceHandoffFor,
@@ -867,11 +865,6 @@ class Studio extends StatefulWidget {
   /// Null leaves a thread without the panel, which is what every thread had
   /// before F9.
   final InspectorBuilder? inspectorFor;
-
-  /// Builds a planning thread's model, for a planner a person started (F6
-  /// decision 8). Null leaves the planning place unbuilt rather than drawing
-  /// an empty one.
-  final PlanningModel Function(String host, String plannerID)? planningFor;
 
   /// Builds the handoff review for a plan (F6 decision 8). Null leaves the one
   /// action that hands a plan off out, rather than offering a sheet that
@@ -1716,25 +1709,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           );
         }
       }
-      // A planner the shell no longer starts has no place of its own: the
-      // planner is removed (external agents plan 5, task 8), and `planningFor`
-      // goes with it. Until then this route stays for the planner it still
-      // names, and a planning thread — an agent that plans — is drawn by the
-      // thread place below like every other agent.
-      if (thread != null &&
-          widget.planningFor != null &&
-          !_isFleetThread(thread)) {
-        final plan = widget.planningFor!.call(thread.host, thread.id);
-        return _PlanningPlace(
-          key: ValueKey('planning/${thread.host}/${thread.id}'),
-          thread: thread,
-          plan: plan,
-          handoffFor: widget.handoffFor,
-          now: widget.store.now,
-          onOpenItem: (id) =>
-              navigation.go(Place(PlaceKind.thread, host: thread.host, id: id)),
-        );
-      }
       if (thread != null &&
           factory != null &&
           thread.kind == model.ThreadKind.workItem) {
@@ -1857,14 +1831,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     }
     return null;
   }
-
-  /// Whether the fleet itself lists [thread] as one of its agents.
-  ///
-  /// A planning thread is one of those (external agents plan 5), so it opens as
-  /// an agent's thread does. What the fleet does not list — a planner record —
-  /// keeps the planner's own place until the planner is removed.
-  bool _isFleetThread(model.ThreadRef thread) =>
-      widget.store.agents(host: thread.host).any((a) => a.id == thread.id);
 
   /// Opens the thread a pull request came from, when the fleet still lists it.
   /// Null leaves the card's button disabled rather than opening nothing.
@@ -2525,7 +2491,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 ///
 /// It owns the model it was built with, so leaving the conversation lets the
 /// lists it read alone rather than leaving a reader running — the same
-/// ownership [`_ProjectPlace`] and [`_PlanningPlace`] take.
+/// ownership [`_ProjectPlace`] takes.
 class _ComposerPlace extends StatefulWidget {
   const _ComposerPlace({
     super.key,
@@ -3525,85 +3491,9 @@ Future<HandoffModel> reviewForPlan(
   snapshot.spec,
   // The route a capture-bound handoff posts to is the agent's, which is the
   // planning thread's own id.
-  plannerID: plan.agentID,
+  agentID: plan.agentID,
   snapshot: snapshot,
 );
-
-/// One planning thread's place (F6 decision 8): the planner's conversation,
-/// the requests it is parked on, and the plan its last snapshot froze.
-///
-/// It owns the model it was built with, so leaving the place lets the planner
-/// alone rather than leaving its reader running.
-class _PlanningPlace extends StatefulWidget {
-  const _PlanningPlace({
-    super.key,
-    required this.thread,
-    required this.plan,
-    this.handoffFor,
-    this.now,
-    this.onOpenItem,
-  });
-
-  final model.ThreadRef thread;
-  final PlanningModel plan;
-  final HandoffBuilder? handoffFor;
-  final DateTime? now;
-  final void Function(String itemID)? onOpenItem;
-
-  @override
-  State<_PlanningPlace> createState() => _PlanningPlaceState();
-}
-
-class _PlanningPlaceState extends State<_PlanningPlace> {
-  @override
-  void dispose() {
-    widget.plan.dispose();
-    super.dispose();
-  }
-
-  /// Opens the handoff review for the plan the last snapshot froze, bound to
-  /// that capture: what the sheet shows as evidence and what the draft is
-  /// built from are the bytes the bridge froze, not a copy this screen holds.
-  ///
-  /// This place is the planner's, which plan 5's task 8 removes; its own
-  /// capture is the one it hands off, so nothing is frozen again here.
-  Future<void> _handOff(BuildContext context) async {
-    final build = widget.handoffFor;
-    final latest = widget.plan.latest;
-    if (build == null || latest == null) return;
-    final model = await build(
-      widget.thread.host,
-      widget.thread.project,
-      widget.thread.title,
-      latest.plan,
-      latest.spec,
-      plannerID: widget.plan.plannerID,
-      snapshot: latest,
-    );
-    // What the review inherits is read before the sheet opens, so the place
-    // may be gone by now; the review is disposed rather than opened on a dead
-    // context.
-    if (!context.mounted) {
-      model.dispose();
-      return;
-    }
-    final item = await showHandoffSheet(context, model);
-    model.dispose();
-    if (item != null) widget.onOpenItem?.call(item);
-  }
-
-  @override
-  Widget build(BuildContext context) => PlanningScreen(
-    plan: widget.plan,
-    title: widget.thread.title,
-    subtitle: widget.thread.headline,
-    now: widget.now,
-    onRetry: () => unawaited(widget.plan.refresh()),
-    onHandToFactory: widget.handoffFor == null
-        ? null
-        : () => unawaited(_handOff(context)),
-  );
-}
 
 /// One project's place (F6 decision 12): its work, its automations, its
 /// defaults and its health.

@@ -198,7 +198,7 @@ class _HostState extends State<_Host> {
       spec: snapshot.spec,
       choices: _choices,
       reviewedSnapshot: snapshot,
-      plannerID: _plan!.agentID,
+      agentID: _plan!.agentID,
       create: (draft) async {
         widget.created.add(draft);
         final refusal = widget.handoffRefusal;

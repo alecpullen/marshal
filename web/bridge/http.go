@@ -23,8 +23,8 @@ import (
 )
 
 // maxBodyBytes bounds inbound request bodies. Prompt and steer text dominate;
-// the bound is also above the largest planner body, a plan and a spec at their
-// per-document limits.
+// the bound is also above the largest plan capture's body, a plan and a spec at
+// their per-document limits.
 const maxBodyBytes = 2 << 20
 
 // maxAuditTail caps how many audit records a single feed request may
@@ -164,10 +164,7 @@ func NewServer(target any, args ...any) *Server {
 		relaysByToken: make(map[string]previewRelay),
 		relaysByAgent: make(map[string]previewRelay)}
 	s.routes()
-	// The planner API owns live backend sessions, so it exists only when this
-	// server has a fleet to hold them.
 	if fleet != nil {
-		s.plannerRoutes()
 		// Marshal's own destination is host-local state: it exists when this
 		// server has the fleet's state directory to keep it in.
 		s.coordinatorSetup(fleet)
@@ -566,9 +563,9 @@ func writeErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrUnknownSession):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 	case errors.As(err, &owned):
-		// The session exists but belongs to the bridge — an agent's, the
-		// control agent's, a planner's — so opening it is a conflict with
-		// its owner, not a missing session (P7 D5).
+		// The session exists but belongs to the bridge — an agent's or the
+		// control agent's — so opening it is a conflict with its owner, not a
+		// missing session (P7 D5).
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 	case errors.Is(err, ErrGone):
 		writeJSON(w, http.StatusGone, map[string]string{"error": err.Error()})

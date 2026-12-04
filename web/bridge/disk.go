@@ -1,10 +1,15 @@
 package bridge
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -127,6 +132,89 @@ func (f *Fleet) liveMirrors(inFlight map[string]string) map[string]bool {
 	return live
 }
 
+// legacyPlannerTree is one tree an earlier Marshal's planner left behind: the
+// workspace its record names, and the record's own path.
+type legacyPlannerTree struct {
+	WorkspaceID string
+	Record      string
+}
+
+// legacyPlannerTrees reads the planner records a previous version of the bridge
+// wrote under <state>/planners and answers the trees they name whose state is
+// not "ended". unreadable reports a record this bridge could not read: such a
+// record may own any tree under work/, so no tree there is safe to reclaim.
+//
+// Nothing here removes anything. A record's tree may hold edits nobody handed
+// off, and the routes that served it (`/api/planners`) are gone, so the person
+// is the only one who can say what to do with it.
+func legacyPlannerTrees(stateDir string) (trees []legacyPlannerTree, unreadable bool) {
+	dir := filepath.Join(stateDir, plannerDirName)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false
+		}
+		return nil, true
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		record := filepath.Join(dir, entry.Name())
+		data, err := os.ReadFile(record)
+		if err != nil {
+			unreadable = true
+			continue
+		}
+		var rec struct {
+			WorkspaceID string `json:"workspaceId"`
+			State       string `json:"state"`
+		}
+		if err := json.Unmarshal(data, &rec); err != nil {
+			unreadable = true
+			continue
+		}
+		// An ended planner left nothing to keep, and a record naming no tree
+		// protects none. Anything else is kept, whatever it claims.
+		if rec.State == legacyPlannerEnded || rec.WorkspaceID == "" {
+			continue
+		}
+		trees = append(trees, legacyPlannerTree{WorkspaceID: rec.WorkspaceID, Record: record})
+	}
+	sort.Slice(trees, func(i, j int) bool { return trees[i].WorkspaceID < trees[j].WorkspaceID })
+	return trees, unreadable
+}
+
+// legacyPlannerEnded is the one state a planner record can be in that leaves no
+// tree worth keeping.
+const legacyPlannerEnded = "ended"
+
+// pruneLegacyPlannerTrees reports the work directories an old planner's records
+// keep, and whether an unreadable record means none of them may be reclaimed.
+func pruneLegacyPlannerTrees(stateDir string) (keep map[string]bool, all bool) {
+	trees, unreadable := legacyPlannerTrees(stateDir)
+	keep = make(map[string]bool, len(trees))
+	for _, tree := range trees {
+		keep[tree.WorkspaceID] = true
+	}
+	return keep, unreadable
+}
+
+// logLegacyPlannerTrees names each tree an old planner left, once, when the
+// bridge starts. It is a person's decision what to do with one: its routes are
+// gone, so nothing else will mention it again.
+func (f *Fleet) logLegacyPlannerTrees() {
+	trees, unreadable := legacyPlannerTrees(f.stateDir)
+	for _, tree := range trees {
+		slog.Warn("webbridge: kept an old planner's tree; its edits were never handed off",
+			"path", workspaceDirFor(f.stateDir, tree.WorkspaceID), "record", tree.Record)
+	}
+	if unreadable {
+		slog.Warn("webbridge: an old planner record could not be read; no work tree was reclaimed",
+			"dir", filepath.Join(f.stateDir, "work"))
+	}
+}
+
 // Prune removes state no agent depends on and reports the bytes
 // reclaimed.
 //
@@ -195,6 +283,12 @@ func (f *Fleet) Prune() (reclaimed int64, err error) {
 	}
 
 	// Prune orphaned work directories.
+	//
+	// A tree an old planner left is kept: it may hold edits nobody handed off,
+	// and the Studio can no longer reach it. A record this bridge cannot read
+	// keeps everything in work/ that no agent owns, because such a record may
+	// name any of them.
+	legacyTrees, unreadableLegacy := pruneLegacyPlannerTrees(f.stateDir)
 	workDir := filepath.Join(f.stateDir, "work")
 	if entries, err := os.ReadDir(workDir); err == nil {
 		for _, entry := range entries {
@@ -204,6 +298,9 @@ func (f *Fleet) Prune() (reclaimed int64, err error) {
 			dir := filepath.Join(workDir, entry.Name())
 			agentID := entry.Name()
 			if liveAgents[agentID] {
+				continue
+			}
+			if unreadableLegacy || legacyTrees[agentID] {
 				continue
 			}
 			n, err := removeTree(dir)

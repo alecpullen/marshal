@@ -71,7 +71,7 @@ void main() {
     (String, String, String)? seen;
     String? seenPlan;
     String? seenSpec;
-    String? seenPlanner;
+    String? seenAgent;
     PlanSnapshot? seenSnapshot;
     final built = <HandoffModel>[];
 
@@ -81,13 +81,13 @@ void main() {
       String title,
       String plan,
       String spec, {
-      String? plannerID,
+      String? agentID,
       PlanSnapshot? snapshot,
     }) async {
       seen = (host, project, title);
       seenPlan = plan;
       seenSpec = spec;
-      seenPlanner = plannerID;
+      seenAgent = agentID;
       seenSnapshot = snapshot;
       final review = HandoffModel(
         defaults: const ProjectDefaults(repoID: 'repo-1'),
@@ -111,7 +111,7 @@ void main() {
           defaultProfile: 'single',
         ),
         reviewedSnapshot: snapshot,
-        plannerID: plannerID,
+        agentID: agentID,
         handoffSnapshot: (planner, snapshotID, request) =>
             throw UnimplementedError(),
         create: (draft) => throw UnimplementedError(),
@@ -132,12 +132,12 @@ void main() {
     expect(seenSpec, _snapshot.spec);
     // The route a capture-bound handoff posts to is the planning thread's own,
     // which is the agent the capture belongs to.
-    expect(seenPlanner, plan.agentID);
+    expect(seenAgent, plan.agentID);
     expect(seenSnapshot, same(_snapshot));
     // And the review the person sees is the bound one: it sends the capture's
     // bytes and names the planner the route needs.
     expect(review.boundToSnapshot, isTrue);
-    expect(review.plannerID, plan.agentID);
+    expect(review.agentID, plan.agentID);
     expect(review.editSnapshot?.sha256, 'a1b2c3d4e5f6');
     expect(review.editSnapshot?.baseCommit, 'c0ffee1');
     // The review shows the frozen text, never a field's later one.

@@ -10,7 +10,7 @@ import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
 import 'package:marshal_app/src/model/plan_handoff_model.dart';
-import 'package:marshal_app/src/model/planning_model.dart';
+import 'package:marshal_app/src/model/plan_snapshot.dart';
 import 'package:marshal_app/src/model/project_model.dart';
 import 'package:marshal_app/src/model/run_model.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
@@ -127,7 +127,7 @@ void main() {
     );
     fixture.bridges['local']!.reply(
       'POST',
-      '/api/planners/a-1/snapshots/snap-1/handoff',
+      '/api/agents/a-1/plan/snapshots/snap-1/handoff',
       FakeReply(
         201,
         headers: const {'content-type': 'application/json'},
@@ -143,8 +143,8 @@ void main() {
       String title,
       String plan,
       String spec, {
-      String? plannerID,
-      PlannerSnapshot? snapshot,
+      String? agentID,
+      PlanSnapshot? snapshot,
     }) async {
       final review = HandoffModel(
         defaults: const ProjectDefaults(
@@ -172,10 +172,10 @@ void main() {
           defaultProfile: 'single',
         ),
         reviewedSnapshot: snapshot,
-        plannerID: plannerID,
+        agentID: agentID,
         create: (draft) => factory.create(host, draft),
-        handoffSnapshot: (planner, snapshotID, request) =>
-            factory.handoff(host, planner, snapshotID, request),
+        handoffSnapshot: (agent, snapshotID, request) =>
+            factory.handoff(host, agent, snapshotID, request),
       );
       // The sheet that shows it disposes it; this only reads what it said.
       lastReview = review;

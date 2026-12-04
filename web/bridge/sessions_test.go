@@ -568,30 +568,6 @@ func TestOpenSessionRefusesTheBridgesOwn(t *testing.T) {
 			t.Fatal("a refused session started a project child")
 		}
 	})
-
-	t.Run("a planner's session", func(t *testing.T) {
-		root := t.TempDir()
-		f, _, _ := controlFleet(t, nil)
-		svc := newPlannerService(f, f.stateDir)
-		plannerID := strings.Repeat("a", plannerIDLength)
-		if err := svc.store.write(PlannerRecord{ID: plannerID, SessionID: "s-planner",
-			ProjectRoot: root, State: plannerStateEnded}); err != nil {
-			t.Fatalf("write the planner record: %v", err)
-		}
-		f.planners = svc
-
-		_, err := f.OpenSession(ctx, "s-planner")
-		var owned ErrSessionOwned
-		if !errors.As(err, &owned) {
-			t.Fatalf("OpenSession(planner session) = %v, want ErrSessionOwned", err)
-		}
-		if owned.Owner != "planner "+plannerID {
-			t.Fatalf("owner = %q, want \"planner %s\"", owned.Owner, plannerID)
-		}
-		if _, ok := projectEntry(f, root); ok {
-			t.Fatal("a refused session started a project child")
-		}
-	})
 }
 
 // TestOpenSessionUnknownIs404: an id no listing names is unknown.
@@ -1099,9 +1075,9 @@ func TestTheIndexGroupsOpenAndClosedSessions(t *testing.T) {
 	}
 }
 
-// TestTheIndexLeavesTheBridgesOwnOut: an agent's, the control agent's and a
-// planner's sessions are the bridge's own, and the index never offers them for
-// opening (P7 D5).
+// TestTheIndexLeavesTheBridgesOwnOut: an agent's and the control agent's
+// sessions are the bridge's own, and the index never offers them for opening
+// (P7 D5).
 func TestTheIndexLeavesTheBridgesOwnOut(t *testing.T) {
 	root := t.TempDir()
 	var rows []map[string]any
@@ -1117,20 +1093,12 @@ func TestTheIndexLeavesTheBridgesOwnOut(t *testing.T) {
 	f.ctl.mu.Lock()
 	f.ctl.projectSessions[root] = "s-control"
 	f.ctl.mu.Unlock()
-	svc := newPlannerService(f, f.stateDir)
-	plannerID := strings.Repeat("a", plannerIDLength)
-	if err := svc.store.write(PlannerRecord{ID: plannerID, SessionID: "s-planner",
-		ProjectRoot: root, State: plannerStateEnded}); err != nil {
-		t.Fatalf("write the planner record: %v", err)
-	}
-	f.planners = svc
 
-	// Every one of them is in the listing, as a paused agent's, a control
-	// agent's and a planner's session always are.
+	// Every one of them is in the listing, as a paused agent's and a control
+	// agent's session always are.
 	rows = []map[string]any{
 		{"sessionId": "s-agent", "title": "an agent"},
 		{"sessionId": "s-control", "title": "the control agent"},
-		{"sessionId": "s-planner", "title": "a planner"},
 		{"sessionId": "s-client", "title": "a terminal's"},
 	}
 

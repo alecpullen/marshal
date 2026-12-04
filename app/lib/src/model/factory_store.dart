@@ -288,23 +288,21 @@ class FactoryStore extends ChangeNotifier {
   /// from, so the evidence the person reviewed is the evidence the item runs
   /// on.
   ///
-  /// It answers the item the bridge made, including the item a replayed
-  /// request already made, and folds it into the list exactly as [create]
-  /// does, so the work item's thread opens from the same data every other item
-  /// comes from.
+  /// It posts through the planning thread's own handoff route — the thread is
+  /// the capture's, so the bridge checks the selection against the worktree it
+  /// was taken from — and answers the item the bridge made, including the item
+  /// a replayed request already made. Folding it into the list exactly as
+  /// [create] does is what lets the work item's thread open from the same data
+  /// every other item comes from.
   Future<FactoryItem> handoff(
     String host,
-    String plannerID,
+    String agentID,
     String snapshotID,
     FactoryCreate draft,
   ) async {
     final owner = _ownerOf(host);
     if (owner == null) throw StateError('no host named $host');
-    final item = await owner.client.handoffPlannerSnapshot(
-      plannerID,
-      snapshotID,
-      draft,
-    );
+    final item = await owner.client.handOffPlan(agentID, snapshotID, draft);
     _apply(host, item);
     notifyListeners();
     return item;

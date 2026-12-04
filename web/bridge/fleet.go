@@ -266,10 +266,6 @@ type Fleet struct {
 
 	// ctl is the lazily started control agent (see control.go).
 	ctl *controlRuntime
-	// planners is the planner service plannerRoutes built; nil when this
-	// server serves no planner routes (decision 4). It is set once, before
-	// anything serves, and read by ownedSessions.
-	planners *PlannerService
 	// usage is the monthly spend ledger; budgets enforce caps over it.
 	usage   *UsageLog
 	budgets *budgetState
@@ -604,6 +600,7 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 	f.creds.SetProvider(f.secrets)
 	f.workspaceEgress = f.agentWorkspaceEgress
 	f.addToWorkspace = f.addAgentHostToWorkspace
+	f.logLegacyPlannerTrees()
 	f.newRuntime = func(a Agent) (*Child, error) {
 		// A workspace is what makes a container: only an agent that has one
 		// runs in a container and is wired to egress. Every other agent is

@@ -356,6 +356,15 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 			factoryDecision(&i, "need_conflict", "the needs no longer share a base: "+err.Error(), now)
 			return i, nil, nil
 		}
+		if plan.BaseBranch != i.Stack.BaseBranch {
+			// The pull request still merges into the branch this item was built
+			// on, and the base it has to stand on is another branch now: the
+			// controller retargets it first, and the restack onto that base
+			// follows the retarget (spec §4.5). Nothing is derived until then,
+			// because a restack onto a base the pull request does not record
+			// would publish under a merge nobody can read.
+			return i, nil, nil
+		}
 		plan.State = factoryStackRestacking
 		i.Stack = &plan
 	} else if restack {
@@ -388,6 +397,25 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 	if i.State == "ready" {
 		if len(i.PRs) == 0 {
 			return i, nil, fmt.Errorf("factory: ready item has no PR")
+		}
+		if !factoryReadyNeedsMet(view, i) {
+			// A need that leaves ready takes the dependent's readiness with it
+			// (spec §4.4): the delivery PR returns to draft and the item waits,
+			// so nothing can be merged ahead of the need it was built on. The
+			// journal records which need, and the completed draft returns to
+			// checking rather than raising a conflict.
+			e := factoryNext(&i, "set_draft", "", 0, now)
+			i.State = "checking"
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "needs_pending", EffectID: e.ID, Message: factoryNeedsPendingMessage(view, i)})
+			return i, e, nil
+		}
+		if i.Stack != nil && i.Stack.State == factoryStackRestacking {
+			// A restack is owed and a ready pull request must not be rewritten
+			// under its reviewer or its checks: it returns to draft first, and
+			// the restack follows (spec §4.3).
+			e := factoryNext(&i, "set_draft", "", 0, now)
+			i.State = "checking"
+			return i, e, nil
 		}
 		if observed.PR != nil && observed.PR.HeadSHA != i.PRs[len(i.PRs)-1].HeadSHA {
 			e := factoryNext(&i, "set_draft", "", 0, now)
@@ -629,6 +657,17 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 				role = "implementer"
 			}
 		case "set_draft":
+			if _, ok := factoryDraftForNeeds(i, last.ID); ok {
+				// The draft was the ready pull request stepping back for a need
+				// (spec §4.4): it goes ready again the moment every need is met,
+				// and waits in checking until then.
+				if !factoryReadyNeedsMet(view, i) {
+					i.State = "checking"
+					return i, nil, nil
+				}
+				kind = "set_ready"
+				break
+			}
 			proposalID, revision := factoryRevisionTransition(i, last.ID)
 			transitioned := revision && last.Outcome != nil && last.Outcome.Confirmed && last.Outcome.Error == "" && factoryRevisionTransitionConfirmed(i, proposalID)
 			if transitioned && len(i.Approvals) > 0 && last.ApprovalRevision < i.Approvals[len(i.Approvals)-1].Revision {
@@ -689,6 +728,13 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 		}
 	}
 	if kind == "set_ready" {
+		if !factoryReadyNeedsMet(view, i) {
+			// An item can be marked ready only while every need is met
+			// (spec §4.4): it keeps the work it has and waits here, deriving the
+			// ready step again once its needs are.
+			i.State = "checking"
+			return i, nil, nil
+		}
 		if !factoryReadyEvidence(i, observed) {
 			if observed.PR != nil && len(i.Rounds) > 0 && (!factoryPRMatches(i, *observed.PR) || observed.PR.HeadSHA != i.Rounds[len(i.Rounds)-1].HeadSHA || observed.PR.BaseSHA != factoryRoundPRBase(i, i.Rounds[len(i.Rounds)-1])) {
 				factoryDecision(&i, "conflict", "PR revision changed after review", now)
@@ -802,6 +848,40 @@ func factoryReviewCarried(i FactoryItem) bool {
 	}
 	r := i.Rounds[len(i.Rounds)-1]
 	return r.CarriedReviewFrom != "" && factoryRoundReviewed(i, r)
+}
+
+// factoryReadyNeedsMet answers whether the item's needs allow the ready step
+// (spec §4.4). A caller with no view cannot read them, so it is never the one
+// that decides readiness: the scheduler, which holds the journal's view, is.
+func factoryReadyNeedsMet(view factoryItemView, i FactoryItem) bool {
+	if view == nil || len(i.Needs) == 0 {
+		return true
+	}
+	met, _, _ := factoryNeedsMet(view, i)
+	return met
+}
+
+// factoryNeedsPendingMessage names, for the person and for the journal, the
+// needs a ready pull request stepped back to draft for.
+func factoryNeedsPendingMessage(view factoryItemView, i FactoryItem) string {
+	_, failed, waiting := factoryNeedsMet(view, i)
+	ids := append(append([]string{}, waiting...), failed...)
+	if len(ids) == 0 {
+		return "its needs are no longer met"
+	}
+	return strings.Join(ids, ", ")
+}
+
+// factoryDraftForNeeds reports whether effectID is the set_draft a ready item
+// derived because one of its needs left ready (spec §4.4). Such a draft is a
+// wait, never a revocation: the item goes ready again once its needs are.
+func factoryDraftForNeeds(i FactoryItem, effectID string) (string, bool) {
+	for _, ev := range i.History {
+		if ev.Kind == "needs_pending" && ev.EffectID == effectID {
+			return ev.Message, true
+		}
+	}
+	return "", false
 }
 
 func factoryReadyEvidence(i FactoryItem, o FactoryObservation) bool {
@@ -999,6 +1079,14 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// conflict, and the restack is the next step (spec §4.3).
 			i.State = "checking"
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "restack_pending", EffectID: effectID, Message: i.Stack.BaseBranch})
+			break
+		}
+		if _, ok := factoryDraftForNeeds(i, effectID); ok {
+			// The ready pull request went back to draft because a need left
+			// ready (spec §4.4): nothing was revoked, so no conflict decision is
+			// recorded and the item waits here, deriving set_ready again once
+			// every need is met.
+			i.State = "checking"
 			break
 		}
 		factoryDecision(&i, "conflict", "PR readiness revoked after revision or CI evidence changed", now)
@@ -1698,6 +1786,18 @@ func (c *FactoryController) tick(ctx context.Context) error {
 		}
 		return nil
 	}
+	// A dependent whose need merged moves onto the branch that merge leaves it
+	// standing on before anything else is derived for it (spec §4.5). It runs
+	// here because the closure pass above is where a merge becomes a fact of the
+	// journal, and the scheduler below is where the restack that follows it is
+	// derived.
+	if err := c.retargetMergedNeeds(ctx); err != nil {
+		return err
+	}
+	// The journal moved under the snapshot the closure pass read, so the
+	// scheduler works from a fresh one: a retargeted item is its next step, not
+	// a version conflict the tick has to swallow.
+	items = c.store.List()
 	// A delegated turn whose children settled takes its one continuation. The
 	// journal is written first — prepared, then dispatched — and the prompt is
 	// last, so a crash between the two writes is visible to the recovery path

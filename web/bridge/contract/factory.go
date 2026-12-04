@@ -368,6 +368,11 @@ type FactoryEffect struct {
 	// It is omitted when nil, so a record journalled before delegated turns
 	// existed keeps its bytes.
 	Delegated *FactoryDelegatedTurn `json:"delegated,omitempty"`
+	// ResumeTo is the step a parked worker resumes into: the effect kind the
+	// item's next step would have been had the decision it waited on been
+	// resolved. It is empty on every other effect, and omitted then, so a
+	// record journalled before it existed keeps its bytes.
+	ResumeTo string `json:"resumeTo,omitempty"`
 }
 
 type FactoryOutcome struct {
@@ -526,6 +531,50 @@ type FactoryCommand struct {
 // version the bridge would compare differently.
 type FactorySettingsVersion struct {
 	SettingsVersion string `json:"settingsVersion"`
+}
+
+// FactoryHostSettings is a host's factory settings: how many work items the
+// host runs at once. It is kept by the factory store beside its journal, not
+// in it, because it is not any one item's history.
+//
+// Lanes may name more than the host has agent slots. A stored value above the
+// slot limit is honoured as the slot limit and reported as such: the stored
+// value is preserved, so lowering the slot limit and raising it again restores
+// what the person asked for.
+type FactoryHostSettings struct {
+	Lanes int `json:"lanes"`
+}
+
+// FactoryHostSettingsState is GET /api/factory/host-settings's answer: the
+// stored settings, the host's agent-slot limit, the lanes actually in use —
+// min(lanes, slotLimit) — and the ETag naming the exact stored bytes.
+type FactoryHostSettingsState struct {
+	Settings  FactoryHostSettings `json:"settings"`
+	SlotLimit int                 `json:"slotLimit"`
+	Effective int                 `json:"effective"` // min(lanes, slotLimit)
+	ETag      string              `json:"etag"`
+}
+
+// FactoryQueueStatus is the host's factory queue: how many lanes it runs, how
+// many of them an item holds now, and one entry per item the controller owns.
+type FactoryQueueStatus struct {
+	Lanes int                 `json:"lanes"`
+	Held  int                 `json:"held"`
+	Items []FactoryQueueEntry `json:"items"`
+}
+
+// FactoryQueueEntry is one item's place in the queue: the rank it is ordered
+// by, whether it holds a lane, and why it is waiting when it is not running.
+//
+// Waiting is one of lane, need, not_alongside, ci or person, and empty when
+// the item is not waiting. On names the items a need or a not_alongside wait
+// refers to; every other reason names none.
+type FactoryQueueEntry struct {
+	ItemID  string   `json:"itemId"`
+	Rank    string   `json:"rank,omitempty"`
+	Lane    bool     `json:"lane"`
+	Waiting string   `json:"waiting,omitempty"` // lane | need | not_alongside | ci | person
+	On      []string `json:"on,omitempty"`      // the items a need or not_alongside wait names
 }
 
 // FactoryRevisionAssessment is a planner's recorded judgement about one

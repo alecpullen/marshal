@@ -629,6 +629,60 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		}
 		writeJSON(w, 200, map[string]any{"settingsVersion": version})
 	})
+	// The host's factory settings are the store's, kept beside its journal
+	// rather than in it: they are the host's, not an item's history. A stored
+	// lane count above the host's agent-slot limit is honoured as the limit
+	// and reported as such.
+	s.mux.HandleFunc("GET /api/factory/host-settings", func(w http.ResponseWriter, r *http.Request) {
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), "", 0)
+			return
+		}
+		settings, etag, err := concrete.store.HostSettings()
+		if err != nil {
+			factoryWriteError(w, err, "", 0)
+			return
+		}
+		var controller *FactoryController
+		if concrete.controller != nil {
+			controller = concrete.controller
+		}
+		w.Header().Set("ETag", `"`+etag+`"`)
+		writeJSON(w, 200, controller.factoryHostSettingsState(settings, etag))
+	})
+	s.mux.HandleFunc("PUT /api/factory/host-settings", func(w http.ResponseWriter, r *http.Request) {
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), "", 0)
+			return
+		}
+		var body FactoryHostSettings
+		if !factoryDecode(w, r, &body) {
+			return
+		}
+		ifMatch := strings.Trim(strings.TrimSpace(r.Header.Get("If-Match")), `"`)
+		settings, etag, err := concrete.store.PutHostSettings(body, ifMatch)
+		if err != nil {
+			if errors.Is(err, ErrFactoryConflict) {
+				// A stale If-Match is the caller's read having moved on. It
+				// carries the tag that is stored now, so a client can retry
+				// against it rather than discovering the change with a GET.
+				w.Header().Set("ETag", `"`+etag+`"`)
+				writeJSON(w, http.StatusPreconditionFailed,
+					map[string]string{"error": "host settings changed since the If-Match ETag", "code": "conflict"})
+				return
+			}
+			factoryWriteError(w, err, "", 0)
+			return
+		}
+		var controller *FactoryController
+		if concrete.controller != nil {
+			controller = concrete.controller
+		}
+		w.Header().Set("ETag", `"`+etag+`"`)
+		writeJSON(w, 200, controller.factoryHostSettingsState(settings, etag))
+	})
 }
 func factoryDecode(w http.ResponseWriter, r *http.Request, dst any) bool {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, factoryRequestLimit+1))

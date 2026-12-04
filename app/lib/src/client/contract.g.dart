@@ -5852,6 +5852,7 @@ class FactoryEffect {
     required this.expectedBase,
     required this.createdAt,
     this.delegated,
+    this.resumeTo,
   });
 
   /// Outcome retains accepted stop reasons and confirmed adapter evidence.
@@ -5871,6 +5872,11 @@ class FactoryEffect {
   /// It is omitted when nil, so a record journalled before delegated turns
   /// existed keeps its bytes.
   final FactoryDelegatedTurn? delegated;
+  /// ResumeTo is the step a parked worker resumes into: the effect kind the
+  /// item's next step would have been had the decision it waited on been
+  /// resolved. It is empty on every other effect, and omitted then, so a
+  /// record journalled before it existed keeps its bytes.
+  final String? resumeTo;
 
   factory FactoryEffect.fromJson(Map<String, dynamic> json) {
     return FactoryEffect(
@@ -5895,6 +5901,7 @@ class FactoryEffect {
         json['delegated'],
         FactoryDelegatedTurn.fromJson,
       ),
+      resumeTo: json['resumeTo'] as String?,
     );
   }
 
@@ -5913,6 +5920,9 @@ class FactoryEffect {
     json['createdAt'] = createdAt;
     if (delegated != null) {
       json['delegated'] = delegated!.toJson();
+    }
+    if (resumeTo != null) {
+      json['resumeTo'] = resumeTo;
     }
     return json;
   }
@@ -6471,6 +6481,161 @@ class FactorySettingsVersion {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['settingsVersion'] = settingsVersion;
+    return json;
+  }
+}
+
+/// FactoryHostSettings is a host's factory settings: how many work items the
+/// host runs at once. It is kept by the factory store beside its journal, not
+/// in it, because it is not any one item's history.
+///
+/// Lanes may name more than the host has agent slots. A stored value above the
+/// slot limit is honoured as the slot limit and reported as such: the stored
+/// value is preserved, so lowering the slot limit and raising it again restores
+/// what the person asked for.
+class FactoryHostSettings {
+  const FactoryHostSettings({
+    required this.lanes,
+  });
+
+  final int lanes;
+
+  factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
+    return FactoryHostSettings(
+      lanes: (json['lanes'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['lanes'] = lanes;
+    return json;
+  }
+}
+
+/// FactoryHostSettingsState is GET /api/factory/host-settings's answer: the
+/// stored settings, the host's agent-slot limit, the lanes actually in use —
+/// min(lanes, slotLimit) — and the ETag naming the exact stored bytes.
+class FactoryHostSettingsState {
+  const FactoryHostSettingsState({
+    required this.settings,
+    required this.slotLimit,
+    required this.effective,
+    required this.eTag,
+  });
+
+  final FactoryHostSettings settings;
+  final int slotLimit;
+  /// min(lanes, slotLimit)
+  final int effective;
+  final String eTag;
+
+  factory FactoryHostSettingsState.fromJson(Map<String, dynamic> json) {
+    return FactoryHostSettingsState(
+      settings: _object(
+        json['settings'],
+        FactoryHostSettings.fromJson,
+      ),
+      slotLimit: (json['slotLimit'] as num).toInt(),
+      effective: (json['effective'] as num).toInt(),
+      eTag: json['etag'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['settings'] = settings.toJson();
+    json['slotLimit'] = slotLimit;
+    json['effective'] = effective;
+    json['etag'] = eTag;
+    return json;
+  }
+}
+
+/// FactoryQueueStatus is the host's factory queue: how many lanes it runs, how
+/// many of them an item holds now, and one entry per item the controller owns.
+class FactoryQueueStatus {
+  const FactoryQueueStatus({
+    required this.lanes,
+    required this.held,
+    required this.items,
+  });
+
+  final int lanes;
+  final int held;
+  final List<FactoryQueueEntry> items;
+
+  factory FactoryQueueStatus.fromJson(Map<String, dynamic> json) {
+    return FactoryQueueStatus(
+      lanes: (json['lanes'] as num).toInt(),
+      held: (json['held'] as num).toInt(),
+      items: _list(
+        json['items'],
+        (value) => _object(value, FactoryQueueEntry.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['lanes'] = lanes;
+    json['held'] = held;
+    json['items'] = [
+      for (final value in items) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryQueueEntry is one item's place in the queue: the rank it is ordered
+/// by, whether it holds a lane, and why it is waiting when it is not running.
+///
+/// Waiting is one of lane, need, not_alongside, ci or person, and empty when
+/// the item is not waiting. On names the items a need or a not_alongside wait
+/// refers to; every other reason names none.
+class FactoryQueueEntry {
+  const FactoryQueueEntry({
+    required this.itemID,
+    this.rank,
+    required this.lane,
+    this.waiting,
+    this.on,
+  });
+
+  final String itemID;
+  final String? rank;
+  final bool lane;
+  /// lane | need | not_alongside | ci | person
+  final String? waiting;
+  /// the items a need or not_alongside wait names
+  final List<String>? on;
+
+  factory FactoryQueueEntry.fromJson(Map<String, dynamic> json) {
+    return FactoryQueueEntry(
+      itemID: json['itemId'] as String,
+      rank: json['rank'] as String?,
+      lane: json['lane'] as bool,
+      waiting: json['waiting'] as String?,
+      on: _listOrNull(
+        json['on'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    if (rank != null) {
+      json['rank'] = rank;
+    }
+    json['lane'] = lane;
+    if (waiting != null) {
+      json['waiting'] = waiting;
+    }
+    if (on != null) {
+      json['on'] = on!;
+    }
     return json;
   }
 }

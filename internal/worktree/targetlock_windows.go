@@ -42,3 +42,7 @@ func unlockTargetFile(f *os.File) error {
 	}
 	return nil
 }
+
+// processGroupGone cannot be answered here, so it is never proof: a command
+// note a dead owner left on Windows is removed by hand once its work stopped.
+func processGroupGone(int) bool { return false }

@@ -17,3 +17,6 @@ func tryTargetLock(*os.File, bool) (bool, error) {
 
 // unlockTargetFile has nothing to release: no lock was ever taken.
 func unlockTargetFile(*os.File) error { return nil }
+
+// processGroupGone is never proof on a platform with no lock binding.
+func processGroupGone(int) bool { return false }

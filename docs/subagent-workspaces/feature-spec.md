@@ -389,6 +389,7 @@ uncached runs. Run the relevant race tests for shared ownership and admission.
 | Mistaken worktree prefix | No nested file is created; a useful relative-path diagnostic is returned |
 | Final production child registry | No rebinding, lifecycle, nested-delegation, privilege or unanswered-interaction tools are reachable |
 | Partial/stopped child or detached command | Work and evidence remain retained; integration/discard cannot race active or unknown use |
+| Owner process died or restarted, leaving a root's use note | A note no live process holds is reconciled: a tool or child use, or a command whose process group is gone, is removed and the root is idle; a command still running, a pipeline use, an unknown or unreadable note, and the integrating process's own note still refuse, naming the note directory |
 | Repeated integration and crash after merge | One integration result, preserved ancestry, no duplicate merge or accidental new target |
 | Failed cleanup or dirty discard | Successful integration stays successful; source retention is explicit and user data stays present |
 | Non-git shared / non-git isolated | Shared runs at its binding; isolated refuses with the explicit shared alternative |

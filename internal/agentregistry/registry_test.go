@@ -726,6 +726,36 @@ func TestTheCacheIsPrivate(t *testing.T) {
 	}
 }
 
+func TestAStaleCacheTempIsRemoved(t *testing.T) {
+	f := newFetcher(t, registryDocument(t), &fakeClock{at: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)})
+	if err := os.MkdirAll(f.dir, 0o700); err != nil {
+		t.Fatalf("make the cache directory: %v", err)
+	}
+	// What a fetch killed between its write and its rename leaves behind.
+	stale := filepath.Join(f.dir, "registry-1234.json")
+	if err := os.WriteFile(stale, []byte("half-written"), 0o600); err != nil {
+		t.Fatalf("plant a stale temp: %v", err)
+	}
+	// A file in the directory that is not a cache temp is not this fetch's.
+	other := filepath.Join(f.dir, "notes.txt")
+	if err := os.WriteFile(other, []byte("kept"), 0o600); err != nil {
+		t.Fatalf("write a file beside the cache: %v", err)
+	}
+
+	if _, err := f.client.Fetch(context.Background()); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("a stale cache temp survived a fetch: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, cacheName)); err != nil {
+		t.Fatalf("the cache was not written: %v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatalf("a fetch removed a file that is not its temp: %v", err)
+	}
+}
+
 func TestACorruptCacheIsAnError(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "agents")
 	if err := os.MkdirAll(dir, 0o700); err != nil {

@@ -31,10 +31,6 @@ const (
 	// version's directory.
 	recordName = "marshal-install.json"
 
-	// replacedName is where a version being replaced waits, inside the stage,
-	// until the new one is in its place.
-	replacedName = "replaced"
-
 	// linkTargetMax is the longest target Marshal reads from a symbolic link an
 	// archive holds. A target is a path, and no path is this long.
 	linkTargetMax = 4096
@@ -202,8 +198,11 @@ type unpacker struct {
 	links   map[string]bool      // the links this archive holds, by case-folded path
 	pending []linkEntry
 
-	files int
-	used  int64
+	// entries is how many files, directories and links have been written,
+	// against Limits.Files: every one of them is a syscall, so every one is
+	// charged, and a tree of empty directories cannot be unpacked for free.
+	entries int
+	used    int64
 }
 
 // linkEntry is a symbolic link an archive holds. None is made until every
@@ -423,8 +422,8 @@ func (u *unpacker) file(rel string, perm fs.FileMode, r io.Reader) error {
 	if err := u.admit(rel, entryFile); err != nil {
 		return err
 	}
-	if u.files >= u.limits.Files {
-		return u.unsafe(rel, "is one of more files than an install accepts")
+	if err := u.count(rel); err != nil {
+		return err
 	}
 	if parent := path.Dir(rel); parent != "." {
 		if err := u.mkdirs(parent); err != nil {
@@ -442,7 +441,6 @@ func (u *unpacker) file(rel string, perm fs.FileMode, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	u.files++
 	u.used += written
 	if err := u.root.Chmod(rel, modeFor(perm)); err != nil {
 		return u.writeError(rel, err)
@@ -462,6 +460,9 @@ func (u *unpacker) link(rel, target string) error {
 	}
 	if why := linkProblem(rel, target); why != "" {
 		return u.unsafe(rel, "is a link that "+why)
+	}
+	if err := u.count(rel); err != nil {
+		return err
 	}
 	u.seen[foldPath(rel)] = entryFile
 	u.links[foldPath(rel)] = true
@@ -483,6 +484,19 @@ func (u *unpacker) makeLinks() error {
 		}
 	}
 	u.pending = nil
+	return nil
+}
+
+// count charges one entry of the tree — a file, a directory or a link —
+// against the install's bound, and refuses the one that would be too many.
+// Every entry costs the syscalls that write it, whatever kind it is, so a
+// directory or a link is charged like a file and an archive of empty
+// directories cannot be unpacked for free.
+func (u *unpacker) count(rel string) error {
+	if u.entries >= u.limits.Files {
+		return u.unsafe(rel, "is one of more entries than an install accepts")
+	}
+	u.entries++
 	return nil
 }
 
@@ -518,10 +532,17 @@ func (u *unpacker) mkdirs(rel string) error {
 }
 
 // mkdir makes one directory, at the mode an unpack keeps, when it is not
-// already there.
+// already there. A directory that is made is charged before it is made, so a
+// tree of empty directories is bounded like a tree of files; one that is
+// already there costs nothing and is not charged again.
 func (u *unpacker) mkdir(rel string) error {
-	err := u.root.Mkdir(rel, dirMode)
-	if err != nil {
+	if fi, err := u.root.Stat(rel); err == nil && fi.IsDir() {
+		return nil
+	}
+	if err := u.count(rel); err != nil {
+		return err
+	}
+	if err := u.root.Mkdir(rel, dirMode); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			if fi, serr := u.root.Stat(rel); serr == nil && fi.IsDir() {
 				return nil
@@ -732,13 +753,14 @@ func writeRecord(root *os.Root, rec Record) error {
 // place moves the tree an install unpacked to <dir>/<id>/<version>, and answers
 // the record of that directory and where it is.
 //
-// A version of the same archive that is already there is the answer, and
-// nothing is replaced. One with another checksum is moved into the stage first
-// and deleted once the new tree is in its place, so an agent always has a
-// version it can run.
+// A version that is already there is never replaced. The same release — the
+// same archive, id, version and command — is the answer as it stands. Anything
+// else is a different release published under a version that is installed,
+// which is ErrChanged: the install that is there is what an agent runs, and it
+// is kept.
 func (i *Installer) place(req Request, stage string, rec Record) (Record, string, error) {
-	if !idPattern.MatchString(req.ID) || !versionPattern.MatchString(req.Version) {
-		return Record{}, "", fmt.Errorf("agent registry: install: %q %q is not an id and a version Marshal keeps", req.ID, req.Version)
+	if err := requestError(req); err != nil {
+		return Record{}, "", err
 	}
 	root, err := os.OpenRoot(i.dir)
 	if err != nil {
@@ -750,38 +772,40 @@ func (i *Installer) place(req Request, stage string, rec Record) (Record, string
 	if err != nil {
 		return Record{}, "", err
 	}
-	aside, err := underDir(i.dir, filepath.Join(stage, replacedName))
-	if err != nil {
-		return Record{}, "", err
-	}
 	version := path.Join(req.ID, req.Version)
 	where := filepath.Join(i.dir, req.ID, req.Version)
 
-	if existing, ok := readVersion(root, version); ok && strings.EqualFold(existing.SHA256, rec.SHA256) {
+	if _, err := root.Lstat(version); err == nil {
+		existing, ok := readVersion(root, version)
+		if !ok {
+			return Record{}, "", fmt.Errorf("%w: %s %s is installed, and its record cannot be read", ErrChanged, req.ID, req.Version)
+		}
+		if !sameRecord(existing, rec) {
+			return Record{}, "", fmt.Errorf("%w: %s %s is installed, and this is a different release", ErrChanged, req.ID, req.Version)
+		}
 		return existing, where, nil
 	}
 	if err := root.MkdirAll(req.ID, 0o700); err != nil {
 		return Record{}, "", fmt.Errorf("agent registry: install: %w", err)
 	}
-	moved := false
-	if _, err := root.Lstat(version); err == nil {
-		if err := root.Rename(version, aside); err != nil {
-			return Record{}, "", fmt.Errorf("agent registry: install: move %s aside: %w", version, err)
-		}
-		moved = true
-	}
 	if err := root.Rename(tree, version); err != nil {
-		if moved {
-			// The version that was here is put back: a version directory is
-			// only ever written by this rename, and it did not happen.
-			_ = root.Rename(aside, version)
-		}
 		return Record{}, "", fmt.Errorf("agent registry: install: %w", err)
 	}
-	if moved {
-		_ = os.RemoveAll(filepath.Join(stage, replacedName))
-	}
 	return rec, where, nil
+}
+
+// sameRecord reports whether an installed record is the release this install
+// was asked for: the same archive, under the same id and version, running the
+// same command inside its tree. A record that says anything else describes a
+// different release, whatever the version directory it sits in is called.
+func sameRecord(existing, want Record) bool {
+	if existing.ID != want.ID || existing.Version != want.Version || existing.Cmd != want.Cmd {
+		return false
+	}
+	if _, err := commandPath(existing.Cmd); err != nil {
+		return false
+	}
+	return strings.EqualFold(existing.SHA256, want.SHA256)
 }
 
 // readVersion is an installed version's record, when it has one.

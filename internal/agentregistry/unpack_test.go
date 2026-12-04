@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -516,6 +517,31 @@ func TestTooManyFilesAreRefused(t *testing.T) {
 	}
 }
 
+func TestTooManyDirectoriesAreRefused(t *testing.T) {
+	limits := unpackLimits()
+	limits.Files = 4
+	// A zip is where a tree of empty directories is free to build: each one is
+	// an entry with no bytes at all, and each one still costs a syscall.
+	entries := []anEntry{aFile("goose", "#!/bin/sh\n", 0o755)}
+	for i := 0; i < 20; i++ {
+		entries = append(entries, aDir("empty"+strconv.Itoa(i)))
+	}
+	got := unpackGo(t, limits, zipOf(t, entries...), unpackRequest(), Target{Cmd: "goose"})
+	if !errors.Is(got.err, ErrUnsafe) {
+		t.Fatalf("unpack error = %v, want ErrUnsafe", got.err)
+	}
+	written := 0
+	_ = filepath.WalkDir(got.tree, func(name string, d fs.DirEntry, err error) error {
+		if err == nil && name != got.tree {
+			written++
+		}
+		return nil
+	})
+	if written > limits.Files {
+		t.Fatalf("%d entries were written, over the %d an install accepts", written, limits.Files)
+	}
+}
+
 func TestARawProgram(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -723,4 +749,110 @@ func TestInstallingTheSameAgainChangesNothing(t *testing.T) {
 	if second.CmdSHA256 != first.CmdSHA256 || second.SHA256 != req.SHA256 {
 		t.Fatalf("the record changed: %+v", second)
 	}
+}
+
+func TestAnInstalledVersionIsNeverReplaced(t *testing.T) {
+	// installed is one install of a goose, and what the caller checks it
+	// against afterwards: the archive that was requested, the record that was
+	// written, and where the version lives.
+	installed := func(t *testing.T) (*Installer, Request, Target, Record, string) {
+		t.Helper()
+		payload := tgzOf(t, aGoose()...)
+		server := tlsServer(t, serving(string(payload)))
+		i, _ := testInstaller(t, server, testLimits())
+		req := request(server.URL+"/goose.tar.gz", string(payload))
+		target := Target{Cmd: "goose/bin/goose"}
+		rec, where, err := i.Install(context.Background(), req, target, nil)
+		if err != nil {
+			t.Fatalf("install: %v", err)
+		}
+		return i, req, target, rec, where
+	}
+
+	t.Run("a re-published version is refused", func(t *testing.T) {
+		_, req, target, first, where := installed(t)
+		program := filepath.Join(where, "goose/bin/goose")
+		before, err := os.Stat(program)
+		if err != nil {
+			t.Fatalf("stat the program: %v", err)
+		}
+
+		// The same version is published again with different bytes. That is a
+		// changed release, not a new one: it is refused, and the install that
+		// an agent runs is kept.
+		changed := tgzOf(t, aDir("goose"), aDir("goose/bin"), aFile("goose/bin/goose", "#!/bin/sh\necho another goose\n", 0o755))
+		other := tlsServer(t, serving(string(changed)))
+		second := NewInstaller(filepath.Dir(filepath.Dir(where)), other.Client(), testLimits(), time.Now)
+		second.allowed = allowOnly(t, other.URL)
+		second.free = plentySpace
+		again := request(other.URL+"/goose.tar.gz", string(changed))
+		again.ID, again.Version = req.ID, req.Version
+
+		if _, _, err := second.Install(context.Background(), again, target, nil); !errors.Is(err, ErrChanged) {
+			t.Fatalf("a re-published version: error = %v, want ErrChanged", err)
+		}
+		after, err := os.Stat(program)
+		if err != nil {
+			t.Fatalf("stat the program after the refusal: %v", err)
+		}
+		if !os.SameFile(before, after) {
+			t.Fatal("a refused install replaced the program")
+		}
+		body, err := os.ReadFile(program)
+		if err != nil || string(body) != "#!/bin/sh\necho goose\n" {
+			t.Fatalf("the program is not the one that was installed: %q, %v", body, err)
+		}
+		if kept := readRecordFile(t, where); kept.SHA256 != first.SHA256 {
+			t.Fatalf("the record was rewritten: %+v", kept)
+		}
+	})
+
+	t.Run("a record that describes another release is refused", func(t *testing.T) {
+		for _, c := range []struct {
+			name string
+			edit func(*Record)
+		}{
+			{"another command", func(rec *Record) { rec.Cmd = "goose/bin/other" }},
+			{"another version", func(rec *Record) { rec.Version = "9.9.9" }},
+			{"another id", func(rec *Record) { rec.ID = "duck" }},
+		} {
+			c := c
+			t.Run(c.name, func(t *testing.T) {
+				i, req, target, _, where := installed(t)
+				// The checksum still matches the archive the request names; it
+				// is the rest of the record that is not the release that was
+				// installed, and a record is what a version says it is.
+				rec := readRecordFile(t, where)
+				c.edit(&rec)
+				data, err := json.Marshal(rec)
+				if err != nil {
+					t.Fatalf("write the record: %v", err)
+				}
+				if err := os.WriteFile(filepath.Join(where, recordName), data, 0o600); err != nil {
+					t.Fatalf("write the record: %v", err)
+				}
+
+				if _, _, err := i.Install(context.Background(), req, target, nil); !errors.Is(err, ErrChanged) {
+					t.Fatalf("error = %v, want ErrChanged", err)
+				}
+				if kept := readRecordFile(t, where); kept != rec {
+					t.Fatalf("the record was replaced: %+v, want %+v", kept, rec)
+				}
+			})
+		}
+	})
+}
+
+// readRecordFile is the record an installed version's directory holds.
+func readRecordFile(t *testing.T, version string) Record {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(version, recordName))
+	if err != nil {
+		t.Fatalf("read the record: %v", err)
+	}
+	var rec Record
+	if err := json.Unmarshal(data, &rec); err != nil {
+		t.Fatalf("read the record: %v", err)
+	}
+	return rec
 }

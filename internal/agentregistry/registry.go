@@ -572,5 +572,30 @@ func (c *Client) writeCache(f *cacheFile) error {
 		return fmt.Errorf("agent registry: write cache: %w", err)
 	}
 	name = ""
+	// A temp file a fetch that was killed left behind is never read and never
+	// renamed: it is cleared here so one cannot sit in the directory forever.
+	c.sweepCacheTemps()
 	return nil
+}
+
+// sweepCacheTemps removes the registry-*.json files in dir that are not the
+// cache. A fetch writes its answer to one of them and renames it, so one that
+// is still there after a successful write is what a fetch that was killed
+// left. It is best effort: a directory that cannot be read, or a file that
+// cannot be removed, changes nothing about the cache that was just written.
+func (c *Client) sweepCacheTemps() {
+	entries, err := os.ReadDir(c.dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if name == cacheName || !strings.HasPrefix(name, "registry-") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		_ = os.Remove(filepath.Join(c.dir, name))
+	}
 }

@@ -184,6 +184,12 @@ func withDefaults(l Limits) Limits {
 // finished tree into place.
 func (i *Installer) Install(ctx context.Context, req Request, t Target, progress func(Progress)) (Record, string, error) {
 	p := newProgress(i, req, progress)
+	// The request is checked before anything is made or fetched: an id or a
+	// version Marshal does not keep is answered without a download, a stage or
+	// a lock.
+	if err := requestError(req); err != nil {
+		return Record{}, "", p.failed(err)
+	}
 	if err := cancelled(ctx); err != nil {
 		return Record{}, "", p.failed(err)
 	}
@@ -222,6 +228,17 @@ func (i *Installer) Install(ctx context.Context, req Request, t Target, progress
 	p.received, p.total = archive.Size, archive.Size
 	p.send(StateDone, "")
 	return rec, root, nil
+}
+
+// requestError is why a request is not one Marshal keeps: an id and a version
+// in the registry's own shapes. It is checked at the top of Install, so a bad
+// request does no work, and again where the version is placed, so no other
+// caller of place can skip it.
+func requestError(req Request) error {
+	if !idPattern.MatchString(req.ID) || !versionPattern.MatchString(req.Version) {
+		return fmt.Errorf("agent registry: install: %q %q is not an id and a version Marshal keeps", req.ID, req.Version)
+	}
+	return nil
 }
 
 // prepare makes the install directory, private, when it is not there.

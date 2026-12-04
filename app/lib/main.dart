@@ -40,6 +40,7 @@ import 'src/model/new_project_model.dart';
 import 'src/model/new_work_model.dart';
 import 'src/model/per_host.dart';
 import 'src/model/place_host.dart' show placeHost;
+import 'src/model/plan_handoff_model.dart';
 import 'src/model/planning_model.dart';
 import 'src/model/project_model.dart';
 import 'src/model/pulls_model.dart';
@@ -417,6 +418,29 @@ Future<void> main() async {
                       factory.handoff(host, planner, snapshotID, request),
                 );
               },
+          // A planning thread's plan handoff (external agents plan 5, task 7):
+          // the plan begins as the thread's newest answer, the files offered
+          // are its own worktree's change, and the freeze is the capture route
+          // that reads that worktree. A thread with no worktree offers no
+          // files — its plan can still go, as documents alone — and a thread
+          // that is not planning never builds a handoff at all.
+          planHandoffFor: (host, thread, lastAnswer) {
+            final client = hosts.hosts
+                .firstWhere((owner) => owner.name == host)
+                .client;
+            var isolated = false;
+            for (final agent in store.agents(host: host)) {
+              if (agent.id == thread.id) isolated = agent.isolated ?? false;
+            }
+            return PlanHandoffModel(
+              agentID: thread.id,
+              lastAnswer: lastAnswer,
+              changed: isolated
+                  ? () async => (await client.diff(thread.id)).files
+                  : null,
+              capture: (request) => client.freezePlan(thread.id, request),
+            );
+          },
           // Answers a plan run's question, for a run opened from a project
           // page's list (F6 decision 12).
           answerRunFor: (host, agentID, answer) => hosts.hosts

@@ -336,6 +336,17 @@ on, after the kind word and before the branch —
 no word there, so a thread on it reads as it always has. `ThreadRow` is
 unchanged: a row has no room for the agent, and its tooltip is the title.
 
+Added for external agents (plan 5): a planning thread's kind word is `Plan`,
+and its header carries `Hand to the factory` before Share — a `Btn` on the wide
+layout, and an item of the overflow menu below `Layout.narrow`. It is faint,
+with the reason as its tooltip, while a turn is in flight, while the agent
+waits on an answer, while it has written no plan, or when the host has no
+factory; no other thread draws one. Its sheet collects the plan, the
+specification and the files the person selects, freezes them, names every path
+the capture refused with its reason, and opens the review that already exists
+bound to what was frozen. Closing it loses nothing: the plan, the specification
+and the selection belong to the thread while the app is open.
+
 Added for the visual fixes: `Notice`. A warning the harness writes into a
 conversation — a snapshot not recorded, a rollback, a compaction — was drawn
 as `Narration`, so it read as the agent speaking: six lines of paths in the

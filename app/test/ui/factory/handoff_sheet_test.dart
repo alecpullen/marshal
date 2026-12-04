@@ -135,10 +135,8 @@ HandoffModel _handoff({
   },
 );
 
-Widget _sheet(HandoffModel model) => EmberApp(
-  brightness: Brightness.light,
-  home: Builder(builder: (context) => handoffSheet(context, model)),
-);
+Widget _sheet(HandoffModel model) =>
+    EmberApp(brightness: Brightness.light, home: handoffSheet(model));
 
 /// The sheet's one primary action.
 Finder get _action => find.widgetWithText(Btn, 'Create the factory draft');

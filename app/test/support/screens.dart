@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:marshal_app/src/client/contract.g.dart' as contract;
 import 'package:marshal_app/src/client/contract.g.dart'
     show
@@ -135,16 +138,21 @@ import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/factory/approve_together_sheet.dart';
 import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
+import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
 import 'package:marshal_app/src/ui/factory/planning_screen.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
+import 'package:marshal_app/src/ui/thread/plan_handoff_sheet.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/client/bridge_client.dart'
     show BridgeClient, ProjectSettingsVersion;
 import 'package:marshal_app/src/client/transport.dart'
-    show Request, Response, Transport;
+    show BridgeFailure, Request, Response, Transport;
 import 'package:marshal_app/src/model/backlog_model.dart';
+import 'package:marshal_app/src/model/handoff_choices.dart';
+import 'package:marshal_app/src/model/handoff_model.dart';
+import 'package:marshal_app/src/model/plan_handoff_model.dart';
 import 'package:marshal_app/src/model/project_model.dart';
 
 import '../model/support.dart'
@@ -1683,6 +1691,49 @@ final screens = <ScreenCase>[
         kind: () => _planningScreen(state: kind),
     },
   ),
+  // The plan a planning thread hands to the factory (external agents plan 5,
+  // task 7): its form, the files it may carry, a newer answer, the paths a
+  // capture refused, and a review refused because the branch moved.
+  ScreenCase(
+    name: 'plan handoff',
+    ready: () => _planHandoffSheet(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _planHandoffSheet(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'plan handoff · files',
+    ready: () => _planHandoffSheet(files: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _planHandoffSheet(state: kind, files: true),
+    },
+  ),
+  ScreenCase(
+    name: 'plan handoff · a newer answer',
+    ready: () => _planHandoffSheet(newer: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _planHandoffSheet(state: kind, newer: true),
+    },
+  ),
+  ScreenCase(
+    name: 'plan handoff · refused files',
+    ready: () => _planRefusals(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _planHandoffSheet(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'plan handoff · a moved branch',
+    ready: () => _movedBranch(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _planHandoffSheet(state: kind),
+    },
+  ),
   ScreenCase(
     name: 'plan run',
     ready: () => _runScreen(),
@@ -2641,6 +2692,146 @@ Widget _planningScreen({StateKind? state}) => PlanningScreen(
   now: shellNow,
   onHandToFactory: () {},
 );
+
+/// The files the plan handoff's fixture thread changed: one edited, one new.
+const _planFiles = [
+  DiffFile(path: 'internal/repo/fixtures.go', added: 12, removed: 3),
+  DiffFile(path: 'internal/repo/fixtures_test.go', added: 40, removed: 0),
+];
+
+/// A planning thread's handoff (external agents plan 5, task 7), or one of its
+/// §7 states: the plan the agent wrote, the specification the person may add,
+/// the files it may carry ([files]) and a newer answer ([newer]).
+Widget _planHandoffSheet({
+  StateKind? state,
+  bool files = false,
+  bool newer = false,
+}) {
+  var answer =
+      '## Task 1\nMap the fixtures and who reads them.\n\n'
+      '## Task 2\nDelete the ones nothing reads.\n';
+  final plan = PlanHandoffModel(
+    agentID: 'a-1',
+    lastAnswer: () => answer,
+    changed: files ? () async => _planFiles : null,
+    capture: (request) async => contract.PlannerSnapshotReply(
+      id: 'snap-9',
+      sha256: 'a1b2c3d4e5f6',
+      baseCommit: 'c0ffee1',
+      artifacts: [
+        contract.PlannerSnapshotArtifact(
+          kind: 'plan',
+          content: request.plan,
+          sha256: 'p9',
+        ),
+        if (request.spec.isNotEmpty)
+          contract.PlannerSnapshotArtifact(
+            kind: 'spec',
+            content: request.spec,
+            sha256: 's9',
+          ),
+      ],
+      files: const [],
+      createdAt: '2026-12-01T04:00:00Z',
+      rejected: const [],
+    ),
+  );
+  // The thread answered again after the plan was taken from it: the answer is
+  // offered, never taken by itself.
+  if (newer) answer = '$answer\n## Task 3\nUpdate the docs that name them.\n';
+  return planHandoffSheet(plan, state: state, host: 'studio-box');
+}
+
+/// The paths a capture refused, with each reason: the sheet that names them
+/// rather than dropping them silently.
+Widget _planRefusals() => planRefusalsSheet(
+  const PlanSnapshot(
+    id: 'snap-8',
+    sha256: 'c0ffee1234',
+    baseCommit: 'base-8',
+    plan: '## Task 1\nMap the fixtures and who reads them.\n',
+    spec: 'Nothing that reads them is left unbuilt.\n',
+    rejected: [
+      contract.PlannerRejection(
+        path: 'internal/repo/fixtures_generated.go',
+        reason: 'the file is generated',
+      ),
+      contract.PlannerRejection(
+        path: '.env.local',
+        reason: 'the capture refuses environment files',
+      ),
+    ],
+  ),
+);
+
+/// The host's own choices for a handoff review: one repository and one profile.
+const _handoffChoices = HandoffChoices(
+  repositories: [
+    HandoffRepository(
+      id: 'repo-1',
+      url: 'https://github.com/acme/marshal',
+      branch: 'main',
+      forge: 'github',
+      credential: RepositoryCredential.ready,
+    ),
+  ],
+  profiles: ['single'],
+  defaultProfile: 'single',
+);
+
+/// A review whose files were changed against a commit the target branch has
+/// moved past: the bridge refuses the handoff, and the sheet says so in its own
+/// words with the plan's way out beside them.
+Widget _movedBranch() =>
+    handoffSheet(_movedBranchReview(), plansOffWithoutFiles: true);
+
+HandoffModel _movedBranchReview() {
+  final review = HandoffModel(
+    defaults: const ProjectDefaults(repoID: 'repo-1', maxRounds: 3),
+    projectRoot: '/home/u/marshal',
+    title: 'Clean up the test fixtures',
+    plan: '## Task 1\nMap the fixtures and who reads them.\n',
+    spec: 'Nothing that reads them is left unbuilt.\n',
+    choices: _handoffChoices,
+    reviewedSnapshot: const PlanSnapshot(
+      id: 'snap-7',
+      sha256: 'b7b7b7b7',
+      baseCommit: 'c0ffee1',
+      plan: '## Task 1\nMap the fixtures and who reads them.\n',
+      spec: 'Nothing that reads them is left unbuilt.\n',
+      files: [
+        contract.PlannerSnapshotFile(
+          path: 'internal/repo/fixtures.go',
+          operation: 'modify',
+          baseSHA256: 'b1',
+          contentSHA256: 'c1',
+          executable: false,
+          diff:
+              '--- a/internal/repo/fixtures.go\n'
+              '+++ b/internal/repo/fixtures.go\n',
+        ),
+      ],
+    ),
+    plannerID: 'a-1',
+    create: (draft) async => throw StateError('the fixture creates nothing'),
+    handoffSnapshot: (planner, snapshotID, request) async =>
+        throw BridgeFailure(
+          409,
+          jsonEncode({
+            'error':
+                'These files were changed against c0ffee1, and main is now at '
+                'deadbee. Bring the thread up to date and freeze it again, or '
+                'hand off the plan without files.',
+            'code': 'plan_base_moved',
+          }),
+        ),
+  );
+  // The bridge needs a check or the acknowledgement before it stores an item.
+  review.setNoRequiredCIAcknowledged(true);
+  // The refusal is what the sheet is showing: approving is how it is asked for.
+  unawaited(review.approve());
+  return review;
+}
 
 /// One project's page state as the enforcement tests pump it: settings with an
 /// inherited factory role, a health report, one plan run and a discovery report

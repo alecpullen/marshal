@@ -24,6 +24,7 @@ import '../../model/overview_model.dart'
 import '../../model/place.dart';
 import '../../model/place_host.dart' show placeHost;
 import '../../model/per_host.dart';
+import '../../model/plan_handoff_model.dart';
 import '../../model/planning_model.dart';
 import '../../model/project_model.dart';
 import '../../model/queue_model.dart';
@@ -72,6 +73,7 @@ import '../pulls/merge_control.dart';
 import '../pulls/pulls_place.dart';
 import '../sections/unsaved_guard.dart';
 import '../new_work/project_composer.dart';
+import '../thread/plan_handoff_sheet.dart';
 import '../thread/share_sheet.dart';
 import '../thread/thread_composer.dart';
 import '../thread/thread_screen.dart';
@@ -101,6 +103,18 @@ typedef HandoffBuilder = Future<HandoffModel> Function(
   String? plannerID,
   PlannerSnapshot? snapshot,
 });
+
+/// Builds a planning thread's plan handoff: the plan it starts from, the files
+/// it offers and the route that freezes them (external agents plan 5, task 7).
+///
+/// It is given the thread's newest answer rather than reading a store, so the
+/// screen that draws the header and the model it opens cannot disagree about
+/// what the agent last said. Null on a host with no factory.
+typedef PlanHandoffBuilder = PlanHandoffModel Function(
+  String host,
+  model.ThreadRef thread,
+  String? Function() lastAnswer,
+);
 
 /// Builds a per-host place for [host] (spec D1): Automations, Library and
 /// Settings each read one bridge, so each is built from the host the
@@ -754,6 +768,7 @@ class Studio extends StatefulWidget {
     this.newProjectFor,
     this.planningFor,
     this.handoffFor,
+    this.planHandoffFor,
     this.sourceHandoffFor,
     this.runFor,
     this.answerRunFor,
@@ -865,6 +880,13 @@ class Studio extends StatefulWidget {
   /// It is asynchronous because what the review inherits is the project's own
   /// settings, read when the person hands the plan off (F6 decision 12).
   final HandoffBuilder? handoffFor;
+
+  /// Builds the plan a planning thread hands off (external agents plan 5,
+  /// task 7): the text it begins as, the files it may carry and the route that
+  /// freezes them. Null leaves the header's control faint with "This host has
+  /// no factory", so a host that wired no capture offers no handoff that could
+  /// only fail.
+  final PlanHandoffBuilder? planHandoffFor;
 
   /// Builds the handoff one project thread is the source of (agent-first Studio,
   /// tasks 7-8), for the band its transcript draws above the conversation. Null
@@ -1758,6 +1780,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           // back here. Null leaves the band off rather than drawing one that
           // could not be read.
           sourceHandoffFor: widget.sourceHandoffFor,
+          // The plan a planning thread hands off (external agents plan 5,
+          // task 7), and the review it ends in. Null leaves the header's
+          // control faint with the reason, rather than offering a handoff
+          // that could not be carried out.
+          handoffFor: widget.handoffFor,
+          planHandoffFor: widget.planHandoffFor,
           onOpen: navigation.go,
           // The thread's New buttons open the Studio's one dialog; its own ⌘N
           // does too, but behind the shell's guard against a composer that has
@@ -2637,6 +2665,8 @@ class _ThreadPlace extends StatefulWidget {
     this.now,
     this.pulls,
     this.density = Density.comfortable,
+    this.handoffFor,
+    this.planHandoffFor,
   });
 
   final model.ThreadRef thread;
@@ -2684,6 +2714,14 @@ class _ThreadPlace extends StatefulWidget {
   /// card at the top of its conversation (F5 decision 13).
   final PullsModel? pulls;
 
+  /// Builds the handoff review for a plan (F6 decision 8). Null leaves a
+  /// planning thread's handoff without the review it ends in.
+  final HandoffBuilder? handoffFor;
+
+  /// Builds a planning thread's plan handoff (external agents plan 5, task 7).
+  /// Null leaves the header's control faint, saying the host has no factory.
+  final PlanHandoffBuilder? planHandoffFor;
+
   @override
   State<_ThreadPlace> createState() => _ThreadPlaceState();
 }
@@ -2707,6 +2745,12 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
   /// keeps each composer's draft because the band is the transcript's, not a
   /// second screen's.
   SourceHandoffModel? _handoff;
+
+  /// The plan this thread hands to the factory (external agents plan 5, task
+  /// 7), built the first time its control is pressed and kept for as long as
+  /// the place is. Closing either sheet loses nothing: the plan, the
+  /// specification and the selection are the model's.
+  PlanHandoffModel? _planHandoff;
 
   @override
   void initState() {
@@ -2774,9 +2818,42 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
     _view.dispose();
     _composer?.dispose();
     _share?.dispose();
+    _planHandoff?.dispose();
     _handoff?.removeListener(_handoffChanged);
     _handoff?.dispose();
     super.dispose();
+  }
+
+  /// The plan handoff this thread collects, built on its first press: a thread
+  /// that is not planning never builds one, so no diff is read for it.
+  PlanHandoffModel? get _plan {
+    if (!widget.thread.planning) return null;
+    return _planHandoff ??= widget.planHandoffFor?.call(
+      widget.thread.host,
+      widget.thread,
+      () => finalAnswerOf(_store),
+    );
+  }
+
+  /// Hands the plan this thread wrote to the factory: the sheet collects it,
+  /// freezes it, and opens the review of what was frozen. The item the handoff
+  /// created is opened, and this thread stays as it is — it can be handed off
+  /// again.
+  Future<void> _handToFactory(BuildContext context) async {
+    final plan = _plan;
+    final handoff = widget.handoffFor;
+    if (plan == null || handoff == null) return;
+    final item = await showPlanHandoffSheet(
+      context,
+      plan,
+      host: widget.thread.host,
+      review: (snapshot) =>
+          reviewForPlan(handoff, widget.thread, plan, snapshot),
+    );
+    if (item == null || !context.mounted) return;
+    widget.onOpen?.call(
+      Place(PlaceKind.thread, host: widget.thread.host, id: item),
+    );
   }
 
   @override
@@ -2810,6 +2887,13 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
       // passed: no bridge route holds an agent, so the header would offer an
       // item that cannot work (f9-parity.md decision 2).
       onStop: _composer == null ? null : () => unawaited(_composer!.stop()),
+      // The plan's handoff (external agents plan 5, task 7). Null on a host
+      // with no factory, which the header's control says rather than hiding;
+      // the screen computes the other reasons from the thread and its
+      // transcript.
+      onHandToFactory: widget.planHandoffFor == null
+          ? null
+          : () => unawaited(_handToFactory(context)),
       // The handoff's own links: the coordinated task it opened, one
       // assignment's thread, and the scoped retry a failed row offers. Null
       // leaves each out rather than drawing one that goes nowhere.
@@ -3418,25 +3502,31 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
 }
 
 /// The review a planning thread hands off to: the capture the person just
-/// reviewed, the plan and specification it froze, and the planner it belongs
-/// to.
+/// reviewed, the plan and specification it froze, and the planning thread it
+/// belongs to (external agents plan 5, task 7).
 ///
 /// It is a named function beside the place rather than three arguments written
 /// inline, because this binding is the whole of "the draft is built from the
 /// capture": a screen that passed no snapshot would still open a review, and
 /// only a test that reads these arguments can tell the difference.
-Future<HandoffModel> reviewForPlanner(
+Future<HandoffModel> reviewForPlan(
   HandoffBuilder build,
   model.ThreadRef thread,
-  PlanningModel plan,
+  PlanHandoffModel plan,
+  PlanSnapshot snapshot,
 ) => build(
   thread.host,
   thread.project,
   thread.title,
-  plan.latest?.plan ?? '',
-  plan.latest?.spec ?? '',
-  plannerID: plan.plannerID,
-  snapshot: plan.latest,
+  // The review is bound to the snapshot, so these two are what it displays as
+  // the plan and the specification: the bytes the bridge froze, never the
+  // field's later text.
+  snapshot.plan,
+  snapshot.spec,
+  // The route a capture-bound handoff posts to is the agent's, which is the
+  // planning thread's own id.
+  plannerID: plan.agentID,
+  snapshot: snapshot,
 );
 
 /// One planning thread's place (F6 decision 8): the planner's conversation,
@@ -3474,10 +3564,22 @@ class _PlanningPlaceState extends State<_PlanningPlace> {
   /// Opens the handoff review for the plan the last snapshot froze, bound to
   /// that capture: what the sheet shows as evidence and what the draft is
   /// built from are the bytes the bridge froze, not a copy this screen holds.
+  ///
+  /// This place is the planner's, which plan 5's task 8 removes; its own
+  /// capture is the one it hands off, so nothing is frozen again here.
   Future<void> _handOff(BuildContext context) async {
     final build = widget.handoffFor;
-    if (build == null) return;
-    final model = await reviewForPlanner(build, widget.thread, widget.plan);
+    final latest = widget.plan.latest;
+    if (build == null || latest == null) return;
+    final model = await build(
+      widget.thread.host,
+      widget.thread.project,
+      widget.thread.title,
+      latest.plan,
+      latest.spec,
+      plannerID: widget.plan.plannerID,
+      snapshot: latest,
+    );
     // What the review inherits is read before the sheet opens, so the place
     // may be gone by now; the review is disposed rather than opened on a dead
     // context.

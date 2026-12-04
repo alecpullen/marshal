@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1382,5 +1383,252 @@ func TestSnapshotTitlesAnAgentByItsPrompt(t *testing.T) {
 	}
 	if got := agentStatus(t, f, id).Title; got != "Fix the failing parser test" {
 		t.Fatalf("Title = %q, want the prompt's first line", got)
+	}
+}
+
+// unstartableTransport is an agentTransport whose generation cannot start, so a
+// runtime can be built and still fail at Child.Start. Its Signal does nothing:
+// a child that never started has nothing to join.
+type unstartableTransport struct{ err error }
+
+func (t unstartableTransport) Open() (io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
+	return nil, nil, nil, t.err
+}
+func (unstartableTransport) Wait() error            { return nil }
+func (unstartableTransport) Signal(os.Signal) error { return nil }
+func (unstartableTransport) Kill() error            { return nil }
+func (unstartableTransport) Detach() error          { return nil }
+
+// shortenStopGrace keeps a joined fake child from waiting the production grace
+// period out: a plain fakeAgent's Signal does nothing, so only the Kill
+// backstop ends its generation.
+func shortenStopGrace(t *testing.T) {
+	t.Helper()
+	prev := stopGrace
+	stopGrace = 20 * time.Millisecond
+	t.Cleanup(func() { stopGrace = prev })
+}
+
+// recoveryFixture is the state a daemon restart leaves behind: one ordinary
+// Git agent with unpublished work, its record and its session id, and no live
+// runtime. One unrelated slot is held for the fixture's lifetime, so a failed
+// restoration that frees its own slot twice shows up as an empty pool rather
+// than as nothing at all.
+type recoveryFixture struct {
+	f         *Fleet
+	id        string
+	sessionID string
+	tree      string
+}
+
+const (
+	recoveryEditedFile = "seed\nan edit the agent has not committed\n"
+	recoveryNewFile    = "a file the agent never added\n"
+)
+
+// newRecoveryFixture spawns one git-sourced agent, gives it unpublished work
+// and then forgets its runtime, exactly as a control-plane restart does.
+func newRecoveryFixture(t *testing.T) *recoveryFixture {
+	t.Helper()
+	f := newTestFleetWithLimit(t, 2)
+	if f.git == nil {
+		t.Skip("git not installed")
+	}
+	// The spawn's runtime answers as an agent does: initialize, session/new
+	// with a session id, and session/load.
+	spawned := newFakeAgent()
+	f.newRuntime = func(a Agent) (*Child, error) { return &Child{Transport: spawned}, nil }
+	if err := f.ws.PutRepo(Repo{ID: "r1", URL: newBareRepoFixture(t),
+		Branch: "main", OwnerID: DefaultOwnerID}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := f.Spawn(context.Background(), "", SpawnOptions{RepoID: "r1", Prompt: "x"})
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	a, ok := f.ws.Agent(id)
+	if !ok || a.SourceKind != "git" || a.SessionID == "" {
+		t.Fatalf("the fixture's agent = %+v, want a git-sourced agent with a session", a)
+	}
+	h := &recoveryFixture{f: f, id: id, sessionID: a.SessionID, tree: a.Project}
+	if want := workspaceDirFor(f.stateDir, id); h.tree != want {
+		t.Fatalf("the agent's checkout is %q, want %q", h.tree, want)
+	}
+
+	// Unpublished work: one tracked file edited, one new file.
+	if err := os.WriteFile(filepath.Join(h.tree, "README.md"), []byte(recoveryEditedFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.tree, "NOTES.md"), []byte(recoveryNewFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// The restart: every runtime is gone and the pool starts empty. The record,
+	// its session id and the checkout stay, which is what restoration works
+	// from.
+	f.dropRuntimesForTest()
+	f.slots = newSlots(2)
+	if err := f.slots.acquire(context.Background()); err != nil {
+		t.Fatalf("hold the unrelated slot: %v", err)
+	}
+	return h
+}
+
+// requireCheckoutRetained: both files are still the agent left them.
+func (h *recoveryFixture) requireCheckoutRetained(t *testing.T) {
+	t.Helper()
+	if _, err := os.Stat(h.tree); err != nil {
+		t.Fatalf("the checkout itself is gone: %v", err)
+	}
+	for name, want := range map[string]string{"README.md": recoveryEditedFile, "NOTES.md": recoveryNewFile} {
+		got, err := os.ReadFile(filepath.Join(h.tree, name))
+		if err != nil {
+			t.Fatalf("%s did not survive: %v", name, err)
+		}
+		if string(got) != want {
+			t.Fatalf("%s = %q, want %q", name, got, want)
+		}
+	}
+}
+
+// requireRecordRetained: the record, its session id and its checkout path are
+// what a later attempt restores from, so none may change.
+func (h *recoveryFixture) requireRecordRetained(t *testing.T) {
+	t.Helper()
+	a, ok := h.f.ws.Agent(h.id)
+	if !ok {
+		t.Fatal("the agent's record did not survive")
+	}
+	if a.SessionID != h.sessionID {
+		t.Fatalf("session id = %q, want the persisted %q", a.SessionID, h.sessionID)
+	}
+	if a.Project != h.tree {
+		t.Fatalf("the record's checkout = %q, want %q", a.Project, h.tree)
+	}
+	if a.SourceKind != "git" {
+		t.Fatalf("SourceKind = %q, want git", a.SourceKind)
+	}
+}
+
+// requireSlotReleasedOnce: the failed attempt freed its own slot, and only its
+// own. The unrelated hold is still there — one release, not none and not two.
+func (h *recoveryFixture) requireSlotReleasedOnce(t *testing.T) {
+	t.Helper()
+	if running, waiting := h.f.slots.stats(); running != 1 || waiting != 0 {
+		t.Fatalf("slots after the failed attempt = %d running, %d waiting, want 1 and 0 "+
+			"(the unrelated hold): the failed runtime must release its slot exactly once", running, waiting)
+	}
+}
+
+// requireRetryRestores: the next attempt restores that same checkout, that
+// same session, with the unpublished work still in place.
+func (h *recoveryFixture) requireRetryRestores(t *testing.T, recover func(context.Context, *Fleet, string) error) {
+	t.Helper()
+	restored := newFakeAgent()
+	h.f.newRuntime = func(a Agent) (*Child, error) { return &Child{Transport: restored}, nil }
+	if err := recover(context.Background(), h.f, h.id); err != nil {
+		t.Fatalf("the second attempt did not restore the retained checkout: %v", err)
+	}
+	rt, err := h.f.runtimeForAgent(h.id)
+	if err != nil {
+		t.Fatalf("the second attempt left no live runtime: %v", err)
+	}
+	if rt.root != h.tree {
+		t.Fatalf("the restored runtime works in %q, want the retained checkout %q", rt.root, h.tree)
+	}
+	if got := h.f.sessionIDFor(rt); got != h.sessionID {
+		t.Fatalf("restored session id = %q, want %q", got, h.sessionID)
+	}
+	if _, err := h.f.liveRuntimeForSession(h.sessionID); err != nil {
+		t.Fatalf("the restored session is not addressable: %v", err)
+	}
+	calls := restored.calls("session/load")
+	if len(calls) != 1 || !strings.Contains(calls[0], `"sessionId":"`+h.sessionID+`"`) {
+		t.Fatalf("session/load calls = %v, want one for the persisted session %s", calls, h.sessionID)
+	}
+	h.requireCheckoutRetained(t)
+	if running, _ := h.f.slots.stats(); running != 2 {
+		t.Fatalf("slots after the second attempt = %d running, want 2 (the hold and the restored agent)", running)
+	}
+}
+
+// TestRecoveryRetainsCheckout: a restoration that fails is not a retirement.
+// The agent's record, its session id and its checkout — unpublished work
+// included — survive, so the next attempt restores the same tree; only an
+// explicit discard throws that work away (TestDiscardRetiresAGitSourcedAgent).
+//
+// Failure is injected at each of the three places a restoration can stop:
+// building the runtime's transport, starting the child it built, and loading
+// the saved session on it. Each is tried on the automatic path (ReattachAll,
+// what a daemon restart runs) and the manual one (Resume, what the operator
+// runs).
+func TestRecoveryRetainsCheckout(t *testing.T) {
+	failures := []struct {
+		name string
+		// install makes the git agent's next runtime fail where this case
+		// names.
+		install func(f *Fleet)
+	}{
+		{name: "transport construction", install: func(f *Fleet) {
+			f.newRuntime = func(a Agent) (*Child, error) {
+				return nil, errors.New("bridge: no runtime could be built for the test")
+			}
+		}},
+		{name: "child start", install: func(f *Fleet) {
+			f.newRuntime = func(a Agent) (*Child, error) {
+				return &Child{Transport: unstartableTransport{err: errors.New("the child refused to start")}}, nil
+			}
+		}},
+		{name: "session load", install: func(f *Fleet) {
+			f.newRuntime = func(a Agent) (*Child, error) {
+				fake := newFakeAgent()
+				fake.handler = func(method string, _ json.RawMessage) (any, *rpcError, bool) {
+					if method == "session/load" {
+						return nil, &rpcError{Code: -32603, Message: "cannot load the saved session"}, true
+					}
+					return nil, nil, false
+				}
+				return &Child{Transport: fake}, nil
+			}
+		}},
+	}
+	paths := []struct {
+		name    string
+		recover func(ctx context.Context, f *Fleet, id string) error
+	}{
+		{name: "automatic reattach", recover: func(ctx context.Context, f *Fleet, id string) error {
+			if errs := f.ReattachAll(ctx); len(errs) > 0 {
+				return errors.Join(errs...)
+			}
+			return nil
+		}},
+		{name: "manual resume", recover: func(ctx context.Context, f *Fleet, id string) error {
+			return f.Resume(ctx, id)
+		}},
+	}
+	for _, failure := range failures {
+		for _, path := range paths {
+			t.Run(failure.name+"/"+path.name, func(t *testing.T) {
+				shortenStopGrace(t)
+				h := newRecoveryFixture(t)
+				failure.install(h.f)
+
+				if err := path.recover(context.Background(), h.f, h.id); err == nil {
+					t.Fatalf("%s reported success for a %s failure", path.name, failure.name)
+				}
+				h.requireCheckoutRetained(t)
+				h.requireRecordRetained(t)
+
+				// What the failed attempt started is disposed of: the slot it
+				// took is back, and no half-built runtime is left claiming to
+				// be the agent.
+				h.requireSlotReleasedOnce(t)
+				if _, err := h.f.runtimeForAgent(h.id); !errors.Is(err, ErrUnknownAgent) {
+					t.Fatalf("the failed attempt left a runtime behind: %v", err)
+				}
+
+				h.requireRetryRestores(t, path.recover)
+			})
+		}
 	}
 }

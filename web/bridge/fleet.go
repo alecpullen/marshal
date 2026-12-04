@@ -1210,13 +1210,24 @@ func (f *Fleet) RuntimeForSession(id string) (*agentRuntime, error) {
 	}
 	rt, err := f.startRuntime(context.Background(), a)
 	if err != nil {
-		f.stopAgent(a.ID) // removes the failed runtime and releases the slot
+		// A failed restoration is not a retirement: the Factory owns its own
+		// worker lifecycles, and every other agent keeps its record, its
+		// session and its checkout for the next attempt.
+		if a.FactoryItemID != "" {
+			f.stopAgent(a.ID) // removes the failed runtime and releases the slot
+		} else if rerr := f.abandonRecovery(a.ID); rerr != nil {
+			return nil, fmt.Errorf("%w; runtime stop unconfirmed: %v", err, rerr)
+		}
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := f.restoreSession(ctx, rt, a); err != nil {
-		f.stopAgent(a.ID)
+		if a.FactoryItemID != "" {
+			f.stopAgent(a.ID)
+		} else if rerr := f.abandonRecovery(a.ID); rerr != nil {
+			return nil, fmt.Errorf("%w; runtime stop unconfirmed: %v", err, rerr)
+		}
 		return nil, err
 	}
 	return rt, nil
@@ -2503,8 +2514,132 @@ func (f *Fleet) releaseAgent(id string, destroy bool) {
 }
 
 // stopAgent retires an agent: it stops the child and removes a
-// git-sourced working tree.
+// git-sourced working tree. It is the operator's explicit discards —
+// Discard, a deleted project, a spawn whose request failed — and never the
+// cleanup of a restoration that failed. That is abandonRecovery.
 func (f *Fleet) stopAgent(id string) { f.releaseAgent(id, true) }
+
+// abandonRecovery releases the runtime a failed restoration built, without
+// retiring the agent it was restoring. A restoration that fails is not a
+// retirement (F01): the record, its session id and its checkout survive, so
+// the next attempt — the operator's Resume, or the next restart's
+// ReattachAll — restores the same tree with the same session. Unpublished
+// work in that tree is why: the checkout was made when the agent spawned and
+// nobody has pushed what is in it.
+//
+// Ownership decides what goes. The failed attempt owns the child it started,
+// so that child is joined (stopConfirmed waits for it to exit) and its viewer
+// socket and egress entry go with it. It owns nothing else: a project's
+// shared child keeps serving its other sessions and is only rearmed for its
+// linger, while a pooled or recorded checkout belongs to the record and is
+// left exactly as it is. An attempt whose compute will not confirm its exit
+// keeps its runtime and its slot for reconciliation — freeing a slot beside a
+// process that may still be writing to the checkout is how a fleet
+// oversubscribes itself — and reports that rather than pretending the agent
+// is parked.
+func (f *Fleet) abandonRecovery(id string) error {
+	f.closeTerminals(id)
+	f.clearUnreleased(id)
+	// Read outside f.mu: the workspace has its own lock, and the runtime
+	// bookkeeping below is taken in one section of its own.
+	persistedSession := ""
+	if a, ok := f.ws.Agent(id); ok {
+		persistedSession = a.SessionID
+	}
+	f.mu.Lock()
+	rt := f.runtimes[id]
+	f.mu.Unlock()
+	if rt == nil {
+		// The attempt published nothing to release, but it did take a slot.
+		f.slots.release()
+		return nil
+	}
+	rt.stopTimeout()
+
+	// A project's child is shared with that project's other sessions, the
+	// TUI's among them: it is never stopped or detached here, and a failed
+	// load has already unmapped the session it did not take.
+	if rt.project != nil {
+		f.forgetRuntime(id, rt, persistedSession)
+		f.rearmLinger(rt.project)
+		f.slots.release()
+		return nil
+	}
+
+	if rt.child != nil {
+		switch {
+		case rt.spawnErr == nil:
+			// The child started, so this attempt owns it: join it rather than
+			// leave a second process on the checkout. A child that will not
+			// confirm its exit is retained for reconciliation.
+			if err := rt.child.stopConfirmed(); err != nil {
+				return f.retainFailedRecovery(id, rt, fmt.Errorf("the failed attempt's runtime will not confirm its exit: %w", err))
+			}
+			if c, ok := rt.child.Transport.(*containerTransport); ok {
+				names, err := c.listAgentContainers()
+				if err != nil {
+					return f.retainFailedRecovery(id, rt, fmt.Errorf("the failed attempt's container is not confirmable: %w", err))
+				}
+				for _, name := range names {
+					if name == c.cfg.Name {
+						return f.retainFailedRecovery(id, rt, fmt.Errorf("the failed attempt's container %s is still running", name))
+					}
+				}
+			}
+		default:
+			// The child never started: a transport that could not be built
+			// carries none, and Start leaves a fresh Child in its pre-Start
+			// state, where Stop is the no-op that releases nothing.
+			rt.child.Stop()
+		}
+	}
+
+	if f.egress != nil {
+		f.egress.remove(id)
+	}
+	// The attempt's own viewer socket goes with the child it served. A
+	// container's host-side path is named by the child, so it goes too.
+	if rt.viewerSocket != "" {
+		if err := os.Remove(rt.viewerSocket); err != nil && !os.IsNotExist(err) {
+			slog.Default().Warn("webbridge: remove a failed attempt's viewer socket failed",
+				"agent", id, "path", rt.viewerSocket, "err", err)
+		}
+	}
+	f.forgetRuntime(id, rt, persistedSession)
+	f.slots.release()
+	return nil
+}
+
+// retainFailedRecovery keeps a failed attempt's runtime — bookkeeping and slot
+// both — when its compute would not confirm it had stopped, and marks it so
+// nothing reads it as live. The agent stays restorable: what reconciliation
+// needs is the runtime it cannot yet prove gone, not a freed slot beside it.
+func (f *Fleet) retainFailedRecovery(id string, rt *agentRuntime, cause error) error {
+	err := fmt.Errorf("bridge: agent %s: %w", id, cause)
+	f.mu.Lock()
+	if f.runtimes[id] == rt {
+		rt.spawnErr = err
+	}
+	f.mu.Unlock()
+	return err
+}
+
+// forgetRuntime drops one agent's runtime bookkeeping, if the published
+// runtime is still the one the caller holds, along with any session mapping
+// the attempt or an older runtime left for it. persistedSession is the record's
+// own session id, read by the caller because the workspace has its own lock.
+func (f *Fleet) forgetRuntime(id string, rt *agentRuntime, persistedSession string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.runtimes[id] == rt {
+		delete(f.runtimes, id)
+	}
+	for _, sid := range []string{rt.sessionID, persistedSession} {
+		if sid != "" && f.sessionAgent[sid] == id {
+			delete(f.sessionAgent, sid)
+		}
+	}
+}
 
 // releaseProjectAgent closes a released agent's session on its project's child
 // and then rearms the linger for a child with nothing left on it. A close that
@@ -2607,13 +2742,22 @@ func (f *Fleet) ReattachAll(ctx context.Context) []error {
 		}
 		rt, err := f.startRuntime(ctx, a)
 		if err != nil {
-			f.stopAgent(a.ID) // removes the failed runtime and releases the slot
-			errs = append(errs, fmt.Errorf("reattach agent %s: %w", a.ID, err))
+			// The restoration failed, so the attempt's runtime is disposed of
+			// and the record, its session and its checkout are kept: a failure
+			// to restore is not a decision to throw the work away (F01).
+			if rerr := f.abandonRecovery(a.ID); rerr != nil {
+				errs = append(errs, fmt.Errorf("reattach agent %s: %w; runtime stop unconfirmed: %v", a.ID, err, rerr))
+			} else {
+				errs = append(errs, fmt.Errorf("reattach agent %s: %w", a.ID, err))
+			}
 			continue
 		}
 		if err := f.restoreSession(ctx, rt, a); err != nil {
-			f.stopAgent(a.ID)
-			errs = append(errs, err)
+			if rerr := f.abandonRecovery(a.ID); rerr != nil {
+				errs = append(errs, fmt.Errorf("%w; runtime stop unconfirmed: %v", err, rerr))
+			} else {
+				errs = append(errs, err)
+			}
 		}
 	}
 	f.failInterruptedBuilds()
@@ -2649,12 +2793,24 @@ func (f *Fleet) Resume(ctx context.Context, id string) error {
 	}
 	rt, err := f.startRuntime(ctx, a)
 	if err != nil {
-		f.slots.release()
+		// The Factory owns its workers' lifecycle, so its failed resume keeps
+		// the runtime it built for reconciliation. Every other agent's failed
+		// restoration releases the runtime and keeps the record, the session
+		// and the checkout, so a second Resume restores that same tree.
+		if a.FactoryItemID != "" {
+			f.slots.release()
+			return err
+		}
+		if rerr := f.abandonRecovery(id); rerr != nil {
+			return fmt.Errorf("%w; runtime stop unconfirmed: %v", err, rerr)
+		}
 		return err
 	}
 	if err := f.restoreSession(ctx, rt, a); err != nil {
 		if a.FactoryItemID == "" {
-			f.stopAgent(id)
+			if rerr := f.abandonRecovery(id); rerr != nil {
+				return fmt.Errorf("%w; runtime stop unconfirmed: %v", err, rerr)
+			}
 		} else if stopErr := f.stopFactoryRuntimeForRetry(rt, a); stopErr != nil {
 			return fmt.Errorf("restore saved factory session: %w; runtime stop unconfirmed: %v", err, stopErr)
 		}

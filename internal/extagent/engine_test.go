@@ -84,6 +84,8 @@ type fixture struct {
 	resolveErr error
 	allowed    bool
 	allowedErr error
+	secrets    func(names []string) ([]string, error)
+	secretRead int
 	dials      int
 	dirs       []string
 	specs      []extagent.Spec
@@ -119,6 +121,16 @@ func newFixture(t *testing.T, opts ...extagent.Option) *fixture {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			return f.allowed, f.allowedErr
+		},
+		Secrets: func(names []string) ([]string, error) {
+			f.mu.Lock()
+			answer := f.secrets
+			f.secretRead++
+			f.mu.Unlock()
+			if answer == nil {
+				return nil, nil
+			}
+			return answer(names)
 		},
 		Snapshot: func(context.Context) {
 			f.mu.Lock()
@@ -184,6 +196,21 @@ func (f *fixture) setResolveErr(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.resolveErr = err
+}
+
+// setSecrets answers what the key store holds for a process's variables.
+func (f *fixture) setSecrets(answer func(names []string) ([]string, error)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.secrets = answer
+}
+
+// secretReads is how many times the key store was asked, which is once per
+// process start and never on a turn that starts none.
+func (f *fixture) secretReads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.secretRead
 }
 
 // dialCount is how many processes the engine started.

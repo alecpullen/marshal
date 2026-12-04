@@ -90,6 +90,11 @@ func newWithOpener(service string, open func(keyring.Config) (keyring.Keyring, e
 	ring, err := open(keyring.Config{
 		ServiceName:     service,
 		AllowedBackends: secureBackends,
+		// Trust the program that writes an item, so the same build reads it
+		// back without a prompt — which is what macOS's Always Allow means.
+		// An item written before this setting keeps its own rule until it is
+		// written again.
+		KeychainTrustApplication: true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("credentials: opening keyring for service %q: %w", service, ErrKeyringUnavailable)

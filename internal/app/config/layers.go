@@ -41,6 +41,10 @@ type Layers struct {
 	// ProjectBudgetsIgnored reports that the project file carried a
 	// [budgets] section, which is user-global only and was not applied.
 	ProjectBudgetsIgnored bool
+	// ProjectCredentialsIgnored reports that the project file carried a
+	// [credentials] section, which is user-global only and was not applied:
+	// where the user's keys are kept is the user's choice, not a repository's.
+	ProjectCredentialsIgnored bool
 	// ProjectSnapshotGlobalIgnored reports that the project file carried
 	// snapshots.global_max_bytes, which is user-global only. The key is
 	// stripped before merge so the user-global value always wins, and the
@@ -159,6 +163,7 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 	}
 	var projectFile configFile
 	projectBudgetsIgnored := false
+	projectCredentialsIgnored := false
 	projectSnapshotGlobalIgnored := false
 	projectPreferSharedIgnored := false
 	projectExternalAgentsIgnored := false
@@ -172,6 +177,12 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 		if projectFile.Budgets != nil {
 			projectBudgetsIgnored = true
 			projectFile.Budgets = nil
+		}
+		// [credentials] is user-global only: where the user's keys are kept
+		// is the user's choice, not the repository's.
+		if projectFile.Credentials != nil {
+			projectCredentialsIgnored = true
+			projectFile.Credentials = nil
 		}
 		// snapshots.global_max_bytes is user-global only: strip it before
 		// merge so the user value always wins and the project cannot move
@@ -259,8 +270,12 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 	migrated = MigrateEmbeddingRoleBinding(&cfg) || migrated
 	coercePresetPricing(&cfg)
 	budgetFixes := normalizeBudgets(&cfg.Budgets)
+	if err := normalizeCredentials(&cfg.Credentials); err != nil {
+		return Layers{}, err
+	}
 	return Layers{
 		ProjectBudgetsIgnored:        projectBudgetsIgnored,
+		ProjectCredentialsIgnored:    projectCredentialsIgnored,
 		ProjectSnapshotGlobalIgnored: projectSnapshotGlobalIgnored,
 		ProjectPreferSharedIgnored:   projectPreferSharedIgnored,
 		ProjectExternalAgentsIgnored: projectExternalAgentsIgnored,
@@ -619,6 +634,21 @@ func assignReflect(dst reflect.Value, value any) error {
 		return nil
 	}
 	return fmt.Errorf("cannot assign %T to %s", value, dst.Type())
+}
+
+// normalizeCredentials applies the [credentials] defaults and refuses a value
+// Marshal does not know. An empty value is the keychain, as it is unwritten;
+// anything but "keychain" or "file" fails the config rather than silently
+// choosing a store the user did not ask for.
+func normalizeCredentials(c *CredentialsConfig) error {
+	switch c.AgentKeys {
+	case "":
+		c.AgentKeys = AgentKeysKeychain
+	case AgentKeysKeychain, AgentKeysFile:
+	default:
+		return fmt.Errorf(`[credentials] agent_keys = %q: use "keychain" or "file"`, c.AgentKeys)
+	}
+	return nil
 }
 
 // normalizeBudgets replaces invalid [budgets] values with their defaults and

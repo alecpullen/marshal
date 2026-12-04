@@ -54,11 +54,20 @@ class ThreadHeader extends StatelessWidget {
     final e = Ember.of(context);
     final branch = this.branch;
     final environment = this.environment;
+    // The external agent a thread runs on is named after its kind word, and
+    // Marshal's own adds nothing there (docs/external-agents/design.md).
+    final agent = thread.agent?.trim();
     // One line, elided to the window, naming the project as the sidebar does
     // rather than by its root. The tooltip is the same line with the full
     // root, so a long path stays readable (§8, §11).
     final rest =
-        '$_kindWord  ·  ${[?branch, ?environment, thread.host].join('  ·  ')}';
+        '$_kindWord  ·  '
+        '${[
+          if (agent != null && agent.isNotEmpty) agent,
+          ?branch,
+          ?environment,
+          thread.host,
+        ].join('  ·  ')}';
     final identity = '${projectName(thread.project)}  ›  $rest';
     final identityTip = '${thread.project}  ›  $rest';
     // design-system.md §4: below `Layout.narrow` one line holds one thing, so

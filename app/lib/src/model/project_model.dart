@@ -52,6 +52,7 @@ enum ProjectField {
   implementerProfile,
   reviewerProfile,
   mode,
+  agent,
   auto,
   isolation,
   shipTarget,
@@ -77,6 +78,7 @@ class ProjectDraft {
     this.implementerProfile = '',
     this.reviewerProfile = '',
     this.mode = '',
+    this.agent = '',
     this.auto = AutoChoice.inherit,
     this.isolation = IsolationChoice.inherit,
     this.shipTarget = '',
@@ -105,6 +107,7 @@ class ProjectDraft {
       implementerProfile: profileOf(factory?.implementerRouting),
       reviewerProfile: profileOf(factory?.reviewerRouting),
       mode: settings.mode ?? '',
+      agent: settings.agent ?? '',
       auto: switch (settings.auto) {
         true => AutoChoice.on,
         false => AutoChoice.off,
@@ -141,6 +144,14 @@ class ProjectDraft {
   final String reviewerProfile;
 
   final String mode;
+
+  /// The external agent a person's own start uses in this project, by the name
+  /// the settings store, or "" for Marshal's own.
+  ///
+  /// A stored name this host no longer configures is kept as it is: the
+  /// composer reports it, and an unrelated save must not drop it.
+  final String agent;
+
   final AutoChoice auto;
   final IsolationChoice isolation;
   final String shipTarget;
@@ -181,6 +192,7 @@ class ProjectDraft {
     String? implementerProfile,
     String? reviewerProfile,
     String? mode,
+    String? agent,
     AutoChoice? auto,
     IsolationChoice? isolation,
     String? shipTarget,
@@ -199,6 +211,7 @@ class ProjectDraft {
     implementerProfile: implementerProfile ?? this.implementerProfile,
     reviewerProfile: reviewerProfile ?? this.reviewerProfile,
     mode: mode ?? this.mode,
+    agent: agent ?? this.agent,
     auto: auto ?? this.auto,
     isolation: isolation ?? this.isolation,
     shipTarget: shipTarget ?? this.shipTarget,
@@ -236,6 +249,7 @@ class ProjectDraft {
     final json = stored.toJson();
     _putProfile(json, 'routing', stored.routing, agentProfile);
     _putOrRemove(json, 'mode', mode.trim());
+    _putOrRemove(json, 'agent', agent.trim());
     switch (auto) {
       case AutoChoice.inherit:
         json.remove('auto');
@@ -356,6 +370,23 @@ class ProjectDraft {
 
   static String _number(int? value) =>
       value == null || value <= 0 ? '' : '$value';
+}
+
+/// One agent a new conversation in a project may start on, as the Defaults
+/// tab lists it (plan 2 Task 12): the name the settings store, and the title a
+/// row shows.
+///
+/// It is a view of one entry of the host's `ExternalAgents`, so `ui/` draws
+/// model data and never touches the wire types (`app/test/boundary_test.dart`).
+@immutable
+class ProjectAgent {
+  const ProjectAgent({required this.name, required this.title});
+
+  /// What the project's settings store: the entry's name.
+  final String name;
+
+  /// What a row shows: the entry's title, or its name when it has none.
+  final String title;
 }
 
 /// One plan run as a project page lists it (F6 decision 12): the agent it runs
@@ -671,6 +702,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     Future<DiscoveryReport> Function(String repoID)? discover,
     Future<List<Schedule>> Function()? readSchedules,
     Future<List<WatchInfo>> Function()? readWatches,
+    Future<ExternalAgents> Function()? readAgents,
     String? Function(String agentID)? projectOfAgent,
     DateTime Function()? now,
   }) : _read = read,
@@ -680,6 +712,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
        _discover = discover,
        _readSchedules = readSchedules,
        _readWatches = readWatches,
+       _readAgents = readAgents,
        _projectOfAgent = projectOfAgent,
        _now = now ?? DateTime.now;
 
@@ -713,6 +746,10 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   final Future<List<WatchInfo>> Function()? _readWatches;
   final String? Function(String agentID)? _projectOfAgent;
 
+  /// The host's external agents, read for the Defaults tab's Agent row. Null
+  /// leaves the row offering Marshal alone.
+  final Future<ExternalAgents> Function()? _readAgents;
+
   final DateTime Function() _now;
 
   ProjectSettings? _stored;
@@ -738,6 +775,11 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// that fails: the tab draws what it has.
   List<Schedule> _schedules = const [];
   List<WatchInfo> _watches = const [];
+
+  /// The host's configured external agents, by title, as the Defaults tab's
+  /// Agent row offers them. Empty until a read answers, and after one that
+  /// fails: the row then offers Marshal alone.
+  List<ProjectAgent> _agents = const [];
 
   /// The document the bridge last answered with, or null before the first
   /// read.
@@ -800,6 +842,11 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// those whose agent resolves to this root.
   List<WatchInfo> get automationWatches => _watches;
 
+  /// The host's configured external agents, by title, as the Defaults tab's
+  /// Agent row offers them beside Marshal. A stored default this host does not
+  /// configure is not in this list; the row shows that name as it is.
+  List<ProjectAgent> get configuredAgents => _agents;
+
   /// The labels an intake issue must carry to be picked up, and none when the
   /// project watches every issue of its repository.
   List<String> get intakeLabels => _stored?.intake.labels ?? const [];
@@ -827,6 +874,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       ProjectField.implementerProfile => draft.implementerProfile.isNotEmpty,
       ProjectField.reviewerProfile => draft.reviewerProfile.isNotEmpty,
       ProjectField.mode => draft.mode != base.mode,
+      ProjectField.agent => draft.agent != base.agent,
       ProjectField.auto => draft.auto != base.auto,
       ProjectField.isolation => draft.isolation != base.isolation,
       ProjectField.shipTarget => draft.shipTarget != base.shipTarget,
@@ -870,10 +918,35 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       _loading = false;
       notifyListeners();
     }
-    // The schedules and watches the Automations tab lists: read in the same
-    // load, and never failing it. A list the bridge will not answer is empty,
-    // and the page's own state already says the read failed.
+    // The schedules and watches the Automations tab lists, and the agents the
+    // Defaults tab's Agent row offers: read in the same load, and never
+    // failing it. A list the bridge will not answer is empty, and the page's
+    // own state already says the read failed.
     await _readAutomations();
+    await _readConfiguredAgents();
+  }
+
+  /// Reads the host's configured external agents, by the title each is shown
+  /// by. A failed read leaves the list empty rather than failing the page: the
+  /// Agent row then offers Marshal alone.
+  Future<void> _readConfiguredAgents() async {
+    final read = _readAgents;
+    if (read == null) return;
+    try {
+      final answer = await read();
+      _agents = List.unmodifiable([
+        for (final entry in answer.agents.entries)
+          ProjectAgent(
+            name: entry.key,
+            title: entry.value.title.trim().isEmpty
+                ? entry.key
+                : entry.value.title.trim(),
+          ),
+      ]..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase())));
+    } catch (_) {
+      _agents = const [];
+    }
+    notifyListeners();
   }
 
   /// Reads the project's schedules and its agents' watches, each filtered to
@@ -981,6 +1054,12 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   );
 
   void setMode(String mode) => _edit((draft) => draft.copyWith(mode: mode));
+
+  /// Sets the external agent a new conversation starts on, by the name the
+  /// settings store; "" is Marshal's own.
+  void setAgent(String agent) =>
+      _edit((draft) => draft.copyWith(agent: agent));
+
   void setAuto(AutoChoice choice) =>
       _edit((draft) => draft.copyWith(auto: choice));
   void setIsolation(IsolationChoice choice) =>
@@ -1052,6 +1131,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
         ),
         ProjectField.reviewerProfile => draft.copyWith(reviewerProfile: ''),
         ProjectField.mode => draft.copyWith(mode: base.mode),
+        ProjectField.agent => draft.copyWith(agent: base.agent),
         ProjectField.auto => draft.copyWith(auto: base.auto),
         ProjectField.isolation => draft.copyWith(isolation: base.isolation),
         ProjectField.shipTarget => draft.copyWith(shipTarget: base.shipTarget),

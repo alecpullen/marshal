@@ -121,6 +121,11 @@ issues, and so does a route the client issues that has no row.
 | PUT | `/api/notifications` | saveNotifications |  |
 | POST | `/api/notifications/test` | testNotifications |  |
 | GET | `/api/notifications/tests/X` | notificationTest |  |
+| GET | `/api/operator/state` | operatorState |  |
+| PUT | `/api/operator/destinations` | rememberOperatorDestination |  |
+| PUT | `/api/operator/dismissals` | dismissOperatorAsk |  |
+| PUT | `/api/operator/drafts` | saveOperatorDraft |  |
+| DELETE | `/api/operator/drafts` | deleteOperatorDraft |  |
 | GET | `/api/pending` | pending |  |
 | POST | `/api/pending/X/approve` | approveIntake |  |
 | POST | `/api/pending/X/deny` | denyIntake |  |

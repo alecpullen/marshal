@@ -1,6 +1,8 @@
 # Remote Studio delivery programme
 
-**Status** — proposed implementation plans, 4 December 2026. The operator confirmed that one task must be able to coordinate work across hosts. The designs below are implementation proposals. The [findings](findings.md) record observed behavior at `6f933be06`.
+**Status** — implementation in progress, 4 December 2026. The operator confirmed that one task must be able to coordinate work across hosts. The [findings](findings.md) record observed behavior at `6f933be06`.
+
+Landed so far on `feat/remote-studio`, each task with its own tests: plan 1.1 (a retained checkout through a failed restoration) and 1.2 (a recovery queue beside a starting daemon); plan 2.1 (explicit ssh forwards without inherited forwards), 2.2 (enrollment problems and preview capability the browser can act on) and 2.3 (`marshal attach --host` over the owning daemon); plan 4.1 (stable daemon instance identity and work references) and 4.2 (host-scoped navigation and fleet reporting); plan 6.1 (the trust engine's decision throughout Studio) and 6.3 (named daemon instances beside the default). The remaining tasks in the table below are unstarted.
 
 ## Product contract
 

@@ -496,6 +496,123 @@ void main() {
     expect(agents.editing?.title, 'Goose');
   });
 
+  test('going back sends the agent and reads both lists again', () async {
+    final agents = AgentsModel(client);
+    model = AgentRegistryModel(
+      client,
+      agents: agents,
+      pollInterval: const Duration(milliseconds: 10),
+    );
+    addTearDown(model.dispose);
+    bridge
+      ..reply(
+        'GET',
+        '/api/external-agents/registry',
+        _json(
+          _registry([
+            _agent(
+              'goose',
+              'Goose',
+              version: '1.2.0',
+              state: 'installed',
+              installed: '1.2.0',
+              previous: '1.1.0',
+              agent: 'goose',
+            ),
+          ]),
+        ),
+      )
+      ..reply(
+        'GET',
+        '/api/external-agents',
+        _json(
+          ExternalAgents(
+            agents: {
+              'goose': ExternalAgent(
+                command: '/data/agents/goose/1.2.0/goose-acp',
+                title: 'Goose',
+                label: 'Goose',
+                version: '1.2.0',
+              ),
+            },
+            detected: const [],
+            projects: const [],
+            keyStore: 'keychain',
+          ).toJson(),
+        ),
+      )
+      ..reply(
+        'POST',
+        '/api/external-agents/registry/rollback',
+        const FakeReply(200),
+      );
+
+    await model.open();
+    // The registry's read rows are the only thing that knows the version
+    // before this one.
+    expect(model.previousFor('goose'), '1.1.0');
+    expect(model.previousFor('other'), isEmpty);
+
+    await model.rollback('goose');
+
+    final sent = [
+      for (final request in bridge.requests)
+        if (request.method == 'POST' &&
+            request.uri == '/api/external-agents/registry/rollback')
+          request,
+    ];
+    expect(sent, hasLength(1));
+    expect(jsonDecode(sent.single.body), {'agent': 'goose'});
+    expect(model.rollingBack, isFalse);
+    expect(model.rollbackError, isEmpty);
+    // Both lists were read again: the registry's versions, and the section's
+    // row, which says the version now in use.
+    expect(
+      requests().where((r) => r == 'GET /api/external-agents/registry'),
+      hasLength(2),
+    );
+    expect(requests(), contains('GET /api/external-agents'));
+    expect(agents.items.single.value, 'Installed 1.2.0');
+  });
+
+  test('a refused rollback keeps the bridge words', () async {
+    bridge
+      ..reply(
+        'GET',
+        '/api/external-agents/registry',
+        _json(
+          _registry([
+            _agent(
+              'goose',
+              'Goose',
+              state: 'installed',
+              installed: '1.2.0',
+              previous: '1.1.0',
+              agent: 'goose',
+            ),
+          ]),
+        ),
+      )
+      ..reply(
+        'POST',
+        '/api/external-agents/registry/rollback',
+        const FakeReply(
+          409,
+          body: '{"error":"the version before this one was removed"}',
+        ),
+      );
+
+    await model.open();
+    final before = requests().length;
+    await model.rollback('goose');
+
+    expect(model.rollingBack, isFalse);
+    expect(model.rollbackError, 'the version before this one was removed');
+    // The request itself, and nothing read again: there is nothing to say it
+    // worked.
+    expect(requests(), hasLength(before + 1));
+  });
+
   test('a 501 is the section unavailable, not an error', () async {
     bridge.reply(
       'GET',

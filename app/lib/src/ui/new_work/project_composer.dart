@@ -183,6 +183,12 @@ class _ProjectComposerState extends State<ProjectComposer> {
               style: e.small.tint(e.muted),
             ),
           ],
+          // D5's permission is a question, not a failure, and it is asked
+          // where the work starts: in place, above the button that asked.
+          if (model.needsPermission != null) ...[
+            const SizedBox(height: Space.s12),
+            AgentPermissionBox(model: model),
+          ],
           const SizedBox(height: Space.s12),
           Wrap(
             spacing: Space.s8,
@@ -286,10 +292,10 @@ class _ProjectComposerState extends State<ProjectComposer> {
                           onSelect: () => model.setChoice(chip.name, option),
                         ),
                     ],
-                    anchor: (context, toggle) => Btn(
+                    anchor: (context, toggle) => _chipAnchor(
                       '${chip.name}: ${chip.value}',
-                      icon: Glyphs.chevron_down,
-                      onTap: toggle,
+                      chip.note,
+                      toggle,
                     ),
                   )
                 : Pill('${chip.name}: ${chip.value}', tooltip: chip.note),
@@ -347,6 +353,13 @@ class _ProjectComposerState extends State<ProjectComposer> {
     ],
   );
 
+  /// A chip's menu anchor: its value, and — where the chip has something to
+  /// say before Start is pressed — the words as its tooltip.
+  Widget _chipAnchor(String label, String? note, VoidCallback toggle) {
+    final button = Btn(label, icon: Glyphs.chevron_down, onTap: toggle);
+    return note == null ? button : Tip(message: note, child: button);
+  }
+
   /// One of the lists that fill the prompt, as a button that opens it. A list
   /// with nothing in it opens one line saying which kind of empty it is.
   Widget _fillMenu(
@@ -366,4 +379,59 @@ class _ProjectComposerState extends State<ProjectComposer> {
     anchor: (context, toggle) =>
         Btn(label, icon: Glyphs.chevron_down, onTap: toggle),
   );
+}
+
+/// The question a start refused for D5's permission asks (external agents,
+/// EA-2 task 11), drawn where the work starts rather than in a sheet of its
+/// own: what the permission means, and `Allow and start` as the one primary
+/// action.
+///
+/// `Not now` closes it and changes nothing else — the draft is exactly as it
+/// was, so the person can start Marshal's own instead.
+class AgentPermissionBox extends StatelessWidget {
+  const AgentPermissionBox({super.key, required this.model});
+
+  final NewWorkModel model;
+
+  @override
+  Widget build(BuildContext context) {
+    final needed = model.needsPermission;
+    if (needed == null) return const SizedBox.shrink();
+    final e = Ember.of(context);
+    return Box(
+      tone: BoxTone.attention,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'Allow external agents in ${projectName(needed.project)}?',
+            style: e.bodyStrong,
+          ),
+          const SizedBox(height: Space.s4),
+          Text(
+            '${needed.agent} reads this project\'s own agent settings and '
+            'hooks, and runs on this machine as you. Allow it only in a '
+            'project you trust.',
+            style: e.small.tint(e.muted),
+          ),
+          const SizedBox(height: Space.s12),
+          Wrap(
+            spacing: Space.s8,
+            runSpacing: Space.s8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Btn.primary(
+                'Allow and start',
+                onTap: model.starting
+                    ? null
+                    : () => unawaited(model.allowAndStart()),
+              ),
+              Btn('Not now', onTap: model.declinePermission),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }

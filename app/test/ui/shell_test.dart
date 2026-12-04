@@ -1263,6 +1263,58 @@ void main() {
     );
   });
 
+  testWidgets('a planning thread is found after a reload', (tester) async {
+    // A planning thread is one of the fleet's agents (external agents plan 5),
+    // so a Studio that never started it — the page a reload leaves — still
+    // names its place, and opens it as an agent's thread.
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/marshal')],
+          agents: [
+            agent(
+              id: 'a-7',
+              project: '/home/u/marshal',
+              name: 'Plan the login redirect',
+              planning: true,
+            ),
+          ],
+        ),
+      ]),
+    ))!;
+    await tester.runAsync(() => fixture.refresh());
+    final inboxModel = inbox.InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+    );
+    addTearDown(inboxModel.dispose);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          store: fixture.store,
+          inbox: inboxModel,
+          threadStore: (thread) => _emptyStore(thread.id),
+          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-7'),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    final screen = find.byType(ThreadScreen);
+    expect(screen, findsOneWidget, reason: 'the fleet alone names the thread');
+    expect(
+      find.descendant(
+        of: screen,
+        matching: find.text('Plan the login redirect'),
+      ),
+      findsWidgets,
+      reason: "the thread is called by the agent's own name",
+    );
+  });
+
   testWidgets('a thread opens at the chosen density', (tester) async {
     // Finding 4: Settings' General section chose what a transcript starts as,
     // so every thread the Studio opens begins at it. A thread's own switch is

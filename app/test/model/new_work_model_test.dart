@@ -1239,20 +1239,134 @@ void main() {
     model.dispose();
   });
 
-  test('Plan first refuses an external agent', () async {
-    final routes = _Routes()
-      ..isolated = false
-      ..agents = {'claude': _agent('Claude Agent')}
-      ..defaultAgent = 'claude';
+  test('plan first sends what was typed', () async {
+    final routes = _Routes();
     final model = routes.model();
-    await model.load();
     model.selectKind(NewWorkKind.planFirst);
     model.prefill('Plan the login redirect');
 
     await model.start();
 
-    expect(routes.spawns, isEmpty);
-    expect(model.failure, NewWorkModel.planFirstOwnAgent);
+    // A planning thread is an agent that plans: it is spawned with the prompt
+    // as its own, and the thread the answer names is what Send opened.
+    final request = routes.spawns.single;
+    expect(request.project, '/home/u/marshal');
+    expect(request.prompt, 'Plan the login redirect');
+    expect(request.plan, isTrue);
+    expect(model.started?.agentID, 'a-9');
+    expect(model.failure, isNull);
+    model.dispose();
+  });
+
+  test('plan first sends no mode', () async {
+    final routes = _Routes();
+    final model = routes.model();
+    model.selectKind(NewWorkKind.planFirst);
+    model.prefill('Plan the login redirect');
+
+    await model.start();
+
+    // The bridge starts a plan in Ask itself, and refuses a request that names
+    // another mode, so the request names none at all.
+    expect(routes.spawns.single.mode, isNull);
+    expect(jsonEncode(routes.spawns.single), isNot(contains('"mode"')));
+    model.dispose();
+  });
+
+  test('plan first sends no isolation until the chip is changed', () async {
+    final routes = _Routes();
+    final model = routes.model();
+    model.selectKind(NewWorkKind.planFirst);
+    model.prefill('Plan the login redirect');
+
+    await model.start();
+
+    expect(
+      routes.spawns.single.isolated,
+      isNull,
+      reason: 'a plan starts in its own worktree when the project can have one',
+    );
+
+    // A workspace the person picked is theirs, and is sent as it reads.
+    model.setChoice('Workspace', 'Project');
+    await model.start();
+
+    expect(routes.spawns.last.isolated, isFalse);
+    model.dispose();
+  });
+
+  test('plan first runs on the chosen agent', () async {
+    final routes = _Routes()
+      ..isolated = false
+      ..agents = {'claude': _agent('Claude Agent')};
+    final model = routes.model();
+    await model.load();
+    model.selectKind(NewWorkKind.planFirst);
+    model.prefill('Plan the login redirect');
+    model.setChoice('Agent', 'Claude Agent');
+
+    await model.start();
+
+    final request = routes.spawns.single;
+    expect(request.agent, 'claude');
+    expect(request.plan, isTrue);
+    expect(
+      request.mode,
+      isNull,
+      reason: 'the start is in Ask, which the agent learns from the bridge',
+    );
+    model.dispose();
+  });
+
+  test('plan first asks for a missing permission', () async {
+    final asking = _asking();
+    await asking.model.load();
+    asking.model.selectKind(NewWorkKind.planFirst);
+    asking.model.prefill('Plan the login redirect');
+
+    await asking.model.start();
+
+    // D5's permission is asked exactly as an agent's start asks it: a
+    // question, not a failure, and nothing started yet.
+    expect(asking.model.needsPermission, (
+      project: '/home/u/marshal',
+      agent: 'Claude Agent',
+    ));
+    expect(asking.model.failure, isNull);
+    expect(asking.spawns, isEmpty);
+    expect(asking.attempts.single.plan, isTrue);
+
+    await asking.model.allowAndStart();
+
+    expect(asking.spawns.single.plan, isTrue);
+    expect(asking.spawns.single.requestID, asking.attempts.first.requestID);
+    asking.model.dispose();
+  });
+
+  test('one press starts one thread', () async {
+    final routes = _Routes();
+    final model = routes.model();
+    model.selectKind(NewWorkKind.planFirst);
+    model.prefill('Plan the login redirect');
+
+    await model.start();
+
+    // One press is one thread: an agent that plans, not a planner and then an
+    // agent, and not two requests.
+    expect(routes.spawns, hasLength(1));
+    expect(routes.spawns.single.plan, isTrue);
+    expect(model.started?.agentID, 'a-9');
+    expect(model.starting, isFalse);
+
+    // A second press of the same words is the same thread: the same request
+    // ID, so the bridge resolves the agent it already started.
+    await model.start();
+    expect(routes.spawns, hasLength(2));
+    expect(
+      routes.spawns[1].requestID,
+      routes.spawns[0].requestID,
+      reason: 'the same content is the same thread, not a second one',
+    );
     model.dispose();
   });
 

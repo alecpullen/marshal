@@ -26,7 +26,6 @@ class ProjectComposer extends StatefulWidget {
     this.drafts = const [],
     this.onOpenDraft,
     this.onStarted,
-    this.onPlanned,
     this.onWorkItem,
     this.inSheet = false,
   });
@@ -44,10 +43,10 @@ class ProjectComposer extends StatefulWidget {
   final List<DraftVersion> drafts;
   final void Function(DraftVersion draft)? onOpenDraft;
 
-  /// What Send started: the agent, a planner, or — for a work item — the
-  /// prompt the handoff review is opened with.
+  /// What Send started: the agent — a planning thread included, which is an
+  /// agent that plans — or, for a work item, the prompt the handoff review is
+  /// opened with.
   final void Function(String agentId)? onStarted;
-  final void Function(StartedPlanner planner)? onPlanned;
   final void Function(String prompt)? onWorkItem;
 
   /// Whether this composer is hosted inside a `Sheet` whose header already
@@ -103,9 +102,10 @@ class _ProjectComposerState extends State<ProjectComposer> {
   /// Posts what the composer is set to, and hands back what it started.
   ///
   /// A work item opens the handoff review with the prompt as its plan (F6
-  /// decision 9), and "Plan first" starts a planner (F6 decision 8); neither
-  /// is spawned here, which is the behaviour the new-work dialog had and this
-  /// entry keeps.
+  /// decision 9), which is the behaviour the new-work dialog had and this entry
+  /// keeps. An agent and a planning thread are both spawned: a planning thread
+  /// is an agent that plans (external agents plan 5), so its thread opens the
+  /// way a spawned agent's does.
   ///
   /// The returned thread is bound here, not prompted again (agent-first
   /// Studio, task 3): the first send carried the prompt, so opening the thread
@@ -125,11 +125,6 @@ class _ProjectComposerState extends State<ProjectComposer> {
       return;
     }
     await model.start();
-    final planner = model.startedPlanner;
-    if (planner != null) {
-      widget.onPlanned?.call(planner);
-      return;
-    }
     final started = model.started;
     if (started != null) widget.onStarted?.call(started.agentID);
   }

@@ -3,7 +3,6 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/expected_checks.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
-import 'package:marshal_app/src/model/new_work_model.dart';
 import 'package:marshal_app/src/model/planning_model.dart';
 import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
 import 'package:marshal_app/src/ui/factory/planning_screen.dart';
@@ -272,68 +271,6 @@ void main() {
         .map((message) => message.kind);
     expect(shown, contains(StateKind.stale));
     expect(find.text('The plan has two tasks.'), findsOneWidget);
-  });
-
-  testWidgets('plan first opens a planning thread', (tester) async {
-    final requests = <PlannerCreateRequest>[];
-    final model = NewWorkModel(
-      defaults: NewWorkDefaults.fromProject(
-        const ProjectStatus(
-          root: '/home/u/marshal',
-          available: true,
-          trust: TrustState.trustTrusted,
-          isolation: 'available',
-        ),
-      ),
-      recentPrompts: () async => const RecentPrompts(prompts: []),
-      issues: (project) async => const [],
-      recipes: () async => const [],
-      spawn: (request) async => throw StateError('no agent should start'),
-      plan: (request) async {
-        requests.add(request);
-        return PlannerView.fromJson({
-          'id': 'p-9',
-          'projectRoot': request.projectRoot,
-          'repoId': request.repoID,
-          'backendId': 'b-1',
-          'workspaceId': 'w-1',
-          'occupancy': 'free',
-          'requestedMode': 'bypassPermissions',
-          'modeConfirmed': true,
-          'state': 'active',
-          'live': true,
-          'eventSequence': 0,
-          'capabilities': {
-            'prompt': true,
-            'cancel': true,
-            'permissionRequests': true,
-            'sessionLoad': false,
-            'workspaceEdits': true,
-            'modes': ['bypassPermissions'],
-          },
-          'sessionLoad': false,
-          'resumeAvailable': false,
-          'createdAt': '2026-11-17T03:40:00Z',
-          'updatedAt': '2026-11-17T04:00:00Z',
-        });
-      },
-      repoId: 'repo-1',
-    );
-    addTearDown(model.dispose);
-
-    model.prefill('Plan the work item');
-    model.selectKind(NewWorkKind.planFirst);
-
-    // The kind is now startable and does not spawn an agent: it starts a
-    // planner against the project's repository.
-    expect(model.canStart, isTrue);
-    await model.start();
-
-    expect(requests, hasLength(1));
-    expect(requests.single.projectRoot, '/home/u/marshal');
-    expect(requests.single.repoID, 'repo-1');
-    expect(model.startedPlanner?.id, 'p-9');
-    expect(model.started, isNull);
   });
 
   testWidgets('the strip states the confirmed connection, mode and workspace', (

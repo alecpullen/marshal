@@ -1913,6 +1913,59 @@ class BridgeClient {
     return FactoryItem.fromJson(body['item'] as Map<String, dynamic>);
   }
 
+  // A planning thread's plan (plan 5). Its text, its specification and the
+  // files the person selected are frozen from the thread that wrote them, and
+  // one that cannot be carried out is refused before it is frozen.
+
+  /// POST /api/agents/{id}/plan/snapshots: freezes the plan text and the
+  /// repository-relative paths the person selected.
+  ///
+  /// The bridge answers 201 with what it froze and every path it refused, so a
+  /// caller never has to guess whether a selection was captured.
+  Future<PlannerSnapshotReply> freezePlan(
+    String agentID,
+    PlannerSnapshotRequest request,
+  ) => _objectOf(
+    '/api/agents/${Uri.encodeComponent(agentID)}/plan/snapshots',
+    PlannerSnapshotReply.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
+  /// GET /api/agents/{id}/plan/snapshots/{snapshotId}: one frozen plan, with
+  /// every blob verified against the hash it recorded.
+  Future<PlannerSnapshotView> planSnapshot(String agentID, String snapshotID) =>
+      _objectOf(
+        '/api/agents/${Uri.encodeComponent(agentID)}/plan/snapshots/'
+        '${Uri.encodeComponent(snapshotID)}',
+        PlannerSnapshotView.fromJson,
+      );
+
+  /// POST /api/agents/{id}/plan/snapshots/{snapshotId}/handoff: creates a
+  /// factory draft from the frozen plan, spec and files.
+  ///
+  /// The bridge rewrites the draft's plan and specification from what the
+  /// snapshot froze and verifies every captured file, so the evidence the
+  /// person reviewed is what the draft runs on. A plan with no files carries no
+  /// snapshot; one whose files were changed against a branch that has moved is
+  /// refused with the `plan_base_moved` code rather than failing later, and a
+  /// replay of the same request id answers the item it already made with 200
+  /// rather than 201. The answer is the same `{"item": …}` either way.
+  Future<FactoryItem> handOffPlan(
+    String agentID,
+    String snapshotID,
+    FactoryCreate request,
+  ) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/agents/${Uri.encodeComponent(agentID)}/plan/snapshots/'
+      '${Uri.encodeComponent(snapshotID)}/handoff',
+      (json) => json,
+      method: 'POST',
+      body: request,
+    );
+    return FactoryItem.fromJson(body['item'] as Map<String, dynamic>);
+  }
+
   Future<Response> _send(Request request) async {
     final response = await _transport.send(request);
     if (!response.ok) {

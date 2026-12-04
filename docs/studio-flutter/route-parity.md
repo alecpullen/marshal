@@ -30,6 +30,9 @@ issues, and so does a route the client issues that has no row.
 | GET | `/api/agents/X/gate` | gate |  |
 | POST | `/api/agents/X/merge` | mergeAgent |  |
 | GET | `/api/agents/X/patch` | patch |  |
+| POST | `/api/agents/X/plan/snapshots` | freezePlan |  |
+| GET | `/api/agents/X/plan/snapshots/X` | planSnapshot |  |
+| POST | `/api/agents/X/plan/snapshots/X/handoff` | handOffPlan |  |
 | POST | `/api/agents/X/preview/X` | preview |  |
 | GET | `/api/agents/X/review/comments` | reviewComments |  |
 | POST | `/api/agents/X/review/comments` | addReviewComment |  |

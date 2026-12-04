@@ -59,8 +59,18 @@ var fixtureFiles = []string{
 // neither this map nor a fixture goes unnoticed; see the implementation
 // record in docs/studio-flutter/f1-client.md.
 var fixtureTypes = map[string]reflect.Type{
-	// hostlist.json — the hosts this daemon keeps a tunnel to (one-daemon D10).
-	"HostList": reflect.TypeOf(HostList{}),
+	// hostlist.json — the hosts this daemon keeps a tunnel to (one-daemon D10),
+	// the instances behind them, and the work references that name one
+	// (federation plan 4, task 1).
+	"HostList":        reflect.TypeOf(HostList{}),
+	"DaemonInfo":      reflect.TypeOf(DaemonInfo{}),
+	"HostInstance":    reflect.TypeOf(HostInstance{}),
+	"HostIdentity":    reflect.TypeOf(HostIdentity("")),
+	"HostRebind":      reflect.TypeOf(HostRebind{}),
+	"WorkRef":         reflect.TypeOf(WorkRef{}),
+	"WorkKind":        reflect.TypeOf(WorkKind("")),
+	"WorkTarget":      reflect.TypeOf(WorkTarget{}),
+	"WorkTargetState": reflect.TypeOf(WorkTargetState("")),
 	// files.go — the read-only file browser.
 	"FileContent": reflect.TypeOf(FileContent{}),
 	"FileEntry":   reflect.TypeOf(FileEntry{}),

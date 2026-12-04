@@ -39,7 +39,7 @@ type hopPathKey struct{}
 // listHosts answers GET /api/hosts: the hosts this daemon keeps a tunnel to, as
 // its tunnel helper last reported them (D10).
 func (s *Server) listHosts(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, contract.HostList{Hosts: s.reportedHosts()})
+	writeJSON(w, http.StatusOK, s.hostList())
 }
 
 // hostForward sends /api/hosts/<name>/<rest> to that host's tunnel socket as

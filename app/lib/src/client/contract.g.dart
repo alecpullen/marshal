@@ -3147,6 +3147,8 @@ class DaemonInfo {
     required this.pid,
     required this.startedAt,
     required this.socket,
+    this.instanceID,
+    this.capabilities,
     this.webListen,
     this.webError,
     this.previewAddr,
@@ -3165,6 +3167,20 @@ class DaemonInfo {
   /// Unix milliseconds
   final int startedAt;
   final String socket;
+  /// InstanceID is the daemon's stable instance identity: minted once in its
+  /// private state directory and kept across restarts. It names the daemon a
+  /// piece of work belongs to, so relabeling a host, a new public URL or a
+  /// socket move leaves a work reference to that work intact, while a
+  /// replacement daemon at the same alias is a different instance. It is
+  /// empty on a bridge that keeps no state directory and on any daemon older
+  /// than this field, which is why a client must treat its absence as "no
+  /// identity to name" rather than as an empty one.
+  final String? instanceID;
+  /// Capabilities are the additive operations this daemon serves, so a caller
+  /// uses one only where it is advertised. A daemon older than a capability
+  /// simply does not list it, and the caller keeps the behaviour it had
+  /// before the capability existed.
+  final List<String>? capabilities;
   /// WebListen is the web listener's bound address ("unix:&lt;path&gt;" or
   /// host:port), and WebError is why it bound nothing (D10).
   final String? webListen;
@@ -3195,6 +3211,11 @@ class DaemonInfo {
       pid: (json['pid'] as num).toInt(),
       startedAt: (json['startedAt'] as num).toInt(),
       socket: json['socket'] as String,
+      instanceID: json['instanceId'] as String?,
+      capabilities: _listOrNull(
+        json['capabilities'],
+        (value) => value as String,
+      ),
       webListen: json['webListen'] as String?,
       webError: json['webError'] as String?,
       previewAddr: json['previewAddr'] as String?,
@@ -3233,6 +3254,12 @@ class DaemonInfo {
     json['pid'] = pid;
     json['startedAt'] = startedAt;
     json['socket'] = socket;
+    if (instanceID != null) {
+      json['instanceId'] = instanceID;
+    }
+    if (capabilities != null) {
+      json['capabilities'] = capabilities!;
+    }
     if (webListen != null) {
       json['webListen'] = webListen;
     }
@@ -3358,6 +3385,276 @@ class DaemonRefresh {
   }
 }
 
+/// HostIdentity is what this daemon knows about the identity behind a host
+/// alias. It is a statement about the peer, not about the tunnel: the tunnel
+/// can be live while the peer is a stranger.
+enum HostIdentity {
+  hostIdentityUnknown('unknown'),
+  hostIdentityPinned('pinned'),
+  hostIdentityDuplicate('duplicate'),
+  hostIdentityChanged('changed'),
+  unknown('unknown');
+
+  const HostIdentity(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static HostIdentity fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// WorkKind is what kind of resource a work reference names.
+enum WorkKind {
+  workKindProject('project'),
+  workKindAgent('agent'),
+  workKindSession('session'),
+  workKindTask('task'),
+  unknown('unknown');
+
+  const WorkKind(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static WorkKind fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// WorkRef names one resource on one daemon instance: the instance that owns
+/// it, the project it belongs to where one applies, and what it is. It is the
+/// durable address a link, a subscription or a coordinated task carries, so it
+/// survives a relabeled host, a new public URL and a socket move — none of
+/// which is part of it — and does not survive a replacement daemon, which is a
+/// different InstanceID.
+class WorkRef {
+  const WorkRef({
+    required this.instanceID,
+    this.projectID,
+    required this.kind,
+    required this.id,
+    this.rawEnums = const {},
+  });
+
+  final String instanceID;
+  /// ProjectID is the owning project's opaque ID (ProjectStatus.MCPProjectID),
+  /// when the resource belongs to a project. A path is never a project
+  /// identity: two daemons can hold the same path.
+  final String? projectID;
+  final WorkKind kind;
+  final String id;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory WorkRef.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final kindWire = json['kind'] as String;
+    final kind = WorkKind.fromWire(kindWire);
+    if (kind == WorkKind.unknown) {
+      rawEnums['kind'] = kindWire;
+    }
+    return WorkRef(
+      instanceID: json['instanceId'] as String,
+      projectID: json['projectId'] as String?,
+      kind: kind,
+      id: json['id'] as String,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['instanceId'] = instanceID;
+    if (projectID != null) {
+      json['projectId'] = projectID;
+    }
+    json['kind'] = rawEnums['kind'] ?? kind.wire;
+    json['id'] = id;
+    return json;
+  }
+}
+
+/// WorkTargetState is where a work reference resolves now.
+enum WorkTargetState {
+  workTargetLocal('local'),
+  workTargetEnrolled('enrolled'),
+  workTargetUnverified('unverified'),
+  workTargetUnavailable('unavailable'),
+  workTargetChanged('changed'),
+  workTargetUnknown('unknown'),
+  unknown('unknown');
+
+  const WorkTargetState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static WorkTargetState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// WorkTarget is where POST /api/work/resolve sends one work reference: the
+/// transport that serves it right now and the route on that transport. A
+/// reference is resolved per request, so a relabeled alias or a moved socket
+/// resolves to the same work without the caller storing either.
+///
+/// The reference is written out field by field rather than embedded: a Go
+/// embedded field has no Dart mapping (dartgen), and the wire is flat anyway
+/// because an embedded struct's fields are inlined by encoding/json.
+class WorkTarget {
+  const WorkTarget({
+    required this.instanceID,
+    this.projectID,
+    required this.kind,
+    required this.id,
+    required this.state,
+    this.host,
+    this.path,
+    this.reason,
+    this.rawEnums = const {},
+  });
+
+  final String instanceID;
+  final String? projectID;
+  final WorkKind kind;
+  final String id;
+  final WorkTargetState state;
+  /// Host is the enrolled alias whose tunnel carries the reference, empty
+  /// for a local one.
+  final String? host;
+  /// Path is the collection route on that daemon that serves this kind of
+  /// resource, e.g. /api/agents. A caller applies the resource-specific route
+  /// it already uses beneath it, so a route this build does not know is not
+  /// invented here.
+  final String? path;
+  /// Reason says why a reference resolved to anything but local, enrolled or
+  /// unverified.
+  final String? reason;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory WorkTarget.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final kindWire = json['kind'] as String;
+    final kind = WorkKind.fromWire(kindWire);
+    if (kind == WorkKind.unknown) {
+      rawEnums['kind'] = kindWire;
+    }
+    final stateWire = json['state'] as String;
+    final state = WorkTargetState.fromWire(stateWire);
+    if (state == WorkTargetState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    return WorkTarget(
+      instanceID: json['instanceId'] as String,
+      projectID: json['projectId'] as String?,
+      kind: kind,
+      id: json['id'] as String,
+      state: state,
+      host: json['host'] as String?,
+      path: json['path'] as String?,
+      reason: json['reason'] as String?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['instanceId'] = instanceID;
+    if (projectID != null) {
+      json['projectId'] = projectID;
+    }
+    json['kind'] = rawEnums['kind'] ?? kind.wire;
+    json['id'] = id;
+    json['state'] = rawEnums['state'] ?? state.wire;
+    if (host != null) {
+      json['host'] = host;
+    }
+    if (path != null) {
+      json['path'] = path;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
+/// HostInstance is one daemon instance this daemon reaches, and every alias it
+/// reaches it by. Two aliases to one instance are one entry here, so a total
+/// over instances counts it once.
+class HostInstance {
+  const HostInstance({
+    required this.instanceID,
+    required this.aliases,
+    required this.state,
+    this.rawEnums = const {},
+  });
+
+  final String instanceID;
+  final List<String> aliases;
+  /// State is live when any alias is.
+  final HostState state;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory HostInstance.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final stateWire = json['state'] as String;
+    final state = HostState.fromWire(stateWire);
+    if (state == HostState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    return HostInstance(
+      instanceID: json['instanceId'] as String,
+      aliases: _list(
+        json['aliases'],
+        (value) => value as String,
+      ),
+      state: state,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['instanceId'] = instanceID;
+    json['aliases'] = aliases;
+    json['state'] = rawEnums['state'] ?? state.wire;
+    return json;
+  }
+}
+
 /// HostState is a remote host's tunnel state (one-daemon D7).
 enum HostState {
   hostConnecting('connecting'),
@@ -3393,6 +3690,8 @@ class DaemonHost {
     this.previewPort,
     this.lastError,
     required this.since,
+    this.instanceID,
+    this.identity,
     this.rawEnums = const {},
   });
 
@@ -3408,6 +3707,14 @@ class DaemonHost {
   final String? lastError;
   /// Unix milliseconds: when State last changed
   final int since;
+  /// InstanceID is the identity the host's daemon answered, as this daemon
+  /// last confirmed it; empty until it answers one, and on a daemon older
+  /// than the field.
+  final String? instanceID;
+  /// Identity is how that answer stands against the identity pinned for this
+  /// alias. It is unknown for a daemon that answers no ID, and for a host
+  /// this daemon has not confirmed yet.
+  final HostIdentity? identity;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -3420,6 +3727,11 @@ class DaemonHost {
     if (state == HostState.unknown) {
       rawEnums['state'] = stateWire;
     }
+    final identityWire = json['identity'] as String?;
+    final identity = _enumOrNull(identityWire, HostIdentity.fromWire);
+    if (identity == HostIdentity.unknown) {
+      rawEnums['identity'] = identityWire!;
+    }
     return DaemonHost(
       name: json['name'] as String,
       ssh: json['ssh'] as String,
@@ -3428,6 +3740,8 @@ class DaemonHost {
       previewPort: (json['previewPort'] as num?)?.toInt(),
       lastError: json['lastError'] as String?,
       since: (json['since'] as num).toInt(),
+      instanceID: json['instanceId'] as String?,
+      identity: identity,
       rawEnums: rawEnums,
     );
   }
@@ -3445,6 +3759,12 @@ class DaemonHost {
       json['lastError'] = lastError;
     }
     json['since'] = since;
+    if (instanceID != null) {
+      json['instanceId'] = instanceID;
+    }
+    if (identity != null) {
+      json['identity'] = rawEnums['identity'] ?? identity!.wire;
+    }
     return json;
   }
 }
@@ -3477,19 +3797,29 @@ class DaemonHostsReport {
 }
 
 /// HostList is GET /api/hosts's answer: the hosts this daemon keeps a tunnel
-/// to, as its tunnel helper last reported them (one-daemon D10).
+/// to, as its tunnel helper last reported them (one-daemon D10), and the
+/// distinct instances those aliases reach.
 class HostList {
   const HostList({
     required this.hosts,
+    this.instances,
   });
 
   final List<DaemonHost> hosts;
+  /// Instances is every confirmed instance once, with the aliases that reach
+  /// it. A total over hosts counts aliases; a total over instances counts a
+  /// daemon reached twice once.
+  final List<HostInstance>? instances;
 
   factory HostList.fromJson(Map<String, dynamic> json) {
     return HostList(
       hosts: _list(
         json['hosts'],
         (value) => _object(value, DaemonHost.fromJson),
+      ),
+      instances: _listOrNull(
+        json['instances'],
+        (value) => _object(value, HostInstance.fromJson),
       ),
     );
   }
@@ -3499,6 +3829,11 @@ class HostList {
     json['hosts'] = [
       for (final value in hosts) value.toJson(),
     ];
+    if (instances != null) {
+      json['instances'] = [
+        for (final value in instances!) value.toJson(),
+      ];
+    }
     return json;
   }
 }
@@ -3531,6 +3866,30 @@ class HostAdd {
     if (marshal != null) {
       json['marshal'] = marshal;
     }
+    return json;
+  }
+}
+
+/// HostRebind is POST /api/hosts/{name}/rebind's body: the daemon an existing
+/// alias now reaches, which an operator accepts explicitly after a replacement.
+/// The instance ID is required, so the acceptance names one identity rather
+/// than whatever happens to answer the alias.
+class HostRebind {
+  const HostRebind({
+    required this.instanceID,
+  });
+
+  final String instanceID;
+
+  factory HostRebind.fromJson(Map<String, dynamic> json) {
+    return HostRebind(
+      instanceID: json['instanceId'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['instanceId'] = instanceID;
     return json;
   }
 }

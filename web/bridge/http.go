@@ -74,6 +74,16 @@ type Server struct {
 	// hosts is the tunnel helper's last report, sorted by name and never
 	// nil once reported: GET /api/daemon answers it.
 	hosts []DaemonHost
+	// identities is the instance identity each host alias has answered, as
+	// this daemon pinned it in its private state (hostidentity.go). It is nil
+	// on a server that keeps no state directory, and no host is then
+	// confirmed: every host keeps the scoped local operations it always had.
+	identities *hostIdentities
+	// instanceOnce guards the one load of this daemon's own instance
+	// identity, and instanceID/instanceErr hold its outcome (daemoninfo.go).
+	instanceOnce sync.Once
+	instanceID   string
+	instanceErr  error
 	// fleetCmd runs a host edit on this machine (hostedit.go). Nil runs the
 	// fleet's own marshal binary.
 	fleetCmd fleetCommand
@@ -156,6 +166,13 @@ func NewServer(target any, args ...any) *Server {
 		creations:     newProjectCreations(),
 		relaysByToken: make(map[string]previewRelay),
 		relaysByAgent: make(map[string]previewRelay)}
+	// The identity this daemon confirms for each host it reaches is private
+	// state beside the coordinator's: a bridge with no state directory keeps
+	// none, and then no host is confirmed and every one keeps the scoped local
+	// operations it always had (hostidentity.go).
+	if fleet != nil && fleet.stateDir != "" {
+		s.identities = newHostIdentities(filepath.Join(fleet.stateDir, hostIdentitySubpath))
+	}
 	s.routes()
 	// The planner API owns live backend sessions, so it exists only when this
 	// server has a fleet to hold them.
@@ -337,6 +354,9 @@ func (s *Server) routes() {
 	// segment, so a longer path is still the forward below.
 	s.mux.HandleFunc("POST "+hostsPath, s.addHost)
 	s.mux.HandleFunc("DELETE "+hostForwardPrefix+"{name}", s.removeHost)
+	// Accepting a replacement daemon at an existing alias is its own explicit
+	// operation (federation plan 4, task 1): nothing else moves a pin.
+	s.hostIdentityRoutes()
 	s.mux.Handle(hostForwardPrefix, http.HandlerFunc(s.hostForward))
 	s.mux.HandleFunc("GET /api/config", s.config)
 	s.mux.HandleFunc("GET /api/projects", s.listProjects)

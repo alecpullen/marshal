@@ -46,9 +46,15 @@ type tunnelRequest struct {
 // fakeTunnel is a host's end of a tunnel: an http.Server on a unix socket in a
 // short temporary directory, recording what it is sent and answering through h
 // (one-daemon D10).
+//
+// A request the daemon makes to learn who the host is is recorded on probes,
+// not on seen: it is the daemon asking after its peer, not a caller's request
+// carried down the tunnel, and a test asserting what a forward sent must not
+// see it (hostidentity.go).
 type fakeTunnel struct {
 	socket string
 	seen   chan tunnelRequest
+	probes chan tunnelRequest
 }
 
 // newFakeTunnel serves h on a unix socket and records every request it is sent.
@@ -66,10 +72,14 @@ func newFakeTunnel(t *testing.T, h http.Handler) *fakeTunnel {
 	if err != nil {
 		t.Fatalf("listen on %s: %v", socket, err)
 	}
-	f := &fakeTunnel{socket: socket, seen: make(chan tunnelRequest, 8)}
+	f := &fakeTunnel{socket: socket, seen: make(chan tunnelRequest, 8), probes: make(chan tunnelRequest, 8)}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		record := f.seen
+		if r.Method == http.MethodGet && r.URL.Path == "/api/daemon" && r.URL.RawQuery == "" {
+			record = f.probes
+		}
 		select {
-		case f.seen <- tunnelRequest{
+		case record <- tunnelRequest{
 			method: r.Method,
 			path:   r.URL.Path,
 			query:  r.URL.RawQuery,

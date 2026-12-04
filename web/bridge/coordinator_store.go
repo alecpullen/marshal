@@ -286,12 +286,17 @@ func (s *coordinatorStore) writable() error {
 // coordinatorDigest is the canonical identity of one create's content. The
 // request id is not part of it: that is the key, and this is what it must have
 // been used for.
-func coordinatorDigest(title string, source *contract.CoordinatorThreadRef, projects []string) string {
+func coordinatorDigest(title string, source *contract.CoordinatorThreadRef, projects []string, scope []contract.CoordinatorScopeEntry) string {
 	payload, _ := json.Marshal(struct {
 		Title    string                         `json:"title"`
 		Source   *contract.CoordinatorThreadRef `json:"source,omitempty"`
 		Projects []string                       `json:"projects"`
-	}{title, source, projects})
+		// A qualified scope is part of the content a request id stands for, so a
+		// retry that names a different destination is a conflict rather than a
+		// replay. An empty scope is omitted, which keeps every digest minted before
+		// qualification exactly what it was.
+		Scope []contract.CoordinatorScopeEntry `json:"scope,omitempty"`
+	}{title, source, projects, scope})
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:])
 }
@@ -305,15 +310,33 @@ func coordinatorDispatchKey(taskID, requestID string) string {
 
 // coordinatorAssignmentID is one assignment's stable identity.
 //
-// It is derived from the task, the dispatch request and the target project, so
-// the same dispatch always resolves to the same assignment however many times it
-// is sent, and two targets are two assignments. The ID is also the assignment's
-// dispatch identity: it is persisted before any side effect and carried by the
-// pending submission, the spawn claim and the worker's agent record, so every
-// retry, confirmation and restart resolves one outcome.
-func coordinatorAssignmentID(taskID, requestID, projectID string) string {
-	sum := sha256.Sum256([]byte(strings.Join([]string{taskID, requestID, projectID}, "\x00")))
+// It is derived from the task, the dispatch request, the target and the daemon
+// that owns it, so the same dispatch always resolves to the same assignment
+// however many times it is sent, and two targets are two assignments. The host is
+// part of it because two daemons can hold the same project ID: an assignment on
+// one of them must never resolve to the assignment on the other.
+//
+// The ID is also the assignment's dispatch identity: it is persisted before any
+// side effect and carried by the pending submission, the spawn claim and the
+// worker's agent record, so every retry, confirmation and restart resolves one
+// outcome.
+func coordinatorAssignmentID(taskID, requestID, host, projectID string) string {
+	parts := []string{taskID, requestID}
+	// An empty host is the serving daemon, and joining nothing keeps every ID
+	// minted before qualification exactly what it was.
+	if host = strings.TrimSpace(host); host != "" {
+		parts = append(parts, "host:"+host)
+	}
+	parts = append(parts, projectID)
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return coordinatorAssignmentPrefix + hex.EncodeToString(sum[:12])
+}
+
+// coordinatorTargetKey is what one target is recognised by: its host and its
+// project. Two targets on different daemons are two targets, however equal their
+// project IDs are.
+func coordinatorTargetKey(host, projectID string) string {
+	return strings.TrimSpace(host) + "\x00" + strings.TrimSpace(projectID)
 }
 
 // coordinatorAssignmentPrefix marks an assignment ID. The ID also names the
@@ -338,10 +361,10 @@ func coordinatorDispatchDigest(targets []contract.CoordinatorAssignTarget) strin
 // canonicalCoordinatorTargets checks a dispatch's targets and returns them in
 // request order with their project IDs canonicalised.
 //
-// Distinct targets are distinct canonical project IDs: a display name or a path
-// names no project, a repeated project is one target, and a target that names
-// both an instruction and a thread to link is ambiguous. Everything here is
-// refused before anything is written.
+// Distinct targets are distinct (host, project) pairs: a display name or a path
+// names no project, a repeated project on one daemon is one target, and a target
+// that names both an instruction and a thread to link is ambiguous. Everything
+// here is refused before anything is written.
 func canonicalCoordinatorTargets(targets []contract.CoordinatorAssignTarget) ([]contract.CoordinatorAssignTarget, error) {
 	if len(targets) == 0 {
 		return nil, fmt.Errorf("%w: a dispatch names at least one target", ErrCoordinatorInput)
@@ -349,14 +372,16 @@ func canonicalCoordinatorTargets(targets []contract.CoordinatorAssignTarget) ([]
 	seen := make(map[string]bool, len(targets))
 	out := make([]contract.CoordinatorAssignTarget, 0, len(targets))
 	for _, target := range targets {
+		host := strings.TrimSpace(target.Host)
 		projectID := strings.TrimSpace(target.ProjectID)
 		if projectID == "" {
 			return nil, fmt.Errorf("%w: a target names a project id", ErrCoordinatorInput)
 		}
-		if seen[projectID] {
+		key := coordinatorTargetKey(host, projectID)
+		if seen[key] {
 			continue
 		}
-		seen[projectID] = true
+		seen[key] = true
 		threadID := strings.TrimSpace(target.ThreadID)
 		instruction := strings.TrimSpace(target.Instruction)
 		switch {
@@ -368,6 +393,7 @@ func canonicalCoordinatorTargets(targets []contract.CoordinatorAssignTarget) ([]
 			return nil, fmt.Errorf("%w: a target's instruction is longer than %d characters", ErrCoordinatorInput, coordinatorInstructionLimit)
 		}
 		out = append(out, contract.CoordinatorAssignTarget{
+			Host:        host,
 			ProjectID:   projectID,
 			Instruction: instruction,
 			ThreadID:    threadID,
@@ -395,6 +421,42 @@ func canonicalCoordinatorProjects(projects []string) ([]string, error) {
 		out = append(out, id)
 	}
 	sort.Strings(out)
+	return out, nil
+}
+
+// canonicalCoordinatorScope checks a qualified scope and returns it in one
+// canonical order, so the same scope always digests the same way.
+//
+// An entry names a project and, optionally, the daemon that owns it: an empty
+// host is the serving daemon, which is what a legacy scope said. Distinct entries
+// are distinct (host, project) pairs, because two daemons can hold one project ID.
+// An empty scope is valid — it is the host-local one — and it is never filled in
+// with anything here.
+func canonicalCoordinatorScope(scope []contract.CoordinatorScopeEntry) ([]contract.CoordinatorScopeEntry, error) {
+	if len(scope) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(scope))
+	out := make([]contract.CoordinatorScopeEntry, 0, len(scope))
+	for _, entry := range scope {
+		host := strings.TrimSpace(entry.Host)
+		projectID := strings.TrimSpace(entry.ProjectID)
+		if projectID == "" {
+			return nil, fmt.Errorf("%w: a scope entry names a project id", ErrCoordinatorInput)
+		}
+		key := coordinatorTargetKey(host, projectID)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, contract.CoordinatorScopeEntry{Host: host, ProjectID: projectID})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ProjectID != out[j].ProjectID {
+			return out[i].ProjectID < out[j].ProjectID
+		}
+		return out[i].Host < out[j].Host
+	})
 	return out, nil
 }
 
@@ -522,11 +584,15 @@ func (s *coordinatorStore) Create(req contract.CoordinatorCreateRequest) (contra
 	if err != nil {
 		return contract.CoordinatorTask{}, false, err
 	}
+	scope, err := canonicalCoordinatorScope(req.Scope)
+	if err != nil {
+		return contract.CoordinatorTask{}, false, err
+	}
 	title := strings.TrimSpace(req.Title)
 	if len(title) > coordinatorTitleLimit {
 		return contract.CoordinatorTask{}, false, fmt.Errorf("%w: title is longer than %d characters", ErrCoordinatorInput, coordinatorTitleLimit)
 	}
-	digest := coordinatorDigest(title, req.Source, projects)
+	digest := coordinatorDigest(title, req.Source, projects, scope)
 	if existing, ok := s.requests[requestID]; ok {
 		rec, held := s.tasks[existing]
 		if !held {
@@ -560,6 +626,7 @@ func (s *coordinatorStore) Create(req contract.CoordinatorCreateRequest) (contra
 			Revision:  1,
 			Source:    req.Source,
 			Projects:  projects,
+			Scope:     scope,
 			CreatedAt: now,
 			UpdatedAt: now,
 		},
@@ -636,8 +703,9 @@ func (s *coordinatorStore) BeginDispatch(taskID, requestID, digest string, targe
 		}
 		rec := coordinatorAssignmentRecord{
 			Assignment: contract.CoordinatorAssignment{
-				ID:           coordinatorAssignmentID(taskID, requestID, target.ProjectID),
+				ID:           coordinatorAssignmentID(taskID, requestID, target.Host, target.ProjectID),
 				TaskID:       taskID,
+				Host:         target.Host,
 				ProjectID:    target.ProjectID,
 				Instruction:  target.Instruction,
 				Relationship: relationship,

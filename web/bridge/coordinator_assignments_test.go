@@ -14,11 +14,15 @@ package bridge
 // in-memory access policy, and a coordinator store under a temporary directory.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -800,5 +804,609 @@ func TestCoordinatorAssignmentsBelongToTheCoordinatorSession(t *testing.T) {
 	}
 	if workers := fx.agentsIn(fx.rootA); len(workers) != 0 {
 		t.Fatalf("a refused caller started %d workers", len(workers))
+	}
+}
+
+// The daemon-to-daemon half of the plan's task 3, against two real bridge
+// instances.
+//
+// Each fixture is a whole daemon: its own private state directory — so its own
+// instance identity, its own coordinator store and its own peer store — two
+// registered projects whose agents are fake ACP children, and a unix socket
+// serving its own socket handler. That socket is exactly what a tunnel
+// terminates at, so the origin reaches the destination the way it reaches a host
+// it is enrolled with, and no SSH, no second process and no provider call is
+// involved.
+
+// coordinatorPeerFixture is one bridge instance in these tests.
+type coordinatorPeerFixture struct {
+	*assignmentFixture
+	socket string
+}
+
+// newCoordinatorPeerFixture builds one daemon with an identity of its own and a
+// socket a peer can dial.
+func newCoordinatorPeerFixture(t *testing.T) *coordinatorPeerFixture {
+	t.Helper()
+	fx := &coordinatorPeerFixture{assignmentFixture: newAssignmentFixture(t)}
+	// The daemon identity: its own socket, so a legacy instance id is its own, and
+	// the minted instance identity comes from its own state directory.
+	fx.srv.SetDaemonInfo(DaemonInfo{
+		Version:   "test",
+		Profile:   "local",
+		PID:       testMarshalPID,
+		StartedAt: testMarshalStarted,
+		Socket:    filepath.Join(shortStateDir(t), "daemon.sock"),
+	})
+	dir, err := os.MkdirTemp("", "peer")
+	if err != nil {
+		t.Fatalf("make socket dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "daemon.sock")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("listen on %s: %v", socket, err)
+	}
+	served := &http.Server{Handler: fx.srv.SocketHandler()}
+	go func() { _ = served.Serve(ln) }()
+	t.Cleanup(func() { _ = served.Close() })
+	fx.socket = socket
+	return fx
+}
+
+// instanceID is this daemon's instance identity, which is what a grant binds to
+// and a qualified target names.
+func (fx *coordinatorPeerFixture) instanceID() string { return fx.srv.instanceIdentity() }
+
+// doSocketReq issues one request against the daemon's own socket handler, which
+// is where the routes only an owner's caller reaches are served.
+func doSocketReq(t *testing.T, s *Server, method, path string, body any, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	var data []byte
+	if body != nil {
+		var err error
+		data, err = json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+	}
+	req := httptest.NewRequest(method, path, bytes.NewReader(data))
+	req.Host = "localhost"
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	s.SocketHandler().ServeHTTP(rec, req)
+	return rec
+}
+
+// doPeerReq issues one peer request with the credential it presents.
+func doPeerReq(t *testing.T, s *Server, method, path, token string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	headers := map[string]string{}
+	if token != "" {
+		headers[contract.CoordinatorPeerTokenHeader] = token
+	}
+	return doSocketReq(t, s, method, path, body, headers)
+}
+
+// reach enrolls dest as a host of fx the way `marshal daemon tunnels` would —
+// one alias, one live forward to the destination's socket — and checks the
+// identity the destination answered was pinned.
+func (fx *coordinatorPeerFixture) reach(t *testing.T, alias string, dest *coordinatorPeerFixture) {
+	t.Helper()
+	rec := doSocketReq(t, fx.srv, http.MethodPut, daemonHostsPath, contract.DaemonHostsReport{
+		Hosts: []contract.DaemonHost{{Name: alias, SSH: alias, State: contract.HostLive, Socket: dest.socket}},
+	}, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("report host %s: %d %s", alias, rec.Code, rec.Body)
+	}
+	if dest.instanceID() == "" {
+		t.Fatal("the destination names no instance identity")
+	}
+	host, ok := reportedHost(fx.srv.reportedHosts(), alias)
+	if !ok {
+		t.Fatalf("%s is not a reported host", alias)
+	}
+	if host.InstanceID != dest.instanceID() {
+		t.Fatalf("%s answers instance %q, want %q", alias, host.InstanceID, dest.instanceID())
+	}
+}
+
+// issueGrant has the destination's owner bind one origin to one project.
+func (fx *coordinatorPeerFixture) issueGrant(t *testing.T, origin, projectID string, req contract.CoordinatorPeerGrantRequest) (contract.CoordinatorPeerGrant, string) {
+	t.Helper()
+	req.Origin, req.ProjectID = origin, projectID
+	if req.ApprovalAuthority == "" {
+		req.ApprovalAuthority = contract.ApprovalAuthorityStanding
+	}
+	rec := doSocketReq(t, fx.srv, http.MethodPost, coordinatorPeerGrantsPath, req, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("issue grant: %d %s", rec.Code, rec.Body)
+	}
+	var out contract.CoordinatorPeerGrantIssued
+	decodeBody(t, rec, &out)
+	if out.Token == "" || out.Grant.ID == "" || out.Grant.Host != fx.instanceID() {
+		t.Fatalf("the issued grant is not one credential shown once: %+v", out)
+	}
+	return out.Grant, out.Token
+}
+
+// recordCredential has the origin store what the destination issued it.
+func (fx *coordinatorPeerFixture) recordCredential(t *testing.T, host, projectID, token string) {
+	t.Helper()
+	rec := doSocketReq(t, fx.srv, http.MethodPost, coordinatorPeerCredentialsPath,
+		contract.CoordinatorPeerCredentialRequest{Host: host, ProjectID: projectID, Token: token}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("record credential: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// submitPeer posts one assignment to the destination and returns the receipt, or
+// the recorder when the destination refused.
+func (fx *coordinatorPeerFixture) submitPeer(t *testing.T, req contract.CoordinatorPeerAssignment, token string) (contract.CoordinatorPeerReceipt, *httptest.ResponseRecorder) {
+	t.Helper()
+	rec := doPeerReq(t, fx.srv, http.MethodPost, coordinatorPeerAssignmentsPath, token, req)
+	if rec.Code != http.StatusOK {
+		return contract.CoordinatorPeerReceipt{}, rec
+	}
+	var out contract.CoordinatorPeerReceipt
+	decodeBody(t, rec, &out)
+	return out, rec
+}
+
+// createScopedTask opens one coordinated task whose scope names its destinations
+// explicitly, which is the only way a task reaches another daemon.
+func (fx *assignmentFixture) createScopedTask(requestID string, scope ...contract.CoordinatorScopeEntry) contract.CoordinatorTask {
+	fx.t.Helper()
+	rec := doReq(fx.t, fx.srv, http.MethodPost, "/api/coordinator/tasks", contract.CoordinatorCreateRequest{
+		RequestID: requestID, Title: "Coordinate " + requestID, Scope: scope,
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		fx.t.Fatalf("create scoped task: %d %s", rec.Code, rec.Body)
+	}
+	var out contract.CoordinatorCreateResult
+	decodeBody(fx.t, rec, &out)
+	return out.Task
+}
+
+// TestCoordinatorPeerDispatchReachesTheDestinationOnce is the ordinary case
+// across two daemons: one qualified target is submitted to the daemon that owns
+// the project, that daemon starts the one worker, and a repeat of the same
+// request resolves to the same receipt rather than a second worker.
+func TestCoordinatorPeerDispatchReachesTheDestinationOnce(t *testing.T) {
+	origin := newCoordinatorPeerFixture(t)
+	dest := newCoordinatorPeerFixture(t)
+	origin.reach(t, "box", dest)
+	_, token := dest.issueGrant(t, origin.instanceID(), dest.projectA, contract.CoordinatorPeerGrantRequest{CreateWorker: true})
+	origin.recordCredential(t, dest.instanceID(), dest.projectA, token)
+
+	task := origin.createScopedTask("req-peer", contract.CoordinatorScopeEntry{Host: dest.instanceID(), ProjectID: dest.projectA})
+	req := contract.CoordinatorAssignRequest{
+		RequestID: "dispatch-peer",
+		Targets: []contract.CoordinatorAssignTarget{{
+			Host: dest.instanceID(), ProjectID: dest.projectA, Instruction: "Fix the parser",
+		}},
+	}
+	out := origin.dispatch(task, req)
+	if len(out.Assignments) != 1 {
+		t.Fatalf("dispatch answered %d assignments, want 1", len(out.Assignments))
+	}
+	got := out.Assignments[0]
+	if got.State != contract.CoordinatorAssignmentRunning {
+		t.Fatalf("assignment = %s (%s/%s), want running", got.State, got.Failure, got.Reason)
+	}
+	if got.Host != dest.instanceID() {
+		t.Fatalf("assignment host = %q, want the destination %q", got.Host, dest.instanceID())
+	}
+	if got.Worker == nil || got.Worker.AgentID == "" || got.Worker.SessionID == "" {
+		t.Fatalf("the assignment carries no acknowledged worker: %+v", got.Worker)
+	}
+	// The work ran where its project is, and nowhere else.
+	workers := dest.agentsIn(dest.rootA)
+	if len(workers) != 1 {
+		t.Fatalf("the destination holds %d workers, want 1", len(workers))
+	}
+	if workers[0].ID != got.Worker.AgentID {
+		t.Fatalf("the assignment names %s, the destination holds %s", got.Worker.AgentID, workers[0].ID)
+	}
+	if workers := origin.agentsIn(origin.rootA); len(workers) != 0 {
+		t.Fatalf("the origin started %d workers for remote work", len(workers))
+	}
+	if prompts := waitForPrompt(t, dest.agentFor(got.Worker.AgentID), 1); len(prompts) != 1 {
+		t.Fatalf("the destination's worker received %d instructions, want 1", len(prompts))
+	} else if !strings.Contains(prompts[0], "Fix the parser") {
+		t.Fatalf("the instruction that reached the worker was %q", prompts[0])
+	}
+	// A repeat is the same assignment: the destination answers its existing
+	// receipt, so no second worker appears anywhere.
+	again := origin.dispatch(task, req)
+	if len(again.Assignments) != 1 || again.Assignments[0].ID != got.ID {
+		t.Fatalf("the repeat answered %+v, want the assignment %s", again.Assignments, got.ID)
+	}
+	if again.Assignments[0].Worker == nil || *again.Assignments[0].Worker != *got.Worker {
+		t.Fatalf("the repeat answered worker %+v, want %+v", again.Assignments[0].Worker, got.Worker)
+	}
+	if workers := dest.agentsIn(dest.rootA); len(workers) != 1 {
+		t.Fatalf("a repeated dispatch left %d workers at the destination, want 1", len(workers))
+	}
+	// The origin's read is the destination's receipt: one assignment, running,
+	// with the worker that host holds.
+	list := origin.assignments(task)
+	if len(list) != 1 || list[0].State != contract.CoordinatorAssignmentRunning {
+		t.Fatalf("the origin reads %+v, want the running destination receipt", list)
+	}
+	if list[0].Worker == nil || list[0].Worker.AgentID != workers[0].ID {
+		t.Fatalf("the origin reads worker %+v, want %s", list[0].Worker, workers[0].ID)
+	}
+	if list[0].ProjectName == "" {
+		t.Fatal("the origin has no display name for the remote project")
+	}
+}
+
+// TestCoordinatorPeerAssignmentIsIdempotentAndQualified pins the destination's
+// own operation: one key, one payload, one assignment; a changed payload under
+// the same key is a conflict; and a request that names another daemon, presents
+// no credential, or names a project outside the grant is refused.
+func TestCoordinatorPeerAssignmentIsIdempotentAndQualified(t *testing.T) {
+	origin := newCoordinatorPeerFixture(t)
+	dest := newCoordinatorPeerFixture(t)
+	// The origin reaches the destination the way it reaches a host it is enrolled
+	// with, but this test posts to the destination directly: the operation is the
+	// subject, not the transport.
+	origin.reach(t, "box", dest)
+	_, token := dest.issueGrant(t, origin.instanceID(), dest.projectA, contract.CoordinatorPeerGrantRequest{CreateWorker: true})
+
+	submission := contract.CoordinatorPeerAssignment{
+		Origin:       origin.instanceID(),
+		Host:         dest.instanceID(),
+		TaskID:       "task-1",
+		AssignmentID: "asg-1",
+		ProjectID:    dest.projectA,
+		Instruction:  "Fix the parser",
+		Relationship: contract.CoordinatorAssignmentWorker,
+	}
+	first, rec := dest.submitPeer(t, submission, token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the first POST = %d %s", rec.Code, rec.Body)
+	}
+	if first.State != contract.CoordinatorAssignmentRunning || first.Worker == nil {
+		t.Fatalf("the first POST answered %s %+v, want a running worker", first.State, first.Worker)
+	}
+
+	// A duplicate POST is the same assignment: the same receipt and the same
+	// worker, and the destination holds one worker.
+	second, rec := dest.submitPeer(t, submission, token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the duplicate POST = %d %s", rec.Code, rec.Body)
+	}
+	if second.Worker == nil || second.Worker.AgentID != first.Worker.AgentID {
+		t.Fatalf("the duplicate POST answered worker %+v, want %s", second.Worker, first.Worker.AgentID)
+	}
+	if workers := dest.agentsIn(dest.rootA); len(workers) != 1 {
+		t.Fatalf("two identical POSTs left %d workers, want 1", len(workers))
+	}
+
+	// The same key with different content is a conflict, and starts nothing.
+	changed := submission
+	changed.Instruction = "Do something else entirely"
+	if _, rec := dest.submitPeer(t, changed, token); rec.Code != http.StatusConflict {
+		t.Fatalf("a changed payload = %d %s, want 409", rec.Code, rec.Body)
+	}
+	if workers := dest.agentsIn(dest.rootA); len(workers) != 1 {
+		t.Fatalf("a conflicting POST left %d workers, want 1", len(workers))
+	}
+
+	// A request that names another daemon is refused rather than served here.
+	wrongHost := submission
+	wrongHost.Host = origin.instanceID()
+	if _, rec := dest.submitPeer(t, wrongHost, token); rec.Code != http.StatusConflict {
+		t.Fatalf("a request for another daemon = %d %s, want 409", rec.Code, rec.Body)
+	}
+	// A claimed origin with no credential carries no grant.
+	if _, rec := dest.submitPeer(t, submission, ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("a request with no credential = %d %s, want 403", rec.Code, rec.Body)
+	}
+	// A project outside the grant is outside the authority, and so is another
+	// origin's credential.
+	outOfScope := submission
+	outOfScope.AssignmentID = "asg-2"
+	outOfScope.ProjectID = dest.projectB
+	if _, rec := dest.submitPeer(t, outOfScope, token); rec.Code != http.StatusForbidden {
+		t.Fatalf("a project outside the grant = %d %s, want 403", rec.Code, rec.Body)
+	}
+	otherOrigin := submission
+	otherOrigin.Origin = "0123456789abcdef0123456789abcdef"
+	otherOrigin.AssignmentID = "asg-3"
+	if _, rec := dest.submitPeer(t, otherOrigin, token); rec.Code != http.StatusForbidden {
+		t.Fatalf("another origin's claim = %d %s, want 403", rec.Code, rec.Body)
+	}
+	if workers := dest.agentsIn(dest.rootA); len(workers) != 1 {
+		t.Fatalf("the refused requests left %d workers, want 1", len(workers))
+	}
+}
+
+// TestCoordinatorPeerDeniedScopeIsRefused pins the scope rule the plan states: an
+// empty scope is host-local and never expands to an enrolled host, so a task that
+// names no destination cannot dispatch to one — and its refusal names no work at
+// the destination.
+func TestCoordinatorPeerDeniedScopeIsRefused(t *testing.T) {
+	origin := newCoordinatorPeerFixture(t)
+	dest := newCoordinatorPeerFixture(t)
+	origin.reach(t, "box", dest)
+	_, token := dest.issueGrant(t, origin.instanceID(), dest.projectA, contract.CoordinatorPeerGrantRequest{CreateWorker: true})
+	origin.recordCredential(t, dest.instanceID(), dest.projectA, token)
+
+	// A legacy task names no scope: it is host-local, and its projects are this
+	// daemon's.
+	legacy := origin.createTask("req-legacy")
+	out := origin.dispatch(legacy, contract.CoordinatorAssignRequest{
+		RequestID: "dispatch-out-of-scope",
+		Targets: []contract.CoordinatorAssignTarget{{
+			Host: dest.instanceID(), ProjectID: dest.projectA, Instruction: "Fix the parser",
+		}},
+	})
+	got := out.Assignments[0]
+	if got.State != contract.CoordinatorAssignmentFailed || got.Failure != contract.CoordinatorFailureUnknownProject {
+		t.Fatalf("an out-of-scope remote target = %s (%s/%s), want failed unknown_project", got.State, got.Failure, got.Reason)
+	}
+	if workers := dest.agentsIn(dest.rootA); len(workers) != 0 {
+		t.Fatalf("an out-of-scope target started %d workers at the destination", len(workers))
+	}
+	// The same target inside a qualified scope dispatches.
+	scoped := origin.createScopedTask("req-scoped", contract.CoordinatorScopeEntry{Host: dest.instanceID(), ProjectID: dest.projectA})
+	running := origin.dispatch(scoped, contract.CoordinatorAssignRequest{
+		RequestID: "dispatch-in-scope",
+		Targets: []contract.CoordinatorAssignTarget{{
+			Host: dest.instanceID(), ProjectID: dest.projectA, Instruction: "Fix the parser",
+		}},
+	}).Assignments[0]
+	if running.State != contract.CoordinatorAssignmentRunning {
+		t.Fatalf("an in-scope target = %s (%s/%s), want running", running.State, running.Failure, running.Reason)
+	}
+	if workers := dest.agentsIn(dest.rootA); len(workers) != 1 {
+		t.Fatalf("the destination holds %d workers, want 1", len(workers))
+	}
+}
+
+// TestCoordinatorPeerRevocationStopsDispatchAndDetailReads pins the grant's
+// revocation: once the destination's owner takes it away, no new dispatch is
+// admitted and the receipts behind it are not readable by the origin that could
+// read them a moment before.
+func TestCoordinatorPeerRevocationStopsDispatchAndDetailReads(t *testing.T) {
+	origin := newCoordinatorPeerFixture(t)
+	dest := newCoordinatorPeerFixture(t)
+	origin.reach(t, "box", dest)
+	grant, token := dest.issueGrant(t, origin.instanceID(), dest.projectA, contract.CoordinatorPeerGrantRequest{CreateWorker: true})
+	origin.recordCredential(t, dest.instanceID(), dest.projectA, token)
+
+	task := origin.createScopedTask("req-revoke", contract.CoordinatorScopeEntry{Host: dest.instanceID(), ProjectID: dest.projectA})
+	target := contract.CoordinatorAssignTarget{Host: dest.instanceID(), ProjectID: dest.projectA, Instruction: "Fix the parser"}
+	running := origin.dispatch(task, contract.CoordinatorAssignRequest{
+		RequestID: "dispatch-before-revoke", Targets: []contract.CoordinatorAssignTarget{target},
+	}).Assignments[0]
+	if running.State != contract.CoordinatorAssignmentRunning {
+		t.Fatalf("the first dispatch = %s (%s/%s), want running", running.State, running.Failure, running.Reason)
+	}
+
+	// The destination's owner revokes the grant.
+	if rec := doSocketReq(t, dest.srv, http.MethodDelete, coordinatorPeerGrantsPath+"/"+grant.ID, nil, nil); rec.Code != http.StatusOK {
+		t.Fatalf("revoke the grant: %d %s", rec.Code, rec.Body)
+	}
+
+	// A new dispatch is refused, and starts nothing.
+	next := origin.dispatch(task, contract.CoordinatorAssignRequest{
+		RequestID: "dispatch-after-revoke", Targets: []contract.CoordinatorAssignTarget{target},
+	}).Assignments[0]
+	if next.State != contract.CoordinatorAssignmentFailed || next.Failure != contract.CoordinatorFailureUnauthorized {
+		t.Fatalf("a dispatch after revocation = %s (%s/%s), want failed unauthorized", next.State, next.Failure, next.Reason)
+	}
+	if workers := dest.agentsIn(dest.rootA); len(workers) != 1 {
+		t.Fatalf("a revoked grant started a worker: the destination holds %d, want 1", len(workers))
+	}
+
+	// And the detail read behind it is refused with the credential that worked.
+	rec := doPeerReq(t, dest.srv, http.MethodGet,
+		coordinatorPeerAssignmentsPath+"/"+task.ID+"/"+running.ID, token, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("a detail read after revocation = %d %s, want 403", rec.Code, rec.Body)
+	}
+	if rec := doPeerReq(t, dest.srv, http.MethodPost,
+		coordinatorPeerAssignmentsPath+"/"+task.ID+"/"+running.ID+"/stop", token, contract.CoordinatorPeerStop{}); rec.Code != http.StatusForbidden {
+		t.Fatalf("a stop after revocation = %d %s, want 403", rec.Code, rec.Body)
+	}
+
+	// The origin forgetting the credential stops dispatch before it is sent.
+	if rec := doSocketReq(t, origin.srv, http.MethodDelete,
+		coordinatorPeerCredentialsPath+"/"+dest.instanceID()+"/"+dest.projectA, nil, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("forget the credential: %d %s", rec.Code, rec.Body)
+	}
+	unheld := origin.dispatch(task, contract.CoordinatorAssignRequest{
+		RequestID: "dispatch-without-credential", Targets: []contract.CoordinatorAssignTarget{target},
+	}).Assignments[0]
+	if unheld.State != contract.CoordinatorAssignmentFailed || unheld.Failure != contract.CoordinatorFailureUnauthorized {
+		t.Fatalf("a dispatch with no credential = %s (%s/%s), want failed unauthorized", unheld.State, unheld.Failure, unheld.Reason)
+	}
+}
+
+// TestCoordinatorPeerTwoHomesReuseOneTaskIdentity pins the review focus the plan
+// names: two daemons that reuse one task ID and one assignment ID are two
+// assignments at the destination — two receipts, two workers — and each origin
+// reads only its own.
+func TestCoordinatorPeerTwoHomesReuseOneTaskIdentity(t *testing.T) {
+	home1 := newCoordinatorPeerFixture(t)
+	home2 := newCoordinatorPeerFixture(t)
+	dest := newCoordinatorPeerFixture(t)
+	_, token1 := dest.issueGrant(t, home1.instanceID(), dest.projectA, contract.CoordinatorPeerGrantRequest{CreateWorker: true})
+	_, token2 := dest.issueGrant(t, home2.instanceID(), dest.projectA, contract.CoordinatorPeerGrantRequest{CreateWorker: true})
+
+	submission := contract.CoordinatorPeerAssignment{
+		Host:         dest.instanceID(),
+		TaskID:       "task-same",
+		AssignmentID: "asg-same",
+		ProjectID:    dest.projectA,
+		Instruction:  "Fix the parser",
+		Relationship: contract.CoordinatorAssignmentWorker,
+	}
+	firstHome := submission
+	firstHome.Origin = home1.instanceID()
+	secondHome := submission
+	secondHome.Origin = home2.instanceID()
+
+	first, rec := dest.submitPeer(t, firstHome, token1)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the first home's POST = %d %s", rec.Code, rec.Body)
+	}
+	second, rec := dest.submitPeer(t, secondHome, token2)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the second home's POST = %d %s", rec.Code, rec.Body)
+	}
+	if first.Worker == nil || second.Worker == nil {
+		t.Fatalf("one home's assignment has no worker: %+v / %+v", first.Worker, second.Worker)
+	}
+	if first.Worker.AgentID == second.Worker.AgentID {
+		t.Fatal("two homes reusing one task and assignment id share a worker")
+	}
+	if first.Origin != home1.instanceID() || second.Origin != home2.instanceID() {
+		t.Fatalf("the receipts name %q and %q", first.Origin, second.Origin)
+	}
+	if workers := dest.agentsIn(dest.rootA); len(workers) != 2 {
+		t.Fatalf("the destination holds %d workers, want one per home", len(workers))
+	}
+	// Each credential reads its own receipt from the same path.
+	for _, tc := range []struct {
+		home  *coordinatorPeerFixture
+		token string
+		want  contract.CoordinatorPeerReceipt
+	}{{home1, token1, first}, {home2, token2, second}} {
+		rec := doPeerReq(t, dest.srv, http.MethodGet, coordinatorPeerAssignmentsPath+"/task-same/asg-same", tc.token, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("read %s's receipt: %d %s", tc.home.instanceID(), rec.Code, rec.Body)
+		}
+		var got contract.CoordinatorPeerReceipt
+		decodeBody(t, rec, &got)
+		if got.Origin != tc.home.instanceID() || got.Worker == nil || got.Worker.AgentID != tc.want.Worker.AgentID {
+			t.Fatalf("%s read %+v, want its own receipt for %s", tc.home.instanceID(), got, tc.want.Worker.AgentID)
+		}
+	}
+	// And a home that stops its own assignment leaves the other's running.
+	rec = doPeerReq(t, dest.srv, http.MethodPost, coordinatorPeerAssignmentsPath+"/task-same/asg-same/stop", token1, contract.CoordinatorPeerStop{Reason: "the task stopped"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the first home's stop: %d %s", rec.Code, rec.Body)
+	}
+	var stopped contract.CoordinatorPeerReceipt
+	decodeBody(t, rec, &stopped)
+	if stopped.State != contract.CoordinatorAssignmentStopped {
+		t.Fatalf("the stopped receipt = %s (%s), want stopped", stopped.State, stopped.Reason)
+	}
+	if rec := doPeerReq(t, dest.srv, http.MethodGet, coordinatorPeerAssignmentsPath+"/task-same/asg-same", token2, nil); rec.Code != http.StatusOK {
+		t.Fatalf("the other home's receipt after a stop: %d %s", rec.Code, rec.Body)
+	} else {
+		var other contract.CoordinatorPeerReceipt
+		decodeBody(t, rec, &other)
+		if other.State != contract.CoordinatorAssignmentRunning {
+			t.Fatalf("one home's stop changed the other's assignment: %s", other.State)
+		}
+	}
+}
+
+// TestCoordinatorPeerNeedsTheDestinationsConfirmation pins the last case: a
+// destination whose grant carries no standing authority stores the assignment as
+// its own intake, starts nothing, and only its own operator's confirmation starts
+// the worker — after which the origin reads it running.
+func TestCoordinatorPeerNeedsTheDestinationsConfirmation(t *testing.T) {
+	origin := newCoordinatorPeerFixture(t)
+	dest := newCoordinatorPeerFixture(t)
+	origin.reach(t, "box", dest)
+	_, token := dest.issueGrant(t, origin.instanceID(), dest.projectA, contract.CoordinatorPeerGrantRequest{
+		CreateWorker:      true,
+		ApprovalAuthority: contract.ApprovalAuthorityNone,
+	})
+	origin.recordCredential(t, dest.instanceID(), dest.projectA, token)
+
+	task := origin.createScopedTask("req-confirm", contract.CoordinatorScopeEntry{Host: dest.instanceID(), ProjectID: dest.projectA})
+	pending := origin.dispatch(task, contract.CoordinatorAssignRequest{
+		RequestID: "dispatch-confirm",
+		Targets: []contract.CoordinatorAssignTarget{{
+			Host: dest.instanceID(), ProjectID: dest.projectA, Instruction: "Fix the parser",
+		}},
+	}).Assignments[0]
+	if pending.State != contract.CoordinatorAssignmentPending {
+		t.Fatalf("an assignment the destination must confirm = %s (%s/%s), want pending", pending.State, pending.Failure, pending.Reason)
+	}
+	if pending.IntakeID == "" || pending.Worker != nil {
+		t.Fatalf("a pending assignment carries intake %q and worker %+v", pending.IntakeID, pending.Worker)
+	}
+	if workers := dest.agentsIn(dest.rootA); len(workers) != 0 {
+		t.Fatalf("a pending assignment started %d workers", len(workers))
+	}
+	// The destination's own operator confirms it, on the destination's surface.
+	rec := doReq(t, dest.srv, http.MethodPost, "/api/pending/"+pending.IntakeID+"/approve", map[string]any{}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the destination approves: %d %s", rec.Code, rec.Body)
+	}
+	var approved contract.ApproveResult
+	decodeBody(t, rec, &approved)
+	if approved.AgentID == "" {
+		t.Fatalf("the destination's confirmation started nothing: %+v", approved)
+	}
+	// The origin's read is that outcome: running, on the destination's worker.
+	list := origin.assignments(task)
+	if len(list) != 1 || list[0].State != contract.CoordinatorAssignmentRunning {
+		t.Fatalf("after the destination confirmed, the origin reads %+v, want running", list)
+	}
+	if list[0].Worker == nil || list[0].Worker.AgentID != approved.AgentID {
+		t.Fatalf("the origin reads worker %+v, want %s", list[0].Worker, approved.AgentID)
+	}
+	if prompts := waitForPrompt(t, dest.agentFor(approved.AgentID), 1); len(prompts) != 1 {
+		t.Fatalf("the confirmed worker received %d instructions, want 1", len(prompts))
+	}
+}
+
+// TestCoordinatorPeerRoutesAreOffTheBrowserSurface pins the boundary: the peer
+// interface is the socket's own, so the network listener does not route it, the
+// browser forwarding surface refuses it, and no containerized agent's viewer may
+// call it.
+func TestCoordinatorPeerRoutesAreOffTheBrowserSurface(t *testing.T) {
+	origin := newCoordinatorPeerFixture(t)
+	dest := newCoordinatorPeerFixture(t)
+	origin.reach(t, "box", dest)
+
+	routes := []struct{ method, path string }{
+		{http.MethodPost, coordinatorPeerAssignmentsPath},
+		{http.MethodGet, coordinatorPeerAssignmentsPath + "/task/assignment"},
+		{http.MethodPost, coordinatorPeerAssignmentsPath + "/task/assignment/stop"},
+		{http.MethodGet, coordinatorPeerGrantsPath},
+		{http.MethodPost, coordinatorPeerGrantsPath},
+		{http.MethodDelete, coordinatorPeerGrantsPath + "/grant"},
+		{http.MethodGet, coordinatorPeerCredentialsPath},
+		{http.MethodPost, coordinatorPeerCredentialsPath},
+	}
+	for _, route := range routes {
+		// The network listener is the browser's surface: the route is not there.
+		if rec := doReq(t, dest.srv, route.method, route.path, nil, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("%s %s on the network listener = %d, want 404", route.method, route.path, rec.Code)
+		}
+		// A forward a browser makes through an enrolled host is refused before it
+		// is carried, so it never reaches that host's peer interface.
+		if rec := doReq(t, origin.srv, route.method, "/api/hosts/box"+route.path, nil, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("%s %s through a host forward = %d, want 404", route.method, route.path, rec.Code)
+		}
+	}
+	// A containerized agent's viewer may call only contract.ContainerViewerMethods,
+	// and a daemon-to-daemon operation is not one of them.
+	for _, method := range contract.ContainerViewerMethods {
+		if strings.Contains(method, "coordinator") || strings.Contains(method, "peer") || strings.Contains(method, "assign") {
+			t.Fatalf("a container viewer may call %q, which is a daemon-to-daemon operation", method)
+		}
+	}
+	for _, route := range routes {
+		if !coordinatorPeerPath(route.path) || !socketOnly(route.path) {
+			t.Fatalf("%s is not treated as the socket's own route", route.path)
+		}
 	}
 }

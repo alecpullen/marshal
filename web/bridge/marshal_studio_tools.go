@@ -445,21 +445,24 @@ func (s *Server) coordinatorAttention(task contract.CoordinatorTask) contract.Co
 	return out
 }
 
-// coordinatorScope is the projects one task may read: those it was bound to, or
-// every project this host registered when it named none. Both are project IDs,
-// never paths, and the list is sorted so a read is reproducible.
+// coordinatorScope is the projects one task may read, whatever daemon owns them:
+// those its qualified scope names, those it was bound to, or every project this
+// host registered when it named none. Both are project IDs, never paths, and the
+// list is sorted so a read is reproducible.
+//
+// A project on another daemon is in this list and is not readable here: the
+// attention read reports it as an unavailable source, which is what keeps a
+// disconnected destination from contributing an all-clear.
 func (s *Server) coordinatorScope(task contract.CoordinatorTask) []string {
-	if len(task.Projects) > 0 {
-		out := append([]string(nil), task.Projects...)
-		sort.Strings(out)
-		return out
-	}
-	roots := s.fleet.ws.Projects()
-	out := make([]string, 0, len(roots))
-	for _, root := range roots {
-		if id, ok := s.fleet.ws.ProjectID(root); ok {
-			out = append(out, id)
+	entries := s.coordinatorScopeEntries(task)
+	seen := make(map[string]bool, len(entries))
+	out := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if seen[entry.ProjectID] {
+			continue
 		}
+		seen[entry.ProjectID] = true
+		out = append(out, entry.ProjectID)
 	}
 	sort.Strings(out)
 	return out

@@ -129,6 +129,12 @@ type Server struct {
 	// the attention read over them (coordinator.go). It is nil on a server with
 	// no fleet state directory, and its routes then answer unavailable.
 	coordinator *coordinatorService
+	// coordinatorPeers is the daemon-to-daemon assignment interface: the grants
+	// this daemon issued, the receipts it holds for assignments an origin owns,
+	// and the credentials it holds as an origin (coordinator_peer.go). Its routes
+	// are served on the socket handler alone, so neither the network listener nor
+	// the browser forwarding surface can reach them.
+	coordinatorPeers *coordinatorPeerService
 	// projectsDir is [daemon] projects_dir, where a project the Studio makes
 	// is put by name; empty is ~/projects (newproject.go).
 	projectsDir string
@@ -235,6 +241,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // enrollment. A request a host forwards from the network crosses to a tunnel
 // socket, and these stay the owner's own operations there too (D10).
 func socketOnly(path string) bool {
+	// The daemon-to-daemon assignment interface is the owner's own: a tunnel
+	// terminates at the socket it arrives on, and a request a browser forwarded
+	// from the network is not the owner (federation plan 4, task 3).
+	if coordinatorPeerPath(path) {
+		return true
+	}
 	switch path {
 	case attachPath, pinPath, daemonRestartPath, daemonHostsPath, marshalEnrollPath:
 		return true
@@ -282,6 +294,14 @@ func (s *Server) SocketHandler() http.Handler {
 			// where the owner is the caller, never on the network listener,
 			// which answers it 404 (marshal_enrollment.go).
 			s.enrollMarshal(w, r)
+			return
+		}
+		if coordinatorPeerPath(r.URL.Path) {
+			// The daemon-to-daemon assignment interface is the socket's own:
+			// a tunnel terminates here, the network listener answers it 404,
+			// and the browser forwarding surface refuses it (coordinator_peer.go,
+			// federation plan 4, task 3).
+			s.serveCoordinatorPeer(w, r)
 			return
 		}
 		s.route(s.mux, w, r)

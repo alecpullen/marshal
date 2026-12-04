@@ -98,6 +98,29 @@ void main() {
     expect(onClaude.hashCode, isNot(onMarshal.hashCode));
   });
 
+  test('a planning thread says so, and is named by its agent', () {
+    // A planning thread is an ordinary agent (external agents plan 5): the
+    // bridge marks it, and it is called by what the agent is called.
+    final planning = threadFor(
+      'local',
+      agent(name: 'Plan the login redirect', planning: true),
+    );
+    expect(planning.planning, isTrue);
+    expect(planning.title, 'Plan the login redirect');
+    expect(planning.kind, ThreadKind.agent);
+    expect(threadFor('local', agent()).planning, isFalse);
+
+    // Two threads that differ only in that mark are two threads.
+    expect(
+      threadFor('local', agent(planning: true)),
+      isNot(threadFor('local', agent())),
+    );
+    expect(
+      threadFor('local', agent(planning: true)).hashCode,
+      isNot(threadFor('local', agent()).hashCode),
+    );
+  });
+
   test('an unnamed agent is called by its title', () {
     // What it was asked is a better row than its id: the bridge keeps the
     // first line of the spawn prompt for exactly this.

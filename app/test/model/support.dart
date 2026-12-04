@@ -25,6 +25,7 @@ AgentStatus agent({
   PendingRequest? pending,
   String? activity,
   String? externalAgent,
+  bool? planning,
   DateTime? lastActive,
 }) => AgentStatus(
   id: id,
@@ -36,6 +37,7 @@ AgentStatus agent({
   pending: pending,
   activity: activity,
   externalAgent: externalAgent,
+  planning: planning,
   updatedAt: (lastActive ?? DateTime.utc(2026, 11, 17, 4)).toIso8601String(),
 );
 

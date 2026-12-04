@@ -986,11 +986,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// focus.
   final _searchFocus = FocusNode();
 
-  /// The planning threads this screen started, by planner id (F6 decision 8).
-  /// A planner is none of the things the fleet lists, so the screen that
-  /// started it is the only one that can name its place.
-  final _planners = <String, model.ThreadRef>{};
-
   /// The plan runs this screen opened, by agent id (F6 decision 11). A run is
   /// an agent's session, so the agent id is its identity.
   final _runs = <String, model.ThreadRef>{};
@@ -1699,20 +1694,24 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           );
         }
       }
-      if (thread != null && thread.planning) {
-        final plan = widget.planningFor?.call(thread.host, thread.id);
-        if (plan != null) {
-          return _PlanningPlace(
-            key: ValueKey('planning/${thread.host}/${thread.id}'),
-            thread: thread,
-            plan: plan,
-            handoffFor: widget.handoffFor,
-            now: widget.store.now,
-            onOpenItem: (id) => navigation.go(
-              Place(PlaceKind.thread, host: thread.host, id: id),
-            ),
-          );
-        }
+      // A planner the shell no longer starts has no place of its own: the
+      // planner is removed (external agents plan 5, task 8), and `planningFor`
+      // goes with it. Until then this route stays for the planner it still
+      // names, and a planning thread — an agent that plans — is drawn by the
+      // thread place below like every other agent.
+      if (thread != null &&
+          widget.planningFor != null &&
+          !_isFleetThread(thread)) {
+        final plan = widget.planningFor!.call(thread.host, thread.id);
+        return _PlanningPlace(
+          key: ValueKey('planning/${thread.host}/${thread.id}'),
+          thread: thread,
+          plan: plan,
+          handoffFor: widget.handoffFor,
+          now: widget.store.now,
+          onOpenItem: (id) =>
+              navigation.go(Place(PlaceKind.thread, host: thread.host, id: id)),
+        );
       }
       if (thread != null &&
           factory != null &&
@@ -1784,18 +1783,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     return plannedPlace(place, nav);
   }
 
-  /// The thread a place names: a planning thread the person started, a work
-  /// item the factory reports, or an agent the fleet still lists. A work item
-  /// and a planner are looked up first, because their ids are their own
-  /// namespaces and no agent can share one.
+  /// The thread a place names: a work item the factory reports, or an agent the
+  /// fleet lists. A work item is looked up first, because its ids are their own
+  /// namespace and no agent can share one.
   model.ThreadRef? _threadRef(Place place) {
     final id = place.id;
     if (id == null) return null;
     final host = place.host;
     // A link that named no host — one written for the one-bridge Studio (F8
     // decision 2) — is answered by whichever host lists the thread. The
-    // screen's own bookkeeping is asked first: a planner or a run this screen
-    // started is not in the fleet's lists.
+    // screen's own bookkeeping is asked first: a run this screen opened is not
+    // in the fleet's lists.
     if (host != null) return _threadOn(host, id);
     for (final candidate in _namesEveryHost()) {
       final thread = _threadOn(candidate, id);
@@ -1811,8 +1809,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
   /// The thread [id] on [host], when that host lists it.
   model.ThreadRef? _threadOn(String host, String id) {
-    final planner = _planners[id];
-    if (planner != null && planner.host == host) return planner;
     final run = _runs[id];
     if (run != null && run.host == host) return run;
     final item = widget.factory?.byId(host, id);
@@ -1826,29 +1822,21 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       return model.threadOfSession(host, session.root, session.row);
     }
     for (final agent in widget.store.agents(host: host)) {
+      // A planning thread is one of the fleet's agents (external agents plan
+      // 5): it is listed, resumed and steered as every other, and its thread is
+      // this one.
       if (agent.id == id) return model.threadFor(host, agent);
     }
     return null;
   }
 
-  /// Remembers a planner a person started, so its place resolves to a planning
-  /// thread (F6 decision 8): a planner is none of the things the fleet lists,
-  /// so the screen that started it is the only one that can name it.
-  void _rememberPlanner(String host, String project, StartedPlanner planner) {
-    setState(() {
-      _planners[planner.id] = model.ThreadRef(
-        host: host,
-        id: planner.id,
-        project: planner.projectRoot.isEmpty ? project : planner.projectRoot,
-        title: 'Planning',
-        kind: model.ThreadKind.agent,
-        status: model.ThreadStatus.running,
-        headline: 'Planning in ${planner.workspaceID}',
-        lastActive: widget.store.now,
-        planning: true,
-      );
-    });
-  }
+  /// Whether the fleet itself lists [thread] as one of its agents.
+  ///
+  /// A planning thread is one of those (external agents plan 5), so it opens as
+  /// an agent's thread does. What the fleet does not list — a planner record —
+  /// keeps the planner's own place until the planner is removed.
+  bool _isFleetThread(model.ThreadRef thread) =>
+      widget.store.agents(host: thread.host).any((a) => a.id == thread.id);
 
   /// Opens the thread a pull request came from, when the fleet still lists it.
   /// Null leaves the card's button disabled rather than opening nothing.
@@ -2066,9 +2054,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
   /// One project's composer, and the place each answer opens.
   ///
-  /// A started agent and a started planner are remembered as the project's
-  /// thread, so selecting that project again resumes them; a "Work item" opens
-  /// the handoff review, which is what the new-work dialog did.
+  /// A started agent is remembered as the project's thread, so selecting that
+  /// project again resumes it; a "Work item" opens the handoff review, which is
+  /// what the new-work dialog did. A planning thread is an agent that plans
+  /// (external agents plan 5), so it opens the way a spawned agent's does.
   Widget _composer(
     String host,
     String root,
@@ -2084,10 +2073,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         ..rememberProject(host, root)
         ..rememberThread(host, root, agentId);
       navigation.go(Place(PlaceKind.thread, host: host, id: agentId));
-    },
-    onPlanned: (host, root, planner) {
-      _rememberPlanner(host, root, planner);
-      navigation.go(Place(PlaceKind.thread, host: host, id: planner.id));
     },
     onWorkItem: (host, root, prompt) =>
         unawaited(_openNewWorkItem(navigation, host, root, prompt)),
@@ -2487,16 +2472,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                 Place(PlaceKind.thread, host: targetHost, id: agentId),
               );
             },
-            onPlanned: (planner) {
-              Navigator.of(context).maybePop();
-              final targetHost = composerModel.host;
-              final targetProject =
-                  composerModel.choices['Project'] ?? project!;
-              _rememberPlanner(targetHost, targetProject, planner);
-              navigation.go(
-                Place(PlaceKind.thread, host: targetHost, id: planner.id),
-              );
-            },
             onWorkItem: (prompt) {
               Navigator.of(context).maybePop();
               final targetHost = composerModel.host;
@@ -2530,7 +2505,6 @@ class _ComposerPlace extends StatefulWidget {
     required this.project,
     required this.build,
     this.onStarted,
-    this.onPlanned,
     this.onWorkItem,
     this.onOpenProject,
   });
@@ -2540,10 +2514,9 @@ class _ComposerPlace extends StatefulWidget {
   final NewWorkModel Function(String host, String project) build;
 
   /// What Send started, on the host and project the model names *now* — the
-  /// Host and Project chips may have moved them since the place opened.
+  /// Host and Project chips may have moved them since the place opened. A
+  /// planning thread arrives here too: it is an agent that plans.
   final void Function(String host, String project, String agentId)? onStarted;
-  final void Function(String host, String project, StartedPlanner planner)?
-  onPlanned;
   final void Function(String host, String project, String prompt)? onWorkItem;
   final void Function(String host, String project)? onOpenProject;
 
@@ -2571,8 +2544,6 @@ class _ComposerPlaceState extends State<_ComposerPlace> {
     host: widget.host,
     onStarted: (agentId) =>
         widget.onStarted?.call(_model.host, _project, agentId),
-    onPlanned: (planner) =>
-        widget.onPlanned?.call(_model.host, _project, planner),
     onWorkItem: (prompt) =>
         widget.onWorkItem?.call(_model.host, _project, prompt),
   );

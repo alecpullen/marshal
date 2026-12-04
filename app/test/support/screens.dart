@@ -79,7 +79,7 @@ import 'package:marshal_app/src/model/terminal_session.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/place.dart';
-import 'package:marshal_app/src/model/planning_model.dart';
+import 'package:marshal_app/src/model/plan_snapshot.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/run_model.dart';
 import 'package:marshal_app/src/model/recipes_model.dart';
@@ -139,7 +139,6 @@ import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/factory/approve_together_sheet.dart';
 import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
 import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
-import 'package:marshal_app/src/ui/factory/planning_screen.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/thread/plan_handoff_sheet.dart';
@@ -1683,14 +1682,6 @@ final screens = <ScreenCase>[
           state: () => _workItemScreen(state: state, decisionKind: kind),
       },
     ),
-  ScreenCase(
-    name: 'planning',
-    ready: () => _planningScreen(),
-    states: {
-      for (final kind in requiredStates)
-        kind: () => _planningScreen(state: kind),
-    },
-  ),
   // The plan a planning thread hands to the factory (external agents plan 5,
   // task 7): its form, the files it may carry, a newer answer, the paths a
   // capture refused, and a review refused because the branch moved.
@@ -2564,63 +2555,6 @@ Widget _workItemScreen({StateKind? state, String decisionKind = 'question'}) =>
       profiles: const ['single', 'deep'],
     );
 
-/// A planner whose routes answer from the fixture: one journaled turn, one
-/// question waiting on a person, and one frozen snapshot.
-PlanningModel _planningModel() => PlanningModel(
-  plannerID: 'p-1',
-  events: (after) async => [
-    contract.PlannerEvent(
-      sequence: 1,
-      kind: 'planner.started',
-      data: const {'mode': 'bypassPermissions', 'workspaceId': 'w-1'},
-    ),
-    contract.PlannerEvent(
-      sequence: 2,
-      kind: 'turn.text',
-      data: const {'text': 'I read the intake path. The plan has two tasks.'},
-    ),
-    contract.PlannerEvent(
-      sequence: 3,
-      kind: 'turn.question',
-      data: const {
-        'requestId': 'req-1',
-        'method': 'session/request_question',
-        'params': {
-          'questions': [
-            {'question': 'Should the inspector dock or open as a sheet?'},
-          ],
-        },
-      },
-    ),
-  ],
-  promptPlanner: (request) async => contract.PlannerTurnReply(
-    requestID: request.requestID,
-    state: 'dispatched',
-  ),
-  cancelPlanner: () async {},
-  answerPlanner: (requestID, response) async {},
-  capture: (request) async => contract.PlannerSnapshotReply(
-    id: 'snap-1',
-    sha256: '9f2c1a55',
-    baseCommit: 'base-1',
-    artifacts: [
-      contract.PlannerSnapshotArtifact(
-        kind: 'plan',
-        content: '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
-        sha256: 'a1',
-      ),
-      contract.PlannerSnapshotArtifact(
-        kind: 'spec',
-        content: 'Ship the work item thread.',
-        sha256: 'a2',
-      ),
-    ],
-    files: const [],
-    createdAt: '2026-11-17T04:00:00Z',
-    rejected: const [],
-  ),
-);
-
 /// A plan run: two tasks, the first passed with a repair round, the second
 /// running, and a question waiting on a person.
 RunModel _runModel() => RunModel(
@@ -2682,16 +2616,6 @@ RunModel _runModel() => RunModel(
 /// The plan run, or one of its §7 states.
 Widget _runScreen({StateKind? state}) =>
     RunScreen(model: _runModel(), state: state, now: shellNow);
-
-/// The planning thread, or one of its §7 states.
-Widget _planningScreen({StateKind? state}) => PlanningScreen(
-  plan: _planningModel(),
-  title: 'Planning',
-  subtitle: 'Permissive · planning in w-1',
-  state: state,
-  now: shellNow,
-  onHandToFactory: () {},
-);
 
 /// The files the plan handoff's fixture thread changed: one edited, one new.
 const _planFiles = [
@@ -2812,19 +2736,18 @@ HandoffModel _movedBranchReview() {
         ),
       ],
     ),
-    plannerID: 'a-1',
+    agentID: 'a-1',
     create: (draft) async => throw StateError('the fixture creates nothing'),
-    handoffSnapshot: (planner, snapshotID, request) async =>
-        throw BridgeFailure(
-          409,
-          jsonEncode({
-            'error':
-                'These files were changed against c0ffee1, and main is now at '
-                'deadbee. Bring the thread up to date and freeze it again, or '
-                'hand off the plan without files.',
-            'code': 'plan_base_moved',
-          }),
-        ),
+    handoffSnapshot: (agent, snapshotID, request) async => throw BridgeFailure(
+      409,
+      jsonEncode({
+        'error':
+            'These files were changed against c0ffee1, and main is now at '
+            'deadbee. Bring the thread up to date and freeze it again, or '
+            'hand off the plan without files.',
+        'code': 'plan_base_moved',
+      }),
+    ),
   );
   // The bridge needs a check or the acknowledgement before it stores an item.
   review.setNoRequiredCIAcknowledged(true);

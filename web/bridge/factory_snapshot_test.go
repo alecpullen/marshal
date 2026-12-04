@@ -666,49 +666,6 @@ func (f *recordingFactory) CommandAuthorized(context.Context, string, FactoryCom
 	return FactoryItem{}, ErrFactoryUnavailable
 }
 
-// handoffFixture is one planner with a captured snapshot and a real journal
-// behind the handoff route. The snapshot and the handoff must name the same
-// planner, so the view a capture created is returned rather than a second one.
-func handoffFixture(t *testing.T) (*plannerTestEnv, PlannerView, PlannerSnapshotReply, *recordingFactory) {
-	t.Helper()
-	env := newPlannerTestEnv(t)
-	view, dir := snapshotWorkspace(t, env)
-	snapshotWriteFile(t, dir, "a.txt", "one\nchanged\n", 0o644)
-	reply := env.mustCapture(view.ID, PlannerSnapshotRequest{Plan: "the approved plan\n", Spec: "the approved spec\n", Paths: []string{"a.txt"}})
-	store, err := OpenFactoryStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	factory := &recordingFactory{store: store}
-	env.svc.setFactory(factory)
-	return env, view, reply, factory
-}
-
-// handoffBody is a normal factory create request for this env's project.
-func handoffBody(env *plannerTestEnv, requestID string) map[string]any {
-	return map[string]any{
-		"requestId": requestID,
-		"title":     "Add the thing",
-		"config": map[string]any{
-			"repoId":                   env.repo.ID,
-			"projectRoot":              env.root,
-			"targetBranch":             "main",
-			"native":                   true,
-			"noRequiredCiAcknowledged": true,
-		},
-	}
-}
-
-func (e *plannerTestEnv) handoff(id, snapshotID string, body any) *httptest.ResponseRecorder {
-	e.t.Helper()
-	raw, err := json.Marshal(body)
-	if err != nil {
-		e.t.Fatalf("encode handoff body: %v", err)
-	}
-	return e.do(http.MethodPost, "/api/planners/"+id+"/snapshots/"+snapshotID+"/handoff", string(raw))
-}
-
 func decodeHandoffItem(t *testing.T, w *httptest.ResponseRecorder) FactoryItem {
 	t.Helper()
 	var body struct {
@@ -718,141 +675,6 @@ func decodeHandoffItem(t *testing.T, w *httptest.ResponseRecorder) FactoryItem {
 		t.Fatalf("decode handoff item: %v (body %s)", err, w.Body.String())
 	}
 	return body.Item
-}
-
-func TestFactorySnapshotHandoffDedup(t *testing.T) {
-	env, view, reply, factory := handoffFixture(t)
-
-	first := env.handoff(view.ID, reply.ID, handoffBody(env, "handoff-1"))
-	if first.Code != http.StatusCreated {
-		t.Fatalf("handoff: status %d, body %s", first.Code, first.Body.String())
-	}
-	item := decodeHandoffItem(t, first)
-	// The draft is built from the bytes the capture froze, never from a
-	// workspace, and it carries the reviewed selection.
-	plan := snapshotArtifactOfKind(t, reply, plannerArtifactPlan)
-	spec := snapshotArtifactOfKind(t, reply, plannerArtifactSpec)
-	if item.Draft.Plan != plan.Content || item.Draft.Spec != spec.Content {
-		t.Fatalf("draft text = %q/%q, want the snapshot's artifacts %q/%q", item.Draft.Plan, item.Draft.Spec, plan.Content, spec.Content)
-	}
-	if item.Draft.EditSnapshot == nil || item.Draft.EditSnapshot.SHA256 != reply.SHA256 {
-		t.Fatalf("draft selection = %+v, want snapshot %s", item.Draft.EditSnapshot, reply.SHA256)
-	}
-	if len(item.Draft.EditSnapshot.Files) != 1 || item.Draft.EditSnapshot.Files[0].Path != "a.txt" {
-		t.Fatalf("draft selection files = %+v", item.Draft.EditSnapshot.Files)
-	}
-
-	// A replayed request ID replays the recorded draft: the store's own replay
-	// identity is what keeps a retried handoff from creating a second item.
-	// The status distinguishes a replay from a creation only for the real
-	// factory service, so this fixture accepts either.
-	second := env.handoff(view.ID, reply.ID, handoffBody(env, "handoff-1"))
-	if second.Code != http.StatusCreated && second.Code != http.StatusOK {
-		t.Fatalf("replayed handoff: status %d, body %s", second.Code, second.Body.String())
-	}
-	again := decodeHandoffItem(t, second)
-	if again.ID != item.ID {
-		t.Fatalf("a replayed handoff created a second item: %q then %q", item.ID, again.ID)
-	}
-	if got := factory.List(); len(got) != 1 {
-		t.Fatalf("the journal holds %d items, want 1", len(got))
-	}
-}
-
-func TestFactorySnapshotHandoffRejectsMismatchAndCorruption(t *testing.T) {
-	env, view, reply, factory := handoffFixture(t)
-
-	// A configuration naming another repository is a conflict, and creates
-	// nothing.
-	foreign := handoffBody(env, "handoff-foreign")
-	foreign["config"].(map[string]any)["repoId"] = "another-repo"
-	if got := env.handoff(view.ID, reply.ID, foreign); got.Code != http.StatusConflict {
-		t.Fatalf("foreign repository: status %d, body %s", got.Code, got.Body.String())
-	}
-	foreignRoot := handoffBody(env, "handoff-root")
-	foreignRoot["config"].(map[string]any)["projectRoot"] = t.TempDir()
-	if got := env.handoff(view.ID, reply.ID, foreignRoot); got.Code != http.StatusConflict {
-		t.Fatalf("foreign project: status %d, body %s", got.Code, got.Body.String())
-	}
-	// An unknown snapshot or planner is not found.
-	if got := env.handoff(view.ID, "0123456789abcdef0123456789abcdef", handoffBody(env, "handoff-unknown")); got.Code != http.StatusNotFound {
-		t.Fatalf("unknown snapshot: status %d, body %s", got.Code, got.Body.String())
-	}
-	if got := env.handoff("0123456789abcdef0123456789abcdef", reply.ID, handoffBody(env, "handoff-planner")); got.Code != http.StatusNotFound {
-		t.Fatalf("unknown planner: status %d, body %s", got.Code, got.Body.String())
-	}
-	if got := factory.List(); len(got) != 0 {
-		t.Fatalf("a refused handoff created %d items", len(got))
-	}
-
-	// A snapshot whose stored bytes no longer hash to what it recorded is
-	// corruption, reported rather than repaired, and it creates nothing.
-	file := reply.Files[0]
-	blob := filepath.Join(env.stateDir, plannerDirName, plannerBlobDirName, file.ContentSHA256)
-	if err := os.WriteFile(blob, []byte("tampered\n"), plannerFileMode); err != nil {
-		t.Fatal(err)
-	}
-	if got := env.handoff(view.ID, reply.ID, handoffBody(env, "handoff-corrupt")); got.Code != http.StatusInternalServerError {
-		t.Fatalf("corrupt snapshot: status %d, body %s", got.Code, got.Body.String())
-	}
-	if got := factory.List(); len(got) != 0 {
-		t.Fatalf("a corrupt handoff created %d items", len(got))
-	}
-}
-
-func TestFactorySnapshotNoPlannerWorkspaceNeeded(t *testing.T) {
-	ctx := context.Background()
-	env := newPlannerTestEnv(t)
-	view, dir := snapshotWorkspace(t, env)
-	snapshotWriteFile(t, dir, "a.txt", "one\nchanged\n", 0o644)
-	reply := env.mustCapture(view.ID, PlannerSnapshotRequest{Plan: "the approved plan\n", Spec: "the approved spec\n", Paths: []string{"a.txt"}})
-	base := reply.BaseCommit
-
-	// A factory checkout at the same base commit, over the bridge state
-	// directory the capture wrote its blobs into.
-	f := newSeedFixtureFromClone(t, dir, env.stateDir)
-	if got := gitText(t, f.work, "rev-parse", "HEAD"); got != base {
-		t.Fatalf("clone base = %q, want %q", got, base)
-	}
-	// The planner workspace is gone before anything is reviewed or seeded.
-	if err := os.RemoveAll(dir); err != nil {
-		t.Fatal(err)
-	}
-
-	store, err := OpenFactoryStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	env.svc.setFactory(&recordingFactory{store: store})
-	got := env.handoff(view.ID, reply.ID, handoffBody(env, "handoff-1"))
-	if got.Code != http.StatusCreated {
-		t.Fatalf("handoff without the workspace: status %d, body %s", got.Code, got.Body.String())
-	}
-	item := decodeHandoffItem(t, got)
-	plan := snapshotArtifactOfKind(t, reply, plannerArtifactPlan)
-	if item.Draft.Plan != plan.Content || item.Draft.EditSnapshot == nil {
-		t.Fatalf("draft = %+v, want the captured text %q and selection", item.Draft, plan.Content)
-	}
-	// Review still works: the record and its blobs are the durable store.
-	if review := env.getSnapshot(view.ID, reply.ID); review.Code != http.StatusOK {
-		t.Fatalf("review without the workspace: status %d, body %s", review.Code, review.Body.String())
-	}
-
-	// Seeding works from the blob store alone.
-	seedItem := f.item(item.ID, base, item.Draft.EditSnapshot)
-	worker := f.worker(item.ID)
-	head, _, err := f.g.Seed(ctx, seedItem, worker)
-	if err != nil {
-		t.Fatalf("seed without the planner workspace: %v", err)
-	}
-	a, err := os.ReadFile(filepath.Join(f.work, "a.txt"))
-	if err != nil || string(a) != "one\nchanged\n" {
-		t.Fatalf("seeded a.txt = %q, %v; want the captured bytes", a, err)
-	}
-	if paths := seedCommittedPaths(t, f.work, head); len(paths) != 3 {
-		t.Fatalf("seeded commit paths = %v, want the selection and the two documents", paths)
-	}
 }
 
 // The handoff tests below are the agent's: a planning thread freezes a plan and
@@ -1085,5 +907,134 @@ func TestACorruptSnapshotCreatesNothing(t *testing.T) {
 	}
 	if got := journal.List(); len(got) != 0 {
 		t.Fatalf("a corrupt handoff created %d items", len(got))
+	}
+}
+
+// The regression tests below came from the planner's own snapshot suite and are
+// about the selection a handoff freezes: they move with it, unchanged.
+
+// TestFactorySnapshotRejectsTamperedDigest: validation checks that a selection's
+// recorded digest describes its files, so a client cannot bind a string that
+// nothing behind it matches.
+func TestFactorySnapshotRejectsTamperedDigest(t *testing.T) {
+	snap := EditSnapshot{
+		BaseCommit: strings.Repeat("a", 40),
+		Files: []SelectedFile{{
+			Path:          "x.txt",
+			Operation:     plannerFileCreate,
+			ContentSHA256: plannerDigest([]byte("selected\n")),
+		}},
+	}
+	digest, err := plannerSnapshotDigest(snap)
+	if err != nil {
+		t.Fatalf("digest the selection: %v", err)
+	}
+	snap.SHA256 = digest
+	if err := factoryValidateSnapshot(&snap); err != nil {
+		t.Fatalf("a consistent snapshot was refused: %v", err)
+	}
+	snap.SHA256 = plannerDigest([]byte("a different selection"))
+	if err := factoryValidateSnapshot(&snap); err == nil {
+		t.Fatal("a snapshot whose digest does not describe its files was accepted")
+	}
+}
+
+// TestFactorySnapshotRejectsUnstageablePaths: a leading ':' survives "--" as
+// git pathspec magic, and a nested selection cannot be applied in any order.
+// Both are refused before a seed can fail halfway through.
+func TestFactorySnapshotRejectsUnstageablePaths(t *testing.T) {
+	cases := []struct {
+		name  string
+		files []SelectedFile
+	}{
+		{
+			name: "pathspec magic",
+			files: []SelectedFile{{
+				Path:          ":(literal)x.txt",
+				Operation:     plannerFileCreate,
+				ContentSHA256: plannerDigest([]byte("x")),
+			}},
+		},
+		{
+			name: "nested selection",
+			files: []SelectedFile{
+				{Path: "a", Operation: plannerFileCreate, ContentSHA256: plannerDigest([]byte("a"))},
+				{Path: "a/b", Operation: plannerFileCreate, ContentSHA256: plannerDigest([]byte("b"))},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := EditSnapshot{BaseCommit: strings.Repeat("a", 40), Files: tc.files}
+			digest, err := plannerSnapshotDigest(snap)
+			if err != nil {
+				t.Fatalf("digest the selection: %v", err)
+			}
+			snap.SHA256 = digest
+			if err := factoryValidateSnapshot(&snap); err == nil {
+				t.Fatalf("%s: accepted a selection a seed cannot apply", tc.name)
+			}
+		})
+	}
+}
+
+// TestFactorySeedCreateRefusesPresentFile: a create means the path did not
+// exist. Overwriting an untracked or ignored file in the checkout would lose
+// bytes the user never reviewed.
+func TestFactorySeedCreateRefusesPresentFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "x.txt")
+	const original = "do not lose this\n"
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatalf("write the present file: %v", err)
+	}
+
+	err := applySeedEdit(dir, factorySeedEdit{
+		Path:      "x.txt",
+		Operation: plannerFileCreate,
+		Content:   []byte("replacement\n"),
+	})
+	if err == nil {
+		t.Fatal("a create overwrote a file the base commit does not hold")
+	}
+	got, readErr := os.ReadFile(path)
+	if readErr != nil || string(got) != original {
+		t.Fatalf("present file = %q (%v), want it untouched", got, readErr)
+	}
+}
+
+// TestAnOldFactoryItemStillSeedsFromItsBlobs: an item approved before the
+// planner was removed still seeds. Its selection names blobs in the store the
+// planner wrote them to, and that store is unchanged: the seed reads the bytes
+// by their digest, with no capture record, no route and no worktree involved.
+func TestAnOldFactoryItemStillSeedsFromItsBlobs(t *testing.T) {
+	ctx := context.Background()
+	f := newSeedFixture(t)
+	worker := f.worker("item-old")
+
+	// The blob an old approval names, written where the planner's capture put
+	// it: the content-addressed store under the bridge's state directory.
+	content := "one\nfrom an old planner\n"
+	blob := snapshotTestBlob(t, f.stateDir, []byte(content))
+	if _, err := os.Stat(filepath.Join(f.stateDir, plannerDirName, plannerBlobDirName, blob)); err != nil {
+		t.Fatalf("the old blob is not in the store the seed reads: %v", err)
+	}
+	edit := snapshotTestEdit(t, f.base,
+		SelectedFile{Path: "a.txt", Operation: plannerFileModify,
+			BaseSHA256: plannerDigest([]byte("one\ntwo\n")), ContentSHA256: blob},
+	)
+	item := f.item("item-old", f.base, edit)
+
+	head, _, err := f.g.Seed(ctx, item, worker)
+	if err != nil {
+		t.Fatalf("seed an item approved before the planner was removed: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(f.work, "a.txt"))
+	if err != nil || string(got) != content {
+		t.Fatalf("a.txt = %q, %v; want the bytes the item's selection names", got, err)
+	}
+	want := []string{"a.txt", "docs/marshal-factory/item-old/plan.md", "docs/marshal-factory/item-old/spec.md"}
+	if paths := seedCommittedPaths(t, f.work, head); strings.Join(paths, ",") != strings.Join(want, ",") {
+		t.Fatalf("committed paths = %v, want %v", paths, want)
 	}
 }

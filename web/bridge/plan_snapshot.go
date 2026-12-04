@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -42,10 +43,6 @@ import (
 // Filename exclusions are a safety net, not secret detection: nothing here
 // claims to find every credential, which is why the review shows the selected
 // contents.
-//
-// The planner's own capture is the same store taken against a checkout's HEAD
-// instead of a worktree's base. Its routes and adapters live in
-// planner_service.go and go with it (plan 5, task 8).
 type PlanSnapshots struct {
 	fleet    *Fleet
 	stateDir string
@@ -165,9 +162,6 @@ const (
 	// user hands over as the approved plan and specification.
 	plannerSnapshotPlanLimit = 512 << 10
 	plannerSnapshotSpecLimit = 512 << 10
-	// plannerSnapshotContextLimit bounds the extra prompt text a user supplies
-	// alongside a prompt.
-	plannerSnapshotContextLimit = 64 << 10
 	// plannerSnapshotFileLimit, plannerSnapshotTotalLimit and
 	// plannerSnapshotFileCount bound one capture.
 	plannerSnapshotFileLimit  = 1 << 20
@@ -294,12 +288,11 @@ func plannerDigest(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// planSnapshotOwner is whose snapshot a record is: a planning thread's, or —
-// until the planner is removed — a planner's. A record names exactly one, and
-// only its owner can read it.
+// planSnapshotOwner is whose snapshot a record is: the planning thread that
+// froze it. A record names exactly one thread, and only that thread can read
+// it.
 type planSnapshotOwner struct {
 	agentID     string
-	plannerID   string
 	projectRoot string
 }
 
@@ -583,7 +576,6 @@ func (s *PlanSnapshots) capture(ctx context.Context, owner planSnapshotOwner, di
 	snapshot := plannerSnapshotRecord{
 		ID:           snapshotID,
 		AgentID:      owner.agentID,
-		PlannerID:    owner.plannerID,
 		ProjectRoot:  owner.projectRoot,
 		EditSnapshot: edit,
 		Artifacts:    artifacts,
@@ -1068,20 +1060,6 @@ func (s *PlanSnapshots) readSnapshot(agentID, snapshotID string) (plannerSnapsho
 	return snapshot, nil
 }
 
-// readPlannerSnapshot loads one snapshot a planner captured. The planner is
-// removed in plan 5's last task; until then its own review and handoff read
-// what it froze, and nothing an agent captured is the planner's.
-func (s *PlanSnapshots) readPlannerSnapshot(plannerID, snapshotID string) (plannerSnapshotRecord, error) {
-	snapshot, err := s.readRecord(snapshotID)
-	if err != nil {
-		return plannerSnapshotRecord{}, err
-	}
-	if snapshot.PlannerID == "" || snapshot.PlannerID != plannerID {
-		return plannerSnapshotRecord{}, fmt.Errorf("%w: snapshot %s", errPlannerNotFound, snapshotID)
-	}
-	return snapshot, nil
-}
-
 // readRecord loads one snapshot record by ID, before its owner is checked.
 func (s *PlanSnapshots) readRecord(snapshotID string) (plannerSnapshotRecord, error) {
 	target, err := s.snapshotPath(snapshotID)
@@ -1268,7 +1246,7 @@ func (s *PlanSnapshots) handleCreateSnapshot(w http.ResponseWriter, r *http.Requ
 	}
 	reply, err := s.Create(r.Context(), r.PathValue("id"), body)
 	if err != nil {
-		writePlannerError(w, err)
+		writePlanSnapshotError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, reply)
@@ -1277,7 +1255,7 @@ func (s *PlanSnapshots) handleCreateSnapshot(w http.ResponseWriter, r *http.Requ
 func (s *PlanSnapshots) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 	view, err := s.Get(r.PathValue("id"), r.PathValue("snapshotId"))
 	if err != nil {
-		writePlannerError(w, err)
+		writePlanSnapshotError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, view)
@@ -1309,12 +1287,11 @@ func (s *PlanSnapshots) handleHandoff(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, map[string]any{"item": item})
 }
 
-// writePlanHandoffError reports a handoff failure. writeHandoffError's mapping
-// is kept and one refusal is added to it: the files were changed against a
-// commit the target branch has moved past, which is a conflict the caller
-// resolves by freezing the thread again or by handing off the plan without
-// files. The code is what lets the sheet offer the second without parsing the
-// words.
+// writePlanHandoffError reports a handoff failure. One refusal is added to the
+// capture's own mapping: the files were changed against a commit the target
+// branch has moved past, which is a conflict the caller resolves by freezing
+// the thread again or by handing off the plan without files. The code is what
+// lets the sheet offer the second without parsing the words.
 func writePlanHandoffError(w http.ResponseWriter, err error) {
 	if errors.Is(err, errPlanBaseMoved) {
 		writeJSON(w, http.StatusConflict, map[string]string{
@@ -1323,152 +1300,106 @@ func writePlanHandoffError(w http.ResponseWriter, err error) {
 		})
 		return
 	}
-	writeHandoffError(w, err)
-}
-
-// The planner's own capture, until the planner is removed (plan 5, task 8).
-//
-// A planner names a workspace and its files are compared against that
-// workspace's HEAD; an agent names a worktree and its files are compared
-// against the commit the worktree started from. The store, the blob layout,
-// the review and the handoff are the same, so the planner is an adapter over
-// PlanSnapshots and nothing more. Everything below goes with planner_service.go.
-
-// planSnapshotTextProblem refuses documents over the bounds a capture holds.
-// It is the cheap half of a capture, so a caller can refuse a request before
-// it resolves a workspace or a worktree.
-func planSnapshotTextProblem(req PlannerSnapshotRequest) error {
-	if len(req.Plan) > plannerSnapshotPlanLimit {
-		return fmt.Errorf("%w: plan exceeds %d bytes", errPlannerInvalid, plannerSnapshotPlanLimit)
-	}
-	if len(req.Spec) > plannerSnapshotSpecLimit {
-		return fmt.Errorf("%w: spec exceeds %d bytes", errPlannerInvalid, plannerSnapshotSpecLimit)
-	}
-	return nil
-}
-
-// plannerGitHead resolves the base commit a planner's capture is taken
-// against: its workspace's HEAD, read through the bridge's git runner. Capture
-// never moves it.
-func plannerGitHead(fleet *Fleet) func(ctx context.Context, dir string) (string, error) {
-	return func(ctx context.Context, dir string) (string, error) {
-		if fleet == nil || fleet.git == nil {
-			return "", fmt.Errorf("%w: git is not available in this bridge", errPlannerUnavailable)
-		}
-		out, err := fleet.git.runCtx(ctx, dir, Credential{}, "rev-parse", "HEAD")
-		if err != nil {
-			return "", fmt.Errorf("%w: %v", errPlannerUnavailable, err)
-		}
-		commit := strings.TrimSpace(string(out))
-		if !plannerCommitPattern.MatchString(commit) {
-			return "", fmt.Errorf("%w: the planner workspace's HEAD is not a commit id", errPlannerUnavailable)
-		}
-		return commit, nil
+	switch {
+	case errors.Is(err, errPlannerNotFound), errors.Is(err, errPlannerInvalid),
+		errors.Is(err, errPlannerUnavailable), errors.Is(err, errPlannerSnapshotCorrupt),
+		errors.Is(err, errPlannerFileChanged), errors.Is(err, errPlannerHandoffMismatch):
+		writePlanSnapshotError(w, err)
+	default:
+		// Anything the factory's create path refuses is reported exactly as
+		// POST /api/factory/items reports it, because that is the path that ran.
+		factoryWriteError(w, err, "", 0)
 	}
 }
 
-// planSnapshots is the shared capture over this service's own seams, so a
-// planner drives exactly the store an agent's route drives.
-func (svc *PlannerService) planSnapshots() *PlanSnapshots {
-	plans := newPlanSnapshots(svc.fleet, svc.stateDir)
-	plans.readFile = svc.readFile
-	plans.gitBaseFile = svc.gitBaseFile
-	plans.gitIgnored = svc.gitIgnored
-	plans.beforeBlobWrite = svc.beforeBlobWrite
-	plans.now = svc.now
-	return plans
+// writePlanSnapshotError maps a capture's refusal onto the statuses a client
+// branches on: the caller's mistake (400), a thread or snapshot that does not
+// exist (404), a state the caller must resolve (409), and a bridge that cannot
+// serve the request here (500).
+func writePlanSnapshotError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errPlannerNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+	case errors.Is(err, errPlannerInvalid):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	case errors.Is(err, errPlannerFileChanged), errors.Is(err, errPlannerHandoffMismatch):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	case errors.Is(err, errPlannerUnavailable), errors.Is(err, errPlannerSnapshotCorrupt):
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	default:
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+	}
 }
 
-// plannerRecord resolves a planner ID to its record, preferring the live
-// instance's fresher copy. It is the identity the planner's own snapshot
-// routes start from: a snapshot belongs to a planner this bridge knows.
-func (svc *PlannerService) plannerRecord(id string) (PlannerRecord, error) {
-	if inst, ok := svc.live(id); ok {
-		return inst.snapshot(), nil
-	}
-	rec, err := svc.store.read(id)
-	if err != nil {
-		if errors.Is(err, errPlannerInvalid) {
-			return PlannerRecord{}, fmt.Errorf("%w: %s", errPlannerNotFound, id)
-		}
-		return PlannerRecord{}, err
-	}
-	return rec, nil
+// The snapshot store's own refusals. A capture answers the caller's mistake
+// (invalid), a thread or snapshot it does not hold (not found), a bridge that
+// cannot read what it needs (unavailable), and a selection that does not
+// belong to the project and repository it names (handoff mismatch).
+var (
+	errPlannerInvalid         = errors.New("invalid plan request")
+	errPlannerNotFound        = errors.New("unknown planning thread")
+	errPlannerUnavailable     = errors.New("plan capture unavailable")
+	errPlannerHandoffMismatch = errors.New("snapshot does not belong to the named project and repository")
+)
+
+// The store's file and directory modes, the directory it lives in, and the
+// shape of the ids it mints. Snapshot bytes are the evidence a review is held
+// to, so they are private to the user who runs the bridge, and a record is
+// never a path a request can name.
+const (
+	// plannerDirName is the subdirectory of the state directory that holds the
+	// snapshot records and their content-addressed blobs. It keeps the name the
+	// planner gave it (plan 5, task 8): the bytes under it are the same bytes,
+	// and an old factory item still seeds from them.
+	plannerDirName = "planners"
+	// plannerIDLength is 16 random bytes in lowercase hex.
+	plannerIDLength = 32
+	// plannerFileMode and plannerDirMode keep plan state private to the user
+	// who runs the bridge.
+	plannerFileMode = 0o600
+	plannerDirMode  = 0o700
+)
+
+// plannerIDPattern is the only shape a snapshot ID may take. A caller-supplied
+// ID is checked against it before it can become a path component, so no request
+// can name a file outside the snapshot directory.
+var plannerIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// validPlannerID reports whether id is an ID this bridge could have minted.
+func validPlannerID(id string) bool {
+	return len(id) == plannerIDLength && plannerIDPattern.MatchString(id)
 }
 
-func (svc *PlannerService) snapshotHead(ctx context.Context, dir string) (string, error) {
-	if svc.gitHead == nil {
-		return "", fmt.Errorf("%w: git is not available in this bridge", errPlannerUnavailable)
+// newPlannerID mints one snapshot ID: 16 bytes from crypto/rand in lowercase
+// hex. IDs are never derived from a caller's input.
+func newPlannerID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate snapshot id: %w", err)
 	}
-	return svc.gitHead(ctx, dir)
+	return hex.EncodeToString(b[:]), nil
 }
 
-// CreateSnapshot freezes the plan and spec text and the selected files of a
-// planner's workspace. It is the planner's own route, kept until the planner
-// is removed: an agent's plan is frozen by PlanSnapshots.Create.
-func (svc *PlannerService) CreateSnapshot(ctx context.Context, id string, req PlannerSnapshotRequest) (PlannerSnapshotReply, error) {
-	if err := planSnapshotTextProblem(req); err != nil {
-		return PlannerSnapshotReply{}, err
-	}
-	rec, err := svc.plannerRecord(id)
-	if err != nil {
-		return PlannerSnapshotReply{}, err
-	}
-	dir := workspaceDirFor(svc.stateDir, rec.WorkspaceID)
-	if info, statErr := os.Stat(dir); statErr != nil || !info.IsDir() {
-		return PlannerSnapshotReply{}, fmt.Errorf("%w: the planner's workspace is not available", errPlannerUnavailable)
-	}
-	base, err := svc.snapshotHead(ctx, dir)
-	if err != nil {
-		return PlannerSnapshotReply{}, err
-	}
-	return svc.planSnapshots().capture(ctx, planSnapshotOwner{plannerID: rec.ID, projectRoot: rec.ProjectRoot}, dir, base, req)
-}
+// The snapshot's wire shapes, declared in contract/plansnapshot.go and aliased
+// here so the capture, the review and the handoff read them by their own names.
+// EditSnapshot and SelectedFile stay in contract/factory.go: the factory's
+// approval carries the same hashed selection a review shows.
+type (
+	// PlannerSnapshotArtifact is one piece of text a snapshot froze.
+	PlannerSnapshotArtifact = contract.PlannerSnapshotArtifact
+	// PlannerSnapshotRequest is the capture's request body.
+	PlannerSnapshotRequest = contract.PlannerSnapshotRequest
+	// PlannerRejection names one path a capture refused and why.
+	PlannerRejection = contract.PlannerRejection
+	// PlannerSnapshotFile is one captured file as a review reports it.
+	PlannerSnapshotFile = contract.PlannerSnapshotFile
+	// PlannerSnapshotView is a snapshot as the routes report it.
+	PlannerSnapshotView = contract.PlannerSnapshotView
+	// PlannerSnapshotReply is what a capture answers.
+	PlannerSnapshotReply = contract.PlannerSnapshotReply
 
-// Snapshot answers one captured planner handoff for review.
-func (svc *PlannerService) Snapshot(id, snapshotID string) (PlannerSnapshotView, error) {
-	plans := svc.planSnapshots()
-	snapshot, err := plans.readPlannerSnapshot(id, snapshotID)
-	if err != nil {
-		return PlannerSnapshotView{}, err
-	}
-	if err := plans.verifySnapshot(snapshot); err != nil {
-		return PlannerSnapshotView{}, err
-	}
-	return plannerSnapshotView(snapshot), nil
-}
-
-// readSnapshot is one captured planner handoff, as the handoff route reads it.
-func (svc *PlannerService) readSnapshot(plannerID, snapshotID string) (plannerSnapshotRecord, error) {
-	return svc.planSnapshots().readPlannerSnapshot(plannerID, snapshotID)
-}
-
-// verifySnapshot holds a planner's stored snapshot to its own hashes.
-func (svc *PlannerService) verifySnapshot(snapshot plannerSnapshotRecord) error {
-	return svc.planSnapshots().verifySnapshot(snapshot)
-}
-
-// handleCreateSnapshot freezes one planner handoff. The request context is
-// passed on: a capture abandoned by the caller stops rather than finishing
-// unseen.
-func (svc *PlannerService) handleCreateSnapshot(w http.ResponseWriter, r *http.Request) {
-	var body PlannerSnapshotRequest
-	if !decodeJSON(w, r, &body) {
-		return
-	}
-	reply, err := svc.CreateSnapshot(r.Context(), r.PathValue("id"), body)
-	if err != nil {
-		writePlannerError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, reply)
-}
-
-func (svc *PlannerService) handleSnapshot(w http.ResponseWriter, r *http.Request) {
-	view, err := svc.Snapshot(r.PathValue("id"), r.PathValue("snapshotId"))
-	if err != nil {
-		writePlannerError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, view)
-}
+	// EditSnapshot is the hashed core of a captured selection.
+	EditSnapshot = contract.EditSnapshot
+	// SelectedFile is one repository-relative file a snapshot captured.
+	SelectedFile = contract.SelectedFile
+)

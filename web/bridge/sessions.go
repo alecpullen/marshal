@@ -44,7 +44,7 @@ type ResolvedSession struct {
 }
 
 // ErrSessionOwned refuses a session the bridge owns (P7 D5).
-type ErrSessionOwned struct{ Owner string } // "agent <name>", "the control agent", "planner <id>"
+type ErrSessionOwned struct{ Owner string } // "agent <name>", "the control agent"
 
 func (e ErrSessionOwned) Error() string { return "bridge: session belongs to " + e.Owner }
 
@@ -90,8 +90,8 @@ func (f *Fleet) OpenSession(ctx context.Context, id string) (ResolvedSession, er
 		return ResolvedSession{}, err
 	}
 	// The bridge's own sessions are never reopened: an agent's session is its
-	// child's to address, the control agent's sessions are the Studio's, and a
-	// planner's session belongs to the planner (P7 D5).
+	// child's to address, and the control agent's sessions are the Studio's
+	// (P7 D5).
 	if owner, ok := f.ownedSessions()[id]; ok {
 		return ResolvedSession{}, ErrSessionOwned{Owner: owner}
 	}
@@ -162,14 +162,6 @@ func (f *Fleet) ownedSessions() map[string]string {
 			}
 		}
 		c.mu.Unlock()
-	}
-	if f.planners != nil {
-		for sessionID, plannerID := range f.planners.sessionIDs() {
-			if sessionID == "" {
-				continue
-			}
-			out[sessionID] = "planner " + plannerID
-		}
 	}
 	return out
 }

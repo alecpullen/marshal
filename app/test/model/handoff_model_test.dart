@@ -96,9 +96,9 @@ HandoffModel _handoff({
   String spec = 'Ship the work item thread.',
   Future<FactoryItem> Function(FactoryCreate draft)? create,
   PlanSnapshot? snapshot,
-  String? plannerID,
+  String? agentID,
   Future<FactoryItem> Function(
-    String plannerID,
+    String agentID,
     String snapshotID,
     FactoryCreate request,
   )?
@@ -113,7 +113,7 @@ HandoffModel _handoff({
     spec: spec,
     choices: choices,
     reviewedSnapshot: snapshot,
-    plannerID: plannerID,
+    agentID: agentID,
     handoffSnapshot: handoffSnapshot,
     create: (draft) async {
       drafts.add(draft);
@@ -931,9 +931,9 @@ void main() {
       plan: '## Task 1\nThe editable copy.\n',
       spec: 'The editable specification.',
       snapshot: _snapshot,
-      plannerID: 'planner-7',
-      handoffSnapshot: (plannerID, snapshotID, request) async {
-        handed.add((plannerID, snapshotID, request));
+      agentID: 'planner-7',
+      handoffSnapshot: (agentID, snapshotID, request) async {
+        handed.add((agentID, snapshotID, request));
         return _item('item-frozen', request);
       },
     );
@@ -973,7 +973,7 @@ void main() {
     final model = _handoff(
       created: created,
       defaults: _approvable(),
-      handoffSnapshot: (plannerID, snapshotID, request) async {
+      handoffSnapshot: (agentID, snapshotID, request) async {
         handed.add(request);
         return _item('item-frozen', request);
       },

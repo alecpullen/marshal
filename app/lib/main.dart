@@ -41,7 +41,6 @@ import 'src/model/new_work_model.dart';
 import 'src/model/per_host.dart';
 import 'src/model/place_host.dart' show placeHost;
 import 'src/model/plan_handoff_model.dart';
-import 'src/model/planning_model.dart';
 import 'src/model/project_model.dart';
 import 'src/model/pulls_model.dart';
 import 'src/model/pulls_store.dart';
@@ -324,25 +323,6 @@ Future<void> main() async {
               },
             );
           },
-          // A planning thread reads its planner's journal on the client that
-          // reaches its host, and captures the plan for review (F6 decision 8).
-          planningFor: (host, plannerID) {
-            final client = hosts.hosts
-                .firstWhere((owner) => owner.name == host)
-                .client;
-            return PlanningModel(
-              plannerID: plannerID,
-              events: (after) => client.plannerEvents(plannerID, after: after),
-              promptPlanner: (request) =>
-                  client.promptPlanner(plannerID, request),
-              cancelPlanner: () => client.cancelPlanner(plannerID),
-              answerPlanner: (requestID, response) =>
-                  client.answerPlanner(plannerID, requestID, response),
-              capture: (request) =>
-                  client.createPlannerSnapshot(plannerID, request),
-              read: () => client.planner(plannerID),
-            );
-          },
           // The handoff review of a plan (F6 decision 8): what it inherits is
           // the project's factory defaults, read from the project's settings —
           // the document the project page edits — when the person hands the
@@ -358,7 +338,7 @@ Future<void> main() async {
           // bytes and verified hashes are what the item is built from. The
           // new-work dialog passes no capture and keeps the create route.
           handoffFor:
-              (host, project, title, plan, spec, {plannerID, snapshot}) async {
+              (host, project, title, plan, spec, {agentID, snapshot}) async {
                 final client = hosts.hosts
                     .firstWhere((owner) => owner.name == host)
                     .client;
@@ -413,9 +393,9 @@ Future<void> main() async {
                       client.factorySettingsVersion(root),
                   create: (draft) => factory.create(host, draft),
                   reviewedSnapshot: snapshot,
-                  plannerID: plannerID,
-                  handoffSnapshot: (planner, snapshotID, request) =>
-                      factory.handoff(host, planner, snapshotID, request),
+                  agentID: agentID,
+                  handoffSnapshot: (agent, snapshotID, request) =>
+                      factory.handoff(host, agent, snapshotID, request),
                 );
               },
           // A planning thread's plan handoff (external agents plan 5, task 7):

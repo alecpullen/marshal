@@ -28,31 +28,6 @@ import (
 // An agent's capture is taken from a real `git worktree` of its project, so the
 // base commit, its contents and the repository's ignore rules are git's own
 // answers rather than a fake this test invented.
-//
-// The planner's own capture — the fixtures below that take a *plannerTestEnv —
-// is still served until the planner is removed, and those helpers are shared
-// with its handoff tests.
-
-// snapshotWorkspace creates a planner whose workspace is a real checkout with
-// one commit, so the base commit, its contents and the repository's ignore
-// rules are git's own answers rather than a fake this test invented.
-func snapshotWorkspace(t *testing.T, env *plannerTestEnv) (PlannerView, string) {
-	t.Helper()
-	if env.fleet.git == nil {
-		t.Skip("git is not installed")
-	}
-	view := env.mustCreate(nil)
-	dir := workspaceDirFor(env.stateDir, view.WorkspaceID)
-	mustGit(t, dir, "init", "--initial-branch=main")
-	mustGit(t, dir, "config", "user.email", "test@example.com")
-	mustGit(t, dir, "config", "user.name", "Test")
-	snapshotWriteFile(t, dir, "a.txt", "one\ntwo\n", 0o644)
-	snapshotWriteFile(t, dir, "sub/b.txt", "bee\n", 0o644)
-	snapshotWriteFile(t, dir, ".gitignore", "*.log\nbuild/\n", 0o644)
-	mustGit(t, dir, "add", "-A")
-	mustGit(t, dir, "commit", "-m", "base")
-	return view, dir
-}
 
 func snapshotWriteFile(t *testing.T, dir, rel, content string, mode os.FileMode) {
 	t.Helper()
@@ -79,15 +54,6 @@ func snapshotGitOut(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func (e *plannerTestEnv) captureSnapshot(id string, req PlannerSnapshotRequest) *httptest.ResponseRecorder {
-	e.t.Helper()
-	raw, err := json.Marshal(req)
-	if err != nil {
-		e.t.Fatalf("encode snapshot body: %v", err)
-	}
-	return e.do(http.MethodPost, "/api/planners/"+id+"/snapshots", string(raw))
-}
-
 func decodeSnapshotReply(t *testing.T, w *httptest.ResponseRecorder) PlannerSnapshotReply {
 	t.Helper()
 	if w.Code != http.StatusCreated {
@@ -98,16 +64,6 @@ func decodeSnapshotReply(t *testing.T, w *httptest.ResponseRecorder) PlannerSnap
 		t.Fatalf("decode snapshot reply: %v (body %s)", err, w.Body.String())
 	}
 	return reply
-}
-
-func (e *plannerTestEnv) mustCapture(id string, req PlannerSnapshotRequest) PlannerSnapshotReply {
-	e.t.Helper()
-	return decodeSnapshotReply(e.t, e.captureSnapshot(id, req))
-}
-
-func (e *plannerTestEnv) getSnapshot(id, snapshotID string) *httptest.ResponseRecorder {
-	e.t.Helper()
-	return e.do(http.MethodGet, "/api/planners/"+id+"/snapshots/"+snapshotID, "")
 }
 
 // snapshotBlobs lists the content-addressed store, so a test can prove that a
@@ -887,6 +843,71 @@ func TestAPlanCaptureOutlivesItsWorktree(t *testing.T) {
 	}
 	if reread.BaseCommit != reply.BaseCommit || reread.SHA256 != reply.SHA256 {
 		t.Errorf("the snapshot's identity changed: %+v", reread)
+	}
+}
+
+// TestAPlanCaptureEmptyFileIsReviewable: a captured 0-byte file is recorded
+// with the digest of no bytes and its (empty) blob is written, so a review of
+// it answers 200 rather than "snapshot corrupt".
+func TestAPlanCaptureEmptyFileIsReviewable(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+	snapshotWriteFile(t, env.dir, ".gitkeep", "", 0o644)
+
+	reply := env.mustCapture(PlannerSnapshotRequest{Plan: "the plan", Paths: []string{".gitkeep"}})
+	if len(reply.Files) != 1 {
+		t.Fatalf("captured %d files, want the empty one: %+v", len(reply.Files), reply)
+	}
+	if reply.Files[0].ContentSHA256 != plannerDigest(nil) {
+		t.Fatalf("content digest = %q, want the digest of no bytes", reply.Files[0].ContentSHA256)
+	}
+	if w := env.getSnapshot(env.agent.ID, reply.ID); w.Code != http.StatusOK {
+		t.Fatalf("review after capture: status %d, body %s", w.Code, w.Body.String())
+	}
+}
+
+// TestAPlanCaptureTrailingNewlineIsADifference: a modify that only adds or
+// removes the final newline is a difference, not context: the reviewer must be
+// told the bytes differ.
+func TestAPlanCaptureTrailingNewlineIsADifference(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+	// The base commit holds "one\ntwo\n"; this removes only the final newline.
+	snapshotWriteFile(t, env.dir, "a.txt", "one\ntwo", 0o644)
+
+	reply := env.mustCapture(PlannerSnapshotRequest{Plan: "the plan", Paths: []string{"a.txt"}})
+	if len(reply.Files) != 1 {
+		t.Fatalf("captured %d files, want 1", len(reply.Files))
+	}
+	diff := reply.Files[0].Diff
+	if !strings.Contains(diff, "-two") || !strings.Contains(diff, "+two") {
+		t.Fatalf("diff has no removed/added line for the final newline:\n%s", diff)
+	}
+	if !strings.Contains(diff, "No newline at end of file") {
+		t.Fatalf("diff does not mark the missing final newline:\n%s", diff)
+	}
+}
+
+// TestAPlanCaptureRefusesSymlinkedDirectory: confinement checks every existing
+// component, so a path through a directory symlink reads nothing outside the
+// worktree.
+func TestAPlanCaptureRefusesSymlinkedDirectory(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "hosts"), []byte("not the user's file\n"), 0o600); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+	if err := os.Symlink(outside, filepath.Join(env.dir, "outside")); err != nil {
+		t.Skipf("symlinks are not available here: %v", err)
+	}
+
+	reply := env.mustCapture(PlannerSnapshotRequest{
+		Plan:  "the plan",
+		Paths: []string{"outside/hosts"},
+	})
+	if len(reply.Files) != 0 {
+		t.Fatalf("captured a file through a directory symlink: %+v", reply.Files)
+	}
+	if len(reply.Rejected) != 1 || reply.Rejected[0].Reason != "symlink" {
+		t.Fatalf("rejections = %+v, want one symlink refusal", reply.Rejected)
 	}
 }
 

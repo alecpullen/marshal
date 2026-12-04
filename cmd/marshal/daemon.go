@@ -185,7 +185,7 @@ func runDaemon(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return err
 	}
 	if len(args) == 0 {
-		return errors.New("marshal daemon: a subcommand is required (install|start|stop|status|restart|pin|unpin|spawn|uninstall)")
+		return errors.New("marshal daemon: a subcommand is required (install|start|stop|status|check|restart|pin|unpin|spawn|uninstall)")
 	}
 	sub, rest := args[0], args[1:]
 	home, err := daemonHome()
@@ -199,6 +199,8 @@ func runDaemon(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return runDaemonService(ctx, inst, home, sub, rest, stdout, stderr)
 	case "status":
 		return runDaemonStatus(ctx, inst, home, rest, stdout, stderr)
+	case "check":
+		return runDaemonCheck(ctx, inst, home, rest, stdout, stderr)
 	case "restart":
 		return runDaemonRestart(ctx, inst, home, rest, stdout, stderr)
 	case "pin":
@@ -1059,6 +1061,7 @@ func runDaemonStatus(ctx context.Context, inst daemon.Instance, home string, arg
 	fs := flag.NewFlagSet("daemon status", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "write the status as one JSON document")
+	withChecks := fs.Bool("checks", false, "include the server setup checks in the document")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -1097,6 +1100,13 @@ func runDaemonStatus(ctx context.Context, inst daemon.Instance, home string, arg
 			if linger, err := m.Linger(ctx); err == nil {
 				status.Linger = linger
 			}
+		}
+		if *withChecks {
+			report, err := daemonCheckReport(ctx, inst, home)
+			if err != nil {
+				return fmt.Errorf("marshal daemon status: %w", err)
+			}
+			status.Checks = report.Checks
 		}
 		return json.NewEncoder(stdout).Encode(status)
 	}

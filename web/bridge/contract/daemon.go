@@ -44,7 +44,65 @@ type DaemonInfo struct {
 	// restarted with work retained — so a client must not read its absence
 	// as "nothing is recovering".
 	Recovery *DaemonRecovery `json:"recovery,omitempty"`
+	// Checks is this host's server setup report: one entry per check, each a
+	// sanitized fact and the operator's next step (plan 6 task 2). It is
+	// present only where the daemon advertises CapabilityServerChecks, so a
+	// client shows the surface only where the daemon fills it, and it holds
+	// no secret of any kind.
+	Checks []DaemonCheck `json:"checks,omitempty"`
 }
+
+// DaemonCheck is one server setup check as GET /api/daemon reports it. The
+// checks are the ones a host must pass before a browser on another device can
+// use it, reported separately because they are set up in different places: the
+// service manager, the config, the proxy, the tunnel, the credential store.
+//
+// Everything in it is sanitized: no token, key, password or authorization code
+// appears in any field, and a check about credentials says only whether a
+// store could be opened and whether it holds something.
+type DaemonCheck struct {
+	// ID is the check's stable identifier, one of the CheckID constants.
+	ID string `json:"id"`
+	// Label is the check's subject, short enough for a row.
+	Label string `json:"label"`
+	// Status is how it stands: CheckStatusOK, CheckStatusWarn,
+	// CheckStatusFail, CheckStatusUnknown or CheckStatusUnverified.
+	Status string `json:"status"`
+	// Detail is what was found, in the operator's terms.
+	Detail string `json:"detail"`
+	// Remedy is the one thing the operator does next; empty when Status is ok.
+	Remedy string `json:"remedy,omitempty"`
+	// Browser is true when only an external browser can prove the check: a
+	// request through the operator's proxy, from a device that is not this
+	// host, is what makes it a proof. A host-side answer for such a check is
+	// evidence, never the proof, and a client that shows the check must say
+	// so.
+	Browser bool `json:"browser,omitempty"`
+}
+
+// The states a DaemonCheck reports. CheckStatusUnverified is deliberately not
+// CheckStatusUnknown: unknown means this host could not tell, while unverified
+// means only something outside this host — a browser through the proxy, or a
+// cold boot — can prove it, and the check names what would.
+const (
+	CheckStatusOK         = "ok"
+	CheckStatusWarn       = "warn"
+	CheckStatusFail       = "fail"
+	CheckStatusUnknown    = "unknown"
+	CheckStatusUnverified = "unverified"
+)
+
+// The server setup checks a host reports, one per runbook line.
+const (
+	CheckIDService    = "service"    // service identity and boot policy
+	CheckIDListener   = "listener"   // the web listener, and the socket's ownership
+	CheckIDOrigin     = "origin"     // the public Studio origin the listener answers to
+	CheckIDProxyLogin = "proxyLogin" // the proxy's login, proved from another device
+	CheckIDStream     = "stream"     // the API's event stream and its heartbeat
+	CheckIDPreview    = "preview"    // an independent preview origin
+	CheckIDSSH        = "ssh"        // this daemon's remote SSH readiness
+	CheckIDProvider   = "provider"   // provider readiness, and the credential store
+)
 
 // DaemonRecovery is the fleet's start-up recovery as GET /api/daemon reports
 // it: the capacity the daemon admits agent work with, and how much retained
@@ -138,6 +196,10 @@ const (
 	// Recovery and DaemonInfo.Recovery — so a client shows the recovery
 	// surfaces only where the daemon it is talking to can fill them.
 	CapabilityRecoveryStatus = "recoveryStatus"
+	// CapabilityServerChecks is advertised by a daemon that reports its server
+	// setup checks — DaemonInfo.Checks — so the Studio shows the setup surface
+	// only where the daemon fills it (plan 6 task 2).
+	CapabilityServerChecks = "serverChecks"
 )
 
 // HostIdentity is what this daemon knows about the identity behind a host

@@ -4013,6 +4013,7 @@ class DaemonInfo {
     this.restart,
     this.studioDir,
     this.recovery,
+    this.checks,
   });
 
   final String version;
@@ -4064,6 +4065,12 @@ class DaemonInfo {
   /// restarted with work retained — so a client must not read its absence
   /// as "nothing is recovering".
   final DaemonRecovery? recovery;
+  /// Checks is this host's server setup report: one entry per check, each a
+  /// sanitized fact and the operator's next step (plan 6 task 2). It is
+  /// present only where the daemon advertises CapabilityServerChecks, so a
+  /// client shows the surface only where the daemon fills it, and it holds
+  /// no secret of any kind.
+  final List<DaemonCheck>? checks;
 
   factory DaemonInfo.fromJson(Map<String, dynamic> json) {
     return DaemonInfo(
@@ -4109,6 +4116,10 @@ class DaemonInfo {
         json['recovery'],
         DaemonRecovery.fromJson,
       ),
+      checks: _listOrNull(
+        json['checks'],
+        (value) => _object(value, DaemonCheck.fromJson),
+      ),
     );
   }
 
@@ -4153,6 +4164,74 @@ class DaemonInfo {
     }
     if (recovery != null) {
       json['recovery'] = recovery!.toJson();
+    }
+    if (checks != null) {
+      json['checks'] = [
+        for (final value in checks!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// DaemonCheck is one server setup check as GET /api/daemon reports it. The
+/// checks are the ones a host must pass before a browser on another device can
+/// use it, reported separately because they are set up in different places: the
+/// service manager, the config, the proxy, the tunnel, the credential store.
+///
+/// Everything in it is sanitized: no token, key, password or authorization code
+/// appears in any field, and a check about credentials says only whether a
+/// store could be opened and whether it holds something.
+class DaemonCheck {
+  const DaemonCheck({
+    required this.id,
+    required this.label,
+    required this.status,
+    required this.detail,
+    this.remedy,
+    this.browser,
+  });
+
+  /// ID is the check's stable identifier, one of the CheckID constants.
+  final String id;
+  /// Label is the check's subject, short enough for a row.
+  final String label;
+  /// Status is how it stands: CheckStatusOK, CheckStatusWarn,
+  /// CheckStatusFail, CheckStatusUnknown or CheckStatusUnverified.
+  final String status;
+  /// Detail is what was found, in the operator's terms.
+  final String detail;
+  /// Remedy is the one thing the operator does next; empty when Status is ok.
+  final String? remedy;
+  /// Browser is true when only an external browser can prove the check: a
+  /// request through the operator's proxy, from a device that is not this
+  /// host, is what makes it a proof. A host-side answer for such a check is
+  /// evidence, never the proof, and a client that shows the check must say
+  /// so.
+  final bool? browser;
+
+  factory DaemonCheck.fromJson(Map<String, dynamic> json) {
+    return DaemonCheck(
+      id: json['id'] as String,
+      label: json['label'] as String,
+      status: json['status'] as String,
+      detail: json['detail'] as String,
+      remedy: json['remedy'] as String?,
+      browser: json['browser'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['label'] = label;
+    json['status'] = status;
+    json['detail'] = detail;
+    if (remedy != null) {
+      json['remedy'] = remedy;
+    }
+    if (browser != null) {
+      json['browser'] = browser;
     }
     return json;
   }

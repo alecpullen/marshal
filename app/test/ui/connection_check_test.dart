@@ -71,4 +71,49 @@ void main() {
     expect(find.text('local'), findsNothing);
     expect(find.text('studio'), findsNothing);
   });
+
+  // The server setup checks (plan 6 task 2): each is its own row, in words,
+  // with the fact, the next step, and — where only a browser on another device
+  // can prove it — that it is unproven from here.
+  testWidgets('shows each server setup check with its next step', (
+    tester,
+  ) async {
+    await pump(
+      tester,
+      ConnectionCheck(
+        hosts: hosts,
+        now: at,
+        checks: const [
+          CheckRow(
+            label: 'Proxy login',
+            status: 'unverified',
+            detail: 'served behind your proxy',
+            remedy: 'open it in a private window on another device',
+            browser: true,
+          ),
+        ],
+      ),
+    );
+
+    expect(find.text('SERVER SETUP'), findsOneWidget);
+    expect(find.text('Proxy login'), findsOneWidget);
+    expect(find.textContaining('served behind your proxy'), findsOneWidget);
+    expect(
+      find.textContaining('Next: open it in a private window on another device'),
+      findsOneWidget,
+    );
+    // A browser-only check says so rather than reading as a pass.
+    expect(
+      find.textContaining('Needs a browser on another device to prove'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('omits the setup section when the daemon reports none', (
+    tester,
+  ) async {
+    await pump(tester, ConnectionCheck(hosts: hosts, now: at));
+
+    expect(find.text('SERVER SETUP'), findsNothing);
+  });
 }

@@ -31,8 +31,39 @@ class HostRow {
   final int? agentCount;
 }
 
+/// One server setup check as the connection check shows it: the daemon's own
+/// sanitized report (plan 6 task 2), with the operator's next step and whether
+/// only an external browser can prove it.
+@immutable
+class CheckRow {
+  const CheckRow({
+    required this.label,
+    required this.status,
+    required this.detail,
+    this.remedy,
+    this.browser = false,
+  });
+
+  final String label;
+
+  /// "ok", "warn", "fail", "unknown" or "unverified", in words (§8: a state
+  /// is named, never told apart by colour alone).
+  final String status;
+
+  final String detail;
+
+  /// The one thing the operator does next, or null when nothing is left to do.
+  final String? remedy;
+
+  /// True when only an external browser can prove the check, so the row says
+  /// so rather than reading as a pass.
+  final bool browser;
+}
+
 /// The debug connection check (F1): each host the app can reach, its state,
-/// when it was last heard from, and how many agents it runs.
+/// when it was last heard from, and how many agents it runs — and, below them,
+/// the server setup checks that decide whether a browser on another device can
+/// use the host.
 ///
 /// It is reachable from the gallery entry only: `flutter run -t
 /// lib/gallery_main.dart --dart-define=connection-check=true`. It is
@@ -41,12 +72,17 @@ class ConnectionCheck extends StatelessWidget {
   const ConnectionCheck({
     super.key,
     this.hosts = const [],
+    this.checks = const [],
     this.state,
     this.now,
     this.onRetry,
   });
 
   final List<HostRow> hosts;
+
+  /// The server setup checks the local daemon reported, [] when it advertises
+  /// none. They are sanitized on the daemon: no credential is ever in them.
+  final List<CheckRow> checks;
 
   /// The §7 state the screen is in, or null for its data.
   final StateKind? state;
@@ -120,6 +156,10 @@ class ConnectionCheck extends StatelessWidget {
           message: 'No host has answered yet',
           action: _retry('Try again'),
         ),
+        if (checks.isNotEmpty) ...[
+          const SizedBox(height: Space.s16),
+          ..._setup(),
+        ],
       ];
     }
     return [
@@ -132,6 +172,29 @@ class ConnectionCheck extends StatelessWidget {
             description:
                 '${host.kind} · ${_reach(host.reach)} · ${_seen(host, at)}',
             value: _agents(host.agentCount),
+          ),
+      ]),
+      if (checks.isNotEmpty) ...[const SizedBox(height: Space.s16), ..._setup()],
+    ];
+  }
+
+  /// The server setup checks the local daemon reported: one row each, its
+  /// state in words, its fact, its next step, and — where only a browser on
+  /// another device can prove it — that it is unproven from here.
+  List<Widget> _setup() {
+    return [
+      Label('Server setup', count: checks.length),
+      const SizedBox(height: Space.s8),
+      Rows([
+        for (final check in checks)
+          RowItem(
+            name: check.label,
+            description: [
+              check.detail,
+              if (check.remedy case final remedy?) 'Next: $remedy',
+              if (check.browser) 'Needs a browser on another device to prove',
+            ].join(' · '),
+            value: check.status,
           ),
       ]),
     ];

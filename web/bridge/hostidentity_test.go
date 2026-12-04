@@ -114,6 +114,9 @@ func TestTheDaemonMintsOneInstanceIdentity(t *testing.T) {
 		contract.CapabilitySendReceipts,
 		contract.CapabilityInstanceIdentity,
 		contract.CapabilityWorkRefs,
+		// The server setup report (plan 6 task 2) rides on the instance
+		// identity, as every capability after the first does.
+		contract.CapabilityServerChecks,
 	}
 	if strings.Join(first.Capabilities, ",") != strings.Join(want, ",") {
 		t.Fatalf("capabilities = %v, want %v", first.Capabilities, want)

@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"marshal/web/bridge/contract"
+	checkspkg "marshal/web/bridge/contract/checks"
 )
 
 // DaemonInfo is contract.DaemonInfo; see that declaration.
@@ -235,7 +237,87 @@ func (s *Server) daemon(w http.ResponseWriter, r *http.Request) {
 	if addr := s.previewAddr.Load(); addr != nil {
 		out.PreviewAddr = *addr
 	}
+	// The server setup report (plan 6 task 2): the checks this daemon can
+	// answer about itself, each sanitized and each with the operator's next
+	// step. The two it cannot answer — the installed service's boot policy,
+	// and the credential store the CLI's own account can open — are reported
+	// as unobservable here rather than asserted, and name the command that
+	// can.
+	out.Checks = s.setupChecks()
+	if len(out.Checks) > 0 && out.InstanceID != "" {
+		out.Capabilities = append(out.Capabilities, contract.CapabilityServerChecks)
+	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// setupChecks is this daemon's server setup report: the checks it can answer
+// from its own state, in runbook order.
+//
+// It answers six of the eight. The service's identity and boot policy belong to
+// the service manager, and a subscription's credential store belongs to the
+// account a terminal runs as: neither is this process's to read, so both are
+// reported as unobservable with the command that does read them, rather than
+// guessed at. Everything here is sanitized — no host, path, tunnel or store
+// entry carries a credential.
+func (s *Server) setupChecks() []contract.DaemonCheck {
+	checks := []contract.DaemonCheck{
+		checkspkg.Unobservable(checkspkg.CheckIDService,
+			"the installed service's identity and boot policy are the service manager's, not this daemon's",
+			"run `marshal daemon check` on the host as the account that runs the daemon: it reports the unit, Linux's linger bit, and the macOS LaunchAgent's GUI-login dependency"),
+	}
+
+	listen, webErr := "", ""
+	if s.daemonInfo != nil {
+		listen, webErr = s.daemonInfo.WebListen, s.daemonInfo.WebError
+	}
+	checks = append(checks, checkspkg.Listener(listen, webErr, nil))
+
+	// The origin answer is the daemon's own rule, so it is exact: the listener
+	// answers the published host when that host is the one it allows.
+	origin := checkspkg.OriginProbe{}
+	if host, ok := publicHostName(s.publicURLBase); ok {
+		origin.Host = host
+		if !s.allowedHost(host) {
+			origin.Refusal = "this daemon does not answer to host " + host
+		}
+	}
+	checks = append(checks, checkspkg.Origin(s.publicURLBase, listen, origin))
+	checks = append(checks, checkspkg.ProxyLogin(s.publicURLBase))
+	checks = append(checks, checkspkg.Stream(s.streamHeartbeat(), nil))
+
+	previewAddr := ""
+	if addr := s.previewAddr.Load(); addr != nil {
+		previewAddr = *addr
+	}
+	_, templated, tErr := parsePreviewTemplate(s.previewURL)
+	if tErr != nil {
+		templated = false
+	}
+	checks = append(checks, checkspkg.Preview(previewAddr, s.previewURL, s.publicURLBase, templated))
+
+	hosts := s.reportedHosts()
+	for i := range hosts {
+		hosts[i].Problem = hostProblem(hosts[i])
+	}
+	checks = append(checks, checkspkg.SSH(hosts))
+
+	checks = append(checks, checkspkg.Unobservable(checkspkg.CheckIDProvider,
+		"provider readiness is the host's: which providers are configured, and whether the daemon's account can open a credential store, are read from that account's config and keyring",
+		"run `marshal daemon check` on the host as the account that runs the daemon: it reports each provider's endpoint, whether a key or token is present, and an unreachable keyring"))
+	return checks
+}
+
+// streamHeartbeat is the interval this daemon's event streams send their
+// keepalive comment on, so a check can name the proxy idle timeout it needs.
+func (s *Server) streamHeartbeat() time.Duration {
+	log := s.log
+	if log == nil && s.fleet != nil {
+		log = s.fleet.FleetLog()
+	}
+	if log != nil && log.HeartbeatInterval > 0 {
+		return log.HeartbeatInterval
+	}
+	return checkspkg.StreamHeartbeat
 }
 
 // projectRoots is the workspace's projects, sorted and never nil so the

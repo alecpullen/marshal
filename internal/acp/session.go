@@ -181,6 +181,11 @@ type sessionParams struct {
 	// Routing gives the new session its own profile and per-role preset
 	// overrides. Honored by session/new only.
 	Routing *RoutingParams `json:"routing,omitempty"`
+	// ExternalAgent runs the new session's turns on the named external agent,
+	// which must be configured as [external_agents.<name>]. Honored by
+	// session/new only: a session keeps the agent it was created with, so
+	// session/load and session/resume ignore it, as they do Routing.
+	ExternalAgent string `json:"externalAgent,omitempty"`
 	// Policy, when present, sets the new session's approval mode and
 	// pre-approved commands. Honored by session/new only.
 	Policy *PolicyParams `json:"policy,omitempty"`
@@ -487,9 +492,15 @@ func (m *SessionManager) Create(ctx context.Context, params json.RawMessage) (an
 		}
 		extra = append(extra, app.WithSubagentSettings(settings))
 	}
+	if p.ExternalAgent != "" {
+		// The runtime checks the name against the config before any session
+		// row exists, so a refused start leaves nothing behind.
+		extra = append(extra, app.WithExternalAgent(p.ExternalAgent))
+	}
 	rt, err := m.startRuntime(ctx, p, extra...)
 	if err != nil {
-		if errors.Is(err, app.ErrInvalidSessionRouting) || errors.Is(err, app.ErrInvalidSubagentSettings) {
+		if errors.Is(err, app.ErrInvalidSessionRouting) || errors.Is(err, app.ErrInvalidSubagentSettings) ||
+			errors.Is(err, app.ErrInvalidExternalAgent) {
 			return nil, invalidParamsError("%v", err)
 		}
 		return nil, err

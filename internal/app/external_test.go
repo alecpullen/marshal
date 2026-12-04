@@ -166,7 +166,7 @@ func startExternal(t *testing.T, home, work string, dial *recordedDial, opts ...
 	base := []Option{
 		WithWorkingDir(work),
 		WithHomeDir(home),
-		withExternalDial(dial.Dial),
+		WithExternalAgentDial(dial.Dial),
 	}
 	rt, err := StartRuntime(context.Background(), append(base, opts...)...)
 	if err != nil {
@@ -368,7 +368,7 @@ func TestAResumeComesBackToTheSameAgent(t *testing.T) {
 		WithWorkingDir(work),
 		WithHomeDir(home),
 		WithExistingSession(sessionID),
-		withExternalDial(dial.Dial),
+		WithExternalAgentDial(dial.Dial),
 		WithTrustResolver(&fakeTrustResolver{decision: trust.DecisionTrustPermanent}),
 	)
 	if err != nil {
@@ -420,7 +420,7 @@ func TestAResumeOpensWhenTheAgentIsGone(t *testing.T) {
 		WithWorkingDir(work),
 		WithHomeDir(home),
 		WithExistingSession(sessionID),
-		withExternalDial(dial.Dial),
+		WithExternalAgentDial(dial.Dial),
 		WithTrustResolver(&fakeTrustResolver{decision: trust.DecisionTrustPermanent}),
 	)
 	if err != nil {

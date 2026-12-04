@@ -44,6 +44,12 @@ const (
 const (
 	factoryStackWaiting = "waiting"
 	factoryStackStacked = "stacked"
+	// factoryStackRestacking is a stacked item whose base a need moved: the
+	// restack is due at the item's next boundary, and every step between the
+	// decision and the effect — the draft of a ready pull request, the resume of
+	// a parked implementer — carries the state so the step after it is the
+	// restack itself (spec §4.3).
+	factoryStackRestacking = "restacking"
 )
 
 // factoryPRBase is the branch the item's delivery pull request merges into: the
@@ -183,6 +189,80 @@ func factoryStackConflictReason(stack FactoryStack, conflict []string) string {
 		names = append(names, factoryStackNeedOf(stack, head))
 	}
 	return fmt.Sprintf("needs %s cannot be merged into one base on %s; drop one of them or stop this item to go on", strings.Join(names, " and "), stack.BaseBranch)
+}
+
+// factoryRestackNeeded reports whether a stacked item's base has been overtaken
+// by its needs, so the item must be rebased onto a new one (spec §4.3): a need's
+// current head differs from the head its base was made from, or a need has
+// merged since. merged, when the caller gives one, records which needs were
+// found merged, so the caller journals what it saw instead of reading it again.
+//
+// A forge saying the delivery pull request conflicts with its base is the third
+// trigger, and it is the caller's to read: it is an observation, not a fact of
+// the journal, and factoryRestackDue adds it.
+func factoryRestackNeeded(view factoryItemView, i FactoryItem, observedBase string, merged map[string]bool) bool {
+	if i.Stack == nil {
+		return false
+	}
+	for _, need := range i.Stack.Needs {
+		if need.Merged {
+			// A need that was already on the target branch when the base was
+			// made contributes nothing of its own; it cannot have moved.
+			continue
+		}
+		current, ok := factoryEdgeTarget(view, need.ItemID)
+		if !ok {
+			// A deleted need is the needs gate's question, never a restack.
+			continue
+		}
+		if factoryNeedMerged(current) {
+			if merged != nil {
+				merged[need.ItemID] = true
+			}
+			return true
+		}
+		if head := factoryNeedHead(current); head != "" && head != need.HeadSHA {
+			return true
+		}
+	}
+	if view != nil {
+		return false
+	}
+	// A caller with no view (a command applied to one item alone) still knows
+	// what the stack recorded: the forge's own report of the base moving away
+	// from the base commit is the same evidence a need's head gives.
+	return observedBase != "" && i.BaseSHA != "" && observedBase != i.BaseSHA
+}
+
+// factoryRestackDue reports whether the item's next boundary is a restack: a
+// restack the journal already owes (the stack says so, and the draft or the
+// resume in between carried that state), or a base its needs have moved under
+// it. The forge's word that the pull request conflicts with its base counts too,
+// because a stacked item never merges its base: it rebases onto it (spec §4.3).
+func factoryRestackDue(view factoryItemView, i FactoryItem, o FactoryObservation) bool {
+	if i.Stack == nil {
+		return false
+	}
+	if i.Stack.State == factoryStackRestacking {
+		return true
+	}
+	if i.Stack.State != factoryStackStacked || o.PR == nil || o.PR.State != "open" {
+		return false
+	}
+	if o.PR.Mergeable == "conflicting" {
+		return true
+	}
+	if len(i.PRs) == 0 || o.PR.BaseSHA == "" || o.PR.BaseSHA == i.PRs[len(i.PRs)-1].BaseSHA {
+		return false
+	}
+	return factoryRestackNeeded(view, i, o.PR.BaseSHA, nil)
+}
+
+// factoryRestackConflictReason says, in words meant for the implementer that
+// resolves it, the base a rebase could not be applied onto and the paths that
+// conflicted. The full base is named because the turn rebases onto it.
+func factoryRestackConflictReason(base string, paths []string) string {
+	return fmt.Sprintf("rebasing onto %s conflicts in %s", base, strings.Join(paths, ", "))
 }
 
 // stackQueued journals and dispatches the `stack` effect that fixes a queued

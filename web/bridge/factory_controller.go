@@ -119,7 +119,7 @@ func factoryResumeTo(i FactoryItem, now time.Time) string {
 // steps that run in its checkout or session, and the reviewer's for a review.
 func factoryStepRole(kind string) string {
 	switch kind {
-	case "implement", "publish", "seed", "create_pr", "spawn", "resume":
+	case "implement", "publish", "seed", "create_pr", "spawn", "resume", "restack":
 		return "implementer"
 	case "review":
 		return "reviewer"
@@ -212,6 +212,11 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 		i.State = "checking"
 	case "spawn", "seed", "create_pr":
 		i.State = "preparing"
+	case "restack":
+		// The item holds its place while its commits are replayed onto the base
+		// its needs moved to; the rebased head is published by the restack
+		// itself, so the item is back to waiting for CI when it completes.
+		i.State = "checking"
 	}
 	return &e
 }
@@ -299,6 +304,15 @@ func factoryBeginClosure(i *FactoryItem, p FactoryPR, now time.Time, continued b
 
 // AdvanceFactory derives one next effect from durable state and fresh observations.
 func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time) (FactoryItem, *FactoryEffect, error) {
+	return advanceFactory(nil, item, observed, now)
+}
+
+// advanceFactory is AdvanceFactory with the journal's view: a restack is a rule
+// that spans two items — the needs the item is built on — so it reads them
+// through the view the scheduler holds. A nil view (a command applied to one
+// item, a resume's next step) derives everything else and treats the stack's own
+// record as the only evidence of a moved need.
+func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time) (FactoryItem, *FactoryEffect, error) {
 	i := factoryCopy(item)
 	now = now.UTC()
 	if i.State == "queued" && i.BaseSHA == "" {
@@ -327,6 +341,26 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 		factoryDecision(&i, "ci_unavailable", "PR ownership evidence unavailable: "+observed.Error, now)
 		return i, nil, nil
 	}
+	// A stacked item whose base a need moved is restacked at this boundary
+	// rather than conflicted (spec §4.3): no implement or review is in flight by
+	// now, which is what makes this the boundary. The new plan is journalled
+	// with the decision, exactly as the first stack is, so the effect makes
+	// exactly the base the journal names and the steps in between — the draft of
+	// a ready pull request, the resume of a parked implementer — carry the state.
+	restack := factoryRestackDue(view, i, observed)
+	if restack && i.Stack.State != factoryStackRestacking {
+		plan, _, err := factoryStackPlan(view, i)
+		if err != nil {
+			// The needs no longer share a base: that is the person's question,
+			// raised the way the first stack raises it.
+			factoryDecision(&i, "need_conflict", "the needs no longer share a base: "+err.Error(), now)
+			return i, nil, nil
+		}
+		plan.State = factoryStackRestacking
+		i.Stack = &plan
+	} else if restack {
+		i.Stack.State = factoryStackRestacking
+	}
 	if len(i.PRs) > 0 && observed.PR != nil {
 		if observed.Error != "" {
 			if i.State == "ready" {
@@ -338,14 +372,17 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 			return i, nil, nil
 		}
 		p := i.PRs[len(i.PRs)-1]
-		if !factoryPRMatches(i, *observed.PR) || observed.PR.State != "open" || observed.PR.BaseSHA != p.BaseSHA || observed.RemoteHead != "" && observed.RemoteHead != observed.PR.HeadSHA || i.State != "ready" && observed.PR.HeadSHA != p.HeadSHA {
+		moved := observed.PR.BaseSHA != "" && observed.PR.BaseSHA != p.BaseSHA
+		if !factoryPRMatches(i, *observed.PR) || observed.PR.State != "open" || moved || observed.RemoteHead != "" && observed.RemoteHead != observed.PR.HeadSHA || i.State != "ready" && observed.PR.HeadSHA != p.HeadSHA {
 			if i.State == "ready" {
 				e := factoryNext(&i, "set_draft", "", 0, now)
 				i.State = "checking"
 				return i, e, nil
 			}
-			factoryDecision(&i, "conflict", "PR identity, branch, base, or remote head changed outside factory ownership", now)
-			return i, nil, nil
+			if !(moved && restack) {
+				factoryDecision(&i, "conflict", "PR identity, branch, base, or remote head changed outside factory ownership", now)
+				return i, nil, nil
+			}
 		}
 	}
 	if i.State == "ready" {
@@ -380,7 +417,12 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 	// on instead of the previous round's.
 	conflictRepair := ""
 	base := ""
-	if last == nil {
+	if restack {
+		// The restack comes before every step of the ordinary sequence: the
+		// item's own commits are replayed onto the base its needs moved to, and
+		// only then does anything run on them (spec §4.3).
+		kind, role = "restack", "implementer"
+	} else if last == nil {
 		if i.State != "queued" {
 			return i, nil, nil
 		}
@@ -445,6 +487,24 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 				kind = "park"
 				role = "implementer"
 			}
+		case "restack":
+			if last.Outcome != nil && last.Outcome.Error != "" {
+				if last.Outcome.BaseSHA == "" {
+					// The needs could not share a base: the decision the effect
+					// raised is the person's to answer.
+					return i, nil, nil
+				}
+				// A rebase that git could not apply is the implementer's turn,
+				// on the new base and naming the paths it could not replay
+				// (spec §4.3).
+				kind = "implement"
+				role = "implementer"
+				break
+			}
+			// The restacked head is published, so the item waits for CI on it
+			// exactly as it does after a publish.
+			kind = "park"
+			role = "implementer"
 		case "create_pr", "resume":
 			// A changed implementer route must not continue the previous
 			// implementer on its previous route, so the rule that chooses
@@ -502,6 +562,14 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 				}
 				switch ciState {
 				case "passed", "failed":
+					if factoryReviewCarried(i) {
+						// The restack replayed the reviewed patches onto the new
+						// base, so the review the item already had describes this
+						// head: nothing is reviewed again (spec §4.3).
+						kind = "set_ready"
+						role = ""
+						break
+					}
 					kind = "spawn"
 					role = "reviewer"
 				case "waiting":
@@ -604,7 +672,7 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 				return i, nil, nil
 			}
 		}
-		if kind == "implement" && round > factoryAllowance(i) {
+		if kind == "implement" && round > factoryAllowance(i) && !factoryRestackRepair(last) {
 			factoryDecision(&i, "exhausted", "implementation round allowance exhausted", now)
 			return i, nil, nil
 		}
@@ -614,6 +682,9 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 			// now: the forge recomputes mergeability when a branch moves.
 			if target, ok := factoryConflictResume(i, *last); ok {
 				base = target
+			}
+			if factoryRestackRepair(last) {
+				base = last.Outcome.BaseSHA
 			}
 		}
 	}
@@ -631,7 +702,7 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 	// parked worker: the resume that reloads its saved session comes first,
 	// exactly as a set_ready whose evidence changed already derives it
 	// (spec §3.3).
-	if kind == "implement" || kind == "publish" || kind == "seed" {
+	if kind == "implement" || kind == "publish" || kind == "seed" || kind == "restack" {
 		if w := factoryWorker(i, "implementer"); w != nil && w.Parked {
 			kind, role, round = "resume", "implementer", 0
 		}
@@ -667,6 +738,12 @@ func factoryTargetBranch(i FactoryItem) string {
 // when the target head could not be read, since a repair with nothing to merge
 // would only spend a round.
 func factoryConflictTarget(i FactoryItem, o FactoryObservation) string {
+	if i.Stack != nil {
+		// A stacked item never merges its base: it rebases onto the head its
+		// needs moved to, which the restack step derives (spec §4.3). Only an
+		// item with no needs takes the merge repair.
+		return ""
+	}
 	if o.PR == nil || o.PR.State != "open" || o.PR.Mergeable != "conflicting" || o.Error != "" {
 		return ""
 	}
@@ -688,18 +765,53 @@ func factoryConflictResume(i FactoryItem, e FactoryEffect) (string, bool) {
 	}
 	return "", false
 }
+
+// factoryRestackRepair reports whether e is a restack whose rebase git could not
+// apply. Such a restack answered the new base and the conflicting paths, and the
+// implement effect that follows it stands on that base to resolve them; the turn
+// it makes does not consume a round of the allowance (spec §4.3).
+func factoryRestackRepair(e *FactoryEffect) bool {
+	return e != nil && e.Kind == "restack" && e.Outcome != nil && e.Outcome.Error != "" && e.Outcome.BaseSHA != ""
+}
+
+// factoryRoundReviewed reports whether the round's review describes the head the
+// round stands on, under the approval it stands on: its own review of that head,
+// or a review a restack carried onto it because the rebased commits were the
+// ones that review saw (spec §4.3).
+func factoryRoundReviewed(i FactoryItem, r FactoryRound) bool {
+	if len(i.Approvals) == 0 || r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision {
+		return false
+	}
+	if r.Review == nil || r.Review.Outcome != "complete" || !r.Review.InputsAccessible || r.Review.Findings == nil || len(r.Review.Findings) != 0 {
+		return false
+	}
+	if r.Review.BaseSHA == r.BaseSHA && r.Review.HeadSHA == r.HeadSHA {
+		return true
+	}
+	// A carried review saw the head the restack rebased from: the patch ids
+	// matched, which is what makes it the review of this head too.
+	return r.CarriedReviewFrom != "" && r.Review.HeadSHA == r.CarriedReviewFrom
+}
+
+// factoryReviewCarried reports whether the newest round's review was carried
+// onto its head by a restack. Such a round needs no reviewer of its own: the
+// review it carries is a clean review of the same patches (spec §4.3).
+func factoryReviewCarried(i FactoryItem) bool {
+	if len(i.Rounds) == 0 {
+		return false
+	}
+	r := i.Rounds[len(i.Rounds)-1]
+	return r.CarriedReviewFrom != "" && factoryRoundReviewed(i, r)
+}
+
 func factoryReadyEvidence(i FactoryItem, o FactoryObservation) bool {
 	if len(i.Rounds) == 0 || len(i.PRs) == 0 || o.PR == nil || o.CI == nil {
 		return false
 	}
 	r := i.Rounds[len(i.Rounds)-1]
 	p := o.PR
-	approval := i.Approvals[len(i.Approvals)-1]
-	conf := approval.Config
-	if r.ApprovalRevision != approval.Revision {
-		return false
-	}
-	if !factoryPRMatches(i, *p) || p.State != "open" || !p.Draft || p.HeadSHA == "" || p.BaseSHA == "" || p.HeadSHA != r.HeadSHA || p.BaseSHA != factoryRoundPRBase(i, r) || o.CI.HeadSHA != r.HeadSHA || r.Review == nil || r.Review.Outcome != "complete" || !r.Review.InputsAccessible || r.Review.BaseSHA != r.BaseSHA || r.Review.HeadSHA != r.HeadSHA || r.Review.Findings == nil || len(r.Review.Findings) != 0 {
+	conf := i.Approvals[len(i.Approvals)-1].Config
+	if !factoryPRMatches(i, *p) || p.State != "open" || !p.Draft || p.HeadSHA == "" || p.BaseSHA == "" || p.HeadSHA != r.HeadSHA || p.BaseSHA != factoryRoundPRBase(i, r) || o.CI.HeadSHA != r.HeadSHA || !factoryRoundReviewed(i, r) {
 		return false
 	}
 	status, _ := EvaluateFactoryCI(*o.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
@@ -735,6 +847,32 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			kind = "need_conflict"
 			i.Stack = nil
 		}
+		if e.Kind == "restack" {
+			if outcome.BaseSHA == "" {
+				// The new base itself could not be made: that is the person's
+				// question, and the item plans again once it is answered.
+				factoryDecision(&i, "need_conflict", outcome.Error, now)
+				return i, nil
+			}
+			// A rebase git could not apply is not a failure: the checkout is back
+			// where it was, the base is the one the item now stands on, and the
+			// paths are the implementer's next turn to resolve (spec §4.3). No
+			// round is consumed, and the checks the old head carried belong to a
+			// base that moved.
+			i.BaseSHA = outcome.BaseSHA
+			if i.Stack != nil {
+				i.Stack.State = factoryStackStacked
+			}
+			if len(i.PRs) > 0 {
+				i.PRs[len(i.PRs)-1].BaseSHA = outcome.BaseSHA
+			}
+			if len(i.Rounds) > 0 {
+				i.Rounds[len(i.Rounds)-1].CI = nil
+			}
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "restack_conflict", EffectID: effectID, Message: outcome.Error})
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "effect_completed", EffectID: effectID, Message: e.Kind})
+			return i, nil
+		}
 		factoryDecision(&i, kind, outcome.Error, now)
 		return i, nil
 	}
@@ -767,6 +905,36 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		if e.Kind == "publish" {
 			i.State = "checking"
 		}
+	case "restack":
+		if i.Stack == nil || outcome.BaseSHA == "" || outcome.HeadSHA == "" || outcome.TreeSHA == "" {
+			return item, fmt.Errorf("factory: missing restack evidence")
+		}
+		// The base is the one the journal named and the item's own commits now
+		// stand on it: the stack is stacked again, the new head is the item's
+		// published head, and the item waits for CI on it (spec §4.3).
+		i.Stack.State = factoryStackStacked
+		i.BaseSHA = outcome.BaseSHA
+		if len(i.PRs) > 0 {
+			i.PRs[len(i.PRs)-1].HeadSHA = outcome.HeadSHA
+			i.PRs[len(i.PRs)-1].BaseSHA = outcome.BaseSHA
+		}
+		if len(i.Rounds) > 0 {
+			r := &i.Rounds[len(i.Rounds)-1]
+			r.BaseSHA = outcome.BaseSHA
+			r.HeadSHA = outcome.HeadSHA
+			r.TreeSHA = outcome.TreeSHA
+			// The checks and the draft flag the old head carried say nothing
+			// about this one: the item waits for the forge to report again.
+			r.CI = nil
+			r.CarriedReviewFrom = ""
+			if outcome.Report != nil && outcome.Report.HeadSHA != "" {
+				// The rebase replayed the reviewed patches, so the review the
+				// round already had describes this head too, and the round says
+				// which head that review saw (spec §4.3).
+				r.CarriedReviewFrom = outcome.Report.HeadSHA
+			}
+		}
+		i.State = "checking"
 	case "create_pr":
 		if outcome.PR == nil || outcome.PR.Number <= 0 || !outcome.PR.Draft {
 			return item, fmt.Errorf("factory: missing draft PR")
@@ -823,6 +991,14 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// at the boundary rather than asking for input.
 			i.State = "checking"
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "revision_transition_drafted", EffectID: effectID, Message: proposalID})
+			break
+		}
+		if i.Stack != nil && i.Stack.State == factoryStackRestacking {
+			// The ready pull request returned to draft so the item's commits can
+			// be replayed onto the base a need moved to: that is not an external
+			// conflict, and the restack is the next step (spec §4.3).
+			i.State = "checking"
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "restack_pending", EffectID: effectID, Message: i.Stack.BaseBranch})
 			break
 		}
 		factoryDecision(&i, "conflict", "PR readiness revoked after revision or CI evidence changed", now)
@@ -1708,7 +1884,9 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			return err
 		}
 	}
-	next, e, err := AdvanceFactory(i, obs, c.now())
+	// The scheduler holds the journal's view, and a restack is a rule that spans
+	// two items: it reads the needs the item is built on through it.
+	next, e, err := advanceFactory(c.factoryNeedView(), i, obs, c.now())
 	if err != nil {
 		return err
 	}

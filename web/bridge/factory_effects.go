@@ -350,6 +350,60 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			return out, nil
 		}
 		out.BaseSHA = sha
+	case "restack":
+		if e.Worker == nil {
+			return out, fmt.Errorf("%w: restack worker missing", ErrFactoryRefused)
+		}
+		if item.Stack == nil {
+			return out, fmt.Errorf("%w: restack without a stack", ErrFactoryRefused)
+		}
+		// The plan the restack was derived with is journalled on the item, so
+		// the base this effect makes is exactly the base the journal names: the
+		// needs' current heads, merged into one commit when several of them
+		// have to share a base (spec §4.2, §4.3).
+		newBase, conflict, err := f.stackBase(ctx, item)
+		if err != nil {
+			return out, err
+		}
+		if len(conflict) > 0 {
+			// The needs cannot share one base any more: that is the person's
+			// question, raised again exactly as the first stack raises it.
+			out.Error = factoryStackConflictReason(*item.Stack, conflict)
+			out.Confirmed = true
+			return out, nil
+		}
+		oldBase, oldHead := e.ExpectedBase, e.ExpectedHead
+		if len(item.PRs) > 0 && item.PRs[len(item.PRs)-1].HeadSHA != "" {
+			oldHead = item.PRs[len(item.PRs)-1].HeadSHA
+		}
+		head, tree, conflicts, err := f.git.Restack(ctx, item, *e.Worker, oldBase, newBase)
+		if err != nil {
+			return out, fmt.Errorf("%w: restack: %v", ErrFactoryUncertain, err)
+		}
+		if len(conflicts) > 0 {
+			// Nothing was published and the checkout is back where it was: the
+			// paths are the implementer's turn to resolve, on the new base.
+			out.BaseSHA = newBase
+			out.Error = factoryRestackConflictReason(newBase, conflicts)
+			out.Confirmed = true
+			return out, nil
+		}
+		if head, tree, err = f.git.PublishLease(ctx, item, *e.Worker, oldHead); err != nil {
+			return out, fmt.Errorf("%w: restack publish: %v", ErrFactoryUncertain, err)
+		}
+		out.HeadSHA, out.TreeSHA, out.BaseSHA = head, tree, newBase
+		if len(item.Rounds) > 0 && item.Rounds[len(item.Rounds)-1].Review != nil {
+			// The round carries the review of the old head when the rebase
+			// replayed the same patches; the report names the range that review
+			// saw, which is what the round journals as carried (§4.3).
+			carried, err := f.git.ReviewCarried(ctx, item, *e.Worker, oldBase, oldHead, newBase, head)
+			if err != nil {
+				return out, fmt.Errorf("%w: restack patch ids: %v", ErrFactoryUncertain, err)
+			}
+			if carried {
+				out.Report = &FactoryReport{OperationID: e.ID, Outcome: "complete", BaseSHA: oldBase, HeadSHA: oldHead, InputsAccessible: true, Summary: "the restack replayed the reviewed patches"}
+			}
+		}
 	case "implement", "review":
 		o, err := f.workers.Execute(ctx, item, e)
 		if err != nil {

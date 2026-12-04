@@ -131,6 +131,14 @@ type Agent struct {
 	// Empty for every agent no coordinated task created.
 	CoordinatorTaskID       string `json:"coordinatorTaskId,omitempty"`
 	CoordinatorAssignmentID string `json:"coordinatorAssignmentId,omitempty"`
+	// ExternalAgent and ExternalAgentTitle name the external agent this
+	// agent's session runs on, and what it was called when the start was
+	// checked. The title is stored because it is what the fleet and a
+	// listing show: the entry it came from may be gone by then. Both empty
+	// for an agent running on Marshal's own, which is every agent a recipe,
+	// an intake submission, a run or a factory worker started.
+	ExternalAgent      string `json:"externalAgent,omitempty"`
+	ExternalAgentTitle string `json:"externalAgentTitle,omitempty"`
 }
 
 // AgentWorkspace is contract.AgentWorkspace; see that declaration.

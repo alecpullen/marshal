@@ -236,6 +236,71 @@ func TestFactoryMCPScopedRequestReplay(t *testing.T) {
 	}
 }
 
+// TestFactoryEdgeHTTPRouteSetsAndRefuses proves the command route carries the
+// edges: a legal pair is stored on the item — not only on its draft — and the
+// edge that would close a cycle answers a conflict with the item's current
+// version, so a Studio surface can retry against what is stored.
+func TestFactoryEdgeHTTPRouteSetsAndRefuses(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	// The fixture's handoff inherits the target branch and the routes from the
+	// project, so both are stated here rather than written as settings: this
+	// test is about the edges, not about resolution.
+	draft := func(requestID string) FactoryCreate {
+		req := f.handoff(requestID, f.root)
+		req.Config.TargetBranch = "main"
+		req.Config.ImplementerRouting = factoryDefaultsRouting()
+		req.Config.ReviewerRouting = factoryDefaultsRouting()
+		return req
+	}
+	first := f.created(t, draft("create-1"))
+	second := f.created(t, draft("create-2"))
+
+	setEdges := func(id string, cmd FactoryCommand) *httptest.ResponseRecorder {
+		t.Helper()
+		return doReq(t, f.srv, http.MethodPost, "/api/factory/items/"+id+"/commands", cmd, f.headers())
+	}
+	rec := setEdges(first.ID, FactoryCommand{
+		RequestID: "edges-first", Kind: "set_edges", ExpectedVersion: first.Version,
+		Queue: &FactoryQueueCommand{Needs: []string{second.ID}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set edges: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Item FactoryItem `json:"item"`
+	}
+	decodeBody(t, rec, &body)
+	if len(body.Item.Needs) != 1 || body.Item.Needs[0] != second.ID {
+		t.Fatalf("item needs = %v, want [%s]", body.Item.Needs, second.ID)
+	}
+	stored, err := f.store.Get(first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Needs) != 1 || stored.Needs[0] != second.ID {
+		t.Fatalf("journalled needs = %v, want [%s]", stored.Needs, second.ID)
+	}
+
+	// The other half of the cycle is refused, and the refusal names the edge.
+	rec = setEdges(second.ID, FactoryCommand{
+		RequestID: "edges-second", Kind: "set_edges", ExpectedVersion: second.Version,
+		Queue: &FactoryQueueCommand{Needs: []string{first.ID}},
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("a cycle answered status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), first.ID) {
+		t.Fatalf("the refusal does not name the edge: %s", rec.Body.String())
+	}
+	unchanged, err := f.store.Get(second.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unchanged.Needs) != 0 {
+		t.Fatalf("the refused need was written anyway: %v", unchanged.Needs)
+	}
+}
+
 func TestFactoryMCPDraftReplaceVersionAndIdentity(t *testing.T) {
 	fx := newFactoryMCPFixture(t, fullGrant())
 	draft := fx.createDraft(t, "c1", fx.handoff("create-1"))

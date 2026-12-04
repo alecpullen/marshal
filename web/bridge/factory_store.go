@@ -559,6 +559,12 @@ func factoryNormalize(r *FactoryCreate) error {
 			return fmt.Errorf("invalid check identity")
 		}
 	}
+	// The edges are normalized here, where a draft is made, so a sorted and
+	// de-duplicated list is what the journal stores. Whether an edge may exist
+	// at all is a question about the journal's other items, which only the
+	// store can answer under its own lock: factoryCheckEdges does that.
+	r.Needs = factoryEdges(r.Needs)
+	r.NotAlongside = factoryEdges(r.NotAlongside)
 	return nil
 }
 func validateFactoryItem(i FactoryItem) error {
@@ -960,6 +966,15 @@ func (s *FactoryStore) createResolved(req, resolved FactoryCreate, p *factoryPri
 	id := hex.EncodeToString(idBytes)
 	now = now.UTC()
 	i := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: resolved, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: resolved.Config.HostID, Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now}
+	// A draft's edges are checked against the journal under the lock that
+	// admits it, so a create cannot name an item that does not exist, one in
+	// another repository, or one that would close a cycle — and it copies them
+	// onto the item, which is what the scheduler reads.
+	view, _ := s.factoryViews()
+	if e = factoryCheckEdges(view, i, resolved.Needs, resolved.NotAlongside); e != nil {
+		return FactoryItem{}, e
+	}
+	i.Needs, i.NotAlongside = factoryEdges(resolved.Needs), factoryEdges(resolved.NotAlongside)
 	if p != nil {
 		// The attribution rides the append that creates the item, so a create
 		// that committed is never missing its provenance and a create that
@@ -993,6 +1008,30 @@ func (s *FactoryStore) Update(id, requestID string, expectedVersion uint64, comm
 // The callback must not perform I/O or reenter the store.
 func (s *FactoryStore) UpdateWithView(id, requestID string, expectedVersion uint64, command json.RawMessage, mutate func(*FactoryItem, factoryItemView, factoryItems) error, now time.Time) (FactoryItem, error) {
 	return s.update(id, requestID, expectedVersion, command, mutate, now)
+}
+
+// factoryViews answers the journal's items as one locked mutation sees them: the
+// view answers one item by id and the items answer every one, both copies, both
+// read from the map this store already holds the lock over. It is called with
+// s.mu held — by update, and by a create that checks a draft's edges before it
+// appends. The items are read when the mutation asks for them, so an update that
+// asks nothing pays nothing.
+func (s *FactoryStore) factoryViews() (factoryItemView, factoryItems) {
+	view := func(id string) (FactoryItem, bool) {
+		found, ok := s.items[id]
+		if !ok {
+			return FactoryItem{}, false
+		}
+		return factoryCopy(found), true
+	}
+	items := func() []FactoryItem {
+		all := make([]FactoryItem, 0, len(s.items))
+		for _, found := range s.items {
+			all = append(all, factoryCopy(found))
+		}
+		return all
+	}
+	return view, items
 }
 
 // update is the body Update and UpdateWithView share. Its mutate is never nil
@@ -1033,20 +1072,7 @@ func (s *FactoryStore) update(id, requestID string, expectedVersion uint64, comm
 	}
 	// The view and the items read the map under the lock already held, so the
 	// mutation sees one journal: the same state its own item was copied from.
-	view := func(itemID string) (FactoryItem, bool) {
-		found, ok := s.items[itemID]
-		if !ok {
-			return FactoryItem{}, false
-		}
-		return factoryCopy(found), true
-	}
-	items := func() []FactoryItem {
-		all := make([]FactoryItem, 0, len(s.items))
-		for _, found := range s.items {
-			all = append(all, factoryCopy(found))
-		}
-		return all
-	}
+	view, items := s.factoryViews()
 	if e = mutate(&i, view, items); e != nil {
 		return FactoryItem{}, e
 	}
@@ -1127,7 +1153,7 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 	if e != nil {
 		return FactoryItem{}, e
 	}
-	return s.Update(id, requestID, expectedVersion, command, func(i *FactoryItem) error {
+	return s.UpdateWithView(id, requestID, expectedVersion, command, func(i *FactoryItem, view factoryItemView, _ factoryItems) error {
 		if i.State != "draft" {
 			return ErrFactoryConflict
 		}
@@ -1135,6 +1161,12 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		// belongs to, cannot move: an edit replaces the content of one draft.
 		if c.Config.RepoID != i.RepoID || c.Config.ProjectRoot != i.ProjectRoot || c.Config.HostID != i.HostID {
 			return ErrFactoryConflict
+		}
+		// The replacement states the draft's edges, so they are checked against
+		// the journal in the same append that writes them, and copied onto the
+		// item: the item's fields are what the scheduler reads.
+		if e := factoryCheckEdges(view, *i, c.Needs, c.NotAlongside); e != nil {
+			return e
 		}
 		// The item's title and its draft's title are one field reported
 		// twice, so a replacement moves both: a stale Draft.Title would be
@@ -1144,6 +1176,9 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		i.Draft.Plan = c.Plan
 		i.Draft.Spec = c.Spec
 		i.Draft.Config = c.Config
+		i.Draft.Needs = factoryEdges(c.Needs)
+		i.Draft.NotAlongside = factoryEdges(c.NotAlongside)
+		i.Needs, i.NotAlongside = factoryEdges(c.Needs), factoryEdges(c.NotAlongside)
 		i.History = append(i.History, p.event("replace", "draft replaced", "", now))
 		return nil
 	}, now)

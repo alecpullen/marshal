@@ -1963,6 +1963,8 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		i.State = "stopping"
 	case "rank":
 		return factoryApplyRank(i, c, items)
+	case "set_edges":
+		return factoryApplySetEdges(i, c, view)
 	case "retry":
 		if i.Decision == nil || i.Decision.ID != c.DecisionID || c.AdditionalRounds <= 0 || strings.TrimSpace(c.Reason) == "" {
 			return ErrFactoryConflict

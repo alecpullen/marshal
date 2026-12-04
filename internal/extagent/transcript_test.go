@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
@@ -295,6 +296,36 @@ func TestLongContentIsTruncated(t *testing.T) {
 	}
 	if want := (64 << 10) + len("\n[output truncated]"); len(content) != want {
 		t.Fatalf("content is %d bytes, want %d", len(content), want)
+	}
+}
+
+// TestTruncationKeepsRunesWhole: content cut at the 64 KiB bound never ends
+// with half a rune, so what the session records is always valid UTF-8.
+func TestTruncationKeepsRunesWhole(t *testing.T) {
+	f := newFixture(t)
+	// The byte at the cut is the second of the two a two-byte rune has, which
+	// a cut that trusts the byte offset would split.
+	content := strings.Repeat("a", maxToolContent-1) + "é" + strings.Repeat("b", 1<<10)
+	f.toolCall(t, "c1", "execute", "Run a command", nil)
+	f.endCall(t, "c1", "completed", map[string]any{
+		"content": []any{map[string]any{"type": "content", "content": map[string]any{"type": "text", "text": content}}},
+	})
+
+	log := f.st.AuditLog()
+	if len(log) != 1 {
+		t.Fatalf("%d audit rows, want 1", len(log))
+	}
+	recorded := log[0].ResultContent
+	if !utf8.ValidString(recorded) {
+		t.Fatalf("the recorded content is not valid UTF-8: the cut split a rune (%q)", recorded[len(recorded)-8:])
+	}
+	if !strings.HasSuffix(recorded, truncationMarker) {
+		t.Fatalf("content does not end with the truncation marker")
+	}
+	// The cut backs up over the rune's first byte, so one byte less than the
+	// bound survives.
+	if want := maxToolContent - 1 + len(truncationMarker); len(recorded) != want {
+		t.Fatalf("content is %d bytes, want %d: the cut did not back up to the rune's first byte", len(recorded), want)
 	}
 }
 

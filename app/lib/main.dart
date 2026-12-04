@@ -13,6 +13,7 @@ import 'src/menu/desktop_stub.dart'
     if (dart.library.io) 'src/menu/desktop.dart';
 import 'src/model/access_model.dart';
 import 'src/model/agents_model.dart';
+import 'src/model/agent_registry_model.dart';
 import 'src/model/bots_model.dart';
 import 'src/model/clients_model.dart';
 import 'src/model/connections_model.dart';
@@ -769,6 +770,9 @@ class _Sections {
             ModelsSection(model: models.models, state: state),
         SettingsSectionKind.agents: (state) => AgentsSection(
           model: models.agents,
+          // The registry this host installs from, which its one sheet reads
+          // (plan 3 Task 9). Opening it fetches nothing: a person asks.
+          registry: models.agentRegistry,
           state: state,
           // A person signs in where the daemon runs, so the words name that
           // machine: this one, or the host the section is open on.
@@ -910,6 +914,9 @@ class _Settings {
          keyboard: [for (final key in threadKeys) (key.key, key.description)],
          daemonReader: client.daemon,
        ) {
+    // The registry an install reads, beside the section that browses it: a
+    // finished install reveals the agent it made (plan 3 Task 9).
+    agentRegistry = AgentRegistryModel(client, agents: agents);
     for (final model in <SectionModel<Object>>[
       hosts,
       environments,
@@ -939,6 +946,11 @@ class _Settings {
   final NotificationsModel notifications;
   final AccessModel access;
   final AgentsModel agents;
+
+  /// The ACP registry this host installs from, built beside the section that
+  /// browses it (plan 3 Task 9).
+  late final AgentRegistryModel agentRegistry;
+
   final GeneralModel general;
 
   /// Disposes the eleven models this set built, and nothing that is not its
@@ -959,5 +971,6 @@ class _Settings {
     ]) {
       model.dispose();
     }
+    agentRegistry.dispose();
   }
 }

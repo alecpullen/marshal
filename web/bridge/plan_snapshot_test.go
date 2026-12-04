@@ -190,6 +190,7 @@ type planCaptureEnv struct {
 	fleet    *Fleet
 	stateDir string
 	project  string // the project root: a real git repository
+	repo     Repo   // the repository registered for the project
 	dir      string // the agent's worktree
 	base     string // the commit the worktree started from
 	agent    Agent
@@ -233,6 +234,17 @@ func newPlanCaptureEnv(t *testing.T) *planCaptureEnv {
 	if err := ws.AddProject(project); err != nil {
 		t.Fatalf("register project: %v", err)
 	}
+	// The repository registered for the project: a handoff names it, and it is
+	// whose remote a handoff with files compares the target branch's head
+	// against. Its URL is the project's own path, so every ls-remote is a local
+	// git call and never a network request.
+	repo := Repo{ID: "repo-1", URL: project, Branch: "main", OwnerID: DefaultOwnerID}
+	if err := ws.PutRepo(repo); err != nil {
+		t.Fatalf("register repository: %v", err)
+	}
+	if err := ws.PutProjectSettings(project, ProjectSettings{Intake: ProjectIntake{RepoID: repo.ID}}); err != nil {
+		t.Fatalf("name the project's repository: %v", err)
+	}
 	fleet := NewFleet(ws, "unused", nil, stateDir, Limits{}, "")
 	t.Cleanup(fleet.Close)
 
@@ -248,7 +260,7 @@ func newPlanCaptureEnv(t *testing.T) *planCaptureEnv {
 	svc := newPlanSnapshots(fleet, stateDir)
 	mux := http.NewServeMux()
 	svc.routes(mux)
-	return &planCaptureEnv{t: t, fleet: fleet, stateDir: stateDir, project: project,
+	return &planCaptureEnv{t: t, fleet: fleet, stateDir: stateDir, project: project, repo: repo,
 		dir: dir, base: base, agent: agent, mux: mux, svc: svc}
 }
 
@@ -297,6 +309,61 @@ func (e *planCaptureEnv) addAgent(t *testing.T, id string, planning bool) Agent 
 		t.Fatalf("record agent %s: %v", id, err)
 	}
 	return a
+}
+
+// withJournal binds a factory the handoff drafts through, over the real
+// journal, so a replay is the store's own and a refused handoff leaves nothing
+// behind.
+func (e *planCaptureEnv) withJournal() *recordingFactory {
+	e.t.Helper()
+	store, err := OpenFactoryStore(e.t.TempDir())
+	if err != nil {
+		e.t.Fatalf("open factory store: %v", err)
+	}
+	e.t.Cleanup(func() { _ = store.Close() })
+	factory := &recordingFactory{store: store}
+	e.svc.factorySource = func() FactoryAPI { return factory }
+	return factory
+}
+
+// handoff posts one frozen snapshot to the factory.
+func (e *planCaptureEnv) handoff(agentID, snapshotID string, body any) *httptest.ResponseRecorder {
+	e.t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		e.t.Fatalf("encode handoff body: %v", err)
+	}
+	return e.do(http.MethodPost, "/api/agents/"+agentID+"/plan/snapshots/"+snapshotID+"/handoff", string(raw))
+}
+
+// planHandoffBody is a normal factory create request for this environment's
+// project and the repository registered for it.
+func planHandoffBody(env *planCaptureEnv, requestID string) map[string]any {
+	return map[string]any{
+		"requestId": requestID,
+		"title":     "Add the thing",
+		"config": map[string]any{
+			"repoId":                   env.repo.ID,
+			"projectRoot":              env.project,
+			"targetBranch":             "main",
+			"native":                   true,
+			"noRequiredCiAcknowledged": true,
+		},
+	}
+}
+
+// moveTargetBranch commits to the project's own branch, which moves the head a
+// handoff with files is compared against, and answers the new head.
+func moveTargetBranch(t *testing.T, env *planCaptureEnv) string {
+	t.Helper()
+	snapshotWriteFile(t, env.project, "merged.txt", "merged\n", 0o644)
+	mustGit(t, env.project, "add", "-A")
+	mustGit(t, env.project, "commit", "-m", "a later merge")
+	moved := snapshotGitOut(t, env.project, "rev-parse", "HEAD")
+	if moved == env.base {
+		t.Fatal("the target branch did not move")
+	}
+	return moved
 }
 
 // TestAPlanCaptureSelectsOnlyTheChosenFiles: a capture freezes exactly the

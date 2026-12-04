@@ -226,6 +226,12 @@ type PlannerSnapshotReply struct {
 	Rejected   []PlannerRejection        `json:"rejected"`
 }
 
+// PlanBaseMoved is the code of a handoff refused because its files were
+// changed against a commit the target branch no longer is. Such a handoff
+// creates nothing; the person resolves it by freezing the thread again or by
+// handing off the plan without files.
+const PlanBaseMoved = "plan_base_moved"
+
 // PlannerContextArtifact is one artifact source a briefing found. Approved is
 // true only for text a user captured in a snapshot; a reference the planner
 // record merely names is reported as unapproved, carrying no captured content

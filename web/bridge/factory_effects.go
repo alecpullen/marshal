@@ -152,25 +152,41 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 	return o, nil
 }
 
-// targetHead reads the head of the item's target branch from the remote, the
-// way the base of a queued item is read. It is empty when the remote has no
-// such branch.
+// targetHead reads the head of the item's approved target branch from the
+// remote, the way the base of a queued item is read.
 func (f *factoryEffects) targetHead(ctx context.Context, item FactoryItem, repo Repo, cred Credential) (string, error) {
 	if len(item.Approvals) == 0 {
 		return "", nil
 	}
-	branch := item.Approvals[len(item.Approvals)-1].Config.TargetBranch
+	// The URL is read from the repository the item names, never from whichever
+	// record the forge resolved to: a forge seam may answer one without its ID.
+	if repo.ID == "" {
+		repo.ID = item.RepoID
+	}
+	return f.fleet.targetHead(ctx, repo, item.Approvals[len(item.Approvals)-1].Config.TargetBranch, cred)
+}
+
+// targetHead reads one branch's head from the repository's remote, through the
+// bridge's own git runner. An empty branch is the repository's own. It is
+// empty when the remote has no such branch: a branch that does not exist yet
+// is not an error, and the caller decides what an absent head means.
+func (f *Fleet) targetHead(ctx context.Context, repo Repo, branch string, cred Credential) (string, error) {
 	if branch == "" {
 		branch = repo.Branch
 	}
 	if branch == "" {
 		return "", nil
 	}
-	url := repo.URL
-	if gitRepo, ok := f.fleet.ws.Repo(item.RepoID); ok {
-		url = gitRepo.URL
+	if f == nil || f.git == nil {
+		return "", fmt.Errorf("git is not available in this bridge")
 	}
-	raw, err := f.fleet.git.runCtx(ctx, "", cred, "ls-remote", url, "refs/heads/"+branch)
+	url := repo.URL
+	if f.ws != nil {
+		if gitRepo, ok := f.ws.Repo(repo.ID); ok {
+			url = gitRepo.URL
+		}
+	}
+	raw, err := f.git.runCtx(ctx, "", cred, "ls-remote", url, "refs/heads/"+branch)
 	if err != nil {
 		return "", err
 	}

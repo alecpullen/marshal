@@ -378,8 +378,9 @@ void main() {
       EmberApp(brightness: Brightness.light, home: shell),
     );
 
-    // Settings' sidebar is its ten sections in the design's order (F7
-    // decision 7), under the row that leaves the place.
+    // Settings' sidebar is its sections in the design's order (F7 decision 7),
+    // under the row that leaves the place. Factory is the queue's own section
+    // (queue spec §8), and it sits after the design's ten.
     final labels = [
       for (final row in tester.widgetList<NavRow>(
         find.descendant(
@@ -401,6 +402,7 @@ void main() {
       'Notifications',
       'Access',
       'General',
+      'Factory',
     ]);
   });
 

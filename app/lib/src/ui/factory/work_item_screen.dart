@@ -54,6 +54,7 @@ class WorkItemScreen extends StatefulWidget {
     this.onOpenWorker,
     this.onProposeChange,
     this.onSetEdges,
+    this.onAddToBacklog,
     this.pullActionsFor,
   });
 
@@ -133,6 +134,14 @@ class WorkItemScreen extends StatefulWidget {
   /// Opens the edges sheet: what this order needs, and what it may not run
   /// alongside (queue spec §5.1). Null leaves the action off.
   final VoidCallback? onSetEdges;
+
+  /// Sends one review finding to the project's backlog (queue spec §6.4), and
+  /// answers where it went in words. Null leaves the findings as facts.
+  final Future<({String words, bool ok})> Function(
+    WorkItemFinding finding,
+    int index,
+  )?
+  onAddToBacklog;
 
   /// What each pull request card's buttons do.
   final PrActions Function(BuildContext context, PullView pull)? pullActionsFor;
@@ -248,9 +257,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             onDropNeed: widget.onDropNeed,
             // Stopping from an ask takes the same confirmation the header's
             // menu does: it is destructive either way (§9).
-            onStop: widget.onStop == null
-                ? null
-                : () => _confirmStop(context),
+            onStop: widget.onStop == null ? null : () => _confirmStop(context),
           ),
         ],
         if (widget.pulls.isNotEmpty) ...[
@@ -322,7 +329,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       onOpenItem: widget.onOpenItem,
     ),
     1 => AgentsTab(item: widget.item, onOpen: widget.onOpenWorker),
-    2 => ChecksTab(item: widget.item),
+    2 => ChecksTab(item: widget.item, onAddToBacklog: widget.onAddToBacklog),
     3 =>
       widget.changes ??
           StateMessage.unavailable(

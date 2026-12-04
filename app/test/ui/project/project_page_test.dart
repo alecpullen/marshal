@@ -104,7 +104,7 @@ Future<void> _openChecks(
     tester,
     ProjectPage(
       model: model,
-      initialTab: 2,
+      initialTab: 3,
       now: _now,
       observedChecks: observedChecks,
     ),
@@ -224,7 +224,7 @@ void main() {
     final model = _model();
     await _pumpTall(
       tester,
-      ProjectPage(model: model, initialTab: 3, now: _now),
+      ProjectPage(model: model, initialTab: 4, now: _now),
     );
     await tester.pump();
 
@@ -259,7 +259,7 @@ void main() {
                 child: ProjectPage(
                   model: model,
                   guard: guard,
-                  initialTab: 2,
+                  initialTab: 3,
                   now: _now,
                 ),
               ),
@@ -521,7 +521,7 @@ void main() {
     });
     await _pumpTall(
       tester,
-      ProjectPage(model: model, initialTab: 3, now: _now),
+      ProjectPage(model: model, initialTab: 4, now: _now),
     );
     await tester.pump();
     expect(find.text('Run discovery'), findsOneWidget);
@@ -665,7 +665,7 @@ void main() {
     final model = _model();
     await _pumpTall(
       tester,
-      ProjectPage(model: model, initialTab: 2, now: _now),
+      ProjectPage(model: model, initialTab: 3, now: _now),
     );
     await tester.pump();
 
@@ -722,7 +722,7 @@ void main() {
   testWidgets('the keyboard moves between sections', (tester) async {
     await _pumpTall(
       tester,
-      ProjectPage(model: _model(), initialTab: 3, now: _now),
+      ProjectPage(model: _model(), initialTab: 4, now: _now),
     );
     await tester.pump();
 
@@ -736,6 +736,17 @@ void main() {
       find.text('The project\'s work items, its agents and its plan runs'),
       findsOneWidget,
       reason: 'the line names the section the keyboard opened',
+    );
+
+    // The next stop is Backlog: Enter opens it too.
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(
+      find.text('The ranked work that is not a plan yet'),
+      findsOneWidget,
+      reason: 'the line follows the keyboard again',
     );
 
     // The next stop is Automations: Enter opens it too.
@@ -760,7 +771,7 @@ void main() {
     final model = _model();
     await _pumpTall(
       tester,
-      ProjectPage(model: model, initialTab: 2, now: _now),
+      ProjectPage(model: model, initialTab: 3, now: _now),
     );
     await tester.pump();
 
@@ -787,7 +798,7 @@ void main() {
     );
     await _pumpTall(
       tester,
-      ProjectPage(model: model, initialTab: 2, now: _now),
+      ProjectPage(model: model, initialTab: 3, now: _now),
     );
     await tester.pump();
     expect(find.text('1 check'), findsOneWidget);
@@ -1241,7 +1252,7 @@ void main() {
       tester,
       ProjectPage(
         model: model,
-        initialTab: 1,
+        initialTab: 2,
         now: _now,
         onOpenAutomations: opened.add,
       ),
@@ -1300,7 +1311,7 @@ void main() {
       tester,
       ProjectPage(
         model: model,
-        initialTab: 1,
+        initialTab: 2,
         now: _now,
         onOpenAutomations: (_) {},
       ),

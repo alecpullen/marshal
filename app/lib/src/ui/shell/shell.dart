@@ -4,6 +4,7 @@ import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, SystemNavigator;
 
 import '../../model/age.dart';
+import '../../model/backlog_model.dart';
 import '../../model/composer_model.dart';
 import '../../model/dag_model.dart';
 import '../../model/factory_store.dart';
@@ -738,6 +739,7 @@ class Studio extends StatefulWidget {
     this.answerRunFor,
     this.rosterFor,
     this.projectFor,
+    this.backlogFor,
     this.automationsFor,
     this.libraryFor,
     this.settingsFor,
@@ -869,6 +871,11 @@ class Studio extends StatefulWidget {
   /// Null leaves the project place planned, so a host that wires no settings
   /// never draws an editor that cannot save.
   final ProjectModel Function(String host, String root)? projectFor;
+
+  /// Builds a project's backlog for one host and root (queue spec §8). Null
+  /// leaves the Backlog tab saying the bridge holds none, so a host that wires
+  /// no backlog never draws a list whose read could only fail.
+  final BacklogModel Function(String host, String root)? backlogFor;
 
   /// Builds the Automations place for one host at one of its sections (F7
   /// decision 4, D1). Null leaves the place planned, so a host that wires no
@@ -1620,6 +1627,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         root: root,
         host: host,
         build: build,
+        backlog: widget.backlogFor,
         factory: widget.factory,
         store: widget.store,
         guard: navigation.unsaved,
@@ -1699,9 +1707,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           onRetry: () => unawaited(factory.refresh(thread.host)),
           // A need, and a merge that waits for one, open another item's
           // thread: the item's screen is where a person decides about it.
-          onOpenItem: (id) => navigation.go(
-            Place(PlaceKind.thread, host: thread.host, id: id),
-          ),
+          onOpenItem: (id) =>
+              navigation.go(Place(PlaceKind.thread, host: thread.host, id: id)),
           // The profiles a retry may route to are the host's, read once when
           // the item's screen opens (factory decision 7).
           readProfiles: () => retryProfiles(widget.inbox.client(thread.host)),
@@ -1710,6 +1717,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           onSetEdges: widget.queueFor == null
               ? null
               : () => unawaited(_editEdges(thread.host, thread.id)),
+          backlog: widget.backlogFor,
         );
       }
       if (build != null && thread != null) {
@@ -3102,6 +3110,7 @@ class _WorkItemPlace extends StatefulWidget {
     this.onOpenItem,
     this.readProfiles,
     this.onSetEdges,
+    this.backlog,
   });
 
   final model.ThreadRef thread;
@@ -3111,6 +3120,10 @@ class _WorkItemPlace extends StatefulWidget {
   /// Opens another work item's thread, on this host: what a need and a merge
   /// that waits for one do (factory-queue decision 6).
   final void Function(String itemID)? onOpenItem;
+
+  /// Builds the item's project's backlog (queue spec §6.4). Null leaves a
+  /// finding as a fact, with no action that could only fail.
+  final BacklogModel Function(String host, String root)? backlog;
 
   /// Reads the profiles the item's host serves, once, when the screen opens:
   /// what a retry may route the implementer to. Null leaves the current
@@ -3153,6 +3166,25 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   /// never reads it again (factory decision 7).
   List<String> _profiles = const [];
 
+  /// The item's project's backlog, built when the screen first draws, and the
+  /// root it was built for: an item never moves between projects, so it is
+  /// built once.
+  BacklogModel? _backlog;
+  String? _backlogRoot;
+
+  /// The backlog a finding on this item can be sent to, or null when the host
+  /// wired none.
+  BacklogModel? _backlogFor(String host, String root) {
+    final build = widget.backlog;
+    if (build == null) return null;
+    if (_backlog == null || _backlogRoot != root) {
+      _backlog?.dispose();
+      _backlog = build(host, root);
+      _backlogRoot = root;
+    }
+    return _backlog;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -3170,6 +3202,7 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   @override
   void dispose() {
     widget.factory.removeListener(_changed);
+    _backlog?.dispose();
     super.dispose();
   }
 
@@ -3221,6 +3254,27 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       onProposeChange: build == null
           ? null
           : () => unawaited(_propose(context, host, view)),
+      // A review finding can be sent to the item's project backlog (queue spec
+      // §6.4). Null when the host wired no backlog: the finding stays a fact.
+      onAddToBacklog: switch (_backlogFor(host, item.projectRoot)) {
+        null => null,
+        final backlog => (finding, index) async {
+          final entry = await backlog.addFinding(
+            itemID: view.id,
+            itemTitle: view.title,
+            index: index,
+            title: finding.title,
+            notes: finding.detail,
+          );
+          if (entry == null) {
+            return (
+              words: backlog.failure ?? 'The finding was not added.',
+              ok: false,
+            );
+          }
+          return (words: 'In the backlog: ${entry.title}', ok: true);
+        },
+      },
 
       item: view,
       now: widget.now,
@@ -3434,6 +3488,7 @@ class _ProjectPlace extends StatefulWidget {
     required this.host,
     required this.build,
     required this.store,
+    this.backlog,
     this.factory,
     this.guard,
     this.now,
@@ -3448,6 +3503,11 @@ class _ProjectPlace extends StatefulWidget {
   final String root;
   final String host;
   final ProjectModel Function(String host, String root) build;
+
+  /// Builds the project's backlog (queue spec §8). Null leaves the Backlog tab
+  /// saying the bridge holds none.
+  final BacklogModel Function(String host, String root)? backlog;
+
   final FleetStore store;
   final FactoryStore? factory;
   final UnsavedGuard? guard;
@@ -3469,6 +3529,12 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
   /// The page's model: built once for this project, and disposed with it.
   late final ProjectModel _model = widget.build(widget.host, widget.root);
 
+  /// The project's backlog, built once with the page and disposed with it.
+  late final BacklogModel? _backlog = widget.backlog?.call(
+    widget.host,
+    widget.root,
+  );
+
   /// The repository the evidence beside the editor was last read for.
   String _repo = '';
 
@@ -3487,6 +3553,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     widget.store.removeListener(_changed);
     widget.factory?.removeListener(_changed);
     _model.removeListener(_repositoryChanged);
+    _backlog?.dispose();
     _model.dispose();
     super.dispose();
   }
@@ -3543,6 +3610,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
         widget.store.refreshSessions(widget.host, root: widget.root),
       ),
       onNewWork: widget.onNewWork,
+      backlog: _backlog,
       observedChecks:
           factory?.observedChecks(
             projectRoot: widget.root,

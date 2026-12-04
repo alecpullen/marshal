@@ -137,7 +137,10 @@ import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/client/bridge_client.dart'
-    show ProjectSettingsVersion;
+    show BridgeClient, ProjectSettingsVersion;
+import 'package:marshal_app/src/client/transport.dart'
+    show Request, Response, Transport;
+import 'package:marshal_app/src/model/backlog_model.dart';
 import 'package:marshal_app/src/model/project_model.dart';
 
 import '../model/support.dart'
@@ -1437,7 +1440,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'project · automations',
+    name: 'project · backlog',
     ready: () => _projectScreen(tab: 1),
     states: {
       for (final kind in requiredStates)
@@ -1445,7 +1448,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'project · defaults',
+    name: 'project · automations',
     ready: () => _projectScreen(tab: 2),
     states: {
       for (final kind in requiredStates)
@@ -1453,11 +1456,19 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'project · health',
+    name: 'project · defaults',
     ready: () => _projectScreen(tab: 3),
     states: {
       for (final kind in requiredStates)
         kind: () => _projectScreen(tab: 3, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · health',
+    ready: () => _projectScreen(tab: 4),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _projectScreen(tab: 4, state: kind),
     },
   ),
   ScreenCase(
@@ -2424,9 +2435,53 @@ ProjectModel _projectModel() => ProjectModel(
   }),
 );
 
+/// The bridge's answer for the fixture's backlog, as JSON: two entries the
+/// person and a client added, one started and one finished.
+const _backlogEntries =
+    '{"entries":['
+    '{"id":"entry-1","projectRoot":"/home/u/alpha","title":"Tidy the docs",'
+    '"notes":"The readme first.","tags":["docs"],"rank":"a0","state":"open",'
+    '"source":{"kind":"person"},"version":1,'
+    '"createdAt":"2026-11-16T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"},'
+    '{"id":"entry-2","projectRoot":"/home/u/alpha","title":"Add a lint rule",'
+    '"tags":["ci"],"rank":"a1","state":"open",'
+    '"source":{"kind":"client","clientId":"Claude Code"},"version":1,'
+    '"createdAt":"2026-11-16T05:00:00Z","updatedAt":"2026-11-16T05:00:00Z"},'
+    '{"id":"entry-3","projectRoot":"/home/u/alpha",'
+    '"title":"Drop the old panel","rank":"a2","state":"started",'
+    '"source":{"kind":"person"},"started":{"draftId":"draft-1"},"version":2,'
+    '"createdAt":"2026-11-15T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"},'
+    '{"id":"entry-4","projectRoot":"/home/u/alpha","title":"Ship the intake",'
+    '"rank":"a3","state":"done","source":{"kind":"person"},"version":3,'
+    '"createdAt":"2026-11-14T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"}'
+    ']}';
+
+/// A transport that answers the backlog route and nothing else: the fixture's
+/// list is the bridge's, so the tab draws the rows it would in the app.
+class _BacklogTransport implements Transport {
+  @override
+  Future<Response> send(Request request) async => const Response(
+    status: 200,
+    headers: {'content-type': 'application/json'},
+    body: _backlogEntries,
+  );
+
+  @override
+  Stream<String> lines(Request request) =>
+      throw StateError('the backlog opens no stream');
+}
+
+/// A project's backlog, as the project page lists it.
+BacklogModel _backlogModel() => BacklogModel(
+  BridgeClient(_BacklogTransport()),
+  projectRoot: '/home/u/alpha',
+  now: () => shellNow,
+);
+
 /// The project's page, or one of its §7 states, on one tab.
 Widget _projectScreen({int tab = 0, StateKind? state}) => ProjectPage(
   model: _projectModel(),
+  backlog: _backlogModel(),
   items: [
     for (final item in [
       factoryItem(id: 'item-1', title: 'Draft the intake', state: 'queued'),

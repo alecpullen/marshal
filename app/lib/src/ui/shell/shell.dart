@@ -2095,15 +2095,19 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         (resolved.headline.isNotEmpty
             ? '$host · ${resolved.headline}'
             : '$host · ${resolved.id}');
-    final command = tuiAttachCommand(agentId: id, host: host);
+    final attach = tuiAttachFor(
+      agentId: id,
+      host: host,
+      hostIsProfile: _hostIsProfile(host),
+    );
     await Sheet.show<void>(
       context,
       buildTranscriptModalSheet(
         title: modalTitle,
         subtitle: modalSubtitle,
         status: _modalStatus(status ?? resolved.status),
-        tuiCommand: command,
-        onCopyTui: () => _copyTuiCommand(command),
+        attach: attach,
+        onCopyTui: () => _copyTuiCommand(attach.command),
         onOpenFullPage: () {
           Navigator.of(context).maybePop();
           navigation.go(Place(PlaceKind.thread, host: host, id: id));
@@ -2118,6 +2122,21 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         ),
       ),
     );
+  }
+
+  /// Whether [host] is a fleet.toml profile this client can name with
+  /// `--host`: an SSH destination the daemon itself reported for it (D6).
+  ///
+  /// A browser names its home daemon by the page's hostname, which is no
+  /// profile anywhere, so that host is never one here (F11).
+  bool _hostIsProfile(String host) {
+    final label = host.trim();
+    if (label.isEmpty || label == 'local') return false;
+    for (final view in widget.store.hosts) {
+      if (view.name != label) continue;
+      return (view.destination ?? '').trim().isNotEmpty;
+    }
+    return false;
   }
 
   Future<void> _openFloorNewWorkOrder(

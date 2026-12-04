@@ -393,7 +393,9 @@ func agentCalls(agent *extagenttest.Agent, method string) []json.RawMessage {
 // session that comes back runs its turns on it with no provider configured.
 func TestSessionNewStartsAnExternalAgent(t *testing.T) {
 	p := newExternalProject(t)
-	h := p.serve(t, true)
+	// A client without the marshal capability takes the ordinary ACP turn path
+	// (newTurnManagerFor), which is the path an external agent must not lose.
+	h := p.serve(t, false)
 
 	res := h.newSession(t, externalSession())
 	status := h.status(t, res.SessionID)

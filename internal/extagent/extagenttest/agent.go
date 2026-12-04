@@ -22,6 +22,8 @@ const (
 	methodInitialize      = "initialize"
 	methodNewSession      = "session/new"
 	methodLoadSession     = "session/load"
+	methodDeleteSession   = "session/delete"
+	methodCloseSession    = "session/close"
 	methodSetMode         = "session/set_mode"
 	methodSetConfigOption = "session/set_config_option"
 	methodPrompt          = "session/prompt"
@@ -35,6 +37,10 @@ type Agent struct {
 	ModeOption  bool // offers Modes as a config option instead
 	LoadSession bool
 	NeedsSignIn bool
+	// Capabilities names the session capabilities the agent advertises in
+	// initialize: delete, close and resume. One it does not name is offered
+	// as method not found, as an agent that has not got it would.
+	Capabilities map[string]bool
 	// Turn runs one prompt; it sends updates and requests through the Turn.
 	Turn func(t *Turn, text string) (stopReason string, err error)
 
@@ -140,6 +146,10 @@ func (s *server) request(ctx context.Context, method string, params json.RawMess
 		return s.newSession(params)
 	case methodLoadSession:
 		return s.loadSession(ctx, params)
+	case methodDeleteSession:
+		return s.deleteSession(params)
+	case methodCloseSession:
+		return s.closeSession(params)
 	case methodSetMode:
 		return s.setMode(params)
 	case methodSetConfigOption:
@@ -172,10 +182,17 @@ func (s *server) notify(method string, params json.RawMessage) {
 
 // initialize answers the handshake.
 func (s *server) initialize() map[string]any {
+	sessionCapabilities := map[string]any{}
+	for _, name := range []string{"resume", "close", "delete"} {
+		if s.agent.Capabilities[name] {
+			sessionCapabilities[name] = map[string]any{}
+		}
+	}
 	return map[string]any{
 		"protocolVersion": 1,
 		"agentCapabilities": map[string]any{
-			"loadSession": s.agent.LoadSession,
+			"loadSession":         s.agent.LoadSession,
+			"sessionCapabilities": sessionCapabilities,
 		},
 		"agentInfo": map[string]any{
 			"name":    "extagenttest",
@@ -238,6 +255,40 @@ func (s *server) loadSession(ctx context.Context, params json.RawMessage) (any, 
 	// The replay: what the session already holds.
 	turn := newTurn(s.conn, sess.id, ctx)
 	turn.Text("earlier in this conversation")
+	return map[string]any{}, nil
+}
+
+// deleteSession ends a session the agent advertised it can delete.
+func (s *server) deleteSession(params json.RawMessage) (any, error) {
+	if !s.agent.Capabilities["delete"] {
+		return nil, rpc.Errorf(-32601, "method not found: %s", methodDeleteSession)
+	}
+	var p struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, rpc.Errorf(-32602, "session/delete: %v", err)
+	}
+	if !s.agent.removeSession(p.SessionID) {
+		return nil, rpc.Errorf(-32602, "no session %q", p.SessionID)
+	}
+	return map[string]any{}, nil
+}
+
+// closeSession releases a session the agent advertised it can close.
+func (s *server) closeSession(params json.RawMessage) (any, error) {
+	if !s.agent.Capabilities["close"] {
+		return nil, rpc.Errorf(-32601, "method not found: %s", methodCloseSession)
+	}
+	var p struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, rpc.Errorf(-32602, "session/close: %v", err)
+	}
+	if !s.agent.removeSession(p.SessionID) {
+		return nil, rpc.Errorf(-32602, "no session %q", p.SessionID)
+	}
 	return map[string]any{}, nil
 }
 
@@ -373,6 +424,18 @@ func (a *Agent) session(id string) (*session, bool) {
 	defer a.mu.Unlock()
 	sess, ok := a.sessions[id]
 	return sess, ok
+}
+
+// removeSession forgets a session the agent holds, answering whether it had
+// it.
+func (a *Agent) removeSession(id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := a.sessions[id]; !ok {
+		return false
+	}
+	delete(a.sessions, id)
+	return true
 }
 
 // setMode changes a session's mode, answering whether it holds the session.

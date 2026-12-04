@@ -792,6 +792,20 @@ func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// A planning thread is a start with plan: it asks for a plan and changes
+	// nothing until the person says so (external-agents plan 5). Its refusals
+	// are answered before any default is merged in, so an explicit mode is the
+	// person's own and never the project's.
+	if body.Plan {
+		if strings.TrimSpace(body.Prompt) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "A plan needs something to plan."})
+			return
+		}
+		if body.Mode != "" && !strings.EqualFold(strings.TrimSpace(body.Mode), "ask") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "A planning thread starts in Ask."})
+			return
+		}
+	}
 	// A request that leaves a field out takes the project's default.
 	defaults := s.fleet.ws.ProjectSettingsFor(body.Project)
 	isolated := defaults.Isolated != nil && *defaults.Isolated
@@ -803,6 +817,15 @@ func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Auto == nil {
 		body.Auto = defaults.Auto
+	}
+	if body.Plan {
+		// A plan starts in Ask with Auto off whatever the project's defaults
+		// are, and in its own worktree when the project can have one. The
+		// request settles isolation only when it names one.
+		body.Mode, body.Auto = "ask", boolPtr(false)
+		if body.Isolated == nil {
+			isolated = isolationSupport(body.Project) == "available"
+		}
 	}
 	if len(body.Routing) == 0 || string(body.Routing) == "null" {
 		body.Routing = defaults.Routing
@@ -831,7 +854,7 @@ func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {
 	// ID takes the path every caller had before it.
 	id, deliver, err := s.fleet.SpawnClaimed(r.Context(), body.Project, SpawnOptions{
 		Name: body.Name, Mode: body.Mode, Auto: body.Auto, Isolated: isolated, Branch: body.Branch, BaseRef: body.BaseRef,
-		Routing: body.Routing, Workspace: body.Workspace, Prompt: body.Prompt,
+		Routing: body.Routing, Workspace: body.Workspace, Prompt: body.Prompt, Planning: body.Plan,
 		Agent: body.Agent, AgentTitle: agentTitle,
 	}, body.RequestID)
 	if id == "" {
@@ -839,9 +862,15 @@ func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if deliver && body.Prompt != "" {
+		// The agent is titled by what the person typed; a planning thread is
+		// asked for a plan.
+		first := body.Prompt
+		if body.Plan {
+			first = planningPrompt(body.Prompt)
+		}
 		if rt, e := s.fleet.RuntimeForSession(id); e == nil {
 			go func() {
-				if e := rt.reg.Prompt(context.Background(), rt.sessionID, body.Prompt); e != nil {
+				if e := rt.reg.Prompt(context.Background(), rt.sessionID, first); e != nil {
 					slog.Default().Warn("webbridge: first prompt failed", "agent", id, "err", e)
 				}
 			}()

@@ -1319,6 +1319,10 @@ type SpawnOptions struct {
 	Auto     *bool
 	Prompt   string
 	Isolated bool
+	// Planning starts a planning thread: the agent plans Prompt in Ask and
+	// changes nothing until the person says so (external-agents plan 5).
+	// Planning is recorded on the agent, and reported by Snapshot.
+	Planning bool
 	Branch   string
 	BaseRef  string
 	Profile  RuntimeProfile
@@ -1424,13 +1428,14 @@ func spawnRequestDigest(root string, opts SpawnOptions) string {
 		Mode      string          `json:"mode,omitempty"`
 		Auto      *bool           `json:"auto,omitempty"`
 		Prompt    string          `json:"prompt,omitempty"`
+		Planning  bool            `json:"planning,omitempty"`
 		Isolated  bool            `json:"isolated,omitempty"`
 		Branch    string          `json:"branch,omitempty"`
 		BaseRef   string          `json:"baseRef,omitempty"`
 		Routing   json.RawMessage `json:"routing,omitempty"`
 		Workspace string          `json:"workspace,omitempty"`
 		Agent     string          `json:"agent,omitempty"`
-	}{root, opts.Name, opts.Mode, opts.Auto, opts.Prompt, opts.Isolated, opts.Branch, opts.BaseRef, opts.Routing, opts.Workspace, opts.Agent})
+	}{root, opts.Name, opts.Mode, opts.Auto, opts.Prompt, opts.Planning, opts.Isolated, opts.Branch, opts.BaseRef, opts.Routing, opts.Workspace, opts.Agent})
 	if err != nil {
 		return ""
 	}
@@ -1582,6 +1587,7 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		Name:           opts.Name,
 		Mode:           opts.Mode,
 		Prompt:         opts.Prompt,
+		Planning:       opts.Planning,
 		CreatedAt:      time.Now().UTC(),
 		OwnerID:        DefaultOwnerID,
 		Origin:         origin,
@@ -2438,6 +2444,9 @@ func (f *Fleet) Snapshot() []AgentStatus {
 			// the fleet names what the person chose even after the entry is
 			// gone.
 			ExternalAgent: a.ExternalAgentTitle,
+			// A planning thread is reported as one for the life of the agent:
+			// the person can switch it to Act, but it was started to plan.
+			Planning: a.Planning,
 		}
 		st.Held = f.agentHeld(a.ID)
 		if !a.PushedAt.IsZero() {

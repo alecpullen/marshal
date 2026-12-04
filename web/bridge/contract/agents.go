@@ -97,6 +97,9 @@ type AgentStatus struct {
 	// ExternalAgent is the title of the external agent the session runs on;
 	// "" is Marshal's own.
 	ExternalAgent string `json:"externalAgent,omitempty"`
+	// Planning marks a thread that plans and changes nothing: it started in
+	// Ask and its first prompt asked for a plan (external-agents plan 5).
+	Planning bool `json:"planning,omitempty"`
 	// Pending is set only while the agent is genuinely parked on an
 	// approval or question, so the dashboard can resolve it in place.
 	Pending *PendingRequest `json:"pending,omitempty"`

@@ -1,9 +1,9 @@
 # External agents
 
-Date: 2026-12-01. Plan 1 of [design.md](design.md). This document configures an
-agent by hand. Plan 2 adds the Studio's picker, settings and thread; until then
-an agent is reached through `session/new`'s `externalAgent`
-(`internal/acp/session.go`).
+Date: 2026-12-01. Plans 1 and 2 of [design.md](design.md). An agent is named in
+the user config by hand, as below, or added from the Studio's Settings › Agents,
+which writes the same entry for you. [hands-on.md](hands-on.md) is the run a
+person makes in a real Studio to check what this page and plan 2 promise.
 
 ## What it is
 
@@ -27,6 +27,66 @@ from a project file before the merge, leaves the text on disk and reports
 `[external_agents] in the project config is ignored; it belongs in the user
 config` (`internal/app/config/layers.go`, `diagnostics.go`). A repository must
 not choose a program that runs on the user's machine (D2).
+
+## Adding an agent from the Studio
+
+Settings › Agents on a host does what the rest of this page does by hand, and
+writes the same `[external_agents.<name>]` entry (`PUT /api/external-agents`,
+`web/bridge/externalagents.go`). It has three groups: **Configured**, the entries
+that host holds; **On this machine**, the agents it found on that host's `PATH`;
+and **Allowed projects**, D5's permissions.
+
+Adding a found agent is two presses: its row, which opens it as the catalog
+describes it, then **Add**. That fills a name, the command and the modes the
+catalog knows. **Custom agent** is the same sheet with the fields empty, for a
+command of your own. The catalog holds four agents — Claude Agent, Codex, Gemini
+CLI and OpenCode — and offers all four pending the live check: a row belongs
+there only when rows 3 and 5 of [live-check.md](live-check.md) pass for it, and
+that check has not been run.
+
+**Test** starts the agent, opens one session and sends no prompt
+(`POST /api/external-agents/probe`, bounded at 60 seconds, one test at a time).
+It answers the agent's own name, version and program path, whether it is signed
+in, and the modes it offers. The two mode menus are pills until a test has run,
+because nothing else asks an agent what modes it has.
+
+An entry's keys are set in the same row: a value goes one way and is never shown
+again. Claude takes none — it signs in with your own `claude` (D8) — and its row
+says so instead of drawing an empty list.
+
+What each refusal means:
+
+| refusal | what it says | what to do |
+|---|---|---|
+| a row marked **Needs attention** | `<title> was not found: <command>`, or `<title> needs the <program> program, which is not installed.` | install the program there, or fix the entry's command (`internal/acp/external_agents.go`, `agentProblem`) |
+| `agent_unknown` | `<name> is not configured.`, or the entry's own problem in the resolver's words | add it in Settings › Agents; the same words are why a turn would be refused |
+| `agent_not_allowed` | `<title> may not run in <project> yet.` | answer the composer's question with **Allow and start**, or run `marshal agents allow` |
+| `agent_workspace` | `<title> runs on this machine only. This project's agents run in a workspace.` | start it in a project with no workspace; containers are plan 6 |
+| `agent_unsupported` | `This daemon's marshal cannot run external agents yet.` | the host's `marshal` is older than its bridge: update it. Settings › Agents says the same where its rows would be |
+| `another test is running` | one test at a time on a host | wait for the first to finish |
+| `<title> signs in with its own program, and takes no secret from Marshal` | a key was offered to an agent that needs none | nothing to set; sign in with its own command |
+| `<title> needs you to sign in: <message>. Sign in with its own command, then try again.` | a turn failed at the agent's sign-in | sign in with that program, as [Signing in](#signing-in) says |
+| `external agent "<name>" is not configured` | a turn on a session whose entry was removed (D3) | add it back under the same name; no other agent takes over |
+
+Where permissions are kept:
+
+- **An agent's entries.** The user config's `[external_agents.<name>]` table
+  (`~/.config/marshal/config.toml`, or `MARSHAL_CONFIG_DIR`/`XDG_CONFIG_HOME`).
+  Never a project file (D2).
+- **A project's permission.** `agent-projects.json` in the data directory beside
+  the trust store (`internal/trust/agents.go`): one entry per project root, for
+  every external agent. `marshal agents allow`/`revoke` and the composer's
+  question (`PUT /api/external-agents/projects`, which takes only a project the
+  daemon holds) write it; a trusted project config needs none.
+- **An agent's keys.** The OS keychain, service `marshal`, item
+  `marshal:agent:<agent>:<NAME>`, or with `[credentials] agent_keys = "file"`
+  the file `<data dir>/agent-keys.json` (`internal/extagent/secrets.go`). A value
+  never crosses to a client: the Studio writes one and can only ever read a
+  name.
+- **A project's default agent.** The project's own settings document, which the
+  Studio's project page writes (Project › Defaults › Agent, "The agent a new
+  conversation starts on"). The composer's Agent chip opens on it, and
+  Marshal's own is `marshal`, which overrides any default.
 
 ## The table
 
@@ -112,6 +172,12 @@ needs no permission. The permission lets an agent run; it does not apply the
 project's Marshal config, hooks or plugins, and trust still does not come from
 the Studio. No agent, MCP client or container can give it.
 
+From the Studio, the first start on an external agent in a project asks instead
+(`Allow and start` / `Not now`, EA-2 task 11), and Settings › Agents lists the
+projects that are allowed, with **Stop allowing**. Either way the same file
+changes: `PUT /api/external-agents/projects` takes only a project this daemon
+holds, so a browser cannot permit a directory nobody added.
+
 A turn in a project that is not allowed is refused before anything starts, with
 `marshal agents allow <project root>` in the message.
 
@@ -187,11 +253,14 @@ program, or takes a key you give it through `env` or `env_pass`.
 
 - **An agent.** Delete its `[external_agents.<name>]` table from the user config
   (`~/.config/marshal/config.toml`, or `MARSHAL_CONFIG_DIR`/`XDG_CONFIG_HOME`
-  when they relocate it). A session bound to it then refuses its turns and names
-  the agent; no other agent takes over (D3). Its history still reads.
-- **A project's permission.** `marshal agents revoke [dir]`. A project whose
-  `.marshal/config.toml` is trusted needs no permission, and revoking does not
-  take that trust away: trust is given and withdrawn in Marshal itself.
+  when they relocate it), or press **Remove** in Settings › Agents, which writes
+  the same deletion and drops its keys. A session bound to it then refuses its
+  turns and names the agent; no other agent takes over (D3). Its history still
+  reads.
+- **A project's permission.** `marshal agents revoke [dir]`, or **Stop allowing**
+  on its row in Settings › Agents. A project whose `.marshal/config.toml` is
+  trusted needs no permission, and revoking does not take that trust away: trust
+  is given and withdrawn in Marshal itself.
 - **A value given to an agent.** Delete it from that entry's `env` or
   `env_pass`; it is kept only in the user config.
 - **A session's binding.** It is stored with the session, and deleting the

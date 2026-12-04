@@ -297,6 +297,16 @@ names what that plan creates.
 kept in the keychain and Claude takes none, that four agents are known, that a test opens a session and sends no prompt, that the composer asks D5's
 question, and that only a person's own start uses an external agent.
 
+Implemented: the five `config/*` methods and the six `/api/external-agents`
+routes, spawning on an agent, Settings › Agents, the composer's Agent chip and
+D5's question, thread headers and project defaults, and `scripts/dev-sign.sh`.
+Its hands-on run has not been made — no external agent was installed on the
+machine it was written on — and is [hands-on.md](hands-on.md), the Studio's
+counterpart of plan 1's [live-check.md](live-check.md). Because rows 3 and 5 of
+that check decide whether an agent asks before it acts, the catalog's four
+agents are all offered pending it; a row that fails is recorded as a result and
+the catalog corrected.
+
 ### Plan 3 — Install from the registry
 
 [Written](plans/2026-12-01-ea-3-registry-plan.md). It settled that only a binary with

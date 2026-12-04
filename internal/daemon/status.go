@@ -11,5 +11,9 @@ type Status struct {
 	Answering     bool         `json:"answering"`
 	Service       ServiceState `json:"service"`
 	Linger        LingerState  `json:"linger"`
-	Daemon        *Info        `json:"daemon,omitempty"`
+	// Instance names the daemon this document is about; it is omitted for
+	// the default daemon, so a document from a daemon installed before
+	// named instances is byte-for-byte what it was.
+	Instance string `json:"instance,omitempty"`
+	Daemon   *Info  `json:"daemon,omitempty"`
 }

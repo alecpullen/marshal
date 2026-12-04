@@ -322,6 +322,8 @@ class AgentRegistryModel extends ChangeNotifier {
 
   RegistryInstall? _install;
   bool _installing = false;
+  bool _rollingBack = false;
+  String _rollbackError = '';
   String? _notice;
   Timer? _poll;
   bool _visible = false;
@@ -420,6 +422,13 @@ class AgentRegistryModel extends ChangeNotifier {
 
   /// A confirmed install has been sent and its first progress has not arrived.
   bool get installing => _installing;
+
+  /// A confirmed rollback has been sent and its answer has not arrived.
+  bool get rollingBack => _rollingBack;
+
+  /// Why the last rollback failed, in the bridge's words; empty when it did
+  /// not, or when none was asked for.
+  String get rollbackError => _rollbackError;
 
   /// The sheet's own line about something it just learned: a registry that
   /// changed under the person reading it, or a cancel the bridge refused.
@@ -539,6 +548,49 @@ class AgentRegistryModel extends ChangeNotifier {
     }
     await _readProgress();
     _startPolling();
+  }
+
+  /// The version before the one in use for [agent], from the rows already
+  /// read; empty when no row says it, or when the registry was never read.
+  ///
+  /// Nothing is fetched for it: the section only offers a rollback once
+  /// something has listed the registry (plan 3, task 9).
+  String previousFor(String agent) {
+    final name = agent.trim();
+    if (name.isEmpty) return '';
+    for (final row in _rows) {
+      if (row.agent == name && row.previous.isNotEmpty) return row.previous;
+    }
+    return '';
+  }
+
+  /// POST /api/external-agents/registry/rollback: [agent] goes back to the
+  /// version Marshal kept before this one, and both the registry and the
+  /// Agents section are read again so their rows say the version now in use.
+  ///
+  /// A refusal is held in [rollbackError] for the section to draw; nothing is
+  /// sent twice while one is in flight.
+  Future<void> rollback(String agent) async {
+    final bridge = _bridge;
+    final name = agent.trim();
+    if (bridge == null || name.isEmpty || _rollingBack) return;
+    _rollingBack = true;
+    _rollbackError = '';
+    _notify();
+    try {
+      await bridge.rollbackExternalAgent(name);
+    } on BridgeFailure catch (failure) {
+      _rollbackError = describeFailure(failure);
+    } catch (failure) {
+      _rollbackError = describeFailure(failure);
+    } finally {
+      _rollingBack = false;
+      _notify();
+    }
+    if (_rollbackError.isNotEmpty) return;
+    await _readRegistry();
+    // The section's own row says which version is installed now.
+    await agents?.reveal(name);
   }
 
   @override

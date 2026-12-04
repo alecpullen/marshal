@@ -40,6 +40,8 @@ ExternalAgent _configured(
   List<String> secrets = const [],
   List<String> keys = const [],
   String signIn = '',
+  String version = '',
+  bool changed = false,
 }) => ExternalAgent(
   label: label,
   command: command,
@@ -53,6 +55,8 @@ ExternalAgent _configured(
   title: title,
   signIn: signIn,
   problem: problem,
+  version: version.isEmpty ? null : version,
+  changed: changed ? true : null,
 );
 
 DetectedAgent _detected(
@@ -198,6 +202,32 @@ void main() {
     final beta = model.items.firstWhere((row) => row.id == 'beta');
     expect(beta.description, 'beta-acp is not on this machine');
     expect(beta.value, 'Needs attention');
+  });
+
+  test('an installed agent says its version, and that its program changed', () async {
+    bridge.reply(
+      'GET',
+      '/api/external-agents',
+      _json(
+        _answer(
+          agents: {
+            'goose': _configured('Goose', version: '1.2.0', changed: true),
+          },
+        ).toJson(),
+      ),
+    );
+
+    await model.load();
+
+    // An agent Marshal installed says which version it put there, and that
+    // the program is no longer the one it unpacked (plan 3, task 6).
+    final goose = model.items.single;
+    expect(goose.version, '1.2.0');
+    expect(goose.changed, isTrue);
+    expect(goose.value, 'Installed 1.2.0');
+    // An edit keeps both, so the detail goes on saying them while it is typed.
+    expect(goose.copyWith(title: 'Goose CLI').version, '1.2.0');
+    expect(goose.copyWith(title: 'Goose CLI').changed, isTrue);
   });
 
   test('a found agent says what it runs, and a missing one what is missing', () async {

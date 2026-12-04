@@ -1,0 +1,418 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// stackEffects is the controller's effect seam in the stack tests: the `stack`
+// effect is the real adapter, so the base a test asserts is the base the factory
+// makes, and every other effect is answered without a worker.
+type stackEffects struct {
+	stack FactoryEffects
+	// observation is what every item's observation answers.
+	observation FactoryObservation
+	seen        []string
+}
+
+func (e *stackEffects) Observe(context.Context, FactoryItem) (FactoryObservation, error) {
+	return e.observation, nil
+}
+
+func (e *stackEffects) Execute(ctx context.Context, i FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
+	e.seen = append(e.seen, effect.Kind)
+	if effect.Kind == "stack" {
+		return e.stack.Execute(ctx, i, effect)
+	}
+	out := FactoryOutcome{EffectID: effect.ID, Confirmed: true}
+	if effect.Kind == "spawn" {
+		out.Worker = &FactoryWorker{AgentID: "worker-" + effect.ID, SessionID: "session-" + effect.ID, Role: effect.WorkerRole, SpawnEffectID: effect.ID}
+	}
+	return out, nil
+}
+
+// stackFixture is a disposable repository, the journal the controller drives and
+// the effects seam that runs the real stack effect against it.
+type stackFixture struct {
+	t     *testing.T
+	fleet *Fleet
+	store *FactoryStore
+	ctrl  *FactoryController
+	// work is a clone of the repository, where a need's branch is made and
+	// pushed; base is the commit every need stands on.
+	work string
+	bare string
+	base string
+	now  time.Time
+}
+
+func newStackFixture(t *testing.T) *stackFixture {
+	t.Helper()
+	bare := newBareRepoFixture(t)
+	work := filepath.Join(t.TempDir(), "checkout")
+	gitText(t, "", "clone", bare, work)
+	gitText(t, work, "config", "user.email", "test@example.com")
+	gitText(t, work, "config", "user.name", "Test")
+	base := gitText(t, work, "rev-parse", "HEAD")
+	ws := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
+	if err := ws.PutRepo(Repo{ID: "repo", URL: bare, Branch: "main", OwnerID: DefaultOwnerID}); err != nil {
+		t.Fatal(err)
+	}
+	fleet := NewFleet(ws, "", nil, t.TempDir(), Limits{}, "")
+	t.Cleanup(func() { fleet.Close() })
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	effects := &stackEffects{stack: NewFactoryEffects(fleet), observation: FactoryObservation{BaseSHA: base, RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}}
+	now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, effects, func() time.Time { return now })
+	c.admitAfterRecovery()
+	t.Cleanup(func() { _ = c.Quiesce() })
+	return &stackFixture{t: t, fleet: fleet, store: s, ctrl: c, work: work, bare: bare, base: base, now: now}
+}
+
+// queue creates and approves one item, which puts it at the bottom of the queue.
+func (f *stackFixture) queue(name string, needs ...string) FactoryItem {
+	f.t.Helper()
+	req := factoryReq()
+	req.RequestID = "create-" + name
+	req.Title = name
+	req.Config.TargetBranch = "main"
+	req.Needs = needs
+	draft, err := f.store.Create(req, f.now)
+	if err != nil {
+		f.t.Fatalf("create %s: %v", name, err)
+	}
+	approved, err := f.ctrl.Command(context.Background(), draft.ID, FactoryCommand{RequestID: "approve-" + name, Kind: "approve", ExpectedVersion: draft.Version})
+	if err != nil {
+		f.t.Fatalf("approve %s: %v", name, err)
+	}
+	return approved
+}
+
+// branch writes one file on the item's own branch, pushes it, and answers the
+// head the item's ready work stands on.
+func (f *stackFixture) branch(item FactoryItem, path, content string) string {
+	f.t.Helper()
+	gitText(f.t, f.work, "checkout", "-B", item.Branch, "main")
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(f.work, path)), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.work, path), []byte(content), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+	gitText(f.t, f.work, "add", "--", path)
+	gitText(f.t, f.work, "commit", "-m", "work for "+item.Title)
+	gitText(f.t, f.work, "push", "origin", item.Branch)
+	head := gitText(f.t, f.work, "rev-parse", "HEAD")
+	gitText(f.t, f.work, "checkout", "main")
+	return head
+}
+
+// ready shapes an item as a need its dependents may start on: the delivery PR
+// is open on the item's own branch at head.
+func (f *stackFixture) ready(item FactoryItem, head string) FactoryItem {
+	f.t.Helper()
+	saved, err := f.store.Update(item.ID, "ready-"+item.ID, item.Version, json.RawMessage(`{"ready":true}`), func(dst *FactoryItem) error {
+		dst.State = "ready"
+		dst.BaseSHA = f.base
+		dst.PRs = []FactoryPR{{Number: 1, NodeID: "node-" + dst.ID, HeadRef: dst.Branch, BaseRef: "main", HeadSHA: head, BaseSHA: f.base, State: "open"}}
+		return nil
+	}, f.now)
+	if err != nil {
+		f.t.Fatalf("ready %s: %v", item.Title, err)
+	}
+	return saved
+}
+
+// merged shapes an item as a need that is already on the target branch.
+func (f *stackFixture) merged(item FactoryItem, head string) FactoryItem {
+	f.t.Helper()
+	saved, err := f.store.Update(item.ID, "merged-"+item.ID, item.Version, json.RawMessage(`{"merged":true}`), func(dst *FactoryItem) error {
+		dst.State = "closed"
+		dst.BaseSHA = f.base
+		dst.PRs = []FactoryPR{{Number: 1, NodeID: "node-" + dst.ID, HeadRef: dst.Branch, BaseRef: "main", HeadSHA: head, BaseSHA: f.base, State: "merged"}}
+		return nil
+	}, f.now)
+	if err != nil {
+		f.t.Fatalf("merge %s: %v", item.Title, err)
+	}
+	return saved
+}
+
+// schedule advances one item through the scheduler and answers its record.
+func (f *stackFixture) schedule(item FactoryItem) FactoryItem {
+	f.t.Helper()
+	return startScheduled(f.t, f.ctrl, f.store, item.ID)
+}
+
+// pushed answers the remote branch's head, or "" when the remote has no such
+// branch.
+func (f *stackFixture) pushed(branch string) string {
+	f.t.Helper()
+	out, err := exec.Command("git", "-C", f.bare, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// parents answers a commit's parents, which is how a test says a base is the
+// merge of the needs' heads.
+func (f *stackFixture) parents(sha string) []string {
+	f.t.Helper()
+	return strings.Fields(gitText(f.t, f.bare, "rev-list", "--parents", "-n", "1", sha))[1:]
+}
+
+// TestFactoryStackedItemStartsOnItsNeed proves a queued item with one unmerged
+// need makes that need's branch and head its base (spec §4.2): its BaseSHA is
+// the need's head and its delivery PR is created against the need's branch.
+func TestFactoryStackedItemStartsOnItsNeed(t *testing.T) {
+	f := newStackFixture(t)
+	need := f.queue("need")
+	dependent := f.queue("dependent", need.ID)
+	needHead := f.branch(need, "docs/need.md", "the need\n")
+	need = f.ready(need, needHead)
+
+	stacked := f.schedule(dependent)
+	if len(stacked.Effects) != 1 || stacked.Effects[0].Kind != "stack" || stacked.Effects[0].Status != "completed" {
+		t.Fatalf("the dependent's first effect is not a completed stack: %+v", stacked.Effects)
+	}
+	if stacked.BaseSHA != needHead {
+		t.Fatalf("base sha is %q, want the need's head %q", stacked.BaseSHA, needHead)
+	}
+	if stacked.Stack == nil {
+		t.Fatal("the stack was not journalled")
+	}
+	if stacked.Stack.Kind != "need" || stacked.Stack.BaseBranch != need.Branch || stacked.Stack.State != "stacked" {
+		t.Fatalf("stack is %+v, want a stacked need on %s", stacked.Stack, need.Branch)
+	}
+	if len(stacked.Stack.Needs) != 1 || stacked.Stack.Needs[0].ItemID != need.ID || stacked.Stack.Needs[0].HeadSHA != needHead || stacked.Stack.Needs[0].Merged {
+		t.Fatalf("stack needs %+v, want %s at %s", stacked.Stack.Needs, need.ID, needHead)
+	}
+
+	// The base is the need's branch, so the delivery PR is created against it.
+	forge := &stackForge{}
+	effects := &factoryEffects{openForge: openForgeWith(forge, forge)}
+	if _, err := effects.Execute(context.Background(), stacked, FactoryEffect{ID: "pr", Kind: "create_pr"}); err != nil {
+		t.Fatalf("create_pr: %v", err)
+	}
+	if forge.findBase != need.Branch || forge.created.Base != need.Branch {
+		t.Fatalf("the dependent's PR was created against %q (found %q), want the need's branch %s", forge.created.Base, forge.findBase, need.Branch)
+	}
+	if forge.created.Head != dependent.Branch {
+		t.Fatalf("the PR head is %q, want %s", forge.created.Head, dependent.Branch)
+	}
+}
+
+// stackForge records the base a delivery pull request is created against.
+type stackForge struct {
+	factoryForgeStubs
+	findBase string
+	created  PRRequest
+	pr       *FactoryPR
+}
+
+func (f *stackForge) CreatePR(_ context.Context, _ Repo, req PRRequest, _ Credential) (PR, error) {
+	f.created = req
+	f.pr = &FactoryPR{Number: 1, URL: "https://forge/pull/1", NodeID: "node", HeadRef: req.Head, BaseRef: req.Base, HeadSHA: "pr-head", BaseSHA: "pr-base", State: "open", Draft: req.Draft}
+	return PR{Number: 1, URL: f.pr.URL}, nil
+}
+
+func (f *stackForge) FindFactoryPR(_ context.Context, _ Repo, _, base string, _ Credential) (*FactoryPR, error) {
+	f.findBase = base
+	return f.pr, nil
+}
+
+func (f *stackForge) GetFactoryPR(_ context.Context, _ Repo, _ int, _ Credential) (FactoryPR, error) {
+	if f.pr == nil {
+		return FactoryPR{}, errors.New("no pull request")
+	}
+	return *f.pr, nil
+}
+
+func (f *stackForge) ObserveFactoryCI(context.Context, Repo, string, Credential) (FactoryCI, error) {
+	return FactoryCI{Complete: true}, nil
+}
+
+func (f *stackForge) SetFactoryDraft(_ context.Context, _ Repo, _ FactoryPR, _ bool, _ Credential) error {
+	return nil
+}
+
+// TestFactoryTwoNeedsMakeAnIntegrationBase proves several unmerged needs are
+// merged, in rank order, into one commit on the item's integration branch, which
+// is pushed and used as the base (spec §4.2).
+func TestFactoryTwoNeedsMakeAnIntegrationBase(t *testing.T) {
+	f := newStackFixture(t)
+	first := f.queue("first")
+	second := f.queue("second")
+	dependent := f.queue("dependent", first.ID, second.ID)
+	// The ranks decide the merge order, so this test says what they are.
+	first = f.ready(first, f.branch(first, "docs/first.md", "the first need\n"))
+	second = f.ready(second, f.branch(second, "docs/second.md", "the second need\n"))
+
+	stacked := f.schedule(dependent)
+	if stacked.Stack == nil || stacked.Stack.Kind != "integration" {
+		t.Fatalf("stack is %+v, want an integration base", stacked.Stack)
+	}
+	branch := factoryIntegrationBranch(dependent.ID)
+	if stacked.Stack.BaseBranch != branch {
+		t.Fatalf("the integration base branch is %q, want %q", stacked.Stack.BaseBranch, branch)
+	}
+	if stacked.BaseSHA == "" || stacked.Stack.State != "stacked" {
+		t.Fatalf("base sha is %q and state %q, want a stacked base", stacked.BaseSHA, stacked.Stack.State)
+	}
+	if got := f.pushed(branch); got != stacked.BaseSHA {
+		t.Fatalf("the integration branch is at %q, want %q", got, stacked.BaseSHA)
+	}
+	parents := f.parents(stacked.BaseSHA)
+	if len(parents) != 2 || parents[0] != first.PRs[0].HeadSHA || parents[1] != second.PRs[0].HeadSHA {
+		t.Fatalf("the base %s has parents %v, want the two needs' heads %s and %s", stacked.BaseSHA, parents, first.PRs[0].HeadSHA, second.PRs[0].HeadSHA)
+	}
+	if len(stacked.Stack.Needs) != 2 || stacked.Stack.Needs[0].ItemID != first.ID || stacked.Stack.Needs[1].ItemID != second.ID {
+		t.Fatalf("stack needs %+v, want %s then %s in rank order", stacked.Stack.Needs, first.ID, second.ID)
+	}
+	if factoryPRBase(stacked) != branch {
+		t.Fatalf("the PR base is %q, want the integration branch %q", factoryPRBase(stacked), branch)
+	}
+
+	// The item starts on that commit once the stack is done.
+	spawned := f.schedule(stacked)
+	if len(spawned.Effects) != 2 || spawned.Effects[1].Kind != "spawn" || spawned.Effects[1].ExpectedBase != stacked.BaseSHA {
+		t.Fatalf("the dependent did not start on its base: %+v", spawned.Effects)
+	}
+}
+
+// TestFactoryConflictingNeedsAskThePerson proves a base the needs cannot share
+// is a question, not a base: nothing is pushed and the item gets a need_conflict
+// decision naming the two needs (spec §4.2).
+func TestFactoryConflictingNeedsAskThePerson(t *testing.T) {
+	f := newStackFixture(t)
+	first := f.queue("first")
+	second := f.queue("second")
+	dependent := f.queue("dependent", first.ID, second.ID)
+	first = f.ready(first, f.branch(first, "docs/notes.md", "the first need\n"))
+	second = f.ready(second, f.branch(second, "docs/notes.md", "the second need\n"))
+
+	asked := f.schedule(dependent)
+	if asked.Decision == nil || asked.Decision.Kind != "need_conflict" {
+		t.Fatalf("conflicting needs raised no need_conflict decision: %+v", asked.Decision)
+	}
+	for _, id := range []string{first.ID, second.ID} {
+		if !strings.Contains(asked.Decision.Reason, id) {
+			t.Fatalf("the decision reason %q does not name need %s", asked.Decision.Reason, id)
+		}
+	}
+	if got := f.pushed(factoryIntegrationBranch(dependent.ID)); got != "" {
+		t.Fatalf("a conflicting base was pushed at %q", got)
+	}
+	if asked.BaseSHA != "" || asked.Stack != nil {
+		t.Fatalf("a conflicting stack left base %q and stack %+v, want neither", asked.BaseSHA, asked.Stack)
+	}
+	if asked.State != "needs_input" {
+		t.Fatalf("the item is %q, want needs_input", asked.State)
+	}
+	for _, e := range asked.Effects {
+		if e.Kind == "spawn" {
+			t.Fatalf("the item started on a base that was never made: %+v", asked.Effects)
+		}
+	}
+
+	// The question is raised once: a second pass writes nothing.
+	if again := f.schedule(asked); again.Version != asked.Version {
+		t.Fatalf("the question was raised twice: version %d, want %d", again.Version, asked.Version)
+	}
+}
+
+// TestFactoryMergedNeedsStartFromTheTarget proves an item whose needs have all
+// merged starts on the target branch's head, as an item with no needs does
+// (spec §4.2).
+func TestFactoryMergedNeedsStartFromTheTarget(t *testing.T) {
+	f := newStackFixture(t)
+	first := f.queue("first")
+	second := f.queue("second")
+	dependent := f.queue("dependent", first.ID, second.ID)
+	first = f.merged(first, f.branch(first, "docs/first.md", "the first need\n"))
+	second = f.merged(second, f.branch(second, "docs/second.md", "the second need\n"))
+
+	stacked := f.schedule(dependent)
+	if stacked.Stack == nil || stacked.Stack.Kind != "target" || stacked.Stack.BaseBranch != "main" {
+		t.Fatalf("stack is %+v, want the target branch", stacked.Stack)
+	}
+	target := gitText(t, f.bare, "rev-parse", "refs/heads/main")
+	if stacked.BaseSHA != target {
+		t.Fatalf("base sha is %q, want the target head %q", stacked.BaseSHA, target)
+	}
+	if len(stacked.Stack.Needs) != 2 {
+		t.Fatalf("stack needs %+v, want both needs", stacked.Stack.Needs)
+	}
+	for _, need := range stacked.Stack.Needs {
+		if !need.Merged {
+			t.Fatalf("need %+v is not recorded as merged", need)
+		}
+	}
+	if factoryPRBase(stacked) != "main" {
+		t.Fatalf("the PR base is %q, want the target branch", factoryPRBase(stacked))
+	}
+	if got := f.pushed(factoryIntegrationBranch(dependent.ID)); got != "" {
+		t.Fatalf("a target-branch base made an integration branch at %q", got)
+	}
+}
+
+// TestFactoryLegacyItemNeverStacks proves an item with no needs starts exactly
+// as it always did: it derives a spawn, never a stack, and the journal it writes
+// carries no stack field, so a record written before stacks existed replays byte
+// for byte (spec §4.2).
+func TestFactoryLegacyItemNeverStacks(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	effects := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base"}}
+	c := NewFactoryController(s, effects, func() time.Time { return now })
+	defer c.Quiesce()
+	item := queueItem(t, c, s, "legacy", now)
+	c.admitAfterRecovery()
+
+	started := startScheduled(t, c, s, item.ID)
+	if len(started.Effects) != 1 || started.Effects[0].Kind != "spawn" {
+		t.Fatalf("a legacy item did not derive a spawn: %+v", started.Effects)
+	}
+	if started.Stack != nil {
+		t.Fatalf("a legacy item was stacked: %+v", started.Stack)
+	}
+
+	b, err := json.Marshal(started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"stack"`, `"carriedReviewFrom"`} {
+		if strings.Contains(string(b), key) {
+			t.Fatalf("the journalled item carries %s: %s", key, b)
+		}
+	}
+	// The recorded bytes are what a replay reads back, so the item has to
+	// re-marshal to exactly the same bytes.
+	var round FactoryItem
+	if err := json.Unmarshal(b, &round); err != nil {
+		t.Fatal(err)
+	}
+	again, err := json.Marshal(round)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(again) != string(b) {
+		t.Fatalf("the item does not replay byte for byte:\n%s\n%s", b, again)
+	}
+}

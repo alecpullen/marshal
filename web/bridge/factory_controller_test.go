@@ -415,6 +415,11 @@ func (f *loopEffects) Execute(_ context.Context, i FactoryItem, e FactoryEffect)
 	if e.Kind == "spawn" {
 		o.Worker = &FactoryWorker{AgentID: "worker", SessionID: "session", Role: e.WorkerRole, SpawnEffectID: e.ID}
 	}
+	if e.Kind == "stack" {
+		// The stack's base is the commit the fake observation answers, so an
+		// item whose needs are met starts on something a spawn can stand on.
+		o.BaseSHA = f.observation.BaseSHA
+	}
 	return o, nil
 }
 func TestFactoryLoopDurableIntentAndRecoveryGate(t *testing.T) {
@@ -1806,6 +1811,26 @@ func liveWorkerItems(t *testing.T, s *FactoryStore) []string {
 	return names
 }
 
+// sameNames reports whether names is exactly want, in any order: the store's
+// List is ordered by item id, which is random, so a caller that knows the set
+// it expects must not depend on the sequence.
+func sameNames(names []string, want ...string) bool {
+	if len(names) != len(want) {
+		return false
+	}
+	got := make(map[string]int, len(names))
+	for _, n := range names {
+		got[n]++
+	}
+	for _, w := range want {
+		if got[w] == 0 {
+			return false
+		}
+		got[w]--
+	}
+	return true
+}
+
 // TestFactoryTwoLanesRunTwoItems proves the tick visits every item it owns
 // (spec §3.2): with two lanes, item B reaches its own implement while A's is
 // still in flight.
@@ -1974,7 +1999,9 @@ func TestFactoryNotAlongsideFromEitherSide(t *testing.T) {
 		}
 	}
 	// The item joined to neither starts: the gate is the edge, not the tick.
-	if live := liveWorkerItems(t, s); len(live) != 2 || live[0] != runner.Title || live[1] != gamma.Title {
+	// The helper answers the store's order, which is by item id, so compare the
+	// set rather than the sequence.
+	if live := liveWorkerItems(t, s); !sameNames(live, runner.Title, gamma.Title) {
 		t.Fatalf("items with a live worker = %v, want the runner and gamma", live)
 	}
 	// The partner gives its lane back and the prepared spawns start: the
@@ -2462,14 +2489,15 @@ func TestFactoryPollDelayIsTheSmallest(t *testing.T) {
 
 // shapeNeed stores the state a need's rules read (spec §4.1): the item's own
 // state and, when prState is set, the state of the delivery pull request it
-// stands on.
+// stands on. A ready need's pull request carries the head its work is published
+// at, which is what a dependent stacks on (spec §4.2).
 func shapeNeed(t *testing.T, s *FactoryStore, item FactoryItem, state, prState string, now time.Time) FactoryItem {
 	t.Helper()
 	saved, err := s.Update(item.ID, "shape-need-"+item.ID+"-"+state+"-"+prState, item.Version, json.RawMessage(`{"shape":"need"}`), func(dst *FactoryItem) error {
 		dst.State = state
 		dst.PRs = nil
 		if prState != "" {
-			dst.PRs = []FactoryPR{{Number: 1, NodeID: "node-" + dst.ID, HeadRef: dst.Branch, BaseRef: "main", State: prState}}
+			dst.PRs = []FactoryPR{{Number: 1, NodeID: "node-" + dst.ID, HeadRef: dst.Branch, BaseRef: "main", State: prState, HeadSHA: "head-" + dst.ID, BaseSHA: "base"}}
 		}
 		return nil
 	}, now)
@@ -2540,11 +2568,16 @@ func TestFactoryNeedWaitsForReady(t *testing.T) {
 		t.Fatalf("the gated item was rewritten: version %d, want %d", waiting.Version, dependent.Version)
 	}
 
-	// Ready is what a need gives, so the dependent starts once the need is.
+	// Ready is what a need gives, so the dependent starts once the need is: its
+	// base first (spec §4.2), and then the spawn that stands on it.
 	shapeNeed(t, s, need, "ready", "open", now)
+	stacked := startScheduled(t, c, s, dependent.ID)
+	if len(stacked.Effects) != 1 || stacked.Effects[0].Kind != "stack" || stacked.Stack == nil {
+		t.Fatalf("the dependent did not fix its base on a ready need: %+v", stacked.Effects)
+	}
 	started := startScheduled(t, c, s, dependent.ID)
-	if len(started.Effects) != 1 || started.Effects[0].Kind != "spawn" {
-		t.Fatalf("the dependent did not start on a ready need: %+v", started.Effects)
+	if len(started.Effects) != 2 || started.Effects[1].Kind != "spawn" {
+		t.Fatalf("the dependent did not start on its stacked base: %+v", started.Effects)
 	}
 }
 
@@ -2566,8 +2599,12 @@ func TestFactoryNeedMetByMerge(t *testing.T) {
 	c.admitAfterRecovery()
 
 	shapeNeed(t, s, need, "closed", "merged", now)
+	stacked := startScheduled(t, c, s, dependent.ID)
+	if len(stacked.Effects) != 1 || stacked.Effects[0].Kind != "stack" || stacked.Stack == nil || stacked.Decision != nil {
+		t.Fatalf("the dependent did not fix its base on a merged need: effects %+v, decision %+v", stacked.Effects, stacked.Decision)
+	}
 	started := startScheduled(t, c, s, dependent.ID)
-	if len(started.Effects) != 1 || started.Effects[0].Kind != "spawn" || started.Decision != nil {
+	if len(started.Effects) != 2 || started.Effects[1].Kind != "spawn" || started.Decision != nil {
 		t.Fatalf("the dependent did not start on a merged need: effects %+v, decision %+v", started.Effects, started.Decision)
 	}
 
@@ -2714,10 +2751,15 @@ func TestFactoryUnapprovedNeedWaits(t *testing.T) {
 		t.Fatalf("the dependent started on a queued need: effects %+v, decision %+v", stillWaiting.Effects, stillWaiting.Decision)
 	}
 
-	// The rest of the programme completes the need, and the dependent goes.
+	// The rest of the programme completes the need, and the dependent goes: its
+	// base first (spec §4.2), then the spawn that stands on it.
 	shapeNeed(t, s, approved, "ready", "open", now)
+	stacked := startScheduled(t, c, s, dependent.ID)
+	if len(stacked.Effects) != 1 || stacked.Effects[0].Kind != "stack" || stacked.Stack == nil {
+		t.Fatalf("the dependent did not fix its base once its need was ready: %+v", stacked.Effects)
+	}
 	started := startScheduled(t, c, s, dependent.ID)
-	if len(started.Effects) != 1 || started.Effects[0].Kind != "spawn" {
+	if len(started.Effects) != 2 || started.Effects[1].Kind != "spawn" {
 		t.Fatalf("the dependent did not start once its need was ready: %+v", started.Effects)
 	}
 }

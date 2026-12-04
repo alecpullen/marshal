@@ -100,7 +100,11 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 			}
 		}
 	}
-	if item.BaseSHA == "" && len(item.Approvals) > 0 && f.fleet.git != nil {
+	// A stacked item's base was fixed when its stack was made, so the target
+	// branch's head is never read for it: reading it would move the base a
+	// round's review and diff stand on (spec §4.2, decision 5). A legacy item
+	// has no stack, and its base is still the target branch's head.
+	if item.BaseSHA == "" && item.Stack == nil && len(item.Approvals) > 0 && f.fleet.git != nil {
 		sha, e := f.targetHead(ctx, item, repo, cred)
 		if e != nil {
 			o.Error = e.Error()
@@ -125,11 +129,7 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 			}
 		}
 	} else if item.Branch != "" {
-		base := ""
-		if len(item.Approvals) > 0 {
-			base = item.Approvals[len(item.Approvals)-1].Config.TargetBranch
-		}
-		p, e := forge.FindFactoryPR(ctx, repo, item.Branch, base, cred)
+		p, e := forge.FindFactoryPR(ctx, repo, item.Branch, factoryPRBase(item), cred)
 		if e != nil {
 			o.Error = e.Error()
 		} else {
@@ -180,6 +180,77 @@ func (f *factoryEffects) targetHead(ctx context.Context, item FactoryItem, repo 
 	}
 	return "", nil
 }
+
+// stackBase answers the commit a stacked item starts on, and the needs that
+// could not be merged into one base (spec §4.2). One unmerged need's own head
+// is the base and needs no work; several are merged in a scratch worktree of
+// the repository's clone and pushed, so every later step reads the same commit;
+// every need merged is the target branch's head, as an item with no needs has.
+func (f *factoryEffects) stackBase(ctx context.Context, item FactoryItem) (string, []string, error) {
+	if item.Stack == nil {
+		return "", nil, fmt.Errorf("%w: stack plan missing", ErrFactoryRefused)
+	}
+	stack := *item.Stack
+	switch stack.Kind {
+	case factoryStackNeed:
+		heads := factoryStackHeads(stack)
+		if len(heads) != 1 {
+			return "", nil, fmt.Errorf("%w: a need stack names %d heads", ErrFactoryRefused, len(heads))
+		}
+		return heads[0], nil, nil
+	case factoryStackTarget:
+		// Every need merged: the base is the target branch's head, read the way
+		// a queued item's base has always been read.
+		repo, cred, err := f.repoCred(ctx, item)
+		if err != nil {
+			return "", nil, err
+		}
+		sha, err := f.targetHead(ctx, item, repo, cred)
+		if err != nil {
+			return "", nil, fmt.Errorf("%w: target head: %v", ErrFactoryUncertain, err)
+		}
+		if sha == "" {
+			return "", nil, fmt.Errorf("%w: the target branch has no head", ErrFactoryRefused)
+		}
+		return sha, nil, nil
+	case factoryStackIntegration:
+		heads := factoryStackHeads(stack)
+		if len(heads) < 2 {
+			return "", nil, fmt.Errorf("%w: an integration stack names %d heads", ErrFactoryRefused, len(heads))
+		}
+		if f.git == nil {
+			return "", nil, fmt.Errorf("%w: git unavailable", ErrFactoryRefused)
+		}
+		sha, conflict, err := f.git.MakeIntegrationBase(ctx, item, FactoryWorker{}, heads)
+		if err != nil {
+			return "", nil, fmt.Errorf("%w: integration base: %v", ErrFactoryUncertain, err)
+		}
+		if len(conflict) > 0 {
+			return "", conflict, nil
+		}
+		return sha, nil, nil
+	}
+	return "", nil, fmt.Errorf("%w: unsupported stack kind %s", ErrFactoryRefused, stack.Kind)
+}
+
+// repoCred answers the repository and credential a base is made from, without
+// opening a forge: a base is a git question, and a stack must work on a
+// repository the forge cannot be recognised for.
+func (f *factoryEffects) repoCred(ctx context.Context, item FactoryItem) (Repo, Credential, error) {
+	if f.fleet == nil {
+		return Repo{}, Credential{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	}
+	repo, ok := f.fleet.ws.Repo(item.RepoID)
+	if !ok {
+		return Repo{}, Credential{}, fmt.Errorf("%w: %w", ErrFactoryRefused, ErrUnknownRepo)
+	}
+	cred, err := f.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
+	if err != nil {
+		return Repo{}, Credential{}, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+	}
+	return repo, cred, nil
+}
+
 func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
 	out := FactoryOutcome{EffectID: e.ID}
 	if f.fleet == nil && f.openForge == nil {
@@ -240,20 +311,23 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if err != nil {
 			return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 		}
-		conf := item.Approvals[len(item.Approvals)-1].Config
-		p, err := forge.FindFactoryPR(ctx, repo, item.Branch, conf.TargetBranch, cred)
+		// A stacked item's delivery pull request is based on its stack's
+		// branch, which is the target branch only when it needs nothing
+		// (spec §4.2, decision 7).
+		prBase := factoryPRBase(item)
+		p, err := forge.FindFactoryPR(ctx, repo, item.Branch, prBase, cred)
 		if err != nil {
 			return out, fmt.Errorf("%w: lookup PR: %v", ErrFactoryUncertain, err)
 		}
 		if p == nil {
-			_, err = base.CreatePR(ctx, repo, PRRequest{Title: item.Title, Body: "Factory plan and specification are seeded. Implementation is in progress.", Head: item.Branch, Base: conf.TargetBranch, Draft: true}, cred)
+			_, err = base.CreatePR(ctx, repo, PRRequest{Title: item.Title, Body: "Factory plan and specification are seeded. Implementation is in progress.", Head: item.Branch, Base: prBase, Draft: true}, cred)
 			if err != nil {
-				p, _ = forge.FindFactoryPR(ctx, repo, item.Branch, conf.TargetBranch, cred)
+				p, _ = forge.FindFactoryPR(ctx, repo, item.Branch, prBase, cred)
 				if p == nil {
 					return out, fmt.Errorf("%w: create PR: %v", ErrFactoryUncertain, err)
 				}
 			} else {
-				p, err = forge.FindFactoryPR(ctx, repo, item.Branch, conf.TargetBranch, cred)
+				p, err = forge.FindFactoryPR(ctx, repo, item.Branch, prBase, cred)
 				if err != nil || p == nil {
 					return out, fmt.Errorf("%w: created PR confirmation unavailable", ErrFactoryUncertain)
 				}
@@ -263,6 +337,19 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			return out, fmt.Errorf("%w: draft PR evidence invalid", ErrFactoryUncertain)
 		}
 		out.PR = p
+	case "stack":
+		sha, conflict, err := f.stackBase(ctx, item)
+		if err != nil {
+			return out, err
+		}
+		if len(conflict) > 0 {
+			// Nothing was pushed: two needs cannot share one base, which is a
+			// question for the person rather than an uncertain outcome.
+			out.Error = factoryStackConflictReason(*item.Stack, conflict)
+			out.Confirmed = true
+			return out, nil
+		}
+		out.BaseSHA = sha
 	case "implement", "review":
 		o, err := f.workers.Execute(ctx, item, e)
 		if err != nil {

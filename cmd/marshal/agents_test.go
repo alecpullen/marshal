@@ -1,0 +1,146 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"marshal/internal/app/config"
+	"marshal/internal/repo"
+	"marshal/internal/testenv"
+	"marshal/internal/trust"
+)
+
+func TestMain(m *testing.M) {
+	os.Exit(testenv.Run(m))
+}
+
+// newAgentRepo makes a repository of its own at a fresh root and answers the
+// root with a subdirectory well inside it: `marshal agents allow sub` must
+// land on the root.
+func newAgentRepo(t *testing.T) (root, sub string) {
+	t.Helper()
+	root = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatalf("make the repository: %v", err)
+	}
+	sub = filepath.Join(root, "internal", "deep")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatalf("make the subdirectory: %v", err)
+	}
+	return root, sub
+}
+
+// runAgentsCmd runs `marshal agents ...` through the real dispatcher and
+// answers what it wrote and what it returned.
+func runAgentsCmd(t *testing.T, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	var out, errBuf bytes.Buffer
+	err = run(context.Background(), append([]string{"agents"}, args...), strings.NewReader(""), &out, &errBuf)
+	return out.String(), errBuf.String(), err
+}
+
+func TestAgentsAllowResolvesTheRepositoryRoot(t *testing.T) {
+	home := isolateHome(t)
+	root, sub := newAgentRepo(t)
+
+	stdout, stderr, err := runAgentsCmd(t, "allow", sub)
+	if err != nil {
+		t.Fatalf("agents allow: %v", err)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want nothing", stderr)
+	}
+	want := "External agents may run in " + trust.Canonicalize(repo.Root(sub)) + ". They read this project's own agent settings and hooks.\n"
+	if stdout != want {
+		t.Errorf("stdout = %q, want %q", stdout, want)
+	}
+	if root != repo.Root(sub) {
+		t.Fatalf("the fixture's root %q is not the repository root of %q", root, sub)
+	}
+
+	// The allow-list holds the root, so a session that resolves its project
+	// the same way finds it allowed.
+	projects := trust.NewAgentProjects(config.DataDir(home))
+	allowed, err := projects.Allowed(root)
+	if err != nil {
+		t.Fatalf("allowed: %v", err)
+	}
+	if !allowed {
+		t.Errorf("the root %q is not allowed after allowing its subdirectory", root)
+	}
+	dirs, err := projects.List()
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(dirs) != 1 || dirs[0] != trust.Canonicalize(root) {
+		t.Errorf("list = %v, want the one root %q", dirs, trust.Canonicalize(root))
+	}
+}
+
+func TestAgentsList(t *testing.T) {
+	isolateHome(t)
+	firstRoot, firstSub := newAgentRepo(t)
+	secondRoot, secondSub := newAgentRepo(t)
+	for _, sub := range []string{secondSub, firstSub} {
+		if _, _, err := runAgentsCmd(t, "allow", sub); err != nil {
+			t.Fatalf("agents allow %s: %v", sub, err)
+		}
+	}
+
+	stdout, stderr, err := runAgentsCmd(t, "list")
+	if err != nil {
+		t.Fatalf("agents list: %v", err)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want nothing", stderr)
+	}
+	// List is sorted, so the roots come back in order however they were
+	// allowed.
+	roots := []string{trust.Canonicalize(firstRoot), trust.Canonicalize(secondRoot)}
+	if roots[0] > roots[1] {
+		roots[0], roots[1] = roots[1], roots[0]
+	}
+	if got, want := stdout, roots[0]+"\n"+roots[1]+"\n"; got != want {
+		t.Errorf("stdout = %q, want %q", got, want)
+	}
+
+	// Revoke takes one back and list shows it gone.
+	if _, _, err := runAgentsCmd(t, "revoke", firstSub); err != nil {
+		t.Fatalf("agents revoke: %v", err)
+	}
+	stdout, _, err = runAgentsCmd(t, "list")
+	if err != nil {
+		t.Fatalf("agents list after revoke: %v", err)
+	}
+	if got, want := stdout, roots[1]+"\n"; got != want {
+		t.Errorf("stdout after revoke = %q, want %q", got, want)
+	}
+}
+
+func TestAgentsUnknownVerb(t *testing.T) {
+	isolateHome(t)
+
+	stdout, stderr, err := runAgentsCmd(t, "nonsense")
+	if err == nil {
+		t.Fatal("an unknown verb returned no error")
+	}
+	if got := exitCode(err); got != 2 {
+		t.Errorf("exit code = %d, want 2", got)
+	}
+	if !strings.Contains(err.Error(), "unknown verb") {
+		t.Errorf("error %q does not name the unknown verb", err)
+	}
+	if !strings.Contains(err.Error(), agentsUsage) {
+		t.Errorf("error %q does not print the usage", err)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want nothing: the usage goes to stderr", stdout)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want nothing: main prints the returned error", stderr)
+	}
+}

@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"sync"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // lifecycleWaitDefault bounds how long an explicit lifecycle write waits for
@@ -134,7 +137,11 @@ func (e *lifecycleEntry) end() {
 type recoveryQueue struct {
 	mu    sync.Mutex
 	state map[string]RecoveryState
-	queue []string
+	// reason is the daemon's own words for each state: a failed attempt's
+	// error, why a pause outranks recovery, or that no slot was free. It is
+	// what the operator acts on, so the agent view carries it as it is.
+	reason map[string]string
+	queue  []string
 	// ctx is the queue's own context: recovery started by one daemon start
 	// outlives that call, so it is detached from the caller's deadline and
 	// cancelled by Close. stop is its cancel function.
@@ -341,18 +348,44 @@ func (f *Fleet) tryBeginLifecycle(id string) (func(), bool) {
 	return e.end, true
 }
 
-// setRecovery records what start-up recovery has to say about one record.
+// setRecovery records what start-up recovery has to say about one record. A
+// state set without a reason clears the one it had, so a reason never outlives
+// the state it described.
 func (f *Fleet) setRecovery(id string, state RecoveryState) {
+	f.setRecoveryReason(id, state, "")
+}
+
+// setRecoveryReason records a record's state and the daemon's own words for
+// it, atomically: the two are read together by the agent view, and a reader
+// must never see a state with the reason of the one before it.
+func (f *Fleet) setRecoveryReason(id string, state RecoveryState, reason string) {
 	f.rec.mu.Lock()
 	defer f.rec.mu.Unlock()
 	if f.rec.state == nil {
 		f.rec.state = make(map[string]RecoveryState)
 	}
+	if f.rec.reason == nil {
+		f.rec.reason = make(map[string]string)
+	}
 	if state == RecoveryNone {
 		delete(f.rec.state, id)
+		delete(f.rec.reason, id)
 		return
 	}
 	f.rec.state[id] = state
+	if reason == "" {
+		delete(f.rec.reason, id)
+		return
+	}
+	f.rec.reason[id] = reason
+}
+
+// RecoveryReason is why one record is in the state Recovery reports. It is the
+// daemon's own words, and empty when it has nothing to add.
+func (f *Fleet) RecoveryReason(id string) string {
+	f.rec.mu.Lock()
+	defer f.rec.mu.Unlock()
+	return f.rec.reason[id]
 }
 
 // Recovery reports where one retained record stands in the start-up recovery.
@@ -374,6 +407,98 @@ func (f *Fleet) RecoveryQueue() []string {
 	f.rec.mu.Lock()
 	defer f.rec.mu.Unlock()
 	return append([]string(nil), f.rec.queue...)
+}
+
+// RecoveryView is where one agent stands in the start-up recovery, as
+// GET /api/agents reports it: nil when the agent is not part of one, which is
+// every live agent, every Factory worker and every retired record.
+//
+// The block is what the operator acts on, so it carries the four facts a
+// surface needs and nothing it would have to infer: the state, the daemon's
+// reason, the checkout whose files survived (F01), what is known about the
+// lost turn, and the one operation available now.
+func (f *Fleet) RecoveryView(a Agent) *contract.AgentRecovery {
+	state := f.Recovery(a.ID)
+	if state == RecoveryNone {
+		return nil
+	}
+	return &contract.AgentRecovery{
+		State:    contract.RecoveryState(state),
+		Reason:   f.RecoveryReason(a.ID),
+		Checkout: f.retainedCheckout(a),
+		LastTurn: lostTurn(a),
+		Action:   recoveryAction(state),
+	}
+}
+
+// retainedCheckout is the directory whose files survive whatever happened to
+// the agent's runtime: the private tree a git-sourced agent was given, or the
+// project itself for a local one, which never had a tree of its own to lose
+// (F01).
+func (f *Fleet) retainedCheckout(a Agent) string {
+	if a.SourceKind != "git" {
+		return a.Project
+	}
+	if a.WorkSubpath != "" {
+		return filepath.Join(f.stateDir, a.WorkSubpath)
+	}
+	return workspaceDirFor(f.stateDir, a.ID)
+}
+
+// lostTurn is what the daemon can still say about the turn a restart lost. A
+// record marked in flight when the child went away was interrupted; anything
+// else is unknown, because a historical "busy" value or a container that is
+// still alive cannot prove a model turn finished.
+func lostTurn(a Agent) contract.TurnState {
+	if a.Interrupted {
+		return contract.TurnInterrupted
+	}
+	return contract.TurnUnknown
+}
+
+// recoveryAction is the one operation available to the operator for a record
+// in this state. A waiting or recovering record is the fleet's to move, so
+// there is nothing to send; a paused or uncertain one is the operator's to
+// resume; a restored one needs nothing.
+func recoveryAction(state RecoveryState) contract.RecoveryAction {
+	switch state {
+	case RecoveryPaused, RecoveryUncertain:
+		return contract.RecoveryActionResume
+	case RecoveryWaiting, RecoveryRecovering:
+		return contract.RecoveryActionWait
+	default:
+		return contract.RecoveryActionNone
+	}
+}
+
+// RecoverySummary is the fleet-wide half of the recovery picture GET
+// /api/daemon reports: the capacity agents are admitted with and how much
+// retained work stands in each state. It is nil when there is nothing to
+// report, so a daemon that never restarted with work retained does not grow
+// the field — and a client must not read its absence as "nothing is
+// recovering".
+func (f *Fleet) RecoverySummary() *contract.DaemonRecovery {
+	f.rec.mu.Lock()
+	counts := map[RecoveryState]int{}
+	for _, state := range f.rec.state {
+		counts[state]++
+	}
+	queued := append([]string(nil), f.rec.queue...)
+	f.rec.mu.Unlock()
+	if len(counts) == 0 && len(queued) == 0 {
+		return nil
+	}
+	running, _ := f.slots.stats()
+	return &contract.DaemonRecovery{
+		Capacity:          f.slots.limit,
+		Running:           running,
+		Waiting:           len(queued),
+		Queued:            queued,
+		Recovering:        counts[RecoveryRecovering],
+		Paused:            counts[RecoveryPaused],
+		Ready:             counts[RecoveryReady],
+		NeedsIntervention: counts[RecoveryUncertain],
+	}
 }
 
 // enqueueRecovery appends records to the attempt queue, skipping ones already
@@ -537,11 +662,11 @@ func (f *Fleet) recoverOne(ctx context.Context, id string) error {
 	}
 	if a.DesiredLifecycle == DesiredPaused {
 		// An explicit pause: the operator's intent outranks recovery.
-		f.setRecovery(id, RecoveryPaused)
+		f.setRecoveryReason(id, RecoveryPaused, "paused by an explicit request, so recovery left it alone")
 		return nil
 	}
 	if _, err := f.runtimeForAgent(id); err == nil {
-		f.setRecovery(id, RecoveryReady)
+		f.setRecoveryReason(id, RecoveryReady, "it was still running, so recovery reattached it")
 		return nil
 	}
 	if !f.slots.tryAcquire() {
@@ -549,7 +674,7 @@ func (f *Fleet) recoverOne(ctx context.Context, id string) error {
 		// wakes it.
 		return errRecoveryNoSlot
 	}
-	f.setRecovery(id, RecoveryRecovering)
+	f.setRecoveryReason(id, RecoveryRecovering, "restoring its session and its retained checkout")
 	rt, err := f.startRuntime(ctx, a)
 	if err != nil {
 		// A restoration that fails is not a retirement (F01): the record, its
@@ -560,16 +685,16 @@ func (f *Fleet) recoverOne(ctx context.Context, id string) error {
 		} else {
 			err = fmt.Errorf("reattach agent %s: %w", id, err)
 		}
-		f.setRecovery(id, RecoveryUncertain)
+		f.setRecoveryReason(id, RecoveryUncertain, err.Error())
 		return err
 	}
 	if err := f.restoreSession(ctx, rt, a); err != nil {
 		if rerr := f.abandonRecovery(id); rerr != nil {
 			err = fmt.Errorf("%w; runtime stop unconfirmed: %v", err, rerr)
 		}
-		f.setRecovery(id, RecoveryUncertain)
+		f.setRecoveryReason(id, RecoveryUncertain, err.Error())
 		return err
 	}
-	f.setRecovery(id, RecoveryReady)
+	f.setRecoveryReason(id, RecoveryReady, "")
 	return nil
 }

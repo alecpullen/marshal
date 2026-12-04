@@ -53,6 +53,8 @@ import 'package:marshal_app/src/model/clients_model.dart';
 import 'package:marshal_app/src/model/connections_model.dart';
 import 'package:marshal_app/src/model/environment_model.dart';
 import 'package:marshal_app/src/model/environments_model.dart';
+import 'package:marshal_app/src/model/fleet_recovery.dart'
+    show RecoveryAction, RecoveryCapacity, RecoveryRow, RecoveryState, TurnState;
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_model.dart';
@@ -93,6 +95,7 @@ import 'package:marshal_app/src/ui/automations/recipes_tab.dart';
 import 'package:marshal_app/src/ui/automations/schedules_tab.dart';
 import 'package:marshal_app/src/ui/automations/watches_tab.dart';
 import 'package:marshal_app/src/ui/debug/connection_check.dart';
+import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
 import 'package:marshal_app/src/ui/library/library_place.dart';
@@ -1748,7 +1751,92 @@ final screens = <ScreenCase>[
         kind: () => ChangesTab(model: _changesModel(), state: kind),
     },
   ),
+  ScreenCase(
+    name: 'fleet recovery',
+    ready: () => _recoveryPanel(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _recoveryPanel(state: kind),
+    },
+  ),
 ];
+
+/// The retained work the recovery screen shows: one record in each state the
+/// operator has to tell apart (F02), the uncertain one carrying the checkout
+/// whose unpublished work survived (F01).
+///
+/// The `empty` state is the mixed-version case: an older daemon omits the
+/// recovery block entirely, so it reports no rows and no capacity, and nothing
+/// is invented as "ready" (plan 1.3).
+const _recoveryFixtureRows = [
+  RecoveryRow(
+    agentId: 'a-1',
+    title: 'Retry the recovery',
+    state: RecoveryState.recoveryNeedsIntervention,
+    reason:
+        'reattach agent a-1: restore session s-1 for agent a-1: the child no '
+        'longer holds that session',
+    checkout: '/home/u/.local/state/marshal/work/a-1',
+    lastTurn: TurnState.turnInterrupted,
+    action: RecoveryAction.recoveryActionResume,
+  ),
+  RecoveryRow(
+    agentId: 'a-2',
+    title: 'Web studio contract',
+    state: RecoveryState.recoveryWaiting,
+    reason: 'no agent slot was free when the daemon started',
+    checkout: '/home/u/marshal',
+    lastTurn: TurnState.turnUnknown,
+    action: RecoveryAction.recoveryActionWait,
+  ),
+  RecoveryRow(
+    agentId: 'a-3',
+    title: 'Bump the gate',
+    state: RecoveryState.recoveryRecovering,
+    reason: 'restoring its session and its retained checkout',
+    checkout: '/home/u/marshal',
+    lastTurn: TurnState.turnUnknown,
+    action: RecoveryAction.recoveryActionWait,
+  ),
+  RecoveryRow(
+    agentId: 'a-4',
+    title: 'Sort out the token sweep',
+    state: RecoveryState.recoveryPaused,
+    reason: 'paused by an explicit request, so recovery left it alone',
+    checkout: '/home/u/marshal',
+    action: RecoveryAction.recoveryActionResume,
+  ),
+  RecoveryRow(
+    agentId: 'a-5',
+    title: 'Retire the old bridge',
+    state: RecoveryState.recoveryReady,
+    reason: 'it was still running, so recovery reattached it',
+    checkout: '/home/u/marshal',
+  ),
+];
+
+const _recoveryFixtureCapacity = RecoveryCapacity(
+  capacity: 2,
+  running: 2,
+  waiting: 1,
+  recovering: 1,
+  paused: 1,
+  ready: 1,
+  needsIntervention: 1,
+);
+
+Widget _recoveryPanel({StateKind? state}) => FleetRecoveryPanel(
+  // A mixed-version daemon reports nothing: no rows and no summary.
+  rows: state == StateKind.empty ? const [] : _recoveryFixtureRows,
+  capacity: state == StateKind.empty ? null : _recoveryFixtureCapacity,
+  state: state,
+  staleAge: state == StateKind.stale ? '4m' : null,
+  host: 'studio-box',
+  lastSeen: state == StateKind.unavailable ? '4m' : null,
+  onResume: (_) {},
+  onRetry: () {},
+  onOpen: (_) {},
+);
 
 /// The inspector the screen cases show, with each tab's frame placeholder
 /// until the task that builds that tab supplies its body.

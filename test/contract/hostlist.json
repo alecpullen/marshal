@@ -127,6 +127,27 @@
         "socket": "/home/u/.local/share/marshal/daemon/hosts/box.sock",
         "since": 1763300000000
       }
-    ]
+    ],
+    "recovery": {
+      "capacity": 2,
+      "running": 1,
+      "waiting": 1,
+      "queued": [
+        "a-2"
+      ],
+      "recovering": 1,
+      "paused": 1,
+      "ready": 0,
+      "needsIntervention": 1
+    }
+  },
+  "DaemonRecovery": {
+    "capacity": 2,
+    "running": 1,
+    "waiting": 0,
+    "recovering": 0,
+    "paused": 0,
+    "ready": 1,
+    "needsIntervention": 0
   }
 }

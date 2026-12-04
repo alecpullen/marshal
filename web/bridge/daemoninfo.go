@@ -203,6 +203,11 @@ func (s *Server) daemon(w http.ResponseWriter, r *http.Request) {
 	out.Restart = nil
 	if s.fleet != nil {
 		out.Restart = s.fleet.ownRestart()
+		// The fleet's start-up recovery: the capacity agents are admitted
+		// with, and how much retained work stands in each state. Absent when
+		// the fleet holds none, so a daemon that never restarted with work
+		// retained does not grow the field (F02).
+		out.Recovery = s.fleet.RecoverySummary()
 	}
 	out.Refresh = nil
 	if s.refresh != nil {

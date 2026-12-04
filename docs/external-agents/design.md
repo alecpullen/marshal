@@ -344,6 +344,22 @@ the plan is the agent's last answer, edited and frozen by the person; that a han
 without files binds no base commit and one with files is refused when the branch has
 moved; and that the planner is removed, its blobs and unfinished trees kept.
 
+Implemented: `plan: true` on a spawn starts a planning thread on the project's agent
+or the one chosen, in Ask whatever the project's defaults are, isolated when
+`isolationSupport` says the project can host a worktree; its first prompt is
+`web/bridge/plan_prompt.go`'s preamble and then what the person typed, which is also
+the thread's title. `web/bridge/plan_snapshot.go` captures the plan the person edited
+and the files they selected against the worktree's recorded starting commit, and hands
+that record to the factory: `POST /api/agents/{id}/plan/snapshots`, its `GET`, and
+`…/{snapshotId}/handoff`. A handoff with no files carries no snapshot, and one with
+files is refused at once — 409, `plan_base_moved` — when the target branch has moved.
+The Studio's model is `app/lib/src/model/plan_handoff_model.dart`, its sheet
+`app/lib/src/ui/thread/plan_handoff_sheet.dart`, and the header's control in
+`app/lib/src/ui/thread/thread_header.dart`. The planner is removed; its snapshots,
+its blobs and the working trees its records do not call `ended` stay, and nothing but
+the person removes them. Its hands-on run has not been made, and is rows 26 to 37 of
+[hands-on.md](hands-on.md).
+
 ### Plan 6 — Containers
 
 - An agent's binary comes from the workspace image. Its credentials reach the

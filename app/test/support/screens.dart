@@ -2625,6 +2625,9 @@ FloorModel _floorModel() {
     state: 'reviewing',
     project: '/home/u/widgets',
     repo: 'acme/widgets',
+    // The queue's need edge (queue spec §4): this order waits for wo-12, so the
+    // Floor's canvas draws the conduit and the queue row says why it waits.
+    needs: const ['wo-12'],
     workers: [
       factoryWorker(
         agentId: 'ag-rev-1',
@@ -2639,6 +2642,9 @@ FloorModel _floorModel() {
     state: 'ready',
     project: '/home/u/widgets',
     repo: 'acme/widgets',
+    // The queue's not-alongside edge (queue spec §3.4): the canvas draws it too,
+    // and the row says it in words.
+    notAlongside: const ['wo-12'],
     workers: [
       factoryWorker(
         agentId: 'ag-impl-2',

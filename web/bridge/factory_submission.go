@@ -1,10 +1,15 @@
 package bridge
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // A submission is one MCP call's set of plans: a feature's plans, in the order
@@ -170,4 +175,171 @@ func factoryCheckSubmissionKey(at int, key string) error {
 // edge names an item id instead.
 func factorySubmissionKeyTarget(edge string) (string, bool) {
 	return strings.CutPrefix(strings.TrimSpace(edge), factorySubmissionKeyPrefix)
+}
+
+// factorySubmissionPlanRequest is the journal's request identity of one plan of
+// a submission: the call's request id and the plan's key. Two plans of one call
+// never share it, and a repeat of the same call names the same requests, which
+// is how a repeat finds the drafts the interrupted attempt wrote.
+func factorySubmissionPlanRequest(subRequestID, key string) string {
+	return subRequestID + ":" + key
+}
+
+// factorySubmissionEdges answers a plan's edges as the journal stores them: a
+// "key:" edge names an earlier plan of the submission and becomes that plan's
+// item id, and anything else is an item id already. The keys were resolved in
+// the call's order, so the map holds exactly the plans before this one, written
+// now or by an earlier attempt; a key that names no earlier plan is a
+// submission this store cannot write, and is refused here — before any append —
+// naming the plan that wrote it, as the shape check does.
+//
+// The edges are otherwise returned as sent: which ids exist, and whether they
+// are in this repository, is factoryCheckEdges' question.
+func factorySubmissionEdges(planKey, kind string, edges []string, ids map[string]string) ([]string, error) {
+	if len(edges) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(edges))
+	for _, edge := range edges {
+		key, isKey := factorySubmissionKeyTarget(edge)
+		if !isKey {
+			out = append(out, edge)
+			continue
+		}
+		id, ok := ids[key]
+		if !ok {
+			return nil, fmt.Errorf("%w: plan %q has a %s edge on key %q, which names no earlier plan of the submission", ErrFactoryConflict, planKey, kind, key)
+		}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+// Submit writes one call's plans as drafts: every one of them, in the order the
+// call gives, or none at all.
+//
+// The whole submission is validated under this store's lock before the first
+// append, so a refusal leaves the journal exactly as it was and no other write
+// can land between two drafts of one call. An append that fails part way leaves
+// the drafts before it, and a repeat of the call writes the rest.
+//
+// A plan's replay identity is what the client sent — its edges still written as
+// keys — under the journal request <RequestID>:<key>, the same rule a single
+// create follows. That is what lets a repeat match whatever random ids the
+// interrupted attempt made instead of writing the plans twice: a plan whose
+// request already committed with that identity is taken as written, and its
+// item is returned in the call's order; one that committed with a different
+// identity refuses the whole submission as a conflict.
+//
+// The keys live only inside the call, so each draft's edges are resolved to the
+// item ids of the earlier plans (written now or by an earlier attempt), the
+// resolved create is normalized as a single create's is, and every edge is then
+// checked by factoryCheckEdges against a view of the journal together with the
+// plans this call will write.
+func (s *FactoryStore) Submit(sub factorySubmission, now time.Time) ([]FactoryItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.unavailable {
+		return nil, ErrFactoryUnavailable
+	}
+	now = now.UTC()
+	size := len(sub.Plans)
+	// The call's items, in the call's order: a plan already written by an
+	// earlier attempt contributes its stored item, and a plan this call writes
+	// contributes the draft built here until the append answers it.
+	items := make([]FactoryItem, size)
+	// The drafts this call will append, in order, and the place in items each
+	// one's stored item goes.
+	type submissionAppend struct {
+		at      int
+		request string
+		hash    string
+		item    FactoryItem
+	}
+	var appends []submissionAppend
+	// The items built here, by id, so an edge on an earlier plan of this call
+	// is checked exactly as an edge on an item the journal already holds.
+	built := make(map[string]FactoryItem, size)
+	// The item id of every plan before the one being written, by key.
+	ids := make(map[string]string, size)
+	view := func(id string) (FactoryItem, bool) {
+		if draft, ok := built[id]; ok {
+			return factoryCopy(draft), true
+		}
+		found, ok := s.items[id]
+		if !ok {
+			return FactoryItem{}, false
+		}
+		return factoryCopy(found), true
+	}
+
+	for at, plan := range sub.Plans {
+		request := factorySubmissionPlanRequest(sub.RequestID, plan.Key)
+		create := plan.Create
+		create.RequestID = request
+		raw, e := json.Marshal(create)
+		if e != nil {
+			return nil, e
+		}
+		canonical, e := factoryCanonical(raw)
+		if e != nil {
+			return nil, e
+		}
+		hash := factoryDigest(append([]byte("create:"), canonical...))
+		if written, ok, e := s.replayRequest(request, "", hash); ok {
+			if e != nil {
+				return nil, e
+			}
+			ids[plan.Key] = written.ID
+			items[at] = written
+			continue
+		}
+		needs, e := factorySubmissionEdges(plan.Key, "need", plan.Needs, ids)
+		if e != nil {
+			return nil, e
+		}
+		notAlongside, e := factorySubmissionEdges(plan.Key, "not-alongside", plan.NotAlongside, ids)
+		if e != nil {
+			return nil, e
+		}
+		resolved := plan.Resolved
+		resolved.RequestID = request
+		resolved.Needs, resolved.NotAlongside = needs, notAlongside
+		if e := factoryNormalize(&resolved); e != nil {
+			return nil, e
+		}
+		idBytes := make([]byte, 16)
+		if _, e := rand.Read(idBytes); e != nil {
+			return nil, e
+		}
+		id := hex.EncodeToString(idBytes)
+		draft := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: resolved, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: resolved.Config.HostID, Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now, Submission: &contract.FactorySubmissionRef{ID: sub.ID, Title: sub.Title, Position: at + 1, Size: size}}
+		draft.Needs, draft.NotAlongside = factoryEdges(resolved.Needs), factoryEdges(resolved.NotAlongside)
+		draft.BacklogEntryID = resolved.BacklogEntryID
+		// The attribution rides the append that creates the draft, as a create's
+		// does: a submission is one authenticated call, so every plan it writes
+		// carries its provenance in the same record.
+		draft.History = append(draft.History, sub.Principal.event("create", "draft created", "", now))
+		// Checked before the draft joins the view, so the cycle walk reads the
+		// journal and the plans before this one, never the item being written —
+		// as a single create checks against the journal alone.
+		if e := factoryCheckEdges(view, draft, resolved.Needs, resolved.NotAlongside); e != nil {
+			return nil, e
+		}
+		built[id] = draft
+		ids[plan.Key] = id
+		items[at] = draft
+		appends = append(appends, submissionAppend{at: at, request: request, hash: hash, item: draft})
+	}
+
+	for _, next := range appends {
+		stored, e := s.append(next.request, next.hash, next.item)
+		if e != nil {
+			// The drafts written before this one stay: a repeat of the call
+			// takes them as written and writes the rest.
+			return nil, e
+		}
+		items[next.at] = stored
+	}
+	return items, nil
 }

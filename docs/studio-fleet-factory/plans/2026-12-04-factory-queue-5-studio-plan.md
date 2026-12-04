@@ -10,6 +10,8 @@ decision 25, gives the reasons.
 - **Executed as**: one commit per task, `factory-queue-5: task N — <title>`.
 - **Depends on**: plans 1, 2 and 4. Task 4's stack display needs plan 3; if
   plan 3 has not merged, task 4 draws needs and leaves the stack line out.
+  Task 3's Approve all reads plan 6's `FactoryItem.Submission`; if plan 6 has
+  not merged, task 3 leaves submissions out.
 - **Read first**: `docs/studio-flutter/design-system.md`. Every screen is built
   from the kit, with tokens only, and every new state is registered in
   `app/test/support/screens.dart`.
@@ -178,11 +180,18 @@ several drafts in one action.
    edges, opens the edges sheet per draft, and approves with
    `QueueModel.approveTogether`, showing each item's step. A partial result
    says how many were approved and offers "Approve the rest".
-3. The telemetry bar's `+ Work order` gains a menu entry, "Approve drafts
-   together", shown when two or more drafts exist.
-4. Tests: `'needs are locked once started'`, `'a cycle is shown in the
+3. Drafts that share a `submission` are shown as one group under the
+   submission's title, in `position` order, with their edges and **Approve
+   all**, which is `approveTogether` over the group in that order. A group
+   missing some of its drafts (one deleted) says how many of `size` remain.
+4. The telemetry bar's `+ Work order` gains a menu entry, "Approve drafts
+   together", shown when two or more drafts exist. A submission of drafts adds
+   an ask on the Floor, "<title>: <n> plans to approve", that opens the sheet
+   on its group.
+5. Tests: `'needs are locked once started'`, `'a cycle is shown in the
    bridge's words'`, `'approving together shows each item'`, `'a partial
-   approval offers the rest'`.
+   approval offers the rest'`, `'a submission is grouped in its order'`,
+   `'approve all approves in position order'`.
 
 **Verify.** `cd app && flutter analyze && flutter test test/ui/factory test/states_test.dart test/tooltips_test.dart test/overflow_test.dart test/design_rules_test.dart`
 

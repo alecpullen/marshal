@@ -7,7 +7,8 @@ Status: implementation specification drafted from the
 [2 rank and edges](plans/2026-12-04-factory-queue-2-edges-plan.md),
 [3 stacking](plans/2026-12-04-factory-queue-3-stacking-plan.md),
 [4 backlog](plans/2026-12-04-factory-queue-4-backlog-plan.md),
-[5 Studio](plans/2026-12-04-factory-queue-5-studio-plan.md).
+[5 Studio](plans/2026-12-04-factory-queue-5-studio-plan.md),
+[6 MCP submissions](plans/2026-12-04-factory-queue-6-mcp-submissions-plan.md).
 
 Authored against `main` at `5d1c29ea`. "Decision N" refers to the design.
 
@@ -19,7 +20,8 @@ name the items it needs: it starts once they are ready, built on their work, and
 is kept on top of them until they merge. Several drafts can be approved
 together with their edges. Each project has a ranked backlog of work not yet
 planned, which the person, the Studio and permitted MCP clients add to, and
-from which a working draft is started.
+from which a working draft is started. An agent submits a feature's plans,
+with their order and needs, in one MCP call.
 
 Approval, answers, retries and merges stay where they are today: the person's,
 or an MCP client's only where its existing grant already allows it. Nothing in
@@ -42,6 +44,9 @@ unchanged:
 - `stack`: where the item stands on its needs (§4), absent for an item with
   none.
 - `backlogEntryId`: the backlog entry it was started from (§6), if any.
+- `submission`: the submission it came from (§5.4), if any: its `id`, its
+  `title`, and the item's `position` in it, counted from 1, and `size`. Only a
+  submission sets it; create and replace never do, and it never changes.
 
 `FactoryCreate` gains `needs`, `notAlongside` and `backlogEntryId`, applied
 when a draft is created or replaced. `FactoryEffect` gains `resumeTo`, the
@@ -253,6 +258,51 @@ repeated action replays rather than approving twice. A programme that stops
 part way is shown as partly approved, and repeating it approves the rest. An
 item approved before its needs waits for them like any other.
 
+### 5.4 Submissions
+
+A submission is a feature's plans, sent by an MCP client in one call
+(`factory_submit_plans`, §7.2) under `createDraft`. It carries:
+
+- `requestId`, and a `title` for the whole submission;
+- `defaults`: configuration every plan starts from, with the fields
+  `factory_create_draft`'s `config` takes;
+- `plans`, from 1 to 32, in the order they should run. Each has a `key` (1 to
+  64 characters of `a-z`, `0-9` and `-`, unique in the submission), a `title`, a
+  `plan`, a `spec`, an optional `config` laid over `defaults` field by field,
+  `needs` and `notAlongside` (each entry either `key:<key>` naming a plan of
+  this submission or an item id), and an optional `backlogEntryId`;
+- an optional `approve`, with an `authority` of `user_directed` or `standing`.
+
+**Checked as a whole.** Every plan is normalised and checked as a create would
+be, and every edge by §5.2, under the store's lock with the existing items and
+the submission's own plans visible. A need on a key must name a plan earlier in
+the list, so the list is always an order in which needs come first, and the
+submission cannot make a cycle. A `notAlongside` key may name any plan in the
+submission. One refusal refuses the submission, naming the plan's key and the
+reason, and nothing is written.
+
+**Written in order.** The drafts are created in list order, with request ids
+`<requestId>:<key>`, edges on keys resolved to the new items' ids. The
+submission id is derived from the client, the project and `requestId`. A crash
+part way leaves the first drafts written; a repeat with the same `requestId`
+and the same content replays those and writes the rest. A repeat with
+different content is a conflict, as for any request id.
+
+**Approval, when asked.** `approve` is refused before anything is written unless
+the client's grant holds `approveAndQueue` with that authority, by the same
+rules as `factory_approve_and_queue`. When it holds, each draft is approved in
+list order after all are written, with request id `<requestId>:<key>:approve`,
+journalled under that authority. Approval stops at the first refusal; the
+drafts before it stay approved and the rest stay drafts, and a repeat approves
+the rest. Approving in list order gives the items ranks in that order (§5.2).
+
+**The answer** lists every plan: its key, item id, version, and state
+(`draft` or `approved`), with the refusal for the first plan whose approval was
+refused, and the submission id.
+
+Without `approve`, the person approves the submission in the Studio (§8), which
+is §5.3's programme action over the submission's drafts in its order.
+
 ## 6. Backlog
 
 ### 6.1 Entries
@@ -316,12 +366,21 @@ regenerated.
 
 - `factory_create_draft` and `factory_update_draft` accept `needs`,
   `notAlongside` and `backlogEntryId`, under `createDraft` and `editDraft`.
+- `factory_submit_plans`, under `createDraft`, and `approveAndQueue` when it
+  asks to approve (§5.4).
+- `factory_queue`, under `read`: §7.1's queue, for the project's items only,
+  with each item's submission.
+- `factory_rank` and `factory_set_edges`, under `editDraft`, send §5.1's `rank`
+  and `set_edges` for an item in the client's project, with `expectedVersion`
+  and `requestId`.
+- `factory_get` and `factory_list` show an item's rank, edges, need states and
+  submission.
 - New tools `factory_backlog_list`, `factory_backlog_add` and
   `factory_backlog_update`, under a new optional grant capability, `backlog`,
   absent meaning none. `factory_backlog_update` may edit, drop and reopen; it
   cannot delete.
-- Approving remains `factory_approve_and_queue`, under `approveAndQueue`, one
-  item per call.
+- Approving one item remains `factory_approve_and_queue`, under
+  `approveAndQueue`.
 
 ## 8. Studio
 
@@ -330,7 +389,8 @@ regenerated.
   list, draggable, each row saying why it waits; edges drawn on the DAG canvas
   between orders.
 - **Approve together**: select drafts, set needs and not-alongside, approve in
-  one action (§5.3).
+  one action (§5.3). A submission's drafts are shown together under its title,
+  in its order, with **Approve all**.
 - **Work item**: what it needs and what needs it, its stack's state, and the
   merge order (§4.5).
 - **Project › Backlog**: list, drag to rank, quick add, start, drop, reopen,
@@ -364,6 +424,12 @@ repositories. Test, at least:
 - the reviewer's "Built on" section;
 - cycle and cross-repository refusals;
 - a programme interrupted and repeated;
+- a submission: refused whole for one bad plan, a key need naming a later
+  plan, written and replayed after a crash part way, approved by an agent with
+  the capability, refused up front without it, and stopped part way through
+  approval then repeated;
+- `factory_rank`, `factory_set_edges` and `factory_queue` over MCP, each with
+  and without its capability;
 - the backlog's whole life, including the MCP capability and a draft deleted;
 - restart at every new durable boundary;
 - legacy journal replay.

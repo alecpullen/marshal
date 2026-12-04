@@ -2,7 +2,7 @@
 
 Date: 2026-12-04
 Status: design, for review, with its [specification](factory-queue-spec.md)
-and five plans (`plans/2026-12-04-factory-queue-*`).
+and six plans (`plans/2026-12-04-factory-queue-*`).
 
 ## Intent
 
@@ -185,11 +185,11 @@ All read from `main` at `47c62b8a`. Nothing was run.
     per item, needs first, with request ids derived from the action's, so
     repeating an interrupted action approves the rest and nothing twice. An item
     approved before its needs simply waits for them.
-24. **An agent can propose a programme; approving it follows the existing
-    grant.** `factory_create_draft` gains `needs` and `notAlongside`, naming
-    other drafts or items. Claude Code could then queue plans 23–29 from their
-    README table. Approving stays `approveAndQueue`, which this installation's
-    Claude Code grant does not have, so the person approves the set.
+24. **An agent submits a feature's plans in one call.** Once a feature's plans
+    are written, the person tells their agent to submit them, and it queues
+    them all with their order and needs over MCP (decisions 26–29). Approving
+    follows the agent's grant: with `approveAndQueue` it may approve the set as
+    part of the call; without it, the person approves the set with one action.
 
 ### Surfaces
 
@@ -198,6 +198,36 @@ All read from `main` at `47c62b8a`. Nothing was run.
     the workers in them, the ranked waiting list, and the edges on the DAG
     canvas. An item page shows what it needs, what needs it, and where its stack
     stands: based on A, restacking, waiting for A.
+
+### Submissions over MCP
+
+26. **A submission is one atomic call.** `factory_submit_plans`, under
+    `createDraft`, carries every plan of a feature: a title, a plan, a spec and
+    configuration for each, a key local to the request, and needs and
+    not-alongside edges naming earlier keys in the same submission or items
+    that already exist. The list's order is the order the plans should run, so
+    a need must name a plan earlier in the list. The whole submission is
+    checked before anything is written, and nothing is written if any plan is
+    refused. A repeat with the same request id replays it, and finishes one a
+    crash interrupted.
+27. **A submission lives on its drafts, not in a record of its own.** Each
+    draft carries the submission's id and title and its place in the list. The
+    Studio groups a submission's drafts and offers **Approve all**, which is
+    decision 23's action over that set in the submission's order. Ranks follow
+    the order the drafts are approved in, so approving all keeps the
+    submission's order at the bottom of the queue.
+28. **Approval is chosen per submission.** The call may ask to approve the
+    plans as well. That needs `approveAndQueue` and an approval authority,
+    under the rules `factory_approve_and_queue` follows, and every approval is
+    journalled under that authority. A call that asks for approval without the
+    capability is refused before anything is written, so asking never leaves
+    drafts behind by surprise. Without the request, the drafts wait for the
+    person's Approve all.
+29. **An agent can read the queue and change its order.** `factory_queue`
+    (under `read`) reports the lanes and, for each item, its rank, its
+    submission and why it waits. `factory_rank` and `factory_set_edges` (under
+    `editDraft`) send the `rank` and `set_edges` commands, with the same rules
+    as the Studio's.
 
 ## Non-goals
 
@@ -208,8 +238,8 @@ All read from `main` at `47c62b8a`. Nothing was run.
 - Limiting CI. Lanes bound agent slots; items waiting for CI are not counted,
   and the forge's runners are the forge's concern.
 - TUI surfaces. The fleet screen may follow once the Studio's are settled.
-- Reading a plans README table directly. An agent does that through decision
-  24.
+- Reading a plans README table directly. An agent reads it and submits the
+  plans (decision 26).
 
 ## Settled questions
 
@@ -222,6 +252,9 @@ Raised in the first draft and answered by the user on 2026-12-04:
 3. **Should B's reviewer see A's plan or narration?** A's title, PR, and the
    narration's issue and approach; not the whole plan (decision 14).
 4. **How are lanes set?** Per host, default 1 (decision 9).
+5. **Who approves an agent's submission?** Chosen per submission: the agent
+   when its grant allows and it is asked to, otherwise the person with one
+   action (decision 28).
 
 ## Plans, roughly
 
@@ -234,8 +267,10 @@ Raised in the first draft and answered by the user on 2026-12-04:
    section, restacking, retargeting, several needs (decisions 13–20).
 4. The backlog: store, API, MCP capability, promotion to a draft (decisions
    1–6).
-5. The Studio: queue view, edges on the canvas, backlog view, item page
-   (decision 25).
+5. The Studio: queue view, edges on the canvas, backlog view, item page,
+   Approve all for a submission (decisions 25, 27).
+6. Submissions over MCP: one call for a feature's plans, approval chosen per
+   submission, reading the queue, ranking and edges (decisions 26–29).
 
-Plans 1 and 4 are independent. Plan 3 needs 1 and 2. Plan 5 needs 2 and 4, and
-3 for the stack display.
+Plans 1 and 4 are independent. Plan 3 needs 1 and 2. Plan 6 needs 1 and 2.
+Plan 5 needs 2, 4 and 6, and 3 for the stack display.

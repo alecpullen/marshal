@@ -1882,6 +1882,129 @@ func TestFactoryOneLaneRunsOneWorkerAtATime(t *testing.T) {
 	}
 }
 
+// TestFactoryRankOrdersStarts proves the scheduler starts work in the queue's
+// order rather than in approval order (spec §3.2): an item a person moved to
+// the top starts before the items approved ahead of it, and the ones behind it
+// keep their spawns prepared.
+func TestFactoryRankOrdersStarts(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 16, 0, 0, 0, time.UTC)
+	f := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base"}}
+	clock := &scheduleClock{at: now}
+	c := NewFactoryController(s, f, clock.now)
+	alpha := queueItem(t, c, s, "alpha", clock.at)
+	beta := queueItem(t, c, s, "beta", clock.advance(time.Minute))
+	gamma := queueItem(t, c, s, "gamma", clock.advance(time.Minute))
+	// Approved last and moved to the top: the rank a person set is the order
+	// the scheduler visits, not the order the approvals happened in.
+	if _, err := c.Command(context.Background(), gamma.ID, FactoryCommand{RequestID: "rank-gamma", Kind: "rank", ExpectedVersion: gamma.Version, Queue: &FactoryQueueCommand{Before: alpha.ID}}); err != nil {
+		t.Fatalf("rank gamma: %v", err)
+	}
+	order := []string{}
+	for _, item := range factoryScheduleOrder(s.List()) {
+		order = append(order, item.Title)
+	}
+	if len(order) != 3 || order[0] != "gamma" || order[1] != "alpha" || order[2] != "beta" {
+		t.Fatalf("schedule order = %v, want the ranked order gamma, alpha, beta", order)
+	}
+	c.admitAfterRecovery()
+	// One lane: the item the scheduler visits first is the one that starts.
+	if err := c.tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if live := liveWorkerItems(t, s); len(live) != 1 || live[0] != "gamma" {
+		t.Fatalf("items with a live worker = %v, want only the ranked gamma", live)
+	}
+	for _, item := range []FactoryItem{alpha, beta} {
+		saved, err := s.Get(item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(saved.Workers) != 0 || len(saved.Effects) != 1 || saved.Effects[0].Kind != "spawn" || saved.Effects[0].Status != "prepared" {
+			t.Fatalf("%q = workers %d, effects %+v, want its spawn left prepared and no worker", saved.Title, len(saved.Workers), saved.Effects)
+		}
+	}
+}
+
+// TestFactoryNotAlongsideFromEitherSide proves not-alongside is one
+// relationship, honoured whichever side a person wrote it on (spec §4.2): a
+// spawn whose partner holds a lane stays prepared, and starts once it does
+// not.
+func TestFactoryNotAlongsideFromEitherSide(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: 4}, ""); err != nil {
+		t.Fatalf("four lanes: %v", err)
+	}
+	now := time.Date(2026, 12, 4, 17, 0, 0, 0, time.UTC)
+	f := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}}
+	clock := &scheduleClock{at: now}
+	c := NewFactoryController(s, f, clock.now)
+	// The partner holds a lane through its live worker, and its own effect is
+	// in flight, so nothing else is derived for it in these ticks.
+	runner := scheduleFixture(t, c, s, "runner", clock.at, scheduleUncertain)
+	alpha := queueItem(t, c, s, "alpha", clock.advance(time.Minute))
+	beta := queueItem(t, c, s, "beta", clock.advance(time.Minute))
+	gamma := queueItem(t, c, s, "gamma", clock.advance(time.Minute))
+	// One side each: alpha names the runner, and the runner names beta.
+	if _, err := factoryEdgesOf(t, c, s, alpha.ID, "edges-alpha", nil, []string{runner.ID}); err != nil {
+		t.Fatalf("alpha's edge: %v", err)
+	}
+	if _, err := factoryEdgesOf(t, c, s, runner.ID, "edges-runner", nil, []string{beta.ID}); err != nil {
+		t.Fatalf("the runner's edge: %v", err)
+	}
+	c.admitAfterRecovery()
+	if err := c.tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []FactoryItem{alpha, beta} {
+		saved, err := s.Get(item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(saved.Workers) != 0 || len(saved.Effects) != 1 || saved.Effects[0].Kind != "spawn" || saved.Effects[0].Status != "prepared" {
+			t.Fatalf("%q = workers %d, effects %+v, want its spawn left prepared beside an item holding a lane", saved.Title, len(saved.Workers), saved.Effects)
+		}
+	}
+	// The item joined to neither starts: the gate is the edge, not the tick.
+	if live := liveWorkerItems(t, s); len(live) != 2 || live[0] != runner.Title || live[1] != gamma.Title {
+		t.Fatalf("items with a live worker = %v, want the runner and gamma", live)
+	}
+	// The partner gives its lane back and the prepared spawns start: the
+	// effects were left prepared, exactly as a full lane leaves them.
+	current, err := s.Get(runner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update(runner.ID, "park-runner", current.Version, json.RawMessage(`{"park":true}`), func(dst *FactoryItem) error {
+		for n := range dst.Workers {
+			dst.Workers[n].Parked = true
+		}
+		return nil
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []FactoryItem{alpha, beta} {
+		saved, err := s.Get(item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(saved.Workers) != 1 || len(saved.Effects) != 1 || saved.Effects[0].Kind != "spawn" || saved.Effects[0].Status != "completed" {
+			t.Fatalf("%q = workers %d, effects %+v, want its spawn dispatched once no partner holds a lane", saved.Title, len(saved.Workers), saved.Effects)
+		}
+	}
+}
+
 // TestFactoryWaitingForCIHoldsNoLane is spec §3.1's one difference at one lane:
 // an item waiting for CI no longer stops the next item from starting.
 func TestFactoryWaitingForCIHoldsNoLane(t *testing.T) {

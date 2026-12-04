@@ -1051,14 +1051,20 @@ func (c *FactoryController) monitorReadyOnce(ctx context.Context) {
 		c.mu.Unlock()
 	}
 }
+
+// pollDelay is how long the loop waits before it looks again: the smallest
+// ciPollSeconds among the items waiting for CI or at ready, so the item that
+// wants the closest look sets the pace (spec §3.2).
 func (c *FactoryController) pollDelay() time.Duration {
 	delay := 15 * time.Second
+	found := false
 	for _, i := range c.store.List() {
-		if i.State == "checking" || i.State == "ready" {
-			if len(i.Approvals) > 0 {
-				delay = time.Duration(i.Approvals[len(i.Approvals)-1].Config.CIPollSeconds) * time.Second
-			}
-			break
+		if i.State != "checking" && i.State != "ready" || len(i.Approvals) == 0 {
+			continue
+		}
+		d := time.Duration(i.Approvals[len(i.Approvals)-1].Config.CIPollSeconds) * time.Second
+		if !found || d < delay {
+			delay, found = d, true
 		}
 	}
 	if delay <= 0 {
@@ -1073,29 +1079,89 @@ func (c *FactoryController) internalUpdate(i FactoryItem, tag string, mutate fun
 	raw, _ := json.Marshal(map[string]any{"internal": tag, "version": i.Version})
 	return c.store.Update(i.ID, fmt.Sprintf("internal-%s-%s-%d", i.ID, tag, i.Version), i.Version, raw, mutate, c.now())
 }
-func factoryPick(items []FactoryItem, idle func(FactoryItem) bool) *FactoryItem {
-	sort.SliceStable(items, func(a, b int) bool {
-		if items[a].ApprovedAt.Equal(items[b].ApprovedAt) {
-			return items[a].ID < items[b].ID
-		}
-		return items[a].ApprovedAt.Before(items[b].ApprovedAt)
-	})
-	for n := range items {
-		i := &items[n]
-		if i.State == "needs_input" && !idle(*i) {
-			return i
-		}
-		switch i.State {
-		case "preparing", "implementing", "checking", "reviewing", "repairing", "stopping", "recovering":
-			return i
+
+// factoryEffectInFlight reports whether the item has an effect that was
+// dispatched or whose outcome is uncertain. Something is reconciling that
+// effect, so a tick leaves the item alone — and is not held up by it (spec
+// §3.2).
+func factoryEffectInFlight(i FactoryItem) bool {
+	for _, e := range i.Effects {
+		if e.Status == "dispatched" || e.Status == "uncertain" {
+			return true
 		}
 	}
-	for n := range items {
-		if items[n].State == "queued" {
-			return &items[n]
+	return false
+}
+
+// factoryScheduleOrder is the order one tick visits the journal's items in
+// (spec §3.2): the items that have already started, then the ones that have
+// not, each group oldest approval first and then by id. Until ranks exist
+// (plan 2) the approval time is the order. An item with an effect in flight is
+// left out of the order: it is reconciled by the passes before this one, and it
+// must not stop the items behind it from advancing.
+func factoryScheduleOrder(items []FactoryItem) []FactoryItem {
+	started := make([]FactoryItem, 0, len(items))
+	fresh := make([]FactoryItem, 0, len(items))
+	for _, i := range items {
+		if factoryEffectInFlight(i) {
+			continue
+		}
+		if len(i.Effects) > 0 {
+			started = append(started, i)
+			continue
+		}
+		fresh = append(fresh, i)
+	}
+	byApproval := func(group []FactoryItem) {
+		sort.SliceStable(group, func(a, b int) bool {
+			if group[a].ApprovedAt.Equal(group[b].ApprovedAt) {
+				return group[a].ID < group[b].ID
+			}
+			return group[a].ApprovedAt.Before(group[b].ApprovedAt)
+		})
+	}
+	byApproval(started)
+	byApproval(fresh)
+	return append(started, fresh...)
+}
+
+// factoryLanesNow is how many lanes this factory may run: the host setting
+// stored beside the journal, capped at the host's agent-slot limit. A setting
+// that cannot be read is the documented default of one lane.
+func (c *FactoryController) factoryLanesNow() int {
+	lanes := factoryDefaultHostSettings.Lanes
+	if c != nil && c.store != nil {
+		if stored, _, err := c.store.HostSettings(); err == nil {
+			lanes = stored.Lanes
 		}
 	}
-	return nil
+	return c.effectiveLanes(lanes)
+}
+
+// factoryLaneFree reports whether the item may take a lane now: the lanes every
+// other item holds are fewer than the lanes this factory may run (spec §3.1).
+// The item asking is left out, because the spawn or resume it waits to dispatch
+// is what would be counted against itself.
+func (c *FactoryController) factoryLaneFree(itemID string) bool {
+	held := 0
+	if c != nil && c.store != nil {
+		for _, i := range c.store.List() {
+			if i.ID != itemID && factoryHoldsLane(i) {
+				held++
+			}
+		}
+	}
+	return held < c.factoryLanesNow()
+}
+
+// dispatchIfLaneFree dispatches a prepared effect, unless it is a spawn or a
+// resume and every lane is held: the effect then stays prepared, writes
+// nothing, and the next tick tries again (spec §3.1, decision 2).
+func (c *FactoryController) dispatchIfLaneFree(ctx context.Context, i FactoryItem, e FactoryEffect) error {
+	if factoryLaneEffects[e.Kind] && !c.factoryLaneFree(i.ID) {
+		return nil
+	}
+	return c.dispatch(ctx, i, e)
 }
 func (c *FactoryController) tick(ctx context.Context) error {
 	if !c.isReady() {
@@ -1175,44 +1241,36 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	if dispatched, err := c.advanceDelegated(ctx, items); err != nil || dispatched {
 		return err
 	}
-	for _, item := range items {
-		for _, effect := range item.Effects {
-			if effect.Status == "dispatched" || effect.Status == "uncertain" {
-				return nil
-			}
+	// Every item the factory owns is visited, in the order of spec §3.2. An
+	// item whose own effect is in flight, or which waits for a lane, is
+	// skipped: it is not a reason to stop the items behind it.
+	for _, item := range factoryScheduleOrder(items) {
+		if err := c.scheduleItem(ctx, item); err != nil {
+			return err
 		}
 	}
-	// A paused item is not dispatchable work: the scheduler starts nothing for
-	// it until a user explicitly resumes the paused worker.
-	pickable := make([]FactoryItem, 0, len(items))
-	for _, item := range items {
-		if factoryRevisionWorkPaused(item) {
-			continue
-		}
-		pickable = append(pickable, item)
-	}
-	active := factoryPick(pickable, func(i FactoryItem) bool {
-		for _, w := range i.Workers {
-			if !w.Parked {
-				o, err := c.effects.Observe(ctx, i)
-				return err == nil && o.RuntimeKnown && o.TurnIdle && o.ActiveWorkKnown && o.WorkIdle
-			}
-		}
-		return true
-	})
-	if active == nil {
+	return nil
+}
+
+// scheduleItem advances one item as far as this tick allows it: it dispatches
+// the prepared effect the item holds, settles a stop, or derives the item's
+// next effect and dispatches that.
+func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) error {
+	if factoryEffectInFlight(i) {
+		// The item's own effect is being reconciled. Nothing new is dispatched
+		// for it, and it does not hold up the items behind it.
 		return nil
 	}
-	i := *active
-	for _, e := range i.Effects {
-		if e.Status == "uncertain" || e.Status == "dispatched" {
-			return nil
-		}
+	if !factoryOwnsState(i.State) || factoryRevisionWorkPaused(i) {
+		// A paused item is not dispatchable work: the scheduler starts nothing
+		// for it until a user explicitly resumes the paused worker. An item the
+		// factory does not own has nothing left to advance.
+		return nil
 	}
 	if len(i.Effects) > 0 {
 		e := i.Effects[len(i.Effects)-1]
 		if e.Status == "prepared" && i.State != "stopping" {
-			return c.dispatch(ctx, i, e)
+			return c.dispatchIfLaneFree(ctx, i, e)
 		}
 	}
 	if i.State == "stopping" {
@@ -1289,7 +1347,7 @@ func (c *FactoryController) tick(ctx context.Context) error {
 		return err
 	}
 	if e != nil {
-		return c.dispatch(ctx, next, *e)
+		return c.dispatchIfLaneFree(ctx, next, *e)
 	}
 	return nil
 }
@@ -1346,6 +1404,7 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 // recovery path may dispatch; a crash after it leaves one it refuses to send
 // twice.
 func (c *FactoryController) advanceDelegated(ctx context.Context, items []FactoryItem) (bool, error) {
+	dispatched := false
 	for _, item := range items {
 		if !factoryOwnsState(item.State) {
 			continue
@@ -1358,7 +1417,7 @@ func (c *FactoryController) advanceDelegated(ctx context.Context, items []Factor
 			// A stop owns this turn's children: cancel them here and let the
 			// stop path above confirm their terminal outcomes.
 			if err := c.cancelDelegatedChildren(ctx, item); err != nil {
-				return false, err
+				return dispatched, err
 			}
 			continue
 		}
@@ -1373,14 +1432,24 @@ func (c *FactoryController) advanceDelegated(ctx context.Context, items []Factor
 				continue
 			}
 			if err != nil {
-				return false, err
+				return dispatched, err
 			}
-			return c.startContinuation(ctx, prepared, preparedEffect)
+			started, err := c.startContinuation(ctx, prepared, preparedEffect)
+			if err != nil {
+				return dispatched, err
+			}
+			// Only a continuation this pass dispatched is reported: the item it
+			// belongs to is spent, and every other item is still visited.
+			dispatched = dispatched || started
 		case factoryDelegatedPrepared:
-			return c.startContinuation(ctx, item, e)
+			started, err := c.startContinuation(ctx, item, e)
+			if err != nil {
+				return dispatched, err
+			}
+			dispatched = dispatched || started
 		}
 	}
-	return false, nil
+	return dispatched, nil
 }
 
 // prepareContinuation journals a continuation identity as prepared, bound to

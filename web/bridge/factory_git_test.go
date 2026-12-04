@@ -255,7 +255,8 @@ func TestFactoryRefusedSeedIsRetryable(t *testing.T) {
 	if refused.Decision == nil || refused.Decision.Kind != "worker_failed" {
 		t.Fatalf("refused seed is not actionable: %+v", refused.Decision)
 	}
-	// The refused item still holds the dispatch slot, so the queue waits.
+	// The refused item's worker still holds the only lane, so the next item's
+	// spawn stays prepared and no worker is made for it (spec §3.1).
 	if err := c.tick(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -263,8 +264,11 @@ func TestFactoryRefusedSeedIsRetryable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(waiting.Effects) != 0 {
-		t.Fatalf("the queue advanced past a live item: %+v", waiting.Effects)
+	if len(waiting.Workers) != 0 {
+		t.Fatalf("the queue started behind a live item: %+v", waiting.Workers)
+	}
+	if len(waiting.Effects) != 1 || waiting.Effects[0].Kind != "spawn" || waiting.Effects[0].Status != "prepared" {
+		t.Fatalf("the next item's spawn did not wait for the lane: %+v", waiting.Effects)
 	}
 	if _, err := c.Command(ctx, first.ID, FactoryCommand{RequestID: "stop-refused", Kind: "stop", ExpectedVersion: refused.Version}); err != nil {
 		t.Fatal(err)
@@ -276,7 +280,13 @@ func TestFactoryRefusedSeedIsRetryable(t *testing.T) {
 		if waiting, err = s.Get(second.ID); err != nil {
 			t.Fatal(err)
 		}
-		if len(waiting.Effects) > 0 {
+		// The waiting item starts on the tick the stop parks the worker, and
+		// the first item becomes stopped on the tick after it: wait for both.
+		ending, err := s.Get(first.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(waiting.Workers) > 0 && ending.State == "stopped" {
 			break
 		}
 	}
@@ -287,7 +297,7 @@ func TestFactoryRefusedSeedIsRetryable(t *testing.T) {
 	if stopped.State != "stopped" {
 		t.Fatalf("the refused item was not stopped: %s", stopped.State)
 	}
-	if len(waiting.Effects) != 1 || waiting.Effects[0].Kind != "spawn" || waiting.Effects[0].Status != "completed" {
-		t.Fatalf("the next item was not dispatched: %+v", waiting.Effects)
+	if len(waiting.Workers) != 1 || len(waiting.Effects) == 0 || waiting.Effects[0].Kind != "spawn" || waiting.Effects[0].Status != "completed" {
+		t.Fatalf("the next item was not dispatched: effects %+v, workers %+v", waiting.Effects, waiting.Workers)
 	}
 }

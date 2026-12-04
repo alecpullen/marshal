@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -272,10 +273,46 @@ func TestFactoryLoopCommands(t *testing.T) {
 
 type loopEffects struct {
 	store          *FactoryStore
+	mu             sync.Mutex
 	seen           []string
 	observation    FactoryObservation
 	observeErr     error
 	stopOnDispatch bool
+	// gates hold one effect kind's execution until the test releases it, so a
+	// test can watch what the tick does while that effect is in flight.
+	gates map[string]*effectGate
+}
+
+// effectGate announces an effect of one kind reaching Execute and holds the
+// call there until the test closes release. entered is buffered, so an effect
+// never waits for the test to be looking.
+type effectGate struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func newEffectGate() *effectGate {
+	return &effectGate{entered: make(chan struct{}, 8), release: make(chan struct{})}
+}
+
+// awaitEntered waits for n effects to reach the gate, so a test fails rather
+// than hangs when they never do.
+func (g *effectGate) awaitEntered(t *testing.T, n int, what string) {
+	t.Helper()
+	for got := 0; got < n; got++ {
+		select {
+		case <-g.entered:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: %d of %d reached the effect, so the tick stopped early", what, got, n)
+		}
+	}
+}
+
+// kinds is the effect kinds Execute has been called for so far.
+func (f *loopEffects) kinds() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.seen...)
 }
 
 func (f *loopEffects) Observe(_ context.Context, _ FactoryItem) (FactoryObservation, error) {
@@ -357,7 +394,14 @@ func (f *loopEffects) Execute(_ context.Context, i FactoryItem, e FactoryEffect)
 	if len(saved.Effects) == 0 || saved.Effects[len(saved.Effects)-1].ID != e.ID || saved.Effects[len(saved.Effects)-1].Status != "dispatched" {
 		return FactoryOutcome{}, fmt.Errorf("effect was not durable before dispatch")
 	}
+	f.mu.Lock()
 	f.seen = append(f.seen, e.Kind)
+	gate := f.gates[e.Kind]
+	f.mu.Unlock()
+	if gate != nil {
+		gate.entered <- struct{}{}
+		<-gate.release
+	}
 	if f.stopOnDispatch {
 		raw := json.RawMessage(`{"kind":"stop"}`)
 		_, err = f.store.Update(i.ID, "stop-inflight", saved.Version, raw, func(dst *FactoryItem) error {
@@ -435,6 +479,12 @@ func TestFactoryLoopNoProgressGrantContinues(t *testing.T) {
 		t.Fatalf("grant failed: %+v %v", e, err)
 	}
 }
+
+// TestFactoryLoopFIFOAndIdleRelease pins the order one tick visits items in
+// (spec §3.2): work that has already started goes before work that has not,
+// and within each group the oldest approval goes first. An item waiting on the
+// person no longer holds the queue back — at one lane it holds only its own
+// worker, and the item behind it is visited (spec §3.1).
 func TestFactoryLoopFIFOAndIdleRelease(t *testing.T) {
 	now := time.Now().UTC()
 	a := loopItem()
@@ -445,17 +495,42 @@ func TestFactoryLoopFIFOAndIdleRelease(t *testing.T) {
 	b.ID = "a"
 	b.State = "queued"
 	b.ApprovedAt = now
-	items := []FactoryItem{b, a}
-	picked := factoryPick(items, func(FactoryItem) bool { return true })
-	if picked == nil || picked.ID != "z" {
-		t.Fatalf("FIFO chose %+v", picked)
+	order := factoryScheduleOrder([]FactoryItem{b, a})
+	if len(order) != 2 || order[0].ID != "z" || order[1].ID != "a" {
+		t.Fatalf("FIFO order = %+v", order)
 	}
-	a.State = "needs_input"
-	a.Decision = &FactoryDecision{ID: "q"}
-	items = []FactoryItem{a, b}
-	picked = factoryPick(items, func(FactoryItem) bool { return true })
-	if picked == nil || picked.ID != "a" {
-		t.Fatalf("idle blocker held slot: %+v", picked)
+
+	// A started item goes before the queued ones, whatever its approval time.
+	started := loopItem()
+	started.ID = "m"
+	started.State = "checking"
+	started.ApprovedAt = now.Add(time.Hour)
+	started.Effects = []FactoryEffect{{ID: "spawn", Kind: "spawn", Status: "completed"}}
+	order = factoryScheduleOrder([]FactoryItem{a, started, b})
+	if len(order) != 3 || order[0].ID != "m" || order[1].ID != "z" || order[2].ID != "a" {
+		t.Fatalf("started work did not go first: %+v", order)
+	}
+
+	// An item waiting on the person is still visited, and the item behind it
+	// with it: it is no longer a blocked slot.
+	blocked := loopItem()
+	blocked.ID = "q"
+	blocked.State = "needs_input"
+	blocked.Decision = &FactoryDecision{ID: "q"}
+	blocked.ApprovedAt = now.Add(-time.Hour)
+	blocked.Effects = []FactoryEffect{{ID: "implement", Kind: "implement", Status: "completed"}}
+	order = factoryScheduleOrder([]FactoryItem{blocked, b})
+	if len(order) != 2 || order[0].ID != "q" || order[1].ID != "a" {
+		t.Fatalf("the waiting item took the queue with it: %+v", order)
+	}
+
+	// An item whose own effect is in flight is left out of the order: the
+	// passes before it reconcile that effect, and it holds nothing else back.
+	inFlight := loopItem()
+	inFlight.ID = "x"
+	inFlight.Effects = []FactoryEffect{{ID: "implement", Kind: "implement", Status: "dispatched"}}
+	if order := factoryScheduleOrder([]FactoryItem{inFlight, b}); len(order) != 1 || order[0].ID != "a" {
+		t.Fatalf("an item with an effect in flight was visited: %+v", order)
 	}
 }
 func TestFactoryLoopNeedsInputAnswerUsesNextRound(t *testing.T) {
@@ -1617,5 +1692,349 @@ func TestFactoryHoldsLaneOnlyWithALiveWorker(t *testing.T) {
 	}
 	if got := factoryLanesHeld([]FactoryItem{live, parked, spawnPrepared, resumeUncertain, ciWaiting, ready}); got != 3 {
 		t.Fatalf("factoryLanesHeld = %d, want the live and the two in-flight effects = 3", got)
+	}
+}
+
+// scheduleFixture creates one approved item and reshapes it, so a test can put
+// an item in a state the scheduler has to visit. Every item is granted rounds,
+// because a factory item created through the handoff carries none.
+func scheduleFixture(t *testing.T, c *FactoryController, s *FactoryStore, name string, approvedAt time.Time, shape func(*FactoryItem)) FactoryItem {
+	t.Helper()
+	item := queueItem(t, c, s, name, approvedAt)
+	shaped, err := s.Update(item.ID, "shape-"+name, item.Version, json.RawMessage(`{"shape":"`+name+`"}`), func(dst *FactoryItem) error {
+		dst.Grants = append(dst.Grants, FactoryGrant{ID: "schedule-rounds-" + name, Reason: "test fixture", AdditionalRounds: 3, At: approvedAt})
+		shape(dst)
+		return nil
+	}, approvedAt)
+	if err != nil {
+		t.Fatalf("shape %s: %v", name, err)
+	}
+	return shaped
+}
+
+// scheduleLiveImplementer is a started item whose implementer is live and whose
+// last effect was the delivery pull request: its next step is an implement,
+// which runs on the worker that already holds its lane.
+func scheduleLiveImplementer(dst *FactoryItem) {
+	spawn := "spawn-" + dst.ID
+	w := FactoryWorker{AgentID: "implementer-" + dst.ID, SessionID: "session-" + dst.ID, Role: "implementer", SpawnEffectID: spawn}
+	dst.State = "checking"
+	dst.Stage = "create_pr"
+	dst.Workers = []FactoryWorker{w}
+	dst.Effects = []FactoryEffect{
+		{ID: spawn, Kind: "spawn", Status: "completed", WorkerRole: "implementer", Outcome: &FactoryOutcome{EffectID: spawn, Confirmed: true, Worker: &w}},
+		{ID: "seed-" + dst.ID, Kind: "seed", Status: "completed", WorkerRole: "implementer"},
+		{ID: "publish-" + dst.ID, Kind: "publish", Status: "completed", WorkerRole: "implementer"},
+		{ID: "create-pr-" + dst.ID, Kind: "create_pr", Status: "completed", WorkerRole: "implementer"},
+	}
+}
+
+// scheduleWaitingOnCI is a started item whose implementer parked after
+// publishing and whose round has no check evidence yet: the item waits for CI
+// and holds no lane while it does (spec §3.1).
+func scheduleWaitingOnCI(dst *FactoryItem) {
+	spawn := "spawn-" + dst.ID
+	w := FactoryWorker{AgentID: "implementer-" + dst.ID, SessionID: "session-" + dst.ID, Role: "implementer", SpawnEffectID: spawn, Parked: true}
+	dst.State = "checking"
+	dst.Stage = "park"
+	dst.Workers = []FactoryWorker{w}
+	dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head", TreeSHA: "tree", StartedAt: dst.ApprovedAt}}
+	dst.Effects = []FactoryEffect{
+		{ID: "implement-" + dst.ID, Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1},
+		{ID: "publish-" + dst.ID, Kind: "publish", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1},
+		{ID: "park-" + dst.ID, Kind: "park", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Worker: &w},
+	}
+}
+
+// scheduleParkedImplementer is a started item whose readiness could not be
+// confirmed, so its next step is a repair that resumes the parked implementer:
+// an effect that needs a lane of its own.
+func scheduleParkedImplementer(dst *FactoryItem) {
+	spawn := "spawn-" + dst.ID
+	w := FactoryWorker{AgentID: "implementer-" + dst.ID, SessionID: "session-" + dst.ID, Role: "implementer", SpawnEffectID: spawn, Parked: true}
+	ready := "ready-" + dst.ID
+	dst.State = "checking"
+	dst.Workers = []FactoryWorker{w}
+	dst.Effects = []FactoryEffect{
+		{ID: "park-" + dst.ID, Kind: "park", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Worker: &w},
+		{ID: ready, Kind: "set_ready", Status: "completed", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: ready, Confirmed: true, Error: "ready confirmation mismatched"}},
+	}
+}
+
+// scheduleUncertain is a started item whose last effect is uncertain: the
+// journal cannot say whether it happened, so nothing new is dispatched for it,
+// and its live worker is all it holds.
+func scheduleUncertain(dst *FactoryItem) {
+	spawn := "spawn-" + dst.ID
+	w := FactoryWorker{AgentID: "implementer-" + dst.ID, SessionID: "session-" + dst.ID, Role: "implementer", SpawnEffectID: spawn}
+	dst.State = "implementing"
+	dst.Workers = []FactoryWorker{w}
+	dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head", StartedAt: dst.ApprovedAt}}
+	dst.Effects = []FactoryEffect{
+		{ID: spawn, Kind: "spawn", Status: "completed", WorkerRole: "implementer"},
+		{ID: "implement-" + dst.ID, Kind: "implement", Status: "uncertain", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1},
+	}
+}
+
+// scheduleClock is a clock the test moves forward between approvals, so the
+// items are approved in the order the test names them: an approval is stamped
+// with the controller's clock, not with the argument a fixture is created with.
+type scheduleClock struct {
+	at time.Time
+}
+
+func (k *scheduleClock) now() time.Time { return k.at }
+
+// advance moves the clock forward and answers the time it now reads.
+func (k *scheduleClock) advance(d time.Duration) time.Time {
+	k.at = k.at.Add(d)
+	return k.at
+}
+
+// liveWorkerItems names the items that have a worker which is not parked.
+func liveWorkerItems(t *testing.T, s *FactoryStore) []string {
+	t.Helper()
+	names := []string{}
+	for _, i := range s.List() {
+		for _, w := range i.Workers {
+			if !w.Parked {
+				names = append(names, i.Title)
+				break
+			}
+		}
+	}
+	return names
+}
+
+// TestFactoryTwoLanesRunTwoItems proves the tick visits every item it owns
+// (spec §3.2): with two lanes, item B reaches its own implement while A's is
+// still in flight.
+func TestFactoryTwoLanesRunTwoItems(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: 2}, ""); err != nil {
+		t.Fatalf("two lanes: %v", err)
+	}
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	gate := newEffectGate()
+	f := &loopEffects{store: s, gates: map[string]*effectGate{"implement": gate}}
+	clock := &scheduleClock{at: now}
+	c := NewFactoryController(s, f, clock.now)
+	defer c.Quiesce()
+	defer close(gate.release)
+	alpha := scheduleFixture(t, c, s, "alpha", clock.at, scheduleLiveImplementer)
+	beta := scheduleFixture(t, c, s, "beta", clock.advance(time.Minute), scheduleLiveImplementer)
+	c.admitAfterRecovery()
+	if err := c.tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// The gate holds alpha's turn inside Execute, so both reaching it means the
+	// second item was scheduled while the first one was still dispatched.
+	gate.awaitEntered(t, 2, "two items' implements")
+	for _, item := range []FactoryItem{alpha, beta} {
+		saved, err := s.Get(item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := saved.Effects[len(saved.Effects)-1]
+		if last.Kind != "implement" || last.Status != "dispatched" {
+			t.Fatalf("%q's last effect is %s/%s, want its implement dispatched", saved.Title, last.Kind, last.Status)
+		}
+	}
+}
+
+// TestFactoryOneLaneRunsOneWorkerAtATime proves a spawn waits for a free lane
+// (spec §3.1): at one lane the three queued items start one at a time, and a
+// spawn with nowhere to go stays prepared and writes nothing.
+func TestFactoryOneLaneRunsOneWorkerAtATime(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 13, 0, 0, 0, time.UTC)
+	f := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base"}}
+	clock := &scheduleClock{at: now}
+	c := NewFactoryController(s, f, clock.now)
+	queueItem(t, c, s, "alpha", clock.at)
+	beta := queueItem(t, c, s, "beta", clock.advance(time.Minute))
+	gamma := queueItem(t, c, s, "gamma", clock.advance(time.Minute))
+	c.admitAfterRecovery()
+	for pass := 1; pass <= 3; pass++ {
+		if err := c.tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if live := liveWorkerItems(t, s); len(live) != 1 || live[0] != "alpha" {
+			t.Fatalf("after tick %d, items with a live worker = %v, want only alpha at one lane", pass, live)
+		}
+	}
+	for _, item := range []FactoryItem{beta, gamma} {
+		saved, err := s.Get(item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(saved.Workers) != 0 || len(saved.Effects) != 1 || saved.Effects[0].Kind != "spawn" || saved.Effects[0].Status != "prepared" {
+			t.Fatalf("%q = workers %d, effects %+v, want its spawn left prepared and no worker", saved.Title, len(saved.Workers), saved.Effects)
+		}
+	}
+}
+
+// TestFactoryWaitingForCIHoldsNoLane is spec §3.1's one difference at one lane:
+// an item waiting for CI no longer stops the next item from starting.
+func TestFactoryWaitingForCIHoldsNoLane(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 14, 0, 0, 0, time.UTC)
+	f := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}}
+	clock := &scheduleClock{at: now}
+	c := NewFactoryController(s, f, clock.now)
+	alpha := scheduleFixture(t, c, s, "alpha", clock.at, scheduleWaitingOnCI)
+	beta := queueItem(t, c, s, "beta", clock.advance(time.Minute))
+	c.admitAfterRecovery()
+	if err := c.tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	started, err := s.Get(beta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(started.Workers) != 1 || started.Workers[0].Parked {
+		t.Fatalf("%q did not start while %q waited for CI: %+v", started.Title, alpha.Title, started)
+	}
+	waited, err := s.Get(alpha.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if waited.State != "checking" || len(waited.Workers) != 1 || !waited.Workers[0].Parked {
+		t.Fatalf("%q moved while it waited for CI: %+v", waited.Title, waited)
+	}
+}
+
+// TestFactoryStartedWorkOutranksNewWork proves the tick's order: work that has
+// already started is visited before work that has not, so when one lane frees
+// the started item's repair gets it and the new item waits.
+func TestFactoryStartedWorkOutranksNewWork(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+	f := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base"}}
+	clock := &scheduleClock{at: now}
+	c := NewFactoryController(s, f, clock.now)
+	// beta is approved first, so only "started before queued" can hand alpha
+	// the lane.
+	beta := queueItem(t, c, s, "beta", clock.at)
+	scheduleFixture(t, c, s, "alpha", clock.advance(time.Minute), scheduleParkedImplementer)
+	c.admitAfterRecovery()
+	if err := c.tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if live := liveWorkerItems(t, s); len(live) != 1 || live[0] != "alpha" {
+		t.Fatalf("the lane went to %v, want the started item alpha", live)
+	}
+	waiting, err := s.Get(beta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(waiting.Workers) != 0 {
+		t.Fatalf("new work started while a started item's repair held the only lane: %+v", waiting)
+	}
+	if len(waiting.Effects) != 1 || waiting.Effects[0].Kind != "spawn" || waiting.Effects[0].Status != "prepared" {
+		t.Fatalf("%q's start = %+v, want its spawn left prepared", waiting.Title, waiting.Effects)
+	}
+}
+
+// TestFactoryUncertainItemHoldsOnlyItself proves an item with an uncertain
+// effect is skipped rather than stopping the tick: it is rewritten by nothing,
+// and the item behind it advances.
+func TestFactoryUncertainItemHoldsOnlyItself(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: 2}, ""); err != nil {
+		t.Fatalf("two lanes: %v", err)
+	}
+	now := time.Date(2026, 12, 4, 16, 0, 0, 0, time.UTC)
+	f := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base"}}
+	clock := &scheduleClock{at: now}
+	c := NewFactoryController(s, f, clock.now)
+	alpha := scheduleFixture(t, c, s, "alpha", clock.at, scheduleUncertain)
+	beta := queueItem(t, c, s, "beta", clock.advance(time.Minute))
+	c.admitAfterRecovery()
+	if err := c.tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.Get(alpha.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Version != alpha.Version || after.Effects[len(after.Effects)-1].Status != "uncertain" {
+		t.Fatalf("the uncertain item was rewritten: version %d (was %d), effects %+v", after.Version, alpha.Version, after.Effects)
+	}
+	if live := liveWorkerItems(t, s); len(live) != 2 {
+		t.Fatalf("items with a live worker = %v, want the uncertain item's own and the one that started behind it", live)
+	}
+	started, err := s.Get(beta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(started.Workers) != 1 || started.Workers[0].Parked {
+		t.Fatalf("%q did not start behind the uncertain item: %+v", started.Title, started)
+	}
+}
+
+// pollingItem creates one approved item whose approval polls CI every seconds,
+// in the given state. The poll interval is part of the approval, so it is set
+// on the draft the approval is made from.
+func pollingItem(t *testing.T, c *FactoryController, s *FactoryStore, name string, at time.Time, state string, seconds int) FactoryItem {
+	t.Helper()
+	req := factoryReq()
+	req.RequestID = "create-" + name
+	req.Title = name
+	req.Config.CIPollSeconds = seconds
+	draft, err := s.Create(req, at)
+	if err != nil {
+		t.Fatalf("create %s: %v", name, err)
+	}
+	approved, err := c.Command(context.Background(), draft.ID, FactoryCommand{RequestID: "approve-" + name, Kind: "approve", ExpectedVersion: draft.Version})
+	if err != nil {
+		t.Fatalf("approve %s: %v", name, err)
+	}
+	shaped, err := s.Update(approved.ID, "shape-"+name, approved.Version, json.RawMessage(`{"state":"`+state+`"}`), func(dst *FactoryItem) error {
+		dst.State = state
+		return nil
+	}, at)
+	if err != nil {
+		t.Fatalf("shape %s: %v", name, err)
+	}
+	return shaped
+}
+
+// TestFactoryPollDelayIsTheSmallest proves the poll delay is the smallest
+// ciPollSeconds among the items waiting for CI or at ready, not the first one's.
+func TestFactoryPollDelayIsTheSmallest(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 17, 0, 0, 0, time.UTC)
+	clock := &scheduleClock{at: now}
+	c := NewFactoryController(s, &loopEffects{store: s}, clock.now)
+	pollingItem(t, c, s, "checking-slow", clock.at, "checking", 30)
+	pollingItem(t, c, s, "ready-fast", clock.advance(time.Minute), "ready", 4)
+	pollingItem(t, c, s, "checking-mid", clock.advance(time.Minute), "checking", 9)
+	if got := c.pollDelay(); got != 4*time.Second {
+		t.Fatalf("pollDelay = %v, want the smallest of 30s, 4s and 9s", got)
 	}
 }

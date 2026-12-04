@@ -828,6 +828,65 @@ class BridgeClient {
     body: BudgetsUpdate(budgets: budgets),
   );
 
+  // External agents (docs/external-agents/design.md, EA-2): the entries a
+  // project's starts may run on, the ones this machine was detected to have,
+  // one test of an agent, and the two writes that decide what a project may
+  // run. The routes hang off /api/, so a model-facing tool can never reach
+  // one.
+
+  /// GET /api/external-agents[?root=]: every entry Marshal holds, the agents
+  /// this machine has, and the projects permitted to run on one. [root] adds
+  /// whether that project is one of them.
+  Future<ExternalAgents> externalAgents({String? root}) => _objectOf(
+    '/api/external-agents',
+    ExternalAgents.fromJson,
+    query: {'root': ?root},
+  );
+
+  /// PUT /api/external-agents: the whole set, one entry per name, a null
+  /// removing it. The set as stored is read back through [externalAgents].
+  Future<void> setExternalAgents(ExternalAgentsUpdate update) =>
+      _put('/api/external-agents', update);
+
+  /// POST /api/external-agents/probe: tests one agent, named as an entry
+  /// Marshal holds or given as a candidate that is not stored yet. A test that
+  /// fails is an answer carrying its error, not a refusal.
+  Future<AgentProbe> probeExternalAgent(AgentProbeRequest request) =>
+      _objectOf(
+        '/api/external-agents/probe',
+        AgentProbe.fromJson,
+        method: 'POST',
+        body: request,
+      );
+
+  /// PUT /api/external-agents/projects: whether one project's own starts may
+  /// run on an external agent.
+  Future<void> allowExternalAgents(ExternalAgentsAllow allow) =>
+      _put('/api/external-agents/projects', allow);
+
+  /// PUT /api/external-agents/{name}/secrets/{variable}: stores one variable's
+  /// value for an agent. It goes one way: no route answers a value back.
+  Future<void> setExternalAgentSecret(
+    String name,
+    String variable,
+    String value,
+  ) => _put(
+    '/api/external-agents/${Uri.encodeComponent(name)}/secrets/'
+    '${Uri.encodeComponent(variable)}',
+    ExternalAgentSecret(value: value),
+  );
+
+  /// DELETE /api/external-agents/{name}/secrets/{variable}: forgets one.
+  Future<void> deleteExternalAgentSecret(String name, String variable) =>
+      _send(
+        Request(
+          method: 'DELETE',
+          path:
+              '/api/external-agents/${Uri.encodeComponent(name)}/secrets/'
+              '${Uri.encodeComponent(variable)}',
+        ),
+      );
+
   /// GET /api/secrets/status: which backend holds the secrets and whether it
   /// answers.
   Future<SecretsStatus> secretsStatus() =>

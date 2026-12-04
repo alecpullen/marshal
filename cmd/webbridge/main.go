@@ -652,13 +652,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	// A session with no viewer and no run is ended after the idle timeout
 	// (P4 D7a), swept on its own goroutine; zero never ends one, and the sweep
-	// returns at once.
+	// returns at once. The sweeps themselves are started once start-up
+	// recovery has admitted the retained records, so a sweep can never close
+	// or restart a child a restore is still working on.
 	fleet.SetIdleSessionTimeout(cfg.idleSessionTimeout)
-	go fleet.RunIdleSweep(ctx)
-	// A stale child is restarted on a new marshal build once it is idle
-	// (P6 B4), on its own goroutine: unlike the idle sweep, this one runs
-	// whatever the idle timeout is.
-	go fleet.RunRestartSweep(ctx)
 
 	secrets, err := buildSecretProvider(cfg)
 	if err != nil {
@@ -695,13 +692,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 	}
 
-	if errs := fleet.ReattachAll(ctx); len(errs) > 0 {
-		for _, err := range errs {
-			slog.Default().Warn("webbridge: reattach agent", "err", err)
-		}
-	}
 	go func() {
 		defer close(factoryDone)
+		// The Factory dispatches new work, so it waits for start-up recovery
+		// to reconcile the retained records against capacity. Starting it here
+		// and gating inside keeps factoryDone closing on every shutdown path,
+		// including one that never reaches the listeners.
+		select {
+		case <-fleet.RecoveryAdmitted():
+		case <-factoryCtx.Done():
+			return
+		}
 		if err := factoryController.Run(factoryCtx); err != nil && !errors.Is(err, context.Canceled) {
 			slog.Default().Error("webbridge: factory scheduler stopped", "err", err)
 		}
@@ -710,18 +711,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// on factoryDone here is always safe.
 	defer shutdownFactory()
 
-	// Each pinned project's child starts on its own goroutine, one after
-	// another (decision 9).
-	go fleet.StartPinned(ctx)
-
-	// Watch labelled issues on registered repos. Off by default; only
-	// repos with Watch set are polled.
-	fleet.StartPoller(0)
-	// Run due schedules. Fleet mode only: registry mode has no scheduler.
-	fleet.StartScheduler(nil)
-
 	api := bridge.NewServer(fleet, cfg.publicURL, bridge.NewFactoryAPI(factoryStore, factoryController, fleet))
-
 	// The Studio is a directory of files, served at / by the one Server the
 	// socket and the web listener share (D12). A given --studio-dir is
 	// served as it is; otherwise the search runs beside this binary. A daemon
@@ -902,6 +892,35 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			serveErr <- err
 		}()
 	}
+
+	// The listeners answer from here, so start-up recovery is started behind
+	// them: a restore that blocks — a cold container, an unresponsive child —
+	// must not keep the Studio dark (F02). StartRecovery reconciles the
+	// retained records against capacity and signals admission on this
+	// goroutine, so nothing new is admitted ahead of them; the bounded
+	// attempts are RecoverQueued's work and run beside the daemon.
+	fleet.StartRecovery(ctx)
+	go func() {
+		for _, err := range fleet.RecoverQueued() {
+			slog.Default().Warn("webbridge: reattach agent", "err", err)
+		}
+		// The idle and restart sweeps start after the first recovery pass, so
+		// neither closes an idle session nor restarts a child a restore is
+		// still working on: one owner drives a given worker.
+		go fleet.RunIdleSweep(ctx)
+		go fleet.RunRestartSweep(ctx)
+	}()
+
+	// Each pinned project's child starts on its own goroutine, one after
+	// another (decision 9). A pin is an existing intent, so it is admitted with
+	// the retained records rather than after them.
+	go fleet.StartPinned(ctx)
+
+	// Watch labelled issues on registered repos. Off by default; only
+	// repos with Watch set are polled.
+	fleet.StartPoller(0)
+	// Run due schedules. Fleet mode only: registry mode has no scheduler.
+	fleet.StartScheduler(nil)
 
 	// Reconcile orphaned worktrees after the server is listening, so a slow
 	// prune cannot delay accepting requests.

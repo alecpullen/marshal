@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -1630,5 +1631,366 @@ func TestRecoveryRetainsCheckout(t *testing.T) {
 				h.requireRetryRestores(t, path.recover)
 			})
 		}
+	}
+}
+
+// --- Start-up recovery: capacity, waiting and lifecycle races (Plan 1, task 2) ---
+
+// newRecoveryFleetAt builds a fleet over an existing workspace path, so a test
+// can stop one fleet and start another against the same records: a restart.
+func newRecoveryFleetAt(t *testing.T, workspacePath string, limit int) *Fleet {
+	t.Helper()
+	ws := NewWorkspace(workspacePath)
+	if _, err := ws.Load(); err != nil {
+		t.Fatal(err)
+	}
+	f := NewFleet(ws, "unused", nil, shortStateDir(t), Limits{}, "")
+	f.newRuntime = func(a Agent) (*Child, error) { return &Child{Transport: newFakeAgent()}, nil }
+	f.newProjectChild = func(root, socket string) (*Child, error) {
+		return &Child{Transport: newFakeAgent()}, nil
+	}
+	f.slots = newSlots(limit)
+	t.Cleanup(f.Close)
+	return f
+}
+
+// retainedRecord is an ordinary agent that start-up recovery owns: it has a
+// workspace, so its runtime is its own child rather than a project's.
+func retainedRecord(id string) Agent {
+	return Agent{
+		ID: id, Project: "/p/" + id, OwnerID: DefaultOwnerID, Origin: OriginUI,
+		SourceKind: "local", CreatedAt: time.Now(),
+		Workspace: &AgentWorkspace{Name: "w-" + id, Source: "studio"},
+	}
+}
+
+// TestRecoveryServesWhileARestoreIsBlocked: the daemon answers while a restore
+// is still running. Two retained ordinary records with one slot and a paused
+// record: the restore that holds the slot blocks, the excess reports waiting,
+// and the paused record is never attempted.
+func TestRecoveryServesWhileARestoreIsBlocked(t *testing.T) {
+	f := newTestFleetWithLimit(t, 1)
+	for _, id := range []string{"a1", "a2"} {
+		if err := f.ws.PutAgent(retainedRecord(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paused := retainedRecord("p1")
+	paused.DesiredLifecycle = DesiredPaused
+	if err := f.ws.PutAgent(paused); err != nil {
+		t.Fatal(err)
+	}
+
+	blocked := make(chan struct{})
+	started := make(chan string, 4)
+	f.newRuntime = func(a Agent) (*Child, error) {
+		started <- a.ID
+		if a.ID == "a1" {
+			<-blocked
+		}
+		return &Child{Transport: newFakeAgent()}, nil
+	}
+
+	f.StartRecovery(context.Background())
+	go f.RecoverQueued()
+
+	select {
+	case id := <-started:
+		if id != "a1" {
+			t.Fatalf("recovery started %q first, want a1", id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("recovery never started the first record")
+	}
+
+	if got := f.Recovery("a1"); got != RecoveryRecovering {
+		t.Fatalf("a1 = %q while its restore blocks, want %q", got, RecoveryRecovering)
+	}
+	if got := f.Recovery("a2"); got != RecoveryWaiting {
+		t.Fatalf("a2 = %q with no slot, want %q", got, RecoveryWaiting)
+	}
+	if got := f.Recovery("p1"); got != RecoveryPaused {
+		t.Fatalf("p1 = %q, want %q: an explicit pause outranks recovery", got, RecoveryPaused)
+	}
+	if queued := f.RecoveryQueue(); len(queued) != 1 || queued[0] != "a2" {
+		t.Fatalf("recovery queue = %v, want [a2]: the excess waits and reports it", queued)
+	}
+
+	// The API answers status while the restore is still blocked: the fleet
+	// screen and the fleet screen's status route both work from this.
+	srv := NewServer(f)
+	statuses := getJSON(t, srv, "/api/agents")
+	if !strings.Contains(statuses, `"id":"a1"`) || !strings.Contains(statuses, `"id":"a2"`) {
+		t.Fatalf("status while blocked = %s, want both retained agents", statuses)
+	}
+
+	// The paused record is never started, no matter what frees a slot.
+	close(blocked)
+	eventually(t, "a1 restored", func() bool { return f.Recovery("a1") == RecoveryReady })
+
+	// A released slot wakes the next eligible record.
+	if err := f.Pause("a1"); err != nil {
+		t.Fatalf("pause the restored agent: %v", err)
+	}
+	eventually(t, "a2 woken by the released slot", func() bool {
+		return f.Recovery("a2") == RecoveryReady
+	})
+	if _, err := f.runtimeForAgent("a2"); err != nil {
+		t.Fatalf("the woken record has no runtime: %v", err)
+	}
+	for {
+		select {
+		case id := <-started:
+			if id == "p1" {
+				t.Fatal("a paused record was started by recovery")
+			}
+			continue
+		default:
+		}
+		break
+	}
+	if _, err := f.runtimeForAgent("p1"); err == nil {
+		t.Fatal("the paused record has a runtime")
+	}
+	if got := f.Recovery("a1"); got != RecoveryPaused {
+		t.Fatalf("a paused agent reports %q, want %q", got, RecoveryPaused)
+	}
+}
+
+// TestRecoveryPauseSurvivesRestart: an explicit pause is persisted before the
+// runtime follows it, so the next daemon start leaves the record alone. An
+// older record with no marker is not mistaken for a paused one: it is attempted
+// once, which is what every record did before the field existed.
+func TestRecoveryPauseSurvivesRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fleet.json")
+
+	first := newRecoveryFleetAt(t, path, 2)
+	if err := first.ws.PutAgent(retainedRecord("paused")); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.ws.PutAgent(retainedRecord("running")); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Pause("paused"); err != nil {
+		t.Fatalf("Pause: %v", err)
+	}
+	stored, ok := first.ws.Agent("paused")
+	if !ok || stored.DesiredLifecycle != DesiredPaused {
+		t.Fatalf("the pause was not persisted: %+v", stored)
+	}
+	first.Close()
+
+	second := newRecoveryFleetAt(t, path, 2)
+	var mu sync.Mutex
+	var startedFor []string
+	second.newRuntime = func(a Agent) (*Child, error) {
+		mu.Lock()
+		startedFor = append(startedFor, a.ID)
+		mu.Unlock()
+		return &Child{Transport: newFakeAgent()}, nil
+	}
+	if errs := second.ReattachAll(context.Background()); len(errs) != 0 {
+		t.Fatalf("ReattachAll: %v", errs)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, id := range startedFor {
+		if id == "paused" {
+			t.Fatal("a record the operator paused was restored after a restart")
+		}
+	}
+	if len(startedFor) != 1 || startedFor[0] != "running" {
+		t.Fatalf("restarted records = %v, want the running one alone", startedFor)
+	}
+	if got := second.Recovery("paused"); got != RecoveryPaused {
+		t.Fatalf("the paused record reports %q after a restart, want %q", got, RecoveryPaused)
+	}
+}
+
+// TestRecoveryResumeAttemptsStartOneRuntime: two concurrent resumes of the same
+// paused record serialize on its lifecycle entry, so exactly one worker starts.
+func TestRecoveryResumeAttemptsStartOneRuntime(t *testing.T) {
+	f := newTestFleetWithLimit(t, 2)
+	if err := f.ws.PutAgent(retainedRecord("a1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Pause("a1"); err != nil {
+		t.Fatalf("Pause: %v", err)
+	}
+
+	var mu sync.Mutex
+	starts := 0
+	f.newRuntime = func(a Agent) (*Child, error) {
+		mu.Lock()
+		starts++
+		mu.Unlock()
+		return &Child{Transport: newFakeAgent()}, nil
+	}
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = f.Resume(context.Background(), "a1")
+		}(i)
+	}
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent resume %d: %v", i, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if starts != 1 {
+		t.Fatalf("two concurrent resumes started %d runtimes, want exactly 1", starts)
+	}
+	if running, _ := f.slots.stats(); running != 1 {
+		t.Fatalf("slots running = %d after a double resume, want 1", running)
+	}
+	if _, err := f.runtimeForAgent("a1"); err != nil {
+		t.Fatalf("the resumed agent has no runtime: %v", err)
+	}
+}
+
+// TestRecoveryRetireRacesQueuedRestore: a retirement of a record still waiting
+// for a slot wins. The record and its checkout go, and recovery never brings it
+// up behind the retire.
+func TestRecoveryRetireRacesQueuedRestore(t *testing.T) {
+	f := newTestFleetWithLimit(t, 1)
+	for _, id := range []string{"a1", "a2"} {
+		if err := f.ws.PutAgent(retainedRecord(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	blocked := make(chan struct{})
+	started := make(chan string, 4)
+	f.newRuntime = func(a Agent) (*Child, error) {
+		started <- a.ID
+		if a.ID == "a1" {
+			<-blocked
+		}
+		return &Child{Transport: newFakeAgent()}, nil
+	}
+
+	f.StartRecovery(context.Background())
+	go f.RecoverQueued()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("recovery never started the first record")
+	}
+	if got := f.Recovery("a2"); got != RecoveryWaiting {
+		t.Fatalf("a2 = %q, want %q before the retire", got, RecoveryWaiting)
+	}
+
+	if err := f.Discard(context.Background(), "a2"); err != nil {
+		t.Fatalf("retire the queued record: %v", err)
+	}
+	if _, ok := f.ws.Agent("a2"); ok {
+		t.Fatal("the retired record survived")
+	}
+	if got := f.Recovery("a2"); got != RecoveryNone {
+		t.Fatalf("the retired record reports %q, want none", got)
+	}
+	if queued := f.RecoveryQueue(); len(queued) != 0 {
+		t.Fatalf("recovery queue = %v after the retire, want empty", queued)
+	}
+
+	close(blocked)
+	eventually(t, "a1 restored", func() bool { return f.Recovery("a1") == RecoveryReady })
+
+	for {
+		select {
+		case id := <-started:
+			if id == "a2" {
+				t.Fatal("recovery started a record the operator retired")
+			}
+			continue
+		default:
+		}
+		break
+	}
+	if _, err := f.runtimeForAgent("a2"); err == nil {
+		t.Fatal("the retired record has a runtime")
+	}
+}
+
+// TestPauseOfAWaitingRecordSkipsItsRestore: pausing a record that is still
+// waiting for a slot records the intent and takes it out of the queue, so the
+// next release does not start it.
+func TestPauseOfAWaitingRecordSkipsItsRestore(t *testing.T) {
+	f := newTestFleetWithLimit(t, 1)
+	for _, id := range []string{"a1", "a2"} {
+		if err := f.ws.PutAgent(retainedRecord(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	blocked := make(chan struct{})
+	started := make(chan string, 4)
+	f.newRuntime = func(a Agent) (*Child, error) {
+		started <- a.ID
+		if a.ID == "a1" {
+			<-blocked
+		}
+		return &Child{Transport: newFakeAgent()}, nil
+	}
+
+	f.StartRecovery(context.Background())
+	go f.RecoverQueued()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("recovery never started the first record")
+	}
+	if got := f.Recovery("a2"); got != RecoveryWaiting {
+		t.Fatalf("a2 = %q, want %q before the pause", got, RecoveryWaiting)
+	}
+
+	// The waiting record is paused while the other still holds the slot:
+	// pausing it records the intent and takes it out of the queue.
+	if err := f.Pause("a2"); err != nil {
+		t.Fatalf("pause a waiting record: %v", err)
+	}
+	if got := f.Recovery("a2"); got != RecoveryPaused {
+		t.Fatalf("a2 = %q after a pause, want %q", got, RecoveryPaused)
+	}
+	if queued := f.RecoveryQueue(); len(queued) != 0 {
+		t.Fatalf("recovery queue = %v after pausing the waiting record, want empty", queued)
+	}
+
+	// Freeing the slot does not start the paused record.
+	close(blocked)
+	eventually(t, "a1 restored", func() bool { return f.Recovery("a1") == RecoveryReady })
+	if err := f.Pause("a1"); err != nil {
+		t.Fatalf("pause the restored record: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	for {
+		select {
+		case id := <-started:
+			if id == "a2" {
+				t.Fatal("the released slot started a record the operator paused")
+			}
+			continue
+		default:
+		}
+		break
+	}
+	stored, ok := f.ws.Agent("a2")
+	if !ok {
+		t.Fatal("the paused record did not survive")
+	}
+	if stored.DesiredLifecycle != DesiredPaused {
+		t.Fatalf("the pause intent = %q, want %q", stored.DesiredLifecycle, DesiredPaused)
+	}
+	if _, err := f.runtimeForAgent("a2"); err == nil {
+		t.Fatal("a paused record has a runtime")
 	}
 }

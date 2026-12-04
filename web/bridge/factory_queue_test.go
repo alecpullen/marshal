@@ -326,6 +326,95 @@ func TestFactoryEdgeRefusesAnUnknownItem(t *testing.T) {
 	}
 }
 
+// TestFactoryDropNeedOnAStartedItemNeedsItsDecision pins decision 19's limit: a
+// started item keeps its needs, so drop_need is refused there unless the item's
+// own decision names that need — which is how a dependent whose need failed or
+// conflicts returns to the queue.
+func TestFactoryDropNeedOnAStartedItemNeedsItsDecision(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 5, 11, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+	need := queueItem(t, c, s, "need", now)
+	dependent := needsDependent(t, c, s, "dependent", need.ID, now.Add(time.Minute))
+	// Started: the item has an effect of its own, so it is built on its need.
+	started, err := s.Update(dependent.ID, "start-dependent", dependent.Version, json.RawMessage(`{"start":true}`), func(dst *FactoryItem) error {
+		dst.State = "implementing"
+		dst.Effects = []FactoryEffect{{ID: "op-" + dst.ID, Kind: "implement", Status: "prepared", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1}}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Command(context.Background(), started.ID, FactoryCommand{
+		RequestID: "drop-started", Kind: "drop_need", ExpectedVersion: started.Version,
+		Queue: &FactoryQueueCommand{ItemID: need.ID},
+	}); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("dropping a started item's need with no decision = %v, want a conflict", err)
+	}
+	current, err := s.Get(started.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(current.Needs) != 1 || current.Needs[0] != need.ID {
+		t.Fatalf("the refused drop_need changed the needs: %v", current.Needs)
+	}
+
+	// The decision the failed need raised names it, so that drop is allowed and
+	// the item queues again.
+	asked, err := s.Update(started.ID, "need-failed", current.Version, json.RawMessage(`{"need_failed":true}`), func(dst *FactoryItem) error {
+		dst.State = "needs_input"
+		dst.Decision = &FactoryDecision{ID: "decision-" + dst.ID, Kind: "need_failed", Reason: "need " + need.ID + " was stopped; drop the need or stop this item to go on", NeedID: need.ID, CreatedAt: now}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropped, err := c.Command(context.Background(), asked.ID, FactoryCommand{
+		RequestID: "drop-for-decision", Kind: "drop_need", ExpectedVersion: asked.Version,
+		Queue: &FactoryQueueCommand{ItemID: need.ID},
+	})
+	if err != nil {
+		t.Fatalf("drop_need for the decision that names the need: %v", err)
+	}
+	if len(dropped.Needs) != 0 || dropped.Decision != nil || dropped.State != "queued" {
+		t.Fatalf("drop_need left needs %v, decision %+v and state %q, want none, none and queued", dropped.Needs, dropped.Decision, dropped.State)
+	}
+}
+
+// TestFactoryQueueNamesAFailedNeed proves the queue reports `need` with the need
+// ids even when nothing is still on its way (spec §7.1): a failed need's id is
+// never lost from the reason the person reads.
+func TestFactoryQueueNamesAFailedNeed(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+	need := queueItem(t, c, s, "need", now)
+	dependent := needsDependent(t, c, s, "dependent", need.ID, now.Add(time.Minute))
+	// The need failed, and no tick has raised its decision yet: the only unmet
+	// need is the failed one, and it is the id the queue must name.
+	shapeNeed(t, s, need, "stopped", "", now)
+
+	status := c.Queue()
+	for _, entry := range status.Items {
+		if entry.ItemID != dependent.ID {
+			continue
+		}
+		if entry.Waiting != "need" || len(entry.On) != 1 || entry.On[0] != need.ID {
+			t.Fatalf("the dependent waits on %q %v, want need naming %s", entry.Waiting, entry.On, need.ID)
+		}
+		return
+	}
+	t.Fatalf("the queue does not list %s", dependent.ID)
+}
+
 // TestFactoryNeedsCannotChangeOnceStarted proves an item that has started
 // keeps the needs its base was decided from, while a not-alongside edge — which
 // says nothing about the base — is still refused with it.

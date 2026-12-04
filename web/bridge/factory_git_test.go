@@ -255,8 +255,8 @@ func TestFactoryRefusedSeedIsRetryable(t *testing.T) {
 	if refused.Decision == nil || refused.Decision.Kind != "worker_failed" {
 		t.Fatalf("refused seed is not actionable: %+v", refused.Decision)
 	}
-	// The refused item's worker still holds the only lane, so the next item's
-	// spawn stays prepared and no worker is made for it (spec §3.1).
+	// The refused item's worker still holds the only lane, so the next item
+	// records nothing new and no worker is made for it (spec §3.1).
 	if err := c.tick(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -267,8 +267,8 @@ func TestFactoryRefusedSeedIsRetryable(t *testing.T) {
 	if len(waiting.Workers) != 0 {
 		t.Fatalf("the queue started behind a live item: %+v", waiting.Workers)
 	}
-	if len(waiting.Effects) != 1 || waiting.Effects[0].Kind != "spawn" || waiting.Effects[0].Status != "prepared" {
-		t.Fatalf("the next item's spawn did not wait for the lane: %+v", waiting.Effects)
+	if len(waiting.Effects) != 0 {
+		t.Fatalf("the next item recorded work while the only lane was held: %+v", waiting.Effects)
 	}
 	if _, err := c.Command(ctx, first.ID, FactoryCommand{RequestID: "stop-refused", Kind: "stop", ExpectedVersion: refused.Version}); err != nil {
 		t.Fatal(err)

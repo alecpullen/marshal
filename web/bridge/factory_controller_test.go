@@ -1954,8 +1954,9 @@ func TestFactoryTwoLanesRunTwoItems(t *testing.T) {
 }
 
 // TestFactoryOneLaneRunsOneWorkerAtATime proves a spawn waits for a free lane
-// (spec §3.1): at one lane the three queued items start one at a time, and a
-// spawn with nowhere to go stays prepared and writes nothing.
+// (spec §3.1): at one lane the three queued items start one at a time, and an
+// item whose spawn has nowhere to go records nothing new — no prepared effect,
+// which would count as the lane it waits for.
 func TestFactoryOneLaneRunsOneWorkerAtATime(t *testing.T) {
 	s, err := OpenFactoryStore(t.TempDir())
 	if err != nil {
@@ -1983,8 +1984,8 @@ func TestFactoryOneLaneRunsOneWorkerAtATime(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(saved.Workers) != 0 || len(saved.Effects) != 1 || saved.Effects[0].Kind != "spawn" || saved.Effects[0].Status != "prepared" {
-			t.Fatalf("%q = workers %d, effects %+v, want its spawn left prepared and no worker", saved.Title, len(saved.Workers), saved.Effects)
+		if len(saved.Workers) != 0 || len(saved.Effects) != 0 {
+			t.Fatalf("%q = workers %d, effects %+v, want nothing recorded while no lane is free", saved.Title, len(saved.Workers), saved.Effects)
 		}
 	}
 }
@@ -1992,7 +1993,7 @@ func TestFactoryOneLaneRunsOneWorkerAtATime(t *testing.T) {
 // TestFactoryRankOrdersStarts proves the scheduler starts work in the queue's
 // order rather than in approval order (spec §3.2): an item a person moved to
 // the top starts before the items approved ahead of it, and the ones behind it
-// keep their spawns prepared.
+// record nothing while the lane is not free.
 func TestFactoryRankOrdersStarts(t *testing.T) {
 	s, err := OpenFactoryStore(t.TempDir())
 	if err != nil {
@@ -2031,15 +2032,15 @@ func TestFactoryRankOrdersStarts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(saved.Workers) != 0 || len(saved.Effects) != 1 || saved.Effects[0].Kind != "spawn" || saved.Effects[0].Status != "prepared" {
-			t.Fatalf("%q = workers %d, effects %+v, want its spawn left prepared and no worker", saved.Title, len(saved.Workers), saved.Effects)
+		if len(saved.Workers) != 0 || len(saved.Effects) != 0 {
+			t.Fatalf("%q = workers %d, effects %+v, want nothing recorded while the lane is not free", saved.Title, len(saved.Workers), saved.Effects)
 		}
 	}
 }
 
 // TestFactoryNotAlongsideFromEitherSide proves not-alongside is one
-// relationship, honoured whichever side a person wrote it on (spec §4.2): a
-// spawn whose partner holds a lane stays prepared, and starts once it does
+// relationship, honoured whichever side a person wrote it on (spec §4.2): an
+// item whose partner holds a lane records nothing, and starts once it does
 // not.
 func TestFactoryNotAlongsideFromEitherSide(t *testing.T) {
 	s, err := OpenFactoryStore(t.TempDir())
@@ -2076,8 +2077,8 @@ func TestFactoryNotAlongsideFromEitherSide(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(saved.Workers) != 0 || len(saved.Effects) != 1 || saved.Effects[0].Kind != "spawn" || saved.Effects[0].Status != "prepared" {
-			t.Fatalf("%q = workers %d, effects %+v, want its spawn left prepared beside an item holding a lane", saved.Title, len(saved.Workers), saved.Effects)
+		if len(saved.Workers) != 0 || len(saved.Effects) != 0 {
+			t.Fatalf("%q = workers %d, effects %+v, want nothing recorded beside an item holding a lane", saved.Title, len(saved.Workers), saved.Effects)
 		}
 	}
 	// The item joined to neither starts: the gate is the edge, not the tick.
@@ -2111,6 +2112,101 @@ func TestFactoryNotAlongsideFromEitherSide(t *testing.T) {
 		if len(saved.Workers) != 1 || len(saved.Effects) != 1 || saved.Effects[0].Kind != "spawn" || saved.Effects[0].Status != "completed" {
 			t.Fatalf("%q = workers %d, effects %+v, want its spawn dispatched once no partner holds a lane", saved.Title, len(saved.Workers), saved.Effects)
 		}
+	}
+}
+
+// TestFactoryLaneWaitersDoNotStarveEachOther is spec §3.1's lane gate with
+// three items at one lane: the item that finds no lane free records nothing, so
+// two waiters can never count each other's phantom lane as held. The first item
+// runs to its CI wait with its worker parked, the tick after it starts exactly
+// the next one, and the first item's later reviewer spawn still takes a lane.
+func TestFactoryLaneWaitersDoNotStarveEachOther(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	f := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base"}}
+	clock := &scheduleClock{at: now}
+	c := NewFactoryController(s, f, clock.now)
+	ctx := context.Background()
+	alpha := queueItem(t, c, s, "alpha", clock.at)
+	beta := queueItem(t, c, s, "beta", clock.advance(time.Minute))
+	gamma := queueItem(t, c, s, "gamma", clock.advance(time.Minute))
+	c.admitAfterRecovery()
+
+	// The first item starts on the one lane, then reaches its CI wait: its
+	// worker parks and the lane it held goes back to the queue.
+	if err := c.tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if live := liveWorkerItems(t, s); len(live) != 1 || live[0] != "alpha" {
+		t.Fatalf("after the first tick, items with a live worker = %v, want only alpha", live)
+	}
+	current, err := s.Get(alpha.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update(alpha.ID, "alpha-ci-wait", current.Version, json.RawMessage(`{"wait":"ci"}`), func(dst *FactoryItem) error {
+		scheduleWaitingOnCI(dst)
+		return nil
+	}, clock.advance(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	// A tick now starts exactly the next item. The third records nothing at
+	// all: a prepared spawn there would be the lane it is waiting for, and two
+	// such waiters would wait for each other for ever.
+	if err := c.tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if live := liveWorkerItems(t, s); !sameNames(live, beta.Title) {
+		t.Fatalf("items with a live worker = %v, want only the next item %q", live, beta.Title)
+	}
+	waiting, err := s.Get(gamma.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(waiting.Workers) != 0 || len(waiting.Effects) != 0 {
+		t.Fatalf("%q = workers %d, effects %+v, want nothing recorded while it waits", waiting.Title, len(waiting.Workers), waiting.Effects)
+	}
+
+	// The first item's later reviewer spawn still takes a lane: beta reaches a
+	// wait of its own and gives the lane back, and alpha's CI has passed.
+	current, err = s.Get(beta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update(beta.ID, "beta-park", current.Version, json.RawMessage(`{"park":true}`), func(dst *FactoryItem) error {
+		for n := range dst.Workers {
+			dst.Workers[n].Parked = true
+		}
+		return nil
+	}, clock.advance(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	f.observation = FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, CI: &FactoryCI{HeadSHA: "head", Complete: true}}
+	if err := c.tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	spawned, err := s.Get(alpha.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := spawned.Effects[len(spawned.Effects)-1]
+	if last.Kind != "spawn" || last.WorkerRole != "reviewer" {
+		t.Fatalf("%q's later step = %s (%s), want its reviewer spawn to take the lane", spawned.Title, last.Kind, last.WorkerRole)
+	}
+	if len(spawned.Workers) != 2 {
+		t.Fatalf("%q has workers %+v, want the parked implementer and the reviewer that took the lane", spawned.Title, spawned.Workers)
+	}
+	stillWaiting, err := s.Get(gamma.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stillWaiting.Effects) != 0 {
+		t.Fatalf("%q recorded %+v while the lane was taken", stillWaiting.Title, stillWaiting.Effects)
 	}
 }
 
@@ -2179,8 +2275,8 @@ func TestFactoryStartedWorkOutranksNewWork(t *testing.T) {
 	if len(waiting.Workers) != 0 {
 		t.Fatalf("new work started while a started item's repair held the only lane: %+v", waiting)
 	}
-	if len(waiting.Effects) != 1 || waiting.Effects[0].Kind != "spawn" || waiting.Effects[0].Status != "prepared" {
-		t.Fatalf("%q's start = %+v, want its spawn left prepared", waiting.Title, waiting.Effects)
+	if len(waiting.Effects) != 0 {
+		t.Fatalf("%q's start = %+v, want nothing recorded while the only lane is held", waiting.Title, waiting.Effects)
 	}
 }
 
@@ -2744,6 +2840,57 @@ func TestFactoryNeedFailedAsksThePerson(t *testing.T) {
 	again := startScheduled(t, c, s, dependent.ID)
 	if again.Version != asked.Version {
 		t.Fatalf("the question was raised twice: version %d, want %d", again.Version, asked.Version)
+	}
+}
+
+// TestFactoryQueuedNeedStopsAPreparedSpawn proves the queued needs gate is
+// applied before a prepared effect is dispatched (spec §4.1): a spawn left
+// prepared while the item's need was met must not start once that need has
+// failed, and the person is asked instead.
+func TestFactoryQueuedNeedStopsAPreparedSpawn(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	f := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base"}}
+	c := NewFactoryController(s, f, func() time.Time { return now })
+	defer c.Quiesce()
+	need := queueItem(t, c, s, "need", now)
+	dependent := needsDependent(t, c, s, "dependent", need.ID, now.Add(time.Minute))
+	c.admitAfterRecovery()
+
+	// The need was met when the spawn was prepared, and it is still met now.
+	need = shapeNeed(t, s, need, "ready", "open", now)
+	current, err := s.Get(dependent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := s.Update(dependent.ID, "prepare-spawn", current.Version, json.RawMessage(`{"prepare":"spawn"}`), func(dst *FactoryItem) error {
+		dst.Effects = []FactoryEffect{{ID: "spawn-" + dst.ID, Kind: "spawn", Status: "prepared", WorkerRole: "implementer", CreatedAt: now}}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The need fails before that spawn is ever dispatched: the gate comes
+	// first, so nothing starts and the question is raised.
+	shapeNeed(t, s, need, "stopped", "", now)
+	asked := startScheduled(t, c, s, prepared.ID)
+	if len(asked.Workers) != 0 {
+		t.Fatalf("the prepared spawn dispatched over a failed need: %+v", asked.Workers)
+	}
+	last := asked.Effects[len(asked.Effects)-1]
+	if last.Kind != "spawn" || last.Status != "prepared" {
+		t.Fatalf("the prepared spawn was rewritten to %s/%s, want it left prepared", last.Kind, last.Status)
+	}
+	if asked.Decision == nil || asked.Decision.Kind != "need_failed" || asked.Decision.NeedID != need.ID {
+		t.Fatalf("the failed need raised %+v, want a need_failed decision naming %s", asked.Decision, need.ID)
+	}
+	if asked.State != "needs_input" {
+		t.Fatalf("the item is %q, want it stopped for the person", asked.State)
 	}
 }
 

@@ -86,6 +86,7 @@ import 'package:marshal_app/src/model/usage_model.dart';
 import 'package:marshal_app/src/model/notifications_model.dart';
 import 'package:marshal_app/src/model/access_model.dart';
 import 'package:marshal_app/src/model/agents_model.dart';
+import 'package:marshal_app/src/model/agent_registry_model.dart';
 import 'package:marshal_app/src/model/watches_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart' as wmodel;
 import 'package:marshal_app/src/ui/automations/automations_place.dart';
@@ -113,6 +114,7 @@ import 'package:marshal_app/src/ui/settings/usage_section.dart';
 import 'package:marshal_app/src/ui/settings/notifications_section.dart';
 import 'package:marshal_app/src/ui/settings/access_section.dart';
 import 'package:marshal_app/src/ui/settings/agents_section.dart';
+import 'package:marshal_app/src/ui/settings/agent_registry_sheet.dart';
 import 'package:marshal_app/src/ui/settings/settings_place.dart';
 import 'package:marshal_app/src/ui/inbox/inbox.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
@@ -992,6 +994,179 @@ Widget _hostsRelayed() {
   );
 }
 
+/// One row of the ACP registry in each state a machine can be in (plan 3,
+/// task 9): the two Marshal already has, the one a press would install, and
+/// the four it cannot.
+final _registryRows = [
+  RegistryRow(
+    id: 'goose',
+    name: 'goose',
+    version: '1.3.0',
+    description: 'A local coding agent that runs on your own machine',
+    authors: const ['Block'],
+    repository: 'https://github.com/block/goose',
+    license: 'Apache-2.0',
+    licenseURL: 'https://www.apache.org/licenses/LICENSE-2.0',
+    state: RegistryRowState.update,
+    archive:
+        'https://cdn.agentclientprotocol.com/agents/goose/1.3.0/'
+        'goose-x86_64-unknown-linux-gnu.tar.gz',
+    sha256:
+        '9f2c4b1e8a7d6055c3b2a1908f7e6d5c4b3a2918f7e6d5c4b3a29180'
+        'f7e6d5c',
+    installed: '1.2.0',
+    previous: '1.1.0',
+    agent: 'goose',
+  ),
+  RegistryRow(
+    id: 'opencode',
+    name: 'OpenCode',
+    version: '0.9.4',
+    description: 'An agent that runs in your terminal',
+    authors: const ['SST'],
+    repository: 'https://github.com/sst/opencode',
+    license: 'MIT',
+    licenseURL: 'https://opensource.org/license/mit',
+    state: RegistryRowState.installed,
+    archive:
+        'https://cdn.agentclientprotocol.com/agents/opencode/0.9.4/'
+        'opencode-linux-x64.zip',
+    sha256:
+        '4d3c2b1a0f9e8d7c6b5a4938271605f4e3d2c1b0a9f8e7d6c5b4a392'
+        '81706f5e4',
+    installed: '0.9.4',
+    agent: 'opencode',
+  ),
+  RegistryRow(
+    id: 'gemini',
+    name: 'Gemini CLI',
+    version: '2026.11.0',
+    description: 'Gemini, driven over the protocol',
+    authors: const ['Google'],
+    repository: 'https://github.com/google-gemini/gemini-cli',
+    license: 'Apache-2.0',
+    licenseURL: 'https://www.apache.org/licenses/LICENSE-2.0',
+    state: RegistryRowState.installable,
+    archive:
+        'https://cdn.agentclientprotocol.com/agents/gemini/2026.11.0/'
+        'gemini-cli-linux-x64.tar.gz',
+    sha256:
+        'ab12cd34ef56ab78cd90ef12ab34cd56ef78ab90cd12ef34ab56cd78'
+        '90ef12ab',
+  ),
+  RegistryRow(
+    id: 'amp',
+    name: 'Amp',
+    version: '0.4.1',
+    description: 'A command an agent runs from',
+    state: RegistryRowState.byHand,
+    command: 'npx @sourcegraph/amp-acp',
+  ),
+  RegistryRow(
+    id: 'zed',
+    name: 'Zed agent',
+    version: '0.31.0',
+    description: 'An archive with no checksum listed for it',
+    authors: const ['Zed Industries'],
+    repository: 'https://github.com/zed-industries/zed',
+    state: RegistryRowState.noChecksum,
+    archive:
+        'https://cdn.agentclientprotocol.com/agents/zed/0.31.0/'
+        'zed-agent-linux-x64.tar.gz',
+  ),
+  RegistryRow(
+    id: 'aider',
+    name: 'Aider',
+    version: '0.88.0',
+    description: 'Built for another machine',
+    repository: 'https://github.com/Aider-AI/aider',
+    state: RegistryRowState.noBuild,
+  ),
+  RegistryRow(
+    id: 'claude',
+    name: 'Claude Code',
+    version: '2.0.5',
+    description: 'Claude, signed in with your own subscription',
+    authors: const ['Anthropic'],
+    repository: 'https://github.com/anthropics/claude-code',
+    state: RegistryRowState.signsInItself,
+  ),
+];
+
+/// The registry sheet (plan 3, task 9), with [state] naming the §7 state it is
+/// pumped in and [selected] the row whose detail is open.
+Widget _agentRegistry({
+  StateKind? state,
+  String? selected,
+  RegistryInstall? install,
+  bool fetched = true,
+}) {
+  final model = AgentRegistryModel.fixture(
+    _registryRows,
+    fetched: fetched,
+    fetchedAt: fetched ? shellNow.subtract(const Duration(minutes: 4)) : null,
+    platform: 'linux-x86_64',
+    install: install,
+  );
+  if (selected != null) {
+    model.select(_registryRows.firstWhere((row) => row.id == selected));
+  }
+  return agentRegistrySheet(
+    model: model,
+    host: 'this machine',
+    state: state,
+    now: () => shellNow,
+  );
+}
+
+/// One install in its state, for the sheet case that draws it.
+RegistryInstall _installIn(String state) => switch (state) {
+  'downloading' => const RegistryInstall(
+    id: 'gemini',
+    version: '2026.11.0',
+    state: 'downloading',
+    received: 4404019,
+    total: 12582912,
+  ),
+  'checking' => const RegistryInstall(
+    id: 'gemini',
+    version: '2026.11.0',
+    state: 'checking',
+    received: 12582912,
+    total: 12582912,
+  ),
+  'unpacking' => const RegistryInstall(
+    id: 'gemini',
+    version: '2026.11.0',
+    state: 'unpacking',
+    received: 12582912,
+    total: 12582912,
+  ),
+  'done' => const RegistryInstall(
+    id: 'gemini',
+    version: '2026.11.0',
+    state: 'done',
+    received: 12582912,
+    total: 12582912,
+    agent: 'gemini',
+  ),
+  'failed' => const RegistryInstall(
+    id: 'gemini',
+    version: '2026.11.0',
+    state: 'failed',
+    received: 1048576,
+    total: 12582912,
+    error: 'The checksum did not match the file that arrived.',
+  ),
+  _ => const RegistryInstall(
+    id: 'gemini',
+    version: '2026.11.0',
+    state: 'cancelled',
+    received: 1048576,
+    total: 12582912,
+  ),
+};
+
 /// The Settings place, with the sections this build has and the rest planned.
 /// [section] is the index in the design's order: 0 Hosts … 9 General.
 Widget _settings({int section = 0, StateKind? state}) {
@@ -1258,8 +1433,15 @@ Widget _settings({int section = 0, StateKind? state}) {
           ConnectionsSection(model: connections, state: state),
       SettingsSectionKind.models: (state) =>
           ModelsSection(model: models, state: state),
-      SettingsSectionKind.agents: (state) =>
-          AgentsSection(model: agents, state: state),
+      SettingsSectionKind.agents: (state) => AgentsSection(
+        model: agents,
+        state: state,
+        registry: AgentRegistryModel.fixture(
+          _registryRows,
+          fetchedAt: shellNow.subtract(const Duration(minutes: 4)),
+          platform: 'linux-x86_64',
+        ),
+      ),
       SettingsSectionKind.secrets: (state) =>
           SecretsSection(model: secrets, state: state),
       SettingsSectionKind.network: (state) =>
@@ -1615,6 +1797,47 @@ final screens = <ScreenCase>[
         kind: () => _settings(section: 4, state: kind),
     },
   ),
+  ScreenCase(
+    name: 'settings · agents registry',
+    ready: () => _agentRegistry(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _agentRegistry(state: kind),
+    },
+  ),
+  for (final (id, what) in const [
+    ('goose', 'an update'),
+    ('opencode', 'installed'),
+    ('gemini', 'installable'),
+    ('amp', 'run by hand'),
+    ('zed', 'no checksum'),
+    ('aider', 'not for this machine'),
+    ('claude', 'signs in itself'),
+  ])
+    ScreenCase(
+      name: 'settings · agents registry · $what',
+      ready: () => _agentRegistry(selected: id),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _agentRegistry(selected: id, state: kind),
+      },
+    ),
+  for (final install in const [
+    'downloading',
+    'checking',
+    'unpacking',
+    'done',
+    'failed',
+    'cancelled',
+  ])
+    ScreenCase(
+      name: 'settings · agents registry · install $install',
+      ready: () => _agentRegistry(install: _installIn(install)),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _agentRegistry(install: _installIn(install), state: kind),
+      },
+    ),
   ScreenCase(
     name: 'settings · secrets',
     ready: () => _settings(section: 5),

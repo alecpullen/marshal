@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import '../../model/agents_model.dart';
+import '../../model/agent_registry_model.dart';
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/section_model.dart' show SaveState;
 import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
 import '../sections/detail_host.dart' show openDetail;
 import '../sections/section_page.dart';
+import 'agent_registry_sheet.dart' show showAgentRegistrySheet;
 
 /// Settings' Agents section (docs/external-agents/design.md, plan 2 task 10):
 /// the agents Marshal holds, the ones this machine was found to have, and the
@@ -20,11 +22,16 @@ class AgentsSection extends StatelessWidget {
   const AgentsSection({
     super.key,
     required this.model,
+    this.registry,
     this.state,
     this.machine = 'this machine',
   });
 
   final AgentsModel model;
+
+  /// The ACP registry this host can install from (plan 3 Task 9). Without one
+  /// there is nothing to browse, and the section offers no such action.
+  final AgentRegistryModel? registry;
 
   /// The state the shell knows, when it knows more than the model does.
   final StateKind? state;
@@ -60,6 +67,10 @@ class AgentsSection extends StatelessWidget {
           : 'No agent was found on this machine. Add one by its command.',
       createLabel: away ? null : 'Custom agent',
       blank: away ? null : AgentsModel.blank,
+      actions: [
+        if (!away && registry != null)
+          Btn('Browse agents', onTap: () => unawaited(_browse(context))),
+      ],
       detailTitle: (row) => row.title.isEmpty ? 'Custom agent' : row.title,
       header: [_AgentsNote(machine: machine)],
       group: (row) => switch (row.kind) {
@@ -77,16 +88,23 @@ class AgentsSection extends StatelessWidget {
           // row opens that detail unsaved; one that is not installed has
           // nothing to add and says what is missing and where to install it.
           AgentRowKind.detected =>
-            row.installed ? () => _add(context, row) : () => _show(context, row),
+            row.installed
+                ? () => _add(context, row)
+                : () => _show(context, row),
           AgentRowKind.project => () => _show(context, row),
         },
       ),
-      detail: (context, row) => _AgentDetail(
-        model: model,
-        row: row,
-        machine: machine,
-      ),
+      detail: (context, row) =>
+          _AgentDetail(model: model, row: row, machine: machine),
     );
+  }
+
+  /// Opens the ACP registry, where an agent that is not on this machine comes
+  /// from (plan 3 Task 9).
+  Future<void> _browse(BuildContext context) async {
+    final registry = this.registry;
+    if (registry == null) return;
+    await showAgentRegistrySheet(context, model: registry, host: machine);
   }
 
   /// Opens a detected or project row: a fact to read, with no fields to save.
@@ -205,7 +223,10 @@ class _AddActions extends StatelessWidget {
               saving ? 'Adding' : 'Add',
               onTap: saving ? null : () => unawaited(_add(context)),
             ),
-            Btn('Cancel', onTap: saving ? null : () => Navigator.maybePop(context)),
+            Btn(
+              'Cancel',
+              onTap: saving ? null : () => Navigator.maybePop(context),
+            ),
           ],
         );
       },
@@ -734,9 +755,10 @@ class _TestAnswer extends StatelessWidget {
     final e = Ember.of(context);
     final error = answer.error;
     final failed = error != null && !answer.needsSignIn;
-    final name = [answer.name, answer.version]
-        .where((word) => word.trim().isNotEmpty)
-        .join(' ');
+    final name = [
+      answer.name,
+      answer.version,
+    ].where((word) => word.trim().isNotEmpty).join(' ');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -822,7 +844,8 @@ class _DetectedDetail extends StatelessWidget {
 
 /// Whether a row is the catalog's Claude, which runs a program the person
 /// installed and keeps for itself.
-bool _isClaude(AgentRow row) => row.id == 'claude' || row.title == 'Claude Agent';
+bool _isClaude(AgentRow row) =>
+    row.id == 'claude' || row.title == 'Claude Agent';
 
 /// A project that may start an external agent (design.md D5): what the
 /// permission does, and taking it back.

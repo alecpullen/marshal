@@ -71,6 +71,7 @@ class RegistryAgent {
     this.repository,
     this.license,
     this.licenseURL,
+    this.platforms,
     required this.state,
     this.archive,
     this.sha256,
@@ -88,6 +89,8 @@ class RegistryAgent {
   final String? repository;
   final String? license;
   final String? licenseURL;
+  /// the builds it has
+  final List<String>? platforms;
   final String state;
   final String? archive;
   final String? sha256;
@@ -113,6 +116,10 @@ class RegistryAgent {
       repository: json['repository'] as String?,
       license: json['license'] as String?,
       licenseURL: json['licenseUrl'] as String?,
+      platforms: _listOrNull(
+        json['platforms'],
+        (value) => value as String,
+      ),
       state: json['state'] as String,
       archive: json['archive'] as String?,
       sha256: json['sha256'] as String?,
@@ -142,6 +149,9 @@ class RegistryAgent {
     }
     if (licenseURL != null) {
       json['licenseUrl'] = licenseURL;
+    }
+    if (platforms != null) {
+      json['platforms'] = platforms!;
     }
     json['state'] = state;
     if (archive != null) {

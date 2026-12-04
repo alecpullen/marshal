@@ -104,22 +104,99 @@ func (s *Server) externalAgentRegistryInstall(w http.ResponseWriter, r *http.Req
 		s.writeRegistryErr(w, err)
 		return
 	}
-	// The audit names the entry, its version and the start of the checksum
-	// that was confirmed: no full checksum, and no archive address to hold on
-	// to.
-	s.fleet.auditf(AuditEvent{Event: AuditExternalAgentInstalled,
-		OwnerID: DefaultOwnerID, Detail: installDetail(body)})
+	// The child accepted the install; it has not finished one. The audit is
+	// written when the status route first sees it done, so a download that
+	// fails or is cancelled is never recorded as an installed agent.
+	s.rememberInstall(body, raw)
 	writeRaw(w, raw)
 }
 
+// The states an install ends in, as the child names them: the one that wrote
+// an entry, and the two that never became an install.
+const (
+	stateInstallDone      = "done"
+	stateInstallFailed    = "failed"
+	stateInstallCancelled = "cancelled"
+)
+
+// acceptedInstall is one install this bridge forwarded and has not yet seen
+// end: the version it was for, and the line its audit will carry.
+type acceptedInstall struct {
+	Version string
+	Detail  string // the entry, its version, and the start of the checksum
+}
+
+// installProgress is the part of an install's answer the bridge reads: which
+// install it is, and how far it has got.
+type installProgress struct {
+	ID      string `json:"id"`
+	Version string `json:"version"`
+	State   string `json:"state"`
+}
+
+// installEnded reports whether a state is one an install does not leave.
+func installEnded(state string) bool {
+	switch state {
+	case stateInstallDone, stateInstallFailed, stateInstallCancelled:
+		return true
+	}
+	return false
+}
+
+// rememberInstall keeps an accepted install until the status route sees it
+// end. An answer that is already over is not kept: there is nothing left to
+// audit, and one that was refused before it began leaves no record either.
+func (s *Server) rememberInstall(req contract.AgentInstallRequest, raw []byte) {
+	if req.ID == "" {
+		return
+	}
+	s.installsMu.Lock()
+	defer s.installsMu.Unlock()
+	if s.acceptedInstalls == nil {
+		s.acceptedInstalls = make(map[string]acceptedInstall)
+	}
+	var answer installProgress
+	if err := json.Unmarshal(raw, &answer); err != nil || installEnded(answer.State) {
+		delete(s.acceptedInstalls, req.ID)
+		return
+	}
+	// The audit names the entry, its version and the start of the checksum
+	// that was confirmed: no full checksum, and no archive address to hold on
+	// to.
+	s.acceptedInstalls[req.ID] = acceptedInstall{Version: req.Version, Detail: installDetail(req)}
+}
+
+// auditEndedInstall writes the audit of an accepted install the first time the
+// status route reports it done, and forgets the install once it has ended.
+// A failed or cancelled install is dropped unaudited.
+func (s *Server) auditEndedInstall(raw []byte) {
+	var answer installProgress
+	if err := json.Unmarshal(raw, &answer); err != nil || answer.ID == "" {
+		return
+	}
+	s.installsMu.Lock()
+	pending, ok := s.acceptedInstalls[answer.ID]
+	if ok && installEnded(answer.State) {
+		delete(s.acceptedInstalls, answer.ID)
+	}
+	s.installsMu.Unlock()
+	if !ok || answer.State != stateInstallDone || answer.Version != pending.Version {
+		return
+	}
+	s.fleet.auditf(AuditEvent{Event: AuditExternalAgentInstalled,
+		OwnerID: DefaultOwnerID, Detail: pending.Detail})
+}
+
 // externalAgentInstallStatus answers GET /api/external-agents/registry/install:
-// the running install, or the last one this process ran, or null.
+// the running install, or the last one this process ran, or null. An install
+// this bridge forwarded is audited here, when it is first seen done.
 func (s *Server) externalAgentInstallStatus(w http.ResponseWriter, r *http.Request) {
 	raw, err := s.fleet.controlCall(r.Context(), "config/agent_install", map[string]any{}, false)
 	if err != nil {
 		s.writeRegistryErr(w, err)
 		return
 	}
+	s.auditEndedInstall(raw)
 	writeRaw(w, raw)
 }
 

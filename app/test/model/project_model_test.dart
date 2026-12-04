@@ -279,9 +279,10 @@ void main() {
     await model.load();
 
     expect(model.draft!.agent, 'gone');
-    expect([for (final agent in model.configuredAgents) agent.name], [
-      'claude',
-    ]);
+    expect(
+      [for (final agent in model.configuredAgents) agent.name],
+      ['claude'],
+    );
 
     // Saving something else writes the agent back as it was stored.
     model.setRounds('5');

@@ -62,12 +62,7 @@ class ThreadHeader extends StatelessWidget {
     // root, so a long path stays readable (§8, §11).
     final rest =
         '$_kindWord  ·  '
-        '${[
-          if (agent != null && agent.isNotEmpty) agent,
-          ?branch,
-          ?environment,
-          thread.host,
-        ].join('  ·  ')}';
+        '${[if (agent != null && agent.isNotEmpty) agent, ?branch, ?environment, thread.host].join('  ·  ')}';
     final identity = '${projectName(thread.project)}  ›  $rest';
     final identityTip = '${thread.project}  ›  $rest';
     // design-system.md §4: below `Layout.narrow` one line holds one thing, so

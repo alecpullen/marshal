@@ -26,6 +26,85 @@ const (
 	PendingQuestion PendingKind = "question"
 )
 
+// RecoveryState is where one retained agent stands in the daemon's start-up
+// recovery: work waiting for room, work the operator paused, work being
+// brought back, work that came back, and work recovery could not prove either
+// way and therefore left for the operator.
+//
+// It is additive. A daemon older than the field omits AgentStatus.Recovery
+// entirely, and a client shows the agent as it always did; a client must not
+// read an absent recovery block as "ready" or as "not recovering".
+type RecoveryState string
+
+// The recovery states an operator has to be able to tell apart.
+const (
+	// RecoveryWaiting is retained and eligible with no slot for it. The next
+	// released slot admits it, so there is nothing to do but wait.
+	RecoveryWaiting RecoveryState = "waiting"
+	// RecoveryRecovering is being driven right now.
+	RecoveryRecovering RecoveryState = "recovering"
+	// RecoveryPaused is the operator's persisted intent, so recovery left the
+	// record alone.
+	RecoveryPaused RecoveryState = "paused"
+	// RecoveryReady was brought back.
+	RecoveryReady RecoveryState = "ready"
+	// RecoveryNeedsIntervention could not be proven either way. Its record,
+	// session id and checkout survive, and the operator resumes it.
+	RecoveryNeedsIntervention RecoveryState = "needs-intervention"
+)
+
+// RecoveryAction is what the operator can do about an agent in a recovery
+// state. It names the operation, not a route: a client sends it with the
+// method it already uses for that agent.
+type RecoveryAction string
+
+// The recovery operations.
+const (
+	// RecoveryActionNone means nothing is the operator's to do.
+	RecoveryActionNone RecoveryAction = "none"
+	// RecoveryActionWait means the fleet will act by itself — a slot release
+	// admits a waiting record — so there is nothing to send.
+	RecoveryActionWait RecoveryAction = "wait"
+	// RecoveryActionResume is the explicit resume: it restores the original
+	// record, its session id and its checkout. It never resends the prompt
+	// the record was started with.
+	RecoveryActionResume RecoveryAction = "resume"
+)
+
+// TurnState is what the daemon can still say about the turn a restart lost.
+//
+// A turn is never reported as completed here: a live container or a historical
+// "busy" value cannot prove that a model turn finished, so the honest answers
+// are "interrupted" (the record was marked in flight at shutdown and its
+// runtime did not come back) and "unknown" (the daemon cannot say).
+type TurnState string
+
+// The answers a lost turn admits.
+const (
+	TurnInterrupted TurnState = "interrupted"
+	TurnUnknown     TurnState = "unknown"
+)
+
+// AgentRecovery is one agent's place in the daemon's start-up recovery, on the
+// agent view that already carries its state. It is set only while the agent is
+// part of one: a live agent, a Factory-owned worker and a retired record carry
+// no recovery block at all.
+type AgentRecovery struct {
+	State RecoveryState `json:"state"`
+	// Reason is the daemon's own words for why the agent is in this state: a
+	// failed attempt's error, why a pause outranks recovery, or that a slot
+	// was free for neither. It is the sentence the operator acts on, so a
+	// client shows it as it is.
+	Reason string `json:"reason,omitempty"`
+	// Checkout is the path whose files survive whatever happened to the
+	// runtime, so an operator can find unpublished work (F01).
+	Checkout string `json:"checkout,omitempty"`
+	// LastTurn is what is known about the turn the restart lost.
+	LastTurn TurnState `json:"lastTurn,omitempty"`
+	// Action is the recovery operation available now.
+	Action RecoveryAction `json:"action,omitempty"`
+}
+
 // AccessState is the bridge-owned projection of a session's committed
 // interaction tuple. Every field is always present on the wire: a client must
 // be able to tell an explicit false from an omitted value, so no field carries
@@ -97,6 +176,12 @@ type AgentStatus struct {
 	// Pending is set only while the agent is genuinely parked on an
 	// approval or question, so the dashboard can resolve it in place.
 	Pending *PendingRequest `json:"pending,omitempty"`
+	// Recovery is where this agent stands in the daemon's start-up recovery,
+	// and what the operator can do about it. It is nil for an agent that is
+	// not part of one — live, Factory-owned, or retired — and on a daemon
+	// older than the field, which is why a client must treat its absence as
+	// "no recovery to report" rather than as "ready" (F02).
+	Recovery *AgentRecovery `json:"recovery,omitempty"`
 }
 
 // PendingRequest is an agent's outstanding approval or question.

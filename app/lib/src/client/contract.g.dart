@@ -104,6 +104,171 @@ enum PendingKind {
   }
 }
 
+/// RecoveryState is where one retained agent stands in the daemon's start-up
+/// recovery: work waiting for room, work the operator paused, work being
+/// brought back, work that came back, and work recovery could not prove either
+/// way and therefore left for the operator.
+///
+/// It is additive. A daemon older than the field omits AgentStatus.Recovery
+/// entirely, and a client shows the agent as it always did; a client must not
+/// read an absent recovery block as "ready" or as "not recovering".
+enum RecoveryState {
+  recoveryWaiting('waiting'),
+  recoveryRecovering('recovering'),
+  recoveryPaused('paused'),
+  recoveryReady('ready'),
+  recoveryNeedsIntervention('needs-intervention'),
+  unknown('unknown');
+
+  const RecoveryState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static RecoveryState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// RecoveryAction is what the operator can do about an agent in a recovery
+/// state. It names the operation, not a route: a client sends it with the
+/// method it already uses for that agent.
+enum RecoveryAction {
+  recoveryActionNone('none'),
+  recoveryActionWait('wait'),
+  recoveryActionResume('resume'),
+  unknown('unknown');
+
+  const RecoveryAction(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static RecoveryAction fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// TurnState is what the daemon can still say about the turn a restart lost.
+///
+/// A turn is never reported as completed here: a live container or a historical
+/// "busy" value cannot prove that a model turn finished, so the honest answers
+/// are "interrupted" (the record was marked in flight at shutdown and its
+/// runtime did not come back) and "unknown" (the daemon cannot say).
+enum TurnState {
+  turnInterrupted('interrupted'),
+  turnUnknown('unknown'),
+  unknown('unknown');
+
+  const TurnState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static TurnState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// AgentRecovery is one agent's place in the daemon's start-up recovery, on the
+/// agent view that already carries its state. It is set only while the agent is
+/// part of one: a live agent, a Factory-owned worker and a retired record carry
+/// no recovery block at all.
+class AgentRecovery {
+  const AgentRecovery({
+    required this.state,
+    this.reason,
+    this.checkout,
+    this.lastTurn,
+    this.action,
+    this.rawEnums = const {},
+  });
+
+  final RecoveryState state;
+  /// Reason is the daemon's own words for why the agent is in this state: a
+  /// failed attempt's error, why a pause outranks recovery, or that a slot
+  /// was free for neither. It is the sentence the operator acts on, so a
+  /// client shows it as it is.
+  final String? reason;
+  /// Checkout is the path whose files survive whatever happened to the
+  /// runtime, so an operator can find unpublished work (F01).
+  final String? checkout;
+  /// LastTurn is what is known about the turn the restart lost.
+  final TurnState? lastTurn;
+  /// Action is the recovery operation available now.
+  final RecoveryAction? action;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory AgentRecovery.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final stateWire = json['state'] as String;
+    final state = RecoveryState.fromWire(stateWire);
+    if (state == RecoveryState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    final lastTurnWire = json['lastTurn'] as String?;
+    final lastTurn = _enumOrNull(lastTurnWire, TurnState.fromWire);
+    if (lastTurn == TurnState.unknown) {
+      rawEnums['lastTurn'] = lastTurnWire!;
+    }
+    final actionWire = json['action'] as String?;
+    final action = _enumOrNull(actionWire, RecoveryAction.fromWire);
+    if (action == RecoveryAction.unknown) {
+      rawEnums['action'] = actionWire!;
+    }
+    return AgentRecovery(
+      state: state,
+      reason: json['reason'] as String?,
+      checkout: json['checkout'] as String?,
+      lastTurn: lastTurn,
+      action: action,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['state'] = rawEnums['state'] ?? state.wire;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    if (checkout != null) {
+      json['checkout'] = checkout;
+    }
+    if (lastTurn != null) {
+      json['lastTurn'] = rawEnums['lastTurn'] ?? lastTurn!.wire;
+    }
+    if (action != null) {
+      json['action'] = rawEnums['action'] ?? action!.wire;
+    }
+    return json;
+  }
+}
+
 /// AccessState is the bridge-owned projection of a session's committed
 /// interaction tuple. Every field is always present on the wire: a client must
 /// be able to tell an explicit false from an omitted value, so no field carries
@@ -170,6 +335,7 @@ class AgentStatus {
     this.gateOverride,
     this.workspace,
     this.pending,
+    this.recovery,
     this.rawEnums = const {},
   });
 
@@ -231,6 +397,12 @@ class AgentStatus {
   /// Pending is set only while the agent is genuinely parked on an
   /// approval or question, so the dashboard can resolve it in place.
   final PendingRequest? pending;
+  /// Recovery is where this agent stands in the daemon's start-up recovery,
+  /// and what the operator can do about it. It is nil for an agent that is
+  /// not part of one — live, Factory-owned, or retired — and on a daemon
+  /// older than the field, which is why a client must treat its absence as
+  /// "no recovery to report" rather than as "ready" (F02).
+  final AgentRecovery? recovery;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -282,6 +454,10 @@ class AgentStatus {
       pending: _objectOrNull(
         json['pending'],
         PendingRequest.fromJson,
+      ),
+      recovery: _objectOrNull(
+        json['recovery'],
+        AgentRecovery.fromJson,
       ),
       rawEnums: rawEnums,
     );
@@ -361,6 +537,9 @@ class AgentStatus {
     }
     if (pending != null) {
       json['pending'] = pending!.toJson();
+    }
+    if (recovery != null) {
+      json['recovery'] = recovery!.toJson();
     }
     return json;
   }
@@ -3159,6 +3338,7 @@ class DaemonInfo {
     required this.hosts,
     this.restart,
     this.studioDir,
+    this.recovery,
   });
 
   final String version;
@@ -3203,6 +3383,13 @@ class DaemonInfo {
   /// StudioDir is the directory the Studio is served from, or "" when the
   /// daemon found none (one-daemon D12).
   final String? studioDir;
+  /// Recovery is the fleet's start-up recovery, when this daemon keeps
+  /// retained agents: the capacity it admits work with and how much retained
+  /// work is in each state. It is absent on a daemon that keeps no fleet, on
+  /// one whose build is older than the field, and on a host that never
+  /// restarted with work retained — so a client must not read its absence
+  /// as "nothing is recovering".
+  final DaemonRecovery? recovery;
 
   factory DaemonInfo.fromJson(Map<String, dynamic> json) {
     return DaemonInfo(
@@ -3244,6 +3431,10 @@ class DaemonInfo {
         DaemonRestart.fromJson,
       ),
       studioDir: json['studioDir'] as String?,
+      recovery: _objectOrNull(
+        json['recovery'],
+        DaemonRecovery.fromJson,
+      ),
     );
   }
 
@@ -3286,6 +3477,76 @@ class DaemonInfo {
     if (studioDir != null) {
       json['studioDir'] = studioDir;
     }
+    if (recovery != null) {
+      json['recovery'] = recovery!.toJson();
+    }
+    return json;
+  }
+}
+
+/// DaemonRecovery is the fleet's start-up recovery as GET /api/daemon reports
+/// it: the capacity the daemon admits agent work with, and how much retained
+/// work stands in each of the states an agent's own recovery block names (F02).
+///
+/// It is the fleet-wide half of the same picture `AgentStatus.Recovery` gives
+/// per agent: capacity is why a record waits, and the counts say how much of
+/// the retained work waits with it.
+class DaemonRecovery {
+  const DaemonRecovery({
+    required this.capacity,
+    required this.running,
+    required this.waiting,
+    this.queued,
+    required this.recovering,
+    required this.paused,
+    required this.ready,
+    required this.needsIntervention,
+  });
+
+  /// Capacity is how many agents may run at once; 0 means unbounded.
+  final int capacity;
+  /// Running is how many of those slots are in use.
+  final int running;
+  /// Waiting is how many retained records recovery has queued for a slot,
+  /// and Queued names them in the order they will be attempted.
+  final int waiting;
+  final List<String>? queued;
+  /// Recovering, Paused, Ready and NeedsIntervention count the retained
+  /// records in each state, so a total over them accounts for every record
+  /// recovery is holding.
+  final int recovering;
+  final int paused;
+  final int ready;
+  final int needsIntervention;
+
+  factory DaemonRecovery.fromJson(Map<String, dynamic> json) {
+    return DaemonRecovery(
+      capacity: (json['capacity'] as num).toInt(),
+      running: (json['running'] as num).toInt(),
+      waiting: (json['waiting'] as num).toInt(),
+      queued: _listOrNull(
+        json['queued'],
+        (value) => value as String,
+      ),
+      recovering: (json['recovering'] as num).toInt(),
+      paused: (json['paused'] as num).toInt(),
+      ready: (json['ready'] as num).toInt(),
+      needsIntervention: (json['needsIntervention'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['capacity'] = capacity;
+    json['running'] = running;
+    json['waiting'] = waiting;
+    if (queued != null) {
+      json['queued'] = queued!;
+    }
+    json['recovering'] = recovering;
+    json['paused'] = paused;
+    json['ready'] = ready;
+    json['needsIntervention'] = needsIntervention;
     return json;
   }
 }

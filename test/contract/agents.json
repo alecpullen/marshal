@@ -53,8 +53,25 @@
       "params": {
         "question": "Which branch?"
       }
+    },
+    "recovery": {
+      "state": "needs-intervention",
+      "reason": "reattach agent a-1: restore session s-1 for agent a-1: the child no longer holds it",
+      "checkout": "/home/u/.local/state/marshal/work/a-1",
+      "lastTurn": "interrupted",
+      "action": "resume"
     }
   },
+  "AgentRecovery": {
+    "state": "waiting",
+    "reason": "no agent slot was free when the daemon started, so it keeps its place until one is",
+    "checkout": "/home/u/.local/state/marshal/work/a-1",
+    "lastTurn": "unknown",
+    "action": "wait"
+  },
+  "RecoveryAction": "resume",
+  "RecoveryState": "needs-intervention",
+  "TurnState": "interrupted",
   "AgentWorkspace": {
     "name": "workspace",
     "version": 2,

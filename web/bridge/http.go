@@ -511,7 +511,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 // writeErr maps bridge errors onto status codes: unknown session →
 // 404, stale permission/question resolve → 410, unsupported stack →
-// 501, anything else from the child → 502.
+// 501, a write to an agent whose recovery is still running → 503 with
+// Retry-After, anything else from the child → 502.
 func writeErr(w http.ResponseWriter, err error) {
 	var unsupported ErrUnsupported
 	var rpc *rpcError
@@ -521,6 +522,16 @@ func writeErr(w http.ResponseWriter, err error) {
 	var running pullFixRunning
 	var owned ErrSessionOwned
 	switch {
+	case errors.Is(err, ErrAgentRecovering):
+		// Nothing was started, parked or removed: the agent's start-up
+		// recovery is still driving it, and the same write succeeds once it
+		// settles. It is a retryable conflict rather than a gateway fault, so
+		// a client retries the write instead of reporting the daemon broken
+		// (plan 1.2's gap, closed by 1.3's operator contract).
+		w.Header().Set("Retry-After", "2")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error": err.Error(), "code": "agent_recovering",
+		})
 	case errors.Is(err, ErrSpawnRequestConflict):
 		// A definite rejection: the ID already named different work, and
 		// nothing was spawned, so the caller may edit the draft and retry. The

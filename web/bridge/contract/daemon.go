@@ -37,6 +37,38 @@ type DaemonInfo struct {
 	// StudioDir is the directory the Studio is served from, or "" when the
 	// daemon found none (one-daemon D12).
 	StudioDir string `json:"studioDir,omitempty"`
+	// Recovery is the fleet's start-up recovery, when this daemon keeps
+	// retained agents: the capacity it admits work with and how much retained
+	// work is in each state. It is absent on a daemon that keeps no fleet, on
+	// one whose build is older than the field, and on a host that never
+	// restarted with work retained — so a client must not read its absence
+	// as "nothing is recovering".
+	Recovery *DaemonRecovery `json:"recovery,omitempty"`
+}
+
+// DaemonRecovery is the fleet's start-up recovery as GET /api/daemon reports
+// it: the capacity the daemon admits agent work with, and how much retained
+// work stands in each of the states an agent's own recovery block names (F02).
+//
+// It is the fleet-wide half of the same picture `AgentStatus.Recovery` gives
+// per agent: capacity is why a record waits, and the counts say how much of
+// the retained work waits with it.
+type DaemonRecovery struct {
+	// Capacity is how many agents may run at once; 0 means unbounded.
+	Capacity int `json:"capacity"`
+	// Running is how many of those slots are in use.
+	Running int `json:"running"`
+	// Waiting is how many retained records recovery has queued for a slot,
+	// and Queued names them in the order they will be attempted.
+	Waiting int      `json:"waiting"`
+	Queued  []string `json:"queued,omitempty"`
+	// Recovering, Paused, Ready and NeedsIntervention count the retained
+	// records in each state, so a total over them accounts for every record
+	// recovery is holding.
+	Recovering        int `json:"recovering"`
+	Paused            int `json:"paused"`
+	Ready             int `json:"ready"`
+	NeedsIntervention int `json:"needsIntervention"`
 }
 
 // PreviewOriginHeader carries the origin a caller reaches this daemon's
@@ -101,6 +133,11 @@ const (
 	// CapabilityWorkRefs is advertised by a daemon that resolves a WorkRef to
 	// the transport serving it (POST /api/work/resolve).
 	CapabilityWorkRefs = "workRefs"
+	// CapabilityRecoveryStatus is advertised by a daemon that reports where
+	// each retained agent stands in its start-up recovery — AgentStatus.
+	// Recovery and DaemonInfo.Recovery — so a client shows the recovery
+	// surfaces only where the daemon it is talking to can fill them.
+	CapabilityRecoveryStatus = "recoveryStatus"
 )
 
 // HostIdentity is what this daemon knows about the identity behind a host

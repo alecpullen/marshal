@@ -2431,6 +2431,10 @@ func (f *Fleet) Snapshot() []AgentStatus {
 			GateOverride: a.GateOverride, Workspace: a.Workspace,
 		}
 		st.Held = f.agentHeld(a.ID)
+		// Where this record stands in a start-up recovery, when it is part of
+		// one: the state, the daemon's reason, the checkout that survived, what
+		// is known about the lost turn, and the operation available now (F02).
+		st.Recovery = f.RecoveryView(a)
 		if !a.PushedAt.IsZero() {
 			st.PushedAt = &a.PushedAt
 		}
@@ -2454,20 +2458,26 @@ func (f *Fleet) Snapshot() []AgentStatus {
 			}
 			sid := f.sessionIDFor(rt)
 			// Registry.Pending is the authority on whether anything is
-			// still outstanding; live.pending only supplies the payload.
+			// still outstanding, and PendingRequest on which request it is.
 			// A resolved request therefore stops being advertised even
-			// though its payload is still cached.
+			// though its payload is still cached — and an approval the
+			// cache remembers from before a restart is obsolete, so a client
+			// is never handed an id that can only answer 410 (F02).
 			pending := rt.reg.Pending(sid)
-			if pending != "" && live.pending != nil && live.pending.kind == pending {
-				req := PendingRequest{
-					Kind: contract.PendingKind(live.pending.kind), ID: live.pending.id, Params: live.pending.params,
+			if pending != "" {
+				if req, ok := rt.reg.PendingRequest(sid); ok {
+					// live.pending supplies only what the registry cannot:
+					// the park time of an ask the bridge watched arrive.
+					if live.pending != nil && live.pending.id == req.ID {
+						if req.Params == nil {
+							req.Params = live.pending.params
+						}
+						if !live.pending.at.IsZero() {
+							req.At = live.pending.at.UnixMilli()
+						}
+					}
+					st.Pending = &req
 				}
-				// Absent when the bridge never saw it arrive: an ask
-				// observed before a restart has no park time to report.
-				if !live.pending.at.IsZero() {
-					req.At = live.pending.at.UnixMilli()
-				}
-				st.Pending = &req
 			}
 			switch pending {
 			case "approval":
@@ -2806,14 +2816,14 @@ func (f *Fleet) StartRecovery(ctx context.Context) {
 			// An explicit pause outranks recovery. The intent is read, never
 			// inferred, so a record written before the field existed is not
 			// mistaken for a paused one.
-			f.setRecovery(a.ID, RecoveryPaused)
+			f.setRecoveryReason(a.ID, RecoveryPaused, "paused by an explicit request, so recovery left it alone")
 			continue
 		}
 		if _, err := f.runtimeForAgent(a.ID); err == nil {
 			// Already live: it holds its slot already, so it is reconciled
 			// against capacity below rather than counted twice.
 			live++
-			f.setRecovery(a.ID, RecoveryReady)
+			f.setRecoveryReason(a.ID, RecoveryReady, "it was still running, so recovery reattached it")
 			continue
 		}
 		queued = append(queued, a.ID)

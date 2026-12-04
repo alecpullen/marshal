@@ -56,6 +56,12 @@ final _codecs = <String, _Codec>{
   'PendingKind': (json) => PendingKind.fromWire(json! as String).wire,
   'PendingRequest': (json) => PendingRequest.fromJson(_object(json)).toJson(),
   'WorkspaceSource': (json) => WorkspaceSource.fromWire(json! as String).wire,
+  // agents.json — where a retained agent stands in the daemon's start-up
+  // recovery, and what survived (plan 1.3).
+  'AgentRecovery': (json) => AgentRecovery.fromJson(_object(json)).toJson(),
+  'RecoveryAction': (json) => RecoveryAction.fromWire(json! as String).wire,
+  'RecoveryState': (json) => RecoveryState.fromWire(json! as String).wire,
+  'TurnState': (json) => TurnState.fromWire(json! as String).wire,
   // answers.json
   'Answer': (json) => Answer.fromJson(_object(json)).toJson(),
   'Answers': (json) => Answers.fromJson(_object(json)).toJson(),

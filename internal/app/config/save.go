@@ -639,6 +639,13 @@ func writeGlobalSections(file *configFile, cfg Config, baseline ...Config) {
 			OnAgentCap:  &cfg.Budgets.OnAgentCap,
 		}
 	}
+	// [credentials] is user-global only. A section equal to the default is
+	// removed so the file states a choice only when the user made one.
+	if cfg.Credentials == Default().Credentials {
+		file.Credentials = nil
+	} else {
+		file.Credentials = &fileCredentials{AgentKeys: &cfg.Credentials.AgentKeys}
+	}
 	// The section is written when the caller has entries or carried a
 	// baseline for it — a baseline map without matching entries is an
 	// intentional clear (e.g. the last key deleted), which must persist.

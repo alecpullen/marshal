@@ -377,6 +377,24 @@ func TestNewWithOpenerSelectsSecureBackendsOnly(t *testing.T) {
 	}
 }
 
+// TestTheKeychainTrustsTheProgramThatWrote pins the one setting the store
+// makes on the OS keychain: an item written from now on is read back by the
+// program that wrote it without a prompt. The opener is a fake, so nothing
+// real is opened.
+func TestTheKeychainTrustsTheProgramThatWrote(t *testing.T) {
+	var got keyring.Config
+	if _, err := newWithOpener("marshal-test", func(cfg keyring.Config) (keyring.Keyring, error) {
+		got = cfg
+		return &errRing{}, nil
+	}); err != nil {
+		t.Fatalf("newWithOpener: %v", err)
+	}
+	if !got.KeychainTrustApplication {
+		t.Fatal("KeychainTrustApplication = false, want the writing program trusted: " +
+			"an item written from now on must be read back without a prompt")
+	}
+}
+
 func TestNewDoesNotUsePlaintextBackend(t *testing.T) {
 	for _, b := range secureBackends {
 		if b == keyring.FileBackend {

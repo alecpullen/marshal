@@ -140,6 +140,9 @@ func merge(cfg *Config, file configFile) error {
 		set(&cfg.Budgets.OnDailyCap, file.Budgets.OnDailyCap)
 		set(&cfg.Budgets.OnAgentCap, file.Budgets.OnAgentCap)
 	}
+	if file.Credentials != nil {
+		set(&cfg.Credentials.AgentKeys, file.Credentials.AgentKeys)
+	}
 	if file.Providers != nil {
 		if cfg.Providers == nil {
 			cfg.Providers = make(map[string]ProviderConfig, len(file.Providers))

@@ -48,7 +48,11 @@ type ProjectSettings struct {
 	// absent value stays distinguishable from an explicit false.
 	Auto *bool `json:"auto,omitempty"`
 	// Isolated is the default isolation; nil leaves the caller's default.
-	Isolated    *bool         `json:"isolated,omitempty"`
+	Isolated *bool `json:"isolated,omitempty"`
+	// Agent is the external agent a person's own start uses in this project;
+	// "" is Marshal's own. A default may name an entry that has since been
+	// removed, which the composer reports rather than refuses.
+	Agent       string        `json:"agent,omitempty"`
 	ShipTarget  string        `json:"shipTarget,omitempty"`
 	Intake      ProjectIntake `json:"intake"`
 	Automations *Automations  `json:"automations,omitempty"`

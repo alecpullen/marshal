@@ -401,6 +401,7 @@ func (s *Server) routes() {
 	s.statusLinkRoutes()
 	s.automationRoutes()
 	s.modelsRoutes()
+	s.externalAgentRoutes()
 	s.budgetRoutes()
 	s.watchRoutes()
 	s.workspaceRoutes()

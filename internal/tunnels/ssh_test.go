@@ -33,15 +33,41 @@ func TestStatusArgvAsksForTheJSONStatus(t *testing.T) {
 }
 
 func TestRemoteCommandQuotesTheBinary(t *testing.T) {
-	cases := []struct{ marshal, want string }{
-		{"/opt/my marshal/marshal", "'/opt/my marshal/marshal' daemon status --json"},
-		{"/o'dd/marshal", `'/o'\''dd/marshal' daemon status --json`},
-		{"~/.local/bin/marshal", "~/'.local/bin/marshal' daemon status --json"},
+	cases := []struct{ marshal, instance, want string }{
+		{"/opt/my marshal/marshal", "", "'/opt/my marshal/marshal' daemon status --json"},
+		{"/o'dd/marshal", "", `'/o'\''dd/marshal' daemon status --json`},
+		{"~/.local/bin/marshal", "", "~/'.local/bin/marshal' daemon status --json"},
 	}
 	for _, c := range cases {
-		if got := remoteCommand(c.marshal); got != c.want {
-			t.Errorf("remoteCommand(%q) = %q, want %q", c.marshal, got, c.want)
+		if got := remoteCommand(c.marshal, c.instance); got != c.want {
+			t.Errorf("remoteCommand(%q, %q) = %q, want %q", c.marshal, c.instance, got, c.want)
 		}
+	}
+}
+
+// TestTheStatusCommandCarriesTheHostsInstance is the gap plan 6.3 left: a host
+// whose table names a daemon on the far machine asks for that instance's
+// status, so the socket the tunnel forwards is that instance's. A host that
+// names none — or names the default explicitly — is the command byte for byte
+// as it was before named instances existed.
+func TestTheStatusCommandCarriesTheHostsInstance(t *testing.T) {
+	cases := []struct{ instance, want string }{
+		{"", "'marshal' daemon status --json"},
+		{"default", "'marshal' daemon status --json"},
+		{"staging", "'marshal' daemon status --instance 'staging' --json"},
+		{"staging.eu", "'marshal' daemon status --instance 'staging.eu' --json"},
+	}
+	for _, c := range cases {
+		if got := remoteCommand("", c.instance); got != c.want {
+			t.Errorf("remoteCommand(%q, %q) = %q, want %q", "", c.instance, got, c.want)
+		}
+	}
+
+	// The selector rides in the host's own status argv, which is the command a
+	// real ssh runs on the far machine.
+	argv := statusArgv("", fleetprofile.Host{Name: "box-staging", SSH: "you@box", Instance: "staging"})
+	if got, want := argv[len(argv)-1], "'marshal' daemon status --instance 'staging' --json"; got != want {
+		t.Errorf("the remote command = %q, want %q", got, want)
 	}
 }
 

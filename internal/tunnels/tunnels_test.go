@@ -30,10 +30,17 @@ func statusDocument() []byte {
 // statusDocumentPreviewing is the same document with daemon.previewAddr set.
 func statusDocumentPreviewing(previewAddr string) []byte {
 	if previewAddr == "" {
-		return []byte(`{"schemaVersion":1,"answering":true,"daemon":{"socket":"` + remoteSocketPath + `"}}`)
+		return statusDocumentAt(remoteSocketPath)
 	}
 	return []byte(`{"schemaVersion":1,"answering":true,"daemon":{"socket":"` + remoteSocketPath +
 		`","previewAddr":"` + previewAddr + `"}}`)
+}
+
+// statusDocumentAt is the status document of a daemon on socket, with no
+// preview listener: what a remote marshal answers for the instance its command
+// names.
+func statusDocumentAt(socket string) []byte {
+	return []byte(`{"schemaVersion":1,"answering":true,"daemon":{"socket":"` + socket + `"}}`)
 }
 
 // fixture is one test's fleet.toml, socket directory and fakes.
@@ -93,7 +100,14 @@ func (f *fixture) writeFleet(pairs ...string) {
 	for i := 0; i+1 < len(pairs); i += 2 {
 		fmt.Fprintf(&body, "[hosts.%s]\nssh = %q\n", pairs[i], pairs[i+1])
 	}
-	if err := os.WriteFile(f.fleet, []byte(body.String()), 0o600); err != nil {
+	f.writeFleetBody(body.String())
+}
+
+// writeFleetBody writes raw fleet.toml text, mode 0600, for a test whose
+// tables hold more than writeFleet's name and destination.
+func (f *fixture) writeFleetBody(body string) {
+	f.t.Helper()
+	if err := os.WriteFile(f.fleet, []byte(body), 0o600); err != nil {
 		f.t.Fatalf("write fleet.toml: %v", err)
 	}
 }
@@ -221,6 +235,190 @@ func TestALiveTunnelIsReported(t *testing.T) {
 	forwarded := forwards(requests[0])
 	if len(forwarded) != 1 {
 		t.Fatalf("the request has %d -L arguments (%q), want only the socket's", len(forwarded), forwarded)
+	}
+}
+
+// TestTwoAliasesOfOneDestinationReachTheirOwnInstances is the gap plan 6.3
+// left: one SSH destination carrying two aliases for two daemons. Each tunnel
+// asks the remote marshal for the instance its table names, forwards to the
+// socket that instance answered with, and binds a local socket of its own — so
+// the two never collide, and a reconnect finds the socket it had.
+func TestTwoAliasesOfOneDestinationReachTheirOwnInstances(t *testing.T) {
+	const (
+		defaultSocket  = "/home/u/.local/share/marshal/daemon/marshal.sock"
+		stagingSocket  = "/home/u/.local/share/marshal/instances/staging/daemon/marshal.sock"
+		defaultCommand = "'marshal' daemon status --json"
+		stagingCommand = "'marshal' daemon status --instance 'staging' --json"
+	)
+	f := newFixture(t)
+	// One destination, two daemons: its default, and the staging instance.
+	f.writeFleetBody(`[hosts.box]
+ssh = "you@box"
+
+[hosts.box-staging]
+ssh = "you@box"
+instance = "staging"
+`)
+	// The remote marshal answers for the daemon the command names: a status
+	// command carrying the selector reports the staging instance's socket, and
+	// one without it reports the default's.
+	f.script.outputFn = func(argv []string) ([]byte, error) {
+		switch command := argv[len(argv)-1]; command {
+		case defaultCommand:
+			return statusDocumentAt(defaultSocket), nil
+		case stagingCommand:
+			return statusDocumentAt(stagingSocket), nil
+		default:
+			return nil, &CommandError{Code: 2, Line: "unexpected remote command: " + command}
+		}
+	}
+	// Each attempt's process, by the control socket it owns, so the test can
+	// fail one host's forward without guessing at a start order.
+	var (
+		procsMu sync.Mutex
+		procs   = map[string]*fakeProcess{}
+	)
+	f.script.startFn = func(argv []string) (Process, error) {
+		p := f.script.addControl(argv)
+		procsMu.Lock()
+		procs[controlOf(argv)] = p
+		procsMu.Unlock()
+		return p, nil
+	}
+	f.start()
+
+	// Both live at once: one destination, two tunnels.
+	idx := f.rec.wait(t, 0, func(hosts []contract.DaemonHost) bool {
+		box, keptBox := hostNamed(hosts, "box")
+		staging, keptStaging := hostNamed(hosts, "box-staging")
+		return keptBox && keptStaging && box.State == contract.HostLive && staging.State == contract.HostLive
+	})
+	report, _ := f.rec.at(idx)
+	box, _ := hostNamed(report, "box")
+	staging, _ := hostNamed(report, "box-staging")
+
+	// The local sockets are the aliases' own, and distinct.
+	wantDefaultLocal := filepath.Join(f.dir, "box.sock")
+	wantStagingLocal := filepath.Join(f.dir, "box-staging.sock")
+	if box.Socket != wantDefaultLocal {
+		t.Errorf("box's socket = %q, want %q", box.Socket, wantDefaultLocal)
+	}
+	if staging.Socket != wantStagingLocal {
+		t.Errorf("box-staging's socket = %q, want %q", staging.Socket, wantStagingLocal)
+	}
+	if box.Socket == staging.Socket {
+		t.Fatalf("both aliases bound %q: the two tunnels share one socket", box.Socket)
+	}
+
+	// The report names the instance each alias reaches, and nothing for the
+	// destination's default.
+	if box.Instance != "" {
+		t.Errorf("box's reported instance = %q, want the empty default", box.Instance)
+	}
+	if staging.Instance != "staging" {
+		t.Errorf("box-staging's reported instance = %q, want %q", staging.Instance, "staging")
+	}
+
+	// Each forward runs from the alias's own local socket to the socket its
+	// own instance answered with.
+	forwarded := map[string][]string{} // local socket -> remote ends, in order
+	for _, argv := range f.script.requestArgvs() {
+		for _, forward := range forwards(argv) {
+			local, remote, ok := strings.Cut(forward, ":")
+			if !ok {
+				t.Fatalf("the forward %q is no local:remote pair", forward)
+			}
+			forwarded[local] = append(forwarded[local], remote)
+		}
+	}
+	if got := forwarded[wantDefaultLocal]; len(got) != 1 || got[0] != defaultSocket {
+		t.Errorf("box's forward = %q, want one to the default daemon's socket %q", got, defaultSocket)
+	}
+	if got := forwarded[wantStagingLocal]; len(got) != 1 || got[0] != stagingSocket {
+		t.Errorf("box-staging's forward = %q, want one to the staging instance's socket %q", got, stagingSocket)
+	}
+
+	// Both remote commands ran, each naming its own daemon: the selector is
+	// what makes the two tunnels reach two daemons on one machine.
+	seen := map[string]int{}
+	for _, argv := range f.script.outputArgvs() {
+		seen[argv[len(argv)-1]]++
+	}
+	if seen[defaultCommand] == 0 {
+		t.Errorf("the remote commands = %v, want one asking for the default daemon", seen)
+	}
+	if seen[stagingCommand] == 0 {
+		t.Errorf("the remote commands = %v, want one asking for the staging instance", seen)
+	}
+
+	// A reconnect is the same tunnel: the attempt that replaces a failed
+	// forward binds the socket the alias already had, and forwards to the same
+	// instance's daemon.
+	procsMu.Lock()
+	stagingProcess := procs[filepath.Join(f.dir, "box-staging.ctl")]
+	procsMu.Unlock()
+	if stagingProcess == nil {
+		t.Fatal("box-staging started no master, so there is no forward to fail")
+	}
+	stagingProcess.exit(&CommandError{Code: 255, Line: "Connection closed by remote host"})
+
+	// The exit ends the attempt with a down report, and the attempt that
+	// replaces it requests its forward before it reports live again: waiting
+	// for both is what makes the reconnect visible rather than raced with.
+	down := f.rec.wait(t, idx+1, hasState("box-staging", contract.HostDown, ""))
+	restarted := f.rec.wait(t, down+1, hasState("box-staging", contract.HostLive, ""))
+	report, _ = f.rec.at(restarted)
+	staging, _ = hostNamed(report, "box-staging")
+	if staging.Socket != wantStagingLocal {
+		t.Errorf("box-staging's socket after the reconnect = %q, want the one it had, %q", staging.Socket, wantStagingLocal)
+	}
+	if staging.Instance != "staging" {
+		t.Errorf("box-staging's reported instance after the reconnect = %q, want %q", staging.Instance, "staging")
+	}
+	var stagingForwards []string
+	for _, argv := range f.script.requestArgvs() {
+		for _, forward := range forwards(argv) {
+			if local, remote, ok := strings.Cut(forward, ":"); ok && local == wantStagingLocal {
+				stagingForwards = append(stagingForwards, remote)
+			}
+		}
+	}
+	if len(stagingForwards) < 2 {
+		t.Fatalf("box-staging's forwards = %q, want one per attempt, so the reconnect is visible", stagingForwards)
+	}
+	for _, remote := range stagingForwards {
+		if remote != stagingSocket {
+			t.Errorf("a box-staging forward went to %q, want the staging instance's socket %q", remote, stagingSocket)
+		}
+	}
+}
+
+// TestAHostWithoutAnInstanceAsksForTheDefaultDaemon keeps today's argv for a
+// host whose table names no instance: the tunnel reaches the destination's
+// default daemon exactly as it did before a table could name one.
+func TestAHostWithoutAnInstanceAsksForTheDefaultDaemon(t *testing.T) {
+	f := newFixture(t)
+	f.writeFleet("box", "me@box")
+	f.start()
+
+	idx := f.rec.wait(t, 0, hasState("box", contract.HostLive, ""))
+	report, _ := f.rec.at(idx)
+	box, _ := hostNamed(report, "box")
+	if box.Instance != "" {
+		t.Errorf("box's reported instance = %q, want the empty default", box.Instance)
+	}
+
+	outputs := f.script.outputArgvs()
+	if len(outputs) == 0 {
+		t.Fatal("no remote status command ran")
+	}
+	for _, argv := range outputs {
+		if got, want := argv[len(argv)-1], remoteCommand("", ""); got != want {
+			t.Errorf("the remote command = %q, want %q", got, want)
+		}
+	}
+	if strings.Contains(strings.Join(outputs[len(outputs)-1], " "), "--instance") {
+		t.Errorf("the remote command carries an instance for a host that names none: %q", outputs[len(outputs)-1])
 	}
 }
 
@@ -890,6 +1088,15 @@ func (s *script) requestArgvs() [][]string {
 	defer s.mu.Unlock()
 	out := make([][]string, len(s.requests))
 	copy(out, s.requests)
+	return out
+}
+
+// outputArgvs is every remote status command's argv, oldest first.
+func (s *script) outputArgvs() [][]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([][]string, len(s.outputs))
+	copy(out, s.outputs)
 	return out
 }
 

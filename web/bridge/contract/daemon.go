@@ -384,6 +384,12 @@ type DaemonHost struct {
 	// last confirmed it; empty until it answers one, and on a daemon older
 	// than the field.
 	InstanceID string `json:"instanceId,omitempty"`
+	// Instance is the daemon instance on that destination the alias reaches, as
+	// the host's fleet.toml table names it: "" and "default" are that
+	// destination's default daemon, which is what every alias meant before a
+	// table could name one. It is empty on a daemon older than the field, so a
+	// client must not read its absence as "no daemon".
+	Instance string `json:"instance,omitempty"`
 	// Identity is how that answer stands against the identity pinned for this
 	// alias. It is unknown for a daemon that answers no ID, and for a host
 	// this daemon has not confirmed yet.

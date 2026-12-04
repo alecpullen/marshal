@@ -134,15 +134,21 @@ marshal fleet add box-staging you@box --instance staging    # the staging instan
 
 The `instance` field is written into `fleet.toml`. Selecting a destination
 without naming a daemon is refused when two aliases reach it, rather than
-guessing. The local daemon's tunnel reaches the destination's default daemon;
-`marshal fleet --host box-staging` and `marshal attach --host box-staging`
-refuse a non-default remote instance today, so the alias cannot silently open
-the wrong daemon's session. Reach a named remote instance directly in the
-meantime:
+guessing.
+
+A host alias may name a remote instance, and the tunnel carries it. The local
+daemon's status probe runs `marshal daemon status --instance NAME` on the far
+machine, so the socket it forwards is that instance's own and not the
+destination's default. `marshal fleet --host box-staging` and
+`marshal attach --host box-staging` therefore open the staging daemon, the two
+aliases above bind two separate local sockets, and `marshal daemon status`
+reports the instance beside the host. An alias that names no instance — or
+names `default` — reaches that destination's default daemon exactly as before.
 
 ```bash
-ssh you@box 'marshal daemon status --instance staging'
-ssh you@box 'marshal attach --instance staging'
+marshal fleet --host box-staging
+marshal attach --host box-staging
+ssh you@box 'marshal daemon status --instance staging'   # the same daemon, without a tunnel
 ```
 
 ## Workspace agents

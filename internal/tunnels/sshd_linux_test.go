@@ -256,6 +256,74 @@ func (f *sshdFixture) statusScript(name, socket, previewAddr string) string {
 	return path
 }
 
+// instanceStatusScript writes a fake remote Marshal that answers for the daemon
+// its command names: when the arguments carry instance — the selector every
+// daemon command takes — it prints the document for instanceSocket, and
+// otherwise the document for the destination's default daemon on
+// defaultSocket. A tunnel that failed to carry the instance would forward the
+// default daemon's socket, and the payload read through it says so.
+func (f *sshdFixture) instanceStatusScript(name, instance, instanceSocket, defaultSocket string) string {
+	f.t.Helper()
+	named := `{"schemaVersion":1,"answering":true,"daemon":{"socket":"` + instanceSocket + `"}}`
+	unnamed := `{"schemaVersion":1,"answering":true,"daemon":{"socket":"` + defaultSocket + `"}}`
+	path := filepath.Join(f.root, "bin", "marshal-"+name)
+	script := `#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "` + instance + `" ]; then
+    printf '%s\n' '` + named + `'
+    exit 0
+  fi
+done
+printf '%s\n' '` + unnamed + `'
+`
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		f.t.Fatalf("write the remote marshal %s: %v", path, err)
+	}
+	return path
+}
+
+// TestRealSSHDCarriesTheHostsInstance is the real-ssh half of plan 6.3's gap:
+// an alias whose table names a non-default daemon on the far machine. The
+// remote argv has to name the instance, the remote marshal then answers with
+// that instance's socket, and the forward has to reach it — proved by reading a
+// payload only that socket serves.
+func TestRealSSHDCarriesTheHostsInstance(t *testing.T) {
+	f := startSSHD(t)
+	f.isolation(t)
+
+	stagingSocket := filepath.Join(f.root, "remote-staging.sock")
+	unixResponder(t, stagingSocket, "staging socket payload", "")
+	defaultSocket := filepath.Join(f.root, "remote-default.sock")
+	unixResponder(t, defaultSocket, "default socket payload", "")
+
+	f.writeClientConfig([]clientHost{{Name: "box"}}, "")
+	remote := f.instanceStatusScript("box", "staging", stagingSocket, defaultSocket)
+
+	dir := t.TempDir()
+	fleet := filepath.Join(dir, "fleet.toml")
+	writeFile(t, fleet, fmt.Sprintf(`[hosts.box]
+ssh = "box"
+marshal = %q
+instance = "staging"
+`, remote))
+	hostsDir := filepath.Join(dir, "hosts")
+
+	rec, _, stderr := startTunnelRun(t, f, fleet, hostsDir)
+	box := live(t, rec, "box")
+
+	if box.Instance != "staging" {
+		t.Errorf("the host's reported instance = %q, want %q", box.Instance, "staging")
+	}
+	wantLocal := filepath.Join(hostsDir, "box.sock")
+	if box.Socket != wantLocal {
+		t.Errorf("the host's local socket = %q, want the alias's own %q", box.Socket, wantLocal)
+	}
+	if got := getUnix(t, box.Socket); got != "staging socket payload" {
+		t.Fatalf("the socket through box's tunnel = %q, want the staging instance's payload; the tunnel reached the default daemon instead: %s",
+			got, stderr)
+	}
+}
+
 // checkMaster asks ssh whether the master on control is still there.
 func (f *sshdFixture) checkMaster(control, host string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

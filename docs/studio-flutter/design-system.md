@@ -329,6 +329,12 @@ chain, because that is the work the plan describes. The run's third view, the
 timeline, is not a component of its own: it is `Segments`' bar per role over the
 run's own span, so its colours are the ones `Segments` already states.
 
+Added for external agents (plan 2): a thread's header names the agent it runs
+on, after the kind word and before the branch —
+`marshal  ›  Agent  ·  Claude Agent  ·  feat/x  ·  local`. Marshal's own adds
+no word there, so a thread on it reads as it always has. `ThreadRow` is
+unchanged: a row has no room for the agent, and its tooltip is the title.
+
 Added for the visual fixes: `Notice`. A warning the harness writes into a
 conversation — a snapshot not recorded, a rollback, a compaction — was drawn
 as `Narration`, so it read as the agent speaking: six lines of paths in the

@@ -15,10 +15,12 @@ import 'package:marshal_app/src/model/section_model.dart' show SaveState;
 ProjectSettings stored({
   int maxRounds = 3,
   String agentProfile = 'balanced',
+  String? agent,
   List<Map<String, Object>> expectedChecks = const [],
 }) => ProjectSettings.fromJson({
   'routing': {'profile': agentProfile, 'model': 'kept'},
   'mode': 'act',
+  'agent': ?agent,
   'auto': true,
   'shipTarget': 'merge',
   'intake': {
@@ -54,22 +56,37 @@ class Scripted {
   /// Every write the model sent, oldest first: the document and the tag.
   final writes = <({ProjectSettings settings, String? etag})>[];
 
-  ProjectModel model() => ProjectModel(
-    root: '/home/u/alpha',
-    name: 'alpha',
-    now: () => DateTime.utc(2026, 11, 17, 4, 12),
-    read: () async =>
-        ProjectSettingsVersion(settings: current, etag: currentTag),
-    write: (settings, etag) async {
-      writes.add((settings: settings, etag: etag));
-      final scripted = _write;
-      if (scripted != null) return scripted(settings, etag);
-      current = settings;
-      currentTag = 'v2';
-      return ProjectSettingsVersion(settings: settings, etag: currentTag);
-    },
-  );
+  ProjectModel model({Future<ExternalAgents> Function()? readAgents}) =>
+      ProjectModel(
+        root: '/home/u/alpha',
+        name: 'alpha',
+        now: () => DateTime.utc(2026, 11, 17, 4, 12),
+        read: () async =>
+            ProjectSettingsVersion(settings: current, etag: currentTag),
+        write: (settings, etag) async {
+          writes.add((settings: settings, etag: etag));
+          final scripted = _write;
+          if (scripted != null) return scripted(settings, etag);
+          current = settings;
+          currentTag = 'v2';
+          return ProjectSettingsVersion(settings: settings, etag: currentTag);
+        },
+        readAgents: readAgents,
+      );
 }
+
+/// One host's configured external agents, as the bridge lists them: the
+/// catalog's title for a known program, and the entry's name beside it.
+ExternalAgents configured(Map<String, String> agents) =>
+    ExternalAgents.fromJson({
+      'agents': {
+        for (final MapEntry(key: name, value: title) in agents.entries)
+          name: {'command': name, 'title': title},
+      },
+      'detected': <Object?>[],
+      'projects': <Object?>[],
+      'keyStore': 'keychain',
+    });
 
 void main() {
   test('a read fills the draft, and a save names the tag it read', () async {
@@ -220,6 +237,82 @@ void main() {
         fixture.writes.single.settings.toJson()['routing']
             as Map<String, dynamic>;
     expect(routing, {'profile': 'balanced', 'model': 'kept'});
+  });
+
+  test('a project\'s agent is saved', () async {
+    final fixture = Scripted();
+    final model = fixture.model(
+      readAgents: () async => configured({'claude': 'Claude Agent'}),
+    );
+    addTearDown(model.dispose);
+    await model.load();
+
+    // The host's configured agents are what the row offers, by title.
+    expect(
+      [for (final agent in model.configuredAgents) (agent.name, agent.title)],
+      [('claude', 'Claude Agent')],
+    );
+    // An unstated agent is Marshal's own, which the settings do not name.
+    expect(model.draft!.agent, '');
+    expect(model.sourceOf(ProjectField.agent), FieldSource.inherited);
+
+    model.setAgent('claude');
+    expect(model.sourceOf(ProjectField.agent), FieldSource.overridden);
+    await model.save();
+
+    final written = fixture.writes.single.settings.toJson();
+    expect(written['agent'], 'claude');
+    // Nothing else in the document moved.
+    expect(written['mode'], 'act');
+    expect((written['routing'] as Map<String, dynamic>)['model'], 'kept');
+    expect(model.draft!.agent, 'claude');
+    expect(model.dirty, isFalse);
+  });
+
+  test('an unrelated save keeps an agent this host does not have', () async {
+    // The entry was removed from the host after the project defaulted to it.
+    final fixture = Scripted(settings: stored(agent: 'gone'));
+    final model = fixture.model(
+      readAgents: () async => configured({'claude': 'Claude Agent'}),
+    );
+    addTearDown(model.dispose);
+    await model.load();
+
+    expect(model.draft!.agent, 'gone');
+    expect([for (final agent in model.configuredAgents) agent.name], [
+      'claude',
+    ]);
+
+    // Saving something else writes the agent back as it was stored.
+    model.setRounds('5');
+    await model.save();
+
+    expect(fixture.writes.single.settings.toJson()['agent'], 'gone');
+    expect(model.draft!.agent, 'gone');
+  });
+
+  test('clearing the agent removes it', () async {
+    final fixture = Scripted(settings: stored(agent: 'claude'));
+    final model = fixture.model(
+      readAgents: () async => configured({'claude': 'Claude Agent'}),
+    );
+    addTearDown(model.dispose);
+    await model.load();
+
+    expect(model.draft!.agent, 'claude');
+
+    model.setAgent('');
+    expect(model.draft!.agent, '');
+    expect(model.sourceOf(ProjectField.agent), FieldSource.overridden);
+    await model.save();
+
+    // Marshal's own is an absent member, never an empty one.
+    expect(
+      fixture.writes.single.settings.toJson().containsKey('agent'),
+      isFalse,
+    );
+    expect(model.settings!.agent, isNull);
+    expect(model.draft!.agent, '');
   });
 
   test('an unsaved edit is discarded back to the stored document', () async {

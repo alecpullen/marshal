@@ -1154,6 +1154,13 @@ func (c *FactoryController) factoryLaneFree(itemID string) bool {
 	return held < c.factoryLanesNow()
 }
 
+// factoryNeedView reads the journal's items the way the need rules do: one item
+// by id, as the store holds it. A need's state is derived from the item it
+// names (spec §4.1), so it is read fresh rather than from the tick's snapshot.
+func (c *FactoryController) factoryNeedView() factoryItemView {
+	return func(id string) (FactoryItem, bool) { return c.Item(id) }
+}
+
 // dispatchIfLaneFree dispatches a prepared effect, unless it is a spawn or a
 // resume and every lane is held: the effect then stays prepared, writes
 // nothing, and the next tick tries again (spec §3.1, decision 2).
@@ -1271,6 +1278,30 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		e := i.Effects[len(i.Effects)-1]
 		if e.Status == "prepared" && i.State != "stopping" {
 			return c.dispatchIfLaneFree(ctx, i, e)
+		}
+	}
+	if i.State == "queued" && len(i.Needs) > 0 {
+		// A queued item starts only when every need is met (spec §4.1). A need
+		// that is still waiting is simply not this item's turn; a need that
+		// failed is a question for the person, raised once and answered by
+		// drop_need or stop. Either way nothing is derived or written for the
+		// item here.
+		view := c.factoryNeedView()
+		met, failed, _ := factoryNeedsMet(view, i)
+		if !met {
+			if len(failed) > 0 && i.Decision == nil {
+				reason := factoryNeedFailedReason(view, failed[0])
+				if _, err := c.internalUpdate(i, "need_failed", func(dst *FactoryItem) error {
+					if dst.Decision != nil {
+						return ErrFactoryConflict
+					}
+					factoryDecision(dst, "need_failed", reason, c.now())
+					return nil
+				}); err != nil && !errors.Is(err, ErrFactoryConflict) {
+					return err
+				}
+			}
+			return nil
 		}
 	}
 	if i.State == "stopping" {
@@ -2034,6 +2065,8 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		return factoryApplyRank(i, c, items)
 	case "set_edges":
 		return factoryApplySetEdges(i, c, view)
+	case "drop_need":
+		return factoryApplyDropNeed(i, c, now)
 	case "retry":
 		if i.Decision == nil || i.Decision.ID != c.DecisionID || c.AdditionalRounds <= 0 || strings.TrimSpace(c.Reason) == "" {
 			return ErrFactoryConflict

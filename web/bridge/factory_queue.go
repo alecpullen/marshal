@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 // The queue's order. An item carries a rank — a fractional-index string over
@@ -329,6 +330,124 @@ func factoryApplySetEdges(i *FactoryItem, c FactoryCommand, view factoryItemView
 		return err
 	}
 	i.Needs, i.NotAlongside = needs, notAlongside
+	return nil
+}
+
+// A need's state is derived from the item it names, never stored on the item
+// that depends on it (spec §4.1), so nothing drifts when the need moves: a need
+// that reaches ready, or whose delivery pull request merges, satisfies its
+// dependents the moment it does, and one that fails asks them.
+type factoryNeedState int
+
+const (
+	// factoryNeedWaiting is a need that is neither done nor abandoned: a draft,
+	// a queued item, or one still working.
+	factoryNeedWaiting factoryNeedState = iota
+	// factoryNeedMet is a need the dependent may start on: it is `ready`, or the
+	// delivery pull request it stands on merged.
+	factoryNeedMet
+	// factoryNeedFailed is a need that will never satisfy the dependent: it was
+	// stopped, closed without a merged delivery pull request, or deleted.
+	factoryNeedFailed
+)
+
+// factoryNeedStateOf answers one need's state from the item it names. ok is
+// false for an id the journal no longer holds, which is a failed need: an item
+// that was deleted never becomes ready.
+//
+// A merged delivery pull request is checked before the state, because a merge is
+// what closes an item that succeeded: closed-by-merge is a met need, and closed
+// any other way is a failed one.
+func factoryNeedStateOf(need FactoryItem, ok bool) factoryNeedState {
+	if !ok {
+		return factoryNeedFailed
+	}
+	if len(need.PRs) > 0 && need.PRs[len(need.PRs)-1].State == "merged" {
+		return factoryNeedMet
+	}
+	switch need.State {
+	case "ready":
+		return factoryNeedMet
+	case "stopped", "closed":
+		return factoryNeedFailed
+	}
+	return factoryNeedWaiting
+}
+
+// factoryNeedsMet answers whether a queued item may start (spec §4.1): every one
+// of its needs is met. An item that needs nothing is met. The failed and
+// waiting needs are named separately, so a caller can ask the person about the
+// first failure and say what it is still waiting for.
+func factoryNeedsMet(view factoryItemView, i FactoryItem) (met bool, failed, waiting []string) {
+	for _, id := range i.Needs {
+		need, ok := factoryEdgeTarget(view, id)
+		switch factoryNeedStateOf(need, ok) {
+		case factoryNeedMet:
+		case factoryNeedFailed:
+			failed = append(failed, id)
+		default:
+			waiting = append(waiting, id)
+		}
+	}
+	return len(failed) == 0 && len(waiting) == 0, failed, waiting
+}
+
+// factoryDecisionNamesNeed reports whether d is the question a failed need
+// raised, and names that need. The decision's reason is where it names it,
+// because that is the text the person reads and the id the command takes.
+func factoryDecisionNamesNeed(d *FactoryDecision, id string) bool {
+	return d != nil && d.Kind == "need_failed" && strings.Contains(d.Reason, id)
+}
+
+// factoryNeedFailedReason says, in words meant for a person, which need failed
+// and what they can do about it. The need's id is in the text: it is the name
+// `drop_need` takes, and factoryDecisionNamesNeed reads it back.
+func factoryNeedFailedReason(view factoryItemView, id string) string {
+	need, ok := factoryEdgeTarget(view, id)
+	if !ok {
+		return fmt.Sprintf("need %s was deleted; drop the need or stop this item to go on", id)
+	}
+	name := id
+	if title := strings.TrimSpace(need.Title); title != "" {
+		name = fmt.Sprintf("%s (%s)", id, title)
+	}
+	if need.State == "stopped" {
+		return fmt.Sprintf("need %s was stopped; drop the need or stop this item to go on", name)
+	}
+	return fmt.Sprintf("need %s was closed without a merged delivery PR; drop the need or stop this item to go on", name)
+}
+
+// factoryApplyDropNeed removes one of an item's needs (spec §4.1). It is how a
+// person resolves a `need_failed` decision: the dependent no longer waits for
+// the item that failed, so the edge goes, and a decision raised for that need
+// goes with it and the item queues again. Nothing else about the item changes:
+// it is not started, stopped or re-approved here.
+func factoryApplyDropNeed(i *FactoryItem, c FactoryCommand, now time.Time) error {
+	if c.Queue == nil {
+		return fmt.Errorf("%w: queue payload required", errFactoryInput)
+	}
+	id := strings.TrimSpace(c.Queue.ItemID)
+	if id == "" {
+		return fmt.Errorf("%w: drop_need names no item", errFactoryInput)
+	}
+	kept := make([]string, 0, len(i.Needs))
+	found := false
+	for _, need := range i.Needs {
+		if need == id {
+			found = true
+			continue
+		}
+		kept = append(kept, need)
+	}
+	if !found {
+		return fmt.Errorf("%w: item %s does not need %s", ErrFactoryConflict, i.ID, id)
+	}
+	i.Needs = factoryEdges(kept)
+	if factoryDecisionNamesNeed(i.Decision, id) {
+		i.Decision = nil
+		i.State = "queued"
+	}
+	i.History = append(i.History, FactoryEvent{At: now, Kind: "need_dropped", Message: id})
 	return nil
 }
 

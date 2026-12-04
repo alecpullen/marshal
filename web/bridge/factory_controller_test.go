@@ -2038,3 +2038,265 @@ func TestFactoryPollDelayIsTheSmallest(t *testing.T) {
 		t.Fatalf("pollDelay = %v, want the smallest of 30s, 4s and 9s", got)
 	}
 }
+
+// shapeNeed stores the state a need's rules read (spec §4.1): the item's own
+// state and, when prState is set, the state of the delivery pull request it
+// stands on.
+func shapeNeed(t *testing.T, s *FactoryStore, item FactoryItem, state, prState string, now time.Time) FactoryItem {
+	t.Helper()
+	saved, err := s.Update(item.ID, "shape-need-"+item.ID+"-"+state+"-"+prState, item.Version, json.RawMessage(`{"shape":"need"}`), func(dst *FactoryItem) error {
+		dst.State = state
+		dst.PRs = nil
+		if prState != "" {
+			dst.PRs = []FactoryPR{{Number: 1, NodeID: "node-" + dst.ID, HeadRef: dst.Branch, BaseRef: "main", State: prState}}
+		}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatalf("shape %s as %s/%s: %v", item.Title, state, prState, err)
+	}
+	return saved
+}
+
+// startScheduled runs the scheduler's per-item pass, which is where the need
+// gate lives, and answers the item as it now stands. Its neighbours are left
+// alone, so a test can say what one item's needs did without a whole tick
+// moving the rest of the journal.
+func startScheduled(t *testing.T, c *FactoryController, s *FactoryStore, id string) FactoryItem {
+	t.Helper()
+	item, err := s.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.scheduleItem(context.Background(), item); err != nil {
+		t.Fatalf("schedule %s: %v", item.Title, err)
+	}
+	saved, err := s.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saved
+}
+
+// needsDependent makes a queued item that needs one other item.
+func needsDependent(t *testing.T, c *FactoryController, s *FactoryStore, name, needID string, now time.Time) FactoryItem {
+	t.Helper()
+	dependent := queueItem(t, c, s, name, now)
+	if _, err := factoryEdgesOf(t, c, s, dependent.ID, "edges-"+name, []string{needID}, nil); err != nil {
+		t.Fatalf("give %s its need: %v", name, err)
+	}
+	saved, err := s.Get(dependent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Needs) != 1 || saved.Needs[0] != needID {
+		t.Fatalf("%s's needs are %v, want [%s]", name, saved.Needs, needID)
+	}
+	return saved
+}
+
+// TestFactoryNeedWaitsForReady proves a queued item does not start while its need
+// is still a draft, and starts as soon as the need is ready (spec §4.1).
+func TestFactoryNeedWaitsForReady(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 18, 0, 0, 0, time.UTC)
+	f := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base"}}
+	c := NewFactoryController(s, f, func() time.Time { return now })
+	defer c.Quiesce()
+	need := queueDraft(t, s, "need", now)
+	dependent := needsDependent(t, c, s, "dependent", need.ID, now)
+	c.admitAfterRecovery()
+
+	waiting := startScheduled(t, c, s, dependent.ID)
+	if waiting.State != "queued" || len(waiting.Effects) != 0 || len(waiting.Workers) != 0 || waiting.Decision != nil {
+		t.Fatalf("the dependent moved while its need was a draft: state %q, effects %+v, workers %+v, decision %+v", waiting.State, waiting.Effects, waiting.Workers, waiting.Decision)
+	}
+	if waiting.Version != dependent.Version {
+		t.Fatalf("the gated item was rewritten: version %d, want %d", waiting.Version, dependent.Version)
+	}
+
+	// Ready is what a need gives, so the dependent starts once the need is.
+	shapeNeed(t, s, need, "ready", "open", now)
+	started := startScheduled(t, c, s, dependent.ID)
+	if len(started.Effects) != 1 || started.Effects[0].Kind != "spawn" {
+		t.Fatalf("the dependent did not start on a ready need: %+v", started.Effects)
+	}
+}
+
+// TestFactoryNeedMetByMerge proves a need whose delivery pull request merged is
+// met even though the item it names is closed (spec §4.1), and pins every state
+// the rule names.
+func TestFactoryNeedMetByMerge(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 19, 0, 0, 0, time.UTC)
+	f := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base"}}
+	c := NewFactoryController(s, f, func() time.Time { return now })
+	defer c.Quiesce()
+	need := queueItem(t, c, s, "need", now)
+	dependent := needsDependent(t, c, s, "dependent", need.ID, now.Add(time.Minute))
+	c.admitAfterRecovery()
+
+	shapeNeed(t, s, need, "closed", "merged", now)
+	started := startScheduled(t, c, s, dependent.ID)
+	if len(started.Effects) != 1 || started.Effects[0].Kind != "spawn" || started.Decision != nil {
+		t.Fatalf("the dependent did not start on a merged need: effects %+v, decision %+v", started.Effects, started.Decision)
+	}
+
+	for _, tc := range []struct {
+		name string
+		need FactoryItem
+		ok   bool
+		want factoryNeedState
+	}{
+		{"ready", FactoryItem{State: "ready", PRs: []FactoryPR{{State: "open"}}}, true, factoryNeedMet},
+		{"merged", FactoryItem{State: "closed", PRs: []FactoryPR{{State: "merged"}}}, true, factoryNeedMet},
+		{"stopped", FactoryItem{State: "stopped"}, true, factoryNeedFailed},
+		{"closed without a merge", FactoryItem{State: "closed", PRs: []FactoryPR{{State: "closed"}}}, true, factoryNeedFailed},
+		{"deleted", FactoryItem{}, false, factoryNeedFailed},
+		{"draft", FactoryItem{State: "draft"}, true, factoryNeedWaiting},
+		{"queued", FactoryItem{State: "queued"}, true, factoryNeedWaiting},
+		{"working", FactoryItem{State: "implementing"}, true, factoryNeedWaiting},
+	} {
+		if got := factoryNeedStateOf(tc.need, tc.ok); got != tc.want {
+			t.Fatalf("%s: factoryNeedStateOf = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestFactoryNeedFailedAsksThePerson proves a failed need raises exactly one
+// `need_failed` decision naming that need, and that the item starts nothing
+// until somebody answers it (spec §4.1).
+func TestFactoryNeedFailedAsksThePerson(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 20, 0, 0, 0, time.UTC)
+	f := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base"}}
+	c := NewFactoryController(s, f, func() time.Time { return now })
+	defer c.Quiesce()
+	need := queueItem(t, c, s, "need", now)
+	dependent := needsDependent(t, c, s, "dependent", need.ID, now.Add(time.Minute))
+	c.admitAfterRecovery()
+
+	shapeNeed(t, s, need, "closed", "closed", now)
+	asked := startScheduled(t, c, s, dependent.ID)
+	if asked.Decision == nil || asked.Decision.Kind != "need_failed" {
+		t.Fatalf("the failed need raised no need_failed decision: %+v", asked.Decision)
+	}
+	if !strings.Contains(asked.Decision.Reason, need.ID) {
+		t.Fatalf("the decision reason %q does not name the need %s", asked.Decision.Reason, need.ID)
+	}
+	if asked.State != "needs_input" || len(asked.Effects) != 0 || len(asked.Workers) != 0 {
+		t.Fatalf("the item with a failed need moved: state %q, effects %+v, workers %+v", asked.State, asked.Effects, asked.Workers)
+	}
+
+	// The question is raised once: a second pass over the item writes nothing.
+	again := startScheduled(t, c, s, dependent.ID)
+	if again.Version != asked.Version {
+		t.Fatalf("the question was raised twice: version %d, want %d", again.Version, asked.Version)
+	}
+}
+
+// TestFactoryDropNeedStarts proves drop_need is the answer to a failed need: it
+// removes the edge, clears the decision raised for it, and the item queues and
+// then starts (spec §4.1).
+func TestFactoryDropNeedStarts(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 21, 0, 0, 0, time.UTC)
+	f := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base"}}
+	c := NewFactoryController(s, f, func() time.Time { return now })
+	defer c.Quiesce()
+	need := queueItem(t, c, s, "need", now)
+	dependent := needsDependent(t, c, s, "dependent", need.ID, now.Add(time.Minute))
+	c.admitAfterRecovery()
+	shapeNeed(t, s, need, "stopped", "", now)
+
+	asked := startScheduled(t, c, s, dependent.ID)
+	if asked.Decision == nil || asked.Decision.Kind != "need_failed" {
+		t.Fatalf("the stopped need raised no need_failed decision: %+v", asked.Decision)
+	}
+	dropped, err := c.Command(context.Background(), dependent.ID, FactoryCommand{
+		RequestID: "drop-need", Kind: "drop_need", ExpectedVersion: asked.Version,
+		Queue: &FactoryQueueCommand{ItemID: need.ID},
+	})
+	if err != nil {
+		t.Fatalf("drop_need: %v", err)
+	}
+	if len(dropped.Needs) != 0 || dropped.Decision != nil || dropped.State != "queued" {
+		t.Fatalf("drop_need left needs %v, decision %+v and state %q, want none, none and queued", dropped.Needs, dropped.Decision, dropped.State)
+	}
+	started := startScheduled(t, c, s, dependent.ID)
+	if len(started.Effects) != 1 || started.Effects[0].Kind != "spawn" {
+		t.Fatalf("the item did not start after its need was dropped: %+v", started.Effects)
+	}
+
+	// Dropping a need the item does not have is a conflict, not a no-op.
+	current, err := s.Get(dependent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Command(context.Background(), dependent.ID, FactoryCommand{
+		RequestID: "drop-need-again", Kind: "drop_need", ExpectedVersion: current.Version,
+		Queue: &FactoryQueueCommand{ItemID: need.ID},
+	}); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("dropping a need the item does not have = %v, want a conflict", err)
+	}
+}
+
+// TestFactoryUnapprovedNeedWaits proves a programme approved part way leaves the
+// dependent waiting (spec §5.3): an item approved before its needs waits for
+// them like any other, and being queued is not being met.
+func TestFactoryUnapprovedNeedWaits(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 22, 0, 0, 0, time.UTC)
+	f := &loopEffects{store: s, observation: FactoryObservation{BaseSHA: "base"}}
+	c := NewFactoryController(s, f, func() time.Time { return now })
+	defer c.Quiesce()
+	need := queueDraft(t, s, "need", now)
+	dependent := needsDependent(t, c, s, "dependent", need.ID, now)
+	c.admitAfterRecovery()
+
+	// The programme stopped before its first item was approved.
+	waiting := startScheduled(t, c, s, dependent.ID)
+	if waiting.State != "queued" || len(waiting.Effects) != 0 || waiting.Decision != nil {
+		t.Fatalf("the dependent moved while its need was unapproved: %+v", waiting)
+	}
+
+	// Approving the need is only the first half: a queued need is still waiting.
+	approved, err := c.Command(context.Background(), need.ID, FactoryCommand{RequestID: "approve-need", Kind: "approve", ExpectedVersion: need.Version})
+	if err != nil {
+		t.Fatalf("approve the need: %v", err)
+	}
+	if approved.State != "queued" {
+		t.Fatalf("the approved need is %q, want queued", approved.State)
+	}
+	stillWaiting := startScheduled(t, c, s, dependent.ID)
+	if len(stillWaiting.Effects) != 0 || stillWaiting.Decision != nil {
+		t.Fatalf("the dependent started on a queued need: effects %+v, decision %+v", stillWaiting.Effects, stillWaiting.Decision)
+	}
+
+	// The rest of the programme completes the need, and the dependent goes.
+	shapeNeed(t, s, approved, "ready", "open", now)
+	started := startScheduled(t, c, s, dependent.ID)
+	if len(started.Effects) != 1 || started.Effects[0].Kind != "spawn" {
+		t.Fatalf("the dependent did not start once its need was ready: %+v", started.Effects)
+	}
+}

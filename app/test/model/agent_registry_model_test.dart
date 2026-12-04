@@ -21,6 +21,17 @@ const String _sum =
     '0123456789abcdef0123456789abcdef0123456789abcdef'
     '0123456789abcdef';
 
+/// The Agents section, with the reveal it was asked for recorded, so a test
+/// can see the row the sheet would have opened.
+class _RecordingAgents extends AgentsModel {
+  _RecordingAgents(super.client);
+
+  final revealed = <String>[];
+
+  @override
+  Future<void> reveal(String name) async => revealed.add(name);
+}
+
 /// One entry of the registry as the bridge lists it.
 RegistryAgent _agent(
   String id,
@@ -494,6 +505,91 @@ void main() {
 
     expect(agents.editing?.id, 'goose');
     expect(agents.editing?.title, 'Goose');
+  });
+
+  test('a done install met at open opens its row once', () async {
+    final agents = _RecordingAgents(client);
+    model = AgentRegistryModel(
+      client,
+      agents: agents,
+      pollInterval: const Duration(milliseconds: 10),
+    );
+    addTearDown(model.dispose);
+    final answer = _json(
+      _registry([
+        _agent(
+          'goose',
+          'Goose',
+          state: 'installed',
+          installed: '1.2.0',
+          agent: 'goose',
+        ),
+      ], install: _install('done', agent: 'goose')),
+    );
+    bridge
+      ..reply('GET', '/api/external-agents/registry', answer)
+      ..reply('POST', '/api/external-agents/registry/fetch', answer);
+
+    // The install had already finished when the sheet was opened: its
+    // completion came in the read's answer, not in a progress read.
+    await model.open();
+    await _until(() => agents.revealed.isNotEmpty);
+    expect(agents.revealed, ['goose']);
+
+    // Refresh answers with the same done install: nothing is opened twice.
+    await model.fetch();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(agents.revealed, ['goose']);
+  });
+
+  test('a done install reads the registry again', () async {
+    bridge
+      ..reply(
+        'GET',
+        '/api/external-agents/registry',
+        _json(_registry([_agent('goose', 'Goose', version: '1.2.0')])),
+      )
+      ..reply(
+        'POST',
+        '/api/external-agents/registry/install',
+        _json(_install('downloading')),
+      )
+      ..reply(
+        'GET',
+        '/api/external-agents/registry/install',
+        _json(_install('done', agent: 'goose')),
+      );
+
+    await model.open();
+    final shown = model.rows.single;
+    expect(shown.value, 'Install');
+
+    // The install lands, and this machine's registry now holds the row it
+    // made: the sheet reads it again rather than waiting for Refresh.
+    bridge.replyOnce(
+      'GET',
+      '/api/external-agents/registry',
+      _json(
+        _registry([
+          _agent(
+            'goose',
+            'Goose',
+            version: '1.2.0',
+            state: 'installed',
+            installed: '1.2.0',
+            agent: 'goose',
+          ),
+        ]),
+      ),
+    );
+    await model.install(shown);
+    await _until(() => model.rows.single.state == RegistryRowState.installed);
+
+    expect(model.rows.single.value, 'Installed 1.2.0');
+    expect(
+      requests().where((r) => r == 'GET /api/external-agents/registry'),
+      hasLength(2),
+    );
   });
 
   test('going back sends the agent and reads both lists again', () async {

@@ -150,6 +150,15 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  /// Whether the one press labelled [label] can be tapped.
+  bool enabled(WidgetTester tester, String label) =>
+      tester
+          .widget<Btn>(
+            find.ancestor(of: find.text(label), matching: find.byType(Btn)),
+          )
+          .onTap !=
+      null;
+
   testWidgets('the sheet fetches only when asked', (tester) async {
     final transport = _Scripted({
       'GET /api/external-agents/registry': Response(
@@ -166,7 +175,7 @@ void main() {
     final model = await open(transport);
 
     // Reading what this machine has is not fetching: one request, and it is
-    // the cached list (design D1).
+    // the cached list (plan 3: nothing is fetched until a person asks).
     expect(to(transport, 'GET', '/api/external-agents/registry'), hasLength(1));
     expect(
       to(transport, 'POST', '/api/external-agents/registry/fetch'),
@@ -341,6 +350,65 @@ void main() {
       to(transport, 'DELETE', '/api/external-agents/registry/install'),
       hasLength(1),
     );
+  });
+
+  testWidgets('a failed install leaves every other row installable', (
+    tester,
+  ) async {
+    const failure = 'the download is not the one that was confirmed';
+    final transport = _Scripted({
+      'GET /api/external-agents/registry': Response(
+        status: 200,
+        body: jsonEncode(
+          _registry([
+            _agent('gemini', 'Gemini CLI', version: '2026.11.0'),
+            _agent('goose', 'goose', version: '1.3.0'),
+          ]),
+        ),
+      ),
+      'POST /api/external-agents/registry/install': Response(
+        status: 200,
+        body: jsonEncode(_installProgress('downloading')),
+      ),
+      'GET /api/external-agents/registry/install': Response(
+        status: 200,
+        body: jsonEncode(_installProgress('failed', error: failure)),
+      ),
+    });
+    final model = await open(transport);
+    await pump(tester, sheet(model));
+
+    await tapAt(tester, find.text('Gemini CLI'));
+    await tapAt(tester, find.text('Install Gemini CLI 2026.11.0'));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+
+    // The failure is drawn, and the row that failed may be installed again
+    // beside it: an install that ended blocks nothing.
+    expect(find.text(failure), findsOneWidget);
+    expect(enabled(tester, 'Install Gemini CLI 2026.11.0'), isTrue);
+    await tapAt(tester, find.text('Install Gemini CLI 2026.11.0'));
+    expect(
+      to(transport, 'POST', '/api/external-agents/registry/install'),
+      hasLength(2),
+    );
+
+    // And another agent's press is enabled and sends, rather than the sheet
+    // dying with the failed install.
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    await tapAt(tester, find.text('Back to the list'));
+    await tapAt(tester, row('goose'));
+    expect(enabled(tester, 'Install goose 1.3.0'), isTrue);
+    await tapAt(tester, find.text('Install goose 1.3.0'));
+
+    final installs = to(
+      transport,
+      'POST',
+      '/api/external-agents/registry/install',
+    );
+    expect(installs, hasLength(3));
+    expect((installs.last.body! as dynamic).id, 'goose');
   });
 
   testWidgets('each row state says its own words', (tester) async {

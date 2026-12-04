@@ -11,7 +11,7 @@ import '../kit/kit.dart';
 /// Nothing here fetches by itself. Opening reads what this machine already has,
 /// so a person may read the list without a request leaving the machine, and
 /// `Show the registry` and `Refresh` are the two presses that ask for a new one
-/// (design D1).
+/// (plan 3: nothing is fetched until a person asks).
 Future<void> showAgentRegistrySheet(
   BuildContext context, {
   required AgentRegistryModel model,
@@ -266,7 +266,10 @@ class _AgentRegistrySheetState extends State<AgentRegistrySheet> {
   Widget _detail(BuildContext context, RegistryRow row) {
     final e = Ember.of(context);
     final own = _trackedOf(row);
-    final elsewhere = own == null && (_model.installing || _tracked() != null);
+    // Only an install that is still running blocks another: one that failed
+    // has ended, and every row — its own included — may be installed again.
+    final elsewhere =
+        own == null && (_model.installing || (_tracked()?.running ?? false));
     final label = _installLabel(row);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -284,7 +287,9 @@ class _AgentRegistrySheetState extends State<AgentRegistrySheet> {
           const SizedBox(height: Space.s16),
           _install(context, own),
         ],
-        if (label != null && own == null) ...[
+        // A failed install keeps its own press: the failure is what the person
+        // reads, and installing again is what they do about it.
+        if (label != null && (own == null || own.failed)) ...[
           const SizedBox(height: Space.s16),
           Align(
             alignment: Alignment.centerLeft,

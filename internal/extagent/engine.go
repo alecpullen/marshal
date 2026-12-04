@@ -1,0 +1,794 @@
+package extagent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"marshal/internal/acp/service"
+	"marshal/internal/acpclient/rpc"
+	"marshal/internal/acpwire"
+	"marshal/internal/app/config"
+	"marshal/internal/app/session"
+	"marshal/internal/db"
+	"marshal/internal/interaction"
+)
+
+// Store keeps the session's binding. *db.DB, bound to one session, satisfies
+// it.
+type Store interface {
+	Load() (db.ExternalAgentSession, bool, error)
+	Save(db.ExternalAgentSession) error
+}
+
+// Deps is what an engine is built from.
+type Deps struct {
+	Name    string
+	State   *session.State
+	Resolve func() (config.ExternalAgentConfig, error) // read at each process start
+	Store   Store
+	Dial    Dial
+	Now     func() time.Time
+	Logger  *slog.Logger
+	// Allowed reports whether external agents may run in this project (D5). An
+	// error refuses the turn.
+	Allowed func() (bool, error)
+	// Snapshot captures the workspace at a turn's start; nil captures nothing.
+	Snapshot func(ctx context.Context)
+}
+
+// Option changes what New builds beyond its Deps.
+type Option func(*Engine)
+
+// WithCancelBound changes how long a cancelled turn waits for the agent's own
+// answer before its program is closed. It exists for tests, whose bound has to
+// be short; an ordinary session uses the default.
+func WithCancelBound(d time.Duration) Option {
+	return func(e *Engine) {
+		if d > 0 {
+			e.cancelBound = d
+		}
+	}
+}
+
+// Errors, wrapped by what Run returns.
+var (
+	ErrNotAllowed   = errors.New("external agent: not allowed in this project")
+	ErrUnconfigured = errors.New("external agent: not configured")
+	ErrMode         = errors.New("external agent: mode not available")
+	ErrUncertain    = errors.New("external agent: the turn's outcome is unknown")
+)
+
+// ErrProgram (process.go) and ErrSignIn (conn.go) are the other two errors Run
+// answers with.
+
+// errClosed refuses a Run on an engine that has been closed.
+var errClosed = errors.New("external agent: this engine is closed")
+
+// defaultCancelBound is how long a cancelled turn waits for the agent's own
+// answer before the program is closed. An agent that answers session/cancel by
+// ending its turn is not killed for taking a while; one that ignores it is.
+const defaultCancelBound = 10 * time.Second
+
+// refusal is a sentence the user reads, which errors.Is matches to cause.
+type refusal struct {
+	message string
+	cause   error
+}
+
+// Error is the sentence.
+func (r *refusal) Error() string { return r.message }
+
+// Unwrap makes errors.Is answer cause.
+func (r *refusal) Unwrap() error { return r.cause }
+
+// Engine runs a session's turns on an external agent. It satisfies
+// service.Runner. One turn runs at a time, which the session's run slot already
+// guarantees.
+type Engine struct {
+	deps Deps
+	now  func() time.Time
+	log  *slog.Logger
+
+	// cancelBound is how long a cancelled turn waits for the agent's own
+	// answer before its program is closed.
+	cancelBound time.Duration
+
+	// permits answers the agent's own requests. It is built once: it carries
+	// the session's policy, not one turn's.
+	permits *permits
+
+	// mu guards the connection state Close and the connection's handlers share
+	// with the run goroutine: the connection itself, the transcript receiving a
+	// turn's updates, and the mode bookkeeping.
+	mu         sync.Mutex
+	closed     bool
+	conn       *conn
+	stderr     func() string
+	sessionID  string
+	root       string
+	key        processKey
+	modes      modeSet
+	modesKnown bool
+	tr         *transcript
+	agentMode  string
+
+	// The binding is what the Store holds, as this engine last read or wrote
+	// it. The run goroutine alone touches it, as it does the config the running
+	// process was started from and the title the agent is named by.
+	binding db.ExternalAgentSession
+	cfg     config.ExternalAgentConfig
+	title   string
+}
+
+// Engine runs one turn per call; the assertion keeps service.Runner satisfied.
+var _ service.Runner = (*Engine)(nil)
+
+// New builds an engine.
+func New(d Deps, opts ...Option) *Engine {
+	now := d.Now
+	if now == nil {
+		now = time.Now
+	}
+	logger := d.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	e := &Engine{
+		deps:        d,
+		now:         now,
+		log:         logger,
+		cancelBound: defaultCancelBound,
+	}
+	for _, opt := range opts {
+		opt(e)
+	}
+	e.permits = newPermits(d.State, now, func(toolCallID string) (toolCall, bool) {
+		tr := e.transcript()
+		if tr == nil {
+			return toolCall{}, false
+		}
+		return tr.known(toolCallID)
+	})
+	return e
+}
+
+// Run runs one turn, then one more for each text queued while it ran.
+func (e *Engine) Run(ctx context.Context, goal string) error {
+	if err := e.open(); err != nil {
+		return err
+	}
+	if err := e.allowed(); err != nil {
+		return err
+	}
+
+	// The message a turn opens with is the runner's to write, as it is for
+	// Marshal's own runner.
+	e.deps.State.AddMessage(session.RoleUser, goal, session.ContentTypePlain)
+	e.deps.State.IncrementTurnIndex()
+	if e.deps.Snapshot != nil {
+		e.deps.Snapshot(ctx)
+	}
+
+	if err := e.ensure(ctx); err != nil {
+		return err
+	}
+
+	text := goal
+	var queued []string
+	for {
+		outcome, err := e.turn(ctx, text)
+		if err != nil {
+			// Text drained for a turn that was then cancelled or lost stays
+			// queued, so a turn that did not end normally never swallows what
+			// the user typed.
+			for _, rest := range queued {
+				e.deps.State.PushSteering(rest)
+			}
+			return err
+		}
+		if outcome != turnEnded {
+			return nil
+		}
+		if len(queued) == 0 {
+			queued = e.deps.State.DrainSteering()
+			if len(queued) == 0 {
+				return nil
+			}
+		}
+		text = queued[0]
+		queued = queued[1:]
+		e.deps.State.AddMessage(session.RoleUser, text, session.ContentTypePlain)
+	}
+}
+
+// Close ends the agent's process, if there is one. It is safe to call twice.
+func (e *Engine) Close() error {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return nil
+	}
+	e.closed = true
+	c := e.conn
+	e.conn = nil
+	e.sessionID = ""
+	e.stderr = nil
+	e.tr = nil
+	e.mu.Unlock()
+
+	if c != nil {
+		return c.close()
+	}
+	return nil
+}
+
+// open refuses a run on a closed engine.
+func (e *Engine) open() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return errClosed
+	}
+	return nil
+}
+
+// allowed refuses a project external agents may not run in, before anything is
+// written or started.
+func (e *Engine) allowed() error {
+	// The title names the agent in the refusal, and it is the config's to give:
+	// a project that cannot be allowed is still refused when the config cannot
+	// be read, by the name it was configured under.
+	title := e.deps.Name
+	if cfg, err := e.deps.Resolve(); err == nil {
+		title = cfg.Title(e.deps.Name)
+	}
+	permitted := false
+	if e.deps.Allowed != nil {
+		ok, err := e.deps.Allowed()
+		permitted = err == nil && ok
+	}
+	if permitted {
+		return nil
+	}
+	return &refusal{
+		message: fmt.Sprintf("%s may not run in this project yet. Allow it with: marshal agents allow %s",
+			title, e.deps.State.Workspace().ProjectRoot),
+		cause: ErrNotAllowed,
+	}
+}
+
+// ensure makes a live connection and a session on it, keeping the one it has
+// when nothing about the process or the conversation changed.
+func (e *Engine) ensure(ctx context.Context) error {
+	cfg, err := e.deps.Resolve()
+	if err != nil {
+		return &refusal{message: err.Error(), cause: ErrUnconfigured}
+	}
+	title := cfg.Title(e.deps.Name)
+
+	binding, ok, err := e.load()
+	if err != nil {
+		return err
+	}
+	if !ok {
+		binding.Agent = e.deps.Name
+	}
+	if binding.Agent == "" {
+		binding.Agent = e.deps.Name
+	}
+	if binding.Title == "" {
+		binding.Title = title
+	}
+
+	// Rewind: the branch no longer holds the message the agent last wrote, so
+	// the user rewound past what the agent knows. The stored session id is
+	// dropped before anything else, so the next conversation cannot read the
+	// new branch as the old one.
+	hadSession := binding.SessionID != ""
+	if binding.LastMessageID != 0 && !e.hasMessage(binding.LastMessageID) {
+		e.log.Debug("external agent: the branch was rewound past the agent's session", "agent", e.deps.Name)
+		binding.SessionID = ""
+		binding.LastMessageID = 0
+		if err := e.saveBinding(binding); err != nil {
+			return err
+		}
+	}
+
+	key := keyOf(e.deps.Name, cfg)
+	root := e.deps.State.Workspace().ActiveRoot
+	if root == "" {
+		root = e.deps.State.WorkingDir
+	}
+
+	e.mu.Lock()
+	live := e.conn != nil && e.sessionID != "" && e.sessionID == binding.SessionID &&
+		e.root == root && e.key.same(key)
+	e.mu.Unlock()
+
+	e.cfg = cfg
+	e.title = title
+	e.binding = binding
+	if live {
+		return nil
+	}
+
+	// Anything else is a new process: the root changed (a session that entered
+	// or left a worktree), the rewind rule applied, or Resolve answered a
+	// different command, arguments or environment.
+	e.closeConn()
+
+	// The program's own path is resolved before the process that needs it is
+	// started, and its absence is returned before Dial.
+	spec, err := key.spec(title, cfg)
+	if err != nil {
+		return err
+	}
+	transport, stderr, err := e.deps.Dial(ctx, spec, root)
+	if err != nil {
+		return err
+	}
+	c := newConn(transport, title, e.handlers())
+
+	init, err := c.initialize(ctx)
+	if err != nil {
+		_ = c.close()
+		return err
+	}
+
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		_ = c.close()
+		return errClosed
+	}
+	e.conn = c
+	e.stderr = stderr
+	e.key = key
+	e.root = root
+	e.sessionID = ""
+	e.modes = modeSet{}
+	e.modesKnown = false
+	e.mu.Unlock()
+
+	// The agent's own session: the stored one when it can load it, and a new
+	// one otherwise.
+	sessionID := ""
+	loaded := false
+	if binding.SessionID != "" && init.AgentCapabilities.LoadSession {
+		if err := c.loadSession(ctx, binding.SessionID, root); err != nil {
+			e.log.Debug("external agent: the agent could not load its session; starting one",
+				"agent", e.deps.Name, "error", err)
+		} else {
+			sessionID = binding.SessionID
+			loaded = true
+		}
+	}
+	if sessionID == "" {
+		result, err := c.newSession(ctx, root)
+		if err != nil {
+			e.closeConn()
+			return err
+		}
+		sessionID = result.SessionID
+		set := modesOf(result)
+		e.mu.Lock()
+		e.modes = set
+		e.modesKnown = true
+		e.mu.Unlock()
+		if hadSession {
+			e.notice(fmt.Sprintf("%s starts a new conversation here and does not remember what came before.", title))
+		}
+	}
+
+	e.mu.Lock()
+	e.sessionID = sessionID
+	e.mu.Unlock()
+	e.binding.SessionID = sessionID
+	if !loaded {
+		e.binding.LastMessageID = 0
+	}
+
+	// The binding is saved as soon as a session id is known, before the prompt:
+	// a restart after this point resumes the agent's own session.
+	return e.saveBinding(e.binding)
+}
+
+// processKey is what a running process was started as: the command, its
+// arguments, the whole environment, and the program entry the engine added. A
+// Resolve that answers the same key keeps the process.
+type processKey struct {
+	name       string
+	command    string
+	args       []string
+	env        []string
+	program    string
+	programEnv string
+}
+
+// keyOf is the key of the process cfg would start. The program's own path is
+// not resolved here: a live process is not failed by a program that has since
+// gone missing, and ResolveProgram runs only when a process is actually started.
+func keyOf(name string, cfg config.ExternalAgentConfig) processKey {
+	return processKey{
+		name:       name,
+		command:    cfg.Command,
+		args:       cfg.Args,
+		env:        Environment(cfg, os.LookupEnv),
+		program:    cfg.Program,
+		programEnv: cfg.ProgramEnv,
+	}
+}
+
+// same reports whether two keys would start the same process.
+func (k processKey) same(other processKey) bool {
+	return k.name == other.name && k.command == other.command &&
+		k.program == other.program && k.programEnv == other.programEnv &&
+		slices.Equal(k.args, other.args) && slices.Equal(k.env, other.env)
+}
+
+// spec is the Spec to dial: the key's command and environment, with the
+// program's own path added last, from ResolveProgram.
+func (k processKey) spec(title string, cfg config.ExternalAgentConfig) (Spec, error) {
+	env := slices.Clone(k.env)
+	if k.program != "" {
+		path, err := ResolveProgram(cfg, title)
+		if err != nil {
+			return Spec{}, err
+		}
+		env = append(env, k.programEnv+"="+path)
+	}
+	return Spec{Name: k.name, Title: title, Command: k.command, Args: k.args, Env: env}, nil
+}
+
+// load reads the session's binding when there is a store to read it from.
+func (e *Engine) load() (db.ExternalAgentSession, bool, error) {
+	if e.deps.Store == nil {
+		return db.ExternalAgentSession{}, false, nil
+	}
+	return e.deps.Store.Load()
+}
+
+// saveBinding writes the binding when there is a store to write it to.
+func (e *Engine) saveBinding(binding db.ExternalAgentSession) error {
+	if e.deps.Store == nil {
+		return nil
+	}
+	return e.deps.Store.Save(binding)
+}
+
+// hasMessage reports whether the session's branch holds the message with that
+// database id.
+func (e *Engine) hasMessage(dbID int64) bool {
+	for _, message := range e.deps.State.Messages() {
+		if message.DBID == dbID {
+			return true
+		}
+	}
+	return false
+}
+
+// turn runs one prompt: the mode, the prompt itself, and what became of it.
+func (e *Engine) turn(ctx context.Context, text string) (turnOutcome, error) {
+	tr := newTranscript(e.deps.State, e.title, e.now)
+	e.setTranscript(tr)
+
+	if err := e.applyMode(ctx); err != nil {
+		e.setTranscript(nil)
+		e.deps.State.SetActivity(session.Activity{Kind: session.ActivityIdle})
+		return turnEnded, err
+	}
+
+	outcome, notice, err := e.prompt(ctx, text)
+	e.setTranscript(nil)
+	if mode := tr.agentMode(); mode != "" {
+		e.mu.Lock()
+		e.agentMode = mode
+		e.mu.Unlock()
+	}
+	tr.finish(outcome)
+	if notice != "" {
+		e.notice(notice)
+	}
+	if saveErr := e.saveBinding(e.bindingWith(e.lastMessageID())); saveErr != nil && err == nil {
+		err = saveErr
+	}
+	e.deps.State.SetActivity(session.Activity{Kind: session.ActivityIdle})
+	return outcome, err
+}
+
+// applyMode makes the agent's mode the session's, before the prompt.
+func (e *Engine) applyMode(ctx context.Context) error {
+	e.mu.Lock()
+	c, id, set, known, tr := e.conn, e.sessionID, e.modes, e.modesKnown, e.tr
+	agentMode := e.agentMode
+	e.mu.Unlock()
+	if c == nil || id == "" || tr == nil {
+		return errClosed
+	}
+
+	asking := e.deps.State.InteractionState().Mode == interaction.ModeAsk
+	want := e.cfg.ActMode
+	if asking {
+		want = e.cfg.AskMode
+	}
+	if want == "" {
+		if asking {
+			return &refusal{
+				message: fmt.Sprintf("%s has no mode set for asking first. Set one, or switch to Act.", e.title),
+				cause:   ErrMode,
+			}
+		}
+		// Act with no mode of its own sets nothing.
+		return nil
+	}
+
+	if known && !offers(set, want) {
+		return &refusal{
+			message: fmt.Sprintf("%s has no mode %q (it offers %s)", e.title, want, offerList(set)),
+			cause:   ErrMode,
+		}
+	}
+	if !known {
+		// A session the agent loaded is not one it opened: session/load's answer
+		// carries no mode set here, so there is nothing to compare against and
+		// nothing is set. The agent's session keeps the mode it was left in.
+		return nil
+	}
+
+	// The agent's own change, when it reported one, is where the session
+	// actually is now.
+	current := set.Current
+	if agentMode != "" {
+		current = agentMode
+	}
+	if current == want {
+		return nil
+	}
+
+	tr.expectMode(want)
+	if err := c.setMode(ctx, id, set, want); err != nil {
+		if errors.Is(err, ErrSignIn) {
+			return err
+		}
+		return &refusal{
+			message: fmt.Sprintf("%s could not change to mode %q: %v", e.title, want, err),
+			cause:   ErrMode,
+		}
+	}
+
+	set.Current = want
+	e.mu.Lock()
+	e.modes = set
+	e.agentMode = ""
+	e.mu.Unlock()
+	return nil
+}
+
+// prompt sends one text block and answers how the turn ended, plus the system
+// message the ending calls for.
+func (e *Engine) prompt(ctx context.Context, text string) (turnOutcome, string, error) {
+	e.mu.Lock()
+	c, id, stderr := e.conn, e.sessionID, e.stderr
+	e.mu.Unlock()
+	if c == nil || id == "" {
+		return turnLost, "", errClosed
+	}
+
+	// The prompt's own context is the engine's: a cancelled turn still has to
+	// hear the agent's answer to session/cancel before it is finished.
+	callCtx, stopCall := context.WithCancel(context.Background())
+	defer stopCall()
+
+	type answer struct {
+		stop string
+		err  error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		stop, err := c.prompt(callCtx, id, text)
+		answered <- answer{stop: stop, err: err}
+	}()
+
+	select {
+	case got := <-answered:
+		return e.endOfTurn(got.stop, got.err, stderr)
+	case <-ctx.Done():
+		c.cancel(id)
+		timer := time.NewTimer(e.cancelBound)
+		select {
+		case <-answered:
+			// The agent answered the cancel; the turn is cancelled with it.
+		case <-timer.C:
+			// An agent that ignores a cancel is closed, and the next turn
+			// starts another.
+			e.log.Debug("external agent: the agent did not answer a cancel; closing it", "agent", e.deps.Name)
+			e.closeConn()
+		}
+		timer.Stop()
+		return turnCancelled, "", ctx.Err()
+	}
+}
+
+// endOfTurn reads the answer to a prompt that was not cancelled.
+func (e *Engine) endOfTurn(stop string, err error, stderr func() string) (turnOutcome, string, error) {
+	if err != nil {
+		return e.lostTurn(err, stderr)
+	}
+	switch stop {
+	case "end_turn", "":
+		return turnEnded, "", nil
+	case "cancelled":
+		// The agent cancelled the turn itself: nothing was lost.
+		return turnCancelled, "", nil
+	case "max_tokens", "max_turn_requests", "refusal":
+		return turnEnded, fmt.Sprintf("%s stopped this turn early: %s.", e.title, stopReasonText(stop)), nil
+	}
+	return turnEnded, "", nil
+}
+
+// lostTurn is a turn that did not end: either the agent answered with an error
+// (it is a failed turn, in the agent's own words) or the connection ended (the
+// turn's outcome is unknown).
+func (e *Engine) lostTurn(err error, stderr func() string) (turnOutcome, string, error) {
+	if errors.Is(err, ErrSignIn) {
+		return turnLost, "", err
+	}
+	var coded *rpc.Error
+	var wired *acpwire.Error
+	if errors.As(err, &coded) || errors.As(err, &wired) {
+		// The agent answered, so the turn is lost but not uncertain.
+		return turnLost, "", err
+	}
+
+	// The connection ended: Marshal cannot say what the turn did, and it is
+	// never sent again.
+	e.closeConn()
+	notice := fmt.Sprintf("%s stopped before answering. Its last turn may have changed files, and was not sent again.", e.title)
+	detail := fmt.Sprintf("%s stopped before answering.", e.title)
+	if line := lastStderrLine(stderr); line != "" {
+		detail = fmt.Sprintf("%s stopped before answering: %s", e.title, line)
+	}
+	return turnLost, notice, &refusal{message: detail, cause: ErrUncertain}
+}
+
+// stopReasonText is what a stop reason that is not an error says in words.
+func stopReasonText(reason string) string {
+	switch reason {
+	case "max_tokens":
+		return "it reached its token limit"
+	case "max_turn_requests":
+		return "it reached its limit on requests for this turn"
+	case "refusal":
+		return "it refused the request"
+	}
+	return reason
+}
+
+// lastStderrLine is the last line a program wrote to its standard error.
+func lastStderrLine(stderr func() string) string {
+	if stderr == nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSpace(stderr()), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(lines[i]); line != "" {
+			return line
+		}
+	}
+	return ""
+}
+
+// offers reports whether a mode set holds that mode.
+func offers(set modeSet, mode string) bool {
+	for _, offered := range set.Modes {
+		if offered.ID == mode {
+			return true
+		}
+	}
+	return false
+}
+
+// offerList is the modes a set holds, for a refusal that names them.
+func offerList(set modeSet) string {
+	if len(set.Modes) == 0 {
+		return "none"
+	}
+	ids := make([]string, 0, len(set.Modes))
+	for _, offered := range set.Modes {
+		ids = append(ids, offered.ID)
+	}
+	return strings.Join(ids, ", ")
+}
+
+// handlers are what a connection hands what the agent starts.
+func (e *Engine) handlers() connHandlers {
+	return connHandlers{
+		Update: func(update map[string]any) {
+			tr := e.transcript()
+			if tr == nil {
+				// An update outside a turn is not this engine's to show.
+				return
+			}
+			raw, err := json.Marshal(update)
+			if err != nil {
+				return
+			}
+			tr.update(raw)
+		},
+		Request: e.request,
+	}
+}
+
+// request answers the agent's own requests from the session's policy and its
+// user.
+func (e *Engine) request(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	switch method {
+	case methodRequestPermission:
+		return e.permits.permission(ctx, params)
+	case methodElicitationCreate:
+		return e.permits.elicitation(ctx, params)
+	}
+	return nil, rpc.Errorf(-32601, "method not found: %s", method)
+}
+
+// setTranscript makes tr the writer the connection's updates reach, and nil
+// between turns.
+func (e *Engine) setTranscript(tr *transcript) {
+	e.mu.Lock()
+	e.tr = tr
+	e.mu.Unlock()
+}
+
+// transcript is the writer a turn's updates reach, nil between turns.
+func (e *Engine) transcript() *transcript {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.tr
+}
+
+// closeConn closes the connection and forgets its session, keeping the binding
+// the store holds so the next turn can come back to it.
+func (e *Engine) closeConn() {
+	e.mu.Lock()
+	c := e.conn
+	e.conn = nil
+	e.sessionID = ""
+	e.stderr = nil
+	e.tr = nil
+	e.mu.Unlock()
+	if c != nil {
+		_ = c.close()
+	}
+}
+
+// notice writes a system message into the session.
+func (e *Engine) notice(text string) {
+	e.deps.State.AddMessage(session.RoleSystem, text, session.ContentTypePlain)
+}
+
+// bindingWith is the binding as it is saved, with the newest message the
+// engine wrote.
+func (e *Engine) bindingWith(lastMessageID int64) db.ExternalAgentSession {
+	binding := e.binding
+	binding.Agent = e.deps.Name
+	binding.Title = e.title
+	binding.LastMessageID = lastMessageID
+	return binding
+}
+
+// lastMessageID is the database id of the newest message in the session.
+func (e *Engine) lastMessageID() int64 {
+	messages := e.deps.State.Messages()
+	if len(messages) == 0 {
+		return 0
+	}
+	return messages[len(messages)-1].DBID
+}

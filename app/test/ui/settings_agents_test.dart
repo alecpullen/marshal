@@ -194,7 +194,9 @@ void main() {
       'GET /api/external-agents': Response(
         status: 200,
         body: jsonEncode(
-          _answer(detected: [_detected('codex', 'Codex', command: 'codex-acp')]),
+          _answer(
+            detected: [_detected('codex', 'Codex', command: 'codex-acp')],
+          ),
         ),
       ),
       'PUT /api/external-agents': const Response(status: 200, body: ''),
@@ -208,8 +210,7 @@ void main() {
 
     final puts = [
       for (final request in transport.requests)
-        if (request.method == 'PUT' &&
-            request.path == '/api/external-agents')
+        if (request.method == 'PUT' && request.path == '/api/external-agents')
           request,
     ];
     expect(puts, hasLength(1));
@@ -244,8 +245,7 @@ void main() {
 
     final puts = [
       for (final request in transport.requests)
-        if (request.method == 'PUT' &&
-            request.path == '/api/external-agents')
+        if (request.method == 'PUT' && request.path == '/api/external-agents')
           request,
     ];
     expect(puts, hasLength(1));
@@ -278,9 +278,7 @@ void main() {
       'GET /api/external-agents': Response(
         status: 200,
         body: jsonEncode(
-          _answer(
-            agents: {'alpha': _agent('Agent Alpha', askMode: 'plan')},
-          ),
+          _answer(agents: {'alpha': _agent('Agent Alpha', askMode: 'plan')}),
         ),
       ),
       'POST /api/external-agents/probe': Response(
@@ -317,26 +315,18 @@ void main() {
       'GET /api/external-agents': Response(
         status: 200,
         body: jsonEncode(
-          _answer(
-            agents: {'claude': _agent('Claude Agent', signIn: 'claude')},
-          ),
+          _answer(agents: {'claude': _agent('Claude Agent', signIn: 'claude')}),
         ),
       ),
       'POST /api/external-agents/probe': Response(
         status: 200,
         body: jsonEncode(
-          _probe(
-            needsSignIn: true,
-            error: 'Run claude and sign in first.',
-          ),
+          _probe(needsSignIn: true, error: 'Run claude and sign in first.'),
         ),
       ),
     });
     final model = await read(transport);
-    await pump(
-      tester,
-      AgentsSection(model: model, machine: 'studio'),
-    );
+    await pump(tester, AgentsSection(model: model, machine: 'studio'));
 
     await tapAt(tester, find.text('Claude Agent'));
     await tapAt(tester, find.text('Test'));
@@ -423,7 +413,10 @@ void main() {
     expect(find.text('Set'), findsOneWidget);
     await tapAt(tester, keyRow('GEMINI_API_KEY'));
     expect(
-      tester.widget<EditableText>(inputOf('New value for GEMINI_API_KEY')).controller.text,
+      tester
+          .widget<EditableText>(inputOf('New value for GEMINI_API_KEY'))
+          .controller
+          .text,
       isEmpty,
     );
   });
@@ -464,9 +457,7 @@ void main() {
     final transport = _Scripted({
       'GET /api/external-agents': Response(
         status: 200,
-        body: jsonEncode(
-          _answer(agents: {'alpha': _agent('Agent Alpha')}),
-        ),
+        body: jsonEncode(_answer(agents: {'alpha': _agent('Agent Alpha')})),
       ),
       'PUT /api/external-agents': const Response(status: 200, body: ''),
     });
@@ -504,7 +495,10 @@ void main() {
         status: 200,
         body: jsonEncode(_answer(projects: ['/home/u/marshal'])),
       ),
-      'PUT /api/external-agents/projects': const Response(status: 200, body: ''),
+      'PUT /api/external-agents/projects': const Response(
+        status: 200,
+        body: '',
+      ),
     });
     final model = await read(transport);
     await pump(tester, AgentsSection(model: model));
@@ -575,9 +569,7 @@ void main() {
       'GET /api/external-agents': Response(
         status: 200,
         body: jsonEncode(
-          _answer(
-            agents: {'goose': _agent('Goose', version: '1.2.0')},
-          ),
+          _answer(agents: {'goose': _agent('Goose', version: '1.2.0')}),
         ),
       ),
     });
@@ -594,9 +586,7 @@ void main() {
       'GET /api/external-agents': Response(
         status: 200,
         body: jsonEncode(
-          _answer(
-            agents: {'goose': _agent('Goose', version: '1.2.0')},
-          ),
+          _answer(agents: {'goose': _agent('Goose', version: '1.2.0')}),
         ),
       ),
       // The registry's read rows are the only thing that knows the version
@@ -643,8 +633,7 @@ void main() {
     expect(
       transport.requests.where(
         (request) =>
-            request.method == 'GET' &&
-            request.path == '/api/external-agents',
+            request.method == 'GET' && request.path == '/api/external-agents',
       ),
       hasLength(greaterThan(1)),
     );
@@ -656,9 +645,7 @@ void main() {
         status: 200,
         body: jsonEncode(
           _answer(
-            agents: {
-              'goose': _agent('Goose', version: '1.2.0', changed: true),
-            },
+            agents: {'goose': _agent('Goose', version: '1.2.0', changed: true)},
           ),
         ),
       ),
@@ -684,9 +671,7 @@ void main() {
       'GET /api/external-agents': Response(
         status: 200,
         body: jsonEncode(
-          _answer(
-            agents: {'goose': _agent('Goose', version: '1.2.0')},
-          ),
+          _answer(agents: {'goose': _agent('Goose', version: '1.2.0')}),
         ),
       ),
       'PUT /api/external-agents': const Response(status: 200, body: ''),

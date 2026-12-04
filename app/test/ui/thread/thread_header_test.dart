@@ -93,7 +93,9 @@ void main() {
     );
 
     expect(
-      find.text('marshal  ›  Agent  ·  Claude Agent  ·  feat/x  ·  worktree  ·  local'),
+      find.text(
+        'marshal  ›  Agent  ·  Claude Agent  ·  feat/x  ·  worktree  ·  local',
+      ),
       findsOneWidget,
     );
   });

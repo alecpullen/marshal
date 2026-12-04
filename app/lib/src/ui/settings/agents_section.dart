@@ -94,8 +94,12 @@ class AgentsSection extends StatelessWidget {
           AgentRowKind.project => () => _show(context, row),
         },
       ),
-      detail: (context, row) =>
-          _AgentDetail(model: model, row: row, machine: machine, registry: registry),
+      detail: (context, row) => _AgentDetail(
+        model: model,
+        row: row,
+        machine: machine,
+        registry: registry,
+      ),
     );
   }
 
@@ -114,8 +118,12 @@ class AgentsSection extends StatelessWidget {
     item: row,
     title: row.title,
     readOnly: true,
-    detail: (context, row) =>
-        _AgentDetail(model: model, row: row, machine: machine, registry: registry),
+    detail: (context, row) => _AgentDetail(
+      model: model,
+      row: row,
+      machine: machine,
+      registry: registry,
+    ),
   );
 
   /// Opens a found agent as what the catalog knows it to be, unsaved, with

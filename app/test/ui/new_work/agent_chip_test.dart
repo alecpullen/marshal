@@ -20,7 +20,7 @@ const _project = ProjectStatus(
 final _notAllowed = BridgeFailure(
   409,
   '{"error":"Claude Agent may not run in /home/u/marshal yet.",'
-      '"code":"agent_not_allowed"}',
+  '"code":"agent_not_allowed"}',
 );
 
 ExternalAgent _claude() =>

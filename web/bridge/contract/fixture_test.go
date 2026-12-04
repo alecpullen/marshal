@@ -59,8 +59,24 @@ var fixtureFiles = []string{
 // neither this map nor a fixture goes unnoticed; see the implementation
 // record in docs/studio-flutter/f1-client.md.
 var fixtureTypes = map[string]reflect.Type{
-	// hostlist.json — the hosts this daemon keeps a tunnel to (one-daemon D10).
-	"HostList": reflect.TypeOf(HostList{}),
+	// hostlist.json — the hosts this daemon keeps a tunnel to (one-daemon D10),
+	// the instances behind them, and the work references that name one
+	// (federation plan 4, task 1).
+	"HostList":       reflect.TypeOf(HostList{}),
+	"DaemonInfo":     reflect.TypeOf(DaemonInfo{}),
+	"DaemonRecovery": reflect.TypeOf(DaemonRecovery{}),
+	"HostInstance":   reflect.TypeOf(HostInstance{}),
+	"HostIdentity":   reflect.TypeOf(HostIdentity("")),
+	"HostRebind":     reflect.TypeOf(HostRebind{}),
+	// A host's failure, in the operator's terms (plan 2.2), and what preview
+	// links this daemon can issue for the caller that asked.
+	"HostProblem":       reflect.TypeOf(HostProblem{}),
+	"HostProblemKind":   reflect.TypeOf(HostProblemKind("")),
+	"PreviewCapability": reflect.TypeOf(PreviewCapability{}),
+	"WorkRef":           reflect.TypeOf(WorkRef{}),
+	"WorkKind":          reflect.TypeOf(WorkKind("")),
+	"WorkTarget":        reflect.TypeOf(WorkTarget{}),
+	"WorkTargetState":   reflect.TypeOf(WorkTargetState("")),
 	// files.go — the read-only file browser.
 	"FileContent": reflect.TypeOf(FileContent{}),
 	"FileEntry":   reflect.TypeOf(FileEntry{}),
@@ -91,18 +107,24 @@ var fixtureTypes = map[string]reflect.Type{
 	"ReviewComment":        reflect.TypeOf(ReviewComment{}),
 	"ReviewCommentRequest": reflect.TypeOf(ReviewCommentRequest{}),
 	// terminal.go — a shell in the agent's workspace.
-	"TerminalChunk":       reflect.TypeOf(TerminalChunk{}),
-	"TerminalInput":       reflect.TypeOf(TerminalInput{}),
-	"TerminalOpened":      reflect.TypeOf(TerminalOpened{}),
-	"TerminalResize":      reflect.TypeOf(TerminalResize{}),
-	"AccessState":         reflect.TypeOf(AccessState{}),
-	"AgentState":          reflect.TypeOf(AgentState("")),
-	"AgentStatus":         reflect.TypeOf(AgentStatus{}),
-	"AgentWorkspace":      reflect.TypeOf(AgentWorkspace{}),
-	"GateOverride":        reflect.TypeOf(GateOverride{}),
-	"PendingKind":         reflect.TypeOf(PendingKind("")),
-	"PendingRequest":      reflect.TypeOf(PendingRequest{}),
-	"WorkspaceSource":     reflect.TypeOf(WorkspaceSource("")),
+	"TerminalChunk":   reflect.TypeOf(TerminalChunk{}),
+	"TerminalInput":   reflect.TypeOf(TerminalInput{}),
+	"TerminalOpened":  reflect.TypeOf(TerminalOpened{}),
+	"TerminalResize":  reflect.TypeOf(TerminalResize{}),
+	"AccessState":     reflect.TypeOf(AccessState{}),
+	"AgentState":      reflect.TypeOf(AgentState("")),
+	"AgentStatus":     reflect.TypeOf(AgentStatus{}),
+	"AgentWorkspace":  reflect.TypeOf(AgentWorkspace{}),
+	"GateOverride":    reflect.TypeOf(GateOverride{}),
+	"PendingKind":     reflect.TypeOf(PendingKind("")),
+	"PendingRequest":  reflect.TypeOf(PendingRequest{}),
+	"WorkspaceSource": reflect.TypeOf(WorkspaceSource("")),
+	// agents.json — where a retained agent stands in the daemon's start-up
+	// recovery, and what survived (plan 1.3).
+	"AgentRecovery":       reflect.TypeOf(AgentRecovery{}),
+	"RecoveryAction":      reflect.TypeOf(RecoveryAction("")),
+	"RecoveryState":       reflect.TypeOf(RecoveryState("")),
+	"TurnState":           reflect.TypeOf(TurnState("")),
 	"Answer":              reflect.TypeOf(Answer{}),
 	"Answers":             reflect.TypeOf(Answers{}),
 	"Decision":            reflect.TypeOf(Decision{}),
@@ -294,7 +316,10 @@ var fixtureTypes = map[string]reflect.Type{
 	"UsageTotals": reflect.TypeOf(UsageTotals{}),
 	// notifications.go — where Marshal reaches the user.
 	"NotifyConfig":     reflect.TypeOf(NotifyConfig{}),
+	"NotifyEvent":      reflect.TypeOf(NotifyEvent("")),
 	"NotifyTestResult": reflect.TypeOf(NotifyTestResult{}),
+	"NotifyTestState":  reflect.TypeOf(NotifyTestState("")),
+	"NotifyTestTarget": reflect.TypeOf(NotifyTestTarget{}),
 	"NotifyWebhook":    reflect.TypeOf(NotifyWebhook{}),
 	// statuslinks.go — one agent's revocable public link.
 	"StatusLink":        reflect.TypeOf(StatusLink{}),
@@ -372,6 +397,12 @@ var fixtureTypes = map[string]reflect.Type{
 	"DiscoveryGap":             reflect.TypeOf(DiscoveryGap{}),
 	"DiscoveryWorktree":        reflect.TypeOf(DiscoveryWorktree{}),
 	"DiscoveryReport":          reflect.TypeOf(DiscoveryReport{}),
+	// session.go — an ordinary send recorded under its request ID and answered
+	// afterwards (remote Studio F12, plan 3 task 3).
+	"SendOperation":    reflect.TypeOf(SendOperation("")),
+	"SendReceipt":      reflect.TypeOf(SendReceipt{}),
+	"SendReceiptState": reflect.TypeOf(SendReceiptState("")),
+	"SendAnswer":       reflect.TypeOf(SendAnswer{}),
 }
 
 // TestContractFixturesRoundTrip holds the contract types to the shared

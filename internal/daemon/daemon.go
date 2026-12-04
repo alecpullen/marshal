@@ -6,8 +6,6 @@ package daemon
 import (
 	"path/filepath"
 	"time"
-
-	"marshal/internal/app/config"
 )
 
 const (
@@ -16,21 +14,39 @@ const (
 	Unit  = "marshal-daemon.service"
 )
 
-// Paths are the files the daemon uses, all under config.DaemonDir.
+// Paths are the files one daemon instance uses, all under its daemon
+// directory.
 type Paths struct {
-	Dir, Socket, StateDir, Registry, Log string
+	// Instance is the instance these paths belong to; the default instance
+	// is the empty one.
+	Instance Instance
+	Dir      string
+	Socket   string
+	StateDir string
+	Registry string
+	Log      string
 	// SecretsKey is the key the daemon seals its stored secrets with. It is
 	// beside the state directory and not inside it, so a backup of the state
 	// carries the ciphertext without the key that opens it (decision 4).
 	SecretsKey string // <dir>/secrets.key
 }
 
-// PathsFor resolves Paths for home.
+// PathsFor resolves Paths for home: the default instance, unchanged.
 func PathsFor(home string) Paths {
-	dir := config.DaemonDir(home)
+	return PathsForInstance(home, DefaultInstance)
+}
+
+// PathsForInstance resolves Paths for one instance. The default instance is
+// config.DaemonDir, exactly as a daemon installed before named instances
+// used; a named instance lives under its own data directory, so its socket,
+// state (and the instance ID minted in it), registry, log and secrets key are
+// all its own.
+func PathsForInstance(home string, inst Instance) Paths {
+	dir := inst.DaemonDir(home)
 	return Paths{
+		Instance:   inst,
 		Dir:        dir,
-		Socket:     config.DaemonSocketPath(home),
+		Socket:     filepath.Join(dir, "marshal.sock"),
 		StateDir:   filepath.Join(dir, "state"),
 		Registry:   filepath.Join(dir, "fleet.json"),
 		Log:        filepath.Join(dir, "webbridge.log"),
@@ -40,6 +56,9 @@ func PathsFor(home string) Paths {
 
 // UnitSpec is what a service unit runs.
 type UnitSpec struct {
+	// Instance is the daemon this unit runs. The default instance is the
+	// empty one, whose label and unit name are unchanged.
+	Instance           Instance
 	Webbridge          string // absolute path of the webbridge binary
 	Marshal            string // absolute path of the marshal binary
 	Paths              Paths
@@ -62,6 +81,15 @@ type UnitSpec struct {
 	// SecretsKey is the key file the local secrets backend seals its store
 	// with; it is written as --secrets local --secrets-key-file <path>.
 	SecretsKey string
+}
+
+// instance is the spec's instance, normalised so a UnitSpec built without one
+// renders the default daemon's label.
+func (u UnitSpec) instance() Instance {
+	if u.Instance == "" {
+		return DefaultInstance
+	}
+	return u.Instance
 }
 
 // Args are the daemon's arguments, in the order decision 10 gives.

@@ -57,8 +57,9 @@ func (f *Fleet) workspaceUsage() map[string]int {
 func (f *Fleet) templateInUse(name string) bool { return f.workspaceUsage()["studio:"+name] > 0 }
 
 // ListWorkspaces returns Studio templates plus the repo templates of every
-// trusted project.
-func (f *Fleet) ListWorkspaces() ([]workspaceEntry, error) {
+// trusted project. Trust is the engine's answer for each project, so a project
+// whose config changed after it was trusted offers no template.
+func (f *Fleet) ListWorkspaces(ctx context.Context) ([]workspaceEntry, error) {
 	metas, err := f.templates.List()
 	if err != nil {
 		return nil, err
@@ -69,7 +70,7 @@ func (f *Fleet) ListWorkspaces() ([]workspaceEntry, error) {
 		out = append(out, workspaceEntry{Source: "studio", Name: m.Name, Published: m.Published, Pool: m.Pool, Versions: m.Versions, Usage: use["studio:"+m.Name], DraftChanges: f.templates.DraftChanged(m)})
 	}
 	for _, root := range f.ws.Projects() {
-		if projectTrust(root) != "trusted" {
+		if trusted, err := f.repoTemplateTrusted(ctx, root); err != nil || !trusted {
 			continue
 		}
 		files, _ := filepath.Glob(filepath.Join(root, ".marshal", "workspaces", "*.toml"))
@@ -200,7 +201,7 @@ func (f *Fleet) snapshotAgent(agentID, name string) (string, error) {
 }
 
 func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
-	entries, err := s.fleet.ListWorkspaces()
+	entries, err := s.fleet.ListWorkspaces(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return

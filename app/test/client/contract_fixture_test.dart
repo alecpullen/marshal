@@ -56,6 +56,12 @@ final _codecs = <String, _Codec>{
   'PendingKind': (json) => PendingKind.fromWire(json! as String).wire,
   'PendingRequest': (json) => PendingRequest.fromJson(_object(json)).toJson(),
   'WorkspaceSource': (json) => WorkspaceSource.fromWire(json! as String).wire,
+  // agents.json — where a retained agent stands in the daemon's start-up
+  // recovery, and what survived (plan 1.3).
+  'AgentRecovery': (json) => AgentRecovery.fromJson(_object(json)).toJson(),
+  'RecoveryAction': (json) => RecoveryAction.fromWire(json! as String).wire,
+  'RecoveryState': (json) => RecoveryState.fromWire(json! as String).wire,
+  'TurnState': (json) => TurnState.fromWire(json! as String).wire,
   // answers.json
   'Answer': (json) => Answer.fromJson(_object(json)).toJson(),
   'Answers': (json) => Answers.fromJson(_object(json)).toJson(),
@@ -249,6 +255,12 @@ final _codecs = <String, _Codec>{
   'PromptRequest': (json) => PromptRequest.fromJson(_object(json)).toJson(),
   'SteerRequest': (json) => SteerRequest.fromJson(_object(json)).toJson(),
   'ModeRequest': (json) => ModeRequest.fromJson(_object(json)).toJson(),
+  // session.json — an ordinary send recorded under its request ID (F12).
+  'SendOperation': (json) => SendOperation.fromWire(json! as String).wire,
+  'SendReceipt': (json) => SendReceipt.fromJson(_object(json)).toJson(),
+  'SendReceiptState': (json) =>
+      SendReceiptState.fromWire(json! as String).wire,
+  'SendAnswer': (json) => SendAnswer.fromJson(_object(json)).toJson(),
   'Roster': (json) => Roster.fromJson(_object(json)).toJson(),
   'RosterRole': (json) => RosterRole.fromJson(_object(json)).toJson(),
   'RosterBudget': (json) => RosterBudget.fromJson(_object(json)).toJson(),
@@ -377,8 +389,13 @@ final _codecs = <String, _Codec>{
   'UsageTotals': (json) => UsageTotals.fromJson(_object(json)).toJson(),
   // notifications.json
   'NotifyConfig': (json) => NotifyConfig.fromJson(_object(json)).toJson(),
+  'NotifyEvent': (json) => NotifyEvent.fromWire(json! as String).wire,
   'NotifyTestResult': (json) =>
       NotifyTestResult.fromJson(_object(json)).toJson(),
+  'NotifyTestState': (json) =>
+      NotifyTestState.fromWire(json! as String).wire,
+  'NotifyTestTarget': (json) =>
+      NotifyTestTarget.fromJson(_object(json)).toJson(),
   'NotifyWebhook': (json) => NotifyWebhook.fromJson(_object(json)).toJson(),
   // statuslinks.json
   'StatusLink': (json) => StatusLink.fromJson(_object(json)).toJson(),

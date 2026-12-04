@@ -152,11 +152,99 @@ class BridgeClient {
     body: config,
   );
 
-  /// POST /api/notifications/test: queues a test for every webhook and answers
-  /// how many it was queued for.
-  Future<NotifyTestResult> testNotifications() => _objectOf(
+  /// POST /api/notifications/test: queues a test — for every webhook, or for
+  /// the one [webhookId] names — and answers the run: what it queued, and the
+  /// targets that have already settled.
+  ///
+  /// A target that has not answered yet reads `queued`; [notificationTest]
+  /// reads the run again for the rest. Nothing here means "delivered": a
+  /// receiver that took the test is `accepted`, and one that failed is
+  /// `failed` with the bridge's own bounded words for why.
+  Future<NotifyTestResult> testNotifications({String? webhookId}) => _objectOf(
     '/api/notifications/test',
     NotifyTestResult.fromJson,
+    method: 'POST',
+    body: webhookId == null ? null : {'webhookId': webhookId},
+  );
+
+  /// GET /api/notifications/tests/{id}: one test run as it stands now. A run
+  /// the bridge no longer holds is 404, which the caller reports as the answer
+  /// being gone rather than as still queued.
+  Future<NotifyTestResult> notificationTest(String id) => _objectOf(
+    '/api/notifications/tests/${Uri.encodeComponent(id)}',
+    NotifyTestResult.fromJson,
+  );
+
+  /// GET /api/notifications/occurrences: every pending decision this daemon is
+  /// tracking for a person with no Studio open, and how fresh each source it
+  /// read was (plan 5 task 3).
+  ///
+  /// An entry names the ask in its own words, the host that owns it and the
+  /// link that opens it. A list whose sources are not all fresh is partial: it
+  /// is never read as "nothing needs you".
+  Future<NotifyOccurrenceList> notificationOccurrences() => _objectOf(
+    '/api/notifications/occurrences',
+    NotifyOccurrenceList.fromJson,
+  );
+
+  /// GET /api/notifications/occurrences/{id}: one occurrence as its delivery
+  /// stands now.
+  ///
+  /// It is what a notification's link rechecks after sign-in: resolved is an
+  /// answer already given — possibly on another device — and a source that is
+  /// not fresh is labelled as such. A record the daemon no longer holds is 404.
+  Future<NotifyOccurrence> notificationOccurrence(String id) => _objectOf(
+    '/api/notifications/occurrences/${Uri.encodeComponent(id)}',
+    NotifyOccurrence.fromJson,
+  );
+
+  /// GET /api/push: whether this daemon can deliver Web Push, the application
+  /// server key a browser subscribes with, and the devices it holds.
+  Future<PushConfig> pushConfig() =>
+      _objectOf('/api/push', PushConfig.fromJson);
+
+  /// POST /api/push/subscriptions: registers this browser, or renews the device
+  /// [PushRegistration.id] names. The endpoint and its keys travel in the body
+  /// and never come back.
+  Future<PushDevice> subscribePush(PushRegistration registration) => _objectOf(
+    '/api/push/subscriptions',
+    PushDevice.fromJson,
+    method: 'POST',
+    body: registration,
+  );
+
+  /// PUT /api/push/subscriptions/{id}: the name and event filters a person may
+  /// change.
+  Future<PushDevice> savePushDevice(String id, PushDeviceEdit edit) =>
+      _objectOf(
+        '/api/push/subscriptions/${Uri.encodeComponent(id)}',
+        PushDevice.fromJson,
+        method: 'PUT',
+        body: edit,
+      );
+
+  /// DELETE /api/push/subscriptions/{id}: disables exactly that subscription.
+  Future<void> removePushDevice(String id) => _send(
+    Request(
+      method: 'DELETE',
+      path: '/api/push/subscriptions/${Uri.encodeComponent(id)}',
+    ),
+  );
+
+  /// POST /api/push/subscriptions/{id}/test: sends a test to this device, and
+  /// answers the run it recorded. A device the push service has forgotten reads
+  /// failed, never delivered.
+  Future<NotifyTestResult> testPushDevice(String id) => _objectOf(
+    '/api/push/subscriptions/${Uri.encodeComponent(id)}/test',
+    NotifyTestResult.fromJson,
+    method: 'POST',
+  );
+
+  /// POST /api/push/key/rotate: replaces the application server key. Every
+  /// device must then subscribe again, so the answer marks them.
+  Future<PushConfig> rotatePushKey() => _objectOf(
+    '/api/push/key/rotate',
+    PushConfig.fromJson,
     method: 'POST',
   );
 
@@ -1139,6 +1227,93 @@ class BridgeClient {
   Future<void> steer(String sessionId, SteerRequest request) =>
       _post('/api/sessions/${Uri.encodeComponent(sessionId)}/steer', request);
 
+  /// POST /api/sessions/{id}/prompt carrying [PromptRequest.requestID]: the
+  /// bridge records the send under that ID before it acknowledges or
+  /// dispatches (contract CapabilitySendReceipts), and answers its receipt.
+  ///
+  /// The answer is the receipt, or the code that stopped it: a refusal and an
+  /// outcome the bridge cannot prove are answers too, not transport failures,
+  /// which is what lets the composer tell delivery from uncertainty.
+  Future<SendReply> recordPrompt(String sessionId, PromptRequest request) =>
+      _recordedSend(
+        '/api/sessions/${Uri.encodeComponent(sessionId)}/prompt',
+        request,
+      );
+
+  /// POST /api/sessions/{id}/steer carrying [SteerRequest.requestID]; see
+  /// [recordPrompt].
+  Future<SendReply> recordSteer(String sessionId, SteerRequest request) =>
+      _recordedSend(
+        '/api/sessions/${Uri.encodeComponent(sessionId)}/steer',
+        request,
+      );
+
+  /// GET /api/sessions/{id}/receipts: what the bridge recorded about one send,
+  /// or null when it holds no record of it — a send that never reached
+  /// admission, and a daemon older than receipts, look the same and are the
+  /// same answer: nothing is outstanding under that ID.
+  Future<SendReceipt?> sendReceipt(
+    String sessionId,
+    SendOperation operation,
+    String requestID,
+  ) async {
+    final response = await _transport.send(
+      Request(
+        path: '/api/sessions/${Uri.encodeComponent(sessionId)}/receipts',
+        query: {'operation': operation.wire, 'requestId': requestID},
+      ),
+    );
+    if (response.status == 404) return null;
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    return SendReceipt.fromJson(_object(response));
+  }
+
+  /// Whether this daemon records ordinary sends under their request IDs
+  /// (contract CapabilitySendReceipts). Asked once per client: a daemon does
+  /// not gain the capability while this app is running, and an older one that
+  /// does not list it keeps the behaviour that predates receipts.
+  Future<bool> recordsSends() => _recordsSends ??= _readRecordsSends();
+
+  Future<bool> _readRecordsSends() async {
+    try {
+      final info = await daemon();
+      return info.capabilities?.contains(sendReceiptCapability) ?? false;
+    } catch (_) {
+      // A daemon that cannot say is not one to promise a safe retry on.
+      return false;
+    }
+  }
+
+  Future<bool>? _recordsSends;
+
+  /// One recorded send's answer: the receipt, and the code that stopped it
+  /// where something did.
+  Future<SendReply> _recordedSend(String path, Object body) async {
+    final response = await _transport.send(
+      Request(method: 'POST', path: path, body: body),
+    );
+    final decoded = response.body.isEmpty ? null : jsonDecode(response.body);
+    final json = decoded is Map<String, dynamic>
+        ? decoded
+        : const <String, dynamic>{};
+    final receipt = json['receipt'];
+    final answer = SendReply(
+      receipt: receipt is Map<String, dynamic>
+          ? SendReceipt.fromJson(receipt)
+          : null,
+      replayed: json['replay'] == true,
+      code: json['code'] as String?,
+      message:
+          json['error'] as String? ??
+          'the bridge answered HTTP ${response.status}',
+    );
+    if (response.status == 401) {
+      // Signed out is terminal: it is not this send's outcome.
+      throw bridgeFailure(response.status, response.body);
+    }
+    return answer;
+  }
+
   /// POST /api/sessions/{id}/cancel: stops the turn.
   Future<void> cancel(String sessionId) =>
       _post('/api/sessions/${Uri.encodeComponent(sessionId)}/cancel', null);
@@ -1325,6 +1500,28 @@ class BridgeClient {
   /// POST /api/agents/{id}/discard: throws the agent's work away.
   Future<void> discard(String agentId) =>
       _post('/api/agents/${Uri.encodeComponent(agentId)}/discard', null);
+
+  /// POST /api/agents/{id}/pause: parks a retained record. Its runtime is
+  /// released and its slot freed; the record, its session and its checkout
+  /// are kept, so a resume restores that same tree.
+  ///
+  /// It answers the agent as GET /api/agents reports it, so a caller replaces
+  /// its row rather than guessing what the action did. A daemon older than the
+  /// route answers 404: [daemonOffersRecoveryControl] is what says it exists.
+  Future<AgentStatus> pauseAgent(String agentId) => _objectOf(
+    '/api/agents/${Uri.encodeComponent(agentId)}/pause',
+    AgentStatus.fromJson,
+    method: 'POST',
+  );
+
+  /// POST /api/agents/{id}/resume: restores the original record, its session
+  /// id and its checkout. It never resends the prompt the record was started
+  /// with — that prompt is history, not a request to repeat.
+  Future<AgentStatus> resumeAgent(String agentId) => _objectOf(
+    '/api/agents/${Uri.encodeComponent(agentId)}/resume',
+    AgentStatus.fromJson,
+    method: 'POST',
+  );
 
   /// GET /api/agents/{id}/patch: the change set as a patch file's text.
   Future<String> patch(String agentId) async {
@@ -1811,6 +2008,92 @@ class BridgeClient {
     return WorkingDraft.fromJson(answer['draft'] as Map<String, dynamic>);
   }
 
+  // The operator's own state (remote Studio, plan 3 task 2). Ordinary composer
+  // drafts, the asks the operator dismissed and where they were working last,
+  // kept on the daemon so a second device reaching it sees the same text. It is
+  // private operator data: a draft is only ever ordinary typing, never a
+  // secret, and once a send has a receipt the bridge stores no second copy.
+
+  /// GET /api/operator/state?daemon=: everything the daemon keeps for this
+  /// operator, which is what a fresh device opens with.
+  Future<OperatorState> operatorState(String daemon) => _objectOf(
+    '/api/operator/state',
+    OperatorState.fromJson,
+    query: {'daemon': daemon},
+  );
+
+  /// PUT /api/operator/drafts: save one composer draft, conditionally on the
+  /// revision the editor read.
+  ///
+  /// [OperatorDraftSaveRequest.sentRequestID] names the send this text was
+  /// already posted under: when the bridge holds its receipt the words are not
+  /// stored again, and the answer's `sent` flag says so.
+  Future<OperatorDraftAnswer> saveOperatorDraft(
+    OperatorDraftSaveRequest request,
+  ) => _operatorAnswer('/api/operator/drafts', method: 'PUT', body: request);
+
+  /// DELETE /api/operator/drafts: record a tombstone, conditionally on the
+  /// revision the editor read.
+  Future<OperatorDraftAnswer> deleteOperatorDraft(
+    OperatorDraftDeleteRequest request,
+  ) => _operatorAnswer(
+    '/api/operator/drafts',
+    method: 'DELETE',
+    body: request,
+  );
+
+  /// PUT /api/operator/dismissals: close one ask occurrence, or undo one.
+  Future<OperatorDismissal> dismissOperatorAsk(
+    OperatorDismissalSaveRequest request,
+  ) async {
+    final answer = await _objectOf<Map<String, dynamic>>(
+      '/api/operator/dismissals',
+      (json) => json,
+      method: 'PUT',
+      body: request,
+    );
+    return OperatorDismissal.fromJson(
+      answer['dismissal'] as Map<String, dynamic>,
+    );
+  }
+
+  /// PUT /api/operator/destinations: remember where the operator just opened
+  /// work, answering the bounded list that daemon now holds.
+  Future<List<OperatorDestination>> rememberOperatorDestination(
+    OperatorDestinationSaveRequest request, {
+    required String requestID,
+  }) async {
+    final answer = await _objectOf<Map<String, dynamic>>(
+      '/api/operator/destinations',
+      (json) => json,
+      query: {'requestId': requestID},
+      method: 'PUT',
+      body: request,
+    );
+    return List.unmodifiable([
+      for (final value in (answer['destinations'] as List<dynamic>? ?? const []))
+        OperatorDestination.fromJson(value as Map<String, dynamic>),
+    ]);
+  }
+
+  /// The `{"draft": …, "sent": …}` envelope a draft write answers with.
+  Future<OperatorDraftAnswer> _operatorAnswer(
+    String path, {
+    required String method,
+    required Object body,
+  }) async {
+    final answer = await _objectOf<Map<String, dynamic>>(
+      path,
+      (json) => json,
+      method: method,
+      body: body,
+    );
+    return OperatorDraftAnswer(
+      draft: OperatorDraft.fromJson(answer['draft'] as Map<String, dynamic>),
+      sent: answer['sent'] == true,
+    );
+  }
+
   // A planning thread's plan (plan 5). Its text, its specification and the
   // files the person selected are frozen from the thread that wrote them, and
   // one that cannot be carried out is refused before it is frozen.
@@ -1935,6 +2218,59 @@ class BridgeClient {
   }
 }
 
+/// The capability a daemon advertises when it records an ordinary send under
+/// its request ID and answers a receipt for it (contract
+/// `CapabilitySendReceipts`).
+const sendReceiptCapability = 'sendReceipts';
+
+/// The codes a send that carried a request ID is refused with. They name what
+/// happened to the payload, so a caller can tell a definite non-send from an
+/// outcome nobody can prove without parsing prose.
+const sendCodeRequestConflict = 'send_request_conflict';
+const sendCodeTurnInFlight = 'turn_in_flight';
+const sendCodeRefused = 'send_refused';
+const sendCodeOutcomeUnknown = 'send_outcome_unknown';
+const sendCodeNoReceipt = 'no_send_receipt';
+
+/// One recorded send's answer: the receipt the bridge holds for it, and the
+/// code that stopped it where something did.
+///
+/// A refusal, a conflict and an unproved outcome are answers rather than
+/// errors: [receipt] says what the bridge recorded, and [code] says which of
+/// them this was. A send with no receipt and no code was accepted by a bridge
+/// that keeps no receipts (an older daemon), which is the behaviour that
+/// predates them.
+class SendReply {
+  const SendReply({
+    this.receipt,
+    this.replayed = false,
+    this.code,
+    this.message = '',
+  });
+
+  /// What the bridge recorded about this send, when it answered with one.
+  final SendReceipt? receipt;
+
+  /// Whether this answer replayed a receipt already held: the send was not
+  /// dispatched a second time.
+  final bool replayed;
+
+  /// The refusal's code — one of the `sendCode…` constants — or null when the
+  /// send was accepted.
+  final String? code;
+
+  /// The bridge's own words for a refusal, or the status it answered with.
+  final String message;
+
+  /// Whether the send was admitted: nothing refuses it, and a receipt either
+  /// says how far it got or the daemon keeps none.
+  bool get accepted => code == null;
+
+  /// Whether the bridge cannot prove what became of it: the one case a retry
+  /// must not resolve by resending the text under the same ID.
+  bool get outcomeUnknown => code == sendCodeOutcomeUnknown;
+}
+
 /// One project's settings document as the bridge sent it, and the ETag that
 /// names that version.
 ///
@@ -1977,6 +2313,22 @@ class ProjectDocument {
 
   static Map<String, dynamic> _keys(Object? value) =>
       value is Map<String, dynamic> ? value : const {};
+}
+
+/// One operator draft write's answer: the stored draft, and whether the daemon
+/// recognised the text as a send it already holds a receipt for.
+///
+/// `sent` is the answer that keeps a prompt out of the store twice. A client
+/// that reads it clears its local edit, because the words belong to the agent
+/// now rather than to the composer (remote Studio plan 3 task 2).
+class OperatorDraftAnswer {
+  const OperatorDraftAnswer({required this.draft, required this.sent});
+
+  final OperatorDraft draft;
+  final bool sent;
+
+  @override
+  String toString() => 'OperatorDraftAnswer(${draft.revision}, sent: $sent)';
 }
 
 /// One settings document and the ETag that names exactly it (F6 decision 12).

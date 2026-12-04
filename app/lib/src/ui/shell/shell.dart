@@ -20,16 +20,17 @@ import '../../model/inbox_model.dart' as inbox;
 import '../../model/inspector_state.dart';
 import '../../model/nav_model.dart';
 import '../../model/overview_model.dart'
-    show AuditEvent, UsageReport, buildOverview;
+    show FleetAudit, FleetUsage, buildOverview;
 import '../../model/place.dart';
-import '../../model/place_host.dart' show placeHost;
+import '../../model/place_host.dart'
+    show OwnerRead, OwnerResolution, OwnerState, placeHost, resolveOwner;
 import '../../model/per_host.dart';
 import '../../model/plan_handoff_model.dart';
 import '../../model/plan_snapshot.dart';
 import '../../model/project_model.dart';
 import '../../model/queue_model.dart';
 import '../../model/route_translation.dart';
-import '../../model/selection.dart' show ProjectMemory;
+import '../../model/selection.dart' show ProjectMemory, SharedPlace;
 import '../../model/signals_store.dart';
 import '../../model/source_state.dart';
 import '../../model/pulls_model.dart';
@@ -184,6 +185,7 @@ class Shell extends StatefulWidget {
     this.onAttachTui,
     this.onDismissNotice,
     this.searchFocus,
+    this.onHostScope,
   });
 
   final NavModel nav;
@@ -251,7 +253,11 @@ class Shell extends StatefulWidget {
   /// its board: the board keeps `/project/<id>` and the links that name it
   /// (the Overview's project row, a deep link). Null leaves a sidebar project
   /// row opening the board, which is what a build with no composer wants.
-  final void Function(String project)? onOpenProject;
+  ///
+  /// [host] is the daemon that owns the project, when the selection named one
+  /// (remote-studio F06): a root two daemons list is a choice the caller makes
+  /// before this call, never a guess made here.
+  final void Function(String project, {String? host})? onOpenProject;
 
   /// Where Settings' Back row goes: the place Settings was opened from, named
   /// by the screen that knows it (F2: a section is a place, and the whole of
@@ -271,6 +277,12 @@ class Shell extends StatefulWidget {
   /// put the keyboard there from anywhere on a wide window. Null leaves the
   /// field its own node.
   final FocusNode? searchFocus;
+
+  /// Called when the host scope changes: the screen that reads the fleet's
+  /// audit and usage reads them again for the newly selected hosts, so a scope
+  /// narrowed to one daemon stops adding the others up (remote-studio F06).
+  /// Null leaves the figures read over every host.
+  final void Function(String? host)? onHostScope;
 
   @override
   State<Shell> createState() => _ShellState();
@@ -423,16 +435,33 @@ class _ShellState extends State<Shell> {
   /// name it — `/project/<id>`, the Overview's project row, a legacy hash. A
   /// build with no composer wired leaves every row opening the place it names,
   /// which is what the shell did before the conversation existed.
+  ///
+  /// The selection carries the host that owns the project when the row names
+  /// one (remote-studio F06). A root two daemons list is a choice the person
+  /// makes: this opens the host-qualified choices rather than picking one of
+  /// them, so nothing that writes happens on a guessed daemon.
   void _select(Place place) {
     final open = widget.onOpenProject;
     if (open != null &&
         place.kind == PlaceKind.project &&
         !place.conversation) {
-      open(place.id!);
+      final hosts = _hostsOf(place.id!);
+      if (place.host == null && hosts.length > 1) {
+        widget.onSelect(Place.project(id: place.id!));
+        return;
+      }
+      open(place.id!, host: place.host ?? (hosts.length == 1 ? hosts.single : null));
       return;
     }
     widget.onSelect(place);
   }
+
+  /// Every host that lists the project at [root], in the fleet's order.
+  List<String> _hostsOf(String root) => [
+    for (final host in widget.nav.projects)
+      if (host.id == root)
+        for (final name in host.hosts) name,
+  ];
 
   /// Narrows the tree — and the host a per-host place reads — to [host], or
   /// to every host when it is null.
@@ -440,7 +469,13 @@ class _ShellState extends State<Shell> {
   /// The switcher is a way of leaving the place as much as the sidebar is, so
   /// it goes through [_leave] too (design-system.md §9, decision 3): a place
   /// holding an unsaved edit is asked about before the host changes under it.
-  void _setHost(String? host) => _leave(() => setState(() => _host = host));
+  ///
+  /// The screen above hears the change as well: the audit and usage figures it
+  /// reads are scoped to the hosts this switcher names (remote-studio F06).
+  void _setHost(String? host) {
+    widget.onHostScope?.call(host);
+    _leave(() => setState(() => _host = host));
+  }
 
   /// Opens [place], after asking about an unsaved edit when there is one:
   /// the shell is where "leaving" happens, so it is where the one guard is
@@ -771,6 +806,7 @@ class Studio extends StatefulWidget {
     this.runFor,
     this.answerRunFor,
     this.rosterFor,
+    this.ownerFor,
     this.projectFor,
     this.backlogFor,
     this.automationsFor,
@@ -807,15 +843,17 @@ class Studio extends StatefulWidget {
   /// asks.
   final Future<void> Function()? read;
 
-  /// Reads the newest audit events from the first host that answers, for the
-  /// Overview's activity feed. Null leaves the feed empty rather than
-  /// promising one.
-  final Future<List<AuditEvent>> Function()? readAudit;
+  /// Reads the audit tail of every host in [hosts], each event with its source
+  /// and read time, for the Overview's activity feed (remote-studio F06). A
+  /// host that cannot answer is recorded rather than dropped, so the feed says
+  /// what it is missing. Null leaves the feed empty rather than promising one.
+  final Future<FleetAudit> Function(Set<String> hosts)? readAudit;
 
-  /// Reads the usage report the Overview's spend rail draws, grouped by [by]:
-  /// the day series for its spark and the role series for its split. Null
-  /// leaves the rail with today's spend alone.
-  final Future<UsageReport> Function({String by})? readUsage;
+  /// Reads the usage report the Overview's spend rail draws over [hosts],
+  /// grouped by [by]: the day series for its spark and the role series for its
+  /// split, each summing every source once and naming the ones that failed.
+  /// Null leaves the rail with today's spend alone.
+  final Future<FleetUsage> Function(Set<String> hosts, {String by})? readUsage;
 
   /// Builds the store a thread place reads its session into. Null draws a
   /// thread place as planned: a test or an embedded host that supplies none
@@ -902,6 +940,15 @@ class Studio extends StatefulWidget {
   /// the lanes without a roles strip rather than drawing bindings nobody read.
   final Future<Roster> Function(String host, String agentID)? rosterFor;
 
+  /// Reads whether one host holds the planner or plan run a typed link names
+  /// (plan 3.1). It is what lets a fresh window open work its fleet lists do
+  /// not carry: a planner is not an agent and a run outlives its agent's row,
+  /// so the only way to find either is to ask the hosts for the id.
+  ///
+  /// Null leaves a typed destination planned rather than guessed at: a link
+  /// this build cannot read is never drawn as a screen that would be empty.
+  final Future<OwnerRead> Function(String host, Place place)? ownerFor;
+
   /// Builds a project's page model for one host and root (F6 decision 12).
   /// Null leaves the project place planned, so a host that wires no settings
   /// never draws an editor that cannot save.
@@ -971,25 +1018,41 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   String? _floorNodeId;
   String? _floorProjectFilter;
   String? _floorHostFilter;
+
+  /// The host scope the shell's switcher names, or null for every host: what
+  /// the fleet-wide reads are scoped to (remote-studio F06). It is kept here
+  /// because the readers live here, and a scope narrowed to one daemon must
+  /// stop adding the others up.
+  String? _scope;
   bool _read = false;
   String? _failure;
+
+  /// The place the daemon remembers the person was in, offered as Continue to a
+  /// device that has never opened that project (remote Studio plan 3, task 2).
+  ///
+  /// Null until the read answers, and when it answers nothing — no daemon, no
+  /// operator record, or an older daemon without the routes. Nothing is then
+  /// drawn, so the entry is exactly what it was before the record existed.
+  SharedPlace? _continueAt;
+  bool _continueRead = false;
 
   /// The place Settings was entered from, so its Back row returns there
   /// (F2: Settings is a place, and Back leaves it the way it was entered).
   Place? _beforeSettings;
 
-  /// The newest audit events the last read answered, newest first: the
-  /// Overview's activity feed. Empty when no read has succeeded.
-  List<AuditEvent> _audit = const [];
+  /// The audit feed the last read answered, each event with its source and
+  /// read time: the Overview's activity feed. Empty when no read has
+  /// succeeded.
+  FleetAudit _audit = const FleetAudit();
 
-  /// The spend's day series and role split, as the last read answered them;
-  /// null when no read has succeeded.
-  UsageReport? _spendByDay;
-  UsageReport? _spendByRole;
+  /// The spend figures' day series and role split, over the hosts the last
+  /// read asked; null when no read has succeeded.
+  FleetUsage? _spendByDay;
+  FleetUsage? _spendByRole;
 
-  /// The usage ledger read by project: what the projects table joins for its
-  /// spend column. Null when no read has succeeded.
-  UsageReport? _spendByProject;
+  /// The usage ledger read by project over the same hosts: what the projects
+  /// table joins for its spend column. Null when no read has succeeded.
+  FleetUsage? _spendByProject;
 
   /// The one guard every place leaving this screen consults: the shell asks
   /// it, and a place that edits watches the models it holds (F7 decision 3).
@@ -1268,6 +1331,22 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  /// Reads the place the daemon remembers the person was in (remote Studio plan
+  /// 3, task 2), once per window.
+  ///
+  /// It is read after the fleet, because the daemon it is asked of is one the
+  /// fleet names. A failure is not the screen's: the memory swallows it and
+  /// answers nothing, so a daemon that keeps no operator record, an older
+  /// daemon without the route, and an unreachable one all leave the entry
+  /// exactly as it was.
+  Future<void> _readContinue() async {
+    if (_continueRead) return;
+    _continueRead = true;
+    final place = await _memory.continueTo();
+    if (!mounted || place == null) return;
+    setState(() => _continueAt = place);
+  }
+
   Future<void> _reread() async {
     final read = widget.read;
     if (read != null) {
@@ -1277,22 +1356,28 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         _failure = describeFailure(error);
       }
     }
+    await _readContinue();
+    // The reads are scoped to the hosts this screen is showing (remote-studio
+    // F06): the switcher's scope when it names one, and every host the fleet
+    // lists otherwise. A scope naming a host discovery no longer finds reads as
+    // "All hosts", exactly as [placeHost] does.
+    final selected = _reportScope();
     final readAudit = widget.readAudit;
     if (readAudit != null) {
       try {
-        _audit = await readAudit();
+        _audit = await readAudit(selected);
       } catch (_) {
         // The feed is a nicety: a bridge that will not answer leaves the card
         // empty rather than failing the page.
-        _audit = const [];
+        _audit = const FleetAudit();
       }
     }
     final readUsage = widget.readUsage;
     if (readUsage != null) {
       try {
-        _spendByProject = await readUsage(by: 'project');
-        _spendByDay = await readUsage(by: 'day');
-        _spendByRole = await readUsage(by: 'role');
+        _spendByProject = await readUsage(selected, by: 'project');
+        _spendByDay = await readUsage(selected, by: 'day');
+        _spendByRole = await readUsage(selected, by: 'role');
       } catch (_) {
         // The rail keeps today's spend; the table's column, the trend and the
         // split say nothing rather than something untrue.
@@ -1303,6 +1388,48 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     }
     if (!mounted) return;
     setState(() => _read = true);
+  }
+
+  /// The hosts the fleet-wide reads are scoped to (F06): the switcher's host
+  /// when it names one this fleet lists, and every listed host otherwise — a
+  /// remembered name discovery no longer finds is not an error, and reads as
+  /// "All hosts" exactly as [placeHost] answers it.
+  Set<String> _reportScope() {
+    final hosts = widget.store.hosts;
+    final scope = _scope;
+    if (scope != null && hosts.any((host) => host.name == scope)) {
+      return {scope};
+    }
+    return {for (final host in hosts) host.name};
+  }
+
+  /// Reads the fleet-wide figures again for [host] — the scope the switcher
+  /// just chose — without rediscovering hosts: changing what is read is not a
+  /// reason to read the fleet's own shape again.
+  Future<void> _rereadReports() async {
+    final selected = _reportScope();
+    final readAudit = widget.readAudit;
+    if (readAudit != null) {
+      try {
+        _audit = await readAudit(selected);
+      } catch (_) {
+        _audit = const FleetAudit();
+      }
+    }
+    final readUsage = widget.readUsage;
+    if (readUsage != null) {
+      try {
+        _spendByProject = await readUsage(selected, by: 'project');
+        _spendByDay = await readUsage(selected, by: 'day');
+        _spendByRole = await readUsage(selected, by: 'role');
+      } catch (_) {
+        _spendByProject = null;
+        _spendByDay = null;
+        _spendByRole = null;
+      }
+    }
+    if (!mounted) return;
+    setState(() {});
   }
 
   @override
@@ -1357,6 +1484,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           onOpenProject: widget.newWorkFor == null ? null : _openProject,
           onLeaveSettings: _leaveSettings,
           searchFocus: _searchFocus,
+          // A narrowed scope re-reads the fleet's figures for the hosts it now
+          // names, so a total never adds up a host it stopped showing
+          // (remote-studio F06).
+          onHostScope: (host) {
+            if (host == _scope) return;
+            _scope = host;
+            unawaited(_rereadReports());
+          },
         );
         // The shell's keys (f9-parity decision 6): one Shortcuts above the
         // place, so `⌘N` and `⌘1/⌘2/⌘3` work wherever a person is rather than
@@ -1453,6 +1588,38 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     _memory
       ..rememberProject(thread.host, thread.project)
       ..rememberThread(thread.host, thread.project, thread.id);
+    _rememberForOperator(
+      host: thread.host,
+      project: thread.project,
+      thread: thread.id,
+      title: thread.title,
+    );
+  }
+
+  /// Records the place on the daemon as well as this device (remote Studio plan
+  /// 3, task 2), so a second device is offered it as Continue.
+  ///
+  /// It is best-effort on purpose: the device's own memory is what opens the
+  /// place on a reload, and a daemon that keeps no operator record — or cannot
+  /// answer — costs the second device a suggestion rather than this one its
+  /// history. `rememberDestination` already swallows the failure; the unawaited
+  /// call says the screen does not wait for it.
+  void _rememberForOperator({
+    required String host,
+    required String project,
+    required String thread,
+    String kind = 'session',
+    String title = '',
+  }) {
+    unawaited(
+      _memory.rememberDestination(
+        host: host,
+        project: project,
+        thread: thread,
+        kind: kind,
+        title: title,
+      ),
+    );
   }
 
   /// Opens a project selected in the sidebar (agent-first Studio, task 2).
@@ -1462,8 +1629,19 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// closed, and a focused draft otherwise. The board is never what a
   /// selection opens — it keeps its own links (`/project/<id>`, the Overview's
   /// project row).
-  void _openProject(String root) {
-    final host = _hostOfProject(root);
+  ///
+  /// [host] is the daemon the selection named, when it named one: the
+  /// conversation, its memory and the thread it resumes are that host's alone
+  /// (remote-studio F06). A selection that named none falls back to the sole
+  /// host that lists the project.
+  void _openProject(String root, {String? host}) {
+    final resolved = host ?? _soleHostOf(root) ?? _hostOfProject(root);
+    _rememberIn(resolved, root);
+  }
+
+  /// Opens [root]'s conversation on [host]: the thread remembered there, or a
+  /// focused draft.
+  void _rememberIn(String host, String root) {
     _memory.rememberProject(host, root);
     final remembered = _memory.threadFor(host, root);
     if (remembered != null) {
@@ -1647,7 +1825,22 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       // A host that wires no settings leaves the place planned rather than
       // drawing an editor whose Save could only fail.
       if (root == null || build == null) return plannedPlace(place, nav);
-      final host = _hostOfProject(root);
+      // A board link that names no host and a root two daemons list is a
+      // choice, offered before the board — which writes — is drawn
+      // (remote-studio F06).
+      final named = place.host;
+      if (named == null) {
+        final hosts = _hostsOf(root);
+        if (hosts.length > 1) {
+          return _HostChoice(
+            root: root,
+            hosts: hosts,
+            subtitle: 'Choose the host whose project this is.',
+            onOpen: (host) => navigation.go(Place.project(host: host, id: root)),
+          );
+        }
+      }
+      final host = named ?? _hostOfProject(root);
       return _ProjectPlace(
         key: ValueKey('project/$host/$root'),
         root: root,
@@ -1684,6 +1877,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             ? null
             : (draft) => unawaited(_openDraftReview(host, root, draft)),
       );
+    }
+    if (place.kind == PlaceKind.run) {
+      return _typedPlace(place, nav, navigation);
     }
     if (place.kind == PlaceKind.thread) {
       final build = widget.threadStore;
@@ -1780,9 +1976,91 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           pulls: widget.pulls,
         );
       }
+      // A link that named a thread and no host — a legacy `/thread/<id>`, or
+      // the Svelte Studio's `#planner/<id>` and `#runs/<id>` — can name work
+      // no fleet list carries any more. It is opened as what exactly one host
+      // says it is, and nothing is opened when several or none say anything: a
+      // legacy link is resolved, never guessed at (plan 3.1).
+      if (widget.ownerFor != null && place.id != null) {
+        return _typedPlace(place, nav, navigation);
+      }
       return plannedPlace(place, nav);
     }
     return plannedPlace(place, nav);
+  }
+
+  /// A typed destination (plan 3.1): a plan run that a link names by its id,
+  /// and that no fleet list carries.
+  ///
+  /// A run outlives the agent row a fresh window never read, so the only way to
+  /// open one is to read the id from the hosts that may hold it. The four
+  /// answers are drawn as four different things — the work, that no host holds
+  /// it, that a host refused the read, or that no host answered — because a
+  /// person acts differently on each.
+  Widget _typedPlace(Place place, NavModel nav, PlaceNavigation navigation) {
+    final read = widget.ownerFor;
+    final id = place.id;
+    if (read == null || id == null) return plannedPlace(place, nav);
+    final named = place.host;
+    return _TypedPlace(
+      key: ValueKey('${place.kind.name}/$id/${named ?? ''}'),
+      place: place,
+      hosts: named != null
+          ? [named]
+          : [for (final host in widget.store.hosts) host.name],
+      read: read,
+      now: widget.store.now,
+      build: (host, found) => _typedContent(place, host, found, nav, navigation),
+    );
+  }
+
+  /// The screen a typed destination opens, once one host holds it.
+  ///
+  /// A run draws the digest the read carried, so it needs no second fetch of
+  /// what was just read. Recent work is runs only: the planner that used to
+  /// stand beside them was removed upstream.
+  Widget _typedContent(
+    Place place,
+    String host,
+    OwnerRead found,
+    NavModel nav,
+    PlaceNavigation navigation,
+  ) {
+    final id = place.id;
+    if (id == null) return plannedPlace(place, nav);
+    // A link that named no kind — a legacy `/thread/<id>` — is opened as what
+    // the host said it is, which is the only thing that makes such a link
+    // resolvable at all without guessing.
+    final kind = found.kind ?? place.kind;
+    if (kind != PlaceKind.run) return plannedPlace(place, nav);
+    final digest = found.digest;
+    final build = widget.runFor;
+    if (digest == null && build == null) return plannedPlace(place, nav);
+    final answerRun = widget.answerRunFor;
+    return _RunPlace(
+      key: ValueKey('run/$host/$id'),
+      thread: model.ThreadRef(
+        host: host,
+        id: id,
+        project: found.project,
+        title: found.title.isEmpty ? 'Plan run' : found.title,
+        kind: model.ThreadKind.planRun,
+        status: found.live
+            ? model.ThreadStatus.running
+            : model.ThreadStatus.idle,
+        headline: '',
+        lastActive: widget.store.now,
+      ),
+      run: build?.call(host, id),
+      digest: digest,
+      answer: answerRun == null
+          ? null
+          : (words) => answerRun(host, id, words),
+      roster: widget.rosterFor == null
+          ? null
+          : () => widget.rosterFor!(host, id),
+      now: widget.store.now,
+    );
   }
 
   /// The thread a place names: a work item the factory reports, or an agent the
@@ -1840,6 +2118,24 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     return () => navigation.go(
       Place(PlaceKind.thread, host: thread.host, id: thread.id),
     );
+  }
+
+  /// Every host that lists the project at [root], in the fleet's order
+  /// (remote-studio F06).
+  List<String> _hostsOf(String root) => [
+    for (final host in widget.store.hosts)
+      if (widget.store.projects(
+        host: host.name,
+      ).any((project) => project.root == root))
+        host.name,
+  ];
+
+  /// The one host that lists the project at [root], or null when none or
+  /// several do (remote-studio F06): several is a choice the person makes, not
+  /// an answer this screen may pick.
+  String? _soleHostOf(String root) {
+    final hosts = _hostsOf(root);
+    return hosts.length == 1 ? hosts.single : null;
   }
 
   /// The host whose fleet lists [root]. A project place carries no host of its
@@ -1999,13 +2295,30 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// A project's conversation (agent-first Studio, task 2): the composer for
   /// the project a selection, New or a link names, or the entry that resolves
   /// one.
+  ///
+  /// A conversation that names a root and no host, when two daemons list it,
+  /// offers the two host-qualified choices first (remote-studio F06): the
+  /// composer writes, and where it writes is not a guess.
   Widget _conversation(Place place, NavModel nav, PlaceNavigation navigation) {
     final build = widget.newWorkFor;
     if (build == null) return plannedPlace(place, nav);
     final root = place.id;
     if (root != null) {
+      final named = place.host;
+      if (named == null) {
+        final hosts = _hostsOf(root);
+        if (hosts.length > 1) {
+          return _HostChoice(
+            root: root,
+            hosts: hosts,
+            subtitle: 'Choose the host this conversation runs on.',
+            onOpen: (host) =>
+                navigation.go(Place.conversation(host: host, id: root)),
+          );
+        }
+      }
       return _composer(
-        place.host ?? _hostOfProject(root),
+        named ?? _hostOfProject(root),
         root,
         build,
         navigation,
@@ -2027,6 +2340,25 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         }
       }
     }
+    // A device that has never opened this project is offered the place the
+    // daemon remembers the person was in (remote Studio plan 3, task 2), above
+    // the projects it would otherwise have to choose between. It is offered
+    // even when one project could be opened directly: resuming the thread the
+    // person was reading is not the same as starting a new one in its project.
+    final resume = _continueAt;
+    if (resume != null && last == null) {
+      return _ConversationEntry(
+        candidates: candidates,
+        continueTo: resume,
+        onContinue: () => _openContinue(resume),
+        onOpen: (host, root) =>
+            navigation.go(Place.conversation(host: host, id: root)),
+        onAddProject: widget.newProjectFor == null
+            ? null
+            : () => unawaited(_openNewProject(context)),
+        onRetry: _reread,
+      );
+    }
     if (candidates.length == 1) {
       return _composer(
         candidates.single.host,
@@ -2044,6 +2376,22 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           : () => unawaited(_openNewProject(context)),
       onRetry: _reread,
     );
+  }
+
+  /// Opens the place the daemon remembers the person was in (remote Studio plan
+  /// 3, task 2): a session or an agent is the thread its id names, a run is the
+  /// typed place its id names, and a destination that names a project but no
+  /// work in it opens that project's conversation.
+  void _openContinue(SharedPlace place) {
+    final host = place.host.isEmpty ? null : place.host;
+    if (place.id.isEmpty) {
+      _go(Place.conversation(host: host, id: place.project));
+      return;
+    }
+    _go(switch (place.kind) {
+      'run' => Place.run(host: host, id: place.id),
+      _ => Place(PlaceKind.thread, host: host, id: place.id),
+    });
   }
 
   /// One project's composer, and the place each answer opens.
@@ -2066,6 +2414,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       _memory
         ..rememberProject(host, root)
         ..rememberThread(host, root, agentId);
+      // The daemon keeps the same place, so a device that has never opened
+      // this project is offered the thread the person just started (plan 3,
+      // task 2). A thread the fleet does not list yet cannot be remembered by
+      // navigation, so it is recorded here, where it is known.
+      _rememberForOperator(host: host, project: root, thread: agentId);
       navigation.go(Place(PlaceKind.thread, host: host, id: agentId));
     },
     onWorkItem: (host, root, prompt) =>
@@ -2392,15 +2745,19 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         (resolved.headline.isNotEmpty
             ? '$host · ${resolved.headline}'
             : '$host · ${resolved.id}');
-    final command = tuiAttachCommand(agentId: id, host: host);
+    final attach = tuiAttachFor(
+      agentId: id,
+      host: host,
+      hostIsProfile: _hostIsProfile(host),
+    );
     await Sheet.show<void>(
       context,
       buildTranscriptModalSheet(
         title: modalTitle,
         subtitle: modalSubtitle,
         status: _modalStatus(status ?? resolved.status),
-        tuiCommand: command,
-        onCopyTui: () => _copyTuiCommand(command),
+        attach: attach,
+        onCopyTui: () => _copyTuiCommand(attach.command),
         onOpenFullPage: () {
           Navigator.of(context).maybePop();
           navigation.go(Place(PlaceKind.thread, host: host, id: id));
@@ -2415,6 +2772,21 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         ),
       ),
     );
+  }
+
+  /// Whether [host] is a fleet.toml profile this client can name with
+  /// `--host`: an SSH destination the daemon itself reported for it (D6).
+  ///
+  /// A browser names its home daemon by the page's hostname, which is no
+  /// profile anywhere, so that host is never one here (F11).
+  bool _hostIsProfile(String host) {
+    final label = host.trim();
+    if (label.isEmpty || label == 'local') return false;
+    for (final view in widget.store.hosts) {
+      if (view.name != label) continue;
+      return (view.destination ?? '').trim().isNotEmpty;
+    }
+    return false;
   }
 
   Future<void> _openFloorNewWorkOrder(
@@ -2462,6 +2834,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               _memory
                 ..rememberProject(targetHost, targetProject)
                 ..rememberThread(targetHost, targetProject, agentId);
+              // The same place, kept on the daemon for a second device (plan
+              // 3, task 2): a work order started here is what a phone is
+              // offered as Continue.
+              _rememberForOperator(
+                host: targetHost,
+                project: targetProject,
+                thread: agentId,
+              );
               navigation.go(
                 Place(PlaceKind.thread, host: targetHost, id: agentId),
               );
@@ -2549,12 +2929,59 @@ class _ComposerPlaceState extends State<_ComposerPlace> {
 ///
 /// It is what the last project selected being gone leaves, and what New from a
 /// global screen opens when several projects could be meant.
+/// The host-qualified choices for one project root (remote-studio F06).
+///
+/// It is what a link written for the one-bridge Studio — `/project/<root>`, a
+/// bookmark from before hosts had names — opens when two daemons list that
+/// root: the two choices, named, before any surface that writes. Nothing here
+/// is guessed from the fleet's order, because the wrong daemon's settings are
+/// not an answer.
+class _HostChoice extends StatelessWidget {
+  const _HostChoice({
+    required this.root,
+    required this.hosts,
+    required this.subtitle,
+    required this.onOpen,
+  });
+
+  final String root;
+  final List<String> hosts;
+  final String subtitle;
+  final void Function(String host) onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    return PageBody(
+      title: projectName(root),
+      subtitle: subtitle,
+      children: [
+        const Label('Hosts'),
+        const SizedBox(height: Space.s8),
+        Wrap(
+          spacing: Space.s8,
+          runSpacing: Space.s8,
+          children: [
+            for (final host in hosts)
+              Btn(
+                '${projectName(root)} on $host',
+                icon: Glyphs.square_stack,
+                onTap: () => onOpen(host),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
 class _ConversationEntry extends StatelessWidget {
   const _ConversationEntry({
     required this.candidates,
     required this.onOpen,
     this.onAddProject,
     this.onRetry,
+    this.continueTo,
+    this.onContinue,
   });
 
   /// Each project to choose from, with the host that serves it: a name is not
@@ -2565,14 +2992,57 @@ class _ConversationEntry extends StatelessWidget {
   final VoidCallback? onAddProject;
   final VoidCallback? onRetry;
 
+  /// The place the daemon remembers the person was in, when this device has
+  /// never opened that project (remote Studio plan 3, task 2). Null draws no
+  /// Continue row at all, so a fresh daemon and an old one look the same.
+  final SharedPlace? continueTo;
+
+  /// Opens [continueTo]. Null leaves the row out.
+  final VoidCallback? onContinue;
+
+  /// What the Continue row is called: the work by its own title, and the host
+  /// that holds it — a destination is a place on one daemon.
+  String get _continueLabel {
+    final place = continueTo!;
+    final title = place.title.trim();
+    final name = title.isNotEmpty
+        ? title
+        : place.project.isEmpty
+        ? place.id
+        : projectName(place.project);
+    final host = place.host.trim();
+    return host.isEmpty ? 'Continue: $name' : 'Continue: $name on $host';
+  }
+
   @override
   Widget build(BuildContext context) {
     final retry = StateAction('Read the fleet again', onTap: onRetry ?? () {});
+    final resume = continueTo;
+    final open = onContinue;
+    final continueRow = resume == null || open == null
+        ? const <Widget>[]
+        : <Widget>[
+            const Label('Continue'),
+            const SizedBox(height: Space.s8),
+            Wrap(
+              spacing: Space.s8,
+              runSpacing: Space.s8,
+              children: [
+                Btn.primary(
+                  _continueLabel,
+                  icon: Glyphs.arrow_right,
+                  onTap: open,
+                ),
+              ],
+            ),
+            const SizedBox(height: Space.s16),
+          ];
     if (candidates.isEmpty) {
       final add = onAddProject;
       return PageBody(
         title: 'Start a new agent',
         children: [
+          ...continueRow,
           add == null
               ? StateMessage.empty(
                   message:
@@ -2593,6 +3063,7 @@ class _ConversationEntry extends StatelessWidget {
       title: 'Start a new agent',
       subtitle: 'Choose the project this conversation belongs to.',
       children: [
+        ...continueRow,
         const Label('Projects'),
         const SizedBox(height: Space.s8),
         Wrap(
@@ -3665,6 +4136,130 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
       return byTime != 0 ? byTime : a.id.compareTo(b.id);
     });
     return sessions;
+  }
+}
+
+/// A typed destination's place (plan 3.1): a planner or a plan run a link
+/// names, which the fleet's lists do not carry.
+///
+/// It reads every host that may hold the id and draws one of five things: a
+/// quiet placeholder while the read is in flight, the work, or that no host
+/// holds it, that a host refused the read, or that no host answered. It is
+/// never drawn as an empty screen, and never as another place's content: a
+/// fresh window that cannot find the work says so where the work would be.
+class _TypedPlace extends StatefulWidget {
+  const _TypedPlace({
+    super.key,
+    required this.place,
+    required this.hosts,
+    required this.read,
+    required this.build,
+    this.now,
+  });
+
+  final Place place;
+
+  /// The hosts to ask: the one the link named, or every host the fleet reports.
+  final List<String> hosts;
+
+  /// Reads one host's answer for this place's id.
+  final Future<OwnerRead> Function(String host, Place place) read;
+
+  /// Draws the screen once exactly one host holds it.
+  final Widget Function(String host, OwnerRead found) build;
+
+  final DateTime? now;
+
+  @override
+  State<_TypedPlace> createState() => _TypedPlaceState();
+}
+
+class _TypedPlaceState extends State<_TypedPlace> {
+  OwnerResolution? _resolution;
+  bool _reading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_resolve());
+  }
+
+  /// Asks every candidate host, then lets the fleet's answers decide.
+  ///
+  /// A read that throws is one host not answering, never the end of the
+  /// attempt: the other hosts are still asked, which is what makes a link to
+  /// an offline daemon say "offline" rather than "missing".
+  Future<void> _resolve() async {
+    final id = widget.place.id;
+    if (id == null) {
+      if (mounted) setState(() => _reading = false);
+      return;
+    }
+    final reads = <String, OwnerRead>{};
+    for (final host in widget.hosts) {
+      try {
+        reads[host] = await widget.read(host, widget.place);
+      } catch (_) {
+        reads[host] = const OwnerRead.unreachable();
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _resolution = resolveOwner(id, reads, named: widget.place.host);
+      _reading = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final resolution = _resolution;
+    if (_reading || resolution == null) {
+      return const Padding(
+        padding: EdgeInsets.all(Layout.pageSide),
+        child: StateMessage.loading(),
+      );
+    }
+    final host = resolution.host;
+    final found = resolution.read;
+    if (resolution.state == OwnerState.found && host != null && found != null) {
+      return widget.build(host, found);
+    }
+    return Padding(
+      padding: const EdgeInsets.all(Layout.pageSide),
+      child: _refusal(resolution),
+    );
+  }
+
+  /// What to say when the read found no one owner. Each answer is its own
+  /// state: absence, a refusal and a silence are acted on differently, and a
+  /// collision is a choice rather than a guess.
+  Widget _refusal(OwnerResolution resolution) {
+    final what = widget.place.kind == PlaceKind.run ? 'run' : 'planner';
+    final retry = StateAction(
+      'Read it again',
+      onTap: () => setState(() {
+        _reading = true;
+        _resolution = null;
+        unawaited(_resolve());
+      }),
+    );
+    return switch (resolution.state) {
+      OwnerState.inaccessible => const StateMessage.unauthorized(),
+      OwnerState.offline => StateMessage.unavailable(
+        host: widget.place.host ?? widget.hosts.join(', '),
+        action: retry,
+      ),
+      OwnerState.ambiguous => StateMessage.error(
+        message:
+            'More than one host holds work with that id, so opening one of '
+            'them would be a guess.',
+        retry: retry,
+      ),
+      _ => StateMessage.error(
+        message: 'No host in this fleet lists that $what.',
+        retry: retry,
+      ),
+    };
   }
 }
 

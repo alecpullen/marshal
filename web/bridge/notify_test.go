@@ -356,3 +356,311 @@ func TestNotifyDoesNotFollowRedirects(t *testing.T) {
 		t.Fatalf("the redirect target was contacted %d times", n)
 	}
 }
+
+// deadURL is a loopback address nothing listens on: a connection there is
+// refused at once, which is the transport failure a test must survive. It is
+// never a real host — the suite must fail rather than reach one.
+func deadURL(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	url := srv.URL
+	srv.Close()
+	return url
+}
+
+// notifyServer is a Server over f, for the notification routes.
+func notifyServer(t *testing.T, f *Fleet) *Server {
+	t.Helper()
+	f.audit = NewAuditLog(t.TempDir())
+	return NewServer(f, "https://studio.example")
+}
+
+// settleTest reads a test run until every target has left "queued", and
+// answers it. A test that never settles fails the suite.
+func settleTest(t *testing.T, s *Server, id string) notifyTestResult {
+	t.Helper()
+	var run notifyTestResult
+	waitFor(t, 5*time.Second, "the test to settle", func() bool {
+		rec := doReq(t, s, http.MethodGet, "/api/notifications/tests/"+id, nil, nil)
+		if rec.Code != http.StatusOK {
+			return false
+		}
+		run = notifyTestResult{}
+		decodeBody(t, rec, &run)
+		for _, target := range run.Targets {
+			if target.State == notifyTestQueued {
+				return false
+			}
+		}
+		return true
+	})
+	return run
+}
+
+func TestNotifyTestRecordsACCEPTEDReceiverAsAccepted(t *testing.T) {
+	rc := newReceiver(t)
+	f := notifyFleet(t, Webhook{ID: "w1", URL: rc.srv.URL, Events: allEvents()})
+	s := notifyServer(t, f)
+
+	rec := doReq(t, s, http.MethodPost, "/api/notifications/test", nil, nil)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("test = %d: %s", rec.Code, rec.Body.String())
+	}
+	var posted notifyTestResult
+	decodeBody(t, rec, &posted)
+	if posted.ID == "" || posted.Sent != 1 || len(posted.Targets) != 1 {
+		t.Fatalf("answer = %+v", posted)
+	}
+	if posted.Targets[0].WebhookID != "w1" {
+		t.Fatalf("target = %+v", posted.Targets[0])
+	}
+
+	run := settleTest(t, s, posted.ID)
+	if got := run.Targets[0].State; got != notifyTestAccepted {
+		t.Fatalf("state = %q, want %q (%+v)", got, notifyTestAccepted, run.Targets[0])
+	}
+	if rc.hits.Load() != 1 {
+		t.Errorf("the receiver was sent %d times, want 1", rc.hits.Load())
+	}
+}
+
+func TestNotifyTestRecordsATransportFailureAsFailed(t *testing.T) {
+	// Nothing listens at this loopback port: the delivery cannot connect.
+	f := notifyFleet(t, Webhook{ID: "w1", URL: deadURL(t), Events: allEvents()})
+	s := notifyServer(t, f)
+
+	var posted notifyTestResult
+	decodeBody(t, doReq(t, s, http.MethodPost, "/api/notifications/test", nil, nil), &posted)
+	run := settleTest(t, s, posted.ID)
+	target := run.Targets[0]
+	if target.State != notifyTestFailed {
+		t.Fatalf("a target that could not be reached reads %q, want %q", target.State, notifyTestFailed)
+	}
+	if target.State == notifyTestAccepted {
+		t.Fatal("a failed target must never read as accepted or delivered")
+	}
+	if !strings.Contains(target.Detail, "could not be reached") {
+		t.Errorf("detail = %q, want the bridge's own words for an unreachable receiver", target.Detail)
+	}
+}
+
+func TestNotifyTestRecordsANonTwoHundredAsFailedWithoutItsBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"error":"the receiver's own words about a token abc123"}`))
+	}))
+	t.Cleanup(srv.Close)
+	f := notifyFleet(t, Webhook{ID: "w1", URL: srv.URL, Events: allEvents()})
+	s := notifyServer(t, f)
+
+	var posted notifyTestResult
+	decodeBody(t, doReq(t, s, http.MethodPost, "/api/notifications/test", nil, nil), &posted)
+	run := settleTest(t, s, posted.ID)
+	target := run.Targets[0]
+	if target.State != notifyTestFailed {
+		t.Fatalf("state = %q, want %q", target.State, notifyTestFailed)
+	}
+	if !strings.Contains(target.Detail, "502") {
+		t.Errorf("detail = %q, want the receiver's status", target.Detail)
+	}
+	// The receiver's own text is not the bridge's to keep, and a response body
+	// can carry anything — a token included.
+	if strings.Contains(target.Detail, "abc123") || strings.Contains(target.Detail, "error") {
+		t.Errorf("the record carried the receiver's body: %q", target.Detail)
+	}
+}
+
+func TestNotifyTestRecordsAMissingSecretAsFailedNotQueued(t *testing.T) {
+	rc := newReceiver(t)
+	f := notifyFleet(t, Webhook{ID: "w1", URL: rc.srv.URL, SecretRef: "vault:hooks/gone", Events: allEvents()})
+	f.SetSecrets(&memSecrets{})
+	s := notifyServer(t, f)
+
+	var posted notifyTestResult
+	decodeBody(t, doReq(t, s, http.MethodPost, "/api/notifications/test", nil, nil), &posted)
+	run := settleTest(t, s, posted.ID)
+	target := run.Targets[0]
+	if target.State != notifyTestFailed {
+		t.Fatalf("state = %q, want %q", target.State, notifyTestFailed)
+	}
+	if n := rc.hits.Load(); n != 0 {
+		t.Errorf("an unsigned delivery was attempted %d times", n)
+	}
+	if strings.Contains(target.Detail, "hooks/gone") || strings.Contains(target.Detail, "vault:") {
+		t.Errorf("the record names the secret's reference: %q", target.Detail)
+	}
+}
+
+func TestNotifyTestRecordIsBoundedAndSanitized(t *testing.T) {
+	long := strings.Repeat("x", notifyDetailMax*4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(long))
+	}))
+	t.Cleanup(srv.Close)
+	f := notifyFleet(t, Webhook{ID: "w1", URL: srv.URL, Events: allEvents()})
+	s := notifyServer(t, f)
+
+	var posted notifyTestResult
+	decodeBody(t, doReq(t, s, http.MethodPost, "/api/notifications/test", nil, nil), &posted)
+	target := settleTest(t, s, posted.ID).Targets[0]
+	if n := len([]rune(target.Detail)); n > notifyDetailMax+1 {
+		t.Fatalf("detail is %d runes, want at most %d", n, notifyDetailMax+1)
+	}
+	if strings.ContainsAny(target.Detail, "\n\r\t") {
+		t.Errorf("detail is not one line: %q", target.Detail)
+	}
+
+	// The runs kept are bounded too: the oldest ages out rather than the map
+	// growing with every test ever sent.
+	for i := 0; i < notifyTestRuns+1; i++ {
+		var run notifyTestResult
+		decodeBody(t, doReq(t, s, http.MethodPost, "/api/notifications/test", nil, nil), &run)
+		settleTest(t, s, run.ID)
+		if i == 0 {
+			posted = run
+		}
+	}
+	if rec := doReq(t, s, http.MethodGet, "/api/notifications/tests/"+posted.ID, nil, nil); rec.Code != http.StatusNotFound {
+		t.Errorf("an aged-out run answered %d, want 404", rec.Code)
+	}
+}
+
+func TestNotifyTestCanBeSentToOneDestination(t *testing.T) {
+	one := newReceiver(t)
+	two := newReceiver(t)
+	f := notifyFleet(t,
+		Webhook{ID: "w1", URL: one.srv.URL, Events: allEvents()},
+		Webhook{ID: "w2", URL: two.srv.URL, Events: []string{NotifyBudget}})
+	s := notifyServer(t, f)
+
+	var posted notifyTestResult
+	decodeBody(t, doReq(t, s, http.MethodPost, "/api/notifications/test",
+		map[string]string{"webhookId": "w2"}, nil), &posted)
+	if posted.Sent != 1 || len(posted.Targets) != 1 || posted.Targets[0].WebhookID != "w2" {
+		t.Fatalf("answer = %+v", posted)
+	}
+	settleTest(t, s, posted.ID)
+	two.wait(t, 1)
+	time.Sleep(100 * time.Millisecond)
+	if n := one.hits.Load(); n != 0 {
+		t.Errorf("the other destination was sent %d times", n)
+	}
+
+	if rec := doReq(t, s, http.MethodPost, "/api/notifications/test",
+		map[string]string{"webhookId": "gone"}, nil); rec.Code != http.StatusBadRequest {
+		t.Errorf("an unknown destination answered %d, want 400", rec.Code)
+	}
+}
+
+func TestNotifyTestOfNoDestinationQueuesNothing(t *testing.T) {
+	f := notifyFleet(t)
+	s := notifyServer(t, f)
+	var posted notifyTestResult
+	rec := doReq(t, s, http.MethodPost, "/api/notifications/test", nil, nil)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("test = %d", rec.Code)
+	}
+	decodeBody(t, rec, &posted)
+	if posted.Sent != 0 || len(posted.Targets) != 0 {
+		t.Errorf("answer = %+v, want nothing queued", posted)
+	}
+}
+
+func TestNotifySaveWithoutARevisionStaysUnconditional(t *testing.T) {
+	rc := newReceiver(t)
+	f := notifyFleet(t)
+	s := notifyServer(t, f)
+
+	// The write every caller made before revisions existed: no revision, and
+	// it lands whatever the bridge holds.
+	for i := 0; i < 2; i++ {
+		body := map[string]any{"webhooks": []map[string]any{
+			{"id": "w1", "url": rc.srv.URL, "events": []string{NotifyBudget}},
+		}}
+		if code := doReq(t, s, http.MethodPut, "/api/notifications", body, nil).Code; code != http.StatusOK {
+			t.Fatalf("unconditional save %d answered %d", i+1, code)
+		}
+	}
+	var cfg NotifyConfig
+	decodeBody(t, doReq(t, s, http.MethodGet, "/api/notifications", nil, nil), &cfg)
+	if cfg.Revision == 0 {
+		t.Fatal("a save left the revision at 0, so a screen could not name what it read")
+	}
+}
+
+func TestNotifyStaleSaveIsAConflict(t *testing.T) {
+	rc := newReceiver(t)
+	f := notifyFleet(t)
+	s := notifyServer(t, f)
+
+	// A list nothing has saved yet reads revision 0, which is the wire's "no
+	// revision stated": there is no history to conflict with, so the first
+	// write lands whatever it names (TestNotifySaveWithoutARevisionStaysUnconditional).
+	var first NotifyConfig
+	decodeBody(t, doReq(t, s, http.MethodGet, "/api/notifications", nil, nil), &first)
+
+	// Two screens read the same list; the first saves.
+	body := func(url string, revision int) map[string]any {
+		return map[string]any{
+			"webhooks": []map[string]any{
+				{"id": "w1", "url": url, "events": []string{NotifyBudget}},
+			},
+			"revision": revision,
+		}
+	}
+	if code := doReq(t, s, http.MethodPut, "/api/notifications", body(rc.srv.URL, first.Revision), nil).Code; code != http.StatusOK {
+		t.Fatalf("the first save answered %d", code)
+	}
+	var second NotifyConfig
+	decodeBody(t, doReq(t, s, http.MethodGet, "/api/notifications", nil, nil), &second)
+	if second.Revision == first.Revision || second.Revision == 0 {
+		t.Fatalf("a save did not move the revision on: %d", second.Revision)
+	}
+
+	// The second screen saves against the revision it read: that is stale now,
+	// and the save must not overwrite what landed in between.
+	rec := doReq(t, s, http.MethodPut, "/api/notifications",
+		body("https://elsewhere.example/hook", first.Revision), nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("a stale save answered %d, want 409", rec.Code)
+	}
+	var after NotifyConfig
+	decodeBody(t, doReq(t, s, http.MethodGet, "/api/notifications", nil, nil), &after)
+	if len(after.Webhooks) != 1 || after.Webhooks[0].URL != rc.srv.URL {
+		t.Fatalf("a stale save changed the list: %+v", after)
+	}
+
+	// Saving against what the list holds now lands.
+	if code := doReq(t, s, http.MethodPut, "/api/notifications",
+		body("https://elsewhere.example/hook", second.Revision), nil).Code; code != http.StatusOK {
+		t.Fatalf("a save against the current revision answered %d", code)
+	}
+}
+
+func TestNotifySecretsNeverLeaveTheBridge(t *testing.T) {
+	rc := newReceiver(t)
+	secrets := &memSecrets{}
+	if err := secrets.Put(t.Context(), DefaultOwnerID, "hooks/w1", []byte("hunter2")); err != nil {
+		t.Fatal(err)
+	}
+	f := notifyFleet(t, Webhook{ID: "w1", URL: rc.srv.URL, SecretRef: "vault:hooks/w1", Events: allEvents()})
+	f.SetSecrets(secrets)
+	s := notifyServer(t, f)
+
+	for _, rec := range []*httptest.ResponseRecorder{
+		doReq(t, s, http.MethodGet, "/api/notifications", nil, nil),
+		doReq(t, s, http.MethodPost, "/api/notifications/test", nil, nil),
+	} {
+		if strings.Contains(rec.Body.String(), "hunter2") {
+			t.Errorf("%s answered the signing secret itself", rec.Body.String())
+		}
+	}
+	var posted notifyTestResult
+	decodeBody(t, doReq(t, s, http.MethodPost, "/api/notifications/test", nil, nil), &posted)
+	settleTest(t, s, posted.ID)
+	rec := doReq(t, s, http.MethodGet, "/api/notifications/tests/"+posted.ID, nil, nil)
+	if strings.Contains(rec.Body.String(), "hunter2") {
+		t.Errorf("a test's record answered the signing secret itself: %s", rec.Body.String())
+	}
+}

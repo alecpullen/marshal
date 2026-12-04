@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,7 +39,7 @@ func (f *Fleet) addAgentHostToWorkspace(r *http.Request, a Agent, host string) (
 	case "repo":
 		templateRoot, trustRoot := f.workspaceRoots(a)
 		path = filepath.Join(".marshal", "workspaces", a.Workspace.Name+".toml")
-		src, err = readRepoTemplate(templateRoot, trustRoot, path)
+		src, err = readRepoTemplate(ctx, f, templateRoot, trustRoot, path)
 	default:
 		src, err = f.templates.Read(a.Workspace.Name, 0)
 	}
@@ -84,11 +85,15 @@ func (f *Fleet) addAgentHostToWorkspace(r *http.Request, a Agent, host string) (
 const maxRepoTemplateBytes = 256 << 10
 
 // readRepoTemplate reads a repo workspace template from an agent's
-// checkout. It applies the same gate as ResolveWorkspaceIn (the project
-// must be trusted), then reads only a regular file inside the checkout,
-// never through a symlink, and no larger than maxRepoTemplateBytes.
-func readRepoTemplate(templateRoot, trustRoot, rel string) ([]byte, error) {
-	if trustRoot == "" || projectTrust(trustRoot) != "trusted" {
+// checkout. It applies the same gate as ResolveWorkspaceIn (the engine must
+// report the project trusted), then reads only a regular file inside the
+// checkout, never through a symlink, and no larger than maxRepoTemplateBytes.
+func readRepoTemplate(ctx context.Context, f *Fleet, templateRoot, trustRoot, rel string) ([]byte, error) {
+	trusted, err := f.repoTemplateTrusted(ctx, trustRoot)
+	if err != nil {
+		return nil, err
+	}
+	if trustRoot == "" || !trusted {
 		return nil, ErrUntrustedRepoTemplate
 	}
 	// Every component under the checkout must be a real directory or the

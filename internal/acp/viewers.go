@@ -112,6 +112,19 @@ func startProjectConfig(log *slog.Logger) string {
 	return config.ProjectConfigPath(wd)
 }
 
+// startProjectRoot is the project a child was started for: its working
+// directory, which the bridge sets to the registered project's root. It is
+// what project/trust answers for, so an unreadable working directory serves no
+// project trust rather than guessing at one.
+func startProjectRoot(log *slog.Logger) string {
+	wd, err := os.Getwd()
+	if err != nil {
+		log.Warn("acp: could not read the working directory for project trust", "err", err)
+		return ""
+	}
+	return wd
+}
+
 // RunWithViewers is Run plus a viewer listener on the unix socket at path
 // (P4 D2): stdio serves the bridge's own connection while any number of
 // marshal clients attach on the socket.
@@ -154,6 +167,11 @@ func RunWithViewers(ctx context.Context, stdin io.Reader, stdout, stderr io.Writ
 		logger:   log,
 		hold:     hostsHold(hosts, home, trust.NewHeadlessResolver(trustStore, log)),
 		record:   record,
+		// What this child answers project/trust from (plan 6 task 1): its own
+		// directory, which the bridge sets to the project root, and the data
+		// directory its trust store lives in.
+		projectRoot: startProjectRoot(log),
+		dataDir:     config.DataDir(home),
 		// A viewer only reads, so no connection of this child's is bound to a
 		// session's turns: each session's wake resumes through its own service
 		// unless a marshal viewer is on its screen (decisions 1, 2).

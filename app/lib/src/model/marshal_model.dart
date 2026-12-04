@@ -21,6 +21,54 @@ import 'thread_view_state.dart';
 /// stopped before the daemon says it did.
 enum MarshalTaskState { open, stopping, stopped }
 
+/// One host-qualified project: the daemon that owns a project and that
+/// project's own opaque ID.
+///
+/// It is the unit a person selects when one task should reach projects on more
+/// than one daemon, and it is what the scope a create carries is made of. A
+/// project ID alone names a project on whichever daemon mints it — two hosts can
+/// hold the same path and the same ID — so the host is part of the identity
+/// rather than a label on it.
+@immutable
+class MarshalTarget {
+  const MarshalTarget({
+    required this.host,
+    required this.projectId,
+    this.projectName = '',
+  });
+
+  /// The owning daemon's instance identity (the contract's
+  /// `DaemonInfo.instanceID`), or empty for the daemon the request is served
+  /// by. It is an identity rather than an alias on purpose: an alias is
+  /// transport, and a task's scope names an owner.
+  final String host;
+
+  /// The project's canonical ID on that daemon, never a path.
+  final String projectId;
+
+  /// What the daemon calls the project. Display text only.
+  final String projectName;
+
+  /// What a chip or a row calls it.
+  String get name =>
+      projectName.trim().isEmpty ? projectId : projectName.trim();
+
+  /// What makes two targets the same: the host and the project on it.
+  String get key => '$host\u0000$projectId';
+
+  @override
+  bool operator ==(Object other) =>
+      other is MarshalTarget &&
+      other.host == host &&
+      other.projectId == projectId;
+
+  @override
+  int get hashCode => Object.hash(host, projectId);
+
+  @override
+  String toString() => 'MarshalTarget($host $projectId)';
+}
+
 /// One coordinated task, as Marshal's destination lists and restores it.
 ///
 /// It is this directory's own value rather than the bridge's
@@ -35,6 +83,8 @@ class MarshalTask {
     required this.title,
     required this.state,
     required this.updatedAt,
+    this.host = '',
+    this.scope = const [],
   });
 
   /// Reads the wire task as the destination lists it.
@@ -43,20 +93,30 @@ class MarshalTask {
   /// read here rather than at every draw: a task with no title is named by its
   /// first message's line, and one with an unreadable time lists last instead
   /// of failing the whole read.
-  factory MarshalTask.of(CoordinatorTask task) => MarshalTask(
-    id: task.id,
-    sessionId: task.sessionID,
-    title: (task.title ?? '').trim(),
-    state: switch (task.status) {
-      CoordinatorTaskStatus.coordinatorTaskStopped => MarshalTaskState.stopped,
-      CoordinatorTaskStatus.coordinatorTaskStopping =>
-        MarshalTaskState.stopping,
-      _ => MarshalTaskState.open,
-    },
-    updatedAt:
-        DateTime.tryParse(task.updatedAt) ??
-        DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-  );
+  factory MarshalTask.of(CoordinatorTask task, {String host = ''}) =>
+      MarshalTask(
+        id: task.id,
+        sessionId: task.sessionID,
+        title: (task.title ?? '').trim(),
+        state: switch (task.status) {
+          CoordinatorTaskStatus.coordinatorTaskStopped =>
+            MarshalTaskState.stopped,
+          CoordinatorTaskStatus.coordinatorTaskStopping =>
+            MarshalTaskState.stopping,
+          _ => MarshalTaskState.open,
+        },
+        updatedAt:
+            DateTime.tryParse(task.updatedAt) ??
+            DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+        host: host,
+        scope: [
+          for (final entry in task.scope ?? const [])
+            MarshalTarget(
+              host: (entry.host ?? '').trim(),
+              projectId: entry.projectID,
+            ),
+        ],
+      );
 
   /// The durable task id: what a Marshal link names.
   final String id;
@@ -72,6 +132,14 @@ class MarshalTask {
 
   /// When the task last changed: what "recent tasks" is ordered by.
   final DateTime updatedAt;
+
+  /// The host whose daemon holds the task. A task is host-local, so the same id
+  /// on another daemon names a different one.
+  final String host;
+
+  /// The host-qualified projects the task may act on, as the daemon recorded
+  /// them. Empty is the host-local scope: this host's own projects.
+  final List<MarshalTarget> scope;
 
   /// What a menu or a row calls it.
   String get name => title.isEmpty ? 'Marshal task' : title;
@@ -167,8 +235,18 @@ enum MarshalAssignmentState {
   stopped,
 }
 
-/// One assignment of the open task: the project it went to, where it stands, and
-/// the thread it resolved to.
+/// How current the evidence behind one row is: what a person reads instead of a
+/// verdict when the owning host has not answered.
+///
+/// It is a projection of the daemon's own observation, never a guess: `current`
+/// is evidence read in this response, `aged` is evidence whose age the daemon
+/// carried, and `lastEvidence` is the last thing this home heard from a host it
+/// cannot reach now. That last one is what an unreachable host always is — never
+/// a current all-clear, because nothing current was read.
+enum MarshalRecovery { current, aged, lastEvidence, unreachable }
+
+/// One assignment of the open task: the project it went to, the host that owns
+/// that project, where it stands, and the thread it resolved to.
 ///
 /// It is the Marshal destination's own value rather than the bridge's
 /// `CoordinatorAssignment`, for the same reason [MarshalTask] is: `ui/` reads
@@ -179,12 +257,15 @@ class MarshalAssignment {
     required this.id,
     required this.projectId,
     this.projectName = '',
+    this.host = '',
     required this.state,
     this.instruction = '',
     this.threadId,
     this.failure,
     this.reason,
     this.updatedAt,
+    this.recovery = MarshalRecovery.current,
+    this.observedAt,
   });
 
   /// The assignment's identity: what a scoped retry names.
@@ -196,6 +277,10 @@ class MarshalAssignment {
   /// What the daemon calls that project. Empty when it named none, and the row
   /// then falls back to the id.
   final String projectName;
+
+  /// The host that owns the target project and runs this work. Empty when that
+  /// host is the one serving the read, so the local row does not repeat it.
+  final String host;
 
   final MarshalAssignmentState state;
 
@@ -215,40 +300,72 @@ class MarshalAssignment {
   /// When the daemon last changed this assignment.
   final DateTime? updatedAt;
 
+  /// How current the evidence behind this row is, and [observedAt] when it is
+  /// the last thing this home heard.
+  final MarshalRecovery recovery;
+  final DateTime? observedAt;
+
   /// What the row is called: the project's name, or its id when it has none.
   String get name =>
       projectName.trim().isEmpty ? projectId : projectName.trim();
+
+  /// Whether this row's work runs on another daemon than the one serving the
+  /// read, which is what makes its host worth naming on the row.
+  bool get remote => host.trim().isNotEmpty;
+
+  /// What the row says about its own currency: a row observed now says nothing,
+  /// because there is nothing to say.
+  String? get recoveryWords => switch (recovery) {
+    MarshalRecovery.current => null,
+    MarshalRecovery.aged => 'Last observed some time ago',
+    MarshalRecovery.lastEvidence => 'Last evidence only',
+    MarshalRecovery.unreachable => 'Its host did not answer',
+  };
 
   @override
   String toString() => 'MarshalAssignment($id, ${state.name})';
 }
 
 /// One project's contribution to an attention read.
-enum MarshalFreshness { fresh, stale, unavailable, unauthorized }
+enum MarshalFreshness { fresh, stale, unavailable, unauthorized, remote }
 
 /// How much one project contributed, and why when it did not.
 @immutable
 class MarshalSource {
-  const MarshalSource({required this.freshness, this.reason, this.observedAt});
+  const MarshalSource({
+    required this.freshness,
+    this.reason,
+    this.observedAt,
+    this.projectId = '',
+    this.host = '',
+  });
 
   final MarshalFreshness freshness;
+
+  /// The project this source is for, and the host that owns it. The pair is
+  /// what a person needs to know which daemon a limit belongs to.
+  final String projectId;
+  final String host;
 
   /// The daemon's own sentence for a source that is not fresh; null when it
   /// gave none. It names no path, so it is safe to draw.
   final String? reason;
 
-  /// The newest evidence the source contributed; null when it contributed
+  /// The newest evidence the source contributed, or the last evidence this
+  /// home holds for a host it could not read; null when it contributed
   /// none.
   final DateTime? observedAt;
 
   bool get fresh => freshness == MarshalFreshness.fresh;
 
-  /// What the source line says it is (§8: say what happened).
+  /// What the source line says it is (§8: say what happened). A remote source
+  /// says who owns the decision rather than claiming a verdict.
   String get words => switch (freshness) {
     MarshalFreshness.fresh => 'Read just now',
     MarshalFreshness.stale => 'Read, but its evidence has aged',
     MarshalFreshness.unavailable => 'Could not be read',
     MarshalFreshness.unauthorized => 'Reading it was refused',
+    MarshalFreshness.remote => 'Decisions stay on that host',
   };
 
   @override
@@ -348,6 +465,7 @@ class MarshalModel extends ChangeNotifier {
     )?
     retryAssignment,
     Future<CoordinatorStopResult> Function(String taskId)? stopTask,
+    Future<List<MarshalTarget>> Function()? targets,
     String? Function(String key)? read,
     void Function(String key, String value)? save,
     DateTime Function()? now,
@@ -357,6 +475,7 @@ class MarshalModel extends ChangeNotifier {
        _assignments = assignments,
        _retryAssignment = retryAssignment,
        _stop = stopTask,
+       _targets = targets,
        _read = read,
        _save = save,
        _now = now ?? DateTime.now,
@@ -372,6 +491,7 @@ class MarshalModel extends ChangeNotifier {
       String assignmentId,
     )?
     retryAssignment,
+    Future<List<MarshalTarget>> Function()? targets,
     String? Function(String key)? read,
     void Function(String key, String value)? save,
     DateTime Function()? now,
@@ -387,6 +507,7 @@ class MarshalModel extends ChangeNotifier {
     assignments: assignments ?? client.coordinatorAssignments,
     retryAssignment: retryAssignment ?? client.retryCoordinatorAssignment,
     stopTask: client.stopCoordinatorTask,
+    targets: targets,
     read: read,
     save: save,
     now: now,
@@ -445,6 +566,7 @@ class MarshalModel extends ChangeNotifier {
        _assignments = null,
        _retryAssignment = null,
        _stop = null,
+       _targets = null,
        _read = null,
        _save = null,
        _now = now ?? DateTime.now,
@@ -499,6 +621,12 @@ class MarshalModel extends ChangeNotifier {
   /// wired no route for leaves the stop control out rather than drawing one that
   /// goes nowhere.
   final Future<CoordinatorStopResult> Function(String taskId)? _stop;
+
+  /// The host-qualified projects a person may name in one task (federation plan
+  /// 4, task 4). A host this build wired no catalogue for leaves the target
+  /// picker out rather than inventing projects: a task then stays host-local,
+  /// which is exactly what an empty scope means.
+  final Future<List<MarshalTarget>> Function()? _targets;
   final String? Function(String key)? _read;
   final void Function(String key, String value)? _save;
   final DateTime Function() _now;
@@ -557,6 +685,22 @@ class MarshalModel extends ChangeNotifier {
   /// Whether a seeded model's handoff is stale: a fixture's way of drawing the
   /// state a failed read leaves, without a route to fail.
   final bool _handoffStale;
+
+  /// The host-qualified projects this destination offers, once they are read.
+  /// Empty is a host with no catalogue wired, and then no picker is drawn.
+  List<MarshalTarget> _availableTargets = const [];
+
+  /// The projects the person has named for the task they are starting, in the
+  /// order they were chosen. It is what a create carries as its scope, and what
+  /// the screen shows before the first send.
+  final List<MarshalTarget> _chosenTargets = [];
+
+  /// Whether the catalogue is being read.
+  bool _readingTargets = false;
+
+  /// What the catalogue read failed with, when it did. The destination then
+  /// starts host-local — which is a valid scope — rather than failing.
+  String? _targetsFailure;
 
   /// The tasks a person can reopen on this host, newest first.
   List<MarshalTask> get tasks => List.unmodifiable(_list);
@@ -623,6 +767,76 @@ class MarshalModel extends ChangeNotifier {
         task != null &&
         task.state != MarshalTaskState.stopped &&
         !_stopping;
+  }
+
+  /// The host-qualified projects a person may name in the task they are
+  /// starting, or empty when this build wired no catalogue.
+  List<MarshalTarget> get availableTargets =>
+      List.unmodifiable(_availableTargets);
+
+  /// The projects the person has named for the task they are starting.
+  List<MarshalTarget> get chosenTargets => List.unmodifiable(_chosenTargets);
+
+  /// Whether the catalogue is being read.
+  bool get readingTargets => _readingTargets;
+
+  /// What the catalogue read failed with, when it did.
+  String? get targetsFailure => _targetsFailure;
+
+  /// Whether this destination can offer the picker at all.
+  bool get offersTargets => _targets != null;
+
+  /// Whether the picked scope reaches more than one host: what makes the task
+  /// a coordinated one rather than a host-local errand.
+  bool get scopeSpansHosts =>
+      _chosenTargets.map((target) => target.host).toSet().length > 1;
+
+  /// Reads the catalogue of host-qualified projects, once, when the picker is
+  /// first offered.
+  ///
+  /// A failed read leaves the picker empty and records why: the task then stays
+  /// host-local, which is a valid scope rather than an error a person has to
+  /// clear before they can start one.
+  Future<void> readTargets() async {
+    final read = _targets;
+    if (read == null || _readingTargets) return;
+    _readingTargets = true;
+    notifyListeners();
+    try {
+      final targets = await read();
+      if (_disposed) return;
+      _availableTargets = List.unmodifiable(targets);
+      _targetsFailure = null;
+    } catch (error) {
+      if (_disposed) return;
+      _targetsFailure = describeFailure(error);
+    } finally {
+      _readingTargets = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  /// Adds or removes one host-qualified project from the task being started.
+  void toggleTarget(MarshalTarget target) {
+    final index = _chosenTargets.indexWhere((t) => t.key == target.key);
+    if (index >= 0) {
+      _chosenTargets.removeAt(index);
+    } else {
+      _chosenTargets.add(target);
+    }
+    notifyListeners();
+  }
+
+  /// Whether one project is in the task being started.
+  bool isTargetChosen(MarshalTarget target) =>
+      _chosenTargets.any((t) => t.key == target.key);
+
+  /// Forgets the picked scope: what leaving a draft does, so the next task
+  /// starts host-local rather than inheriting a decision nobody re-made.
+  void clearTargets() {
+    if (_chosenTargets.isEmpty) return;
+    _chosenTargets.clear();
+    notifyListeners();
   }
 
   /// The open task's handoff as its transcript and this destination draw it, or
@@ -838,10 +1052,26 @@ class MarshalModel extends ChangeNotifier {
     notifyListeners();
     try {
       final result = await _create(
-        CoordinatorCreateRequest(requestID: draft, title: titleOf(message)),
+        CoordinatorCreateRequest(
+          requestID: draft,
+          title: titleOf(message),
+          // The scope the person picked, host-qualified. An empty pick is the
+          // host-local scope — the daemon's own projects — which is exactly
+          // what a create with no scope means, so nothing here needs to name
+          // the serving host.
+          scope: _chosenTargets.isEmpty
+              ? null
+              : [
+                  for (final target in _chosenTargets)
+                    CoordinatorScopeEntry(
+                      host: target.host.isEmpty ? null : target.host,
+                      projectID: target.projectId,
+                    ),
+                ],
+        ),
       );
       if (_disposed) return null;
-      final created = MarshalTask.of(result.task);
+      final created = MarshalTask.of(result.task, host: host);
       if (!_list.any((task) => task.id == created.id)) {
         _list = List.unmodifiable([created, ..._list]);
       }
@@ -986,6 +1216,7 @@ class MarshalModel extends ChangeNotifier {
       id: a.id,
       projectId: a.projectID,
       projectName: (a.projectName ?? '').trim(),
+      host: (a.host ?? '').trim(),
       state: switch (a.state) {
         CoordinatorAssignmentState.coordinatorAssignmentPending =>
           MarshalAssignmentState.pending,
@@ -1006,6 +1237,13 @@ class MarshalModel extends ChangeNotifier {
       failure: a.failure,
       reason: a.reason,
       updatedAt: DateTime.tryParse(a.updatedAt),
+      // A row's own revision is what the daemon observed of it: zero means
+      // nothing has been observed yet, so what a screen shows is the last
+      // evidence rather than a current verdict.
+      recovery: a.resultRevision <= 0
+          ? MarshalRecovery.lastEvidence
+          : MarshalRecovery.current,
+      observedAt: DateTime.tryParse(a.updatedAt),
     );
   }
 
@@ -1135,8 +1373,12 @@ class MarshalModel extends ChangeNotifier {
               MarshalFreshness.stale,
             CoordinatorSourceState.coordinatorSourceUnauthorized =>
               MarshalFreshness.unauthorized,
+            CoordinatorSourceState.coordinatorSourceRemote =>
+              MarshalFreshness.remote,
             _ => MarshalFreshness.unavailable,
           },
+          projectId: source.projectID,
+          host: (source.host ?? '').trim(),
           reason: (source.reason ?? '').trim().isEmpty
               ? null
               : source.reason!.trim(),

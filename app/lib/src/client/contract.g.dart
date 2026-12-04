@@ -391,6 +391,171 @@ enum PendingKind {
   }
 }
 
+/// RecoveryState is where one retained agent stands in the daemon's start-up
+/// recovery: work waiting for room, work the operator paused, work being
+/// brought back, work that came back, and work recovery could not prove either
+/// way and therefore left for the operator.
+///
+/// It is additive. A daemon older than the field omits AgentStatus.Recovery
+/// entirely, and a client shows the agent as it always did; a client must not
+/// read an absent recovery block as "ready" or as "not recovering".
+enum RecoveryState {
+  recoveryWaiting('waiting'),
+  recoveryRecovering('recovering'),
+  recoveryPaused('paused'),
+  recoveryReady('ready'),
+  recoveryNeedsIntervention('needs-intervention'),
+  unknown('unknown');
+
+  const RecoveryState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static RecoveryState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// RecoveryAction is what the operator can do about an agent in a recovery
+/// state. It names the operation, not a route: a client sends it with the
+/// method it already uses for that agent.
+enum RecoveryAction {
+  recoveryActionNone('none'),
+  recoveryActionWait('wait'),
+  recoveryActionResume('resume'),
+  unknown('unknown');
+
+  const RecoveryAction(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static RecoveryAction fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// TurnState is what the daemon can still say about the turn a restart lost.
+///
+/// A turn is never reported as completed here: a live container or a historical
+/// "busy" value cannot prove that a model turn finished, so the honest answers
+/// are "interrupted" (the record was marked in flight at shutdown and its
+/// runtime did not come back) and "unknown" (the daemon cannot say).
+enum TurnState {
+  turnInterrupted('interrupted'),
+  turnUnknown('unknown'),
+  unknown('unknown');
+
+  const TurnState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static TurnState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// AgentRecovery is one agent's place in the daemon's start-up recovery, on the
+/// agent view that already carries its state. It is set only while the agent is
+/// part of one: a live agent, a Factory-owned worker and a retired record carry
+/// no recovery block at all.
+class AgentRecovery {
+  const AgentRecovery({
+    required this.state,
+    this.reason,
+    this.checkout,
+    this.lastTurn,
+    this.action,
+    this.rawEnums = const {},
+  });
+
+  final RecoveryState state;
+  /// Reason is the daemon's own words for why the agent is in this state: a
+  /// failed attempt's error, why a pause outranks recovery, or that a slot
+  /// was free for neither. It is the sentence the operator acts on, so a
+  /// client shows it as it is.
+  final String? reason;
+  /// Checkout is the path whose files survive whatever happened to the
+  /// runtime, so an operator can find unpublished work (F01).
+  final String? checkout;
+  /// LastTurn is what is known about the turn the restart lost.
+  final TurnState? lastTurn;
+  /// Action is the recovery operation available now.
+  final RecoveryAction? action;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory AgentRecovery.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final stateWire = json['state'] as String;
+    final state = RecoveryState.fromWire(stateWire);
+    if (state == RecoveryState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    final lastTurnWire = json['lastTurn'] as String?;
+    final lastTurn = _enumOrNull(lastTurnWire, TurnState.fromWire);
+    if (lastTurn == TurnState.unknown) {
+      rawEnums['lastTurn'] = lastTurnWire!;
+    }
+    final actionWire = json['action'] as String?;
+    final action = _enumOrNull(actionWire, RecoveryAction.fromWire);
+    if (action == RecoveryAction.unknown) {
+      rawEnums['action'] = actionWire!;
+    }
+    return AgentRecovery(
+      state: state,
+      reason: json['reason'] as String?,
+      checkout: json['checkout'] as String?,
+      lastTurn: lastTurn,
+      action: action,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['state'] = rawEnums['state'] ?? state.wire;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    if (checkout != null) {
+      json['checkout'] = checkout;
+    }
+    if (lastTurn != null) {
+      json['lastTurn'] = rawEnums['lastTurn'] ?? lastTurn!.wire;
+    }
+    if (action != null) {
+      json['action'] = rawEnums['action'] ?? action!.wire;
+    }
+    return json;
+  }
+}
+
 /// AccessState is the bridge-owned projection of a session's committed
 /// interaction tuple. Every field is always present on the wire: a client must
 /// be able to tell an explicit false from an omitted value, so no field carries
@@ -459,6 +624,7 @@ class AgentStatus {
     this.externalAgent,
     this.planning,
     this.pending,
+    this.recovery,
     this.rawEnums = const {},
   });
 
@@ -526,6 +692,12 @@ class AgentStatus {
   /// Pending is set only while the agent is genuinely parked on an
   /// approval or question, so the dashboard can resolve it in place.
   final PendingRequest? pending;
+  /// Recovery is where this agent stands in the daemon's start-up recovery,
+  /// and what the operator can do about it. It is nil for an agent that is
+  /// not part of one — live, Factory-owned, or retired — and on a daemon
+  /// older than the field, which is why a client must treat its absence as
+  /// "no recovery to report" rather than as "ready" (F02).
+  final AgentRecovery? recovery;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -579,6 +751,10 @@ class AgentStatus {
       pending: _objectOrNull(
         json['pending'],
         PendingRequest.fromJson,
+      ),
+      recovery: _objectOrNull(
+        json['recovery'],
+        AgentRecovery.fromJson,
       ),
       rawEnums: rawEnums,
     );
@@ -664,6 +840,9 @@ class AgentStatus {
     }
     if (pending != null) {
       json['pending'] = pending!.toJson();
+    }
+    if (recovery != null) {
+      json['recovery'] = recovery!.toJson();
     }
     return json;
   }
@@ -2491,6 +2670,44 @@ enum CoordinatorTaskStatus {
   }
 }
 
+/// CoordinatorScopeEntry is one project a task's scope names, together with the
+/// daemon instance that owns it: the qualified form of a scope.
+///
+/// An entry that names no host is the daemon serving the request — the legacy
+/// reading of a scope — and never "every enrolled host". A remote destination is
+/// therefore always named explicitly, and a task whose scope is empty stays
+/// host-local: it expands to the projects the serving daemon registered, and to
+/// nothing else.
+class CoordinatorScopeEntry {
+  const CoordinatorScopeEntry({
+    this.host,
+    required this.projectID,
+  });
+
+  /// Host is the owning daemon's instance identity (DaemonInfo.InstanceID).
+  /// Empty means the daemon serving the request.
+  final String? host;
+  /// ProjectID is the opaque project ID that daemon minted. A path is never a
+  /// project identity: two daemons can hold the same path.
+  final String projectID;
+
+  factory CoordinatorScopeEntry.fromJson(Map<String, dynamic> json) {
+    return CoordinatorScopeEntry(
+      host: json['host'] as String?,
+      projectID: json['projectId'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (host != null) {
+      json['host'] = host;
+    }
+    json['projectId'] = projectID;
+    return json;
+  }
+}
+
 /// CoordinatorTask is one host-local coordinated task: a durable task ID, the
 /// coordinator conversation's session, an optional source thread, a title, a
 /// status and a revision.
@@ -2503,6 +2720,7 @@ class CoordinatorTask {
     required this.revision,
     this.source,
     required this.projects,
+    this.scope,
     this.host,
     required this.createdAt,
     required this.updatedAt,
@@ -2521,6 +2739,11 @@ class CoordinatorTask {
   /// the host-local scope: every project registered on the serving daemon,
   /// checked per read.
   final List<String> projects;
+  /// Scope is the explicit, qualified scope: one entry per project together
+  /// with the daemon that owns it. It is what a task that delegates to another
+  /// host says; a task that states none keeps the host-local reading of
+  /// Projects, and an empty scope never expands to an enrolled remote host.
+  final List<CoordinatorScopeEntry>? scope;
   /// Host is the serving daemon's identity (its socket path), so a client can
   /// tell this task apart from one with the same ID on another host.
   final String? host;
@@ -2552,6 +2775,10 @@ class CoordinatorTask {
         json['projects'],
         (value) => value as String,
       ),
+      scope: _listOrNull(
+        json['scope'],
+        (value) => _object(value, CoordinatorScopeEntry.fromJson),
+      ),
       host: json['host'] as String?,
       createdAt: json['createdAt'] as String,
       updatedAt: json['updatedAt'] as String,
@@ -2572,6 +2799,11 @@ class CoordinatorTask {
       json['source'] = source!.toJson();
     }
     json['projects'] = projects;
+    if (scope != null) {
+      json['scope'] = [
+        for (final value in scope!) value.toJson(),
+      ];
+    }
     if (host != null) {
       json['host'] = host;
     }
@@ -2622,12 +2854,17 @@ class CoordinatorCreateRequest {
     this.title,
     this.source,
     this.projects,
+    this.scope,
   });
 
   final String requestID;
   final String? title;
   final CoordinatorThreadRef? source;
   final List<String>? projects;
+  /// Scope is the qualified scope: the projects this task may act on, each with
+  /// the daemon instance that owns it. A destination on another host is named
+  /// here explicitly; naming none is the host-local scope and stays one.
+  final List<CoordinatorScopeEntry>? scope;
 
   factory CoordinatorCreateRequest.fromJson(Map<String, dynamic> json) {
     return CoordinatorCreateRequest(
@@ -2640,6 +2877,10 @@ class CoordinatorCreateRequest {
       projects: _listOrNull(
         json['projects'],
         (value) => value as String,
+      ),
+      scope: _listOrNull(
+        json['scope'],
+        (value) => _object(value, CoordinatorScopeEntry.fromJson),
       ),
     );
   }
@@ -2655,6 +2896,11 @@ class CoordinatorCreateRequest {
     }
     if (projects != null) {
       json['projects'] = projects!;
+    }
+    if (scope != null) {
+      json['scope'] = [
+        for (final value in scope!) value.toJson(),
+      ];
     }
     return json;
   }
@@ -2783,6 +3029,7 @@ class CoordinatorAssignment {
   const CoordinatorAssignment({
     required this.id,
     required this.taskID,
+    this.host,
     required this.projectID,
     this.projectName,
     this.instruction,
@@ -2801,6 +3048,11 @@ class CoordinatorAssignment {
 
   final String id;
   final String taskID;
+  /// Host is the instance identity of the daemon that owns the target project:
+  /// where this assignment's work runs. It is empty when that daemon is the one
+  /// serving the read — the host-local case — and names another instance when
+  /// the assignment was submitted there over the peer interface.
+  final String? host;
   /// ProjectID is the target project's canonical daemon ID, never a display
   /// name or a path.
   final String projectID;
@@ -2852,6 +3104,7 @@ class CoordinatorAssignment {
     return CoordinatorAssignment(
       id: json['id'] as String,
       taskID: json['taskId'] as String,
+      host: json['host'] as String?,
       projectID: json['projectId'] as String,
       projectName: json['projectName'] as String?,
       instruction: json['instruction'] as String?,
@@ -2879,6 +3132,9 @@ class CoordinatorAssignment {
     final json = <String, dynamic>{};
     json['id'] = id;
     json['taskId'] = taskID;
+    if (host != null) {
+      json['host'] = host;
+    }
     json['projectId'] = projectID;
     if (projectName != null) {
       json['projectName'] = projectName;
@@ -2915,12 +3171,18 @@ class CoordinatorAssignment {
 /// link instead of starting a worker.
 class CoordinatorAssignTarget {
   const CoordinatorAssignTarget({
+    this.host,
     required this.projectID,
     this.instruction,
     this.threadID,
     this.steer,
   });
 
+  /// Host is the instance identity of the daemon that owns the project. Empty
+  /// means the daemon serving the request — the legacy reading — and never
+  /// "every joined host": a target on another daemon names it explicitly, and
+  /// that daemon makes its own decision about the assignment.
+  final String? host;
   /// ProjectID is the project's canonical daemon ID.
   final String projectID;
   final String? instruction;
@@ -2934,6 +3196,7 @@ class CoordinatorAssignTarget {
 
   factory CoordinatorAssignTarget.fromJson(Map<String, dynamic> json) {
     return CoordinatorAssignTarget(
+      host: json['host'] as String?,
       projectID: json['projectId'] as String,
       instruction: json['instruction'] as String?,
       threadID: json['threadId'] as String?,
@@ -2943,6 +3206,9 @@ class CoordinatorAssignTarget {
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
+    if (host != null) {
+      json['host'] = host;
+    }
     json['projectId'] = projectID;
     if (instruction != null) {
       json['instruction'] = instruction;
@@ -3643,6 +3909,7 @@ enum CoordinatorSourceState {
   coordinatorSourceStale('stale'),
   coordinatorSourceUnavailable('unavailable'),
   coordinatorSourceUnauthorized('unauthorized'),
+  coordinatorSourceRemote('remote'),
   unknown('unknown');
 
   const CoordinatorSourceState(this.wire);
@@ -3669,6 +3936,7 @@ class CoordinatorSource {
     required this.projectID,
     required this.state,
     this.reason,
+    this.host,
     this.observedAt,
     this.rawEnums = const {},
   });
@@ -3676,6 +3944,11 @@ class CoordinatorSource {
   final String projectID;
   final CoordinatorSourceState state;
   final String? reason;
+  /// Host is the instance identity of the daemon that owns the project. It is
+  /// empty when that daemon is the one serving the read, and names the owning
+  /// host for a project this task delegated to. It is what makes two projects
+  /// with one ID on two daemons two sources rather than one.
+  final String? host;
   /// ObservedAt is the newest evidence this source contributed, in Unix
   /// millis. Zero when it contributed none.
   final int? observedAt;
@@ -3695,6 +3968,7 @@ class CoordinatorSource {
       projectID: json['projectId'] as String,
       state: state,
       reason: json['reason'] as String?,
+      host: json['host'] as String?,
       observedAt: (json['observedAt'] as num?)?.toInt(),
       rawEnums: rawEnums,
     );
@@ -3706,6 +3980,9 @@ class CoordinatorSource {
     json['state'] = rawEnums['state'] ?? state.wire;
     if (reason != null) {
       json['reason'] = reason;
+    }
+    if (host != null) {
+      json['host'] = host;
     }
     if (observedAt != null) {
       json['observedAt'] = observedAt;
@@ -3776,6 +4053,634 @@ class CoordinatorAttention {
   }
 }
 
+/// CoordinatorPeerAssignment is one origin daemon's request that a destination
+/// daemon own exactly one assignment. It is keyed by (Origin, TaskID,
+/// AssignmentID): the same key with the same payload is one assignment however
+/// many times it is sent, and the same key with different content is a conflict.
+///
+/// Origin is a claim, not a grant. The destination authenticates the request by
+/// the grant its own owner issued for that origin and project; a body that names
+/// an origin the grant does not cover is refused, whatever it says.
+class CoordinatorPeerAssignment {
+  const CoordinatorPeerAssignment({
+    required this.origin,
+    required this.host,
+    required this.taskID,
+    required this.assignmentID,
+    required this.projectID,
+    this.instruction,
+    required this.relationship,
+    this.threadID,
+    this.steer,
+    this.rawEnums = const {},
+  });
+
+  /// Origin is the origin daemon's instance identity.
+  final String origin;
+  /// Host is the destination daemon's instance identity, as the origin believes
+  /// it. A destination that is not that instance refuses the request rather
+  /// than taking work meant for another daemon.
+  final String host;
+  /// TaskID and AssignmentID are the origin's own identities for the task and
+  /// the assignment. Two origins may reuse both: the receipt is keyed by the
+  /// origin as well.
+  final String taskID;
+  final String assignmentID;
+  /// ProjectID is the target project's ID on the destination daemon.
+  final String projectID;
+  final String? instruction;
+  /// Relationship is what the assignment asks for: a worker the destination
+  /// starts, or an existing thread it links instead. The three authorities a
+  /// grant can carry — create a worker, link a thread, direct a thread — are
+  /// checked separately, and the destination's own approval decision is what
+  /// decides whether a worker starts now or waits for its operator.
+  final CoordinatorAssignmentRelationship relationship;
+  /// ThreadID is the existing thread a linked assignment names; it must belong
+  /// to the named project on this daemon.
+  final String? threadID;
+  /// Steer asks that a linked thread be given the instruction. It is admitted
+  /// only when the grant carries the steering authority; without it the
+  /// request is refused rather than observed.
+  final bool? steer;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory CoordinatorPeerAssignment.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final relationshipWire = json['relationship'] as String;
+    final relationship = CoordinatorAssignmentRelationship.fromWire(relationshipWire);
+    if (relationship == CoordinatorAssignmentRelationship.unknown) {
+      rawEnums['relationship'] = relationshipWire;
+    }
+    return CoordinatorPeerAssignment(
+      origin: json['origin'] as String,
+      host: json['host'] as String,
+      taskID: json['taskId'] as String,
+      assignmentID: json['assignmentId'] as String,
+      projectID: json['projectId'] as String,
+      instruction: json['instruction'] as String?,
+      relationship: relationship,
+      threadID: json['threadId'] as String?,
+      steer: json['steer'] as bool?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['origin'] = origin;
+    json['host'] = host;
+    json['taskId'] = taskID;
+    json['assignmentId'] = assignmentID;
+    json['projectId'] = projectID;
+    if (instruction != null) {
+      json['instruction'] = instruction;
+    }
+    json['relationship'] = rawEnums['relationship'] ?? relationship.wire;
+    if (threadID != null) {
+      json['threadId'] = threadID;
+    }
+    if (steer != null) {
+      json['steer'] = steer;
+    }
+    return json;
+  }
+}
+
+/// CoordinatorPeerReceipt is the destination daemon's durable answer for one
+/// owned assignment: what it decided, what that became, and where it stands.
+///
+/// The receipt is written before the assignment has any side effect, so a
+/// repeated request answers with the receipt the first one wrote — the same
+/// status and the same worker — instead of starting a second one. It carries the
+/// origin's own identities back, so an origin resolves the answer to the
+/// assignment it owns.
+class CoordinatorPeerReceipt {
+  const CoordinatorPeerReceipt({
+    required this.origin,
+    required this.host,
+    required this.taskID,
+    required this.assignmentID,
+    required this.projectID,
+    this.projectName,
+    required this.relationship,
+    required this.state,
+    this.intakeID,
+    this.worker,
+    this.thread,
+    this.resultRevision,
+    this.failure,
+    this.reason,
+    required this.createdAt,
+    required this.updatedAt,
+    this.rawEnums = const {},
+  });
+
+  /// Origin and Host are the two instances the receipt binds: the origin the
+  /// grant was issued to, and the destination that answered.
+  final String origin;
+  final String host;
+  /// TaskID and AssignmentID are the origin's identities, echoed so a receipt
+  /// is resolvable without a second request.
+  final String taskID;
+  final String assignmentID;
+  final String projectID;
+  /// ProjectName is the destination's display name for the project.
+  final String? projectName;
+  final CoordinatorAssignmentRelationship relationship;
+  final CoordinatorAssignmentState state;
+  /// IntakeID is the destination's own pending submission an unconfirmed
+  /// assignment awaits. It names a decision the destination's operator makes;
+  /// the origin cannot confirm it.
+  final String? intakeID;
+  /// Worker is the agent and session the destination started, once one exists.
+  final CoordinatorWorkerRef? worker;
+  /// Thread is the existing thread a link observes.
+  final CoordinatorThreadRef? thread;
+  /// ResultRevision advances when the destination observes a different result.
+  final int? resultRevision;
+  /// Failure is the machine-readable reason when the state is failed.
+  final String? failure;
+  /// Reason explains a failed, expired or stopped receipt in words meant for a
+  /// person.
+  final String? reason;
+  final String createdAt;
+  final String updatedAt;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory CoordinatorPeerReceipt.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final relationshipWire = json['relationship'] as String;
+    final relationship = CoordinatorAssignmentRelationship.fromWire(relationshipWire);
+    if (relationship == CoordinatorAssignmentRelationship.unknown) {
+      rawEnums['relationship'] = relationshipWire;
+    }
+    final stateWire = json['state'] as String;
+    final state = CoordinatorAssignmentState.fromWire(stateWire);
+    if (state == CoordinatorAssignmentState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    return CoordinatorPeerReceipt(
+      origin: json['origin'] as String,
+      host: json['host'] as String,
+      taskID: json['taskId'] as String,
+      assignmentID: json['assignmentId'] as String,
+      projectID: json['projectId'] as String,
+      projectName: json['projectName'] as String?,
+      relationship: relationship,
+      state: state,
+      intakeID: json['intakeId'] as String?,
+      worker: _objectOrNull(
+        json['worker'],
+        CoordinatorWorkerRef.fromJson,
+      ),
+      thread: _objectOrNull(
+        json['thread'],
+        CoordinatorThreadRef.fromJson,
+      ),
+      resultRevision: (json['resultRevision'] as num?)?.toInt(),
+      failure: json['failure'] as String?,
+      reason: json['reason'] as String?,
+      createdAt: json['createdAt'] as String,
+      updatedAt: json['updatedAt'] as String,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['origin'] = origin;
+    json['host'] = host;
+    json['taskId'] = taskID;
+    json['assignmentId'] = assignmentID;
+    json['projectId'] = projectID;
+    if (projectName != null) {
+      json['projectName'] = projectName;
+    }
+    json['relationship'] = rawEnums['relationship'] ?? relationship.wire;
+    json['state'] = rawEnums['state'] ?? state.wire;
+    if (intakeID != null) {
+      json['intakeId'] = intakeID;
+    }
+    if (worker != null) {
+      json['worker'] = worker!.toJson();
+    }
+    if (thread != null) {
+      json['thread'] = thread!.toJson();
+    }
+    if (resultRevision != null) {
+      json['resultRevision'] = resultRevision;
+    }
+    if (failure != null) {
+      json['failure'] = failure;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    json['createdAt'] = createdAt;
+    json['updatedAt'] = updatedAt;
+    return json;
+  }
+}
+
+/// CoordinatorPeerStop is POST .../stop's body: the origin asks the destination
+/// to settle one assignment it owns.
+///
+/// The destination decides what that means. A worker it created for this
+/// assignment is cancelled; a submission this assignment stored is withdrawn; a
+/// linked thread keeps its own Stop, because the assignment did not start it.
+class CoordinatorPeerStop {
+  const CoordinatorPeerStop({
+    this.reason,
+  });
+
+  /// Reason is display text the destination keeps on the receipt.
+  final String? reason;
+
+  factory CoordinatorPeerStop.fromJson(Map<String, dynamic> json) {
+    return CoordinatorPeerStop(
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
+/// CoordinatorPeerGrant is one destination-issued grant: the authority an origin
+/// daemon holds over one project on the destination.
+///
+/// The grant is bound to one origin instance and one project, is issued by the
+/// destination's owner over the owner-managed enrollment path, and is stored
+/// privately. Its capabilities are separate on purpose: creating a worker, linking
+/// an existing thread and directing a thread are three authorities, and a grant
+/// that carries one does not carry another.
+class CoordinatorPeerGrant {
+  const CoordinatorPeerGrant({
+    required this.id,
+    required this.host,
+    required this.origin,
+    required this.projectID,
+    this.createWorker,
+    this.linkThread,
+    this.steerThread,
+    required this.approvalAuthority,
+    this.tokenHash,
+    required this.createdAt,
+    this.revoked,
+    this.rawEnums = const {},
+  });
+
+  final String id;
+  /// Host is the issuing daemon's instance identity; Origin is the instance the
+  /// grant is bound to.
+  final String host;
+  final String origin;
+  /// ProjectID is the one project this grant covers.
+  final String projectID;
+  /// CreateWorker admits a worker the destination starts.
+  final bool? createWorker;
+  /// LinkThread admits linking an existing thread for observation.
+  final bool? linkThread;
+  /// SteerThread admits giving a linked thread the assignment's instruction.
+  final bool? steerThread;
+  /// ApprovalAuthority is whether the destination starts an authorised worker
+  /// at once ("standing") or stores it for its own operator ("user_directed",
+  /// "none"). It is the destination's decision, not the origin's.
+  final ApprovalAuthority approvalAuthority;
+  /// TokenHash is the SHA-256 of the credential; the credential itself is
+  /// shown once, when the grant is issued.
+  final String? tokenHash;
+  final String createdAt;
+  /// Revoked is set once the destination's owner revokes the grant: no new
+  /// dispatch and no detail read is admitted for it afterwards.
+  final bool? revoked;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory CoordinatorPeerGrant.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final approvalAuthorityWire = json['approvalAuthority'] as String;
+    final approvalAuthority = ApprovalAuthority.fromWire(approvalAuthorityWire);
+    if (approvalAuthority == ApprovalAuthority.unknown) {
+      rawEnums['approvalAuthority'] = approvalAuthorityWire;
+    }
+    return CoordinatorPeerGrant(
+      id: json['id'] as String,
+      host: json['host'] as String,
+      origin: json['origin'] as String,
+      projectID: json['projectId'] as String,
+      createWorker: json['createWorker'] as bool?,
+      linkThread: json['linkThread'] as bool?,
+      steerThread: json['steerThread'] as bool?,
+      approvalAuthority: approvalAuthority,
+      tokenHash: json['tokenHash'] as String?,
+      createdAt: json['createdAt'] as String,
+      revoked: json['revoked'] as bool?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['host'] = host;
+    json['origin'] = origin;
+    json['projectId'] = projectID;
+    if (createWorker != null) {
+      json['createWorker'] = createWorker;
+    }
+    if (linkThread != null) {
+      json['linkThread'] = linkThread;
+    }
+    if (steerThread != null) {
+      json['steerThread'] = steerThread;
+    }
+    json['approvalAuthority'] = rawEnums['approvalAuthority'] ?? approvalAuthority.wire;
+    if (tokenHash != null) {
+      json['tokenHash'] = tokenHash;
+    }
+    json['createdAt'] = createdAt;
+    if (revoked != null) {
+      json['revoked'] = revoked;
+    }
+    return json;
+  }
+}
+
+/// CoordinatorPeerGrantRequest is POST /api/coordinator/peers/grants's body: the
+/// authority the destination's owner issues to one origin over one project.
+class CoordinatorPeerGrantRequest {
+  const CoordinatorPeerGrantRequest({
+    required this.origin,
+    required this.projectID,
+    this.createWorker,
+    this.linkThread,
+    this.steerThread,
+    required this.approvalAuthority,
+    this.rawEnums = const {},
+  });
+
+  final String origin;
+  final String projectID;
+  final bool? createWorker;
+  final bool? linkThread;
+  final bool? steerThread;
+  final ApprovalAuthority approvalAuthority;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory CoordinatorPeerGrantRequest.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final approvalAuthorityWire = json['approvalAuthority'] as String;
+    final approvalAuthority = ApprovalAuthority.fromWire(approvalAuthorityWire);
+    if (approvalAuthority == ApprovalAuthority.unknown) {
+      rawEnums['approvalAuthority'] = approvalAuthorityWire;
+    }
+    return CoordinatorPeerGrantRequest(
+      origin: json['origin'] as String,
+      projectID: json['projectId'] as String,
+      createWorker: json['createWorker'] as bool?,
+      linkThread: json['linkThread'] as bool?,
+      steerThread: json['steerThread'] as bool?,
+      approvalAuthority: approvalAuthority,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['origin'] = origin;
+    json['projectId'] = projectID;
+    if (createWorker != null) {
+      json['createWorker'] = createWorker;
+    }
+    if (linkThread != null) {
+      json['linkThread'] = linkThread;
+    }
+    if (steerThread != null) {
+      json['steerThread'] = steerThread;
+    }
+    json['approvalAuthority'] = rawEnums['approvalAuthority'] ?? approvalAuthority.wire;
+    return json;
+  }
+}
+
+/// CoordinatorPeerGrantIssued is the answer to issuing a grant: the grant and the
+/// credential, which is shown once and stored privately by the origin.
+class CoordinatorPeerGrantIssued {
+  const CoordinatorPeerGrantIssued({
+    required this.grant,
+    required this.token,
+  });
+
+  final CoordinatorPeerGrant grant;
+  final String token;
+
+  factory CoordinatorPeerGrantIssued.fromJson(Map<String, dynamic> json) {
+    return CoordinatorPeerGrantIssued(
+      grant: _object(
+        json['grant'],
+        CoordinatorPeerGrant.fromJson,
+      ),
+      token: json['token'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['grant'] = grant.toJson();
+    json['token'] = token;
+    return json;
+  }
+}
+
+/// CoordinatorPeerGrantList is GET /api/coordinator/peers/grants's answer: the
+/// grants this daemon issued, without their credentials.
+class CoordinatorPeerGrantList {
+  const CoordinatorPeerGrantList({
+    required this.grants,
+    this.capabilities,
+  });
+
+  final List<CoordinatorPeerGrant> grants;
+  /// Capabilities are the additive operations this daemon serves, so a caller
+  /// uses one only where it is listed.
+  final List<String>? capabilities;
+
+  factory CoordinatorPeerGrantList.fromJson(Map<String, dynamic> json) {
+    return CoordinatorPeerGrantList(
+      grants: _list(
+        json['grants'],
+        (value) => _object(value, CoordinatorPeerGrant.fromJson),
+      ),
+      capabilities: _listOrNull(
+        json['capabilities'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['grants'] = [
+      for (final value in grants) value.toJson(),
+    ];
+    if (capabilities != null) {
+      json['capabilities'] = capabilities!;
+    }
+    return json;
+  }
+}
+
+/// CoordinatorPeerHello is GET /api/coordinator/peers's answer: the daemon
+/// instance that serves the peer assignment interface, and the additive
+/// operations it supports.
+///
+/// It is what an origin reads before it submits anything to a destination, so a
+/// daemon that predates the interface — or one that serves it only partly — is an
+/// unavailable target rather than a submission whose refusal the person has to
+/// interpret. It carries no credential and no grant: it names the instance and
+/// what it can be asked for, which is what enrollment already learns.
+class CoordinatorPeerHello {
+  const CoordinatorPeerHello({
+    required this.host,
+    required this.capabilities,
+  });
+
+  /// Host is the answering daemon's instance identity. An origin that believed
+  /// it was calling another daemon sees the difference here rather than in a
+  /// receipt for work that was never meant for it.
+  final String host;
+  /// Capabilities are the operations this daemon serves; CapabilityCoordinatorPeers
+  /// is what makes it a valid destination at all.
+  final List<String> capabilities;
+
+  factory CoordinatorPeerHello.fromJson(Map<String, dynamic> json) {
+    return CoordinatorPeerHello(
+      host: json['host'] as String,
+      capabilities: _list(
+        json['capabilities'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['host'] = host;
+    json['capabilities'] = capabilities;
+    return json;
+  }
+}
+
+/// CoordinatorPeerCredential is one credential this daemon holds as an origin for
+/// a destination: the grant's identity and where it points, never the credential
+/// itself.
+class CoordinatorPeerCredential {
+  const CoordinatorPeerCredential({
+    required this.host,
+    required this.projectID,
+    required this.createdAt,
+  });
+
+  /// Host is the destination daemon's instance identity and ProjectID the
+  /// project on it the grant covers.
+  final String host;
+  final String projectID;
+  /// CreatedAt is when this origin first recorded a credential for the pair, in
+  /// words a screen can show: the grant may have been re-copied since.
+  final String createdAt;
+
+  factory CoordinatorPeerCredential.fromJson(Map<String, dynamic> json) {
+    return CoordinatorPeerCredential(
+      host: json['host'] as String,
+      projectID: json['projectId'] as String,
+      createdAt: json['createdAt'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['host'] = host;
+    json['projectId'] = projectID;
+    json['createdAt'] = createdAt;
+    return json;
+  }
+}
+
+/// CoordinatorPeerCredentialRequest is POST /api/coordinator/peers/credentials's
+/// body: the credential a destination issued to this daemon, recorded privately so
+/// a dispatch to that destination can present it.
+class CoordinatorPeerCredentialRequest {
+  const CoordinatorPeerCredentialRequest({
+    required this.host,
+    required this.projectID,
+    required this.token,
+  });
+
+  final String host;
+  final String projectID;
+  final String token;
+
+  factory CoordinatorPeerCredentialRequest.fromJson(Map<String, dynamic> json) {
+    return CoordinatorPeerCredentialRequest(
+      host: json['host'] as String,
+      projectID: json['projectId'] as String,
+      token: json['token'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['host'] = host;
+    json['projectId'] = projectID;
+    json['token'] = token;
+    return json;
+  }
+}
+
+/// CoordinatorPeerCredentialList is GET /api/coordinator/peers/credentials's
+/// answer: the credentials this daemon holds, without them.
+class CoordinatorPeerCredentialList {
+  const CoordinatorPeerCredentialList({
+    required this.credentials,
+  });
+
+  final List<CoordinatorPeerCredential> credentials;
+
+  factory CoordinatorPeerCredentialList.fromJson(Map<String, dynamic> json) {
+    return CoordinatorPeerCredentialList(
+      credentials: _list(
+        json['credentials'],
+        (value) => _object(value, CoordinatorPeerCredential.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['credentials'] = [
+      for (final value in credentials) value.toJson(),
+    ];
+    return json;
+  }
+}
+
 /// DaemonInfo is what GET /api/daemon answers about the local daemon.
 class DaemonInfo {
   const DaemonInfo({
@@ -3784,6 +4689,8 @@ class DaemonInfo {
     required this.pid,
     required this.startedAt,
     required this.socket,
+    this.instanceID,
+    this.capabilities,
     this.webListen,
     this.webError,
     this.previewAddr,
@@ -3794,6 +4701,8 @@ class DaemonInfo {
     required this.hosts,
     this.restart,
     this.studioDir,
+    this.recovery,
+    this.checks,
   });
 
   final String version;
@@ -3802,6 +4711,20 @@ class DaemonInfo {
   /// Unix milliseconds
   final int startedAt;
   final String socket;
+  /// InstanceID is the daemon's stable instance identity: minted once in its
+  /// private state directory and kept across restarts. It names the daemon a
+  /// piece of work belongs to, so relabeling a host, a new public URL or a
+  /// socket move leaves a work reference to that work intact, while a
+  /// replacement daemon at the same alias is a different instance. It is
+  /// empty on a bridge that keeps no state directory and on any daemon older
+  /// than this field, which is why a client must treat its absence as "no
+  /// identity to name" rather than as an empty one.
+  final String? instanceID;
+  /// Capabilities are the additive operations this daemon serves, so a caller
+  /// uses one only where it is advertised. A daemon older than a capability
+  /// simply does not list it, and the caller keeps the behaviour it had
+  /// before the capability existed.
+  final List<String>? capabilities;
   /// WebListen is the web listener's bound address ("unix:&lt;path&gt;" or
   /// host:port), and WebError is why it bound nothing (D10).
   final String? webListen;
@@ -3824,6 +4747,19 @@ class DaemonInfo {
   /// StudioDir is the directory the Studio is served from, or "" when the
   /// daemon found none (one-daemon D12).
   final String? studioDir;
+  /// Recovery is the fleet's start-up recovery, when this daemon keeps
+  /// retained agents: the capacity it admits work with and how much retained
+  /// work is in each state. It is absent on a daemon that keeps no fleet, on
+  /// one whose build is older than the field, and on a host that never
+  /// restarted with work retained — so a client must not read its absence
+  /// as "nothing is recovering".
+  final DaemonRecovery? recovery;
+  /// Checks is this host's server setup report: one entry per check, each a
+  /// sanitized fact and the operator's next step (plan 6 task 2). It is
+  /// present only where the daemon advertises CapabilityServerChecks, so a
+  /// client shows the surface only where the daemon fills it, and it holds
+  /// no secret of any kind.
+  final List<DaemonCheck>? checks;
 
   factory DaemonInfo.fromJson(Map<String, dynamic> json) {
     return DaemonInfo(
@@ -3832,6 +4768,11 @@ class DaemonInfo {
       pid: (json['pid'] as num).toInt(),
       startedAt: (json['startedAt'] as num).toInt(),
       socket: json['socket'] as String,
+      instanceID: json['instanceId'] as String?,
+      capabilities: _listOrNull(
+        json['capabilities'],
+        (value) => value as String,
+      ),
       webListen: json['webListen'] as String?,
       webError: json['webError'] as String?,
       previewAddr: json['previewAddr'] as String?,
@@ -3860,6 +4801,14 @@ class DaemonInfo {
         DaemonRestart.fromJson,
       ),
       studioDir: json['studioDir'] as String?,
+      recovery: _objectOrNull(
+        json['recovery'],
+        DaemonRecovery.fromJson,
+      ),
+      checks: _listOrNull(
+        json['checks'],
+        (value) => _object(value, DaemonCheck.fromJson),
+      ),
     );
   }
 
@@ -3870,6 +4819,12 @@ class DaemonInfo {
     json['pid'] = pid;
     json['startedAt'] = startedAt;
     json['socket'] = socket;
+    if (instanceID != null) {
+      json['instanceId'] = instanceID;
+    }
+    if (capabilities != null) {
+      json['capabilities'] = capabilities!;
+    }
     if (webListen != null) {
       json['webListen'] = webListen;
     }
@@ -3895,6 +4850,212 @@ class DaemonInfo {
     }
     if (studioDir != null) {
       json['studioDir'] = studioDir;
+    }
+    if (recovery != null) {
+      json['recovery'] = recovery!.toJson();
+    }
+    if (checks != null) {
+      json['checks'] = [
+        for (final value in checks!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// DaemonCheck is one server setup check as GET /api/daemon reports it. The
+/// checks are the ones a host must pass before a browser on another device can
+/// use it, reported separately because they are set up in different places: the
+/// service manager, the config, the proxy, the tunnel, the credential store.
+///
+/// Everything in it is sanitized: no token, key, password or authorization code
+/// appears in any field, and a check about credentials says only whether a
+/// store could be opened and whether it holds something.
+class DaemonCheck {
+  const DaemonCheck({
+    required this.id,
+    required this.label,
+    required this.status,
+    required this.detail,
+    this.remedy,
+    this.browser,
+  });
+
+  /// ID is the check's stable identifier, one of the CheckID constants.
+  final String id;
+  /// Label is the check's subject, short enough for a row.
+  final String label;
+  /// Status is how it stands: CheckStatusOK, CheckStatusWarn,
+  /// CheckStatusFail, CheckStatusUnknown or CheckStatusUnverified.
+  final String status;
+  /// Detail is what was found, in the operator's terms.
+  final String detail;
+  /// Remedy is the one thing the operator does next; empty when Status is ok.
+  final String? remedy;
+  /// Browser is true when only an external browser can prove the check: a
+  /// request through the operator's proxy, from a device that is not this
+  /// host, is what makes it a proof. A host-side answer for such a check is
+  /// evidence, never the proof, and a client that shows the check must say
+  /// so.
+  final bool? browser;
+
+  factory DaemonCheck.fromJson(Map<String, dynamic> json) {
+    return DaemonCheck(
+      id: json['id'] as String,
+      label: json['label'] as String,
+      status: json['status'] as String,
+      detail: json['detail'] as String,
+      remedy: json['remedy'] as String?,
+      browser: json['browser'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['label'] = label;
+    json['status'] = status;
+    json['detail'] = detail;
+    if (remedy != null) {
+      json['remedy'] = remedy;
+    }
+    if (browser != null) {
+      json['browser'] = browser;
+    }
+    return json;
+  }
+}
+
+/// DaemonRecovery is the fleet's start-up recovery as GET /api/daemon reports
+/// it: the capacity the daemon admits agent work with, and how much retained
+/// work stands in each of the states an agent's own recovery block names (F02).
+///
+/// It is the fleet-wide half of the same picture `AgentStatus.Recovery` gives
+/// per agent: capacity is why a record waits, and the counts say how much of
+/// the retained work waits with it.
+class DaemonRecovery {
+  const DaemonRecovery({
+    required this.capacity,
+    required this.running,
+    required this.waiting,
+    this.queued,
+    required this.recovering,
+    required this.paused,
+    required this.ready,
+    required this.needsIntervention,
+  });
+
+  /// Capacity is how many agents may run at once; 0 means unbounded.
+  final int capacity;
+  /// Running is how many of those slots are in use.
+  final int running;
+  /// Waiting is how many retained records recovery has queued for a slot,
+  /// and Queued names them in the order they will be attempted.
+  final int waiting;
+  final List<String>? queued;
+  /// Recovering, Paused, Ready and NeedsIntervention count the retained
+  /// records in each state, so a total over them accounts for every record
+  /// recovery is holding.
+  final int recovering;
+  final int paused;
+  final int ready;
+  final int needsIntervention;
+
+  factory DaemonRecovery.fromJson(Map<String, dynamic> json) {
+    return DaemonRecovery(
+      capacity: (json['capacity'] as num).toInt(),
+      running: (json['running'] as num).toInt(),
+      waiting: (json['waiting'] as num).toInt(),
+      queued: _listOrNull(
+        json['queued'],
+        (value) => value as String,
+      ),
+      recovering: (json['recovering'] as num).toInt(),
+      paused: (json['paused'] as num).toInt(),
+      ready: (json['ready'] as num).toInt(),
+      needsIntervention: (json['needsIntervention'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['capacity'] = capacity;
+    json['running'] = running;
+    json['waiting'] = waiting;
+    if (queued != null) {
+      json['queued'] = queued!;
+    }
+    json['recovering'] = recovering;
+    json['paused'] = paused;
+    json['ready'] = ready;
+    json['needsIntervention'] = needsIntervention;
+    return json;
+  }
+}
+
+/// PreviewCapability is what preview links this daemon can issue for the caller
+/// that asked, and when it can issue none the caller can open, why and what sets
+/// it up.
+///
+/// It answers before a link is issued: a published Studio that has no public
+/// preview origin must say so, with the setup step, rather than hand out a link
+/// that names a port only this machine can reach.
+class PreviewCapability {
+  const PreviewCapability({
+    required this.available,
+    this.local,
+    this.origin,
+    this.templated,
+    this.reason,
+    this.action,
+  });
+
+  /// Available is true when a link issued to this caller opens from the
+  /// device it asked on.
+  final bool available;
+  /// Local is true when the preview listener is bound, so a caller on this
+  /// machine still opens a loopback preview whatever Available says. A
+  /// daemon with no listener serves none at all.
+  final bool? local;
+  /// Origin is the origin issued links name: the configured public
+  /// preview_url, or "" when a link takes the caller's own loopback way in.
+  final String? origin;
+  /// Templated is true when Origin carries {token}, so each preview gets an
+  /// origin of its own from it.
+  final bool? templated;
+  /// Reason is why this caller cannot open a preview, and Action is the setup
+  /// step that provides one. Both are empty when Available is true.
+  final String? reason;
+  final String? action;
+
+  factory PreviewCapability.fromJson(Map<String, dynamic> json) {
+    return PreviewCapability(
+      available: json['available'] as bool,
+      local: json['local'] as bool?,
+      origin: json['origin'] as String?,
+      templated: json['templated'] as bool?,
+      reason: json['reason'] as String?,
+      action: json['action'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['available'] = available;
+    if (local != null) {
+      json['local'] = local;
+    }
+    if (origin != null) {
+      json['origin'] = origin;
+    }
+    if (templated != null) {
+      json['templated'] = templated;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    if (action != null) {
+      json['action'] = action;
     }
     return json;
   }
@@ -3995,6 +5156,276 @@ class DaemonRefresh {
   }
 }
 
+/// HostIdentity is what this daemon knows about the identity behind a host
+/// alias. It is a statement about the peer, not about the tunnel: the tunnel
+/// can be live while the peer is a stranger.
+enum HostIdentity {
+  hostIdentityUnknown('unknown'),
+  hostIdentityPinned('pinned'),
+  hostIdentityDuplicate('duplicate'),
+  hostIdentityChanged('changed'),
+  unknown('unknown');
+
+  const HostIdentity(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static HostIdentity fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// WorkKind is what kind of resource a work reference names.
+enum WorkKind {
+  workKindProject('project'),
+  workKindAgent('agent'),
+  workKindSession('session'),
+  workKindTask('task'),
+  unknown('unknown');
+
+  const WorkKind(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static WorkKind fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// WorkRef names one resource on one daemon instance: the instance that owns
+/// it, the project it belongs to where one applies, and what it is. It is the
+/// durable address a link, a subscription or a coordinated task carries, so it
+/// survives a relabeled host, a new public URL and a socket move — none of
+/// which is part of it — and does not survive a replacement daemon, which is a
+/// different InstanceID.
+class WorkRef {
+  const WorkRef({
+    required this.instanceID,
+    this.projectID,
+    required this.kind,
+    required this.id,
+    this.rawEnums = const {},
+  });
+
+  final String instanceID;
+  /// ProjectID is the owning project's opaque ID (ProjectStatus.MCPProjectID),
+  /// when the resource belongs to a project. A path is never a project
+  /// identity: two daemons can hold the same path.
+  final String? projectID;
+  final WorkKind kind;
+  final String id;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory WorkRef.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final kindWire = json['kind'] as String;
+    final kind = WorkKind.fromWire(kindWire);
+    if (kind == WorkKind.unknown) {
+      rawEnums['kind'] = kindWire;
+    }
+    return WorkRef(
+      instanceID: json['instanceId'] as String,
+      projectID: json['projectId'] as String?,
+      kind: kind,
+      id: json['id'] as String,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['instanceId'] = instanceID;
+    if (projectID != null) {
+      json['projectId'] = projectID;
+    }
+    json['kind'] = rawEnums['kind'] ?? kind.wire;
+    json['id'] = id;
+    return json;
+  }
+}
+
+/// WorkTargetState is where a work reference resolves now.
+enum WorkTargetState {
+  workTargetLocal('local'),
+  workTargetEnrolled('enrolled'),
+  workTargetUnverified('unverified'),
+  workTargetUnavailable('unavailable'),
+  workTargetChanged('changed'),
+  workTargetUnknown('unknown'),
+  unknown('unknown');
+
+  const WorkTargetState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static WorkTargetState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// WorkTarget is where POST /api/work/resolve sends one work reference: the
+/// transport that serves it right now and the route on that transport. A
+/// reference is resolved per request, so a relabeled alias or a moved socket
+/// resolves to the same work without the caller storing either.
+///
+/// The reference is written out field by field rather than embedded: a Go
+/// embedded field has no Dart mapping (dartgen), and the wire is flat anyway
+/// because an embedded struct's fields are inlined by encoding/json.
+class WorkTarget {
+  const WorkTarget({
+    required this.instanceID,
+    this.projectID,
+    required this.kind,
+    required this.id,
+    required this.state,
+    this.host,
+    this.path,
+    this.reason,
+    this.rawEnums = const {},
+  });
+
+  final String instanceID;
+  final String? projectID;
+  final WorkKind kind;
+  final String id;
+  final WorkTargetState state;
+  /// Host is the enrolled alias whose tunnel carries the reference, empty
+  /// for a local one.
+  final String? host;
+  /// Path is the collection route on that daemon that serves this kind of
+  /// resource, e.g. /api/agents. A caller applies the resource-specific route
+  /// it already uses beneath it, so a route this build does not know is not
+  /// invented here.
+  final String? path;
+  /// Reason says why a reference resolved to anything but local, enrolled or
+  /// unverified.
+  final String? reason;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory WorkTarget.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final kindWire = json['kind'] as String;
+    final kind = WorkKind.fromWire(kindWire);
+    if (kind == WorkKind.unknown) {
+      rawEnums['kind'] = kindWire;
+    }
+    final stateWire = json['state'] as String;
+    final state = WorkTargetState.fromWire(stateWire);
+    if (state == WorkTargetState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    return WorkTarget(
+      instanceID: json['instanceId'] as String,
+      projectID: json['projectId'] as String?,
+      kind: kind,
+      id: json['id'] as String,
+      state: state,
+      host: json['host'] as String?,
+      path: json['path'] as String?,
+      reason: json['reason'] as String?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['instanceId'] = instanceID;
+    if (projectID != null) {
+      json['projectId'] = projectID;
+    }
+    json['kind'] = rawEnums['kind'] ?? kind.wire;
+    json['id'] = id;
+    json['state'] = rawEnums['state'] ?? state.wire;
+    if (host != null) {
+      json['host'] = host;
+    }
+    if (path != null) {
+      json['path'] = path;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
+/// HostInstance is one daemon instance this daemon reaches, and every alias it
+/// reaches it by. Two aliases to one instance are one entry here, so a total
+/// over instances counts it once.
+class HostInstance {
+  const HostInstance({
+    required this.instanceID,
+    required this.aliases,
+    required this.state,
+    this.rawEnums = const {},
+  });
+
+  final String instanceID;
+  final List<String> aliases;
+  /// State is live when any alias is.
+  final HostState state;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory HostInstance.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final stateWire = json['state'] as String;
+    final state = HostState.fromWire(stateWire);
+    if (state == HostState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    return HostInstance(
+      instanceID: json['instanceId'] as String,
+      aliases: _list(
+        json['aliases'],
+        (value) => value as String,
+      ),
+      state: state,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['instanceId'] = instanceID;
+    json['aliases'] = aliases;
+    json['state'] = rawEnums['state'] ?? state.wire;
+    return json;
+  }
+}
+
 /// HostState is a remote host's tunnel state (one-daemon D7).
 enum HostState {
   hostConnecting('connecting'),
@@ -4019,6 +5450,89 @@ enum HostState {
   }
 }
 
+/// HostProblemKind is one distinct reason a host is not carrying traffic. It is
+/// one of a closed set so a surface names the operator's next step, rather than
+/// quoting ssh.
+enum HostProblemKind {
+  hostProblemStatusProbe('statusProbe'),
+  hostProblemMarshalPath('marshalPath'),
+  hostProblemAuthentication('authentication'),
+  hostProblemDaemonDown('daemonDown'),
+  hostProblemForwarding('forwarding'),
+  hostProblemOther('other'),
+  unknown('unknown');
+
+  const HostProblemKind(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static HostProblemKind fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// HostProblem is why a host is not carrying traffic, in the terms the operator
+/// can act on: one of a few kinds, the tunnel's own words, and the remedy.
+///
+/// It is a separate fact from HostEnrollment: an enrolled profile can have a
+/// problem, and a problem is about the transport, not the file.
+///
+/// It is additive: a daemon that predates it reports a host with no problem, and
+/// a client falls back to the tunnel's last error, which is what it showed
+/// before.
+class HostProblem {
+  const HostProblem({
+    required this.kind,
+    this.detail,
+    required this.remedy,
+    this.rawEnums = const {},
+  });
+
+  final HostProblemKind kind;
+  /// Detail is the tunnel's own words, kept whole so nothing is lost.
+  final String? detail;
+  /// Remedy is the one thing the operator does next, naming the account the
+  /// home daemon runs as where that is what matters.
+  final String remedy;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory HostProblem.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final kindWire = json['kind'] as String;
+    final kind = HostProblemKind.fromWire(kindWire);
+    if (kind == HostProblemKind.unknown) {
+      rawEnums['kind'] = kindWire;
+    }
+    return HostProblem(
+      kind: kind,
+      detail: json['detail'] as String?,
+      remedy: json['remedy'] as String,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = rawEnums['kind'] ?? kind.wire;
+    if (detail != null) {
+      json['detail'] = detail;
+    }
+    json['remedy'] = remedy;
+    return json;
+  }
+}
+
 /// DaemonHost is one remote host's tunnel as GET /api/daemon reports it
 /// (one-daemon D7, D9).
 class DaemonHost {
@@ -4030,6 +5544,11 @@ class DaemonHost {
     this.previewPort,
     this.lastError,
     required this.since,
+    this.instanceID,
+    this.instance,
+    this.identity,
+    this.problem,
+    this.enrolledAt,
     this.rawEnums = const {},
   });
 
@@ -4045,6 +5564,32 @@ class DaemonHost {
   final String? lastError;
   /// Unix milliseconds: when State last changed
   final int since;
+  /// InstanceID is the identity the host's daemon answered, as this daemon
+  /// last confirmed it; empty until it answers one, and on a daemon older
+  /// than the field.
+  final String? instanceID;
+  /// Instance is the daemon instance on that destination the alias reaches, as
+  /// the host's fleet.toml table names it: "" and "default" are that
+  /// destination's default daemon, which is what every alias meant before a
+  /// table could name one. It is empty on a daemon older than the field, so a
+  /// client must not read its absence as "no daemon".
+  final String? instance;
+  /// Identity is how that answer stands against the identity pinned for this
+  /// alias. It is unknown for a daemon that answers no ID, and for a host
+  /// this daemon has not confirmed yet.
+  final HostIdentity? identity;
+  /// Problem is why the host is not carrying traffic, when it is not: the
+  /// operator's next step, rather than the tunnel's raw words. It is empty
+  /// while the host is live or still making its first attempt, and on a
+  /// daemon that predates the field.
+  final HostProblem? problem;
+  /// EnrolledAt is when this daemon's fleet file first named the host, Unix
+  /// milliseconds: the enrollment result. It is a separate fact from State,
+  /// which is the transport's: a profile can be enrolled while the tunnel to
+  /// it has never carried a request, and a tunnel can be live for a profile
+  /// written long before. It is 0 on a daemon that predates the field, and
+  /// for a daemon that has not yet seen a report naming the host.
+  final int? enrolledAt;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -4057,6 +5602,11 @@ class DaemonHost {
     if (state == HostState.unknown) {
       rawEnums['state'] = stateWire;
     }
+    final identityWire = json['identity'] as String?;
+    final identity = _enumOrNull(identityWire, HostIdentity.fromWire);
+    if (identity == HostIdentity.unknown) {
+      rawEnums['identity'] = identityWire!;
+    }
     return DaemonHost(
       name: json['name'] as String,
       ssh: json['ssh'] as String,
@@ -4065,6 +5615,14 @@ class DaemonHost {
       previewPort: (json['previewPort'] as num?)?.toInt(),
       lastError: json['lastError'] as String?,
       since: (json['since'] as num).toInt(),
+      instanceID: json['instanceId'] as String?,
+      instance: json['instance'] as String?,
+      identity: identity,
+      problem: _objectOrNull(
+        json['problem'],
+        HostProblem.fromJson,
+      ),
+      enrolledAt: (json['enrolledAt'] as num?)?.toInt(),
       rawEnums: rawEnums,
     );
   }
@@ -4082,6 +5640,21 @@ class DaemonHost {
       json['lastError'] = lastError;
     }
     json['since'] = since;
+    if (instanceID != null) {
+      json['instanceId'] = instanceID;
+    }
+    if (instance != null) {
+      json['instance'] = instance;
+    }
+    if (identity != null) {
+      json['identity'] = rawEnums['identity'] ?? identity!.wire;
+    }
+    if (problem != null) {
+      json['problem'] = problem!.toJson();
+    }
+    if (enrolledAt != null) {
+      json['enrolledAt'] = enrolledAt;
+    }
     return json;
   }
 }
@@ -4114,19 +5687,50 @@ class DaemonHostsReport {
 }
 
 /// HostList is GET /api/hosts's answer: the hosts this daemon keeps a tunnel
-/// to, as its tunnel helper last reported them (one-daemon D10).
+/// to, as its tunnel helper last reported them (one-daemon D10), and the
+/// distinct instances those aliases reach.
 class HostList {
   const HostList({
     required this.hosts,
+    this.instances,
+    this.preview,
+    this.capabilities,
   });
 
   final List<DaemonHost> hosts;
+  /// Instances is every confirmed instance once, with the aliases that reach
+  /// it. A total over hosts counts aliases; a total over instances counts a
+  /// daemon reached twice once.
+  final List<HostInstance>? instances;
+  /// Preview is what preview links this daemon can issue for the caller that
+  /// asked, so a published Studio knows before it offers one whether the
+  /// link would open on the device it is running on. It is absent on a
+  /// daemon older than the field, and such a caller keeps the behaviour it
+  /// had.
+  final PreviewCapability? preview;
+  /// Capabilities are the additive host operations this daemon serves, so a
+  /// client uses one only where it is listed. A daemon older than a
+  /// capability does not list it, and the client keeps the behaviour it had
+  /// before it existed.
+  final List<String>? capabilities;
 
   factory HostList.fromJson(Map<String, dynamic> json) {
     return HostList(
       hosts: _list(
         json['hosts'],
         (value) => _object(value, DaemonHost.fromJson),
+      ),
+      instances: _listOrNull(
+        json['instances'],
+        (value) => _object(value, HostInstance.fromJson),
+      ),
+      preview: _objectOrNull(
+        json['preview'],
+        PreviewCapability.fromJson,
+      ),
+      capabilities: _listOrNull(
+        json['capabilities'],
+        (value) => value as String,
       ),
     );
   }
@@ -4136,6 +5740,17 @@ class HostList {
     json['hosts'] = [
       for (final value in hosts) value.toJson(),
     ];
+    if (instances != null) {
+      json['instances'] = [
+        for (final value in instances!) value.toJson(),
+      ];
+    }
+    if (preview != null) {
+      json['preview'] = preview!.toJson();
+    }
+    if (capabilities != null) {
+      json['capabilities'] = capabilities!;
+    }
     return json;
   }
 }
@@ -4168,6 +5783,30 @@ class HostAdd {
     if (marshal != null) {
       json['marshal'] = marshal;
     }
+    return json;
+  }
+}
+
+/// HostRebind is POST /api/hosts/{name}/rebind's body: the daemon an existing
+/// alias now reaches, which an operator accepts explicitly after a replacement.
+/// The instance ID is required, so the acceptance names one identity rather
+/// than whatever happens to answer the alias.
+class HostRebind {
+  const HostRebind({
+    required this.instanceID,
+  });
+
+  final String instanceID;
+
+  factory HostRebind.fromJson(Map<String, dynamic> json) {
+    return HostRebind(
+      instanceID: json['instanceId'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['instanceId'] = instanceID;
     return json;
   }
 }
@@ -12744,13 +14383,20 @@ class NotifyWebhook {
   }
 }
 
-/// NotifyConfig is GET and PUT /api/notifications' body: the webhooks.
+/// NotifyConfig is GET and PUT /api/notifications' body: the webhooks, and the
+/// revision a save is conditional on.
 class NotifyConfig {
   const NotifyConfig({
     required this.webhooks,
+    this.revision,
   });
 
   final List<NotifyWebhook> webhooks;
+  /// Revision is the version of the list the caller read. A save that omits
+  /// it is unconditional, as every save was before it existed; a save that
+  /// sends a revision the bridge no longer holds is refused with 409, so two
+  /// people editing the list cannot silently overwrite one another.
+  final int? revision;
 
   factory NotifyConfig.fromJson(Map<String, dynamic> json) {
     return NotifyConfig(
@@ -12758,6 +14404,7 @@ class NotifyConfig {
         json['webhooks'],
         (value) => _object(value, NotifyWebhook.fromJson),
       ),
+      revision: (json['revision'] as num?)?.toInt(),
     );
   }
 
@@ -12766,28 +14413,916 @@ class NotifyConfig {
     json['webhooks'] = [
       for (final value in webhooks) value.toJson(),
     ];
+    if (revision != null) {
+      json['revision'] = revision;
+    }
     return json;
   }
 }
 
-/// NotifyTestResult is POST /api/notifications/test's answer: how many webhooks
-/// the test was queued for.
+/// NotifyEvent is one kind of event a destination can subscribe to: what the
+/// Studio's filter list is built from, and what the bridge validates.
+enum NotifyEvent {
+  notifyEventNeedsYou('needs_you'),
+  notifyEventRunFinished('run_finished'),
+  notifyEventBudget('budget'),
+  notifyEventAutomation('automation'),
+  notifyEventWatchFired('watch_fired'),
+  notifyEventNetworkBlock('network_block'),
+  unknown('unknown');
+
+  const NotifyEvent(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static NotifyEvent fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// NotifyTestState is where one target's test delivery got to.
+enum NotifyTestState {
+  notifyTestQueued('queued'),
+  notifyTestAccepted('accepted'),
+  notifyTestFailed('failed'),
+  unknown('unknown');
+
+  const NotifyTestState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static NotifyTestState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// NotifyTestTarget is one target's outcome in a test delivery: which webhook
+/// or device, where it got to, and — when it failed — the bridge's own bounded
+/// words. It carries no address, header, response body or secret.
+class NotifyTestTarget {
+  const NotifyTestTarget({
+    this.webhookID,
+    this.deviceID,
+    required this.state,
+    this.detail,
+    this.rawEnums = const {},
+  });
+
+  final String? webhookID;
+  final String? deviceID;
+  final NotifyTestState state;
+  final String? detail;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory NotifyTestTarget.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final stateWire = json['state'] as String;
+    final state = NotifyTestState.fromWire(stateWire);
+    if (state == NotifyTestState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    return NotifyTestTarget(
+      webhookID: json['webhookId'] as String?,
+      deviceID: json['deviceId'] as String?,
+      state: state,
+      detail: json['detail'] as String?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (webhookID != null) {
+      json['webhookId'] = webhookID;
+    }
+    if (deviceID != null) {
+      json['deviceId'] = deviceID;
+    }
+    json['state'] = rawEnums['state'] ?? state.wire;
+    if (detail != null) {
+      json['detail'] = detail;
+    }
+    return json;
+  }
+}
+
+/// NotifyTestResult is POST /api/notifications/test's answer and
+/// GET /api/notifications/tests/{id}'s: one test run, target by target.
+///
+/// Sent is how many targets the test was queued for, which is all this route
+/// answered before it recorded outcomes; a caller written against that keeps
+/// working.
 class NotifyTestResult {
   const NotifyTestResult({
     required this.sent,
+    this.id,
+    this.at,
+    this.targets,
   });
 
   final int sent;
+  final String? id;
+  final int? at;
+  final List<NotifyTestTarget>? targets;
 
   factory NotifyTestResult.fromJson(Map<String, dynamic> json) {
     return NotifyTestResult(
       sent: (json['sent'] as num).toInt(),
+      id: json['id'] as String?,
+      at: (json['at'] as num?)?.toInt(),
+      targets: _listOrNull(
+        json['targets'],
+        (value) => _object(value, NotifyTestTarget.fromJson),
+      ),
     );
   }
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['sent'] = sent;
+    if (id != null) {
+      json['id'] = id;
+    }
+    if (at != null) {
+      json['at'] = at;
+    }
+    if (targets != null) {
+      json['targets'] = [
+        for (final value in targets!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// NotifyOccurrenceRef is what one occurrence is tracked by: the daemon instance
+/// that owns the ask, the kind of request, and the request's own ID.
+///
+/// It is the identity half of the WorkRef plans 3 and 4 use — an instance, not a
+/// host alias, a public URL or a socket, so a relabeled host or a new origin
+/// keeps naming the same ask, and a replacement daemon at the same alias names a
+/// different one. Kind is the request kind: "approval", "question", "intake" or
+/// "pull". ID is the request's own identifier, which is also its generation: a
+/// new request on the same thread is a new occurrence.
+class NotifyOccurrenceRef {
+  const NotifyOccurrenceRef({
+    required this.instanceID,
+    required this.kind,
+    required this.id,
+  });
+
+  final String instanceID;
+  final String kind;
+  final String id;
+
+  factory NotifyOccurrenceRef.fromJson(Map<String, dynamic> json) {
+    return NotifyOccurrenceRef(
+      instanceID: json['instanceId'] as String,
+      kind: json['kind'] as String,
+      id: json['id'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['instanceId'] = instanceID;
+    json['kind'] = kind;
+    json['id'] = id;
+    return json;
+  }
+}
+
+/// NotifyDeliveryState is where one destination's delivery of one occurrence has
+/// got to.
+enum NotifyDeliveryState {
+  notifyDeliveryPending('pending'),
+  notifyDeliveryDelivering('delivering'),
+  notifyDeliveryDelivered('delivered'),
+  notifyDeliveryUnconfirmed('unconfirmed'),
+  notifyDeliveryFailed('failed'),
+  notifyDeliverySuppressed('suppressed'),
+  unknown('unknown');
+
+  const NotifyDeliveryState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static NotifyDeliveryState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// NotifyOccurrenceTarget is one destination's delivery of one occurrence: where
+/// it got to, how many attempts it took, when the receipt was recorded, and —
+/// when it failed — the bridge's own bounded words. It carries no endpoint, no
+/// key and no response body.
+class NotifyOccurrenceTarget {
+  const NotifyOccurrenceTarget({
+    required this.channel,
+    required this.id,
+    this.name,
+    required this.state,
+    required this.attempts,
+    this.receiptAt,
+    this.detail,
+    this.rawEnums = const {},
+  });
+
+  /// Channel is "webhook" or "device".
+  final String channel;
+  /// ID is the webhook's or device's opaque ID.
+  final String id;
+  /// Name is the person's name for a device, or empty for a webhook.
+  final String? name;
+  final NotifyDeliveryState state;
+  /// Attempts is how many times the bridge tried to deliver to this target.
+  final int attempts;
+  /// ReceiptAt is when the destination answered, in Unix milliseconds.
+  final int? receiptAt;
+  final String? detail;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory NotifyOccurrenceTarget.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final stateWire = json['state'] as String;
+    final state = NotifyDeliveryState.fromWire(stateWire);
+    if (state == NotifyDeliveryState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    return NotifyOccurrenceTarget(
+      channel: json['channel'] as String,
+      id: json['id'] as String,
+      name: json['name'] as String?,
+      state: state,
+      attempts: (json['attempts'] as num).toInt(),
+      receiptAt: (json['receiptAt'] as num?)?.toInt(),
+      detail: json['detail'] as String?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['channel'] = channel;
+    json['id'] = id;
+    if (name != null) {
+      json['name'] = name;
+    }
+    json['state'] = rawEnums['state'] ?? state.wire;
+    json['attempts'] = attempts;
+    if (receiptAt != null) {
+      json['receiptAt'] = receiptAt;
+    }
+    if (detail != null) {
+      json['detail'] = detail;
+    }
+    return json;
+  }
+}
+
+/// NotifyOccurrence is one pending decision the home daemon tracks for a person
+/// who may have no Studio open: the ask in its own words, the host that owns it,
+/// the link that opens it, and where each destination's delivery stands.
+///
+/// Resolved is what a link checks after sign-in: an ask answered on another
+/// device reads resolved with its receipt time rather than being delivered
+/// again. Source says how much this daemon can vouch for what it read — an
+/// unresolvable host is never an all-clear.
+class NotifyOccurrence {
+  const NotifyOccurrence({
+    required this.id,
+    required this.ref,
+    required this.host,
+    this.projectID,
+    required this.ask,
+    this.thread,
+    required this.url,
+    required this.firstSeenAt,
+    required this.updatedAt,
+    this.resolved,
+    this.resolvedAt,
+    required this.source,
+    this.sourceObservedAt,
+    this.sourceReason,
+    required this.targets,
+    this.rawEnums = const {},
+  });
+
+  /// ID is the occurrence's stable identity: the same ask on the same
+  /// instance is the same ID across a restart, a relabeled host and a second
+  /// daemon's webhook. An external receiver deduplicates on it.
+  final String id;
+  final NotifyOccurrenceRef ref;
+  /// Host is the host the ask belongs to, as the Studio names it: the host
+  /// alias, or "local" for this daemon.
+  final String host;
+  /// ProjectID is the owning project's opaque ID, when this daemon can name
+  /// it. A remote host's project IDs are that host's, so it is empty there.
+  final String? projectID;
+  /// Ask is the pending decision in the ask's own words: the command an
+  /// approval is about, the question asked, the submission's title.
+  final String ask;
+  /// Thread is the thread the ask is answered in; empty for an ask that has
+  /// none (a submission before it starts, a pull request).
+  final String? thread;
+  /// URL is the link that opens the ask, at this daemon's public origin.
+  final String url;
+  /// FirstSeenAt and UpdatedAt are Unix milliseconds.
+  final int firstSeenAt;
+  final int updatedAt;
+  /// Resolved is true when the source inbox no longer carries the ask: it was
+  /// answered, cancelled or discarded, here or on another device.
+  final bool? resolved;
+  final int? resolvedAt;
+  /// Source is the freshness of the read this occurrence was last observed
+  /// in. A source that is not fresh is labelled as such and never read as an
+  /// all-clear.
+  final CoordinatorSourceState source;
+  /// SourceObservedAt is when that read happened, Unix milliseconds, and
+  /// SourceReason says why it is not current.
+  final int? sourceObservedAt;
+  final String? sourceReason;
+  /// Targets is one entry per destination that hears needs_you, whether or
+  /// not it has been delivered to yet.
+  final List<NotifyOccurrenceTarget> targets;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory NotifyOccurrence.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final sourceWire = json['source'] as String;
+    final source = CoordinatorSourceState.fromWire(sourceWire);
+    if (source == CoordinatorSourceState.unknown) {
+      rawEnums['source'] = sourceWire;
+    }
+    return NotifyOccurrence(
+      id: json['id'] as String,
+      ref: _object(
+        json['ref'],
+        NotifyOccurrenceRef.fromJson,
+      ),
+      host: json['host'] as String,
+      projectID: json['projectId'] as String?,
+      ask: json['ask'] as String,
+      thread: json['thread'] as String?,
+      url: json['url'] as String,
+      firstSeenAt: (json['firstSeenAt'] as num).toInt(),
+      updatedAt: (json['updatedAt'] as num).toInt(),
+      resolved: json['resolved'] as bool?,
+      resolvedAt: (json['resolvedAt'] as num?)?.toInt(),
+      source: source,
+      sourceObservedAt: (json['sourceObservedAt'] as num?)?.toInt(),
+      sourceReason: json['sourceReason'] as String?,
+      targets: _list(
+        json['targets'],
+        (value) => _object(value, NotifyOccurrenceTarget.fromJson),
+      ),
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['ref'] = ref.toJson();
+    json['host'] = host;
+    if (projectID != null) {
+      json['projectId'] = projectID;
+    }
+    json['ask'] = ask;
+    if (thread != null) {
+      json['thread'] = thread;
+    }
+    json['url'] = url;
+    json['firstSeenAt'] = firstSeenAt;
+    json['updatedAt'] = updatedAt;
+    if (resolved != null) {
+      json['resolved'] = resolved;
+    }
+    if (resolvedAt != null) {
+      json['resolvedAt'] = resolvedAt;
+    }
+    json['source'] = rawEnums['source'] ?? source.wire;
+    if (sourceObservedAt != null) {
+      json['sourceObservedAt'] = sourceObservedAt;
+    }
+    if (sourceReason != null) {
+      json['sourceReason'] = sourceReason;
+    }
+    json['targets'] = [
+      for (final value in targets) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// NotifyOccurrenceSource is one source's contribution to an occurrence read:
+/// where this daemon looked, what it last heard, and why it has no current
+/// evidence from there.
+class NotifyOccurrenceSource {
+  const NotifyOccurrenceSource({
+    required this.host,
+    this.instanceID,
+    required this.state,
+    this.observedAt,
+    this.reason,
+    this.rawEnums = const {},
+  });
+
+  final String host;
+  final String? instanceID;
+  final CoordinatorSourceState state;
+  final int? observedAt;
+  final String? reason;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory NotifyOccurrenceSource.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final stateWire = json['state'] as String;
+    final state = CoordinatorSourceState.fromWire(stateWire);
+    if (state == CoordinatorSourceState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    return NotifyOccurrenceSource(
+      host: json['host'] as String,
+      instanceID: json['instanceId'] as String?,
+      state: state,
+      observedAt: (json['observedAt'] as num?)?.toInt(),
+      reason: json['reason'] as String?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['host'] = host;
+    if (instanceID != null) {
+      json['instanceId'] = instanceID;
+    }
+    json['state'] = rawEnums['state'] ?? state.wire;
+    if (observedAt != null) {
+      json['observedAt'] = observedAt;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
+/// NotifyOccurrenceList is GET /api/notifications/occurrences' answer: every
+/// occurrence this daemon is tracking, oldest first, and the sources it read.
+///
+/// Partial is true when a source could not be read fresh, so a caller never
+/// reads the list as "nothing needs you".
+class NotifyOccurrenceList {
+  const NotifyOccurrenceList({
+    required this.occurrences,
+    required this.sources,
+    this.partial,
+    required this.observedAt,
+  });
+
+  final List<NotifyOccurrence> occurrences;
+  final List<NotifyOccurrenceSource> sources;
+  final bool? partial;
+  final int observedAt;
+
+  factory NotifyOccurrenceList.fromJson(Map<String, dynamic> json) {
+    return NotifyOccurrenceList(
+      occurrences: _list(
+        json['occurrences'],
+        (value) => _object(value, NotifyOccurrence.fromJson),
+      ),
+      sources: _list(
+        json['sources'],
+        (value) => _object(value, NotifyOccurrenceSource.fromJson),
+      ),
+      partial: json['partial'] as bool?,
+      observedAt: (json['observedAt'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['occurrences'] = [
+      for (final value in occurrences) value.toJson(),
+    ];
+    json['sources'] = [
+      for (final value in sources) value.toJson(),
+    ];
+    if (partial != null) {
+      json['partial'] = partial;
+    }
+    json['observedAt'] = observedAt;
+    return json;
+  }
+}
+
+/// OperatorDraft is one ordinary composer draft. It belongs to the daemon that
+/// serves the work and to the work itself, so two devices on the same daemon
+/// share it and a draft never lands on another host's work by a matching id.
+///
+/// Revision is the version a save is conditional on. Deleted is a tombstone: a
+/// draft that was sent or thrown away keeps its revision, so a device that still
+/// shows the text learns what happened instead of saving it back.
+class OperatorDraft {
+  const OperatorDraft({
+    required this.daemon,
+    required this.workKind,
+    required this.workID,
+    required this.text,
+    required this.revision,
+    this.deleted,
+    required this.updatedAt,
+  });
+
+  final String daemon;
+  final String workKind;
+  final String workID;
+  /// Text is the operator's own typing. It is empty on a tombstone.
+  final String text;
+  final int revision;
+  final bool? deleted;
+  final String updatedAt;
+
+  factory OperatorDraft.fromJson(Map<String, dynamic> json) {
+    return OperatorDraft(
+      daemon: json['daemon'] as String,
+      workKind: json['workKind'] as String,
+      workID: json['workId'] as String,
+      text: json['text'] as String,
+      revision: (json['revision'] as num).toInt(),
+      deleted: json['deleted'] as bool?,
+      updatedAt: json['updatedAt'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['daemon'] = daemon;
+    json['workKind'] = workKind;
+    json['workId'] = workID;
+    json['text'] = text;
+    json['revision'] = revision;
+    if (deleted != null) {
+      json['deleted'] = deleted;
+    }
+    json['updatedAt'] = updatedAt;
+    return json;
+  }
+}
+
+/// OperatorDraftSaveRequest is the PUT /api/operator/drafts body: one draft's
+/// text, saved only if the stored copy is still the revision the editor read.
+///
+/// ExpectedRevision 0 is "the daemon holds no draft for this work yet".
+class OperatorDraftSaveRequest {
+  const OperatorDraftSaveRequest({
+    required this.daemon,
+    required this.workKind,
+    required this.workID,
+    required this.requestID,
+    required this.expectedRevision,
+    required this.text,
+    this.secret,
+    this.sentRequestID,
+  });
+
+  final String daemon;
+  final String workKind;
+  final String workID;
+  final String requestID;
+  final int expectedRevision;
+  final String text;
+  /// Secret marks a field whose value must never be kept anywhere: the daemon
+  /// refuses it instead of storing it, so a password box wired here by mistake
+  /// cannot start a copy of the operator's secret.
+  final bool? secret;
+  /// SentRequestID names the send this text was already posted under. When the
+  /// daemon holds a receipt for it, the text is not stored at all: it is the
+  /// agent's now, and a second durable copy of a sent prompt is exactly what
+  /// this store must not keep.
+  final String? sentRequestID;
+
+  factory OperatorDraftSaveRequest.fromJson(Map<String, dynamic> json) {
+    return OperatorDraftSaveRequest(
+      daemon: json['daemon'] as String,
+      workKind: json['workKind'] as String,
+      workID: json['workId'] as String,
+      requestID: json['requestId'] as String,
+      expectedRevision: (json['expectedRevision'] as num).toInt(),
+      text: json['text'] as String,
+      secret: json['secret'] as bool?,
+      sentRequestID: json['sentRequestId'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['daemon'] = daemon;
+    json['workKind'] = workKind;
+    json['workId'] = workID;
+    json['requestId'] = requestID;
+    json['expectedRevision'] = expectedRevision;
+    json['text'] = text;
+    if (secret != null) {
+      json['secret'] = secret;
+    }
+    if (sentRequestID != null) {
+      json['sentRequestId'] = sentRequestID;
+    }
+    return json;
+  }
+}
+
+/// OperatorDraftDeleteRequest is the DELETE /api/operator/drafts body: a
+/// tombstone is a versioned write like any other, so a clear made against a
+/// draft that moved is refused rather than dropping a newer text.
+class OperatorDraftDeleteRequest {
+  const OperatorDraftDeleteRequest({
+    required this.daemon,
+    required this.workKind,
+    required this.workID,
+    required this.requestID,
+    required this.expectedRevision,
+  });
+
+  final String daemon;
+  final String workKind;
+  final String workID;
+  final String requestID;
+  final int expectedRevision;
+
+  factory OperatorDraftDeleteRequest.fromJson(Map<String, dynamic> json) {
+    return OperatorDraftDeleteRequest(
+      daemon: json['daemon'] as String,
+      workKind: json['workKind'] as String,
+      workID: json['workId'] as String,
+      requestID: json['requestId'] as String,
+      expectedRevision: (json['expectedRevision'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['daemon'] = daemon;
+    json['workKind'] = workKind;
+    json['workId'] = workID;
+    json['requestId'] = requestID;
+    json['expectedRevision'] = expectedRevision;
+    return json;
+  }
+}
+
+/// OperatorDismissal is one ask a person closed here, by the occurrence the
+/// person was shown: the same pull request raising a new ask writes a new
+/// occurrence, so a dismissal follows the operator without hiding what came
+/// after it.
+class OperatorDismissal {
+  const OperatorDismissal({
+    required this.daemon,
+    required this.occurrence,
+    required this.dismissed,
+    required this.revision,
+    required this.updatedAt,
+  });
+
+  final String daemon;
+  /// Occurrence identifies what was dismissed — the host, the pull request and
+  /// the time the bridge wrote the ask at (InboxModel's own key).
+  final String occurrence;
+  final bool dismissed;
+  final int revision;
+  final String updatedAt;
+
+  factory OperatorDismissal.fromJson(Map<String, dynamic> json) {
+    return OperatorDismissal(
+      daemon: json['daemon'] as String,
+      occurrence: json['occurrence'] as String,
+      dismissed: json['dismissed'] as bool,
+      revision: (json['revision'] as num).toInt(),
+      updatedAt: json['updatedAt'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['daemon'] = daemon;
+    json['occurrence'] = occurrence;
+    json['dismissed'] = dismissed;
+    json['revision'] = revision;
+    json['updatedAt'] = updatedAt;
+    return json;
+  }
+}
+
+/// OperatorDismissalSaveRequest is the PUT /api/operator/dismissals body.
+/// Dismissed false clears the record, which is what undoing a dismissal does.
+class OperatorDismissalSaveRequest {
+  const OperatorDismissalSaveRequest({
+    required this.daemon,
+    required this.occurrence,
+    required this.requestID,
+    required this.expectedRevision,
+    required this.dismissed,
+  });
+
+  final String daemon;
+  final String occurrence;
+  final String requestID;
+  final int expectedRevision;
+  final bool dismissed;
+
+  factory OperatorDismissalSaveRequest.fromJson(Map<String, dynamic> json) {
+    return OperatorDismissalSaveRequest(
+      daemon: json['daemon'] as String,
+      occurrence: json['occurrence'] as String,
+      requestID: json['requestId'] as String,
+      expectedRevision: (json['expectedRevision'] as num).toInt(),
+      dismissed: json['dismissed'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['daemon'] = daemon;
+    json['occurrence'] = occurrence;
+    json['requestId'] = requestID;
+    json['expectedRevision'] = expectedRevision;
+    json['dismissed'] = dismissed;
+    return json;
+  }
+}
+
+/// OperatorDestination is one place the operator was working, kept on the
+/// daemon so a device that has never opened this Studio can offer it. It names
+/// a place, never its content: opening it re-reads the work.
+class OperatorDestination {
+  const OperatorDestination({
+    required this.daemon,
+    required this.kind,
+    required this.id,
+    required this.project,
+    required this.title,
+    required this.at,
+  });
+
+  final String daemon;
+  final String kind;
+  final String id;
+  final String project;
+  final String title;
+  final String at;
+
+  factory OperatorDestination.fromJson(Map<String, dynamic> json) {
+    return OperatorDestination(
+      daemon: json['daemon'] as String,
+      kind: json['kind'] as String,
+      id: json['id'] as String,
+      project: json['project'] as String,
+      title: json['title'] as String,
+      at: json['at'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['daemon'] = daemon;
+    json['kind'] = kind;
+    json['id'] = id;
+    json['project'] = project;
+    json['title'] = title;
+    json['at'] = at;
+    return json;
+  }
+}
+
+/// OperatorDestinationSaveRequest is the PUT /api/operator/destinations body:
+/// the place the operator just opened, which the daemon keeps as the most
+/// recent one and answers with the bounded list it now holds.
+class OperatorDestinationSaveRequest {
+  const OperatorDestinationSaveRequest({
+    required this.daemon,
+    required this.kind,
+    required this.id,
+    required this.project,
+    required this.title,
+  });
+
+  final String daemon;
+  final String kind;
+  final String id;
+  final String project;
+  final String title;
+
+  factory OperatorDestinationSaveRequest.fromJson(Map<String, dynamic> json) {
+    return OperatorDestinationSaveRequest(
+      daemon: json['daemon'] as String,
+      kind: json['kind'] as String,
+      id: json['id'] as String,
+      project: json['project'] as String,
+      title: json['title'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['daemon'] = daemon;
+    json['kind'] = kind;
+    json['id'] = id;
+    json['project'] = project;
+    json['title'] = title;
+    return json;
+  }
+}
+
+/// OperatorState is what GET /api/operator/state answers: everything the daemon
+/// keeps for this operator, so a fresh device opens with the text, the
+/// dismissals and the last place the person had on another device.
+///
+/// Appearance and transcript density are absent on purpose: those are a
+/// device's own (GeneralPreferences' store), and syncing them would make one
+/// machine's screen choice follow the person onto a phone.
+class OperatorState {
+  const OperatorState({
+    required this.daemon,
+    required this.drafts,
+    required this.dismissals,
+    required this.destinations,
+  });
+
+  /// Daemon is the daemon whose state this is.
+  final String daemon;
+  final List<OperatorDraft> drafts;
+  final List<OperatorDismissal> dismissals;
+  final List<OperatorDestination> destinations;
+
+  factory OperatorState.fromJson(Map<String, dynamic> json) {
+    return OperatorState(
+      daemon: json['daemon'] as String,
+      drafts: _list(
+        json['drafts'],
+        (value) => _object(value, OperatorDraft.fromJson),
+      ),
+      dismissals: _list(
+        json['dismissals'],
+        (value) => _object(value, OperatorDismissal.fromJson),
+      ),
+      destinations: _list(
+        json['destinations'],
+        (value) => _object(value, OperatorDestination.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['daemon'] = daemon;
+    json['drafts'] = [
+      for (final value in drafts) value.toJson(),
+    ];
+    json['dismissals'] = [
+      for (final value in dismissals) value.toJson(),
+    ];
+    json['destinations'] = [
+      for (final value in destinations) value.toJson(),
+    ];
     return json;
   }
 }
@@ -14623,6 +17158,261 @@ class PullAsk {
   }
 }
 
+/// PushConfig is GET /api/push: whether this daemon can deliver Web Push, the
+/// key a browser subscribes with, and the devices it holds.
+class PushConfig {
+  const PushConfig({
+    required this.available,
+    this.reason,
+    this.applicationServerKey,
+    required this.devices,
+    this.revision,
+  });
+
+  /// Available is false when this daemon cannot deliver at all: it has no
+  /// Web Push sender, or its secret store cannot keep the application key.
+  /// The Studio then offers no enable action, and says why.
+  final bool available;
+  /// Reason says why not, in the bridge's own words, when Available is false.
+  final String? reason;
+  /// ApplicationServerKey is the base64url, uncompressed P-256 public key a
+  /// browser passes to pushManager.subscribe. It is public by definition;
+  /// its private half never leaves the daemon. Empty when unavailable.
+  final String? applicationServerKey;
+  /// Devices are the subscriptions this daemon holds.
+  final List<PushDevice> devices;
+  /// Revision moves on with every change, so a save can be conditional and
+  /// two people editing the list cannot silently overwrite one another.
+  final int? revision;
+
+  factory PushConfig.fromJson(Map<String, dynamic> json) {
+    return PushConfig(
+      available: json['available'] as bool,
+      reason: json['reason'] as String?,
+      applicationServerKey: json['applicationServerKey'] as String?,
+      devices: _list(
+        json['devices'],
+        (value) => _object(value, PushDevice.fromJson),
+      ),
+      revision: (json['revision'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['available'] = available;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    if (applicationServerKey != null) {
+      json['applicationServerKey'] = applicationServerKey;
+    }
+    json['devices'] = [
+      for (final value in devices) value.toJson(),
+    ];
+    if (revision != null) {
+      json['revision'] = revision;
+    }
+    return json;
+  }
+}
+
+/// PushDevice is one browser's subscription as this daemon holds it: an opaque
+/// destination ID, the name the person gave it, and the events it hears.
+class PushDevice {
+  const PushDevice({
+    required this.id,
+    required this.name,
+    required this.events,
+    this.needsRenewal,
+    this.createdAt,
+  });
+
+  /// ID is opaque and stable: it names the destination and nothing about the
+  /// endpoint. Disabling one removes only that subscription.
+  final String id;
+  /// Name is what the person called this device ("phone", "office laptop").
+  final String name;
+  /// Events are the notification kinds this device hears, in the same
+  /// vocabulary a webhook uses. Empty subscribes to none.
+  final List<String> events;
+  /// NeedsRenewal is true when the application server key rotated after this
+  /// subscription was made: RFC 8292 §4.2 restricts a subscription to the key
+  /// it was created with, so the device must subscribe again before it can
+  /// receive anything.
+  final bool? needsRenewal;
+  /// CreatedAt is when the subscription was registered, in milliseconds.
+  final int? createdAt;
+
+  factory PushDevice.fromJson(Map<String, dynamic> json) {
+    return PushDevice(
+      id: json['id'] as String,
+      name: json['name'] as String,
+      events: _list(
+        json['events'],
+        (value) => value as String,
+      ),
+      needsRenewal: json['needsRenewal'] as bool?,
+      createdAt: (json['createdAt'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['name'] = name;
+    json['events'] = events;
+    if (needsRenewal != null) {
+      json['needsRenewal'] = needsRenewal;
+    }
+    if (createdAt != null) {
+      json['createdAt'] = createdAt;
+    }
+    return json;
+  }
+}
+
+/// PushSubscription is a browser's PushSubscription.toJSON(): the push resource
+/// whose URL is the subscription's credential, and the two keys a sender needs.
+class PushSubscription {
+  const PushSubscription({
+    required this.endpoint,
+    this.expirationTime,
+    required this.keys,
+  });
+
+  final String endpoint;
+  /// ExpirationTime is the browser's own expiry for the subscription, in
+  /// milliseconds, or null when it has none.
+  final int? expirationTime;
+  final PushKey keys;
+
+  factory PushSubscription.fromJson(Map<String, dynamic> json) {
+    return PushSubscription(
+      endpoint: json['endpoint'] as String,
+      expirationTime: (json['expirationTime'] as num?)?.toInt(),
+      keys: _object(
+        json['keys'],
+        PushKey.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['endpoint'] = endpoint;
+    if (expirationTime != null) {
+      json['expirationTime'] = expirationTime;
+    }
+    json['keys'] = keys.toJson();
+    return json;
+  }
+}
+
+/// PushKey is a subscription's key material.
+class PushKey {
+  const PushKey({
+    required this.p256DH,
+    required this.auth,
+  });
+
+  /// P256DH is the subscription's public key: base64url, uncompressed P-256.
+  final String p256DH;
+  /// Auth is the 16-octet authentication secret, base64url.
+  final String auth;
+
+  factory PushKey.fromJson(Map<String, dynamic> json) {
+    return PushKey(
+      p256DH: json['p256dh'] as String,
+      auth: json['auth'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['p256dh'] = p256DH;
+    json['auth'] = auth;
+    return json;
+  }
+}
+
+/// PushRegistration is POST /api/push/subscriptions' body: the subscription a
+/// browser just made, and what to call this device.
+class PushRegistration {
+  const PushRegistration({
+    this.id,
+    required this.subscription,
+    required this.name,
+    required this.events,
+  });
+
+  /// ID is the opaque destination the browser is renewing, when it holds one.
+  /// Empty registers a new device. A renewal updates that device in place, so
+  /// re-subscribing after a key rotation does not leave a second row behind.
+  final String? id;
+  final PushSubscription subscription;
+  /// Name is the person's name for this device. Empty answers a default.
+  final String name;
+  /// Events are the filters the device starts with. Empty subscribes none.
+  final List<String> events;
+
+  factory PushRegistration.fromJson(Map<String, dynamic> json) {
+    return PushRegistration(
+      id: json['id'] as String?,
+      subscription: _object(
+        json['subscription'],
+        PushSubscription.fromJson,
+      ),
+      name: json['name'] as String,
+      events: _list(
+        json['events'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (id != null) {
+      json['id'] = id;
+    }
+    json['subscription'] = subscription.toJson();
+    json['name'] = name;
+    json['events'] = events;
+    return json;
+  }
+}
+
+/// PushDeviceEdit is PUT /api/push/subscriptions/{id}'s body: the fields a
+/// person may change. The endpoint and its keys are not among them: those only
+/// ever arrive from a browser's subscribe.
+class PushDeviceEdit {
+  const PushDeviceEdit({
+    required this.name,
+    required this.events,
+  });
+
+  final String name;
+  final List<String> events;
+
+  factory PushDeviceEdit.fromJson(Map<String, dynamic> json) {
+    return PushDeviceEdit(
+      name: json['name'] as String,
+      events: _list(
+        json['events'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    json['events'] = events;
+    return json;
+  }
+}
+
 /// RecipeInput declares one placeholder a recipe's prompt may use.
 class RecipeInput {
   const RecipeInput({
@@ -15562,45 +18352,258 @@ class SessionList {
 }
 
 /// PromptRequest is a POST /api/sessions/{id}/prompt body: the text that
-/// starts a turn.
+/// starts a turn, and, when the caller names one, the request ID the bridge
+/// records the send under.
 class PromptRequest {
   const PromptRequest({
     required this.text,
+    this.requestID,
   });
 
   final String text;
+  /// RequestID names this send. A bridge that keeps receipts
+  /// (CapabilitySendReceipts) records the ID, the payload's fingerprint and
+  /// the admission state before it acknowledges or dispatches, so a retry
+  /// after a lost answer resolves the send it already made instead of
+  /// starting a second turn, and one whose dispatch cannot be proved answers
+  /// an explicit unknown rather than a second attempt. A caller that omits it
+  /// — every client older than receipts, and every caller that has no answer
+  /// to lose — keeps the behaviour it had: the send is made once, and a
+  /// retry is a new one.
+  final String? requestID;
 
   factory PromptRequest.fromJson(Map<String, dynamic> json) {
     return PromptRequest(
       text: json['text'] as String,
+      requestID: json['requestId'] as String?,
     );
   }
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['text'] = text;
+    if (requestID != null) {
+      json['requestId'] = requestID;
+    }
     return json;
   }
 }
 
 /// SteerRequest is a POST /api/sessions/{id}/steer body: an instruction for
-/// the turn already running.
+/// the turn already running, and the request ID it is recorded under.
 class SteerRequest {
   const SteerRequest({
     required this.text,
+    this.requestID,
   });
 
   final String text;
+  /// RequestID names this steer; see PromptRequest.RequestID.
+  final String? requestID;
 
   factory SteerRequest.fromJson(Map<String, dynamic> json) {
     return SteerRequest(
       text: json['text'] as String,
+      requestID: json['requestId'] as String?,
     );
   }
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['text'] = text;
+    if (requestID != null) {
+      json['requestId'] = requestID;
+    }
+    return json;
+  }
+}
+
+/// SendOperation names the ordinary send a receipt is about. The two are kept
+/// apart because one request ID may name a prompt and a steer at once, and
+/// neither receipt may answer for the other.
+enum SendOperation {
+  sendOperationPrompt('prompt'),
+  sendOperationSteer('steer'),
+  unknown('unknown');
+
+  const SendOperation(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static SendOperation fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// SendReceiptState is what the bridge can prove about one admitted send. The
+/// distinctions are the point of the type: accepted and dispatched are
+/// promises about the bridge, completed and refused are facts about the
+/// runtime, and unknown says the bridge cannot tell which.
+enum SendReceiptState {
+  sendAccepted('accepted'),
+  sendDispatched('dispatched'),
+  sendCompleted('completed'),
+  sendRefused('refused'),
+  sendUnknown('unknown'),
+  unknown('unknown');
+
+  const SendReceiptState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static SendReceiptState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// SendReceipt is what the bridge recorded about one ordinary send: the ID the
+/// caller chose, the fingerprint of the payload it named, how far the send
+/// got, and what the bridge can prove about it. It is durable — written before
+/// the send is acknowledged or dispatched and updated as the send proceeds —
+/// so it answers after a restart as well as within one process.
+class SendReceipt {
+  const SendReceipt({
+    required this.sessionID,
+    required this.operation,
+    required this.requestID,
+    required this.fingerprint,
+    required this.state,
+    this.runtime,
+    this.reason,
+    this.stopReason,
+    this.acceptedAt,
+    this.updatedAt,
+    this.rawEnums = const {},
+  });
+
+  final String sessionID;
+  final SendOperation operation;
+  final String requestID;
+  /// Fingerprint is a digest of the payload the ID was admitted with, not the
+  /// payload: it is what tells a retry of the same text from a different
+  /// text reusing the ID, without keeping the text itself in the record.
+  final String fingerprint;
+  final SendReceiptState state;
+  /// Runtime is the runtime operation the send became, where the bridge can
+  /// name one — "session/prompt", "session/steer". Empty while the send has
+  /// not reached the runtime, and for a runtime that names no per-send
+  /// operation, which ACP's prompt and queued steer do not.
+  final String? runtime;
+  /// Reason is why a send was refused or is unknown, in the runtime's or the
+  /// bridge's words.
+  final String? reason;
+  /// StopReason is how the turn a prompt started ended, once it has.
+  final String? stopReason;
+  /// AcceptedAt is when the admission was recorded, Unix milliseconds.
+  final int? acceptedAt;
+  /// UpdatedAt is when the state last changed, Unix milliseconds.
+  final int? updatedAt;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory SendReceipt.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final operationWire = json['operation'] as String;
+    final operation = SendOperation.fromWire(operationWire);
+    if (operation == SendOperation.unknown) {
+      rawEnums['operation'] = operationWire;
+    }
+    final stateWire = json['state'] as String;
+    final state = SendReceiptState.fromWire(stateWire);
+    if (state == SendReceiptState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    return SendReceipt(
+      sessionID: json['sessionId'] as String,
+      operation: operation,
+      requestID: json['requestId'] as String,
+      fingerprint: json['fingerprint'] as String,
+      state: state,
+      runtime: json['runtime'] as String?,
+      reason: json['reason'] as String?,
+      stopReason: json['stopReason'] as String?,
+      acceptedAt: (json['acceptedAt'] as num?)?.toInt(),
+      updatedAt: (json['updatedAt'] as num?)?.toInt(),
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['sessionId'] = sessionID;
+    json['operation'] = rawEnums['operation'] ?? operation.wire;
+    json['requestId'] = requestID;
+    json['fingerprint'] = fingerprint;
+    json['state'] = rawEnums['state'] ?? state.wire;
+    if (runtime != null) {
+      json['runtime'] = runtime;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    if (stopReason != null) {
+      json['stopReason'] = stopReason;
+    }
+    if (acceptedAt != null) {
+      json['acceptedAt'] = acceptedAt;
+    }
+    if (updatedAt != null) {
+      json['updatedAt'] = updatedAt;
+    }
+    return json;
+  }
+}
+
+/// SendAnswer is what a prompt or steer that carried a request ID answers: the
+/// receipt, and whether this answer replayed one the bridge already held.
+///
+/// A send that carries no request ID is answered exactly as it was before
+/// receipts existed, with no body of this shape at all.
+class SendAnswer {
+  const SendAnswer({
+    this.replay,
+    required this.receipt,
+  });
+
+  /// Replay is true when this answer replays a recorded receipt: the send was
+  /// not dispatched a second time.
+  final bool? replay;
+  final SendReceipt receipt;
+
+  factory SendAnswer.fromJson(Map<String, dynamic> json) {
+    return SendAnswer(
+      replay: json['replay'] as bool?,
+      receipt: _object(
+        json['receipt'],
+        SendReceipt.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (replay != null) {
+      json['replay'] = replay;
+    }
+    json['receipt'] = receipt.toJson();
     return json;
   }
 }

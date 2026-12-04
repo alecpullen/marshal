@@ -20,7 +20,6 @@ import (
 	"marshal/internal/app/config"
 	"marshal/internal/buildinfo"
 	"marshal/internal/daemon"
-	"marshal/internal/fleetprofile"
 	"marshal/internal/llm/provider"
 	"marshal/internal/repo"
 	"marshal/internal/tunnels"
@@ -43,8 +42,107 @@ var daemonManagerFor = func(home string) (*daemon.Manager, error) {
 	return daemon.NewManager(home)
 }
 
+// daemonManagerForInstance is the service-manager seam for a named instance.
+// The default instance goes through daemonManagerFor, so a test that replaces
+// that seam still sees every command a plain install makes.
+var daemonManagerForInstance = func(home string, inst daemon.Instance) (*daemon.Manager, error) {
+	return daemon.NewManagerInstance(home, inst)
+}
+
+// daemonManagerForInst answers the manager for inst through the seam a test
+// replaces.
+func daemonManagerForInst(home string, inst daemon.Instance) (*daemon.Manager, error) {
+	if inst.IsDefault() {
+		return daemonManagerFor(home)
+	}
+	return daemonManagerForInstance(home, inst)
+}
+
 var daemonClientFor = func(socket string) daemonClient {
 	return daemon.NewClient(socket)
+}
+
+// instanceSelector reads the optional --instance selector every daemon command
+// accepts, and answers the instance and the arguments without it. It is read
+// before the subcommand so the selector is one flag rather than one per
+// subcommand, and so pin and unpin — which take a directory rather than a flag
+// set — accept it too. No selector is the default daemon.
+func instanceSelector(command string, args []string) (daemon.Instance, []string, error) {
+	name := ""
+	found := false
+	rest := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--instance":
+			if i+1 >= len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "-") {
+				return "", nil, fmt.Errorf("marshal %s: --instance requires a name", command)
+			}
+			if found {
+				return "", nil, fmt.Errorf("marshal %s: --instance given more than once", command)
+			}
+			name, found = args[i+1], true
+			i++
+		case strings.HasPrefix(args[i], "--instance="):
+			if found {
+				return "", nil, fmt.Errorf("marshal %s: --instance given more than once", command)
+			}
+			name, found = strings.TrimPrefix(args[i], "--instance="), true
+			if name == "" {
+				return "", nil, fmt.Errorf("marshal %s: --instance requires a name", command)
+			}
+		default:
+			rest = append(rest, args[i])
+		}
+	}
+	inst, err := daemon.ParseInstance(name)
+	if err != nil {
+		return "", nil, fmt.Errorf("marshal %s: %w", command, err)
+	}
+	return inst, rest, nil
+}
+
+// pushInstanceEnv points the config resolver at inst's config and data
+// directories for the duration of fn, and returns the restore.
+//
+// It is used only around a config load. The rest of a command resolves the
+// instance's paths with the ambient environment, because config.UserDir
+// already honours MARSHAL_CONFIG_DIR: scoping the whole command would make a
+// named instance's ConfigDir append instances/<name> a second time.
+func pushInstanceEnv(inst daemon.Instance, home string) func() {
+	if inst.IsDefault() {
+		return func() {}
+	}
+	settings := []struct{ key, value string }{
+		{"MARSHAL_CONFIG_DIR", filepath.Join(config.UserDir(home), "instances", inst.Name())},
+		{"MARSHAL_DATA_DIR", filepath.Join(config.DataDir(home), "instances", inst.Name())},
+	}
+	type previous struct {
+		key, value string
+		had        bool
+	}
+	saved := make([]previous, 0, len(settings))
+	for _, s := range settings {
+		value, had := os.LookupEnv(s.key)
+		saved = append(saved, previous{key: s.key, value: value, had: had})
+		_ = os.Setenv(s.key, s.value)
+	}
+	return func() {
+		for i := len(saved) - 1; i >= 0; i-- {
+			if saved[i].had {
+				_ = os.Setenv(saved[i].key, saved[i].value)
+				continue
+			}
+			_ = os.Unsetenv(saved[i].key)
+		}
+	}
+}
+
+// daemonLoadConfig loads the user config the instance reads: the default's for
+// the default instance, and the named instance's own file otherwise.
+func daemonLoadConfig(inst daemon.Instance, home string) (config.Config, error) {
+	restore := pushInstanceEnv(inst, home)
+	defer restore()
+	return config.Load(config.LoadOptions{HomeDir: home, SkipProjectConfig: true})
 }
 
 // daemonStatusTimeout bounds the socket call: `status` has to answer even
@@ -79,29 +177,42 @@ var daemonStartTimeout = 5 * time.Second
 // The I/O shape follows runSnapshots exactly (ctx, args, stdin, stdout,
 // stderr) so main.go's dispatch is uniform and tests can substitute streams.
 func runDaemon(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	// The instance selector is read before the subcommand, so every command
+	// takes it the same way and a command with no flag set of its own takes it
+	// too. No selector is the default daemon, exactly as before.
+	inst, args, err := instanceSelector("daemon", args)
+	if err != nil {
+		return err
+	}
 	if len(args) == 0 {
-		return errors.New("marshal daemon: a subcommand is required (install|start|stop|status|restart|pin|unpin|spawn|uninstall)")
+		return errors.New("marshal daemon: a subcommand is required (install|start|stop|status|check|restart|pin|unpin|spawn|uninstall)")
 	}
 	sub, rest := args[0], args[1:]
+	home, err := daemonHome()
+	if err != nil {
+		return err
+	}
 	switch sub {
 	case "install":
-		return runDaemonInstall(ctx, rest, stdout, stderr)
+		return runDaemonInstall(ctx, inst, home, rest, stdout, stderr)
 	case "start", "stop", "uninstall":
-		return runDaemonService(ctx, sub, rest, stdout, stderr)
+		return runDaemonService(ctx, inst, home, sub, rest, stdout, stderr)
 	case "status":
-		return runDaemonStatus(ctx, rest, stdout, stderr)
+		return runDaemonStatus(ctx, inst, home, rest, stdout, stderr)
+	case "check":
+		return runDaemonCheck(ctx, inst, home, rest, stdout, stderr)
 	case "restart":
-		return runDaemonRestart(ctx, rest, stdout, stderr)
+		return runDaemonRestart(ctx, inst, home, rest, stdout, stderr)
 	case "pin":
-		return runDaemonPin(ctx, rest, true, stdout, stderr)
+		return runDaemonPin(ctx, inst, home, rest, true, stdout, stderr)
 	case "unpin":
-		return runDaemonPin(ctx, rest, false, stdout, stderr)
+		return runDaemonPin(ctx, inst, home, rest, false, stdout, stderr)
 	case "spawn":
 		return runDaemonSpawn(ctx, rest, stdout, stderr)
 	case "refresh":
-		return runDaemonRefresh(ctx, rest, stderr)
+		return runDaemonRefresh(ctx, home, rest, stderr)
 	case "tunnels":
-		return runDaemonTunnels(ctx, rest, stderr)
+		return runDaemonTunnels(ctx, inst, home, rest, stderr)
 	default:
 		return fmt.Errorf("marshal daemon: unknown subcommand %q (install|start|stop|status|restart|pin|unpin|spawn|uninstall)", sub)
 	}
@@ -126,13 +237,9 @@ var daemonSignalContext = func(ctx context.Context) (context.Context, context.Ca
 // OAuth providers refreshed until the helper is interrupted.
 //
 // Usage: marshal daemon refresh
-func runDaemonRefresh(ctx context.Context, args []string, stderr io.Writer) error {
+func runDaemonRefresh(ctx context.Context, home string, args []string, stderr io.Writer) error {
 	if len(args) != 0 {
 		return fmt.Errorf("marshal daemon refresh: unexpected argument %q", args[0])
-	}
-	home, err := daemonHome()
-	if err != nil {
-		return err
 	}
 	// Decision 9: main passes a background context, so the helper installs
 	// its own signal context: the daemon stops the helper by signalling it,
@@ -162,7 +269,7 @@ var tunnelsRunner = tunnels.Run
 // back through the daemon's own socket.
 //
 // Usage: marshal daemon tunnels --socket PATH
-func runDaemonTunnels(ctx context.Context, args []string, stderr io.Writer) error {
+func runDaemonTunnels(ctx context.Context, inst daemon.Instance, home string, args []string, stderr io.Writer) error {
 	fs := flag.NewFlagSet("daemon tunnels", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	socket := fs.String("socket", "", "the daemon's socket, which the helper reports hosts to (required)")
@@ -175,16 +282,14 @@ func runDaemonTunnels(ctx context.Context, args []string, stderr io.Writer) erro
 	if *socket == "" {
 		return errors.New("marshal daemon tunnels: --socket is required")
 	}
-	home, err := daemonHome()
-	if err != nil {
-		return err
-	}
 	// Decision 9, as for refresh: the daemon stops the helper by signalling
 	// it, and SIGTERM from the service manager is an orderly stop.
 	ctx, stop := daemonSignalContext(ctx)
 	defer stop()
 	return tunnelsRunner(ctx, tunnels.Config{
-		FleetFile: fleetprofile.Path(home),
+		// The instance's own fleet.toml: a named instance is told which hosts
+		// it reaches, and the default instance keeps the file it always read.
+		FleetFile: inst.FleetFile(home),
 		Dir:       filepath.Join(filepath.Dir(*socket), "hosts"),
 		Report:    daemon.NewClient(*socket).ReportHosts,
 		Probe: func(ctx context.Context, socket string) (string, error) {
@@ -204,14 +309,15 @@ func runDaemonTunnels(ctx context.Context, args []string, stderr io.Writer) erro
 
 // runDaemonInstall renders and loads the unit.
 //
-// Usage: marshal daemon install [--webbridge PATH] [--no-linger] [--studio] [--studio-url URL]
-func runDaemonInstall(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+// Usage: marshal daemon install [--instance NAME] [--import-config] [--webbridge PATH] [--no-linger] [--studio] [--studio-url URL]
+func runDaemonInstall(ctx context.Context, inst daemon.Instance, home string, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("daemon install", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	webbridge := fs.String("webbridge", "", "the webbridge binary to run (default: beside marshal, else on PATH)")
 	noLinger := fs.Bool("no-linger", false, "do not enable systemd's linger for this user (Linux)")
 	studio := fs.Bool("studio", false, "set daemon.web_listen to \"unix\" when it is unset")
 	studioURL := fs.String("studio-url", "", "set daemon.web_url to the address your proxy publishes")
+	importConfig := fs.Bool("import-config", false, "copy this account's default config.toml into a named instance that has none")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -219,22 +325,27 @@ func runDaemonInstall(ctx context.Context, args []string, stdout, stderr io.Writ
 		return fmt.Errorf("marshal daemon install: unexpected argument %q", rest[0])
 	}
 
-	home, err := daemonHome()
+	// Duplicating a sibling's config is an explicit act: nothing below reads
+	// the default instance's config for a named instance unless this flag
+	// asked for it, and it never overwrites a config that exists.
+	if *importConfig {
+		if err := daemonImportConfig(inst, home, stdout); err != nil {
+			return err
+		}
+	}
+
+	studioSettings, err := daemonPlanStudio(inst, home, *studio, *studioURL)
 	if err != nil {
 		return err
 	}
-	studioSettings, err := daemonPlanStudio(home, *studio, *studioURL)
+	if err := daemonWriteStudio(inst, home, studioSettings); err != nil {
+		return err
+	}
+	m, err := daemonManagerForInst(home, inst)
 	if err != nil {
 		return err
 	}
-	if err := daemonWriteStudio(home, studioSettings); err != nil {
-		return err
-	}
-	m, err := daemonManagerFor(home)
-	if err != nil {
-		return err
-	}
-	spec, retired, err := daemonUnitSpec(*webbridge, home)
+	spec, retired, err := daemonUnitSpecInstance(inst, *webbridge, home)
 	if err != nil {
 		return err
 	}
@@ -242,6 +353,12 @@ func runDaemonInstall(ctx context.Context, args []string, stdout, stderr io.Writ
 	// the only way its author learns to drop it.
 	for _, key := range retired {
 		fmt.Fprintf(stderr, "marshal daemon install: daemon.%s is retired and ignored; %s\n", key, daemonRetiredHint(key))
+	}
+	// A socket, port, checkout or label another instance already claims is
+	// refused before anything is written, so a refused install leaves the
+	// machine as it was.
+	if err := m.CheckCollisions(spec); err != nil {
+		return fmt.Errorf("marshal daemon install: %w", err)
 	}
 	// Decision 4: the daemon stores its secrets locally, encrypted, with a key
 	// made at install beside the state directory. The key must be on disk
@@ -253,9 +370,12 @@ func runDaemonInstall(ctx context.Context, args []string, stdout, stderr io.Writ
 	if err := m.Install(ctx, spec); err != nil {
 		return err
 	}
+	if !inst.IsDefault() {
+		fmt.Fprintf(stdout, "instance: %s\n", inst)
+	}
 	fmt.Fprintf(stdout, "unit: %s\n", m.UnitPath())
 	fmt.Fprintf(stdout, "socket: %s\n", spec.Paths.Socket)
-	daemonStudioLines(home, studioSettings, stdout)
+	daemonStudioLines(inst, home, studioSettings, stdout)
 	// D12: a daemon with no Studio files serves a page that says so and runs
 	// on. That is worth naming here only because this run turned the listener
 	// on; daemonStudioLine supplies the wording status uses.
@@ -266,9 +386,44 @@ func runDaemonInstall(ctx context.Context, args []string, stdout, stderr io.Writ
 	// The secrets the retired listeners read are gone with them: a stale
 	// 0600 credential under the daemon directory outlives the feature that
 	// used it, so the install that replaced the listener removes it.
-	daemonRemoveOldTokenFiles(daemon.PathsFor(home).Dir, stderr)
+	daemonRemoveOldTokenFiles(spec.Paths.Dir, stderr)
 	daemonEnsureLinger(ctx, m, *noLinger, stdout)
 	daemonReadyNote(ctx, spec.Paths, stdout)
+	return nil
+}
+
+// daemonImportConfig copies the default instance's user config into a named
+// instance that has none. It is the one way a second instance starts from the
+// first one's settings, and it never overwrites: a named instance that already
+// has a config is told so and left alone.
+func daemonImportConfig(inst daemon.Instance, home string, stdout io.Writer) error {
+	if inst.IsDefault() {
+		return errors.New("marshal daemon install: --import-config copies the default instance's config, so it needs --instance NAME")
+	}
+	// The source is the default instance's config, named explicitly: this
+	// command already scoped config resolution to the named instance, so
+	// config.UserConfigPath would answer the instance's own file.
+	source := daemon.DefaultInstance.ConfigPath(home)
+	dest := inst.ConfigPath(home)
+	if _, err := os.Stat(dest); err == nil {
+		return fmt.Errorf("marshal daemon install: %s already exists; --import-config never overwrites it", dest)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("marshal daemon install: read %s: %w", dest, err)
+	}
+	data, err := os.ReadFile(source)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("marshal daemon install: %s does not exist, so there is nothing to import", source)
+		}
+		return fmt.Errorf("marshal daemon install: read %s: %w", source, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		return fmt.Errorf("marshal daemon install: make %s: %w", filepath.Dir(dest), err)
+	}
+	if err := os.WriteFile(dest, data, 0o600); err != nil {
+		return fmt.Errorf("marshal daemon install: write %s: %w", dest, err)
+	}
+	fmt.Fprintf(stdout, "config: imported %s into %s\n", source, dest)
 	return nil
 }
 
@@ -292,12 +447,12 @@ func (s daemonStudioConfig) changed() bool {
 // daemonPlanStudio computes the [daemon] pair the two Studio flags ask for and
 // validates it without writing anything (D3, D10, D13). Validation comes
 // first so a refused pair cannot leave half a configuration behind.
-func daemonPlanStudio(home string, studio bool, studioURL string) (daemonStudioConfig, error) {
+func daemonPlanStudio(inst daemon.Instance, home string, studio bool, studioURL string) (daemonStudioConfig, error) {
 	out := daemonStudioConfig{passed: studio || strings.TrimSpace(studioURL) != ""}
 	if !out.passed {
 		return out, nil
 	}
-	cfg, err := config.Load(config.LoadOptions{HomeDir: home, SkipProjectConfig: true})
+	cfg, err := daemonLoadConfig(inst, home)
 	if err != nil {
 		return out, fmt.Errorf("read the user config: %w", err)
 	}
@@ -332,11 +487,11 @@ func daemonPlanStudio(home string, studio bool, studioURL string) (daemonStudioC
 // daemonWriteStudio writes the pair daemonPlanStudio answered, when it differs
 // from what the file holds. It goes through the user-config writer every other
 // [daemon] edit uses, so unrelated sections survive the write (D10).
-func daemonWriteStudio(home string, s daemonStudioConfig) error {
+func daemonWriteStudio(inst daemon.Instance, home string, s daemonStudioConfig) error {
 	if !s.changed() {
 		return nil
 	}
-	path := config.UserConfigPath(home)
+	path := inst.ConfigPath(home)
 	// The baseline is what makes this a merge rather than a replace: a
 	// [providers] or [models.presets] entry another marshal process saved
 	// between this run's load and this write survives it.
@@ -349,13 +504,13 @@ func daemonWriteStudio(home string, s daemonStudioConfig) error {
 // daemonStudioLines is what install prints when a Studio flag was passed: the
 // listener and address the run ends with, and a proxy snippet that matches that
 // listener (D10, D13). A plain install prints none of it.
-func daemonStudioLines(home string, s daemonStudioConfig, stdout io.Writer) {
+func daemonStudioLines(inst daemon.Instance, home string, s daemonStudioConfig, stdout io.Writer) {
 	if !s.passed {
 		return
 	}
 	listen := s.listen
 	if listen == "unix" {
-		listen = fmt.Sprintf("unix (%s)", daemonWebSocketPath(home))
+		listen = fmt.Sprintf("unix (%s)", daemonWebSocketPath(inst, home))
 	}
 	suffix := ""
 	if s.listenWas != "" && s.listen == s.listenWas {
@@ -365,7 +520,7 @@ func daemonStudioLines(home string, s daemonStudioConfig, stdout io.Writer) {
 
 	if s.url == "" {
 		fmt.Fprintln(stdout, "web_url: unset")
-		fmt.Fprintf(stdout, "proxy: point your proxy at %s, then run\n", daemonProxyTarget(home, s.listen))
+		fmt.Fprintf(stdout, "proxy: point your proxy at %s, then run\n", daemonProxyTarget(inst, home, s.listen))
 		fmt.Fprintln(stdout, "       marshal daemon install --studio-url https://marshal.example.com")
 		return
 	}
@@ -381,7 +536,7 @@ func daemonStudioLines(home string, s daemonStudioConfig, stdout io.Writer) {
 		// proxy that cannot dial a socket.
 		fmt.Fprintln(stdout, "proxy: Caddy, with whatever auth module you pick:")
 		fmt.Fprintln(stdout)
-		fmt.Fprintf(stdout, "\tmarshal.example.com {\n\t\treverse_proxy unix/%s\n\t}\n", daemonWebSocketPath(home))
+		fmt.Fprintf(stdout, "\tmarshal.example.com {\n\t\treverse_proxy unix/%s\n\t}\n", daemonWebSocketPath(inst, home))
 		fmt.Fprintln(stdout)
 		fmt.Fprintln(stdout, "a proxy that cannot dial a unix socket uses the loopback pair instead:")
 		fmt.Fprintln(stdout, "set web_listen = \"127.0.0.1:7700\" and web_url = \"https://box.<tailnet>.ts.net\",")
@@ -403,16 +558,16 @@ func daemonStudioLines(home string, s daemonStudioConfig, stdout io.Writer) {
 // beside the daemon's own socket. web/bridge names that socket and resolves the
 // path, so this asks it rather than joining a second copy of the name — the
 // printed proxy line is the only thing a user configures Caddy against (D10).
-func daemonWebSocketPath(home string) string {
-	listen, _ := bridge.ParseWebListen("unix", "", daemon.PathsFor(home).Socket)
+func daemonWebSocketPath(inst daemon.Instance, home string) string {
+	listen, _ := bridge.ParseWebListen("unix", "", daemon.PathsForInstance(home, inst).Socket)
 	return listen.Address
 }
 
 // daemonProxyTarget is what a proxy in front of the daemon dials for the
 // listener this run ends with: the socket's path for "unix", else the address.
-func daemonProxyTarget(home, listen string) string {
+func daemonProxyTarget(inst daemon.Instance, home, listen string) string {
 	if listen == "unix" {
-		return daemonWebSocketPath(home)
+		return daemonWebSocketPath(inst, home)
 	}
 	return listen
 }
@@ -484,12 +639,19 @@ func daemonLingerLine(ctx context.Context, m *daemon.Manager) (string, bool) {
 	return "linger: disabled (the daemon stops at logout)", true
 }
 
-// daemonUnitSpec is decision 10's unit: the webbridge, the resolved marshal,
-// the paths internal/daemon resolves, the location environment, the web
-// listener and the origins it advertises, and the idle session timeout the
-// user config gives. The retired [daemon] keys are answered alongside it, so
-// the install can name them.
+// daemonUnitSpec is decision 10's unit for the default instance: the
+// webbridge, the resolved marshal, the paths internal/daemon resolves, the
+// location environment, the web listener and the origins it advertises, and
+// the idle session timeout the user config gives. The retired [daemon] keys
+// are answered alongside it, so the install can name them.
 func daemonUnitSpec(webbridgeOverride, home string) (daemon.UnitSpec, []string, error) {
+	return daemonUnitSpecInstance(daemon.DefaultInstance, webbridgeOverride, home)
+}
+
+// daemonUnitSpecInstance is daemonUnitSpec for one instance: its own config,
+// paths, location environment and default projects directory, read from the
+// instance's config directory the command scoped to.
+func daemonUnitSpecInstance(inst daemon.Instance, webbridgeOverride, home string) (daemon.UnitSpec, []string, error) {
 	webbridge, err := daemon.FindWebbridge(webbridgeOverride)
 	if err != nil {
 		return daemon.UnitSpec{}, nil, err
@@ -501,7 +663,7 @@ func daemonUnitSpec(webbridgeOverride, home string) (daemon.UnitSpec, []string, 
 	// Decision 9: these are read from the user config alone, so a project
 	// cannot change the daemon's behaviour, and a change takes effect at the
 	// next install.
-	cfg, err := config.Load(config.LoadOptions{HomeDir: home, SkipProjectConfig: true})
+	cfg, err := daemonLoadConfig(inst, home)
 	if err != nil {
 		return daemon.UnitSpec{}, nil, fmt.Errorf("read the user config: %w", err)
 	}
@@ -525,12 +687,20 @@ func daemonUnitSpec(webbridgeOverride, home string) (daemon.UnitSpec, []string, 
 	if err != nil {
 		return daemon.UnitSpec{}, nil, err
 	}
-	paths := daemon.PathsFor(home)
+	paths := daemon.PathsForInstance(home, inst)
+	// A named instance gets a projects directory of its own unless the
+	// operator named one: two daemons under one account must not create
+	// projects into the same folder.
+	projectsDir := strings.TrimSpace(cfg.Daemon.ProjectsDir)
+	if projectsDir == "" && !inst.IsDefault() {
+		projectsDir = inst.DefaultProjectsDir(home)
+	}
 	return daemon.UnitSpec{
+		Instance:           inst,
 		Webbridge:          webbridge,
 		Marshal:            marshal,
 		Paths:              paths,
-		Env:                daemonEnv(),
+		Env:                daemonEnv(inst, home),
 		IdleSessionTimeout: cfg.Daemon.IdleSessionTimeout,
 		Egress:             cfg.Daemon.Egress,
 		WebListen:          webListen,
@@ -538,7 +708,7 @@ func daemonUnitSpec(webbridgeOverride, home string) (daemon.UnitSpec, []string, 
 		PublicURL:          publicURL,
 		PreviewListen:      previewListen,
 		PreviewURL:         previewURL,
-		ProjectsDir:        strings.TrimSpace(cfg.Daemon.ProjectsDir),
+		ProjectsDir:        projectsDir,
 		SecretsKey:         paths.SecretsKey,
 	}, cfg.Daemon.Retired, nil
 }
@@ -752,7 +922,12 @@ func resolvedExecutable() (string, error) {
 // defaults for it — and so an install from a context with no PATH does not
 // hand the service an empty one, which would leave every command its agents
 // spawn unresolvable.
-func daemonEnv() map[string]string {
+//
+// A named instance's unit carries its own config and data directories
+// explicitly, so the daemon and every child it spawns — the refresh helper,
+// the tunnel helper, the project children — resolve the same namespaced
+// config, trust store, model cache and secrets store the install read.
+func daemonEnv(inst daemon.Instance, home string) map[string]string {
 	env := make(map[string]string, 6)
 	for _, key := range []string{
 		"PATH",
@@ -766,6 +941,10 @@ func daemonEnv() map[string]string {
 			env[key] = value
 		}
 	}
+	if !inst.IsDefault() {
+		env["MARSHAL_CONFIG_DIR"] = inst.ConfigDir(home)
+		env["MARSHAL_DATA_DIR"] = inst.DataDir(home)
+	}
 	return env
 }
 
@@ -777,7 +956,7 @@ func daemonEnv() map[string]string {
 // one line. Decision 11 lives inside daemon.Manager: `start` loads, `stop`
 // unloads, `uninstall` stops, disables and removes the unit and keeps the
 // data directory.
-func runDaemonService(ctx context.Context, sub string, args []string, stdout, stderr io.Writer) error {
+func runDaemonService(ctx context.Context, inst daemon.Instance, home, sub string, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("daemon "+sub, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	if err := fs.Parse(args); err != nil {
@@ -787,21 +966,24 @@ func runDaemonService(ctx context.Context, sub string, args []string, stdout, st
 		return fmt.Errorf("marshal daemon %s: unexpected argument %q", sub, rest[0])
 	}
 
-	home, err := daemonHome()
+	m, err := daemonManagerForInst(home, inst)
 	if err != nil {
 		return err
 	}
-	m, err := daemonManagerFor(home)
-	if err != nil {
-		return err
-	}
+	paths := daemon.PathsForInstance(home, inst)
 	switch sub {
 	case "start":
+		// A unit whose socket, port, checkout or label a sibling now claims
+		// is refused before the service manager would start it, so the two
+		// instances do not fight over one of them.
+		if err := m.CheckInstalledCollisions(); err != nil {
+			return fmt.Errorf("marshal daemon start: %w", err)
+		}
 		if err := m.Start(ctx); err != nil {
 			return err
 		}
 		fmt.Fprintln(stdout, "started")
-		daemonReadyNote(ctx, daemon.PathsFor(home), stdout)
+		daemonReadyNote(ctx, paths, stdout)
 	case "stop":
 		if err := m.Stop(ctx); err != nil {
 			return err
@@ -811,7 +993,7 @@ func runDaemonService(ctx context.Context, sub string, args []string, stdout, st
 		if err := m.Uninstall(ctx); err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "uninstalled; data kept in %s\n", daemon.PathsFor(home).Dir)
+		fmt.Fprintf(stdout, "uninstalled; data kept in %s\n", paths.Dir)
 		// The linger bit is per user, not per unit: Marshal set it at
 		// install, but other user units depend on it, so it stays.
 		if state, err := m.Linger(ctx); err == nil && state.Supported && state.Enabled {
@@ -875,10 +1057,11 @@ func daemonAnswers(ctx context.Context, socket string) bool {
 // With --json it exits 0 whenever it wrote the document: the answer to
 // "is the daemon answering" is in the document, so a machine consumer must
 // not have to read an exit code for it.
-func runDaemonStatus(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+func runDaemonStatus(ctx context.Context, inst daemon.Instance, home string, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("daemon status", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "write the status as one JSON document")
+	withChecks := fs.Bool("checks", false, "include the server setup checks in the document")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -886,15 +1069,11 @@ func runDaemonStatus(ctx context.Context, args []string, stdout, stderr io.Write
 		return fmt.Errorf("marshal daemon status: unexpected argument %q", rest[0])
 	}
 
-	home, err := daemonHome()
+	m, err := daemonManagerForInst(home, inst)
 	if err != nil {
 		return err
 	}
-	m, err := daemonManagerFor(home)
-	if err != nil {
-		return err
-	}
-	paths := daemon.PathsFor(home)
+	paths := daemon.PathsForInstance(home, inst)
 
 	state, err := m.State(ctx)
 	if err != nil {
@@ -902,6 +1081,9 @@ func runDaemonStatus(ctx context.Context, args []string, stdout, stderr io.Write
 	}
 
 	status := daemon.Status{SchemaVersion: daemon.StatusSchema, Service: state}
+	if !inst.IsDefault() {
+		status.Instance = inst.Name()
+	}
 
 	infoCtx, cancel := context.WithTimeout(ctx, daemonStatusTimeout)
 	defer cancel()
@@ -919,9 +1101,21 @@ func runDaemonStatus(ctx context.Context, args []string, stdout, stderr io.Write
 				status.Linger = linger
 			}
 		}
+		if *withChecks {
+			report, err := daemonCheckReport(ctx, inst, home)
+			if err != nil {
+				return fmt.Errorf("marshal daemon status: %w", err)
+			}
+			status.Checks = report.Checks
+		}
 		return json.NewEncoder(stdout).Encode(status)
 	}
 
+	if !inst.IsDefault() {
+		// A named instance says which daemon these lines are about; the
+		// default instance prints no such line, so its output is unchanged.
+		fmt.Fprintf(stdout, "instance: %s\n", inst)
+	}
 	fmt.Fprintln(stdout, daemonServiceLine(state))
 	if line, ok := daemonLingerLine(ctx, m); ok {
 		fmt.Fprintln(stdout, line)
@@ -973,7 +1167,7 @@ func runDaemonStatus(ctx context.Context, args []string, stdout, stderr io.Write
 //
 // A daemon that does not answer has no restart to ask for, so the command does
 // what `start` does and loads the service instead.
-func runDaemonRestart(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+func runDaemonRestart(ctx context.Context, inst daemon.Instance, home string, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("daemon restart", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	now := fs.Bool("now", false, "restart now, without waiting for idle")
@@ -984,11 +1178,7 @@ func runDaemonRestart(ctx context.Context, args []string, stdout, stderr io.Writ
 		return fmt.Errorf("marshal daemon restart: unexpected argument %q", rest[0])
 	}
 
-	home, err := daemonHome()
-	if err != nil {
-		return err
-	}
-	paths := daemon.PathsFor(home)
+	paths := daemon.PathsForInstance(home, inst)
 	socket := paths.Socket
 
 	infoCtx, cancel := context.WithTimeout(ctx, daemonStatusTimeout)
@@ -997,9 +1187,12 @@ func runDaemonRestart(ctx context.Context, args []string, stdout, stderr io.Writ
 	if infoErr != nil {
 		// Nothing answered, so there is no daemon to ask: start it, exactly
 		// as `start` does, rather than reporting a restart of nothing.
-		m, err := daemonManagerFor(home)
+		m, err := daemonManagerForInst(home, inst)
 		if err != nil {
 			return err
+		}
+		if err := m.CheckInstalledCollisions(); err != nil {
+			return fmt.Errorf("marshal daemon restart: %w", err)
 		}
 		if err := m.Start(ctx); err != nil {
 			return err
@@ -1013,7 +1206,7 @@ func runDaemonRestart(ctx context.Context, args []string, stdout, stderr io.Writ
 	// the restarting line is the one that starts the clock for the poll below.
 	lastWaiting := ""
 	var restartedAt time.Time
-	err = daemonClientFor(socket).Restart(ctx, *now, func(step daemon.RestartProgress) {
+	err := daemonClientFor(socket).Restart(ctx, *now, func(step daemon.RestartProgress) {
 		if len(step.WaitingFor) != 0 {
 			line := "waiting for " + strings.Join(step.WaitingFor, "; ")
 			if line != lastWaiting {
@@ -1082,7 +1275,7 @@ func daemonWaitsForRestart(ctx context.Context, socket string, restartedFrom int
 // repository root first, exactly as daemon mode resolves the project it
 // serves: a pin names a project, and a project is anchored at its git root.
 // The daemon does the pinning, so the answer is its answer.
-func runDaemonPin(ctx context.Context, args []string, pinned bool, stdout, stderr io.Writer) error {
+func runDaemonPin(ctx context.Context, inst daemon.Instance, home string, args []string, pinned bool, stdout, stderr io.Writer) error {
 	sub := "unpin"
 	if pinned {
 		sub = "pin"
@@ -1110,11 +1303,7 @@ func runDaemonPin(ctx context.Context, args []string, pinned bool, stdout, stder
 	}
 	root := repo.Root(abs)
 
-	home, err := daemonHome()
-	if err != nil {
-		return err
-	}
-	socket := daemon.PathsFor(home).Socket
+	socket := daemon.PathsForInstance(home, inst).Socket
 
 	pinCtx, cancel := context.WithTimeout(ctx, daemonPinTimeout)
 	defer cancel()

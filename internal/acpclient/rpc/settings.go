@@ -101,6 +101,36 @@ func (h *Host) DecideTrust(ctx context.Context, dir string, decision acpwire.Tru
 	return h.conn.Call(ctx, acpwire.MethodTrustDecide, params, nil)
 }
 
+// ProjectTrust reports the current session's project trust as the agent's
+// engine decides it. It is a read: nothing is cached, because what it reports
+// is the revision on disk now.
+func (h *Host) ProjectTrust(ctx context.Context) (acpwire.TrustStatus, error) {
+	sessionID, err := h.currentID()
+	if err != nil {
+		return acpwire.TrustStatus{}, err
+	}
+	var status acpwire.TrustStatus
+	if err := h.conn.Call(ctx, acpwire.MethodTrustStatus, acpwire.HostCallParams{SessionID: sessionID}, &status); err != nil {
+		return acpwire.TrustStatus{}, err
+	}
+	return status, nil
+}
+
+// AcceptProjectTrust settles the current session's project trust, bound to the
+// revision the operator reviewed.
+func (h *Host) AcceptProjectTrust(ctx context.Context, reviewed string, decision acpwire.TrustDecision) (acpwire.TrustAcceptResult, error) {
+	sessionID, err := h.currentID()
+	if err != nil {
+		return acpwire.TrustAcceptResult{}, err
+	}
+	params := acpwire.TrustAcceptParams{SessionID: sessionID, Fingerprint: reviewed, Decision: decision}
+	var result acpwire.TrustAcceptResult
+	if err := h.conn.Call(ctx, acpwire.MethodTrustAccept, params, &result); err != nil {
+		return acpwire.TrustAcceptResult{}, err
+	}
+	return result, nil
+}
+
 // ProbeProvider lists the models pc's endpoint reports.
 func (h *Host) ProbeProvider(ctx context.Context, name string, pc config.ProviderConfig) ([]schema.ModelInfo, error) {
 	sessionID, err := h.currentID()

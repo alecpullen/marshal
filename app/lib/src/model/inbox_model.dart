@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
@@ -326,6 +328,173 @@ class Ask {
   String toString() => 'Ask($host/$id, ${kind.name}, ${state.name})';
 }
 
+/// The ask a notification's link names (plan 5 task 3).
+///
+/// The link carries the occurrence the home daemon recorded — the host-qualified
+/// identity plans 3 and 4 use: the owning daemon instance, the request kind and
+/// the request's own ID — and, from its place, the host and thread that hold it.
+/// A link is only ever a pointer: opening one rechecks the ask, and answering is
+/// still done on the host that owns it.
+@immutable
+class AskLink {
+  const AskLink({required this.occurrence, this.host, this.thread});
+
+  /// The occurrence's stable ID, as the link's `ask` query carries it:
+  /// `<instance>:<kind>:<requestId>`.
+  final String occurrence;
+
+  /// The host the link names, when it names one.
+  final String? host;
+
+  /// The thread that holds the ask, when the link opens one.
+  final String? thread;
+
+  /// The request's own ID: the last part of the occurrence. It is what an
+  /// [Ask] in this model carries as its id, so the linked ask can be found
+  /// among the ones already reported.
+  String get requestID {
+    final at = occurrence.lastIndexOf(':');
+    return at < 0 ? occurrence : occurrence.substring(at + 1);
+  }
+
+  /// The request kind: the part before the ID ("approval", "question",
+  /// "intake", "pull").
+  String get kind {
+    final last = occurrence.lastIndexOf(':');
+    if (last <= 0) return '';
+    final before = occurrence.lastIndexOf(':', last - 1);
+    return before < 0
+        ? occurrence.substring(0, last)
+        : occurrence.substring(before + 1, last);
+  }
+
+  /// Whether this link names [ask]: the same request, on the host it names
+  /// when it names one.
+  bool names(Ask ask) =>
+      ask.id == requestID && (host == null || ask.host == host);
+
+  /// Parses the place a notification opens: `/thread/<host>/<thread>?ask=…`, or
+  /// `/inbox?ask=…` for an ask with no thread. A place that names no ask is not
+  /// a link to one.
+  static AskLink? parse(Uri uri) {
+    final occurrence = uri.queryParameters['ask'];
+    if (occurrence == null || occurrence.isEmpty) return null;
+    final segments = uri.pathSegments;
+    String? host;
+    String? thread;
+    if (segments.length >= 3 && segments.first == 'thread') {
+      host = segments[1];
+      thread = segments[2];
+    }
+    return AskLink(
+      occurrence: occurrence,
+      host: uri.queryParameters['host'] ?? host,
+      thread: thread,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is AskLink &&
+      other.occurrence == occurrence &&
+      other.host == host &&
+      other.thread == thread;
+
+  @override
+  int get hashCode => Object.hash(occurrence, host, thread);
+
+  @override
+  String toString() => 'AskLink($occurrence on ${host ?? 'the local host'})';
+}
+
+/// What rechecking a notification's link found (plan 5 task 3).
+enum AskReceiptState {
+  /// The decision is still waiting on its host: the card is shown, marked.
+  pending,
+
+  /// It was answered — here or on another device — so there is nothing to
+  /// answer, and answering again would be a second settlement.
+  resolved,
+
+  /// Its host is not answering, or the evidence from it is older than the
+  /// freshness window. This is never read as an all-clear.
+  stale,
+
+  /// The daemon no longer holds the occurrence, so its outcome cannot be read
+  /// here.
+  unknown,
+}
+
+/// What a link's recheck answered: the ask's own words, the host that owns it,
+/// and — when it is resolved — when it was answered.
+@immutable
+class AskReceipt {
+  const AskReceipt({
+    required this.state,
+    required this.host,
+    this.ask = '',
+    this.at,
+    this.reason = '',
+  });
+
+  final AskReceiptState state;
+
+  /// The host the occurrence names.
+  final String host;
+
+  /// The pending decision in the ask's own words, as the ledger recorded it.
+  final String ask;
+
+  /// When it was answered, for [AskReceiptState.resolved].
+  final DateTime? at;
+
+  /// Why it cannot be shown, for [AskReceiptState.stale] and
+  /// [AskReceiptState.unknown], in the daemon's own words.
+  final String reason;
+
+  /// Reads a recheck's answer.
+  ///
+  /// A resolved occurrence is a receipt. One whose source is not fresh is
+  /// stale: the host's last evidence is all this daemon has, and saying
+  /// "nothing needs you" from it would be a claim it cannot support.
+  factory AskReceipt.fromOccurrence(NotifyOccurrence occurrence) {
+    final resolvedAt = occurrence.resolvedAt;
+    if (occurrence.resolved == true) {
+      return AskReceipt(
+        state: AskReceiptState.resolved,
+        host: occurrence.host,
+        ask: occurrence.ask,
+        at: resolvedAt == null
+            ? null
+            : DateTime.fromMillisecondsSinceEpoch(resolvedAt, isUtc: true),
+        reason: occurrence.sourceReason ?? '',
+      );
+    }
+    switch (occurrence.source) {
+      case CoordinatorSourceState.coordinatorSourceFresh:
+      case CoordinatorSourceState.coordinatorSourceRemote:
+        return AskReceipt(
+          state: AskReceiptState.pending,
+          host: occurrence.host,
+          ask: occurrence.ask,
+        );
+      case CoordinatorSourceState.coordinatorSourceStale:
+      case CoordinatorSourceState.coordinatorSourceUnavailable:
+      case CoordinatorSourceState.coordinatorSourceUnauthorized:
+      case CoordinatorSourceState.unknown:
+        return AskReceipt(
+          state: AskReceiptState.stale,
+          host: occurrence.host,
+          ask: occurrence.ask,
+          reason: occurrence.sourceReason ?? '',
+        );
+    }
+  }
+
+  @override
+  String toString() => 'AskReceipt(${state.name}, $host)';
+}
+
 /// The fleet's asks as cards a person can answer (F2 decision 7).
 ///
 /// It projects the store's needs-you queue and each agent's pending request
@@ -338,6 +507,8 @@ class InboxModel extends ChangeNotifier {
     required this.client,
     this.factory,
     this.onAnswered,
+    this.dismissForOperator,
+    this.localHost = 'local',
   }) {
     _store.addListener(_rebuild);
     factory?.addListener(_rebuild);
@@ -345,6 +516,10 @@ class InboxModel extends ChangeNotifier {
   }
 
   final FleetStore _store;
+
+  /// The name this daemon's own host goes by, which is what a link with no host
+  /// names (the Studio's places call it `local`: /thread/local/a-1).
+  final String localHost;
 
   /// The work items, when the app holds them: their asks join the queue, so a
   /// draft or a decision is never waiting with nothing showing it (F6
@@ -369,14 +544,94 @@ class InboxModel extends ChangeNotifier {
   final _blocks = <String, List<NetPending>>{};
 
   /// The pull request asks this app closed, by host, pull and the ask's own
-  /// time. The bridge has no dismissal route (F5 plan 1), so a dismissal is
-  /// the app's: the ask stays gone until the bridge reports a new one, which
-  /// carries a new time.
+  /// time. The bridge has no dismissal route of its own (F5 plan 1), so a
+  /// dismissal is the Studio's: the ask stays gone until the bridge reports a
+  /// new one, which carries a new time.
+  ///
+  /// Since plan 3 task 2 it is also the *operator's*, when the daemon keeps an
+  /// operator record: a dismissal made on a phone is adopted here on the
+  /// laptop, and a locally made one is posted there. The key names one
+  /// occurrence — the host, the pull request and the time the ask was written
+  /// at — so a later ask about the same pull request is a different key and
+  /// stays visible.
   final _dismissals = <String>{};
+
+  /// Records one occurrence's dismissal on the daemon, so it follows the
+  /// operator to every device (plan 3 task 2). Null keeps dismissals on this
+  /// device alone, which is what a daemon without an operator store does.
+  final Future<void> Function(String occurrence, {required bool dismissed})?
+  dismissForOperator;
   List<Ask> _asks = const [];
 
   /// Every ask, oldest first.
   List<Ask> get asks => _asks;
+
+  /// The link a notification opened, while it is being shown (plan 5 task 3).
+  AskLink? _link;
+
+  /// What rechecking that link answered; null until the read comes back.
+  AskReceipt? _receipt;
+
+  /// The link a notification opened, or null.
+  AskLink? get link => _link;
+
+  /// What the link's recheck found, or null while it is being read.
+  AskReceipt? get receipt => _receipt;
+
+  /// The ask the link names, among the ones this model already holds: the card
+  /// that is marked, when the link's ask is still waiting.
+  Ask? get linkedAsk {
+    final link = _link;
+    if (link == null) return null;
+    for (final ask in _asks) {
+      if (link.names(ask)) return ask;
+    }
+    return null;
+  }
+
+  /// Opens the ask a notification names: rechecks it against its host and
+  /// answers what it found (plan 5 task 3).
+  ///
+  /// The notification's age is never the answer. The host that owns the ask is
+  /// asked whether it still waits — a resolved occurrence is a receipt, an
+  /// unreachable host is labelled as such, and a record the daemon no longer
+  /// holds is unknown. Nothing is answered here: the ask is still answered on
+  /// the host that owns it, so two devices' answers reach one settlement.
+  Future<AskReceipt> openLink(AskLink link) async {
+    _link = link;
+    _receipt = null;
+    notifyListeners();
+    final host = link.host ?? localHost;
+    AskReceipt receipt;
+    try {
+      final occurrence = await client(host).notificationOccurrence(
+        link.occurrence,
+      );
+      receipt = AskReceipt.fromOccurrence(occurrence);
+    } on BridgeFailure catch (e) {
+      receipt = AskReceipt(
+        state: AskReceiptState.unknown,
+        host: host,
+        reason: e.status == 404
+            ? 'This daemon no longer keeps this ask, so its outcome cannot be '
+                  'read here.'
+            : e.message,
+      );
+    }
+    // A later link replaced this one while the read was in flight.
+    if (_link != link) return receipt;
+    _receipt = receipt;
+    notifyListeners();
+    return receipt;
+  }
+
+  /// Closes the link's receipt, leaving the inbox as it was.
+  void clearLink() {
+    if (_link == null && _receipt == null) return;
+    _link = null;
+    _receipt = null;
+    notifyListeners();
+  }
 
   /// The blocked requests the Network section reports, per host: each is an
   /// ask of kind [AskKind.network] until it is answered (F7 decision 7).
@@ -438,8 +693,19 @@ class InboxModel extends ChangeNotifier {
           return;
         case AskActionKind.dismiss:
           final pull = ask.pull!;
-          _dismissals.add(_pullKey(ask.host, pull));
+          final occurrence = _pullKey(ask.host, pull);
+          _dismissals.add(occurrence);
           _rebuild();
+          // The dismissal follows the operator: it is recorded on the daemon
+          // too, so the ask is already gone when another device opens. The
+          // local dismissal stands either way — a failed write leaves this
+          // screen as it was rather than bringing the card back — so the write
+          // is awaited for its own sake, not to decide what the card shows.
+          try {
+            await _recordDismissal(ask.host, occurrence);
+          } catch (_) {
+            // Unreachable is not undone: the card stays closed here.
+          }
           return;
         case AskActionKind.retry:
           break;
@@ -636,6 +902,68 @@ class InboxModel extends ChangeNotifier {
   }
 
   String _key(Ask ask) => '${ask.host}|${ask.id}';
+
+  /// Records one occurrence's dismissal on the daemon that reported the ask.
+  ///
+  /// An injected recorder wins, which is what a test drives; otherwise the
+  /// host's own client is used, so dismissing a pull request on one device is
+  /// what makes it gone on the next. The request ID is minted here because a
+  /// dismissal is one operation: a retry of the same card re-uses the key's
+  /// revision rather than adding a second dismissal.
+  Future<void> _recordDismissal(String host, String occurrence) async {
+    final record = dismissForOperator;
+    if (record != null) {
+      await record(occurrence, dismissed: true);
+      return;
+    }
+    await client(host).dismissOperatorAsk(
+      OperatorDismissalSaveRequest(
+        daemon: '',
+        occurrence: occurrence,
+        requestID: 'dismiss-${occurrence.hashCode}-${_dismissSeq++}',
+        expectedRevision: 0,
+        dismissed: true,
+      ),
+    );
+  }
+
+  int _dismissSeq = 0;
+
+  /// Adopts the dismissals the daemon already holds for this operator, which is
+  /// what a device that has never dismissed anything reads on open.
+  ///
+  /// A dismissal the operator made on another device therefore hides the same
+  /// ask here, while a *later* ask about the same pull request carries a new
+  /// occurrence and stays visible — the dismissal follows the person without
+  /// silencing what came after it.
+  void adoptDismissals(Iterable<String> occurrences) {
+    var changed = false;
+    for (final occurrence in occurrences) {
+      if (occurrence.isEmpty) continue;
+      if (_dismissals.add(occurrence)) changed = true;
+    }
+    if (changed) _rebuild();
+  }
+
+  /// Reads each host's operator state once and adopts the dismissals it holds.
+  ///
+  /// It is the open-time read a screen makes when the Studio starts, and it is
+  /// best-effort: a host that cannot answer contributes nothing rather than
+  /// emptying what this device already knows.
+  Future<void> adoptSharedDismissals() async {
+    for (final host in _store.hosts) {
+      try {
+        final state = await client(host.name).operatorState('');
+        if (_disposed) return;
+        adoptDismissals([
+          for (final dismissal in state.dismissals)
+            if (dismissal.dismissed != false) dismissal.occurrence,
+        ]);
+      } catch (_) {
+        // Unreachable is not empty: this device keeps what it already knows.
+      }
+    }
+  }
 
   void _reflow() {
     _asks = List.unmodifiable([for (final ask in _asks) _withOverlay(ask)]);

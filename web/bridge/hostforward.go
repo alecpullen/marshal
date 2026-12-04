@@ -37,9 +37,10 @@ type hopPath struct {
 type hopPathKey struct{}
 
 // listHosts answers GET /api/hosts: the hosts this daemon keeps a tunnel to, as
-// its tunnel helper last reported them (D10).
+// its tunnel helper last reported them (D10), with the preview reach the caller
+// has and the host operations this daemon serves.
 func (s *Server) listHosts(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, contract.HostList{Hosts: s.reportedHosts()})
+	writeJSON(w, http.StatusOK, s.hostList(r))
 }
 
 // hostForward sends /api/hosts/<name>/<rest> to that host's tunnel socket as
@@ -63,12 +64,18 @@ func (s *Server) hostForward(w http.ResponseWriter, r *http.Request) {
 	if host.State != contract.HostLive {
 		// A host the helper has not reached is a tunnel that cannot carry this
 		// request now, which is the caller's gateway, not a missing route: the
-		// answer names the state and why the helper last failed (D10).
+		// answer names the state and why the helper last failed (D10), and —
+		// where this daemon can name it — the operator's next step.
 		reason := name + " is " + string(host.State)
 		if host.LastError != "" {
 			reason += ": " + host.LastError
 		}
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": reason})
+		body := map[string]string{"error": reason}
+		if host.Problem != nil {
+			body["kind"] = string(host.Problem.Kind)
+			body["remedy"] = host.Problem.Remedy
+		}
+		writeJSON(w, http.StatusServiceUnavailable, body)
 		return
 	}
 	if socketOnly("/" + rest.path) {
@@ -86,6 +93,17 @@ func (s *Server) hostForward(w http.ResponseWriter, r *http.Request) {
 	// question 1). The caller cannot choose that origin through the forward.
 	fromThisMachine := isLoopbackName(r.Host)
 	namesPreviewURL := !fromThisMachine && s.previewURL != ""
+	if !fromThisMachine && s.previewURL == "" && isPreviewIssuePath(rest.path) &&
+		r.Method == http.MethodPost && host.PreviewPort > 0 {
+		// Off this machine, with no public origin configured, the only origin
+		// the host would be given is this machine's own loopback port — a link
+		// that opens nowhere else. It is refused here, before the host mints
+		// one, so the operator learns why instead of carrying a dead link to a
+		// phone (F09).
+		capability := s.previewCapability(r)
+		s.previewUnavailable(w, capability)
+		return
+	}
 	proxy := &httputil.ReverseProxy{
 		Transport: s.hostTransport(host.Socket),
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -116,7 +134,15 @@ func (s *Server) hostForward(w http.ResponseWriter, r *http.Request) {
 			}
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			// The helper last reported this host live and the forward still
+			// could not dial it: the tunnel is up and the forwarded socket or
+			// listener behind it is not answering. That is a forwarding
+			// failure, and it carries its own remedy.
+			writeJSON(w, http.StatusBadGateway, map[string]string{
+				"error":  err.Error(),
+				"kind":   string(contract.HostProblemForwarding),
+				"remedy": hostRemedy(contract.HostProblemForwarding, host),
+			})
 		},
 		// An event stream is flushed as it is written, so a caller sees each
 		// event when the host writes it rather than when a buffer fills (D10).

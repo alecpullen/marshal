@@ -50,6 +50,7 @@ ProjectModel _model({
   String? agent,
   Map<String, String> agents = const {},
   void Function(contract.ProjectSettings next)? onWrite,
+  String trust = 'trusted',
 }) => ProjectModel(
   root: root,
   name: name,
@@ -84,7 +85,7 @@ ProjectModel _model({
     'gateRunnable': 'yes',
     'mirrorFresh': <Object?>[],
     'orphanWorktrees': <Object?>[],
-    'trust': 'trusted',
+    'trust': trust,
     'verify': {'build': 'go build ./...', 'test': ''},
   }),
   readRuns: () async => const <contract.RunListEntry>[],
@@ -753,6 +754,26 @@ void main() {
         reason: '$label opens',
       );
     }
+  });
+
+  testWidgets('health tells an unreported trust apart from an untrusted one', (
+    tester,
+  ) async {
+    // The engine could not be asked, which is not the same as "not trusted":
+    // the row says the host did not report it, so the remedy is the host.
+    await _pumpTall(
+      tester,
+      ProjectPage(model: _model(trust: 'unavailable'), now: _now),
+    );
+    await tester.pump();
+    await tester.tap(find.text('Health'));
+    await tester.pump();
+
+    expect(
+      find.text('Unavailable — not reported by the host'),
+      findsOneWidget,
+      reason: 'the trust row names the host, not the project',
+    );
   });
 
   testWidgets('an unsaved edit survives switching sections', (tester) async {

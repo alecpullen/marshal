@@ -26,6 +26,7 @@ const (
 	sessionHeader     = "Marshal-Session"
 	agentHeader       = "Marshal-Agent"
 	envWarningHeader  = "Marshal-Env-Warning"
+	agentsPath        = "/api/agents"
 	pinPath           = "/api/projects/pin"
 	daemonRestartPath = "/api/daemon/restart"
 	daemonHostsPath   = "/api/daemon/hosts"
@@ -64,6 +65,9 @@ type HostInfo = contract.DaemonHost
 // RestartProgress is the contract's DaemonRestartProgress; see that
 // declaration.
 type RestartProgress = contract.DaemonRestartProgress
+
+// AgentStatus is the contract's AgentStatus; see that declaration.
+type AgentStatus = contract.AgentStatus
 
 // SpawnRequest is the contract's SpawnRequest; see that declaration.
 type SpawnRequest = contract.SpawnRequest
@@ -424,6 +428,64 @@ func (c *Client) Attach(ctx context.Context, root, sessionID string) (*Attachmen
 		return nil, fmt.Errorf("encode attach request: %w", err)
 	}
 	return c.upgrade(ctx, attachPath, body)
+}
+
+// FleetAgent answers the fleet agent id names on the daemon at this socket:
+// the agent's status when the daemon runs one under that ID, and false when
+// the ID names something else — a session, most likely.
+//
+// It reads GET /api/agents, so the answer is the owning daemon's own: an ID
+// another daemon runs is not an agent here. A daemon that does not serve the
+// route at all — a bridge older than the fleet — names no agents, which is
+// what every attach meant before the fleet existed.
+func (c *Client) FleetAgent(ctx context.Context, id string) (AgentStatus, bool, error) {
+	if strings.TrimSpace(id) == "" {
+		return AgentStatus{}, false, nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+c.host+agentsPath, nil)
+	if err != nil {
+		return AgentStatus{}, false, fmt.Errorf("daemon request: %w", err)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return AgentStatus{}, false, fmt.Errorf("daemon at %s: %w", c.socket, err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return AgentStatus{}, false, fmt.Errorf("read the daemon's agents: %w", err)
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+		// The route is the fleet's, and this daemon has no fleet: the ID is
+		// not an agent, and the caller attaches it as the session it is.
+		return AgentStatus{}, false, nil
+	default:
+		// The handler answers {"error": "..."} on a refusal; keep that text,
+		// since it says why better than the status does.
+		var refused struct {
+			Error string `json:"error"`
+		}
+		detail := strings.TrimSpace(string(body))
+		if json.Unmarshal(body, &refused) == nil && refused.Error != "" {
+			detail = refused.Error
+		}
+		return AgentStatus{}, false, fmt.Errorf("daemon answered %s: %s", resp.Status, detail)
+	}
+
+	var agents []AgentStatus
+	if err := json.Unmarshal(body, &agents); err != nil {
+		return AgentStatus{}, false, fmt.Errorf("decode the daemon's agents: %w", err)
+	}
+	for _, agent := range agents {
+		if agent.ID == id {
+			return agent, true, nil
+		}
+	}
+	return AgentStatus{}, false, nil
 }
 
 // AttachAgent opens agentID's session as a viewer (P5 F5). ctx bounds the

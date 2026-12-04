@@ -38,6 +38,9 @@ import 'package:marshal_app/src/client/contract.g.dart'
         StackSnapshot,
         StepDiff,
         NotifyWebhook,
+        NotifyTestResult,
+        NotifyTestState,
+        NotifyTestTarget,
         StatusLink,
         UsagePoint,
         UsageReport,
@@ -58,6 +61,15 @@ import 'package:marshal_app/src/model/clients_model.dart';
 import 'package:marshal_app/src/model/connections_model.dart';
 import 'package:marshal_app/src/model/environment_model.dart';
 import 'package:marshal_app/src/model/environments_model.dart';
+import 'package:marshal_app/src/model/fleet_recovery.dart'
+    show
+        RecoveryAction,
+        RecoveryCapacity,
+        RecoveryRow,
+        RecoverySend,
+        RecoverySendState,
+        RecoveryState,
+        TurnState;
 import 'package:marshal_app/src/model/factory_settings_model.dart';
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
@@ -102,6 +114,7 @@ import 'package:marshal_app/src/ui/automations/recipes_tab.dart';
 import 'package:marshal_app/src/ui/automations/schedules_tab.dart';
 import 'package:marshal_app/src/ui/automations/watches_tab.dart';
 import 'package:marshal_app/src/ui/debug/connection_check.dart';
+import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
 import 'package:marshal_app/src/ui/library/library_place.dart';
@@ -206,6 +219,83 @@ final _checkHosts = [
     reach: HostReachView.unreachable,
     lastContact: DateTime.utc(2026, 11, 17, 3, 55),
     agentCount: null,
+  ),
+];
+
+/// The setup checks the connection check's fixture shows: one of each status a
+/// check can report, including the two a browser has to prove and one whose
+/// remedy is the operator's next step. They are sanitized as the daemon's own
+/// report is — a fact, never a credential.
+final _checkSetup = [
+  const CheckRow(
+    label: 'Service identity and boot policy',
+    status: 'unverified',
+    detail:
+        'installed (/home/u/.config/systemd/user/marshal-daemon.service) as this '
+        "account's user service, with linger on: the boot policy is in place",
+    remedy:
+        'reboot this machine and run `marshal daemon check` before signing in: '
+        'that is what proves the boot claim',
+  ),
+  const CheckRow(
+    label: 'Web listener and socket ownership',
+    status: 'ok',
+    detail:
+        'listening on /home/u/.local/share/marshal/daemon/web.sock, owned by the '
+        "daemon's account, mode 0600",
+  ),
+  const CheckRow(
+    label: 'Public Studio origin',
+    status: 'ok',
+    detail:
+        'the listener answers https://marshal.example.com, the address the proxy '
+        'publishes',
+  ),
+  const CheckRow(
+    label: 'Proxy login',
+    status: 'unverified',
+    detail:
+        "https://marshal.example.com is served behind your proxy's login: only a "
+        'request through the proxy, from another device, proves it',
+    remedy:
+        'open the published address in a private window on another device: the '
+        'proxy must ask you to sign in, and the Studio must appear after it',
+    browser: true,
+  ),
+  const CheckRow(
+    label: 'API stream heartbeat',
+    status: 'ok',
+    detail:
+        'the listener answers GET /api/events as an event stream, with a '
+        'heartbeat every 25s',
+    browser: true,
+  ),
+  const CheckRow(
+    label: 'Independent preview origin',
+    status: 'ok',
+    detail:
+        'previews answer on https://p{token}.preview.example.com (an origin of '
+        'its own per preview)',
+  ),
+  const CheckRow(
+    label: 'Remote SSH readiness',
+    status: 'fail',
+    detail:
+        '1 of 1 hosts are down: box (you@box): status document schema 1 is not '
+        'the one this marshal reads',
+    remedy:
+        "Run `marshal daemon status --json` on box as the home daemon's service "
+        'account and fix what it reports.',
+  ),
+  const CheckRow(
+    label: 'Provider readiness',
+    status: 'warn',
+    detail:
+        'no provider is configured: the daemon can be reached but cannot run an '
+        'agent',
+    remedy:
+        'configure a local endpoint or an API key in Settings › Models, or sign '
+        'in to a subscription from a terminal on this host',
   ),
 ];
 
@@ -966,7 +1056,9 @@ Widget _hostsAdd() => Sheet(
 );
 
 /// An SSH host whose tunnel is down: the detail says the destination, the
-/// tunnel's state and what ssh last said (D7).
+/// tunnel's state and what ssh last said (D7), and — with the daemon's own
+/// answer — when the profile was enrolled, why it is not carrying traffic, and
+/// what preview reach this device has (plan 2, task 2).
 Widget _hostsDown() {
   final box = HostView(
     name: 'box',
@@ -980,15 +1072,70 @@ Widget _hostsDown() {
       since: shellNow.subtract(const Duration(minutes: 4)),
     ),
   );
-  return HostDetail(
-    model: HostsModel.fixture([
-      shellHosts.first,
-      box,
-    ], profiles: const _FixtureFleetProfiles()),
-    host: box,
-    now: shellNow,
+  return SingleChildScrollView(
+    // The section always opens a detail in a sheet, which scrolls its body
+    // (kit/sheet.dart): the fixture does the same, so a taller detail — the
+    // enrollment, the reason and its remedy — is judged as it is presented.
+    child: HostDetail(
+      model: HostsModel.fixture([
+        shellHosts.first,
+        box,
+      ], profiles: const _FixtureFleetProfiles(), document: _hostsDocument),
+      host: box,
+      now: shellNow,
+    ),
   );
 }
+
+/// The daemon's answer about the fixture's hosts: enrolled profiles, one whose
+/// tunnel is refused, and a preview reach that names no public origin — the
+/// states Settings › Hosts has to say something useful about.
+final _hostsDocument = contract.HostList(
+  hosts: [
+    contract.DaemonHost(
+      name: 'box',
+      ssh: 'me@box',
+      state: contract.HostState.hostDown,
+      socket: '/home/u/.local/share/marshal/daemon/hosts/box.sock',
+      since: shellNow.subtract(const Duration(minutes: 4)).millisecondsSinceEpoch,
+      enrolledAt: shellNow
+          .subtract(const Duration(days: 2))
+          .millisecondsSinceEpoch,
+      problem: const contract.HostProblem(
+        kind: contract.HostProblemKind.hostProblemAuthentication,
+        detail: 'Permission denied (publickey).',
+        remedy: 'Accept me@box\'s host key, and its login, for the home '
+            'daemon\'s service account: `ssh -o BatchMode=yes me@box true` '
+            'must succeed as that account.',
+      ),
+    ),
+    contract.DaemonHost(
+      name: 'studio',
+      ssh: 'me@studio',
+      state: contract.HostState.hostDown,
+      socket: '/home/u/.local/share/marshal/daemon/hosts/studio.sock',
+      since: shellNow.subtract(const Duration(minutes: 4)).millisecondsSinceEpoch,
+      enrolledAt: shellNow
+          .subtract(const Duration(hours: 3))
+          .millisecondsSinceEpoch,
+      problem: const contract.HostProblem(
+        kind: contract.HostProblemKind.hostProblemDaemonDown,
+        detail: 'the daemon on me@studio is not answering; start it there '
+            'with marshal daemon start',
+        remedy: 'Start marshal\'s daemon on me@studio as the account that runs '
+            'it there, or run `marshal daemon start` on that machine.',
+      ),
+    ),
+  ],
+  preview: const contract.PreviewCapability(
+    available: false,
+    local: true,
+    reason: 'no public preview origin is configured, so a preview link would '
+        'name a port this device cannot reach',
+    action: 'Set [daemon] preview_url to the origin your proxy publishes '
+        'previews on.',
+  ),
+);
 
 /// A host the daemon forwards to: the detail says where it is reached through,
 /// and where to it (spec D23, one-daemon D10).
@@ -1202,7 +1349,7 @@ Widget _settings({int section = 0, StateKind? state}) {
       lastContact: shellNow.subtract(const Duration(minutes: 4)),
       destination: 'me@studio',
     ),
-  ], profiles: const _FixtureFleetProfiles());
+  ], profiles: const _FixtureFleetProfiles(), document: _hostsDocument);
   final general = GeneralModel.fixture(
     preferences: preferences,
     keyboard: [for (final key in threadKeys) (key.key, key.description)],
@@ -1289,7 +1436,29 @@ Widget _settings({int section = 0, StateKind? state}) {
         secretRef: 'vault:notify/signing',
         events: ['needs_you', 'run_finished'],
       ),
+      NotifyWebhook(
+        id: 'wh-2',
+        url: 'https://hooks.example.com/second',
+        events: ['budget'],
+      ),
     ],
+    secretRefs: const ['vault:notify/signing'],
+    test: const NotifyTestResult(
+      sent: 2,
+      id: 'test-1',
+      at: 1763352800000,
+      targets: [
+        NotifyTestTarget(
+          webhookID: 'wh-1',
+          state: NotifyTestState.notifyTestAccepted,
+        ),
+        NotifyTestTarget(
+          webhookID: 'wh-2',
+          state: NotifyTestState.notifyTestFailed,
+          detail: 'the receiver answered 502',
+        ),
+      ],
+    ),
   );
   final access = AccessModel.fixture(
     links: const [
@@ -1588,6 +1757,7 @@ final screens = <ScreenCase>[
     name: 'connection check',
     ready: () => ConnectionCheck(
       hosts: _checkHosts,
+      checks: _checkSetup,
       now: DateTime.utc(2026, 11, 17, 4, 12),
       onRetry: () {},
     ),
@@ -1595,6 +1765,7 @@ final screens = <ScreenCase>[
       for (final kind in StateKind.values)
         kind: () => ConnectionCheck(
           hosts: _checkHosts,
+          checks: _checkSetup,
           now: DateTime.utc(2026, 11, 17, 4, 12),
           state: kind,
           onRetry: () {},
@@ -2093,7 +2264,107 @@ final screens = <ScreenCase>[
         kind: () => ChangesTab(model: _changesModel(), state: kind),
     },
   ),
+  ScreenCase(
+    name: 'fleet recovery',
+    ready: () => _recoveryPanel(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _recoveryPanel(state: kind),
+    },
+  ),
 ];
+
+/// The retained work the recovery screen shows: one record in each state the
+/// operator has to tell apart (F02), the uncertain one carrying the checkout
+/// whose unpublished work survived (F01).
+///
+/// The `empty` state is the mixed-version case: an older daemon omits the
+/// recovery block entirely, so it reports no rows and no capacity, and nothing
+/// is invented as "ready" (plan 1.3).
+const _recoveryFixtureRows = [
+  RecoveryRow(
+    agentId: 'a-1',
+    title: 'Retry the recovery',
+    state: RecoveryState.recoveryNeedsIntervention,
+    reason:
+        'reattach agent a-1: restore session s-1 for agent a-1: the child no '
+        'longer holds that session',
+    checkout: '/home/u/.local/state/marshal/work/a-1',
+    lastTurn: TurnState.turnInterrupted,
+    action: RecoveryAction.recoveryActionResume,
+  ),
+  RecoveryRow(
+    agentId: 'a-2',
+    title: 'Web studio contract',
+    state: RecoveryState.recoveryWaiting,
+    reason: 'no agent slot was free when the daemon started',
+    checkout: '/home/u/marshal',
+    lastTurn: TurnState.turnUnknown,
+    action: RecoveryAction.recoveryActionWait,
+  ),
+  RecoveryRow(
+    agentId: 'a-3',
+    title: 'Bump the gate',
+    state: RecoveryState.recoveryRecovering,
+    reason: 'restoring its session and its retained checkout',
+    checkout: '/home/u/marshal',
+    lastTurn: TurnState.turnUnknown,
+    action: RecoveryAction.recoveryActionWait,
+  ),
+  RecoveryRow(
+    agentId: 'a-4',
+    title: 'Sort out the token sweep',
+    state: RecoveryState.recoveryPaused,
+    reason: 'paused by an explicit request, so recovery left it alone',
+    checkout: '/home/u/marshal',
+    action: RecoveryAction.recoveryActionResume,
+  ),
+  RecoveryRow(
+    agentId: 'a-5',
+    title: 'Retire the old bridge',
+    state: RecoveryState.recoveryReady,
+    reason: 'it was still running, so recovery reattached it',
+    checkout: '/home/u/marshal',
+  ),
+];
+
+const _recoveryFixtureCapacity = RecoveryCapacity(
+  capacity: 2,
+  running: 2,
+  waiting: 1,
+  recovering: 1,
+  paused: 1,
+  ready: 1,
+  needsIntervention: 1,
+);
+
+Widget _recoveryPanel({StateKind? state}) => FleetRecoveryPanel(
+  // A mixed-version daemon reports nothing: no rows and no summary.
+  rows: state == StateKind.empty ? const [] : _recoveryFixtureRows,
+  capacity: state == StateKind.empty ? null : _recoveryFixtureCapacity,
+  state: state,
+  staleAge: state == StateKind.stale ? '4m' : null,
+  host: 'studio-box',
+  lastSeen: state == StateKind.unavailable ? '4m' : null,
+  // The daemon advertises the control, and the last resume it answered is a
+  // refusal in its own words: the case that shows every line the card has.
+  canControl: true,
+  send: state == StateKind.stale
+      ? const RecoverySend(
+          agentId: 'a-1',
+          pause: false,
+          state: RecoverySendState.conflict,
+          detail:
+              'bridge: the lifecycle action does not apply to this agent: '
+              'agent a-1 is waiting for a capacity slot, and the fleet admits '
+              'it when one frees',
+        )
+      : null,
+  onResume: (_) {},
+  onPause: (_) {},
+  onRetry: () {},
+  onOpen: (_) {},
+);
 
 /// The inspector the screen cases show, with each tab's frame placeholder
 /// until the task that builds that tab supplies its body.

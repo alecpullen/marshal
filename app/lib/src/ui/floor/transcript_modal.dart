@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import '../../model/tui_command.dart';
 import '../kit/kit.dart';
 
 /// Builds the popup transcript modal [Sheet] for inspecting an active worker
@@ -9,7 +10,7 @@ Sheet buildTranscriptModalSheet({
   required String title,
   required String subtitle,
   required Status status,
-  required String tuiCommand,
+  required TuiAttach attach,
   required VoidCallback onCopyTui,
   required Widget transcript,
   Widget? composer,
@@ -21,7 +22,7 @@ Sheet buildTranscriptModalSheet({
     maxWidth: Layout.pageList,
     scrollable: false,
     headerTrailing: _CopyTuiHeaderButton(
-      command: tuiCommand,
+      command: attach.command,
       onCopyTui: onCopyTui,
     ),
     actions: [
@@ -38,6 +39,7 @@ Sheet buildTranscriptModalSheet({
       title: title,
       subtitle: subtitle,
       status: status,
+      note: attach.where,
       transcript: transcript,
       composer: composer,
     ),
@@ -89,6 +91,7 @@ class _TranscriptModalContent extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.status,
+    required this.note,
     required this.transcript,
     this.composer,
   });
@@ -96,6 +99,11 @@ class _TranscriptModalContent extends StatelessWidget {
   final String title;
   final String subtitle;
   final Status status;
+
+  /// Where the copied attach command can be run: the owning host, or a client
+  /// whose fleet.toml names the host (F11).
+  final String note;
+
   final Widget transcript;
   final Widget? composer;
 
@@ -144,6 +152,13 @@ class _TranscriptModalContent extends StatelessWidget {
                   const SizedBox(height: Space.s6),
                   RunningBar(tooltip: '$title running'),
                 ],
+                const SizedBox(height: Space.s6),
+                Text(
+                  note,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: e.small.tint(e.muted),
+                ),
               ],
             ),
           ),

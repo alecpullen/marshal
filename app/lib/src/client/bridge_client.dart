@@ -1025,6 +1025,93 @@ class BridgeClient {
   Future<void> steer(String sessionId, SteerRequest request) =>
       _post('/api/sessions/${Uri.encodeComponent(sessionId)}/steer', request);
 
+  /// POST /api/sessions/{id}/prompt carrying [PromptRequest.requestID]: the
+  /// bridge records the send under that ID before it acknowledges or
+  /// dispatches (contract CapabilitySendReceipts), and answers its receipt.
+  ///
+  /// The answer is the receipt, or the code that stopped it: a refusal and an
+  /// outcome the bridge cannot prove are answers too, not transport failures,
+  /// which is what lets the composer tell delivery from uncertainty.
+  Future<SendReply> recordPrompt(String sessionId, PromptRequest request) =>
+      _recordedSend(
+        '/api/sessions/${Uri.encodeComponent(sessionId)}/prompt',
+        request,
+      );
+
+  /// POST /api/sessions/{id}/steer carrying [SteerRequest.requestID]; see
+  /// [recordPrompt].
+  Future<SendReply> recordSteer(String sessionId, SteerRequest request) =>
+      _recordedSend(
+        '/api/sessions/${Uri.encodeComponent(sessionId)}/steer',
+        request,
+      );
+
+  /// GET /api/sessions/{id}/receipts: what the bridge recorded about one send,
+  /// or null when it holds no record of it — a send that never reached
+  /// admission, and a daemon older than receipts, look the same and are the
+  /// same answer: nothing is outstanding under that ID.
+  Future<SendReceipt?> sendReceipt(
+    String sessionId,
+    SendOperation operation,
+    String requestID,
+  ) async {
+    final response = await _transport.send(
+      Request(
+        path: '/api/sessions/${Uri.encodeComponent(sessionId)}/receipts',
+        query: {'operation': operation.wire, 'requestId': requestID},
+      ),
+    );
+    if (response.status == 404) return null;
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    return SendReceipt.fromJson(_object(response));
+  }
+
+  /// Whether this daemon records ordinary sends under their request IDs
+  /// (contract CapabilitySendReceipts). Asked once per client: a daemon does
+  /// not gain the capability while this app is running, and an older one that
+  /// does not list it keeps the behaviour that predates receipts.
+  Future<bool> recordsSends() => _recordsSends ??= _readRecordsSends();
+
+  Future<bool> _readRecordsSends() async {
+    try {
+      final info = await daemon();
+      return info.capabilities?.contains(sendReceiptCapability) ?? false;
+    } catch (_) {
+      // A daemon that cannot say is not one to promise a safe retry on.
+      return false;
+    }
+  }
+
+  Future<bool>? _recordsSends;
+
+  /// One recorded send's answer: the receipt, and the code that stopped it
+  /// where something did.
+  Future<SendReply> _recordedSend(String path, Object body) async {
+    final response = await _transport.send(
+      Request(method: 'POST', path: path, body: body),
+    );
+    final decoded = response.body.isEmpty ? null : jsonDecode(response.body);
+    final json = decoded is Map<String, dynamic>
+        ? decoded
+        : const <String, dynamic>{};
+    final receipt = json['receipt'];
+    final answer = SendReply(
+      receipt: receipt is Map<String, dynamic>
+          ? SendReceipt.fromJson(receipt)
+          : null,
+      replayed: json['replay'] == true,
+      code: json['code'] as String?,
+      message:
+          json['error'] as String? ??
+          'the bridge answered HTTP ${response.status}',
+    );
+    if (response.status == 401) {
+      // Signed out is terminal: it is not this send's outcome.
+      throw bridgeFailure(response.status, response.body);
+    }
+    return answer;
+  }
+
   /// POST /api/sessions/{id}/cancel: stops the turn.
   Future<void> cancel(String sessionId) =>
       _post('/api/sessions/${Uri.encodeComponent(sessionId)}/cancel', null);
@@ -1754,6 +1841,59 @@ class BridgeClient {
   }) async {
     await _send(Request(method: 'PUT', path: path, query: query, body: body));
   }
+}
+
+/// The capability a daemon advertises when it records an ordinary send under
+/// its request ID and answers a receipt for it (contract
+/// `CapabilitySendReceipts`).
+const sendReceiptCapability = 'sendReceipts';
+
+/// The codes a send that carried a request ID is refused with. They name what
+/// happened to the payload, so a caller can tell a definite non-send from an
+/// outcome nobody can prove without parsing prose.
+const sendCodeRequestConflict = 'send_request_conflict';
+const sendCodeTurnInFlight = 'turn_in_flight';
+const sendCodeRefused = 'send_refused';
+const sendCodeOutcomeUnknown = 'send_outcome_unknown';
+const sendCodeNoReceipt = 'no_send_receipt';
+
+/// One recorded send's answer: the receipt the bridge holds for it, and the
+/// code that stopped it where something did.
+///
+/// A refusal, a conflict and an unproved outcome are answers rather than
+/// errors: [receipt] says what the bridge recorded, and [code] says which of
+/// them this was. A send with no receipt and no code was accepted by a bridge
+/// that keeps no receipts (an older daemon), which is the behaviour that
+/// predates them.
+class SendReply {
+  const SendReply({
+    this.receipt,
+    this.replayed = false,
+    this.code,
+    this.message = '',
+  });
+
+  /// What the bridge recorded about this send, when it answered with one.
+  final SendReceipt? receipt;
+
+  /// Whether this answer replayed a receipt already held: the send was not
+  /// dispatched a second time.
+  final bool replayed;
+
+  /// The refusal's code — one of the `sendCode…` constants — or null when the
+  /// send was accepted.
+  final String? code;
+
+  /// The bridge's own words for a refusal, or the status it answered with.
+  final String message;
+
+  /// Whether the send was admitted: nothing refuses it, and a receipt either
+  /// says how far it got or the daemon keeps none.
+  bool get accepted => code == null;
+
+  /// Whether the bridge cannot prove what became of it: the one case a retry
+  /// must not resolve by resending the text under the same ID.
+  bool get outcomeUnknown => code == sendCodeOutcomeUnknown;
 }
 
 /// One project's settings document as the bridge sent it, and the ETag that

@@ -402,6 +402,12 @@ var fixtureTypes = map[string]reflect.Type{
 	"DiscoveryGap":             reflect.TypeOf(DiscoveryGap{}),
 	"DiscoveryWorktree":        reflect.TypeOf(DiscoveryWorktree{}),
 	"DiscoveryReport":          reflect.TypeOf(DiscoveryReport{}),
+	// session.go — an ordinary send recorded under its request ID and answered
+	// afterwards (remote Studio F12, plan 3 task 3).
+	"SendOperation":    reflect.TypeOf(SendOperation("")),
+	"SendReceipt":      reflect.TypeOf(SendReceipt{}),
+	"SendReceiptState": reflect.TypeOf(SendReceiptState("")),
+	"SendAnswer":       reflect.TypeOf(SendAnswer{}),
 }
 
 // TestContractFixturesRoundTrip holds the contract types to the shared

@@ -110,7 +110,11 @@ func TestTheDaemonMintsOneInstanceIdentity(t *testing.T) {
 	if again := daemonInfoOf(t, s); again.InstanceID != first.InstanceID {
 		t.Fatalf("instanceId = %q then %q, want one identity per daemon", first.InstanceID, again.InstanceID)
 	}
-	want := []string{contract.CapabilityInstanceIdentity, contract.CapabilityWorkRefs}
+	want := []string{
+		contract.CapabilitySendReceipts,
+		contract.CapabilityInstanceIdentity,
+		contract.CapabilityWorkRefs,
+	}
 	if strings.Join(first.Capabilities, ",") != strings.Join(want, ",") {
 		t.Fatalf("capabilities = %v, want %v", first.Capabilities, want)
 	}

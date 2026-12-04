@@ -273,6 +273,12 @@ final _codecs = <String, _Codec>{
   'PromptRequest': (json) => PromptRequest.fromJson(_object(json)).toJson(),
   'SteerRequest': (json) => SteerRequest.fromJson(_object(json)).toJson(),
   'ModeRequest': (json) => ModeRequest.fromJson(_object(json)).toJson(),
+  // session.json — an ordinary send recorded under its request ID (F12).
+  'SendOperation': (json) => SendOperation.fromWire(json! as String).wire,
+  'SendReceipt': (json) => SendReceipt.fromJson(_object(json)).toJson(),
+  'SendReceiptState': (json) =>
+      SendReceiptState.fromWire(json! as String).wire,
+  'SendAnswer': (json) => SendAnswer.fromJson(_object(json)).toJson(),
   'Roster': (json) => Roster.fromJson(_object(json)).toJson(),
   'RosterRole': (json) => RosterRole.fromJson(_object(json)).toJson(),
   'RosterBudget': (json) => RosterBudget.fromJson(_object(json)).toJson(),

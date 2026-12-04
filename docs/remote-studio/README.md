@@ -1,0 +1,59 @@
+# Remote Studio delivery programme
+
+**Status** — proposed implementation plans, 4 December 2026. The operator confirmed that one task must be able to coordinate work across hosts. The designs below are implementation proposals. The [findings](findings.md) record observed behavior at `6f933be06`.
+
+## Product contract
+
+A single operator opens one authenticated Studio address from a laptop or phone. The home daemon owns the fleet directory and coordinated task. Each execution daemon owns its checkouts, provider credentials, live agents, decisions and session history. After initial host provisioning, the browser can initiate, steer, approve, recover and inspect work. A browser disconnect is ordinary. A host failure has an inspectable outcome and preserves the checkout. Users can continue to work from the TUI.
+
+One daemon can serve many projects. Independent daemons on one physical computer also need distinct service identities and state. The plans retain proxy authentication, the local socket's privileged routes and existing single-daemon installs. New owner actions go through named, scoped operations. Worker agents, forwarded previews, MCP clients and public status links receive no general daemon administration capability.
+
+## Delivery order
+
+| Plan | Covers | Depends on | First visible result |
+|---|---|---|---|
+| [1. Recovery and startup](plans/01-recovery.md) | F01, F02 | Existing bridge | An agent can fail to recover while Studio remains reachable and its files survive. |
+| [2. SSH and preview access](plans/02-connectivity.md) | F03, F09, F11 | Existing tunnel helper | A second host serves actual API traffic and previews, and failed enrollment names the remedy. |
+| [3. Device handoff and safe sends](plans/03-handoff.md) | F04, F12 | Existing planner and session APIs | A second device can find ongoing work, recover a draft and reconcile a lost send receipt. |
+| [4. Identity and coordination across hosts](plans/04-federation.md) | F06, F07, F13 | Plan 2 for integration; deliver the identity contract early to plans 3 and 5 | One task delegates to two independently authorized projects with identical paths. |
+| [5. Attention and device notifications](plans/05-notifications.md) | F05, F13 | Stable destinations from 3 and 4; webhook editing can ship first | A locked phone can receive an alert and return to the exact pending decision. |
+| [6. Headless setup and project trust](plans/06-headless.md) | F08, F09, F10 | Existing installer and trust engine; plan 2 for remote checks | A provisioned server reports what is ready and Studio can take a new clone through trust. |
+| [7. Remote operator acceptance](plans/07-acceptance.md) | F01–F13 | Add fixtures alongside 1–6; run the complete journey after integration | A release has evidence from two hosts, clean browser profiles, restart and a real phone. |
+
+Start recovery and SSH independently. Land plan 4's host identity before making persistent cross-device links or subscriptions. Plan 3 can ship a cold-open fix for existing planner links immediately. Plan 6 can start with the existing trust and installation paths. Plan 7 defines the finish line for the preceding changes. Deliver small verified increments to the default single-host setup throughout.
+
+## What proves each finding is addressed
+
+| Finding | Owning plan/task | Acceptance evidence |
+|---|---|---|
+| F01 | 1.1 | The modified and untracked files survive failed automatic and manual restoration. |
+| F02 | 1.2–1.3 | Studio answers with a full slot pool, and shows queued, paused and interrupted work distinctly. |
+| F03 | 2.1 | A real SSH connection returns both fixture payloads and opens only the intended forwards. |
+| F04 | 3.1–3.2 | A fresh window opens the planner, retrieves recent work, resolves a draft conflict and respects a previous dismissal. |
+| F05 | 5.1–5.3 | An enrolled phone receives an alert while locked and opens the correct pending or already-resolved decision. |
+| F06 | 4.1–4.2 | Equal project paths stay distinct, a write reaches its selected host, and a missing host makes a fleet total visibly partial. |
+| F07 | 4.3–4.4 | One task dispatches to both owners and reconciles results and stop after disconnection with all clients closed. |
+| F08 | 6.1 | A remotely cloned project can be trusted in Studio. A stale fingerprint is refused and Health agrees with the runtime. |
+| F09 | 2.1–2.2, 6.2 | The external browser reaches the authenticated Studio, an enrolled peer and a preview on its own origin. |
+| F10 | 6.2–6.3 | Cold-boot and credential checks report the actual service context; removing a named instance leaves its sibling usable. |
+| F11 | 2.3 | The CLI accepts the handoff generated for its declared context and attaches to the intended agent. |
+| F12 | 3.3 | Dropping an HTTP response and retrying results in one admitted turn or an explicitly unresolved receipt. |
+| F13 | 4.2, 5.3 | At 390 pixels the operator can select the host, start work and identify the owner before answering. |
+
+## Engineering decisions proposed for review
+
+- Keep execution and authority on the owning host. Make the home daemon responsible for *durable cross-host coordination* and background attention. Display-only fleet aggregation can stay in the client. This extends the client-only merging decision in the [one-daemon design](../one-daemon/design.md).
+- Use stable daemon and project IDs for addresses and ownership. SSH aliases, page hostnames and checkout paths remain display or transport data. Preserve existing bookmarks through explicit resolution.
+- Keep ordinary device handoff in the operator's own daemon state. Preserving a draft never grants permission to send it. Factory drafts retain their existing version mechanism. Browser storage can cache edits until the daemon acknowledges them.
+- Use configurable webhooks and optional standards-based Web Push. The operator's proxy authenticates the page. Subscribe, answer and trust are separate actions. Deliver a generic notification and fetch private content after sign-in.
+- Offer server setup around the existing proxy and SSH model. Separate privileged OS installation from tasks that an authenticated browser operator can do. Support a documented per-account deployment first and a named service option for independent instances under one account.
+
+## Shared implementation constraints
+
+Read [architecture](../ARCHITECTURE.md), [Studio design system](../studio-flutter/design-system.md) and [deployment](../DEPLOYMENT.md). Extend Go wire types under `web/bridge/contract`, regenerate Dart with `go test ./web/bridge/contract/dartgen -run TestDartContractIsCurrent -update`, and commit fixture changes with each contract change. Keep `web/` standard-library-only, network access in the Flutter client layer, and screens on the kit. Include error, unavailable, stale, loading and empty fixtures where applicable. Each test owns its config, state, processes, endpoints and credentials.
+
+All tasks in the plans are future work. Each task has a failing case, an implementation boundary and a verification step. Commit independently passing tasks. Keep existing routes compatible during mixed-version rollout and advertise new capabilities before showing controls that require them.
+
+## Acceptance scenario
+
+Start a plan on a laptop, direct work to two projects on different hosts, close the laptop, receive a decision on a phone, open the exact thread, answer once, send a follow-up across a network interruption and view its preview. Restart the central daemon with more retained agents than available slots and one failed recovery. From a fresh browser, identify which host owns each checkout, account for every assignment and recover the unpublished file. Record any step that required a terminal after provisioning. [Acceptance protocol](plans/07-acceptance.md)

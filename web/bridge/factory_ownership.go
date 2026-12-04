@@ -78,6 +78,22 @@ func (f *Fleet) checkFactoryActionContext(ctx context.Context, agentID, action s
 	}
 	return nil
 }
+
+// factoryControlsAgent reports whether a's factory item still controls it:
+// the item lists it as a worker and has not closed or stopped. Until then the
+// item alone starts the worker and alone retires its checkout. A factory agent
+// whose ownership cannot be read is treated as controlled, so a missing
+// controller fails closed, as checkFactoryActionContext does.
+func (f *Fleet) factoryControlsAgent(a Agent) bool {
+	if a.FactoryItemID == "" {
+		return false
+	}
+	if f.factory == nil {
+		return true
+	}
+	_, active := f.factory.OwnsAgent(a.ID)
+	return active
+}
 func (f *Fleet) factoryOwnsBranch(repoID, branch string) bool {
 	return f.factory != nil && f.factory.OwnsBranch(repoID, branch)
 }
@@ -220,6 +236,10 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	}
 	rt.reg.track(result.SessionID, cwd)
 	a.SessionID = result.SessionID
+	// The worker is running again, as Fleet.Resume records on success: a
+	// worker left marked parked here would be skipped by Observe and refused
+	// by the next implement prompt's ownership check.
+	a.FactoryParked = false
 	if err := f.ws.PutAgent(a); err != nil {
 		return FactoryWorker{}, fmt.Errorf("%w: persist fresh worker session: %v", ErrFactoryUncertain, err)
 	}

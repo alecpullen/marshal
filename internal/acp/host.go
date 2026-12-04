@@ -231,7 +231,11 @@ func newTurnManagerFor(manager *SessionManager, log *slog.Logger, notify NotifyF
 			if !ok || rt == nil {
 				return nil, false
 			}
-			if rt.Runner == nil {
+			// TurnRunner answers the engine that runs an external session's
+			// turns, so a session with no provider still has a turn runner: a
+			// nil one is a provider that is not built.
+			runner := rt.TurnRunner()
+			if runner == nil {
 				reason := "agent runner not built"
 				if rt.State != nil {
 					// Only surface provider-originated notices as the
@@ -246,7 +250,7 @@ func newTurnManagerFor(manager *SessionManager, log *slog.Logger, notify NotifyF
 				return nil, false
 			}
 			var run RunnerFunc
-			run = rt.Runner.Run
+			run = runner.Run
 			evBroker, _ := rt.EventBroker.(*pubsub.Broker[session.Event])
 
 			// Box rt.SwarmRunner (a concrete *swarm.Orchestrator) into the
@@ -784,6 +788,14 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 	srv.Handle("config/set_presets", cfgMgr.SetPresets)
 	srv.Handle("config/set_routing", cfgMgr.SetRouting)
 	srv.Handle("config/set_budgets", cfgMgr.SetBudgets)
+	// The external agents a terminal lists, writes, tests and allows. A viewer
+	// connection answers the lifecycle refusal for each (task 4, step 8).
+	cfgMgr.registerExternalAgents(srv, viewer)
+	// The ACP registry it browses, installs from and goes back in (plan 3,
+	// task 6). A viewer is refused these as it is the five above: an agent is
+	// installed on the machine whose Settings are open, never from a session
+	// screen.
+	cfgMgr.registerAgentRegistry(srv, viewer)
 
 	// A marshal client's config/probe_provider and config/set_provider_key
 	// reach the session's service; every other client keeps ConfigManager's

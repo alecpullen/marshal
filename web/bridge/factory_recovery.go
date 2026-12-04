@@ -497,7 +497,11 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 					return c.internalUpdate(item, "spawn_not_run", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
 				}
 			}
-			if attest && e.Kind != "spawn" && len(item.Workers) > 0 && strings.Contains(reason, item.Workers[len(item.Workers)-1].AgentID) && !obs.RuntimeKnown {
+			refused := ""
+			if attest {
+				refused = factoryAttestationRefusal(item, e, obs, reason)
+			}
+			if attest && refused == "" {
 				known := item.Workers[len(item.Workers)-1]
 				return c.internalUpdate(item, "attested", func(dst *FactoryItem) error {
 					last := &dst.Effects[len(dst.Effects)-1]
@@ -513,6 +517,9 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 				msg := fmt.Sprintf("%s outcome or worker ownership unconfirmed", e.Kind)
 				if obs.Error != "" {
 					msg += ": " + obs.Error
+				}
+				if refused != "" {
+					msg += "; attestation refused: " + refused
 				}
 				factoryDecision(dst, "recovery", msg, c.now())
 				if stopping {
@@ -555,6 +562,31 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 		})
 	}
 	return item, nil
+}
+
+// factoryAttestationRefusal says why an operator's attestation that the
+// previous worker stopped cannot settle effect e, or "" when it can. The
+// attestation stands in for evidence the bridge cannot read, so it is refused
+// only where the bridge holds evidence against it: a worker runtime that is
+// live in the fleet right now. A fully parked item reads as known-idle
+// (Observe's parked shortcut), and that must not be mistaken for a runtime:
+// a parked worker whose resume failed has none, and the attestation is the
+// only way out of the uncertain resume.
+func factoryAttestationRefusal(item FactoryItem, e FactoryEffect, obs FactoryObservation, reason string) string {
+	if e.Kind == "spawn" {
+		return "a spawn is settled by its ownership tag, not by attestation"
+	}
+	if len(item.Workers) == 0 {
+		return "the item has no worker to attest"
+	}
+	known := item.Workers[len(item.Workers)-1]
+	if !strings.Contains(reason, known.AgentID) {
+		return "the reason does not name worker " + known.AgentID
+	}
+	if len(obs.LiveRuntimes) > 0 {
+		return "a runtime is still live for " + strings.Join(obs.LiveRuntimes, ", ")
+	}
+	return ""
 }
 
 func factoryStateAfterRecovery(e FactoryEffect) string {

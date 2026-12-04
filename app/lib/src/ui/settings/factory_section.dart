@@ -1,0 +1,153 @@
+import '../../model/factory_settings_model.dart';
+import '../kit/kit.dart';
+
+/// Settings' Factory section (F7 decision 7, queue plan 5): how many work items
+/// this host works on at once — its lanes — as a stepper from one lane to the
+/// host's agent slots, saved against the version it was read with.
+///
+/// A lane is one work item being worked on at a time. The host runs as many at
+/// once as it has lanes and never more than it has agent slots, so the count
+/// stops at the limit the bridge reports, which is written beside it.
+class FactorySection extends StatelessWidget {
+  const FactorySection({super.key, required this.model, this.state});
+
+  final FactorySettingsModel model;
+
+  /// The state the shell knows, when it knows more than the model does.
+  final StateKind? state;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: model,
+      builder: (context, _) => PageBody(
+        title: 'Factory',
+        subtitle: 'How many work items this host works on at once',
+        width: PageWidth.list,
+        actions: const [],
+        children: _content(context),
+      ),
+    );
+  }
+
+  /// The lanes, or the §7 state that stands in for them.
+  List<Widget> _content(BuildContext context) {
+    final retry = StateAction('Read the settings again', onTap: model.load);
+    switch (state) {
+      case StateKind.loading:
+        return const [StateMessage.loading(lines: 3)];
+      case StateKind.empty:
+        return [
+          StateMessage.empty(
+            message:
+                'This host reports no agent slots, so no lane can run in it.',
+            action: retry,
+          ),
+        ];
+      case StateKind.error:
+        return [
+          StateMessage.error(
+            message: model.error ?? 'The factory settings could not be read.',
+            retry: retry,
+          ),
+        ];
+      case StateKind.unauthorized:
+        return const [StateMessage.unauthorized()];
+      case StateKind.unavailable:
+        return [
+          StateMessage.unavailable(
+            host: 'The daemon',
+            lastSeen: 'a minute',
+            action: retry,
+          ),
+        ];
+      case StateKind.planned:
+        return [
+          StateMessage.planned(
+            name: 'Factory',
+            note: 'Lanes are not set on this host yet.',
+          ),
+        ];
+      case StateKind.stale:
+        return [
+          const StateMessage.stale(age: 'a minute'),
+          const SizedBox(height: Space.s16),
+          ..._lanes(context),
+        ];
+      case null:
+        break;
+    }
+    if (!model.loaded) {
+      final error = model.error;
+      if (error != null) {
+        return [StateMessage.error(message: error, retry: retry)];
+      }
+      return const [StateMessage.loading(lines: 3)];
+    }
+    return _lanes(context);
+  }
+
+  /// The sentence on what a lane is, then the stepper and what saves it.
+  List<Widget> _lanes(BuildContext context) {
+    final e = Ember.of(context);
+    final chosen = model.chosen;
+    final limit = model.slotLimit;
+    final note = model.note;
+    final failure = model.saveError;
+    return [
+      Text(
+        'A lane works on one work item at a time. This host runs that many at '
+        'once, and never more than it has agent slots.',
+        style: e.body.tint(e.muted),
+      ),
+      const SizedBox(height: Space.s20),
+      Box(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('Lanes', style: e.small.tint(e.muted)),
+            const SizedBox(height: Space.s8),
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: Space.s8,
+              runSpacing: Space.s8,
+              children: [
+                IconBtn(
+                  Glyphs.minus,
+                  tooltip: 'One lane fewer',
+                  onTap: chosen > 1 ? () => model.choose(chosen - 1) : null,
+                ),
+                Text('$chosen', style: e.title),
+                IconBtn(
+                  Glyphs.plus,
+                  tooltip: 'One lane more',
+                  onTap: chosen < limit ? () => model.choose(chosen + 1) : null,
+                ),
+                Text(
+                  limit == 1 ? 'of 1 agent slot' : 'of $limit agent slots',
+                  style: e.body.tint(e.muted),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: Space.s16),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: Btn.primary(
+          model.saving ? 'Saving' : 'Save the lanes',
+          onTap: model.hasUnsavedEdits && !model.saving ? model.save : null,
+        ),
+      ),
+      if (note != null) ...[
+        const SizedBox(height: Space.s12),
+        Text(note, style: e.small.tint(e.muted)),
+      ],
+      if (failure != null) ...[
+        const SizedBox(height: Space.s12),
+        Text(failure, style: e.small.tint(e.err)),
+      ],
+    ];
+  }
+}

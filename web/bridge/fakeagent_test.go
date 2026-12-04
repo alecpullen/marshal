@@ -31,6 +31,9 @@ type fakeAgent struct {
 	// is consulted first and may return an rpc error.
 	results map[string]any
 	handler func(method string, params json.RawMessage) (any, *rpcError, bool)
+	// refusals answers a method with an error that carries data, as the
+	// registry's config methods name a refusal by code.
+	refusals map[string]*childError
 	// caps replaces the capabilities initialize advertises.
 	caps     map[string]any
 	sessions int
@@ -114,6 +117,7 @@ func (a *fakeAgent) reply(w io.Writer, id json.RawMessage, method string, params
 	}
 	a.mu.Lock()
 	res, ok := a.results[method]
+	refusal := a.refusals[method]
 	caps := a.caps
 	var sid string
 	if method == "session/new" {
@@ -122,6 +126,8 @@ func (a *fakeAgent) reply(w io.Writer, id json.RawMessage, method string, params
 	}
 	a.mu.Unlock()
 	switch {
+	case refusal != nil:
+		send(map[string]any{"error": refusal})
 	case ok:
 		send(map[string]any{"result": res})
 	case method == "initialize":

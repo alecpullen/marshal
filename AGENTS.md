@@ -114,7 +114,9 @@ turn typed in the terminal shows in the Studio (P7).
 The Studio's plus beside *Projects* adds a project to a host — an empty
 repository, a clone made with the host's own git setup, or a folder already
 there — under `[daemon] projects_dir` (`~/projects` by default;
-`docs/studio-flutter/new-project.md`).
+`docs/studio-flutter/new-project.md`). Settings › Agents configures external
+agents on that host, and a person's own start for a project may run on one
+(`docs/external-agents/README.md`).
 `marshal fleet` opens an agent's or a daemon
 session's screen with `⏎`, and `/fleet` returns to the fleet from any daemon
 session. A
@@ -179,6 +181,8 @@ Runtime & orchestration
   internal/acp/            ACP v1 transport (sessions, prompts, permissions, status, sheet, requests, settings, controls, browsers, end flow, embedding)
   internal/acp/service/    the agent side of the client seam: Host/Session over a runtime
   internal/acp/acptest/    the test agent: a test state served over a pipe, for TUI tests
+  internal/extagent/       runs a session's turns on an external ACP agent: process, client, transcript, permissions (docs/external-agents/)
+  internal/agentregistry/  the ACP registry: fetch and cache it when asked, install one confirmed entry under <data dir>/agents/<id>/<version>, versions, rollback (docs/external-agents/)
   internal/viewmodel/      transcript tree (turn → step → row) + JSON projection, shared with ACP
   internal/worker/         lifecycle contract for supervised background workers
   internal/pubsub/         in-process typed event broker
@@ -376,7 +380,10 @@ Merged in order, later wins:
 `[providers]` and `[models.presets]` are **user-global only**. Project configs
 never carry them; every editing surface saves them to the user config, and a
 trusted project file that still has them is hoisted on load (a conflicting
-entry stays project-local with a deprecation diagnostic).
+entry stays project-local with a deprecation diagnostic). `[external_agents]` is
+user-global only too: a project file's table is ignored, not hoisted — it stays
+on disk, with a diagnostic, because a repository must not choose a program that
+runs on the user's machine (`docs/external-agents/`).
 
 `MARSHAL_CONFIG_DIR` / `XDG_CONFIG_HOME` relocate the config dir;
 `MARSHAL_DATA_DIR` / `XDG_DATA_HOME` relocate the data dir (trust store, model

@@ -3,6 +3,17 @@
 Date: 2026-11-15
 Status: design and implementation plan approved 2026-11-15. Builds on [Workers and external planners](worker-and-planner-integration.md).
 
+**Superseded in part:** [docs/external-agents/design.md](../design.md) supersedes
+this document's worker boundary from 2026-12-01 — an external agent runs inside a
+Marshal session, not behind the bridge's `WorkerBackend` — and
+[plan 5](../external-agents/plans/2026-12-01-ea-5-plan-first-plan.md) supersedes
+the planner this document describes, which is removed: a planning thread is an
+ordinary agent in Ask, the plan is the agent's last answer, edited and frozen by
+the person, and its files are read from the worktree's own base commit. The rules
+this document set for a handoff still hold: documents by default, files only as
+the user selected and reviewed them, and nothing applied before approval. The
+history below stays as it is.
+
 ## Intent
 
 Let a user hold a Claude planning conversation entirely in Studio on a phone or

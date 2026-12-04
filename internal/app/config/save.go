@@ -639,6 +639,13 @@ func writeGlobalSections(file *configFile, cfg Config, baseline ...Config) {
 			OnAgentCap:  &cfg.Budgets.OnAgentCap,
 		}
 	}
+	// [credentials] is user-global only. A section equal to the default is
+	// removed so the file states a choice only when the user made one.
+	if cfg.Credentials == Default().Credentials {
+		file.Credentials = nil
+	} else {
+		file.Credentials = &fileCredentials{AgentKeys: &cfg.Credentials.AgentKeys}
+	}
 	// The section is written when the caller has entries or carried a
 	// baseline for it — a baseline map without matching entries is an
 	// intentional clear (e.g. the last key deleted), which must persist.
@@ -662,6 +669,30 @@ func writeGlobalSections(file *configFile, cfg Config, baseline ...Config) {
 			file.Models = &fileModels{Presets: normalizedPresets(merged)}
 		}
 	}
+	// [external_agents] is user-global only, and a Config that crossed the
+	// client seam as JSON carries no Env (it is json:"-"): an entry already on
+	// disk keeps its environment when the incoming one has none, so a save
+	// from a browser cannot erase secrets it was never shown.
+	if len(cfg.ExternalAgents) > 0 || (len(baseline) > 0 && baseline[0].ExternalAgents != nil) {
+		next := cfg.ExternalAgents
+		if len(next) > 0 {
+			next = make(map[string]ExternalAgentConfig, len(cfg.ExternalAgents))
+			for name, a := range cfg.ExternalAgents {
+				if a.Env == nil {
+					if onDisk, ok := file.ExternalAgents[name]; ok && onDisk.Env != nil {
+						a.Env = onDisk.Env
+					}
+				}
+				next[name] = a
+			}
+		}
+		merged := mergeMap(file.ExternalAgents, next, baselineExternalAgents(baseline))
+		if len(merged) == 0 {
+			file.ExternalAgents = nil
+		} else {
+			file.ExternalAgents = merged
+		}
+	}
 }
 
 // baselineProviders adapts the Config-form baseline to mergeMap's
@@ -681,6 +712,15 @@ func baselinePresets(baseline []Config) []map[string]routing.ModelPreset {
 		return nil
 	}
 	return []map[string]routing.ModelPreset{baseline[0].Models.Presets}
+}
+
+// baselineExternalAgents adapts the Config-form baseline to mergeMap's slice
+// form, mirroring baselineProviders.
+func baselineExternalAgents(baseline []Config) []map[string]ExternalAgentConfig {
+	if len(baseline) == 0 {
+		return nil
+	}
+	return []map[string]ExternalAgentConfig{baseline[0].ExternalAgents}
 }
 
 // mergeMap reconciles three maps: disk (as just loaded), next (the caller's
@@ -915,6 +955,34 @@ func SaveUserConfigPresets(path string, presets map[string]routing.ModelPreset, 
 		} else {
 			file.Models = &fileModels{Presets: normalizedPresets(merged)}
 		}
+	}
+	return writeUserConfig(path, &file)
+}
+
+// SaveUserConfigExternalAgents writes the [external_agents] section of the
+// user-global config at path. Without a baseline it replaces the section
+// wholesale — an empty or nil map removes it — as SaveUserConfigProviders
+// does. An entry already on disk keeps its Env when the one given has none: a
+// Config that crossed the client seam as JSON carries no Env (json:"-"), and a
+// save from a browser must not erase variables it was never shown.
+func SaveUserConfigExternalAgents(path string, agents map[string]ExternalAgentConfig) error {
+	file, err := loadFile(path)
+	if err != nil {
+		return fmt.Errorf("load user config: %w", err)
+	}
+	if len(agents) == 0 {
+		file.ExternalAgents = nil
+	} else {
+		next := make(map[string]ExternalAgentConfig, len(agents))
+		for name, a := range agents {
+			if a.Env == nil {
+				if onDisk, ok := file.ExternalAgents[name]; ok && onDisk.Env != nil {
+					a.Env = onDisk.Env
+				}
+			}
+			next[name] = a
+		}
+		file.ExternalAgents = next
 	}
 	return writeUserConfig(path, &file)
 }

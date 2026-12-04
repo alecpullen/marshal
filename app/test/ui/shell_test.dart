@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/services.dart'
     show LogicalKeyboardKey, SystemChannels, TextInputAction;
@@ -27,8 +26,6 @@ import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/place_host.dart' show OwnerRead, readOwner;
-import 'package:marshal_app/src/model/planning_model.dart';
-import 'package:marshal_app/src/ui/factory/planning_screen.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -169,37 +166,6 @@ Future<void> _pumpSessionPlace(
 /// later phase brings says so, and a host that is away is listed with the
 /// time it was last seen.
 
-/// A planner record as the bridge reports one: live, active and idle in `w-1`.
-Map<String, Object?> plannerRecord({
-  String id = 'p-1',
-  String project = '/home/u/marshal',
-}) => {
-  'id': id,
-  'projectRoot': project,
-  'repoId': 'repo-1',
-  'backendId': 'b-1',
-  'workspaceId': 'w-1',
-  'occupancy': 'free',
-  'requestedMode': 'bypassPermissions',
-  'confirmedMode': 'bypassPermissions',
-  'modeConfirmed': true,
-  'state': 'active',
-  'live': true,
-  'eventSequence': 1,
-  'capabilities': {
-    'prompt': true,
-    'cancel': true,
-    'permissionRequests': true,
-    'sessionLoad': false,
-    'workspaceEdits': true,
-    'modes': ['bypassPermissions'],
-  },
-  'sessionLoad': false,
-  'resumeAvailable': false,
-  'createdAt': '2026-11-17T03:40:00Z',
-  'updatedAt': '2026-11-17T04:00:00Z',
-};
-
 /// A run digest as an agent reports one: one task in flight and a question the
 /// run stopped on, so the place has a next action to offer.
 Map<String, Object?> runDigest({
@@ -231,25 +197,6 @@ Map<String, Object?> runDigest({
   'gate': {'taskN': 1, 'question': question},
 };
 
-/// The planner's model over one host's client, wired the way the app wires it.
-PlanningModel _plannerModel(
-  ModelFixture fixture,
-  String host,
-  String plannerID,
-) {
-  final client = fixture.clientFor(host);
-  return PlanningModel(
-    plannerID: plannerID,
-    events: (after) => client.plannerEvents(plannerID, after: after),
-    promptPlanner: (request) => client.promptPlanner(plannerID, request),
-    cancelPlanner: () => client.cancelPlanner(plannerID),
-    answerPlanner: (requestID, response) =>
-        client.answerPlanner(plannerID, requestID, response),
-    capture: (request) => client.createPlannerSnapshot(plannerID, request),
-    read: () => client.planner(plannerID),
-  );
-}
-
 /// A fresh window at [place]: no memory of the window that opened the work,
 /// and the app's own seams — the read that finds a typed id, and the screens
 /// the work opens.
@@ -276,7 +223,6 @@ Future<inbox.InboxModel> _pumpFreshWindow(
         ownerFor: (host, place) async =>
             await ownerFor?.call(host) ??
             readOwner(fixture.clientFor(host), place),
-        planningFor: (host, id) => _plannerModel(fixture, host, id),
         answerRunFor: answerRunFor,
         threadStore: threadStore,
       ),
@@ -385,6 +331,30 @@ void main() {
     await tester.tap(find.text(name));
     await tester.pump();
   }
+
+  test('a queue a live host does not serve is unavailable, not an error', () {
+    // A live bridge with no queue route answers 404: the host is here, the
+    // queue is not offered, which is what unavailable says.
+    expect(
+      queueFailureState(reach: 'live', unavailable: true),
+      StateKind.unavailable,
+    );
+    expect(
+      queueFailureState(reach: 'live', unavailable: false),
+      StateKind.error,
+      reason: 'a live host that answered something else is an error',
+    );
+    // The causes the mapping already knew are unchanged.
+    expect(
+      queueFailureState(reach: 'unreachable', unavailable: false),
+      StateKind.unavailable,
+    );
+    expect(
+      queueFailureState(reach: 'unauthorized', unavailable: false),
+      StateKind.unauthorized,
+      reason: 'signing in is the answer to a refusal, not reachability',
+    );
+  });
 
   testWidgets('the settings builder receives the switcher\'s host', (
     tester,
@@ -514,8 +484,10 @@ void main() {
       EmberApp(brightness: Brightness.light, home: shell),
     );
 
-    // Settings' sidebar is its ten sections in the design's order (F7
-    // decision 7), under the row that leaves the place.
+    // Settings' sidebar is its twelve sections in the design's order (F7
+    // decision 7), under the row that leaves the place. Agents is external
+    // agents plan 2's section, beside Models; Factory is the queue's own
+    // (queue spec §8) and sits last, after the design's sections.
     final labels = [
       for (final row in tester.widgetList<NavRow>(
         find.descendant(
@@ -531,12 +503,14 @@ void main() {
       'Environments',
       'Connections',
       'Models and routing',
+      'Agents',
       'Secrets',
       'Network',
       'Usage and audit',
       'Notifications',
       'Access',
       'General',
+      'Factory',
     ]);
   });
 
@@ -1465,6 +1439,58 @@ void main() {
     );
   });
 
+  testWidgets('a planning thread is found after a reload', (tester) async {
+    // A planning thread is one of the fleet's agents (external agents plan 5),
+    // so a Studio that never started it — the page a reload leaves — still
+    // names its place, and opens it as an agent's thread.
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/marshal')],
+          agents: [
+            agent(
+              id: 'a-7',
+              project: '/home/u/marshal',
+              name: 'Plan the login redirect',
+              planning: true,
+            ),
+          ],
+        ),
+      ]),
+    ))!;
+    await tester.runAsync(() => fixture.refresh());
+    final inboxModel = inbox.InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+    );
+    addTearDown(inboxModel.dispose);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          store: fixture.store,
+          inbox: inboxModel,
+          threadStore: (thread) => _emptyStore(thread.id),
+          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-7'),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    final screen = find.byType(ThreadScreen);
+    expect(screen, findsOneWidget, reason: 'the fleet alone names the thread');
+    expect(
+      find.descendant(
+        of: screen,
+        matching: find.text('Plan the login redirect'),
+      ),
+      findsWidgets,
+      reason: "the thread is called by the agent's own name",
+    );
+  });
+
   testWidgets('a thread opens at the chosen density', (tester) async {
     // Finding 4: Settings' General section chose what a transcript starts as,
     // so every thread the Studio opens begins at it. A thread's own switch is
@@ -1521,74 +1547,9 @@ void main() {
   });
 
   // The fresh-window cases (plan 3.1). A person opens a link on a device that
-  // never had this work open: a planner and a plan run are not in any fleet
-  // list, and a session the fleet lists is closed. What each place shows — the
-  // screen, its journal and a next action that works — is the subject here.
-  testWidgets('a fresh window opens a planner its fleet lists never carry', (
-    tester,
-  ) async {
-    final fixture = (await tester.runAsync(
-      () => ModelFixture.start([
-        FixtureHost(
-          name: 'local',
-          projects: [project('/home/u/marshal')],
-          // One agent, and it is not the planner: a planner is none of the
-          // things the fleet lists, which is what makes this a fresh window.
-          agents: [agent(id: 'a-1', project: '/home/u/marshal')],
-        ),
-      ]),
-    ))!;
-    fixture.serve('local', '/api/planners/p-1', plannerRecord());
-    fixture.serve('local', '/api/planners/p-1/events', [
-      {
-        'sequence': 1,
-        'kind': 'turn.text',
-        'data': {'text': 'The plan has two tasks.'},
-      },
-    ]);
-    fixture.bridges['local']!.reply(
-      'POST',
-      '/api/planners/p-1/prompt',
-      FakeReply(
-        202,
-        headers: const {'content-type': 'application/json'},
-        body: jsonEncode({'requestId': 'req-1', 'state': 'dispatched'}),
-      ),
-    );
-    await tester.runAsync(() => fixture.refresh());
-
-    // The link names the planner and no host: the id is all a fresh window has.
-    await _pumpFreshWindow(tester, fixture, const Place.planner(id: 'p-1'));
-
-    expect(fixture.store.agents(host: 'local').map((a) => a.id), isNot(contains('p-1')));
-    expect(find.byType(PlanningScreen), findsOneWidget);
-    expect(find.text('The plan has two tasks.'), findsOneWidget);
-
-    // A next action that works: what the person types reaches the planner's
-    // own prompt route.
-    await tester.enterText(
-      find.descendant(
-        of: find.byType(Composer),
-        matching: find.byType(EditableText),
-      ),
-      'Add a task for the tests',
-    );
-    await tester.pump();
-    await tester.tap(find.text('Send'));
-    await settle(tester);
-
-    expect(
-      fixture
-          .requests('local')
-          .where(
-            (r) =>
-                r.method == 'POST' && r.uri == '/api/planners/p-1/prompt',
-          ),
-      hasLength(1),
-      reason: 'the place offered a next action that posted nowhere',
-    );
-  });
-
+  // never had this work open: a plan run is not in any fleet list, and a
+  // session the fleet lists is closed. What each place shows — the screen, its
+  // journal and a next action that works — is the subject here.
   testWidgets('a fresh window opens a plan run and answers its question', (
     tester,
   ) async {
@@ -1698,8 +1659,8 @@ void main() {
   testWidgets('a fresh window says the owner is away, not that work is gone', (
     tester,
   ) async {
-    // The host holding it does not answer. "No host lists that planner" would
-    // be a lie about work this window simply could not read.
+    // The host holding it does not answer. "No host lists that run" would be a
+    // lie about work this window simply could not read.
     final fixture = (await tester.runAsync(
       () => ModelFixture.start([
         FixtureHost(
@@ -1714,48 +1675,13 @@ void main() {
     await _pumpFreshWindow(
       tester,
       fixture,
-      const Place.planner(id: 'p-1'),
+      const Place.run(id: 'r-1'),
       ownerFor: (_) async => const OwnerRead.unreachable(),
     );
 
     expect(find.textContaining('is unreachable'), findsOneWidget);
     expect(find.textContaining('No host in this fleet lists'), findsNothing);
-    expect(find.byType(PlanningScreen), findsNothing);
-  });
-
-  testWidgets('a legacy thread link opens the planner it unambiguously names', (
-    tester,
-  ) async {
-    // A link written before places had kinds — the Svelte Studio's
-    // `#planner/<id>` — names an id and no kind. One host answering for it is
-    // an answer; several would be a guess.
-    final fixture = (await tester.runAsync(
-      () => ModelFixture.start([
-        FixtureHost(
-          name: 'local',
-          projects: [project('/home/u/marshal')],
-          agents: [agent(id: 'a-1', project: '/home/u/marshal')],
-        ),
-      ]),
-    ))!;
-    fixture.serve('local', '/api/planners/p-1', plannerRecord());
-    fixture.serve('local', '/api/planners/p-1/events', [
-      {
-        'sequence': 1,
-        'kind': 'turn.text',
-        'data': {'text': 'The plan has two tasks.'},
-      },
-    ]);
-    await tester.runAsync(() => fixture.refresh());
-
-    await _pumpFreshWindow(
-      tester,
-      fixture,
-      const Place(PlaceKind.thread, id: 'p-1'),
-    );
-
-    expect(find.byType(PlanningScreen), findsOneWidget);
-    expect(find.text('The plan has two tasks.'), findsOneWidget);
+    expect(find.byType(RunScreen), findsNothing);
   });
 
   testWidgets(

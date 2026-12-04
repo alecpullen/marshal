@@ -672,6 +672,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		fleet.Close()
 		return err
 	}
+	// The factory's lanes are capped at the same agent-slot limit the fleet
+	// applies to concurrent agents: --max-concurrent, or the fleet's own
+	// default when the flag asks for none.
+	factoryController.SetSlotLimit(cfg.maxConcurrent)
 	factoryCtx, stopFactory := context.WithCancel(ctx)
 	factoryDone := make(chan struct{})
 	// Factory shutdown is one idempotent sequence: persist what the

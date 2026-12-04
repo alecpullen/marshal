@@ -89,7 +89,9 @@ func callResult(t *acpwire.WireTool, c acpwire.WireCall) string {
 // isShellFamily reports whether a tool's subject is a command line: the same
 // set as viewmodel.IsShellFamily, which TestShellFamilyMatchesTheProjection
 // keeps equal.
-func isShellFamily(name string) bool { return name == "shell.run" || name == "test.run" }
+func isShellFamily(name string) bool {
+	return name == "shell.run" || name == "test.run" || name == "ext.execute"
+}
 
 // spineHead lays out a row's first line in w cells: the verb in its column,
 // the subject truncated to what the result leaves, and the styled result

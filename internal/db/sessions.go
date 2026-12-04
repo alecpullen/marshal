@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -541,6 +542,11 @@ type SessionEntry struct {
 	UpdatedAt    time.Time
 	MessageCount int
 	EndedAt      *time.Time
+	// ExternalAgent names the external agent the session runs on: the
+	// binding's Title, else its Agent. Empty for Marshal's own sessions, and
+	// for a binding that cannot be read back (a list must not fail on one
+	// row).
+	ExternalAgent string
 }
 
 const (
@@ -557,10 +563,12 @@ WITH session_stats AS (
 SELECT s.id, p.root_path, s.title,
        COALESCE(ss.updated_at, s.started_at) AS updated_at,
        COALESCE(ss.message_count, 0)        AS message_count,
-       s.ended_at
+       s.ended_at,
+       xs.value                             AS external_agent
   FROM agent_sessions s
   JOIN projects p ON p.id = s.project_id
   LEFT JOIN session_stats ss ON ss.session_id = s.id
+  LEFT JOIN session_state xs ON xs.session_id = s.id AND xs.key = 'external_agent'
  WHERE p.root_path = ?
  ORDER BY updated_at DESC, s.id DESC
  LIMIT ? OFFSET ?`
@@ -596,12 +604,16 @@ func (db *DB) ListSessions(ctx context.Context, cwd, cursor string, limit int) (
 			updatedAt string
 			title     sql.NullString
 			endedAt   sql.NullString
+			binding   sql.NullString
 		)
-		if err := rows.Scan(&e.SessionID, &e.Cwd, &title, &updatedAt, &e.MessageCount, &endedAt); err != nil {
+		if err := rows.Scan(&e.SessionID, &e.Cwd, &title, &updatedAt, &e.MessageCount, &endedAt, &binding); err != nil {
 			return nil, "", fmt.Errorf("scan session row: %w", err)
 		}
 		if title.Valid {
 			e.Title = title.String
+		}
+		if binding.Valid {
+			e.ExternalAgent = externalAgentLabel(binding.String)
 		}
 		parsed, perr := time.Parse(time.RFC3339, updatedAt)
 		if perr != nil {
@@ -628,6 +640,21 @@ func (db *DB) ListSessions(ctx context.Context, cwd, cursor string, limit int) (
 		out = out[:limit]
 	}
 	return out, nextCursor, nil
+}
+
+// externalAgentLabel reads an external-agent binding's stored session_state
+// value: the agent's title, else its name, so a list names the agent even
+// after the entry is renamed or removed. A value that does not decode yields
+// "" — a list must not fail on one row.
+func externalAgentLabel(raw string) string {
+	var binding ExternalAgentSession
+	if err := json.Unmarshal([]byte(raw), &binding); err != nil {
+		return ""
+	}
+	if binding.Title != "" {
+		return binding.Title
+	}
+	return binding.Agent
 }
 
 func encodeListCursor(offset int) string {

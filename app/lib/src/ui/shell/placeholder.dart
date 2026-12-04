@@ -68,16 +68,6 @@ String placeTitle(Place place, NavModel nav) => _about(place, nav).$1;
         name,
         'A project’s own page arrives in F3; its threads are in the sidebar',
       );
-    case PlaceKind.planner:
-      // A planning session a link names (plan 3.1): the shell opens it by
-      // reading the planner from the host that holds it, so a place that falls
-      // here is one this build was handed no reader for — never a promise of a
-      // later phase.
-      return (
-        place.id ?? 'Planning',
-        'The planning screen is built; it opens once the shell wires the '
-            'host’s bridge',
-      );
     case PlaceKind.run:
       return (
         place.id ?? 'Plan run',

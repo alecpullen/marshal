@@ -348,6 +348,63 @@ func (g *githubForge) UpdateFactoryPRDescription(ctx context.Context, repo Repo,
 	return nil
 }
 
+// SetFactoryPRBase moves the pull request onto another base branch, which is
+// what a dependent's delivery pull request needs once the need it was built on
+// has merged (spec §4.5). The response is read back and checked: a forge that
+// answered with a different branch, or with no pull request at all, did not
+// retarget anything.
+func (g *githubForge) SetFactoryPRBase(ctx context.Context, repo Repo, number int, base string, cred Credential) error {
+	if number <= 0 || strings.TrimSpace(base) == "" {
+		return fmt.Errorf("incomplete factory retarget request")
+	}
+	root, err := factoryRepoPath(repo)
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(map[string]string{"base": base})
+	if err != nil {
+		return err
+	}
+	req, err := g.newRequest(repo, "PATCH", root+"/pulls/"+strconv.Itoa(number), bytes.NewReader(payload), cred)
+	if err != nil {
+		return err
+	}
+	var p factoryGitHubPR
+	if err = doJSON(ctx, g.client, req, &p); err != nil {
+		return err
+	}
+	if p.Number != number || p.Base.Ref != base {
+		return fmt.Errorf("GitHub retarget returned mismatched pull request confirmation")
+	}
+	return nil
+}
+
+// DeleteFactoryBranch removes a branch from the repository, which is how the
+// integration branch a stack no longer stands on is retired once its last need
+// has merged (spec §4.5). A branch GitHub no longer holds is the wanted state,
+// not a failure: the caller only needs it gone.
+func (g *githubForge) DeleteFactoryBranch(ctx context.Context, repo Repo, branch string, cred Credential) error {
+	if strings.TrimSpace(branch) == "" {
+		return fmt.Errorf("factory branch delete requires a branch name")
+	}
+	root, err := factoryRepoPath(repo)
+	if err != nil {
+		return err
+	}
+	req, err := g.newRequest(repo, "DELETE", root+"/git/refs/heads/"+branch, nil, cred)
+	if err != nil {
+		return err
+	}
+	if err = doJSON(ctx, g.client, req, nil); err != nil {
+		var apiErr *forgeAPIError
+		if errors.As(err, &apiErr) && apiErr.statusCode == http.StatusNotFound {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
 // factoryMergeMatches reports whether pr is still the reviewed pull request:
 // the same node, at the same head, merging into the same base.
 func factoryMergeMatches(pr FactoryPR, req FactoryPRMergeRequest) bool {

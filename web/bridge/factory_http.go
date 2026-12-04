@@ -318,6 +318,37 @@ func (a *factoryAPI) CreateDraftAuthorized(req, resolved FactoryCreate, p factor
 	return a.store.CreateAuthorized(req, resolved, p, time.Now().UTC())
 }
 
+// SubmitAuthorized journals one MCP client's submission: a feature's plans as
+// drafts, in the order the call gives them.
+//
+// The caller has already checked the call's shape and authorized createDraft on
+// every repository it names; the store writes the whole set under its own lock —
+// every draft or none — and every draft carries the principal's provenance in
+// the append that creates it.
+//
+// The call's request identity is scoped by the principal before the store sees
+// it, exactly as a single create's is: two principals naming one request id stay
+// two submissions, and a repeat of one call names the same one. The submission
+// id is derived from that scoped identity, so a repeat finds the drafts the
+// interrupted attempt wrote instead of making a second set.
+func (a *factoryAPI) SubmitAuthorized(sub factorySubmission, p factoryPrincipal) ([]FactoryItem, error) {
+	if a.store == nil {
+		return nil, ErrFactoryUnavailable
+	}
+	if strings.TrimSpace(p.Action) == "" ||
+		(strings.TrimSpace(p.ClientID) == "" && strings.TrimSpace(p.SessionID) == "") {
+		return nil, fmt.Errorf("%w: authenticated principal and action required", errFactoryInput)
+	}
+	if strings.TrimSpace(sub.RequestID) == "" {
+		return nil, fmt.Errorf("%w: requestId required", errFactoryInput)
+	}
+	p.RequestID = sub.RequestID
+	sub.RequestID = p.scoped(sub.RequestID)
+	sub.ID = factorySubmissionID(p.ClientID, p.ProjectID, sub.RequestID)
+	sub.Principal = p
+	return a.store.Submit(sub, time.Now().UTC())
+}
+
 // ReplaceDraftAuthorized replaces an unapproved draft's content on behalf of an
 // authenticated MCP client. It is the durable half of an authorized edit: the
 // caller holds the policy lock, has authorized editDraft, and has already
@@ -639,6 +670,76 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"settingsVersion": version})
+	})
+	// The host's factory settings are the store's, kept beside its journal
+	// rather than in it: they are the host's, not an item's history. A stored
+	// lane count above the host's agent-slot limit is honoured as the limit
+	// and reported as such.
+	s.mux.HandleFunc("GET /api/factory/host-settings", func(w http.ResponseWriter, r *http.Request) {
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), "", 0)
+			return
+		}
+		settings, etag, err := concrete.store.HostSettings()
+		if err != nil {
+			factoryWriteError(w, err, "", 0)
+			return
+		}
+		var controller *FactoryController
+		if concrete.controller != nil {
+			controller = concrete.controller
+		}
+		w.Header().Set("ETag", `"`+etag+`"`)
+		writeJSON(w, 200, controller.factoryHostSettingsState(settings, etag))
+	})
+	// The queue is the journal read through the scheduler: the lanes the host
+	// runs, the lanes an item holds now, and one entry per owned item saying
+	// whether it holds a lane and why it waits (spec §7.1). It is derived on
+	// every read, so it never reports a lane the scheduler would not count.
+	s.mux.HandleFunc("GET /api/factory/queue", func(w http.ResponseWriter, r *http.Request) {
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), "", 0)
+			return
+		}
+		var controller *FactoryController
+		if concrete.controller != nil {
+			controller = concrete.controller
+		}
+		writeJSON(w, 200, controller.Queue())
+	})
+	s.mux.HandleFunc("PUT /api/factory/host-settings", func(w http.ResponseWriter, r *http.Request) {
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), "", 0)
+			return
+		}
+		var body FactoryHostSettings
+		if !factoryDecode(w, r, &body) {
+			return
+		}
+		ifMatch := strings.Trim(strings.TrimSpace(r.Header.Get("If-Match")), `"`)
+		settings, etag, err := concrete.store.PutHostSettings(body, ifMatch)
+		if err != nil {
+			if errors.Is(err, ErrFactoryConflict) {
+				// A stale If-Match is the caller's read having moved on. It
+				// carries the tag that is stored now, so a client can retry
+				// against it rather than discovering the change with a GET.
+				w.Header().Set("ETag", `"`+etag+`"`)
+				writeJSON(w, http.StatusPreconditionFailed,
+					map[string]string{"error": "host settings changed since the If-Match ETag", "code": "conflict"})
+				return
+			}
+			factoryWriteError(w, err, "", 0)
+			return
+		}
+		var controller *FactoryController
+		if concrete.controller != nil {
+			controller = concrete.controller
+		}
+		w.Header().Set("ETag", `"`+etag+`"`)
+		writeJSON(w, 200, controller.factoryHostSettingsState(settings, etag))
 	})
 }
 func factoryDecode(w http.ResponseWriter, r *http.Request, dst any) bool {

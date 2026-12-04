@@ -916,6 +916,120 @@ class BridgeClient {
     body: BudgetsUpdate(budgets: budgets),
   );
 
+  // External agents (docs/external-agents/design.md, EA-2): the entries a
+  // project's starts may run on, the ones this machine was detected to have,
+  // one test of an agent, and the two writes that decide what a project may
+  // run. The routes hang off /api/, so a model-facing tool can never reach
+  // one.
+
+  /// GET /api/external-agents[?root=]: every entry Marshal holds, the agents
+  /// this machine has, and the projects permitted to run on one. [root] adds
+  /// whether that project is one of them.
+  Future<ExternalAgents> externalAgents({String? root}) => _objectOf(
+    '/api/external-agents',
+    ExternalAgents.fromJson,
+    query: {'root': ?root},
+  );
+
+  /// PUT /api/external-agents: the whole set, one entry per name, a null
+  /// removing it. The set as stored is read back through [externalAgents].
+  Future<void> setExternalAgents(ExternalAgentsUpdate update) =>
+      _put('/api/external-agents', update);
+
+  /// POST /api/external-agents/probe: tests one agent, named as an entry
+  /// Marshal holds or given as a candidate that is not stored yet. A test that
+  /// fails is an answer carrying its error, not a refusal.
+  Future<AgentProbe> probeExternalAgent(AgentProbeRequest request) => _objectOf(
+    '/api/external-agents/probe',
+    AgentProbe.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
+  /// PUT /api/external-agents/projects: whether one project's own starts may
+  /// run on an external agent.
+  Future<void> allowExternalAgents(ExternalAgentsAllow allow) =>
+      _put('/api/external-agents/projects', allow);
+
+  /// PUT /api/external-agents/{name}/secrets/{variable}: stores one variable's
+  /// value for an agent. It goes one way: no route answers a value back.
+  Future<void> setExternalAgentSecret(
+    String name,
+    String variable,
+    String value,
+  ) => _put(
+    '/api/external-agents/${Uri.encodeComponent(name)}/secrets/'
+    '${Uri.encodeComponent(variable)}',
+    ExternalAgentSecret(value: value),
+  );
+
+  /// DELETE /api/external-agents/{name}/secrets/{variable}: forgets one.
+  Future<void> deleteExternalAgentSecret(String name, String variable) => _send(
+    Request(
+      method: 'DELETE',
+      path:
+          '/api/external-agents/${Uri.encodeComponent(name)}/secrets/'
+          '${Uri.encodeComponent(variable)}',
+    ),
+  );
+
+  // The ACP registry (docs/external-agents/design.md, D1, D2, D7 and D8): what
+  // can be installed on this machine, one install as it runs, and the way back
+  // to the version it replaced. Nothing is fetched until a person asks: the
+  // list is the cache, and only [fetchAgentRegistry] goes and gets one.
+
+  /// GET /api/external-agents/registry: the registry as this machine has it,
+  /// with each entry's state here. It fetches nothing.
+  Future<AgentRegistry> agentRegistry() =>
+      _objectOf('/api/external-agents/registry', AgentRegistry.fromJson);
+
+  /// POST /api/external-agents/registry/fetch: fetches the registry afresh and
+  /// answers it. Browsing is what asks for this, and opening a screen is not
+  /// browsing.
+  Future<AgentRegistry> fetchAgentRegistry() => _objectOf(
+    '/api/external-agents/registry/fetch',
+    AgentRegistry.fromJson,
+    method: 'POST',
+  );
+
+  /// POST /api/external-agents/registry/install: starts the one install a
+  /// person confirmed and answers its first progress. A lost answer is
+  /// followed by reading the progress, never by sending this again.
+  Future<AgentInstall> installExternalAgent(AgentInstallRequest request) =>
+      _objectOf(
+        '/api/external-agents/registry/install',
+        AgentInstall.fromJson,
+        method: 'POST',
+        body: request,
+      );
+
+  /// GET /api/external-agents/registry/install: the running install, or the
+  /// last one this daemon ran, or null when it has run none.
+  Future<AgentInstall?> agentInstall() async {
+    final answer = _decode(
+      await _send(const Request(path: '/api/external-agents/registry/install')),
+    );
+    return answer == null
+        ? null
+        : AgentInstall.fromJson(answer as Map<String, dynamic>);
+  }
+
+  /// DELETE /api/external-agents/registry/install: ends the install that is
+  /// running.
+  Future<void> cancelAgentInstall() => _send(
+    const Request(
+      method: 'DELETE',
+      path: '/api/external-agents/registry/install',
+    ),
+  );
+
+  /// POST /api/external-agents/registry/rollback: points one agent back at the
+  /// version the install replaced.
+  Future<void> rollbackExternalAgent(String agent) => _post(
+    '/api/external-agents/registry/rollback',
+    AgentRollback(agent: agent),
+  );
+
   /// GET /api/secrets/status: which backend holds the secrets and whether it
   /// answers.
   Future<SecretsStatus> secretsStatus() =>
@@ -1523,6 +1637,120 @@ class BridgeClient {
     return FactoryItem.fromJson(body['item'] as Map<String, dynamic>);
   }
 
+  /// GET /api/factory/host-settings: the host's factory settings — how many
+  /// work items it runs at once — with the host's agent-slot limit, the lanes
+  /// actually in use and the ETag naming the stored bytes.
+  Future<FactoryHostSettingsState> factoryHostSettings() => _objectOf(
+    '/api/factory/host-settings',
+    FactoryHostSettingsState.fromJson,
+  );
+
+  /// PUT /api/factory/host-settings: writes the settings over the version
+  /// [etag] names. A stale write is refused with 412 and changes nothing, so
+  /// the caller reads again rather than overwriting a choice it has not seen.
+  Future<FactoryHostSettingsState> putFactoryHostSettings(
+    FactoryHostSettings v,
+    String etag,
+  ) async {
+    final response = await _send(
+      Request(
+        method: 'PUT',
+        path: '/api/factory/host-settings',
+        body: v,
+        headers: {if (etag.isNotEmpty) 'If-Match': etag},
+      ),
+    );
+    return FactoryHostSettingsState.fromJson(_object(response));
+  }
+
+  /// GET /api/factory/queue: the host's queue as the scheduler derives it —
+  /// how many lanes it runs, how many an item holds now, and one entry per item
+  /// the controller owns, in rank order, saying whether it holds a lane and why
+  /// it is waiting (queue spec §7.1).
+  Future<FactoryQueueStatus> factoryQueue() =>
+      _objectOf('/api/factory/queue', FactoryQueueStatus.fromJson);
+
+  // A project's backlog (queue spec §7.1): ranked work that is not a plan yet.
+  // Every by-id route names a request and the version the caller saw, so a lost
+  // answer is replayed and a stale edit is refused rather than overwriting one
+  // the person has not seen. The routes answer `{"entry": …}`, and a start
+  // answers its working draft beside the entry.
+
+  /// GET /api/factory/backlog?project=…: one project's entries in rank order.
+  Future<List<BacklogEntry>> backlog(String projectRoot) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/backlog',
+      (json) => json,
+      query: {'project': projectRoot},
+    );
+    return List.unmodifiable([
+      for (final value in (body['entries'] as List<dynamic>? ?? const []))
+        BacklogEntry.fromJson(value as Map<String, dynamic>),
+    ]);
+  }
+
+  /// POST /api/factory/backlog: adds one entry, and answers it as stored.
+  Future<BacklogEntry> createBacklogEntry(BacklogEntryCreate c) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/backlog',
+      (json) => json,
+      method: 'POST',
+      body: c,
+    );
+    return BacklogEntry.fromJson(body['entry'] as Map<String, dynamic>);
+  }
+
+  /// PUT /api/factory/backlog/{id}: one conditional edit — the fields given, a
+  /// state change between open and dropped, or a move beside a neighbour. A
+  /// stale version is refused with 409, which carries the entry as stored now.
+  Future<BacklogEntry> updateBacklogEntry(
+    String id,
+    BacklogEntryUpdate u,
+  ) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/backlog/${Uri.encodeComponent(id)}',
+      (json) => json,
+      method: 'PUT',
+      body: u,
+    );
+    return BacklogEntry.fromJson(body['entry'] as Map<String, dynamic>);
+  }
+
+  /// DELETE /api/factory/backlog/{id}: records a tombstone, over the version
+  /// [expectedVersion] names. [requestID] makes a retried delete a replay.
+  Future<void> deleteBacklogEntry(
+    String id,
+    String requestID,
+    int expectedVersion,
+  ) => _send(
+    Request(
+      method: 'DELETE',
+      path: '/api/factory/backlog/${Uri.encodeComponent(id)}',
+      body: {'requestId': requestID, 'expectedVersion': expectedVersion},
+    ),
+  );
+
+  /// POST /api/factory/backlog/{id}/start: starts one open entry, which creates
+  /// the working draft it becomes, and answers both. The draft's request id is
+  /// derived from [requestID], so a start whose answer was lost creates neither
+  /// a second draft nor a second start record.
+  Future<({BacklogEntry entry, WorkingDraft draft})> startBacklogEntry(
+    String id,
+    String requestID,
+    int expectedVersion,
+  ) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/backlog/${Uri.encodeComponent(id)}/start',
+      (json) => json,
+      method: 'POST',
+      body: {'requestId': requestID, 'expectedVersion': expectedVersion},
+    );
+    return (
+      entry: BacklogEntry.fromJson(body['entry'] as Map<String, dynamic>),
+      draft: WorkingDraft.fromJson(body['draft'] as Map<String, dynamic>),
+    );
+  }
+
   /// GET /api/factory/settings-version?projectRoot=…: the combined version a
   /// factory approval checks against, composed from the project's settings and
   /// the control session's reported defaults. It is served from the same
@@ -1866,100 +2094,51 @@ class BridgeClient {
     );
   }
 
-  // The planner (F6). A planning thread is one of the bridge's own agent
-  // sessions: its routes are `/api/planners`, and it is driven by prompts,
-  // answers and a journal read back by sequence.
+  // A planning thread's plan (plan 5). Its text, its specification and the
+  // files the person selected are frozen from the thread that wrote them, and
+  // one that cannot be carried out is refused before it is frozen.
 
-  /// POST /api/planners: start a planner in a fresh checkout of the project.
-  Future<PlannerView> createPlanner(PlannerCreateRequest request) => _objectOf(
-    '/api/planners',
-    PlannerView.fromJson,
-    method: 'POST',
-    body: request,
-  );
-
-  /// GET /api/planners/{id}: one planner as the bridge reports it.
-  Future<PlannerView> planner(String id) => _objectOf(
-    '/api/planners/${Uri.encodeComponent(id)}',
-    PlannerView.fromJson,
-  );
-
-  /// POST /api/planners/{id}/prompt: dispatch a prompt, or replay its outcome.
-  Future<PlannerTurnReply> promptPlanner(
-    String id,
-    PlannerPromptRequest request,
-  ) => _objectOf(
-    '/api/planners/${Uri.encodeComponent(id)}/prompt',
-    PlannerTurnReply.fromJson,
-    method: 'POST',
-    body: request,
-  );
-
-  /// POST /api/planners/{id}/cancel: stop the turn in flight.
-  Future<void> cancelPlanner(String id) =>
-      _post('/api/planners/${Uri.encodeComponent(id)}/cancel', null);
-
-  /// POST /api/planners/{id}/requests/{requestId}: answer one agent request.
-  /// The response is the chosen payload, passed through to the backend.
-  Future<void> answerPlanner(String id, String requestId, Object? response) =>
-      _post(
-        '/api/planners/${Uri.encodeComponent(id)}/requests/'
-        '${Uri.encodeComponent(requestId)}',
-        PlannerAnswerRequest(response: response),
-      );
-
-  /// GET /api/planners/{id}/events?after=N: the journal from [after] on.
-  Future<List<PlannerEvent>> plannerEvents(String id, {int after = 0}) async {
-    final response = await _send(
-      Request(
-        path: '/api/planners/${Uri.encodeComponent(id)}/events',
-        query: {if (after > 0) 'after': '$after'},
-      ),
-    );
-    final values = _decode(response) as List<dynamic>;
-    return List.unmodifiable([
-      for (final value in values)
-        PlannerEvent.fromJson(value as Map<String, dynamic>),
-    ]);
-  }
-
-  /// POST /api/planners/{id}/snapshots: freeze the plan, the spec and the
-  /// selected files for review.
-  Future<PlannerSnapshotReply> createPlannerSnapshot(
-    String id,
+  /// POST /api/agents/{id}/plan/snapshots: freezes the plan text and the
+  /// repository-relative paths the person selected.
+  ///
+  /// The bridge answers 201 with what it froze and every path it refused, so a
+  /// caller never has to guess whether a selection was captured.
+  Future<PlannerSnapshotReply> freezePlan(
+    String agentID,
     PlannerSnapshotRequest request,
   ) => _objectOf(
-    '/api/planners/${Uri.encodeComponent(id)}/snapshots',
+    '/api/agents/${Uri.encodeComponent(agentID)}/plan/snapshots',
     PlannerSnapshotReply.fromJson,
     method: 'POST',
     body: request,
   );
 
-  /// GET /api/planners/{id}/snapshots/{snapshotId}: one frozen snapshot, with
+  /// GET /api/agents/{id}/plan/snapshots/{snapshotId}: one frozen plan, with
   /// every blob verified against the hash it recorded.
-  Future<PlannerSnapshotView> plannerSnapshot(String id, String snapshotID) =>
+  Future<PlannerSnapshotView> planSnapshot(String agentID, String snapshotID) =>
       _objectOf(
-        '/api/planners/${Uri.encodeComponent(id)}/snapshots/'
+        '/api/agents/${Uri.encodeComponent(agentID)}/plan/snapshots/'
         '${Uri.encodeComponent(snapshotID)}',
         PlannerSnapshotView.fromJson,
       );
 
-  /// POST /api/planners/{id}/snapshots/{snapshotId}/handoff: creates a factory
-  /// draft from the capture's frozen plan, spec and files.
+  /// POST /api/agents/{id}/plan/snapshots/{snapshotId}/handoff: creates a
+  /// factory draft from the frozen plan, spec and files.
   ///
-  /// The bridge rewrites the draft's plan and spec from what the snapshot
-  /// froze and verifies every captured file against the hash it recorded, so
-  /// the evidence the person reviewed is what the draft runs on rather than
-  /// the text a sheet happens to show. A replay of the same request id answers
-  /// the item it already made, with 200 rather than 201; the answer is the
-  /// same `{"item": …}` either way.
-  Future<FactoryItem> handoffPlannerSnapshot(
-    String id,
+  /// The bridge rewrites the draft's plan and specification from what the
+  /// snapshot froze and verifies every captured file, so the evidence the
+  /// person reviewed is what the draft runs on. A plan with no files carries no
+  /// snapshot; one whose files were changed against a branch that has moved is
+  /// refused with the `plan_base_moved` code rather than failing later, and a
+  /// replay of the same request id answers the item it already made with 200
+  /// rather than 201. The answer is the same `{"item": …}` either way.
+  Future<FactoryItem> handOffPlan(
+    String agentID,
     String snapshotID,
     FactoryCreate request,
   ) async {
     final body = await _objectOf<Map<String, dynamic>>(
-      '/api/planners/${Uri.encodeComponent(id)}/snapshots/'
+      '/api/agents/${Uri.encodeComponent(agentID)}/plan/snapshots/'
       '${Uri.encodeComponent(snapshotID)}/handoff',
       (json) => json,
       method: 'POST',

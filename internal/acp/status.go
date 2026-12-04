@@ -363,6 +363,13 @@ func registerInitialize(srv *Server) {
 				"configAccess": map[string]any{},
 				// workspace/parse, /patch and /format (no session needed).
 				"workspaceFiles": map[string]any{},
+				// session/new takes an externalAgent, naming a configured
+				// [external_agents.<name>] agent whose turns the session runs.
+				// It sits here rather than in sessionCapabilities because a
+				// bridge records the keys of agentCapabilities itself
+				// (checkAgentVersion), so this is the one place an older child
+				// is told apart by.
+				"externalAgents": map[string]any{},
 				"sessionCapabilities": map[string]any{
 					"close":                 map[string]any{},
 					"list":                  map[string]any{},

@@ -30,7 +30,13 @@ const maxHookWarningChars = 500
 // handed to the background the way an ordinary foreground wait hands off a long
 // command. A failed hook is a warning and the plan continues; a refusal stops
 // the plan because every later hook may depend on the one that did not run.
-func RunSetupPlan(ctx context.Context, plan worktree.SetupPlan, reg *registry.Registry, authorizer *policy.Authorizer, jobs *JobManager) ([]string, error) {
+//
+// Each hook holds a command use of its cwd and workspace, taken through use and
+// handed to the command service, which releases it when the hook settles. That
+// note records the hook's started process, so a hook still running after its
+// owner died keeps its root refused, exactly as shell.run's commands do. A nil
+// use acquires nothing (a non-git fixture).
+func RunSetupPlan(ctx context.Context, plan worktree.SetupPlan, reg *registry.Registry, authorizer *policy.Authorizer, jobs *JobManager, use WorkspaceUseFunc) ([]string, error) {
 	if len(plan.Hooks) == 0 {
 		return nil, nil
 	}
@@ -80,6 +86,10 @@ func RunSetupPlan(ctx context.Context, plan worktree.SetupPlan, reg *registry.Re
 		}
 
 		timeout := clampTimeout(hook.TimeoutSeconds, defaultShellTimeout, maxShellTimeout)
+		uses, err := acquireCommandUses(ctx, use, facts.Dir, facts.WorkspaceRoot)
+		if err != nil {
+			return warnings, fmt.Errorf("setup hook %q: %w", command, err)
+		}
 		info, err := jobs.Launch(ctx, LaunchSpec{
 			Command:     facts.Command,
 			Dir:         facts.Dir,
@@ -88,8 +98,10 @@ func RunSetupPlan(ctx context.Context, plan worktree.SetupPlan, reg *registry.Re
 			Admit: func(admitCtx context.Context) (*policy.Admission, error) {
 				return authorizer.BeginCommand(policy.WithAuthorization(admitCtx, proof), attempt)
 			},
+			WorkspaceUses: uses,
 		})
 		if err != nil {
+			releaseWorkspaceUses(uses)
 			return warnings, fmt.Errorf("setup hook %q could not start: %w", command, err)
 		}
 		res, err := jobs.WaitForeground(ctx, info.ID, timeout)
@@ -181,7 +193,7 @@ func (t *toolSet) runSetupHooks(ctx context.Context, dir string, plan worktree.S
 		return []string{"setup hooks: " + err.Error()}
 	}
 	defer release()
-	warnings, err := RunSetupPlan(ctx, plan, t.registry, t.setupAuthorizer, t.jobManager)
+	warnings, err := RunSetupPlan(ctx, plan, t.registry, t.setupAuthorizer, t.jobManager, t.workspaceUse)
 	if err != nil {
 		warnings = append(warnings, "setup hooks: "+err.Error())
 	}

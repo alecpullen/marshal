@@ -4,6 +4,7 @@ import '../client/contract.g.dart';
 import 'dag_model.dart';
 import 'nav_model.dart' show projectName;
 import 'overview_model.dart' show HostCapacity, SpendSummary;
+import 'queue_model.dart' show QueueRow;
 import 'rack_model.dart';
 import 'thread_ref.dart';
 import 'work_item_model.dart';
@@ -38,6 +39,110 @@ class FloorOrderSummary {
   final FloorDag dag;
 }
 
+/// One lane of the host's queue as the rack draws it (queue spec §8): the
+/// order holding it, or nothing.
+@immutable
+class FloorLaneSlot {
+  const FloorLaneSlot({
+    required this.number,
+    required this.host,
+    this.itemID,
+    this.title,
+    this.status = ThreadStatus.idle,
+  });
+
+  /// The lane's 1-based number, as the host counts them.
+  final int number;
+
+  /// The host whose queue runs these lanes, or empty before one is known.
+  final String host;
+
+  /// The order holding the lane, or null when the lane is empty.
+  final String? itemID;
+
+  /// That order's title.
+  final String? title;
+
+  /// Running while an order holds the lane; idle while it is empty.
+  final ThreadStatus status;
+
+  /// Whether an order holds this lane.
+  bool get filled => itemID != null;
+}
+
+/// One waiting order in the Floor's queue view: where it ranks, and why it
+/// waits in words — "Waiting for a lane", "Waiting for *title*", "Not
+/// alongside *title*", "Waiting for CI", "Waiting for you".
+///
+/// The words live here rather than in `QueueModel` (which keeps the
+/// scheduler's own reason) because they are the screen's reading of it.
+@immutable
+class FloorQueueRow {
+  const FloorQueueRow({
+    required this.itemID,
+    required this.code,
+    required this.title,
+    required this.rank,
+    required this.reason,
+    required this.status,
+  });
+
+  final String itemID;
+
+  /// The order's short code, as a card shows it.
+  final String code;
+
+  final String title;
+
+  /// Its 1-based place in the waiting list, which is what the ranked list
+  /// shows.
+  final int rank;
+
+  /// Why it waits, in words.
+  final String reason;
+
+  final ThreadStatus status;
+}
+
+/// One node of the queue's order graph: an order queued or running now.
+@immutable
+class FloorQueueNode {
+  const FloorQueueNode({
+    required this.itemID,
+    required this.code,
+    required this.title,
+    required this.status,
+    required this.layer,
+    required this.index,
+    required this.workerLabel,
+    required this.metricLabel,
+  });
+
+  final String itemID;
+  final String code;
+  final String title;
+  final ThreadStatus status;
+  final int layer;
+  final int index;
+  final String workerLabel;
+  final String metricLabel;
+}
+
+/// One edge between two orders (queue spec §5.1): a need, or two orders that
+/// may not run alongside each other.
+@immutable
+class FloorQueueEdge {
+  const FloorQueueEdge({
+    required this.from,
+    required this.to,
+    required this.notAlongside,
+  });
+
+  final String from;
+  final String to;
+  final bool notAlongside;
+}
+
 /// Complete immutable projection for the Factory Floor screen.
 @immutable
 class FloorModel {
@@ -47,6 +152,12 @@ class FloorModel {
     required this.selectedOrder,
     required this.selectedNode,
     required this.rack,
+    required this.lanes,
+    required this.held,
+    required this.queueHost,
+    required this.queue,
+    required this.queueNodes,
+    required this.queueEdges,
     required this.hosts,
     required this.projects,
     required this.projectFilter,
@@ -60,6 +171,25 @@ class FloorModel {
   final FloorOrderSummary? selectedOrder;
   final FloorDagNode? selectedNode;
   final List<RackSlot> rack;
+
+  /// One slot per lane the host runs, filled or empty, in lane order.
+  final List<FloorLaneSlot> lanes;
+
+  /// How many lanes an order holds now.
+  final int held;
+
+  /// The host whose queue this is, or null before one has been read.
+  final String? queueHost;
+
+  /// Every waiting order, in rank order, with its reason in words.
+  final List<FloorQueueRow> queue;
+
+  /// The queued and running orders, layered by what they need.
+  final List<FloorQueueNode> queueNodes;
+
+  /// The edges between those orders.
+  final List<FloorQueueEdge> queueEdges;
+
   final List<HostCapacity> hosts;
   final List<String> projects;
   final String? projectFilter;
@@ -68,14 +198,23 @@ class FloorModel {
   final SpendSummary? spend;
 }
 
-/// Projects active factory items, independent agents, host capacities, and
-/// selection state into a [FloorModel].
+/// Projects active factory items, independent agents, host capacities,
+/// selection state and the host's queue into a [FloorModel].
+///
+/// [queueRows] are the queue's own rows in rank order (`QueueModel.rows`), and
+/// [lanes] and [held] its lane count and how many an order holds now. Every
+/// one is optional, so a host that has not been read has no lanes and nothing
+/// waiting, and the Floor says so rather than claiming an empty queue.
 FloorModel buildFloorModel({
   required List<({String host, FactoryItem item})> items,
   required List<ThreadRef> independentAgents,
   required List<HostCapacity> hosts,
   required int needsYouCount,
   required int readyPullCount,
+  List<QueueRow> queueRows = const [],
+  int lanes = 0,
+  int held = 0,
+  String? queueHost,
   SpendSummary? spend,
   String? projectFilter,
   String? selectedItemId,
@@ -123,6 +262,11 @@ FloorModel buildFloorModel({
 
   final selectedOrder = _resolveSelectedOrder(allOrders, selectedItemId);
   final selectedNode = _resolveSelectedNode(selectedOrder, selectedNodeId);
+  final queueProjection = _projectQueue(
+    queueRows,
+    lanes: lanes,
+    host: queueHost,
+  );
 
   return FloorModel(
     byStage: byStage,
@@ -133,6 +277,12 @@ FloorModel buildFloorModel({
       items: activeItems,
       independentAgents: independentAgents,
     ),
+    lanes: queueProjection.lanes,
+    held: held,
+    queueHost: queueHost,
+    queue: queueProjection.waiting,
+    queueNodes: queueProjection.nodes,
+    queueEdges: queueProjection.edges,
     hosts: List<HostCapacity>.unmodifiable(hosts),
     projects: List<String>.unmodifiable(projects),
     projectFilter: activeFilter,
@@ -140,6 +290,195 @@ FloorModel buildFloorModel({
     readyPullCount: readyPullCount,
     spend: spend,
   );
+}
+
+/// What the Floor's queue view draws: the rack's lanes, the waiting orders
+/// with their reasons in words, and the edges between the queued and running
+/// orders.
+typedef _QueueProjection = ({
+  List<FloorLaneSlot> lanes,
+  List<FloorQueueRow> waiting,
+  List<FloorQueueNode> nodes,
+  List<FloorQueueEdge> edges,
+});
+
+_QueueProjection _projectQueue(
+  List<QueueRow> rows, {
+  required int lanes,
+  required String? host,
+}) {
+  final titleOf = <String, String>{
+    for (final row in rows) row.itemID: row.title,
+  };
+  String title(String id) {
+    final name = titleOf[id]?.trim() ?? '';
+    if (name.isNotEmpty) return name;
+    return id.trim().isEmpty ? 'an order' : id;
+  }
+
+  // One slot per lane: filled by the orders holding one, in rank order, and
+  // empty after them. [held] is the queue's own count; the rows say which.
+  final holding = [
+    for (final row in rows)
+      if (row.lane) row,
+  ];
+  final laneSlots = <FloorLaneSlot>[
+    for (var i = 0; i < lanes; i++)
+      if (i < holding.length)
+        FloorLaneSlot(
+          number: i + 1,
+          host: host ?? '',
+          itemID: holding[i].itemID,
+          title: holding[i].title,
+          status: ThreadStatus.running,
+        )
+      else
+        FloorLaneSlot(number: i + 1, host: host ?? ''),
+  ];
+
+  final waitingRows = [
+    for (final row in rows)
+      if ((row.waiting ?? '').trim().isNotEmpty) row,
+  ];
+  final waiting = <FloorQueueRow>[
+    for (final (index, row) in waitingRows.indexed)
+      FloorQueueRow(
+        itemID: row.itemID,
+        code: _orderCode(row.itemID),
+        title: row.title,
+        rank: index + 1,
+        reason: _queueReason(row, title),
+        status: row.lane ? ThreadStatus.running : ThreadStatus.idle,
+      ),
+  ];
+
+  // The nodes are the orders the scheduler is working on now: the ones
+  // holding a lane and the ones waiting for one.
+  final shown = [
+    for (final row in rows)
+      if (row.lane || (row.waiting ?? '').trim().isNotEmpty) row,
+  ];
+  final inGraph = {for (final row in shown) row.itemID};
+  final layers = _queueLayers(shown, inGraph);
+  final layerCounts = <int, int>{};
+  final nodes = <FloorQueueNode>[];
+  final laneOf = <String, int>{
+    for (final (index, row) in holding.indexed) row.itemID: index + 1,
+  };
+  for (final row in shown) {
+    final layer = layers[row.itemID] ?? 0;
+    final index = layerCounts[layer] ?? 0;
+    layerCounts[layer] = index + 1;
+    nodes.add(
+      FloorQueueNode(
+        itemID: row.itemID,
+        code: _orderCode(row.itemID),
+        title: row.title,
+        status: row.lane ? ThreadStatus.running : ThreadStatus.idle,
+        layer: layer,
+        index: index,
+        workerLabel: row.lane ? 'lane ${laneOf[row.itemID]}' : 'waiting',
+        metricLabel: '',
+      ),
+    );
+  }
+
+  final edges = <FloorQueueEdge>[];
+  final seen = <String>{};
+  for (final row in shown) {
+    for (final need in row.needs) {
+      if (!inGraph.contains(need)) continue;
+      // The order it needs comes first, so the conduit runs need -> order.
+      if (seen.add('need:$need>${row.itemID}')) {
+        edges.add(
+          FloorQueueEdge(from: need, to: row.itemID, notAlongside: false),
+        );
+      }
+    }
+  }
+  for (final row in shown) {
+    for (final other in row.notAlongside) {
+      if (!inGraph.contains(other)) continue;
+      // A not-alongside pair has no direction: draw it once, from the earlier
+      // of the two in queue order, so it is one conduit and not two.
+      final (
+        from,
+        to,
+      ) = _queueOrderOf(shown, row.itemID) <= _queueOrderOf(shown, other)
+          ? (row.itemID, other)
+          : (other, row.itemID);
+      if (seen.add('alongside:$from>$to')) {
+        edges.add(FloorQueueEdge(from: from, to: to, notAlongside: true));
+      }
+    }
+  }
+
+  return (
+    lanes: List<FloorLaneSlot>.unmodifiable(laneSlots),
+    waiting: List<FloorQueueRow>.unmodifiable(waiting),
+    nodes: List<FloorQueueNode>.unmodifiable(nodes),
+    edges: List<FloorQueueEdge>.unmodifiable(edges),
+  );
+}
+
+int _queueOrderOf(List<QueueRow> rows, String itemID) {
+  for (final (index, row) in rows.indexed) {
+    if (row.itemID == itemID) return index;
+  }
+  return rows.length;
+}
+
+/// Why a waiting order waits, in words: "Waiting for a lane", "Waiting for
+/// *title*", "Not alongside *title*", "Waiting for CI", "Waiting for you".
+///
+/// A reason a newer bridge sent is shown as it names it rather than hidden.
+String _queueReason(QueueRow row, String Function(String) title) {
+  final names = [for (final id in row.on) title(id)];
+  return switch ((row.waiting ?? '').trim()) {
+    'lane' => 'Waiting for a lane',
+    'need' =>
+      names.isEmpty ? 'Waiting for a need' : 'Waiting for ${names.join(', ')}',
+    'not_alongside' =>
+      names.isEmpty
+          ? 'Not alongside another order'
+          : 'Not alongside ${names.join(', ')}',
+    'ci' => 'Waiting for CI',
+    'person' => 'Waiting for you',
+    final other when other.isNotEmpty =>
+      'Waiting for ${other.replaceAll('_', ' ')}',
+    _ => 'Waiting',
+  };
+}
+
+/// The dependency layer of each order: one past the deepest thing it needs.
+///
+/// It walks the needs of the orders that are in the graph and nothing else, so
+/// a need outside it does not move anything. A cycle — which the bridge
+/// refuses — cannot spin here: an order already being walked counts as layer
+/// zero for that walk.
+Map<String, int> _queueLayers(List<QueueRow> rows, Set<String> inGraph) {
+  final byID = {for (final row in rows) row.itemID: row};
+  final memo = <String, int>{};
+  int layerOf(String id, Set<String> visiting) {
+    final known = memo[id];
+    if (known != null) return known;
+    final row = byID[id];
+    if (row == null || !visiting.add(id)) return 0;
+    var deepest = 0;
+    for (final need in row.needs) {
+      if (!inGraph.contains(need)) continue;
+      final needLayer = layerOf(need, visiting) + 1;
+      if (needLayer > deepest) deepest = needLayer;
+    }
+    visiting.remove(id);
+    memo[id] = deepest;
+    return deepest;
+  }
+
+  for (final row in rows) {
+    layerOf(row.itemID, <String>{});
+  }
+  return memo;
 }
 
 FloorOrderSummary _summarize(String host, FactoryItem item) {

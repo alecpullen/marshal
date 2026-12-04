@@ -16,10 +16,21 @@ A planner URL from a fresh browser, colliding IDs, simultaneous edits, an unknow
 
 ## Task 1: Make work discoverable and reopenable by type
 
-- [x] Add a fresh-window case in `app/test/ui/shell_test.dart` where GET by planner ID succeeds, fleet agent/session lists exclude the planner and the initiating window is gone. Assert the planning screen, its journal and a working next action. Repeat with a plan run, a closed session, and an offline owner.
-- [x] Expose a bounded project-scoped planner list from `web/bridge/planner_store.go` and `planner_service.go`. Extend `contract/planner.go` in the bridge. Return IDs, state, last update and project. Page from a stable cursor. Reuse the existing planner detail and event routes for content. Include planners and runs in recent work.
-- [x] Extend `app/lib/src/model/place.dart`, `app/lib/src/ui/shell/shell.dart` and `app/lib/main.dart` with typed destinations. Read the owner on a cold open; distinguish missing, inaccessible and still loading. Resolve a legacy untyped link only when unambiguous. Preserve browser Back and reload. The initial planner lookup fix can ship before the durable IDs.
-- [x] Run `scripts/test.sh full ./web/bridge -run Planner` and `cd app && flutter test test/model/place_test.dart test/ui/shell_test.dart test/ui/factory/planning_test.dart`. Commit.
+> **Amended on merge with `main`.** The planner subsystem was removed upstream in
+> `be09ef74` ("external-agents plan 5: task 8 — the planner is removed"), which
+> deleted `web/bridge/planner_service.go` and its store, types and routes
+> (`/api/planners`), the app's planning model and screen, and `contract/planner.go`.
+> Cross-device discovery survives as **runs only**: a plan run is an agent's own
+> session, so main's existing `GET /api/runs` (its run digests) is the listing
+> surface and the typed `/run/<id>` place is the destination. No second list route
+> and no `PlannerList` contract type were kept, and `TestNothingNamesThePlanner`
+> holds the removal. The two bullets below that named the planner are struck
+> through rather than ticked: what they described no longer exists.
+
+- [x] Add a fresh-window case in `app/test/ui/shell_test.dart` where a plan run is opened on a device whose fleet lists never carried it and the initiating window is gone. Assert the run screen, its digest and a working next action. Repeat with a closed session and an offline owner. (The planner half of this case went with the planner.)
+- [x] ~~Expose a bounded project-scoped planner list from `web/bridge/planner_store.go` and `planner_service.go`… Include planners and runs in recent work.~~ **Superseded:** the planner list was dropped with the planner; recent work is what `GET /api/runs` already reports, newest first, and the run's own routes (`GET /api/runs/{agentId}`) carry its content. No keyset-cursored second list was kept, because duplicating `/api/runs` was worse than reusing it.
+- [x] Extend `app/lib/src/model/place.dart`, `app/lib/src/ui/shell/shell.dart` and `app/lib/main.dart` with typed destinations. Read the owner on a cold open; distinguish missing, inaccessible and still loading. Resolve a legacy untyped link only when unambiguous. Preserve browser Back and reload. (`PlaceKind.run`, `/run/<id>`, `/run/<host>/<id>` and `place_host.dart`'s owner read remain; `PlaceKind.planner` and its branches are gone.)
+- [x] Run `scripts/test.sh full ./web/bridge` (including `TestNothingNamesThePlanner`) and `cd app && flutter test test/model/place_test.dart test/ui/shell_test.dart`. Commit.
 
 ## Task 2: Keep work context across devices
 

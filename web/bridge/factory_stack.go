@@ -1,0 +1,371 @@
+package bridge
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+
+	"marshal/web/bridge/contract"
+)
+
+// FactoryStack and FactoryStackNeed are contract.FactoryStack and
+// contract.FactoryStackNeed: the base a stacked item starts on is a wire type,
+// because Studio draws it.
+type (
+	FactoryStack     = contract.FactoryStack
+	FactoryStackNeed = contract.FactoryStackNeed
+)
+
+// A stacked item is built on the ready work of the items it needs (queue spec
+// §4.2). Its base is fixed once, before it starts, and journalled on the item
+// as a FactoryStack: which heads made it, which branch its delivery pull request
+// merges into, and what kind of base it is. Everything later — the spawn's
+// checkout, the pull request's base, and the review's own diff — reads that
+// record instead of re-deriving it, so a need that moves afterwards cannot move
+// the base the item already started on.
+
+// The stack's kinds: what its base was made from.
+const (
+	// factoryStackNeed is one unmerged need's ready head, and its branch is the
+	// base the item's delivery pull request merges into.
+	factoryStackNeed = "need"
+	// factoryStackIntegration is a merge commit of several unmerged needs'
+	// heads, on a branch of the item's own.
+	factoryStackIntegration = "integration"
+	// factoryStackTarget is the target branch itself, because every need the
+	// item waits for has already merged into it.
+	factoryStackTarget = "target"
+)
+
+// The stack's states. A stack is journalled waiting when it is planned and
+// stacked once the base commit exists; restacking belongs to the restack step
+// (spec §4.3), which reopens a stacked item's base.
+const (
+	factoryStackWaiting = "waiting"
+	factoryStackStacked = "stacked"
+	// factoryStackRestacking is a stacked item whose base a need moved: the
+	// restack is due at the item's next boundary, and every step between the
+	// decision and the effect — the draft of a ready pull request, the resume of
+	// a parked implementer — carries the state so the step after it is the
+	// restack itself (spec §4.3).
+	factoryStackRestacking = "restacking"
+)
+
+// factoryPRBase is the branch the item's delivery pull request merges into: the
+// branch its stack was made on, or the target branch for an item that needs
+// nothing (spec §4.2, decision 7). A legacy item has no stack, so its base is
+// the target branch and its behaviour is exactly what it was.
+func factoryPRBase(i FactoryItem) string {
+	if i.Stack != nil && i.Stack.BaseBranch != "" {
+		return i.Stack.BaseBranch
+	}
+	return factoryTargetBranch(i)
+}
+
+// factoryIntegrationBranch is the branch several needs are merged on for one
+// item. It is a branch of the item's own rather than a need's, because the base
+// must not move when a need does: a restack makes a new one (spec §4.3).
+//
+// It sits beside the item's branch, never beneath it: refs/heads/marshal/
+// factory/<id> cannot coexist with a branch under that name, so a base named
+// marshal/factory/<id>/base would stop the item from ever pushing its own
+// branch. The base's own namespace keeps the two independent.
+func factoryIntegrationBranch(itemID string) string { return "marshal/factory-base/" + itemID }
+
+// factoryNeedMerged reports whether a need is satisfied by a merge: its
+// delivery pull request has merged. The rule is the one factoryNeedStateOf
+// reads, kept here so a stack and the needs gate cannot disagree.
+func factoryNeedMerged(need FactoryItem) bool {
+	return len(need.PRs) > 0 && need.PRs[len(need.PRs)-1].State == "merged"
+}
+
+// factoryNeedHead is the head a need's ready work stands on: the published head
+// of its delivery pull request, or the head of its last round.
+func factoryNeedHead(need FactoryItem) string {
+	if len(need.PRs) > 0 && need.PRs[len(need.PRs)-1].HeadSHA != "" {
+		return need.PRs[len(need.PRs)-1].HeadSHA
+	}
+	if len(need.Rounds) > 0 {
+		return need.Rounds[len(need.Rounds)-1].HeadSHA
+	}
+	return ""
+}
+
+// factoryNeedBranch is the branch a need's work is published on: the branch its
+// delivery pull request stands behind.
+func factoryNeedBranch(need FactoryItem) string {
+	if need.Branch != "" {
+		return need.Branch
+	}
+	return "marshal/factory/" + need.ID
+}
+
+// factoryStackPlan answers the base a queued item is about to start on, and the
+// heads an integration merge needs, in rank order (spec §4.2, decision 9):
+//
+//   - one unmerged need: that need's ready head, based on the need's branch;
+//   - several unmerged needs: their heads, merged on the item's integration
+//     branch;
+//   - every need merged: the target branch's head, as an item with no needs has.
+//
+// The view is the journal as the caller reads it under the store's lock, so a
+// plan cannot be made against needs that are about to change. A need that is
+// missing or not yet met is an error rather than a plan: the scheduler gates a
+// dependent on its needs before it asks for one.
+func factoryStackPlan(view factoryItemView, i FactoryItem) (FactoryStack, []string, error) {
+	stack := FactoryStack{BaseBranch: factoryTargetBranch(i), Kind: factoryStackTarget, State: factoryStackWaiting, Needs: []FactoryStackNeed{}}
+	if len(i.Needs) == 0 {
+		return stack, nil, nil
+	}
+	needs := make([]FactoryItem, 0, len(i.Needs))
+	for _, id := range i.Needs {
+		need, ok := factoryEdgeTarget(view, id)
+		if !ok {
+			return FactoryStack{}, nil, fmt.Errorf("%w: need %s is not in this factory", ErrFactoryConflict, id)
+		}
+		if factoryNeedStateOf(need, ok) != factoryNeedMet {
+			return FactoryStack{}, nil, fmt.Errorf("%w: need %s is not met", ErrFactoryConflict, id)
+		}
+		needs = append(needs, need)
+	}
+	// The heads are merged in rank order, which is the order the person reads
+	// the queue in: a merge commit's parents then say which need came first.
+	sort.SliceStable(needs, func(a, b int) bool { return factoryRankLess(needs[a], needs[b]) })
+	var heads []string
+	unmerged := make([]FactoryItem, 0, len(needs))
+	for _, need := range needs {
+		entry := FactoryStackNeed{ItemID: need.ID, Merged: factoryNeedMerged(need)}
+		if !entry.Merged {
+			entry.HeadSHA = factoryNeedHead(need)
+			if entry.HeadSHA == "" {
+				return FactoryStack{}, nil, fmt.Errorf("%w: need %s has no published head", ErrFactoryConflict, need.ID)
+			}
+			heads = append(heads, entry.HeadSHA)
+			unmerged = append(unmerged, need)
+		}
+		stack.Needs = append(stack.Needs, entry)
+	}
+	// A merged need contributes the target branch's head, because its work is
+	// only there: it leaves no commit of its own for the other needs to be
+	// merged onto (spec §4.3). So as soon as one need has merged and another has
+	// not, the base is an integration of the unmerged heads on the target's —
+	// MakeIntegrationBase puts the target head underneath them — and the stack's
+	// recorded needs carry the contribution as Merged. A single unmerged need's
+	// own branch is the base only while nothing else has merged.
+	merged := len(needs) - len(unmerged)
+	switch {
+	case len(unmerged) == 0:
+		stack.Kind, stack.BaseBranch = factoryStackTarget, factoryTargetBranch(i)
+	case merged > 0:
+		stack.Kind, stack.BaseBranch = factoryStackIntegration, factoryIntegrationBranch(i.ID)
+	case len(unmerged) == 1:
+		stack.Kind, stack.BaseBranch = factoryStackNeed, factoryNeedBranch(unmerged[0])
+	default:
+		stack.Kind, stack.BaseBranch = factoryStackIntegration, factoryIntegrationBranch(i.ID)
+	}
+	return stack, heads, nil
+}
+
+// factoryStackHasMerged reports whether a need the stack was made from has
+// merged since: its work is then only in the target branch, which the base has
+// to include (spec §4.3).
+func factoryStackHasMerged(stack FactoryStack) bool {
+	for _, need := range stack.Needs {
+		if need.Merged {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryStackHeads answers the heads a stack's base was made from, in the order
+// the plan recorded them: the unmerged needs' heads. It is what an integration
+// merge replays, and a merged need has none.
+func factoryStackHeads(stack FactoryStack) []string {
+	heads := make([]string, 0, len(stack.Needs))
+	for _, need := range stack.Needs {
+		if !need.Merged && need.HeadSHA != "" {
+			heads = append(heads, need.HeadSHA)
+		}
+	}
+	return heads
+}
+
+// factoryStackNeedOf names the need a head belongs to, for a message meant for
+// a person. A head the stack does not record is named by its own short form, so
+// a conflict is never reported anonymously.
+func factoryStackNeedOf(stack FactoryStack, head string) string {
+	for _, need := range stack.Needs {
+		if need.HeadSHA == head {
+			return need.ItemID
+		}
+	}
+	return factorySeedShortSHA(head)
+}
+
+// factoryStackConflictReason says, in words meant for a person, which two needs
+// could not be merged into one base and what they can do about it. The need ids
+// are in the text: they are the names `drop_need` takes.
+func factoryStackConflictReason(stack FactoryStack, conflict []string) string {
+	names := make([]string, 0, len(conflict))
+	for _, head := range conflict {
+		names = append(names, factoryStackNeedOf(stack, head))
+	}
+	return fmt.Sprintf("needs %s cannot be merged into one base on %s; drop one of them or stop this item to go on", strings.Join(names, " and "), stack.BaseBranch)
+}
+
+// factoryRestackNeeded reports whether a stacked item's base has been overtaken
+// by its needs, so the item must be rebased onto a new one (spec §4.3): a need's
+// current head differs from the head its base was made from, or a need has
+// merged since. merged, when the caller gives one, records which needs were
+// found merged, so the caller journals what it saw instead of reading it again.
+//
+// A forge saying the delivery pull request conflicts with its base is the third
+// trigger, and it is the caller's to read: it is an observation, not a fact of
+// the journal, and factoryRestackDue adds it.
+func factoryRestackNeeded(view factoryItemView, i FactoryItem, observedBase string, merged map[string]bool) bool {
+	if i.Stack == nil {
+		return false
+	}
+	for _, need := range i.Stack.Needs {
+		if need.Merged {
+			// A need that was already on the target branch when the base was
+			// made contributes nothing of its own; it cannot have moved.
+			continue
+		}
+		current, ok := factoryEdgeTarget(view, need.ItemID)
+		if !ok {
+			// A deleted need is the needs gate's question, never a restack.
+			continue
+		}
+		if factoryNeedMerged(current) {
+			if merged != nil {
+				merged[need.ItemID] = true
+			}
+			return true
+		}
+		if head := factoryNeedHead(current); head != "" && head != need.HeadSHA {
+			return true
+		}
+	}
+	if view != nil {
+		return false
+	}
+	// A caller with no view (a command applied to one item alone) still knows
+	// what the stack recorded: the forge's own report of the base moving away
+	// from the base commit is the same evidence a need's head gives.
+	return observedBase != "" && i.BaseSHA != "" && observedBase != i.BaseSHA
+}
+
+// factoryRestackDue reports whether the item's next boundary is a restack: a
+// restack the journal already owes (the stack says so, and the draft or the
+// resume in between carried that state), or a base its needs have moved under
+// it. The forge's word that the pull request conflicts with its base counts too,
+// because a stacked item never merges its base: it rebases onto it (spec §4.3).
+func factoryRestackDue(view factoryItemView, i FactoryItem, o FactoryObservation) bool {
+	if i.Stack == nil {
+		return false
+	}
+	if i.Stack.State == factoryStackRestacking {
+		return true
+	}
+	if i.Stack.State != factoryStackStacked || o.PR == nil || o.PR.State != "open" {
+		return false
+	}
+	if o.PR.Mergeable == "conflicting" {
+		return true
+	}
+	// The journal is the evidence, not the forge. A forge reports a pull
+	// request's base as the branch stood when it was opened and never moves it
+	// (factoryRoundPRBase), so waiting for the observed base SHA to differ would
+	// never restack a dependent whose need took a repair round: the stack's own
+	// record of each need's head is what says the need moved, and a need that
+	// merged since is the same news (spec §4.3).
+	return factoryRestackNeeded(view, i, o.PR.BaseSHA, nil)
+}
+
+// factoryRestackConflictReason says, in words meant for the implementer that
+// resolves it, the base a rebase could not be applied onto and the paths that
+// conflicted. The full base is named because the turn rebases onto it.
+func factoryRestackConflictReason(base string, paths []string) string {
+	return fmt.Sprintf("rebasing onto %s conflicts in %s", base, strings.Join(paths, ", "))
+}
+
+// factoryStackExplainsBase reports whether a base a forge reports for a stacked
+// item's delivery pull request is one the item's own journal explains: the base
+// it stands on, a head the stack records for a need, the base one of its rounds
+// stood on, or the base a restack the journal records moved it from (spec §4.3).
+//
+// A forge reports a pull request's base as the branch stood when the pull
+// request was opened and never moves it (factoryRoundPRBase), so after a restack
+// the base it names is the one the journal itself moved the item off. That is
+// not a change outside factory ownership, and a stacked item must not be
+// conflicted for it.
+func factoryStackExplainsBase(i FactoryItem, observed string) bool {
+	if i.Stack == nil || observed == "" {
+		return false
+	}
+	if observed == i.BaseSHA {
+		return true
+	}
+	for _, need := range i.Stack.Needs {
+		if need.HeadSHA != "" && need.HeadSHA == observed {
+			return true
+		}
+	}
+	for _, r := range i.Rounds {
+		if r.BaseSHA != "" && r.BaseSHA == observed {
+			return true
+		}
+	}
+	for _, e := range i.Effects {
+		if e.Kind == "restack" && e.Status == "completed" && e.ExpectedBase != "" && e.ExpectedBase == observed {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryPRBaseSeen reports whether a forge's report of the base a delivery
+// pull request stands on is one the item can be read against: the base the
+// round's pull request records, or one its own stack explains (spec §4.3). Only
+// a stacked item has the second answer; a legacy item is read exactly as it was.
+func factoryPRBaseSeen(i FactoryItem, r FactoryRound, observed string) bool {
+	return observed == factoryRoundPRBase(i, r) || factoryStackExplainsBase(i, observed)
+}
+
+// factoryReadyBaseSeen reports whether the base a forge reports for a delivery
+// pull request is the one the ready step expects, or one the item's own stack
+// explains (spec §4.3). A restacked item's pull request keeps naming the base it
+// was opened on, because a forge never moves it, so the ready step must read
+// that base as its own history rather than as a revision somebody else made.
+func factoryReadyBaseSeen(i FactoryItem, observed, expected string) bool {
+	return observed == expected || factoryStackExplainsBase(i, observed)
+}
+
+// stackQueued journals and dispatches the `stack` effect that fixes a queued
+// item's base before anything runs on it (spec §4.2). The plan is journalled
+// waiting with the effect, so the effect makes exactly the base the journal
+// names and nothing else can move it; the outcome marks it stacked and records
+// the commit.
+func (c *FactoryController) stackQueued(ctx context.Context, i FactoryItem, view factoryItemView) error {
+	stack, _, err := factoryStackPlan(view, i)
+	if err != nil {
+		return err
+	}
+	now := c.now()
+	next := factoryCopy(i)
+	e := factoryNext(&next, "stack", "", 0, now)
+	stack.State = factoryStackWaiting
+	next.Stack = &stack
+	saved, err := c.internalUpdate(i, "stack", func(dst *FactoryItem) error {
+		*dst = next
+		dst.Version = i.Version
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return c.dispatchIfLaneFree(ctx, saved, *e)
+}

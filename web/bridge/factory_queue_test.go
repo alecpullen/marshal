@@ -1,0 +1,768 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math/rand"
+	"sync"
+	"testing"
+	"time"
+)
+
+// TestFactoryRankBetweenSortsBetween holds the rank function to the promise the
+// queue rests on: whatever it answers sits strictly between the ranks it was
+// given, and it can always answer one more.
+func TestFactoryRankBetweenSortsBetween(t *testing.T) {
+	// An empty queue: a first rank, with room on both sides of it.
+	first := factoryRankBetween("", "")
+	if first == "" {
+		t.Fatal("the open pair answered no rank")
+	}
+	if below := factoryRankBetween("", first); !(below < first) {
+		t.Fatalf("%q was not answered below the first rank %q", below, first)
+	}
+	if above := factoryRankBetween(first, ""); !(above > first) {
+		t.Fatalf("%q was not answered above the first rank %q", above, first)
+	}
+	for n := 0; n < 1000; n++ {
+		ranks := []string{factoryRankBetween("", "")}
+		for m := 0; m < 20; m++ {
+			// Every rank the function answers is usable as either end later.
+			low := factoryRankBetween("", ranks[0])
+			if !(low < ranks[0]) {
+				t.Fatalf("below the open low end: %q is not below %q", low, ranks[0])
+			}
+			high := factoryRankBetween(ranks[len(ranks)-1], "")
+			if !(high > ranks[len(ranks)-1]) {
+				t.Fatalf("above the open high end: %q is not above %q", high, ranks[len(ranks)-1])
+			}
+			ranks = append(append([]string{low}, ranks...), high)
+		}
+	}
+
+	// Ten thousand insertions at one spot: the item goes just above the spot's
+	// lower end, so each rank must be above the last one and below the upper end.
+	lo, hi := "a", "b"
+	for n := 0; n < 10000; n++ {
+		next := factoryRankBetween(lo, hi)
+		if !(lo < next && next < hi) {
+			t.Fatalf("insertion %d: %q is not between %q and %q", n, next, lo, hi)
+		}
+		lo = next
+	}
+
+	// Random pairs, taken from a queue this function built, so every pair is a
+	// pair a real move could ask for.
+	rng := rand.New(rand.NewSource(7))
+	ranks := []string{factoryRankBetween("", "")}
+	for n := 0; n < 500; n++ {
+		at := rng.Intn(len(ranks) + 1)
+		before, after := "", ""
+		if at > 0 {
+			before = ranks[at-1]
+		}
+		if at < len(ranks) {
+			after = ranks[at]
+		}
+		answer := factoryRankBetween(before, after)
+		if answer == "" || answer <= before || (after != "" && answer >= after) {
+			t.Fatalf("between %q and %q answered %q", before, after, answer)
+		}
+		ranks = append(ranks, "")
+		copy(ranks[at+1:], ranks[at:])
+		ranks[at] = answer
+	}
+	for n := 1; n < len(ranks); n++ {
+		if ranks[n-1] >= ranks[n] {
+			t.Fatalf("the queue this built is out of order at %d: %q then %q", n, ranks[n-1], ranks[n])
+		}
+	}
+}
+
+// TestFactoryRankBetweenNeverEqualsANeighbour proves the answer is strictly
+// between and not one of the ranks it was asked about, for both open ends, an
+// adjacent pair, and a pair whose common prefix is the whole lower rank.
+func TestFactoryRankBetweenNeverEqualsANeighbour(t *testing.T) {
+	first := factoryRankBetween("", "")
+	pairs := [][2]string{
+		{"", ""},
+		{"", first},
+		{first, ""},
+		{"a", "b"},
+		{"0", "1"},
+		{"a", "ai"},
+		{"az", "b"},
+		{"z", ""},
+		{"", "1"},
+	}
+	// Pairs grown in opposite directions from the first rank, so the alphabet's
+	// edges are reached on both sides.
+	before, after := first, first
+	for n := 0; n < 12; n++ {
+		before = factoryRankBetween("", before)
+		after = factoryRankBetween(after, "")
+		pairs = append(pairs, [2]string{before, after})
+	}
+	for _, pair := range pairs {
+		before, after := pair[0], pair[1]
+		answer := factoryRankBetween(before, after)
+		if answer == "" {
+			t.Fatalf("between %q and %q answered nothing", before, after)
+		}
+		if before != "" && answer == before {
+			t.Fatalf("between %q and %q answered its lower neighbour", before, after)
+		}
+		if after != "" && answer == after {
+			t.Fatalf("between %q and %q answered its upper neighbour", before, after)
+		}
+		// No rank this writes ends in the alphabet's smallest digit, which is
+		// what leaves room between it and its own prefix next time.
+		if answer[len(answer)-1] == factoryRankDigits[0] {
+			t.Fatalf("between %q and %q answered %q, which ends in the smallest digit", before, after, answer)
+		}
+	}
+}
+
+// queueDraft creates a draft whose request identity is its own, so several
+// drafts can be created in one journal.
+func queueDraft(t *testing.T, s *FactoryStore, name string, now time.Time) FactoryItem {
+	t.Helper()
+	req := factoryReq()
+	req.RequestID = "create-" + name
+	req.Title = name
+	draft, err := s.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return draft
+}
+
+// queueItem creates and approves one item through the controller's command
+// path, which is what ranks it.
+func queueItem(t *testing.T, c *FactoryController, s *FactoryStore, name string, now time.Time) FactoryItem {
+	t.Helper()
+	draft := queueDraft(t, s, name, now)
+	approved, err := c.Command(context.Background(), draft.ID, FactoryCommand{RequestID: "approve-" + name, Kind: "approve", ExpectedVersion: draft.Version})
+	if err != nil {
+		t.Fatalf("approve %s: %v", name, err)
+	}
+	return approved
+}
+
+// queueOrder returns the queue's order as the bridge reads it.
+func queueOrder(t *testing.T, s *FactoryStore) []FactoryItem {
+	t.Helper()
+	items := s.List()
+	for a := 1; a < len(items); a++ {
+		for b := a; b > 0 && factoryRankLess(items[b], items[b-1]); b-- {
+			items[b-1], items[b] = items[b], items[b-1]
+		}
+	}
+	return items
+}
+
+// queueIDs names the items in queue order, so a failure says which item ended
+// up where.
+func queueIDs(t *testing.T, s *FactoryStore) []string {
+	t.Helper()
+	out := []string{}
+	for _, i := range queueOrder(t, s) {
+		out = append(out, i.Title)
+	}
+	return out
+}
+
+func assertOrder(t *testing.T, s *FactoryStore, want ...string) {
+	t.Helper()
+	got := queueIDs(t, s)
+	if len(got) != len(want) {
+		t.Fatalf("queue is %v, want %v", got, want)
+	}
+	for n := range want {
+		if got[n] != want[n] {
+			t.Fatalf("queue is %v, want %v", got, want)
+		}
+	}
+}
+
+// factoryEdgesOf replaces an item's edges through the controller's command
+// path, which is how a client sets them: the version is read first, so a test
+// changes one item at a time and each command is applied to what is stored.
+func factoryEdgesOf(t *testing.T, c *FactoryController, s *FactoryStore, id, requestID string, needs, notAlongside []string) (FactoryItem, error) {
+	t.Helper()
+	current, err := s.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Command(context.Background(), id, FactoryCommand{
+		RequestID: requestID, Kind: "set_edges", ExpectedVersion: current.Version,
+		Queue: &FactoryQueueCommand{Needs: needs, NotAlongside: notAlongside},
+	})
+}
+
+// queueStartedItem creates and approves one item, then gives it an effect, so a
+// test can ask what an item that has started may still change.
+func queueStartedItem(t *testing.T, c *FactoryController, s *FactoryStore, name string, now time.Time) FactoryItem {
+	t.Helper()
+	item := queueItem(t, c, s, name, now)
+	started, err := s.Update(item.ID, "start-"+name, item.Version, json.RawMessage(`{"start":true}`), func(dst *FactoryItem) error {
+		dst.State = "implementing"
+		dst.Effects = []FactoryEffect{{ID: "op-" + name, Kind: "implement", Status: "prepared", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1}}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatalf("start %s: %v", name, err)
+	}
+	return started
+}
+
+// TestFactoryEdgeRefusesACycle proves a need may not close a loop: a two-cycle
+// and a three-cycle are both refused, and the item that was refused keeps the
+// edges it had.
+func TestFactoryEdgeRefusesACycle(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+
+	alpha := queueDraft(t, s, "alpha", now)
+	beta := queueDraft(t, s, "beta", now)
+	gamma := queueDraft(t, s, "gamma", now)
+
+	// One edge is fine.
+	if _, err := factoryEdgesOf(t, c, s, alpha.ID, "edges-alpha", []string{beta.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The second half of the pair closes it.
+	if _, err := factoryEdgesOf(t, c, s, beta.ID, "edges-beta", []string{alpha.ID}, nil); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("a two-cycle was accepted: %v", err)
+	}
+	if saved, err := s.Get(beta.ID); err != nil || len(saved.Needs) != 0 {
+		t.Fatalf("the refused need was written anyway: %+v %v", saved.Needs, err)
+	}
+
+	// A chain, and the edge that closes the three-cycle.
+	if _, err := factoryEdgesOf(t, c, s, beta.ID, "edges-beta-gamma", []string{gamma.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := factoryEdgesOf(t, c, s, gamma.ID, "edges-gamma", []string{alpha.ID}, nil); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("a three-cycle was accepted: %v", err)
+	}
+	if saved, err := s.Get(gamma.ID); err != nil || len(saved.Needs) != 0 {
+		t.Fatalf("the refused need was written anyway: %+v %v", saved.Needs, err)
+	}
+}
+
+// TestFactoryEdgeRefusesAnotherRepository proves an edge stays inside one
+// repository: a need cannot be stacked across repositories, and not-alongside
+// is about shared resources within one project's factory.
+func TestFactoryEdgeRefusesAnotherRepository(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 12, 30, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+
+	mine := queueDraft(t, s, "mine", now)
+	req := factoryReq()
+	req.RequestID = "create-elsewhere"
+	req.Title = "elsewhere"
+	req.Config.RepoID = "another-repo"
+	elsewhere, err := s.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := factoryEdgesOf(t, c, s, mine.ID, "edges-need", []string{elsewhere.ID}, nil); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("a need on another repository was accepted: %v", err)
+	}
+	if _, err := factoryEdgesOf(t, c, s, mine.ID, "edges-alongside", nil, []string{elsewhere.ID}); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("a not-alongside edge on another repository was accepted: %v", err)
+	}
+}
+
+// TestFactoryEdgeRefusesItself proves an item cannot be its own neighbour in
+// either direction.
+func TestFactoryEdgeRefusesItself(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 13, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+
+	item := queueDraft(t, s, "self", now)
+	if _, err := factoryEdgesOf(t, c, s, item.ID, "edges-self-need", []string{item.ID}, nil); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("an item needed itself: %v", err)
+	}
+	if _, err := factoryEdgesOf(t, c, s, item.ID, "edges-self-alongside", nil, []string{item.ID}); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("an item was not alongside itself: %v", err)
+	}
+}
+
+// TestFactoryEdgeRefusesAnUnknownItem proves a dangling id is refused when the
+// edge is made, rather than left to fail later.
+func TestFactoryEdgeRefusesAnUnknownItem(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 13, 30, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+
+	item := queueDraft(t, s, "dangling", now)
+	if _, err := factoryEdgesOf(t, c, s, item.ID, "edges-unknown-need", []string{"no-such-item"}, nil); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("an unknown need was accepted: %v", err)
+	}
+	if _, err := factoryEdgesOf(t, c, s, item.ID, "edges-unknown-alongside", nil, []string{"no-such-item"}); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("an unknown not-alongside edge was accepted: %v", err)
+	}
+}
+
+// TestFactoryDropNeedOnAStartedItemNeedsItsDecision pins decision 19's limit: a
+// started item keeps its needs, so drop_need is refused there unless the item's
+// own decision names that need — which is how a dependent whose need failed or
+// conflicts returns to the queue.
+func TestFactoryDropNeedOnAStartedItemNeedsItsDecision(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 5, 11, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+	need := queueItem(t, c, s, "need", now)
+	dependent := needsDependent(t, c, s, "dependent", need.ID, now.Add(time.Minute))
+	// Started: the item has an effect of its own, so it is built on its need.
+	started, err := s.Update(dependent.ID, "start-dependent", dependent.Version, json.RawMessage(`{"start":true}`), func(dst *FactoryItem) error {
+		dst.State = "implementing"
+		dst.Effects = []FactoryEffect{{ID: "op-" + dst.ID, Kind: "implement", Status: "prepared", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1}}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Command(context.Background(), started.ID, FactoryCommand{
+		RequestID: "drop-started", Kind: "drop_need", ExpectedVersion: started.Version,
+		Queue: &FactoryQueueCommand{ItemID: need.ID},
+	}); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("dropping a started item's need with no decision = %v, want a conflict", err)
+	}
+	current, err := s.Get(started.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(current.Needs) != 1 || current.Needs[0] != need.ID {
+		t.Fatalf("the refused drop_need changed the needs: %v", current.Needs)
+	}
+
+	// The decision the failed need raised names it, so that drop is allowed and
+	// the item queues again.
+	asked, err := s.Update(started.ID, "need-failed", current.Version, json.RawMessage(`{"need_failed":true}`), func(dst *FactoryItem) error {
+		dst.State = "needs_input"
+		dst.Decision = &FactoryDecision{ID: "decision-" + dst.ID, Kind: "need_failed", Reason: "need " + need.ID + " was stopped; drop the need or stop this item to go on", NeedID: need.ID, CreatedAt: now}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropped, err := c.Command(context.Background(), asked.ID, FactoryCommand{
+		RequestID: "drop-for-decision", Kind: "drop_need", ExpectedVersion: asked.Version,
+		Queue: &FactoryQueueCommand{ItemID: need.ID},
+	})
+	if err != nil {
+		t.Fatalf("drop_need for the decision that names the need: %v", err)
+	}
+	if len(dropped.Needs) != 0 || dropped.Decision != nil || dropped.State != "queued" {
+		t.Fatalf("drop_need left needs %v, decision %+v and state %q, want none, none and queued", dropped.Needs, dropped.Decision, dropped.State)
+	}
+}
+
+// TestFactoryQueueNamesAFailedNeed proves the queue reports `need` with the need
+// ids even when nothing is still on its way (spec §7.1): a failed need's id is
+// never lost from the reason the person reads.
+func TestFactoryQueueNamesAFailedNeed(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+	need := queueItem(t, c, s, "need", now)
+	dependent := needsDependent(t, c, s, "dependent", need.ID, now.Add(time.Minute))
+	// The need failed, and no tick has raised its decision yet: the only unmet
+	// need is the failed one, and it is the id the queue must name.
+	shapeNeed(t, s, need, "stopped", "", now)
+
+	status := c.Queue()
+	for _, entry := range status.Items {
+		if entry.ItemID != dependent.ID {
+			continue
+		}
+		if entry.Waiting != "need" || len(entry.On) != 1 || entry.On[0] != need.ID {
+			t.Fatalf("the dependent waits on %q %v, want need naming %s", entry.Waiting, entry.On, need.ID)
+		}
+		return
+	}
+	t.Fatalf("the queue does not list %s", dependent.ID)
+}
+
+// TestFactoryNeedsCannotChangeOnceStarted proves an item that has started
+// keeps the needs its base was decided from, while a not-alongside edge — which
+// says nothing about the base — is still refused with it.
+func TestFactoryNeedsCannotChangeOnceStarted(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 14, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+
+	started := queueStartedItem(t, c, s, "started", now)
+	need := queueDraft(t, s, "need", now.Add(time.Minute))
+
+	if _, err := factoryEdgesOf(t, c, s, started.ID, "edges-late-need", []string{need.ID}, nil); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("a started item moved its needs: %v", err)
+	}
+	// Restating the needs it already has is not a change, so a surface that
+	// sends both lists on every save still succeeds.
+	if _, err := factoryEdgesOf(t, c, s, started.ID, "edges-same-needs", started.Needs, nil); err != nil {
+		t.Fatalf("restating a started item's needs was refused: %v", err)
+	}
+}
+
+// TestFactoryNotAlongsideMayChangeWhileRunning proves the edge that only says
+// which items never share a lane moves at any time, on a started item too.
+func TestFactoryNotAlongsideMayChangeWhileRunning(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 14, 30, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+
+	started := queueStartedItem(t, c, s, "started", now)
+	other := queueDraft(t, s, "other", now.Add(time.Minute))
+
+	saved, err := factoryEdgesOf(t, c, s, started.ID, "edges-alongside", nil, []string{other.ID})
+	if err != nil {
+		t.Fatalf("a running item was refused a not-alongside edge: %v", err)
+	}
+	if len(saved.NotAlongside) != 1 || saved.NotAlongside[0] != other.ID {
+		t.Fatalf("the item's not-alongside edges are %v, want %s", saved.NotAlongside, other.ID)
+	}
+	// Both lists are replaced by one command, so the same call that leaves the
+	// needs alone can drop the edge again.
+	saved, err = factoryEdgesOf(t, c, s, started.ID, "edges-clear", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.NotAlongside) != 0 {
+		t.Fatalf("the not-alongside edge survived a replacement with none: %v", saved.NotAlongside)
+	}
+}
+
+// TestFactoryConcurrentEdgesCannotMakeACycle proves the cycle rule holds under
+// concurrency: two writers that each add one half of a cycle are checked under
+// the store's own lock, so exactly one of them succeeds.
+func TestFactoryConcurrentEdgesCannotMakeACycle(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+
+	alpha := queueDraft(t, s, "alpha", now)
+	beta := queueDraft(t, s, "beta", now)
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	var wg sync.WaitGroup
+	for _, half := range []struct{ self, need, request string }{
+		{alpha.ID, beta.ID, "edges-alpha"},
+		{beta.ID, alpha.ID, "edges-beta"},
+	} {
+		wg.Add(1)
+		go func(self, need, request string) {
+			defer wg.Done()
+			<-start
+			_, err := factoryEdgesOf(t, c, s, self, request, []string{need}, nil)
+			results <- err
+		}(half.self, half.need, half.request)
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+
+	accepted, refused := 0, 0
+	for err := range results {
+		switch {
+		case err == nil:
+			accepted++
+		case errors.Is(err, ErrFactoryConflict):
+			refused++
+		default:
+			t.Fatalf("a concurrent edge answered %v, want a conflict", err)
+		}
+	}
+	if accepted != 1 || refused != 1 {
+		t.Fatalf("%d concurrent halves were accepted and %d refused, want exactly one of each", accepted, refused)
+	}
+	// The journal holds one edge, and it is the one the accepted half wrote.
+	savedAlpha, err := s.Get(alpha.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedBeta, err := s.Get(beta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(savedAlpha.Needs)+len(savedBeta.Needs) != 1 {
+		t.Fatalf("the journal holds %v and %v as needs, want one edge", savedAlpha.Needs, savedBeta.Needs)
+	}
+}
+
+// TestFactoryApprovalRanksAtTheBottom proves an approval joins the end of the
+// queue, and that it does so against the ranks that exist at the time — not
+// against the order the items were approved in.
+func TestFactoryApprovalRanksAtTheBottom(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+
+	alpha := queueItem(t, c, s, "alpha", now)
+	beta := queueItem(t, c, s, "beta", now.Add(time.Minute))
+	gamma := queueItem(t, c, s, "gamma", now.Add(2*time.Minute))
+	for _, i := range []FactoryItem{alpha, beta, gamma} {
+		if i.Rank == "" {
+			t.Fatalf("approval of %q left it unranked", i.Title)
+		}
+	}
+	assertOrder(t, s, "alpha", "beta", "gamma")
+
+	// A person moves the first item to the top; the next approval still joins
+	// the bottom, below the item that is now last.
+	if _, err := c.Command(context.Background(), gamma.ID, FactoryCommand{RequestID: "move-gamma", Kind: "rank", ExpectedVersion: gamma.Version, Queue: &FactoryQueueCommand{Before: alpha.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	assertOrder(t, s, "gamma", "alpha", "beta")
+	delta := queueItem(t, c, s, "delta", now.Add(3*time.Minute))
+	if delta.Rank == "" {
+		t.Fatal("the fourth approval was not ranked")
+	}
+	assertOrder(t, s, "gamma", "alpha", "beta", "delta")
+}
+
+// TestFactoryRankCommandMovesOneItem proves a move rewrites the item that moved
+// and no other: only its version and update time change, and only its rank.
+func TestFactoryRankCommandMovesOneItem(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+
+	alpha := queueItem(t, c, s, "alpha", now)
+	beta := queueItem(t, c, s, "beta", now.Add(time.Minute))
+	gamma := queueItem(t, c, s, "gamma", now.Add(2*time.Minute))
+	assertOrder(t, s, "alpha", "beta", "gamma")
+
+	before := map[string]FactoryItem{}
+	for _, i := range s.List() {
+		before[i.ID] = i
+	}
+
+	// Before a named neighbour.
+	moved, err := c.Command(context.Background(), gamma.ID, FactoryCommand{RequestID: "move-before", Kind: "rank", ExpectedVersion: gamma.Version, Queue: &FactoryQueueCommand{Before: alpha.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moved.Version != gamma.Version+1 {
+		t.Fatalf("the moved item is at version %d, want %d", moved.Version, gamma.Version+1)
+	}
+	if !moved.ApprovedAt.Equal(gamma.ApprovedAt) {
+		t.Fatalf("the move rewrote the approval time: %v, was %v", moved.ApprovedAt, gamma.ApprovedAt)
+	}
+	assertOrder(t, s, "gamma", "alpha", "beta")
+	for _, id := range []string{alpha.ID, beta.ID} {
+		after, err := s.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		was := before[id]
+		if after.Version != was.Version || !after.UpdatedAt.Equal(was.UpdatedAt) {
+			t.Fatalf("%q was rewritten by another item's move: version %d, was %d", after.Title, after.Version, was.Version)
+		}
+		wasBytes, _ := json.Marshal(was)
+		afterBytes, _ := json.Marshal(after)
+		if string(wasBytes) != string(afterBytes) {
+			t.Fatalf("%q's record changed with another item's move:\n%s\n%s", after.Title, wasBytes, afterBytes)
+		}
+	}
+
+	// After a named neighbour.
+	current, err := s.Get(alpha.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Command(context.Background(), alpha.ID, FactoryCommand{RequestID: "move-after", Kind: "rank", ExpectedVersion: current.Version, Queue: &FactoryQueueCommand{After: beta.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	assertOrder(t, s, "gamma", "beta", "alpha")
+
+	// Neither: the bottom.
+	current, err = s.Get(beta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Command(context.Background(), beta.ID, FactoryCommand{RequestID: "move-bottom", Kind: "rank", ExpectedVersion: current.Version, Queue: &FactoryQueueCommand{}}); err != nil {
+		t.Fatal(err)
+	}
+	assertOrder(t, s, "gamma", "alpha", "beta")
+
+	// A closed item is refused, and so is a neighbour that is closed.
+	alphaNow, err := s.Get(alpha.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed, err := s.Update(alpha.ID, "close", alphaNow.Version, json.RawMessage(`{"close":true}`), func(dst *FactoryItem) error {
+		dst.State = "closed"
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Command(context.Background(), closed.ID, FactoryCommand{RequestID: "move-closed", Kind: "rank", ExpectedVersion: closed.Version, Queue: &FactoryQueueCommand{}}); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("a closed item was ranked: %v", err)
+	}
+	gammaNow, err := s.Get(gamma.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Command(context.Background(), gamma.ID, FactoryCommand{RequestID: "move-beside-closed", Kind: "rank", ExpectedVersion: gammaNow.Version, Queue: &FactoryQueueCommand{Before: closed.ID}}); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("a closed item was named as a neighbour: %v", err)
+	}
+	// Neither is an item the journal does not hold, nor both neighbours at once.
+	if _, err := c.Command(context.Background(), gamma.ID, FactoryCommand{RequestID: "move-unknown", Kind: "rank", ExpectedVersion: gammaNow.Version, Queue: &FactoryQueueCommand{After: "no-such-item"}}); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("an unknown neighbour was accepted: %v", err)
+	}
+	if _, err := c.Command(context.Background(), gamma.ID, FactoryCommand{RequestID: "move-both", Kind: "rank", ExpectedVersion: gammaNow.Version, Queue: &FactoryQueueCommand{Before: beta.ID, After: alpha.ID}}); err == nil {
+		t.Fatal("a placement named both neighbours")
+	}
+}
+
+// TestFactoryRankSurvivesReplay proves the rank rides the journal: a reopened
+// store reads the same order back.
+func TestFactoryRankSurvivesReplay(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 4, 11, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+	alpha := queueItem(t, c, s, "alpha", now)
+	beta := queueItem(t, c, s, "beta", now.Add(time.Minute))
+	if _, err := c.Command(context.Background(), beta.ID, FactoryCommand{RequestID: "move", Kind: "rank", ExpectedVersion: beta.Version, Queue: &FactoryQueueCommand{Before: alpha.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	assertOrder(t, s, "beta", "alpha")
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	assertOrder(t, reopened, "beta", "alpha")
+}
+
+// TestFactoryLegacyItemsKeepApprovalOrder proves an item with no rank sorts
+// after every ranked one and among themselves by approval time and then id: the
+// order a journal written before ranks existed replays in.
+func TestFactoryLegacyItemsKeepApprovalOrder(t *testing.T) {
+	first := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	second := first.Add(time.Hour)
+	items := []FactoryItem{
+		{ID: "c", Title: "second-c", State: "queued", ApprovedAt: second},
+		{ID: "b", Title: "second-b", State: "queued", ApprovedAt: second},
+		{ID: "a", Title: "first", State: "queued", ApprovedAt: first},
+		{ID: "r", Title: "ranked", State: "queued", Rank: "9", ApprovedAt: second},
+	}
+	got := append([]FactoryItem(nil), items...)
+	for a := 1; a < len(got); a++ {
+		for b := a; b > 0 && factoryRankLess(got[b], got[b-1]); b-- {
+			got[b-1], got[b] = got[b], got[b-1]
+		}
+	}
+	want := []string{"ranked", "first", "second-b", "second-c"}
+	for n, title := range want {
+		if got[n].Title != title {
+			t.Fatalf("legacy order is %v at %d, want %v", got[n].Title, n, want)
+		}
+	}
+
+	// A journal written before ranks existed replays with no rank, and in the
+	// order its approval times give.
+	dir := t.TempDir()
+	s, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := []FactoryItem{}
+	for n, name := range []string{"alpha", "beta", "gamma"} {
+		draft := queueDraft(t, s, name, first.Add(time.Duration(n)*time.Minute))
+		item, err := s.Update(draft.ID, "approve-"+name, draft.Version, json.RawMessage(`{"kind":"approve"}`), func(dst *FactoryItem) error {
+			// Exactly what an approval wrote before ranks existed: no Rank.
+			req := factoryReq()
+			dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: dst.CreatedAt}}
+			dst.State = "queued"
+			dst.ApprovedAt = dst.CreatedAt
+			return nil
+		}, first)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item.Rank != "" {
+			t.Fatalf("%q was ranked by an approval that never set one", item.Title)
+		}
+		legacy = append(legacy, item)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	for _, was := range legacy {
+		now, err := reopened.Get(was.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if now.Rank != "" {
+			t.Fatalf("replay gave %q a rank", now.Title)
+		}
+	}
+	assertOrder(t, reopened, "alpha", "beta", "gamma")
+}

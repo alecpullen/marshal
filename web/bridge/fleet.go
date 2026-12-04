@@ -249,6 +249,14 @@ type Fleet struct {
 	// handoffs. The factory routes open it beside stateDir and Close
 	// releases it; nil when this fleet has no factory API.
 	workingDrafts *WorkingDraftStore
+	// backlog is the project backlog's journal and backlogFollow is the
+	// reconciler that keeps a started entry with its work. backlogSetup sets
+	// both once the store opens, which may be after the factory controller is
+	// already running, so both are guarded here and read by the item observer
+	// on the controller's goroutines.
+	backlogMu     sync.Mutex
+	backlog       *BacklogStore
+	backlogFollow *backlogReconciler
 	// audit is the security-relevant action log. Nil in tests that do
 	// not opt in; auditf tolerates that.
 	audit *AuditLog
@@ -258,10 +266,6 @@ type Fleet struct {
 
 	// ctl is the lazily started control agent (see control.go).
 	ctl *controlRuntime
-	// planners is the planner service plannerRoutes built; nil when this
-	// server serves no planner routes (decision 4). It is set once, before
-	// anything serves, and read by ownedSessions.
-	planners *PlannerService
 	// usage is the monthly spend ledger; budgets enforce caps over it.
 	usage   *UsageLog
 	budgets *budgetState
@@ -492,10 +496,64 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 		return
 	}
 	c.SetPullRecorder(f.recordFactoryPull)
+	// The backlog's entries follow the items they started: an item that
+	// completes, closes or stops corrects the entry that began it
+	// (backlog_reconcile.go).
+	c.SetItemObserver(f.observeFactoryItem)
 	// The factory's items may already carry pull requests from before the
 	// bridge kept records; they are added here rather than from the poller's
 	// start, which may already have run with no controller to ask.
 	f.backfillFactoryOnce.Do(f.backfillFactoryPulls)
+}
+
+// setBacklog installs the project backlog and the reconciler its started
+// entries follow. backlogSetup calls it once the store is open; the start-up
+// pass that follows is what repairs a change no bridge was running for.
+func (f *Fleet) setBacklog(store *BacklogStore, follow *backlogReconciler) {
+	f.backlogMu.Lock()
+	defer f.backlogMu.Unlock()
+	f.backlog, f.backlogFollow = store, follow
+}
+
+// followBacklog is the reconciler this fleet follows started entries with, or
+// nil when its backlog never opened.
+func (f *Fleet) followBacklog() *backlogReconciler {
+	f.backlogMu.Lock()
+	defer f.backlogMu.Unlock()
+	return f.backlogFollow
+}
+
+// backlogStore is the project backlog this fleet opened, or nil when it never
+// opened. The MCP backlog tools reach the store here, exactly as the Studio's
+// routes reach the one backlogSetup handed them, so both surfaces write one
+// journal.
+func (f *Fleet) backlogStore() *BacklogStore {
+	if f == nil {
+		return nil
+	}
+	f.backlogMu.Lock()
+	defer f.backlogMu.Unlock()
+	return f.backlog
+}
+
+// observeFactoryItem is the controller's item observer: an item changed, so the
+// backlog entries that started from it are compared with it again
+// (backlog_reconcile.go). It is called on the controller's goroutines, so it
+// touches nothing but the backlog's own stores.
+func (f *Fleet) observeFactoryItem(item FactoryItem) {
+	if follow := f.followBacklog(); follow != nil {
+		follow.Observe(item)
+	}
+}
+
+// backlogItem answers one factory item by id for the reconciler: a started
+// entry's record names the item it became. A fleet with no controller knows no
+// items.
+func (f *Fleet) backlogItem(id string) (FactoryItem, bool) {
+	if f == nil || f.factory == nil {
+		return FactoryItem{}, false
+	}
+	return f.factory.Item(id)
 }
 
 // NewFleet builds a fleet whose state lives under stateDir on the host.
@@ -559,6 +617,7 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 	f.creds.SetProvider(f.secrets)
 	f.workspaceEgress = f.agentWorkspaceEgress
 	f.addToWorkspace = f.addAgentHostToWorkspace
+	f.logLegacyPlannerTrees()
 	f.newRuntime = func(a Agent) (*Child, error) {
 		// A workspace is what makes a container: only an agent that has one
 		// runs in a container and is wired to egress. Every other agent is
@@ -1235,6 +1294,14 @@ func (f *Fleet) RuntimeForSession(id string) (*agentRuntime, error) {
 	if !ok || a.Project == "" {
 		return nil, ErrUnknownSession
 	}
+	// A factory worker runs when its item says so: Resume after a park,
+	// ResumeFactoryWorkerFresh or reattachFactoryWorker after a restart. A
+	// session read — the Studio opening its transcript — that started one here
+	// would run a parked worker behind its item, and a start that failed would
+	// retire it below. That retirement removed a parked implementer's checkout.
+	if f.factoryControlsAgent(a) {
+		return nil, fmt.Errorf("%w: factory worker %s is not running; its work item starts it", ErrFactoryConflict, a.ID)
+	}
 	// The agent was persisted but has no live runtime — start one.
 	if err := f.slots.acquire(context.Background()); err != nil {
 		return nil, fmt.Errorf("wait for an agent slot: %w", err)
@@ -1353,6 +1420,10 @@ type SpawnOptions struct {
 	Auto     *bool
 	Prompt   string
 	Isolated bool
+	// Planning starts a planning thread: the agent plans Prompt in Ask and
+	// changes nothing until the person says so (external-agents plan 5).
+	// Planning is recorded on the agent, and reported by Snapshot.
+	Planning bool
 	Branch   string
 	BaseRef  string
 	Profile  RuntimeProfile
@@ -1389,6 +1460,16 @@ type SpawnOptions struct {
 	// coordinated task asked for.
 	CoordinatorTaskID       string
 	CoordinatorAssignmentID string
+	// Agent and AgentTitle name the external agent this start runs on, and
+	// the title it had when the start was checked (docs/external-agents).
+	// Only a person's own start sets them: POST /api/agents, after it has
+	// resolved the request's choice over the project's default and refused
+	// what cannot run. Every other spawn — a recipe, an intake submission, a
+	// run, a factory worker, a coordinated assignment — leaves both empty and
+	// runs on Marshal's own agent, whatever the project's default says,
+	// because an automation is not a person choosing where its work happens.
+	Agent      string
+	AgentTitle string
 }
 
 // gitSource is the resolved remote source for a spawn, or a local path.
@@ -1448,12 +1529,14 @@ func spawnRequestDigest(root string, opts SpawnOptions) string {
 		Mode      string          `json:"mode,omitempty"`
 		Auto      *bool           `json:"auto,omitempty"`
 		Prompt    string          `json:"prompt,omitempty"`
+		Planning  bool            `json:"planning,omitempty"`
 		Isolated  bool            `json:"isolated,omitempty"`
 		Branch    string          `json:"branch,omitempty"`
 		BaseRef   string          `json:"baseRef,omitempty"`
 		Routing   json.RawMessage `json:"routing,omitempty"`
 		Workspace string          `json:"workspace,omitempty"`
-	}{root, opts.Name, opts.Mode, opts.Auto, opts.Prompt, opts.Isolated, opts.Branch, opts.BaseRef, opts.Routing, opts.Workspace})
+		Agent     string          `json:"agent,omitempty"`
+	}{root, opts.Name, opts.Mode, opts.Auto, opts.Prompt, opts.Planning, opts.Isolated, opts.Branch, opts.BaseRef, opts.Routing, opts.Workspace, opts.Agent})
 	if err != nil {
 		return ""
 	}
@@ -1560,6 +1643,16 @@ type factorySpawnTag struct {
 	native                 bool
 }
 
+// agentTitleOrName names the agent a stored spawn runs on. A resumed spawn
+// (a replay that had to start the agent again) carries no title, and the name
+// is still what a fleet row and a thread header can show.
+func agentTitleOrName(title, name string) string {
+	if title != "" {
+		return title
+	}
+	return name
+}
+
 func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *factorySpawnTag) (string, error) {
 	// The daily cap gates every way an agent can start: the UI, an issue,
 	// an approved intake submission and MCP all come through here. There is
@@ -1595,6 +1688,7 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		Name:           opts.Name,
 		Mode:           opts.Mode,
 		Prompt:         opts.Prompt,
+		Planning:       opts.Planning,
 		CreatedAt:      time.Now().UTC(),
 		OwnerID:        DefaultOwnerID,
 		Origin:         origin,
@@ -1604,6 +1698,11 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		// its worker here instead of starting a second one.
 		CoordinatorTaskID:       opts.CoordinatorTaskID,
 		CoordinatorAssignmentID: opts.CoordinatorAssignmentID,
+		// The agent this session runs on, and the title its entry had when the
+		// start was checked: the fleet and a listing name it from here, so the
+		// record keeps what the entry may no longer say.
+		ExternalAgent:      opts.Agent,
+		ExternalAgentTitle: agentTitleOrName(opts.AgentTitle, opts.Agent),
 	}
 	if tag != nil {
 		a.FactoryItemID, a.FactoryRole, a.FactorySpawnEffectID = tag.itemID, tag.role, tag.effectID
@@ -1880,8 +1979,22 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		}
 		params["isolation"] = iso
 	}
-	if len(opts.Routing) > 0 && string(opts.Routing) != "null" {
+	// An external agent runs the session's turns on its own program, which the
+	// child must be able to start; a child that does not advertise the
+	// capability would silently run Marshal's own agent instead of the one the
+	// person chose, so the spawn is refused before the session exists.
+	if opts.Agent != "" && !rt.caps["externalAgents"] {
+		f.stopAgent(a.ID)
+		return "", ErrSpawnAgent{Code: contract.SpawnAgentUnsupported,
+			Message: "This daemon's marshal cannot run external agents yet."}
+	}
+	// Routing is Marshal's own model selection, and an external agent answers
+	// with its own model: sending one would be an instruction nothing reads.
+	if len(opts.Routing) > 0 && string(opts.Routing) != "null" && opts.Agent == "" {
 		params["routing"] = opts.Routing
+	}
+	if opts.Agent != "" {
+		params["externalAgent"] = opts.Agent
 	}
 	// The resolved child-settings snapshot, when the caller has one, binds to
 	// this session alone. Sending nothing is not the same as sending zeros:
@@ -1932,7 +2045,9 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	var out struct {
 		SessionID string `json:"sessionId"`
 		Workspace *struct {
+			ActiveRoot   string `json:"activeRoot"`
 			Branch       string `json:"branch"`
+			BaseSHA      string `json:"baseSha"`
 			TargetBranch string `json:"targetBranch"`
 		} `json:"workspace"`
 		// The agent reports the full tuple it committed for the new session.
@@ -1971,6 +2086,19 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		agent.Isolated = true
 		agent.Branch = out.Workspace.Branch
 		agent.TargetBranch = out.Workspace.TargetBranch
+		// Where the worktree is and what it started from are the agent's own
+		// report, so the root is translated into the bridge's view: a
+		// container names its workspace at /work, and a path outside it is
+		// answered unchanged. tree() is what refuses the latter.
+		if out.Workspace.ActiveRoot != "" {
+			root, rerr := rt.bridgePath(out.Workspace.ActiveRoot)
+			if rerr != nil {
+				f.stopAgent(a.ID)
+				return "", fmt.Errorf("bridge: resolve agent %s worktree: %w", a.ID, rerr)
+			}
+			agent.Root = root
+		}
+		agent.BaseSHA = out.Workspace.BaseSHA
 	}
 	// Record the tuple the agent actually committed. The bridge sends one
 	// combined policy with session/new and never follows it with an implicit
@@ -2049,6 +2177,7 @@ func (f *Fleet) Merge(ctx context.Context, id, commitMessage string) (json.RawMe
 	if jerr := json.Unmarshal(out, &res); jerr == nil && res.Merged {
 		if a, ok := f.ws.Agent(id); ok {
 			a.Isolated, a.Branch, a.TargetBranch = false, "", ""
+			a.Root, a.BaseSHA = "", ""
 			if perr := f.ws.PutAgent(a); perr != nil {
 				return nil, fmt.Errorf("agent merged but recording it failed: %w", perr)
 			}
@@ -2120,6 +2249,7 @@ func (f *Fleet) Discard(ctx context.Context, id string) error {
 	a, ok := f.ws.Agent(id)
 	if ok {
 		a.Isolated, a.Branch, a.TargetBranch = false, "", ""
+		a.Root, a.BaseSHA = "", ""
 		return f.ws.PutAgent(a)
 	}
 	return nil
@@ -2429,6 +2559,13 @@ func (f *Fleet) Snapshot() []AgentStatus {
 			SourceKind: a.SourceKind, ReadOnly: a.ReadOnly,
 			TargetBranch: a.TargetBranch, PRUrl: a.PRUrl,
 			GateOverride: a.GateOverride, Workspace: a.Workspace,
+			// The title the agent's entry had when its start was checked, so
+			// the fleet names what the person chose even after the entry is
+			// gone.
+			ExternalAgent: a.ExternalAgentTitle,
+			// A planning thread is reported as one for the life of the agent:
+			// the person can switch it to Act, but it was started to plan.
+			Planning: a.Planning,
 		}
 		st.Held = f.agentHeld(a.ID)
 		// Where this record stands in a start-up recovery, when it is part of
@@ -2515,6 +2652,15 @@ func (f *Fleet) releaseAgent(id string, destroy bool) {
 	}
 	f.mu.Unlock()
 	if rt == nil {
+		if destroy {
+			// A record whose runtime is already gone still owns the checkout
+			// the bridge made for it. Discard is the operator throwing the work
+			// away, and this is the only place a git-sourced tree is removed; a
+			// retirement that never starts the worker it is retiring still has
+			// to take the tree with it. A factory item's stays until its item
+			// retires it.
+			f.removeDiscardedCheckout(id)
+		}
 		return
 	}
 	rt.stopTimeout()
@@ -2559,6 +2705,15 @@ func (f *Fleet) releaseAgent(id string, destroy bool) {
 				"agent", id, "path", rt.viewerSocket, "err", err)
 		}
 	}
+	// A factory worker's checkout is its item's until the item retires it: a
+	// parked worker resumes against it. Stopping the worker here — a failed
+	// start, a failed restore — stops its compute and keeps the tree.
+	if a, ok := f.ws.Agent(id); ok && f.factoryControlsAgent(a) {
+		slog.Default().Warn("webbridge: kept a factory worker's checkout; its work item has not retired it",
+			"agent", id, "item", a.FactoryItemID)
+		f.slots.release()
+		return
+	}
 	// A pooled agent's tree lives in its pool directory, not work/<id>.
 	if poolRoot := filepath.Join(f.stateDir, "pool") + string(filepath.Separator); strings.HasPrefix(rt.root, poolRoot) {
 		_ = os.RemoveAll(filepath.Dir(rt.root))
@@ -2573,10 +2728,36 @@ func (f *Fleet) releaseAgent(id string, destroy bool) {
 }
 
 // stopAgent retires an agent: it stops the child and removes a
-// git-sourced working tree. It is the operator's explicit discards —
-// Discard, a deleted project, a spawn whose request failed — and never the
-// cleanup of a restoration that failed. That is abandonRecovery.
+// git-sourced working tree — except a factory worker's, which stays until
+// its item retires it (factoryControlsAgent). It is the operator's explicit
+// discards — Discard, a deleted project, a spawn whose request failed — and
+// never the cleanup of a restoration that failed. That is abandonRecovery.
 func (f *Fleet) stopAgent(id string) { f.releaseAgent(id, true) }
+
+// removeDiscardedCheckout removes the git-sourced checkout of an agent whose
+// runtime is already gone — the case releaseAgent returns on before it can
+// reach its tree. It is a retirement, so it follows the same rule as the rest
+// of one: a factory worker's tree is its item's until the item retires it.
+//
+// Without this, an agent discarded after its child had already stopped kept its
+// checkout for good: nothing else removes a git-sourced tree, so the work a
+// person threw away stayed on disk (and, on a factory worker whose item has
+// since closed, stayed with nobody left to retire it).
+func (f *Fleet) removeDiscardedCheckout(id string) {
+	a, ok := f.ws.Agent(id)
+	if !ok || a.SourceKind != "git" || f.git == nil {
+		return
+	}
+	if f.factoryControlsAgent(a) {
+		slog.Default().Warn("webbridge: kept a factory worker's checkout; its work item has not retired it",
+			"agent", id, "item", a.FactoryItemID)
+		return
+	}
+	if err := f.git.RemoveTree(f.stateDir, id); err != nil {
+		slog.Default().Warn("webbridge: remove agent workspace failed",
+			"agent", id, "err", err)
+	}
+}
 
 // abandonRecovery releases the runtime a failed restoration built, without
 // retiring the agent it was restoring. A restoration that fails is not a
@@ -3048,6 +3229,13 @@ func (f *Fleet) Close() {
 	// bridge; a failed close leaves nothing a caller could still write.
 	if f.workingDrafts != nil {
 		_ = f.workingDrafts.Close()
+	}
+	// The backlog's journal and ownership lock go the same way.
+	f.backlogMu.Lock()
+	backlog := f.backlog
+	f.backlogMu.Unlock()
+	if backlog != nil {
+		_ = backlog.Close()
 	}
 
 	// The bridge is going away; the agents are not. Detaching leaves

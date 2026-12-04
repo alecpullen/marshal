@@ -15,6 +15,9 @@ type SessionSummary struct {
 	// UpdatedAt is when the session last changed, Unix milliseconds.
 	UpdatedAt    int64 `json:"updatedAt,omitempty"`
 	MessageCount int   `json:"messageCount,omitempty"`
+	// ExternalAgent is the title of the external agent the session runs on;
+	// "" is Marshal's own.
+	ExternalAgent string `json:"externalAgent,omitempty"`
 }
 
 // SessionList is GET /api/sessions' answer: the project's sessions.
@@ -193,4 +196,7 @@ type SessionRow struct {
 	Viewers      int             `json:"viewers"` // terminals attached through the relay
 	Busy         bool            `json:"busy"`
 	Pending      *PendingRequest `json:"pending,omitempty"` // a turn the bridge started is parked on it
+	// ExternalAgent is the title of the external agent the session runs on;
+	// "" is Marshal's own.
+	ExternalAgent string `json:"externalAgent,omitempty"`
 }

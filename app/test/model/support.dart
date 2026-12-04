@@ -24,6 +24,8 @@ AgentStatus agent({
   String? prUrl,
   PendingRequest? pending,
   String? activity,
+  String? externalAgent,
+  bool? planning,
   DateTime? lastActive,
 }) => AgentStatus(
   id: id,
@@ -34,6 +36,8 @@ AgentStatus agent({
   prUrl: prUrl,
   pending: pending,
   activity: activity,
+  externalAgent: externalAgent,
+  planning: planning,
   updatedAt: (lastActive ?? DateTime.utc(2026, 11, 17, 4)).toIso8601String(),
 );
 
@@ -84,6 +88,8 @@ FactoryItem factoryItem({
   List<FactoryPR> prs = const [],
   List<FactoryEffect> effects = const [],
   List<FactoryEvent> history = const [],
+  List<String> needs = const [],
+  List<String> notAlongside = const [],
   FactoryDecision? decision,
   FactoryCompletion? completion,
   DateTime? updatedAt,
@@ -129,6 +135,8 @@ FactoryItem factoryItem({
   'effects': [for (final effect in effects) effect.toJson()],
   'decision': decision?.toJson(),
   'history': [for (final event in history) event.toJson()],
+  if (needs.isNotEmpty) 'needs': needs,
+  if (notAlongside.isNotEmpty) 'notAlongside': notAlongside,
   if (completion != null) 'completion': completion.toJson(),
   'createdAt': '2026-11-17T09:00:00Z',
   'approvedAt': '2026-11-17T09:05:00Z',

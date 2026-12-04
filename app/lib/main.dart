@@ -12,12 +12,16 @@ import 'src/client/preference_store.dart';
 import 'src/menu/desktop_stub.dart'
     if (dart.library.io) 'src/menu/desktop.dart';
 import 'src/model/access_model.dart';
+import 'src/model/agents_model.dart';
+import 'src/model/agent_registry_model.dart';
+import 'src/model/backlog_model.dart';
 import 'src/model/bots_model.dart';
 import 'src/model/clients_model.dart';
 import 'src/model/connections_model.dart';
 import 'src/model/environment_model.dart';
 import 'src/model/environments_model.dart';
 import 'src/model/factory_store.dart';
+import 'src/model/factory_settings_model.dart';
 import 'src/model/fleet_store.dart';
 import 'src/model/general_model.dart';
 import 'src/model/handoff_choices.dart';
@@ -30,12 +34,13 @@ import 'src/model/library_model.dart';
 import 'src/model/marshal_model.dart';
 import 'src/model/models_model.dart';
 import 'src/model/network_model.dart';
+import 'src/model/queue_model.dart';
 import 'src/model/notifications_model.dart';
 import 'src/model/new_project_model.dart';
 import 'src/model/new_work_model.dart';
 import 'src/model/per_host.dart';
 import 'src/model/place_host.dart' show placeHost, readOwner;
-import 'src/model/planning_model.dart';
+import 'src/model/plan_handoff_model.dart';
 import 'src/model/project_model.dart';
 import 'src/model/pulls_model.dart';
 import 'src/model/pulls_store.dart';
@@ -70,9 +75,11 @@ import 'src/ui/library/plugins_tab.dart';
 import 'src/ui/library/placeholder.dart';
 import 'src/ui/library/skills_tab.dart';
 import 'src/ui/settings/access_section.dart';
+import 'src/ui/settings/agents_section.dart';
 import 'src/ui/settings/connections_section.dart';
 import 'src/ui/settings/environment_designer.dart';
 import 'src/ui/settings/environments_section.dart';
+import 'src/ui/settings/factory_section.dart';
 import 'src/ui/settings/general_section.dart';
 import 'src/ui/settings/hosts_section.dart';
 import 'src/ui/settings/models_section.dart';
@@ -174,6 +181,11 @@ Future<void> main() async {
           inbox: inbox,
           pulls: pulls,
           factory: factory,
+          // The Floor's queue, one per host (queue spec §8): its lanes, the
+          // ranked waiting list and the edges the view draws and its ranking
+          // and approval actions write. The shell keeps the model for the
+          // screen's lifetime.
+          queueFor: (host) => QueueModel(hosts, factory, host: host),
           read: readFleet,
           // The Overview's activity feed and the spend figures, read from the
           // selected set of hosts — the switcher's scope, or the whole fleet —
@@ -330,25 +342,6 @@ Future<void> main() async {
               },
             );
           },
-          // A planning thread reads its planner's journal on the client that
-          // reaches its host, and captures the plan for review (F6 decision 8).
-          planningFor: (host, plannerID) {
-            final client = hosts.hosts
-                .firstWhere((owner) => owner.name == host)
-                .client;
-            return PlanningModel(
-              plannerID: plannerID,
-              events: (after) => client.plannerEvents(plannerID, after: after),
-              promptPlanner: (request) =>
-                  client.promptPlanner(plannerID, request),
-              cancelPlanner: () => client.cancelPlanner(plannerID),
-              answerPlanner: (requestID, response) =>
-                  client.answerPlanner(plannerID, requestID, response),
-              capture: (request) =>
-                  client.createPlannerSnapshot(plannerID, request),
-              read: () => client.planner(plannerID),
-            );
-          },
           // The handoff review of a plan (F6 decision 8): what it inherits is
           // the project's factory defaults, read from the project's settings —
           // the document the project page edits — when the person hands the
@@ -364,7 +357,7 @@ Future<void> main() async {
           // bytes and verified hashes are what the item is built from. The
           // new-work dialog passes no capture and keeps the create route.
           handoffFor:
-              (host, project, title, plan, spec, {plannerID, snapshot}) async {
+              (host, project, title, plan, spec, {agentID, snapshot}) async {
                 final client = hosts.hosts
                     .firstWhere((owner) => owner.name == host)
                     .client;
@@ -419,11 +412,32 @@ Future<void> main() async {
                       client.factorySettingsVersion(root),
                   create: (draft) => factory.create(host, draft),
                   reviewedSnapshot: snapshot,
-                  plannerID: plannerID,
-                  handoffSnapshot: (planner, snapshotID, request) =>
-                      factory.handoff(host, planner, snapshotID, request),
+                  agentID: agentID,
+                  handoffSnapshot: (agent, snapshotID, request) =>
+                      factory.handoff(host, agent, snapshotID, request),
                 );
               },
+          // A planning thread's plan handoff (external agents plan 5, task 7):
+          // the plan begins as the thread's newest answer, the files offered
+          // are its own worktree's change, and the freeze is the capture route
+          // that reads that worktree. A thread with no worktree offers no
+          // files — its plan can still go, as documents alone — and a thread
+          // that is not planning never builds a handoff at all.
+          planHandoffFor: (host, thread, lastAnswer) {
+            final client = hosts.hosts
+                .firstWhere((owner) => owner.name == host)
+                .client;
+            var isolated = false;
+            for (final agent in store.agents(host: host)) {
+              if (agent.id == thread.id) isolated = agent.isolated ?? false;
+            }
+            return PlanHandoffModel(
+              agentID: thread.id,
+              lastAnswer: lastAnswer,
+              changed: isolated ? () => client.diff(thread.id) : null,
+              capture: (request) => client.freezePlan(thread.id, request),
+            );
+          },
           // Answers a plan run's question, for a run opened from a project
           // page's list (F6 decision 12).
           answerRunFor: (host, agentID, answer) => hosts.hosts
@@ -471,6 +485,9 @@ Future<void> main() async {
               // already knows which project an agent belongs to.
               readSchedules: client.schedules,
               readWatches: client.watches,
+              // The Defaults tab's Agent row offers this host's configured
+              // agents, read from the same client as the rest of the page.
+              readAgents: () => client.externalAgents(root: root),
               projectOfAgent: (agentID) {
                 for (final agent in store.agents()) {
                   if (agent.id == agentID) return agent.project;
@@ -479,6 +496,12 @@ Future<void> main() async {
               },
             );
           },
+          // A project's backlog (queue spec §8): the ranked work that is not a
+          // plan yet, read and written through the same host's client.
+          backlogFor: (host, root) => BacklogModel(
+            hosts.hosts.firstWhere((owner) => owner.name == host).client,
+            projectRoot: root,
+          ),
         ),
       ),
     ),
@@ -814,6 +837,16 @@ class _Sections {
     return null;
   }
 
+  /// Whether [host] is the daemon on this machine. A host this fleet does not
+  /// list reads as another machine's, which is what the sections' words
+  /// assume when they say where a person signs in.
+  bool _isLocal(String host) {
+    for (final known in hosts.hosts) {
+      if (known.name == host) return known.kind == HostKind.local;
+    }
+    return false;
+  }
+
   /// The project a section that is scoped to one starts at: [host]'s first, in
   /// the order the fleet lists them, and none where it lists none.
   String _projectFor(String host) {
@@ -930,6 +963,16 @@ class _Sections {
             ConnectionsSection(model: models.connections, state: state),
         SettingsSectionKind.models: (state) =>
             ModelsSection(model: models.models, state: state),
+        SettingsSectionKind.agents: (state) => AgentsSection(
+          model: models.agents,
+          // The registry this host installs from, which its one sheet reads
+          // (plan 3 Task 9). Opening it fetches nothing: a person asks.
+          registry: models.agentRegistry,
+          state: state,
+          // A person signs in where the daemon runs, so the words name that
+          // machine: this one, or the host the section is open on.
+          machine: _isLocal(host) ? 'this machine' : host,
+        ),
         SettingsSectionKind.secrets: (state) =>
             SecretsSection(model: models.secrets, state: state),
         SettingsSectionKind.network: (state) =>
@@ -940,6 +983,8 @@ class _Sections {
             NotificationsSection(model: models.notifications, state: state),
         SettingsSectionKind.access: (state) =>
             AccessSection(model: models.access, state: state),
+        SettingsSectionKind.factory: (state) =>
+            FactorySection(model: models.factory, state: state),
         SettingsSectionKind.general: (state) =>
             GeneralSection(model: models.general, state: state),
       },
@@ -1039,11 +1084,16 @@ class _Settings {
        usage = UsageModel(client),
        notifications = NotificationsModel(client),
        access = AccessModel(client),
+       agents = AgentsModel(client),
+       factory = FactorySettingsModel(client),
        general = GeneralModel(
          preferences: preferences,
          keyboard: [for (final key in threadKeys) (key.key, key.description)],
          daemonReader: client.daemon,
        ) {
+    // The registry an install reads, beside the section that browses it: a
+    // finished install reveals the agent it made (plan 3 Task 9).
+    agentRegistry = AgentRegistryModel(client, agents: agents);
     for (final model in <SectionModel<Object>>[
       hosts,
       environments,
@@ -1054,10 +1104,14 @@ class _Settings {
       usage,
       notifications,
       access,
+      agents,
       general,
     ]) {
       unawaited(model.load());
     }
+    // The lanes are one setting, not a list of rows, so they load beside the
+    // sections rather than in their loop.
+    unawaited(factory.load());
   }
 
   final FleetStore store;
@@ -1071,10 +1125,17 @@ class _Settings {
   final UsageModel usage;
   final NotificationsModel notifications;
   final AccessModel access;
+  final AgentsModel agents;
+
+  /// The ACP registry this host installs from, built beside the section that
+  /// browses it (plan 3 Task 9).
+  late final AgentRegistryModel agentRegistry;
+
+  final FactorySettingsModel factory;
   final GeneralModel general;
 
-  /// Disposes the ten models this set built, and nothing that is not its own:
-  /// the store, the preferences and the host registry are the window's.
+  /// Disposes the eleven models this set built, and nothing that is not its
+  /// own: the store, the preferences and the host registry are the window's.
   void dispose() {
     for (final model in <SectionModel<Object>>[
       hosts,
@@ -1086,9 +1147,12 @@ class _Settings {
       usage,
       notifications,
       access,
+      agents,
       general,
     ]) {
       model.dispose();
     }
+    agentRegistry.dispose();
+    factory.dispose();
   }
 }

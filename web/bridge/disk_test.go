@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -170,5 +171,74 @@ func TestPruneIsAudited(t *testing.T) {
 	rec := findEvent(auditTail(t, f), AuditPrune)
 	if rec == nil || rec.Bytes == 0 {
 		t.Fatalf("prune left no audit record with a byte count: %+v", rec)
+	}
+}
+
+// writePrunerRecord writes an old planner's record: the shape a previous bridge
+// left, which nothing this build writes any more.
+func writePlannerRecord(t *testing.T, stateDir, id, workspaceID, state string) string {
+	t.Helper()
+	dir := filepath.Join(stateDir, plannerDirName)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, id+".json")
+	body := fmt.Sprintf(`{"id":%q,"workspaceId":%q,"state":%q}`, id, workspaceID, state)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestPruneKeepsAnOldPlannersTree: an old planner's tree may hold edits nobody
+// handed off, and the Studio can no longer reach it, so a prune keeps it.
+func TestPruneKeepsAnOldPlannersTree(t *testing.T) {
+	f := testFleetWithState(t)
+	writePlannerRecord(t, f.stateDir, "p-1", "old-workspace", "active")
+	tree := workspaceDirFor(f.stateDir, "old-workspace")
+	writeSized(t, filepath.Join(tree, "file"), 2048)
+
+	if _, err := f.Prune(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tree); err != nil {
+		t.Fatalf("pruned an old planner's tree: %v", err)
+	}
+}
+
+// TestPruneTakesAnEndedPlannersTree: an ended planner left nothing to keep.
+func TestPruneTakesAnEndedPlannersTree(t *testing.T) {
+	f := testFleetWithState(t)
+	writePlannerRecord(t, f.stateDir, "p-2", "ended-workspace", "ended")
+	tree := workspaceDirFor(f.stateDir, "ended-workspace")
+	writeSized(t, filepath.Join(tree, "file"), 2048)
+
+	if _, err := f.Prune(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tree); !os.IsNotExist(err) {
+		t.Fatal("an ended planner's tree survived the prune")
+	}
+}
+
+// TestAnUnreadablePlannerRecordKeepsEverything: a record this bridge cannot read
+// may name any tree under work/, so no tree there is reclaimed.
+func TestAnUnreadablePlannerRecordKeepsEverything(t *testing.T) {
+	f := testFleetWithState(t)
+	dir := filepath.Join(f.stateDir, plannerDirName)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "p-3.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	orphan := workspaceDirFor(f.stateDir, "agent-that-no-longer-exists")
+	writeSized(t, filepath.Join(orphan, "file"), 2048)
+
+	if _, err := f.Prune(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(orphan); err != nil {
+		t.Fatalf("an unreadable planner record let a work tree be reclaimed: %v", err)
 	}
 }

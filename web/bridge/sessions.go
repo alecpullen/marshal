@@ -44,7 +44,7 @@ type ResolvedSession struct {
 }
 
 // ErrSessionOwned refuses a session the bridge owns (P7 D5).
-type ErrSessionOwned struct{ Owner string } // "agent <name>", "the control agent", "planner <id>"
+type ErrSessionOwned struct{ Owner string } // "agent <name>", "the control agent"
 
 func (e ErrSessionOwned) Error() string { return "bridge: session belongs to " + e.Owner }
 
@@ -90,8 +90,8 @@ func (f *Fleet) OpenSession(ctx context.Context, id string) (ResolvedSession, er
 		return ResolvedSession{}, err
 	}
 	// The bridge's own sessions are never reopened: an agent's session is its
-	// child's to address, the control agent's sessions are the Studio's, and a
-	// planner's session belongs to the planner (P7 D5).
+	// child's to address, and the control agent's sessions are the Studio's
+	// (P7 D5).
 	if owner, ok := f.ownedSessions()[id]; ok {
 		return ResolvedSession{}, ErrSessionOwned{Owner: owner}
 	}
@@ -162,14 +162,6 @@ func (f *Fleet) ownedSessions() map[string]string {
 			}
 		}
 		c.mu.Unlock()
-	}
-	if f.planners != nil {
-		for sessionID, plannerID := range f.planners.sessionIDs() {
-			if sessionID == "" {
-				continue
-			}
-			out[sessionID] = "planner " + plannerID
-		}
 	}
 	return out
 }
@@ -306,6 +298,9 @@ type listingItem struct {
 	UpdatedAt string `json:"updatedAt"`
 	Meta      struct {
 		MessageCount int `json:"messageCount"`
+		// ExternalAgent is the title of the external agent the session runs
+		// on; absent for Marshal's own.
+		ExternalAgent string `json:"externalAgent"`
 	} `json:"_meta"`
 }
 
@@ -322,9 +317,10 @@ func normaliseListing(raw json.RawMessage, root string) ([]contract.SessionSumma
 	out := make([]contract.SessionSummary, 0, len(page.Sessions))
 	for _, item := range page.Sessions {
 		summary := contract.SessionSummary{
-			SessionID:    item.SessionID,
-			Title:        item.Title,
-			MessageCount: item.Meta.MessageCount,
+			SessionID:     item.SessionID,
+			Title:         item.Title,
+			MessageCount:  item.Meta.MessageCount,
+			ExternalAgent: item.Meta.ExternalAgent,
 		}
 		if item.UpdatedAt != "" {
 			if t, err := time.Parse(time.RFC3339, item.UpdatedAt); err == nil {
@@ -470,6 +466,7 @@ func (f *Fleet) SessionIndex(ctx context.Context, root string) contract.SessionI
 					row.Title = s.Title
 					row.UpdatedAt = s.UpdatedAt
 					row.MessageCount = s.MessageCount
+					row.ExternalAgent = s.ExternalAgent
 				}
 				if pending, ok := reg.PendingRequest(cs.ID); ok {
 					p := pending
@@ -493,10 +490,11 @@ func (f *Fleet) SessionIndex(ctx context.Context, root string) contract.SessionI
 				continue
 			}
 			closed = append(closed, contract.SessionRow{
-				SessionID:    s.SessionID,
-				Title:        s.Title,
-				UpdatedAt:    s.UpdatedAt,
-				MessageCount: s.MessageCount,
+				SessionID:     s.SessionID,
+				Title:         s.Title,
+				UpdatedAt:     s.UpdatedAt,
+				MessageCount:  s.MessageCount,
+				ExternalAgent: s.ExternalAgent,
 			})
 		}
 		sortNewestFirst(closed)

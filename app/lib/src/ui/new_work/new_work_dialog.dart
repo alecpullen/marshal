@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../model/drafts_model.dart';
 import '../../model/new_work_model.dart';
 import '../kit/kit.dart';
+import 'project_composer.dart' show AgentPermissionBox;
 
 /// The new-work dialog (spec decision 11) as the kit's `Sheet`, ready for
 /// `Sheet.show`:
@@ -19,7 +20,6 @@ Sheet newWorkDialog(
   NewWorkModel model, {
   VoidCallback? onCancel,
   void Function(String agentId)? onStarted,
-  void Function(StartedPlanner planner)? onPlanned,
   void Function(String prompt)? onWorkItem,
   List<DraftVersion> drafts = const [],
   void Function(DraftVersion draft)? onOpenDraft,
@@ -44,11 +44,6 @@ Sheet newWorkDialog(
             return;
           }
           await model.start();
-          final planner = model.startedPlanner;
-          if (planner != null) {
-            onPlanned?.call(planner);
-            return;
-          }
           final started = model.started;
           if (started != null) onStarted?.call(started.agentID);
         },
@@ -241,6 +236,12 @@ class _NewWorkFormState extends State<NewWorkForm> {
             if (failure != null) ...[
               const SizedBox(height: Space.s8),
               Text(failure, style: e.small.tint(e.err)),
+            ],
+            // A start refused for D5's permission asks it here, in the dialog
+            // that started it (external agents, EA-2 task 11).
+            if (model.needsPermission != null) ...[
+              const SizedBox(height: Space.s16),
+              AgentPermissionBox(model: model),
             ],
           ],
         );

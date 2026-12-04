@@ -80,8 +80,20 @@ type Agent struct {
 	Prompt      string    `json:"prompt,omitempty"`
 	CreatedAt   time.Time `json:"createdAt"`
 	Interrupted bool      `json:"interrupted,omitempty"`
-	Isolated    bool      `json:"isolated,omitempty"`
-	Branch      string    `json:"branch,omitempty"`
+	// Planning marks a thread that plans and changes nothing: it started in
+	// Ask and its first prompt asked for a plan (external-agents plan 5). It
+	// is bridge-view state, never a grant.
+	Planning bool   `json:"planning,omitempty"`
+	Isolated bool   `json:"isolated,omitempty"`
+	Branch   string `json:"branch,omitempty"`
+	// Root is the isolated worktree the agent works in, in the bridge's
+	// view. It is recorded at spawn from the agent's own answer, and cleared
+	// when the isolation ends.
+	Root string `json:"root,omitempty"`
+	// BaseSHA is the commit the worktree started from. Unlike HEAD it does
+	// not move when the agent commits, so it is what a capture is taken
+	// against.
+	BaseSHA string `json:"baseSha,omitempty"`
 	// TargetBranch is the project's branch at spawn — the merge target. It
 	// cannot be derived later, so it is persisted here.
 	TargetBranch string `json:"targetBranch,omitempty"`
@@ -151,6 +163,14 @@ type Agent struct {
 	// Empty for every agent no coordinated task created.
 	CoordinatorTaskID       string `json:"coordinatorTaskId,omitempty"`
 	CoordinatorAssignmentID string `json:"coordinatorAssignmentId,omitempty"`
+	// ExternalAgent and ExternalAgentTitle name the external agent this
+	// agent's session runs on, and what it was called when the start was
+	// checked. The title is stored because it is what the fleet and a
+	// listing show: the entry it came from may be gone by then. Both empty
+	// for an agent running on Marshal's own, which is every agent a recipe,
+	// an intake submission, a run or a factory worker started.
+	ExternalAgent      string `json:"externalAgent,omitempty"`
+	ExternalAgentTitle string `json:"externalAgentTitle,omitempty"`
 }
 
 // AgentWorkspace is contract.AgentWorkspace; see that declaration.

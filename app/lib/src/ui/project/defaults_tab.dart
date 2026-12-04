@@ -90,6 +90,12 @@ class DefaultsTab extends StatelessWidget {
         const SizedBox(height: Space.s8),
         Rows([
           RowItem(
+            name: 'Agent',
+            description: 'The agent a new conversation starts on',
+            value: _agentWords(draft.agent),
+            onTap: () => _agent(context, draft.agent),
+          ),
+          RowItem(
             name: 'Model profile',
             description: 'The profile new agents of this project run as',
             value: _words(draft.agentProfile),
@@ -389,7 +395,8 @@ class DefaultsTab extends StatelessWidget {
     }
   }
 
-  /// A choice in the kit's sheet: one row per option, the current one marked.
+  /// A choice in the kit's sheet: one row per option, the current one marked,
+  /// and the note that holds for the whole choice beneath them.
   Future<void> _choose(
     BuildContext context, {
     required String title,
@@ -397,7 +404,9 @@ class DefaultsTab extends StatelessWidget {
     required List<(String, String)> choices,
     required ValueChanged<String> onChosen,
     VoidCallback? onReset,
+    String? note,
   }) async {
+    final e = Ember.of(context);
     final answer = await Sheet.show<Object>(
       context,
       Sheet(
@@ -407,15 +416,24 @@ class DefaultsTab extends StatelessWidget {
           if (onReset != null)
             Btn('Reset', onTap: () => Navigator.maybePop(context, reset)),
         ],
-        child: Rows([
-          for (final (label, value) in choices)
-            RowItem(
-              name: label,
-              description: '',
-              value: value == current ? 'Current' : null,
-              onTap: () => Navigator.maybePop(context, value),
-            ),
-        ]),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Rows([
+              for (final (label, value) in choices)
+                RowItem(
+                  name: label,
+                  description: '',
+                  value: value == current ? 'Current' : null,
+                  onTap: () => Navigator.maybePop(context, value),
+                ),
+            ]),
+            if (note != null) ...[
+              const SizedBox(height: Space.s8),
+              Text(note, style: e.small.tint(e.muted)),
+            ],
+          ],
+        ),
       ),
     );
     if (answer == reset) {
@@ -423,6 +441,43 @@ class DefaultsTab extends StatelessWidget {
     } else if (answer is String) {
       onChosen(answer);
     }
+  }
+
+  /// The Agent row's choice: Marshal's own, then every agent this host
+  /// configures, and a stored default it does not configure shown as it
+  /// stores it, so the person can see it and put it back.
+  void _agent(BuildContext context, String current) {
+    final configured = model.configuredAgents;
+    final stored = current.trim();
+    final known = configured.any((agent) => agent.name == stored);
+    _choose(
+      context,
+      title: 'Agent',
+      current: stored,
+      choices: [
+        ('Marshal', ''),
+        for (final agent in configured) (agent.title, agent.name),
+        if (stored.isNotEmpty && !known) (stored, stored),
+      ],
+      onChosen: model.setAgent,
+      onReset: () => model.reset(ProjectField.agent),
+      // The one thing an agent default does not reach: work nobody started
+      // from a conversation is always Marshal's own.
+      note:
+          'Recipes, schedules, watches, intake and the factory always use '
+          'Marshal\'s own.',
+    );
+  }
+
+  /// What the Agent row says the draft holds: Marshal's own, the title of the
+  /// agent it names, or a stored name this host does not configure, as it is.
+  String _agentWords(String agent) {
+    final name = agent.trim();
+    if (name.isEmpty) return 'Marshal';
+    for (final configured in model.configuredAgents) {
+      if (configured.name == name) return configured.title;
+    }
+    return name;
   }
 
   /// The expected-checks editor: one draft, seen as rows or as raw lines.

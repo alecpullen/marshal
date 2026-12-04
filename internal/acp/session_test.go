@@ -846,6 +846,53 @@ func TestSessionListProjectsFromLister(t *testing.T) {
 	}
 }
 
+// TestSessionListCarriesTheExternalAgent: a session that runs on an external
+// agent says so in its item's _meta, and Marshal's own session carries none.
+func TestSessionListCarriesTheExternalAgent(t *testing.T) {
+	tmp := t.TempDir()
+	absCwd, _ := filepath.Abs(tmp)
+	entries := []db.SessionEntry{
+		{SessionID: "sess_agent", Cwd: absCwd, UpdatedAt: time.Date(2026, 7, 3, 0, 0, 0, 0, time.UTC), ExternalAgent: "Scripted Agent"},
+		{SessionID: "sess_own", Cwd: absCwd, UpdatedAt: time.Date(2026, 7, 2, 0, 0, 0, 0, time.UTC)},
+	}
+	m := NewSessionManager(SessionManagerConfig{
+		StartRuntime: fakeRuntimeStart(&atomic.Int64{}, nil),
+		CloseRuntime: noopClose(),
+		Lister:       &fakeLister{entries: entries},
+	})
+	m.SetTurnCanceller(noopCancel())
+
+	res, err := m.List(context.Background(), json.RawMessage(`{"cwd":"`+absCwd+`"}`))
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	obj, ok := res.(map[string]any)
+	if !ok {
+		t.Fatalf("result type %T", res)
+	}
+	sessions, ok := obj["sessions"].([]map[string]any)
+	if !ok {
+		t.Fatalf("sessions type %T", obj["sessions"])
+	}
+	if len(sessions) != 2 {
+		t.Fatalf("len = %d, want 2", len(sessions))
+	}
+	meta, _ := sessions[0]["_meta"].(map[string]any)
+	if meta == nil {
+		t.Fatalf("_meta = %+v", sessions[0]["_meta"])
+	}
+	if got := meta["externalAgent"]; got != "Scripted Agent" {
+		t.Fatalf("_meta.externalAgent = %v, want %q", got, "Scripted Agent")
+	}
+	meta, _ = sessions[1]["_meta"].(map[string]any)
+	if meta == nil {
+		t.Fatalf("_meta = %+v", sessions[1]["_meta"])
+	}
+	if got, has := meta["externalAgent"]; has {
+		t.Fatalf("a Marshal session carries _meta.externalAgent = %v, want none", got)
+	}
+}
+
 func TestSessionListRespectsClientLimit(t *testing.T) {
 	tmp := t.TempDir()
 	absCwd, _ := filepath.Abs(tmp)

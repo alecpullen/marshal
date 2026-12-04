@@ -46,17 +46,6 @@ var errStopped = errors.New("bridge: child stopped")
 // request; answerRequest answers it as JSON-RPC -32800.
 var errRequestCancelled = errors.New("bridge: the child cancelled the request")
 
-// handlerError lets an OnRequest handler choose the JSON-RPC error code the
-// child is answered with, for the protocol's own codes (such as -32601 for a
-// method the handler does not implement). Every other error is answered
-// -32000, and errRequestCancelled -32800, as before.
-type handlerError struct {
-	Code    int
-	Message string
-}
-
-func (e *handlerError) Error() string { return e.Message }
-
 // cancelRequestMethod is JSON-RPC's $/cancel_request notification. It is a
 // literal because everything under web/ is standard-library only and so may
 // not import marshal/internal/acpwire.
@@ -69,6 +58,45 @@ type rpcError struct {
 }
 
 func (e *rpcError) Error() string { return fmt.Sprintf("jsonrpc error %d: %s", e.Code, e.Message) }
+
+// childError is the child's error object with the data it carried. A config
+// method names a refusal in that data — an acpwire.Error, written
+// {"code": …, "message": …} — so a bridge route branches on the code and never
+// on the sentence. It unwraps to the *rpcError every existing reader asks for.
+type childError struct {
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
+}
+
+func (e *childError) Error() string {
+	return (&rpcError{Code: e.Code, Message: e.Message}).Error()
+}
+
+// Unwrap is the rpcError this frame was, so errors.As still reaches one.
+func (e *childError) Unwrap() error {
+	return &rpcError{Code: e.Code, Message: e.Message}
+}
+
+// refusal answers the code and the words a method put in its error's data, and
+// whether it named one. The coded words win over the error's, because they are
+// the refusal's.
+func (e *childError) refusal() (code, message string, ok bool) {
+	if len(e.Data) == 0 {
+		return "", "", false
+	}
+	var data struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(e.Data, &data) != nil || data.Code == "" {
+		return "", "", false
+	}
+	if data.Message == "" {
+		data.Message = e.Message
+	}
+	return data.Code, data.Message, true
+}
 
 // requestResult carries one inbound response frame to the Request
 // caller waiting on it.
@@ -680,7 +708,7 @@ func (c *Child) readLoop(r io.Reader) {
 
 		var resp struct {
 			Result json.RawMessage `json:"result"`
-			Error  *rpcError       `json:"error"`
+			Error  *childError     `json:"error"`
 		}
 		res := requestResult{}
 		if err := json.Unmarshal(line, &resp); err != nil {
@@ -732,13 +760,9 @@ func (c *Child) answerRequest(ctx context.Context, key string, id json.RawMessag
 	result, err := c.OnRequest(ctx, method, params)
 	if err != nil {
 		code, message := -32000, err.Error()
-		var he *handlerError
-		switch {
-		case errors.Is(err, errRequestCancelled):
+		if errors.Is(err, errRequestCancelled) {
 			// The child ended this request itself (P5 R2).
 			code, message = -32800, "request cancelled"
-		case errors.As(err, &he):
-			code, message = he.Code, he.Message
 		}
 		_ = c.writeFrame(map[string]any{
 			"jsonrpc": "2.0",

@@ -31,6 +31,9 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/agents/X/merge` | mergeAgent |  |
 | GET | `/api/agents/X/patch` | patch |  |
 | POST | `/api/agents/X/pause` | pauseAgent |  |
+| POST | `/api/agents/X/plan/snapshots` | freezePlan |  |
+| GET | `/api/agents/X/plan/snapshots/X` | planSnapshot |  |
+| POST | `/api/agents/X/plan/snapshots/X/handoff` | handOffPlan |  |
 | POST | `/api/agents/X/preview/X` | preview |  |
 | POST | `/api/agents/X/resume` | resumeAgent |  |
 | GET | `/api/agents/X/review/comments` | reviewComments |  |
@@ -75,10 +78,31 @@ issues, and so does a route the client issues that has no row.
 | GET | `/api/daemon` | daemon |  |
 | GET | `/api/disk` | disk |  |
 | GET | `/api/events` | fleetEvents | sessionEvents streams it too |
+| GET | `/api/external-agents` | externalAgents |  |
+| PUT | `/api/external-agents` | setExternalAgents |  |
+| POST | `/api/external-agents/probe` | probeExternalAgent |  |
+| PUT | `/api/external-agents/projects` | allowExternalAgents |  |
+| PUT | `/api/external-agents/X/secrets/X` | setExternalAgentSecret |  |
+| DELETE | `/api/external-agents/X/secrets/X` | deleteExternalAgentSecret |  |
+| GET | `/api/external-agents/registry` | agentRegistry |  |
+| POST | `/api/external-agents/registry/fetch` | fetchAgentRegistry |  |
+| POST | `/api/external-agents/registry/install` | installExternalAgent |  |
+| GET | `/api/external-agents/registry/install` | agentInstall |  |
+| DELETE | `/api/external-agents/registry/install` | cancelAgentInstall |  |
+| POST | `/api/external-agents/registry/rollback` | rollbackExternalAgent |  |
 | GET | `/api/factory/items` | factoryItems |  |
 | POST | `/api/factory/items` | createFactoryItem |  |
 | GET | `/api/factory/items/X` | factoryItem |  |
 | POST | `/api/factory/items/X/commands` | factoryCommand |  |
+| GET | `/api/factory/backlog?project=X` | backlog | one project's entries, in rank order |
+| POST | `/api/factory/backlog` | createBacklogEntry |  |
+| GET | `/api/factory/backlog/X` | — | dropped: no screen reads one entry alone; the list carries every field it shows |
+| PUT | `/api/factory/backlog/X` | updateBacklogEntry |  |
+| DELETE | `/api/factory/backlog/X` | deleteBacklogEntry |  |
+| POST | `/api/factory/backlog/X/start` | startBacklogEntry | answers the entry and the working draft it became |
+| GET | `/api/factory/host-settings` | factoryHostSettings | the lanes and the host's slot limit, with the ETag |
+| PUT | `/api/factory/host-settings` | putFactoryHostSettings | `If-Match` carries the ETag |
+| GET | `/api/factory/queue` | factoryQueue | the lanes, and why each order waits |
 | GET | `/api/factory/settings-version` | factorySettingsVersion |  |
 | GET | `/api/factory/working-drafts` | workingDrafts |  |
 | POST | `/api/factory/working-drafts` | createWorkingDraft |  |
@@ -140,15 +164,6 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/pending/X/approve` | approveIntake |  |
 | POST | `/api/pending/X/deny` | denyIntake |  |
 | POST | `/api/permissions/X` | answerPermission |  |
-| POST | `/api/planners` | createPlanner |  |
-| GET | `/api/planners/X` | planner |  |
-| POST | `/api/planners/X/cancel` | cancelPlanner |  |
-| GET | `/api/planners/X/events` | plannerEvents |  |
-| POST | `/api/planners/X/prompt` | promptPlanner |  |
-| POST | `/api/planners/X/requests/X` | answerPlanner |  |
-| POST | `/api/planners/X/snapshots` | createPlannerSnapshot |  |
-| GET | `/api/planners/X/snapshots/X` | plannerSnapshot |  |
-| POST | `/api/planners/X/snapshots/X/handoff` | handoffPlannerSnapshot |  |
 | DELETE | `/api/projects` | — | dropped: the Studio adds projects and never removes one |
 | GET | `/api/projects` | projects |  |
 | POST | `/api/projects` | — | dropped: the Studio adds a project through `POST /api/projects/new` ([new-project](new-project.md)) |

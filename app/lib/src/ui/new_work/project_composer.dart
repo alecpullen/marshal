@@ -26,7 +26,6 @@ class ProjectComposer extends StatefulWidget {
     this.drafts = const [],
     this.onOpenDraft,
     this.onStarted,
-    this.onPlanned,
     this.onWorkItem,
     this.inSheet = false,
   });
@@ -44,10 +43,10 @@ class ProjectComposer extends StatefulWidget {
   final List<DraftVersion> drafts;
   final void Function(DraftVersion draft)? onOpenDraft;
 
-  /// What Send started: the agent, a planner, or — for a work item — the
-  /// prompt the handoff review is opened with.
+  /// What Send started: the agent — a planning thread included, which is an
+  /// agent that plans — or, for a work item, the prompt the handoff review is
+  /// opened with.
   final void Function(String agentId)? onStarted;
-  final void Function(StartedPlanner planner)? onPlanned;
   final void Function(String prompt)? onWorkItem;
 
   /// Whether this composer is hosted inside a `Sheet` whose header already
@@ -103,9 +102,10 @@ class _ProjectComposerState extends State<ProjectComposer> {
   /// Posts what the composer is set to, and hands back what it started.
   ///
   /// A work item opens the handoff review with the prompt as its plan (F6
-  /// decision 9), and "Plan first" starts a planner (F6 decision 8); neither
-  /// is spawned here, which is the behaviour the new-work dialog had and this
-  /// entry keeps.
+  /// decision 9), which is the behaviour the new-work dialog had and this entry
+  /// keeps. An agent and a planning thread are both spawned: a planning thread
+  /// is an agent that plans (external agents plan 5), so its thread opens the
+  /// way a spawned agent's does.
   ///
   /// The returned thread is bound here, not prompted again (agent-first
   /// Studio, task 3): the first send carried the prompt, so opening the thread
@@ -125,11 +125,6 @@ class _ProjectComposerState extends State<ProjectComposer> {
       return;
     }
     await model.start();
-    final planner = model.startedPlanner;
-    if (planner != null) {
-      widget.onPlanned?.call(planner);
-      return;
-    }
     final started = model.started;
     if (started != null) widget.onStarted?.call(started.agentID);
   }
@@ -182,6 +177,12 @@ class _ProjectComposerState extends State<ProjectComposer> {
               'agent.',
               style: e.small.tint(e.muted),
             ),
+          ],
+          // D5's permission is a question, not a failure, and it is asked
+          // where the work starts: in place, above the button that asked.
+          if (model.needsPermission != null) ...[
+            const SizedBox(height: Space.s12),
+            AgentPermissionBox(model: model),
           ],
           const SizedBox(height: Space.s12),
           Wrap(
@@ -286,10 +287,10 @@ class _ProjectComposerState extends State<ProjectComposer> {
                           onSelect: () => model.setChoice(chip.name, option),
                         ),
                     ],
-                    anchor: (context, toggle) => Btn(
+                    anchor: (context, toggle) => _chipAnchor(
                       '${chip.name}: ${chip.value}',
-                      icon: Glyphs.chevron_down,
-                      onTap: toggle,
+                      chip.note,
+                      toggle,
                     ),
                   )
                 : Pill('${chip.name}: ${chip.value}', tooltip: chip.note),
@@ -347,6 +348,13 @@ class _ProjectComposerState extends State<ProjectComposer> {
     ],
   );
 
+  /// A chip's menu anchor: its value, and — where the chip has something to
+  /// say before Start is pressed — the words as its tooltip.
+  Widget _chipAnchor(String label, String? note, VoidCallback toggle) {
+    final button = Btn(label, icon: Glyphs.chevron_down, onTap: toggle);
+    return note == null ? button : Tip(message: note, child: button);
+  }
+
   /// One of the lists that fill the prompt, as a button that opens it. A list
   /// with nothing in it opens one line saying which kind of empty it is.
   Widget _fillMenu(
@@ -366,4 +374,59 @@ class _ProjectComposerState extends State<ProjectComposer> {
     anchor: (context, toggle) =>
         Btn(label, icon: Glyphs.chevron_down, onTap: toggle),
   );
+}
+
+/// The question a start refused for D5's permission asks (external agents,
+/// EA-2 task 11), drawn where the work starts rather than in a sheet of its
+/// own: what the permission means, and `Allow and start` as the one primary
+/// action.
+///
+/// `Not now` closes it and changes nothing else — the draft is exactly as it
+/// was, so the person can start Marshal's own instead.
+class AgentPermissionBox extends StatelessWidget {
+  const AgentPermissionBox({super.key, required this.model});
+
+  final NewWorkModel model;
+
+  @override
+  Widget build(BuildContext context) {
+    final needed = model.needsPermission;
+    if (needed == null) return const SizedBox.shrink();
+    final e = Ember.of(context);
+    return Box(
+      tone: BoxTone.attention,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'Allow external agents in ${projectName(needed.project)}?',
+            style: e.bodyStrong,
+          ),
+          const SizedBox(height: Space.s4),
+          Text(
+            '${needed.agent} reads this project\'s own agent settings and '
+            'hooks, and runs on this machine as you. Allow it only in a '
+            'project you trust.',
+            style: e.small.tint(e.muted),
+          ),
+          const SizedBox(height: Space.s12),
+          Wrap(
+            spacing: Space.s8,
+            runSpacing: Space.s8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Btn.primary(
+                'Allow and start',
+                onTap: model.starting
+                    ? null
+                    : () => unawaited(model.allowAndStart()),
+              ),
+              Btn('Not now', onTap: model.declinePermission),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }

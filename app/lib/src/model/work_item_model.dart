@@ -340,6 +340,35 @@ List<Ask> asksOf(String host, FactoryItem item) {
         scope: AskScope.projectWide,
       ),
     );
+  } else if (decision != null && isNeedDecision(decision.kind)) {
+    // A need that failed, a base the needs no longer share, or a pull request
+    // the forge cannot move: each is answered by dropping the need the item
+    // can no longer wait for, or by stopping the item. The body is the
+    // bridge's own sentence, which names the need and says what the two
+    // choices are, so nothing is re-worded here.
+    final reason = decision.reason.trim();
+    asks.add(
+      Ask(
+        host: host,
+        id: '${item.id}:need',
+        kind: AskKind.recovery,
+        thread: thread,
+        title: switch (decision.kind) {
+          'need_failed' => needFailedAskTitle,
+          'need_conflict' => needConflictAskTitle,
+          _ => retargetAskTitle,
+        },
+        body: reason,
+        actions: const [
+          AskAction(dropNeedLabel, primary: true),
+          AskAction(stopLabel),
+        ],
+        since: DateTime.tryParse(decision.createdAt) ?? since,
+        source: AskSource.factory,
+        project: item.projectRoot,
+        scope: AskScope.projectWide,
+      ),
+    );
   } else if (decision != null && item.state != 'stopping') {
     final stopped = workerIDOf(item);
     final reason = decision.reason.trim();
@@ -548,12 +577,17 @@ class WorkItemCheck {
 
 /// One review finding as a work item's screen draws it.
 class WorkItemFinding {
-  const WorkItemFinding(this.title, this.detail);
+  const WorkItemFinding(this.title, this.detail, {this.round = 0});
 
   final String title;
 
   /// Severity and the file it names, in one line.
   final String detail;
+
+  /// The round the finding came from: the review's own round number, which a
+  /// backlog entry made from it names beside the item (queue spec §6.1). Zero
+  /// when this build cannot read the round the review came from.
+  final int round;
 }
 
 /// One of the approved revision's settings, in words.
@@ -564,6 +598,139 @@ class WorkItemSetting {
   final String description;
   final String value;
 }
+
+/// Where a need of a queued item stands (queue spec §4.1, F6 plan 1).
+///
+/// It is derived from the item the need names, never stored on the item that
+/// depends on it: a need that reaches ready, or whose delivery pull request
+/// merges, satisfies its dependents the moment it does.
+enum NeedState {
+  /// The need's own work is done: a dependent may start on it.
+  ready,
+
+  /// The need's delivery pull request merged, which is what closes an item
+  /// that succeeded.
+  merged,
+
+  /// Neither done nor abandoned: a draft, a queued item, or one still working.
+  waiting,
+
+  /// It will never satisfy the dependent: it stopped, closed without a merge,
+  /// or was deleted.
+  failed,
+}
+
+/// One item a queued item builds on, as its Plan tab draws it.
+class WorkItemNeed {
+  const WorkItemNeed({
+    required this.id,
+    required this.title,
+    required this.state,
+    this.branch = '',
+  });
+
+  final String id;
+
+  /// The need's title, or its id when it recorded none.
+  final String title;
+
+  final NeedState state;
+
+  /// The branch the need's work is on, when its item is readable: what a
+  /// dependent's pull request records as its base.
+  final String branch;
+
+  /// The state in the design system's words.
+  String get stateWords => switch (state) {
+    NeedState.ready => 'Ready',
+    NeedState.merged => 'Merged',
+    NeedState.waiting => 'Waiting',
+    NeedState.failed => 'Failed',
+  };
+
+  /// Whether this need holds the dependent back.
+  bool get blocks => state != NeedState.ready && state != NeedState.merged;
+
+  @override
+  String toString() => 'WorkItemNeed($id, $state)';
+}
+
+/// The base a stacked item started on (queue spec §4.2): the branch its
+/// delivery pull request is based on, and the needs that base was made from.
+///
+/// [state] is the bridge's own word — `stacked`, `restacking` or `waiting` —
+/// and the line under the Plan tab's "Builds on" block is read from it, so the
+/// screen never re-derives what the controller is doing.
+class WorkItemStack {
+  const WorkItemStack({
+    required this.baseBranch,
+    required this.kind,
+    required this.state,
+    required this.needs,
+  });
+
+  final String baseBranch;
+
+  /// need | integration | target.
+  final String kind;
+
+  /// stacked | restacking | waiting.
+  final String state;
+
+  final List<WorkItemNeed> needs;
+
+  /// What the base stands on, in words: the needs' titles, or the branch
+  /// itself when the base is the target branch.
+  String get subject => needs.isEmpty ? baseBranch : _andList(needs);
+
+  /// The one line under the "Builds on" block: what the item is stacked on,
+  /// whether it is being restacked, or what it waits for.
+  String get line => switch (state) {
+    'restacking' => 'Restacking onto $subject',
+    'waiting' => 'Waiting for $subject to be ready',
+    _ => 'Based on $subject',
+  };
+
+  static String _andList(List<WorkItemNeed> needs) {
+    final titles = [for (final need in needs) need.title];
+    if (titles.length == 1) return titles.first;
+    return '${titles.take(titles.length - 1).join(', ')} and ${titles.last}';
+  }
+}
+
+/// The state of [need], read from the item it names.
+///
+/// A need this build cannot read — one that is not in the list it was given —
+/// is [NeedState.waiting] rather than failed: a list that has not been read
+/// yet, or an item another host owns, is not a need that failed. A merge is
+/// checked before the state, because a merge is what closes an item that
+/// succeeded (web/bridge/factory_queue.go's `factoryNeedStateOf`).
+NeedState needStateOf(FactoryItem? need, {bool merged = false}) {
+  if (need == null) return merged ? NeedState.merged : NeedState.waiting;
+  if (merged || (need.pRs.isNotEmpty && need.pRs.last.state == 'merged')) {
+    return NeedState.merged;
+  }
+  return switch (need.state) {
+    'ready' => NeedState.ready,
+    'stopped' || 'closed' => NeedState.failed,
+    _ => NeedState.waiting,
+  };
+}
+
+/// The words the item's need asks are built with, so the screen matches on
+/// them rather than spelling them again (factory-queue decision 4).
+const dropNeedLabel = 'Drop this need';
+const stopLabel = 'Stop';
+const needFailedAskTitle = 'The work this builds on has stopped';
+const needConflictAskTitle = 'The work this builds on has moved';
+const retargetAskTitle = 'The pull request has to move to another base';
+
+/// What a `need_failed`, `need_conflict` or `retarget_unavailable` decision is
+/// resolved by: dropping a need, or stopping the item.
+bool isNeedDecision(String kind) =>
+    kind == 'need_failed' ||
+    kind == 'need_conflict' ||
+    kind == 'retarget_unavailable';
 
 /// A work item as its screen draws it: everything the thread needs, read from
 /// the wire once here.
@@ -598,10 +765,26 @@ class WorkItemView {
     required this.asks,
     required this.proposals,
     this.merge,
+    this.decisionNeedID = '',
+    this.needs = const [],
+    this.neededBy = const [],
+    this.stack,
+    this.targetBranch = '',
   });
 
   /// Reads [item] as [host]'s screen draws it.
-  factory WorkItemView.of(String host, FactoryItem item) {
+  ///
+  /// [items] is the repository's own list — every item the host holds — so a
+  /// need's state, and which items need this one, are read from the items
+  /// themselves rather than guessed. A caller that passes none gets a need
+  /// this build cannot read, which is shown as waiting, never as failed.
+  factory WorkItemView.of(
+    String host,
+    FactoryItem item, {
+    List<FactoryItem> items = const [],
+  }) {
+    final byID = {for (final each in items) each.id: each};
+    final stack = item.stack;
     final approval = item.approvals.isEmpty ? null : item.approvals.last;
     final config = approval?.config ?? item.draft.config;
     final round = item.rounds.isEmpty ? null : item.rounds.last;
@@ -648,11 +831,38 @@ class WorkItemView {
               if ((finding.path ?? '').isNotEmpty)
                 '${finding.path}${(finding.line ?? 0) > 0 ? ':${finding.line}' : ''}',
             ].join(' · '),
+            round: round?.number ?? 0,
           ),
       ],
       activity: activityOf(item),
       asks: asksOf(host, item),
       merge: mergeTargetOf(item),
+      decisionNeedID: item.decision?.needID ?? '',
+      needs: [
+        for (final id in item.needs ?? const <String>[]) _needOf(id, byID[id]),
+      ],
+      neededBy: [
+        for (final other in items)
+          if (other.id != item.id &&
+              (other.needs ?? const <String>[]).contains(item.id))
+            other.title.trim().isEmpty ? other.id : other.title.trim(),
+      ],
+      stack: stack == null
+          ? null
+          : WorkItemStack(
+              baseBranch: stack.baseBranch,
+              kind: stack.kind,
+              state: stack.state,
+              needs: [
+                for (final need in stack.needs)
+                  _needOf(
+                    need.itemID,
+                    byID[need.itemID],
+                    merged: need.merged ?? false,
+                  ),
+              ],
+            ),
+      targetBranch: config.targetBranch,
       proposals: [
         for (final proposal
             in item.proposals ?? const <FactoryRevisionProposal>[])
@@ -661,6 +871,20 @@ class WorkItemView {
       ],
     );
   }
+
+  /// One need, its state read from the item it names: the item's own copy of
+  /// the stack records only that it merged, which is why [merged] is folded in
+  /// beside the state the item is in now.
+  static WorkItemNeed _needOf(
+    String id,
+    FactoryItem? need, {
+    bool merged = false,
+  }) => WorkItemNeed(
+    id: id,
+    title: need == null || need.title.trim().isEmpty ? id : need.title.trim(),
+    state: needStateOf(need, merged: merged),
+    branch: need?.branch ?? '',
+  );
 
   final String host;
   final String id;
@@ -718,8 +942,54 @@ class WorkItemView {
   /// offered and refused (F6 decision 5).
   final MergeTarget? merge;
 
+  /// The need a `need_failed` decision names, or "": what "Drop this need"
+  /// takes, read from the decision's own field rather than its prose.
+  final String decisionNeedID;
+
+  /// What this item builds on, in the order the item lists them (queue spec
+  /// §4.1), each need's state read from the item it names.
+  final List<WorkItemNeed> needs;
+
+  /// The titles of the items that need this one: what a dependent waits for
+  /// is this item's own work.
+  final List<String> neededBy;
+
+  /// The base this item started on, when it needs other work (queue spec
+  /// §4.2); null for an item that stands on the target branch alone.
+  final WorkItemStack? stack;
+
+  /// The branch the pull request lands on, as the approved revision froze it.
+  final String targetBranch;
+
   /// Its proposed plan revisions, in words.
   final List<String> proposals;
+
+  /// The need this item's pull request waits for before it can merge: the
+  /// need whose branch its base is, when that is not the target branch.
+  ///
+  /// A pull request based on a need's branch merges into that branch, so the
+  /// need's own merge comes first. Null when the item lands on the target
+  /// branch, which is the ordinary case and needs no replacement action.
+  WorkItemNeed? mergeAfter() {
+    final base = merge?.baseRef ?? '';
+    if (base.isEmpty || base == targetBranch) return null;
+    for (final need in needs) {
+      if (need.branch.isNotEmpty && need.branch == base) return need;
+    }
+    // The stack knows which needs the base was made from: an integration base
+    // is several needs' heads, and the first of them that has not merged is
+    // what still has to land.
+    final stack = this.stack;
+    if (stack != null) {
+      for (final need in stack.needs) {
+        if (need.blocks) return need;
+      }
+    }
+    // Nothing this build can read matches the base, so the item has no need
+    // it can name: the merge is left as it was rather than replaced by a
+    // guess.
+    return null;
+  }
 
   /// The stage in the design system's words, with the end word beside it.
   String get stageWords {

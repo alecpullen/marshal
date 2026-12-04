@@ -222,6 +222,17 @@ func (f *Fleet) validateProjectSettings(root string, ps ProjectSettings) (Projec
 	if ps.ShipTarget != "" && !validShipTargets[ps.ShipTarget] {
 		return ProjectSettings{}, Repo{}, fmt.Errorf("%w: shipTarget must be merge, push or patch", errInvalidProjectSettings)
 	}
+	// The agent a person's own start uses: none, Marshal's own (which is
+	// stored as none, so the default can never mean two things), or a name of
+	// the shape the engine holds. It does not have to be configured: a default
+	// may outlive the entry it names, and the composer reports that rather
+	// than losing the write that named it.
+	if ps.Agent == contract.MarshalAgent {
+		ps.Agent = ""
+	}
+	if ps.Agent != "" && !externalAgentNamePattern.MatchString(ps.Agent) {
+		return ProjectSettings{}, Repo{}, fmt.Errorf("%w: agent must be marshal or a name of 1-32 lower-case letters, digits and dashes", errInvalidProjectSettings)
+	}
 	if len(ps.Routing) > 0 && string(ps.Routing) != "null" {
 		var obj map[string]json.RawMessage
 		if json.Unmarshal(ps.Routing, &obj) != nil {

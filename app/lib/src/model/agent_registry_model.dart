@@ -245,7 +245,7 @@ class RegistryInstall {
 ///
 /// Nothing is fetched by itself: opening reads the cache, and only `fetch` —
 /// the press on `Show the registry` or `Refresh` — goes to the network for a
-/// new one (design D1).
+/// new one (plan 3: nothing is fetched until a person asks).
 class AgentRegistryModel extends ChangeNotifier {
   AgentRegistryModel(
     this._bridge, {
@@ -325,6 +325,12 @@ class AgentRegistryModel extends ChangeNotifier {
   bool _rollingBack = false;
   String _rollbackError = '';
   String? _notice;
+
+  /// The installations this model has already acted on, by id and version, so
+  /// the same completion — read once by the poll, then again by a read of the
+  /// registry — opens its agent's row only once.
+  final Set<String> _completions = {};
+
   Timer? _poll;
   bool _visible = false;
   bool _disposed = false;
@@ -440,7 +446,7 @@ class AgentRegistryModel extends ChangeNotifier {
 
   /// Opens the sheet: the cached registry is read, and a running install is
   /// picked up. Nothing is fetched — that is [`fetch`], which a person asks
-  /// for (design D1).
+  /// for (plan 3).
   Future<void> open() async {
     if (_disposed) return;
     if (!_visible) {
@@ -601,7 +607,7 @@ class AgentRegistryModel extends ChangeNotifier {
   }
 
   /// GET /api/external-agents/registry: the registry as this machine has it.
-  /// It fetches nothing, so opening the sheet is not browsing (design D1).
+  /// It fetches nothing, so opening the sheet is not browsing (plan 3).
   Future<void> _readRegistry() async {
     final bridge = _bridge;
     if (bridge == null || _readingRegistry) return;
@@ -642,7 +648,7 @@ class AgentRegistryModel extends ChangeNotifier {
       _install = install;
       if (!install.ended) return;
       _stopPolling();
-      if (install.done) await _installed(install);
+      if (install.done) await _finished(install);
     } catch (_) {
       // A read that did not arrive leaves the last progress in place; the
       // next tick reads again.
@@ -652,9 +658,16 @@ class AgentRegistryModel extends ChangeNotifier {
     }
   }
 
-  /// A finished install: the Agents section reloads and opens the new
-  /// agent's row, where Test is (plan 3 Task 8, step 6).
-  Future<void> _installed(RegistryInstall install) async {
+  /// A finished install: the registry is read again, so its rows say the
+  /// version now in use, and the Agents section opens the new agent's row,
+  /// where Test is (plan 3 Task 8, step 6).
+  ///
+  /// One completion is acted on once: the sheet meets it in a progress read
+  /// or in a registry answer, and a `Refresh` that answers with the same done
+  /// install does not open the row a second time.
+  Future<void> _finished(RegistryInstall install) async {
+    if (!_completions.add('${install.id} ${install.version}')) return;
+    await _readRegistry();
     final section = agents;
     if (section == null || install.agent.isEmpty) return;
     await section.reveal(install.agent);
@@ -698,7 +711,25 @@ class AgentRegistryModel extends ChangeNotifier {
       for (final agent in answer.agents) RegistryRow.fromWire(agent),
     ]);
     final running = answer.install;
-    _install = running == null ? null : RegistryInstall.fromWire(running);
+    final install = running == null ? null : RegistryInstall.fromWire(running);
+    // A read can answer with an install this sheet has already followed to
+    // its end: the answer is older news than the progress read that ended it,
+    // so the ended one stays, and a finished install is not drawn running
+    // again.
+    final ended = _install;
+    final older =
+        ended != null &&
+        ended.ended &&
+        install != null &&
+        install.id == ended.id &&
+        install.version == ended.version;
+    if (!older) _install = install;
+    // A sheet opened after its install finished meets the completion here and
+    // not in a progress read. It is acted on off this turn, so the read that
+    // carried this answer has finished before the registry is read again.
+    if (install != null && install.done) {
+      unawaited(Future<void>.microtask(() => _finished(install)));
+    }
   }
 
   /// A refusal: a 501 is the section's unavailable state, and anything else

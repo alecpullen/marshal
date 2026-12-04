@@ -101,6 +101,50 @@ func factoryNext(i *FactoryItem, kind, role string, round int, now time.Time) *F
 	return factoryNextBased(i, kind, role, round, "", now)
 }
 
+// factoryResumeTo is the step an item waiting for the person resumes into: the
+// effect kind AdvanceFactory derives for it with the decision cleared, or empty
+// when it derives none. A park records it, so the resume that follows the
+// person's answer continues into the step the wait interrupted (spec §3.3).
+func factoryResumeTo(i FactoryItem, now time.Time) string {
+	cleared := factoryCopy(i)
+	cleared.Decision = nil
+	_, e, err := AdvanceFactory(cleared, FactoryObservation{}, now)
+	if err != nil || e == nil {
+		return ""
+	}
+	return e.Kind
+}
+
+// factoryStepRole is the worker role a step runs on: the implementer's for the
+// steps that run in its checkout or session, and the reviewer's for a review.
+func factoryStepRole(kind string) string {
+	switch kind {
+	case "implement", "publish", "seed", "create_pr", "spawn", "resume":
+		return "implementer"
+	case "review":
+		return "reviewer"
+	}
+	return ""
+}
+
+// factoryParkedResumeTo is the step the resume at the end of the journal
+// continues into: the resumeTo of the park it follows, when that park handed
+// the item to the person. A park or a resume is the parked state itself, so it
+// names nothing a resume continues into, and the controller's own rule stands.
+func factoryParkedResumeTo(i FactoryItem) string {
+	if len(i.Effects) < 2 {
+		return ""
+	}
+	park := i.Effects[len(i.Effects)-2]
+	if park.Kind != "park" || i.Effects[len(i.Effects)-1].Kind != "resume" {
+		return ""
+	}
+	if park.ResumeTo == "park" || park.ResumeTo == "resume" {
+		return ""
+	}
+	return park.ResumeTo
+}
+
 // factoryRoundBase is the commit the next round stands on. A round starts where
 // the previous one did, so a base a conflict repair moved onto the target
 // branch stays moved for every later round.
@@ -394,11 +438,26 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 			if last.Kind == "resume" && last.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i) {
 				kind = "spawn"
 				role = "implementer"
+			} else if to := factoryParkedResumeTo(i); last.Kind == "resume" && to != "" {
+				// The resume followed the park that handed this item to the
+				// person, so it continues into the step the wait interrupted
+				// (spec §3.3).
+				kind = to
+				role = factoryStepRole(to)
 			} else {
 				kind = "implement"
 				role = "implementer"
 			}
 		case "park":
+			if last.ResumeTo != "" && last.ResumeTo != "park" && last.ResumeTo != "resume" {
+				// A park that handed the item to the person: the step it was
+				// waiting for is the step it continues into once the decision
+				// is cleared. A park or a resume of its own worker is the
+				// parked state itself, which the rules below already continue.
+				kind = last.ResumeTo
+				role = factoryStepRole(kind)
+				break
+			}
 			if last.WorkerRole == "implementer" {
 				if len(i.Rounds) == 0 {
 					return i, nil, fmt.Errorf("factory: no round for review")
@@ -551,6 +610,15 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 			return i, nil, nil
 		}
 	}
+	// A step that runs in the implementer's checkout or session cannot run on a
+	// parked worker: the resume that reloads its saved session comes first,
+	// exactly as a set_ready whose evidence changed already derives it
+	// (spec §3.3).
+	if kind == "implement" || kind == "publish" || kind == "seed" {
+		if w := factoryWorker(i, "implementer"); w != nil && w.Parked {
+			kind, role, round = "resume", "implementer", 0
+		}
+	}
 	e := factoryNextBased(&i, kind, role, round, base, now)
 	if conflictRepair != "" && kind == "resume" {
 		// The resume carries the commit to merge as the base it expects the
@@ -558,6 +626,11 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 		i.Effects[len(i.Effects)-1].ExpectedBase = conflictRepair
 		e.ExpectedBase = conflictRepair
 		i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_conflicting", EffectID: e.ID, Message: fmt.Sprintf("delivery PR #%d conflicts with %s; resuming the implementer to merge %s", observed.PR.Number, factoryTargetBranch(i), conflictRepair)})
+	}
+	if kind == "resume" && last != nil && last.Kind == "park" && last.ResumeTo != "" {
+		// The resume that follows a park is journalled as such, so the wait's
+		// end is as visible as its start (spec §3.3).
+		i.History = append(i.History, FactoryEvent{At: now, Kind: "resumed_after_waiting", EffectID: e.ID, Message: last.ResumeTo})
 	}
 	return i, e, nil
 }
@@ -1252,6 +1325,43 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	return nil
 }
 
+// parkWaiting journals and dispatches the park that hands an item stopped for
+// the person back its agent slot and lane (spec §3.3). Only a worker whose turn
+// and active work the observation proves idle is parked: a worker the
+// observation cannot speak for is left live, and the item keeps its lane.
+func (c *FactoryController) parkWaiting(ctx context.Context, i FactoryItem, obs FactoryObservation) (bool, error) {
+	if i.Decision == nil || !obs.RuntimeKnown || !obs.TurnIdle || !obs.ActiveWorkKnown || !obs.WorkIdle {
+		return false, nil
+	}
+	var worker *FactoryWorker
+	for n := len(i.Workers) - 1; n >= 0; n-- {
+		if !i.Workers[n].Parked {
+			w := i.Workers[n]
+			worker = &w
+			break
+		}
+	}
+	if worker == nil {
+		return false, nil
+	}
+	now := c.now()
+	next := factoryCopy(i)
+	e := factoryNext(&next, "park", worker.Role, 0, now)
+	// The park names the exact worker it gives back, including a historical
+	// worker of the same role, and the step the item resumes into.
+	e.Worker = worker
+	e.ResumeTo = factoryResumeTo(i, now)
+	last := &next.Effects[len(next.Effects)-1]
+	last.Worker = worker
+	last.ResumeTo = e.ResumeTo
+	next.History = append(next.History, FactoryEvent{At: now, Kind: "parked_waiting", EffectID: e.ID, Message: e.ResumeTo})
+	saved, err := c.internalUpdate(i, "park_waiting", func(dst *FactoryItem) error { *dst = next; dst.Version = i.Version; return nil })
+	if err != nil {
+		return true, err
+	}
+	return true, c.dispatch(ctx, saved, *e)
+}
+
 // scheduleItem advances one item as far as this tick allows it: it dispatches
 // the prepared effect the item holds, settles a stop, or derives the item's
 // next effect and dispatches that.
@@ -1334,6 +1444,15 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		}
 		_, updateErr := c.internalUpdate(i, "observe_error", func(dst *FactoryItem) error { factoryDecision(dst, "ci_unavailable", err.Error(), c.now()); return nil })
 		return updateErr
+	}
+	if i.Decision != nil {
+		// An item that stopped for the person gives back its slot and lane
+		// while it waits: its worker is parked with the step the item resumes
+		// into, and a worker whose idleness the observation cannot confirm is
+		// left live (spec §3.3).
+		if parked, err := c.parkWaiting(ctx, i, obs); err != nil || parked {
+			return err
+		}
 	}
 	next, e, err := AdvanceFactory(i, obs, c.now())
 	if err != nil {
@@ -2008,11 +2127,20 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			i.History = append(i.History, p.event("approve", "draft approved and queued", "", now))
 		}
 	case "answer":
-		if i.Decision == nil || i.Decision.ID != c.DecisionID || i.Decision.Kind != "question" || strings.TrimSpace(c.Answer) == "" || len(i.Effects) == 0 {
+		if i.Decision == nil || i.Decision.ID != c.DecisionID || i.Decision.Kind != "question" || strings.TrimSpace(c.Answer) == "" || len(i.Effects) == 0 || i.Decision.EffectID == "" {
 			return ErrFactoryConflict
 		}
-		e := i.Effects[len(i.Effects)-1]
-		if i.Decision.EffectID == "" || i.Decision.EffectID != e.ID || e.Status != "completed" || e.Outcome == nil || e.Outcome.Report == nil || e.Outcome.Report.Outcome != "needs_input" {
+		// The question is the effect the decision names, which need not be the
+		// newest one: an item waiting for the person parks its worker, and that
+		// park is journalled after the report the question came from (spec §3.3).
+		var e *FactoryEffect
+		for n := len(i.Effects) - 1; n >= 0; n-- {
+			if i.Effects[n].ID == i.Decision.EffectID {
+				e = &i.Effects[n]
+				break
+			}
+		}
+		if e == nil || e.Status != "completed" || e.Outcome == nil || e.Outcome.Report == nil || e.Outcome.Report.Outcome != "needs_input" {
 			return ErrFactoryConflict
 		}
 		// The answer's own event carries the attribution and names the

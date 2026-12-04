@@ -169,6 +169,7 @@ class AgentStatus {
     this.pushedAt,
     this.gateOverride,
     this.workspace,
+    this.externalAgent,
     this.pending,
     this.rawEnums = const {},
   });
@@ -228,6 +229,9 @@ class AgentStatus {
   final GateOverride? gateOverride;
   /// Workspace is the workspace the agent runs in, when it has one.
   final AgentWorkspace? workspace;
+  /// ExternalAgent is the title of the external agent the session runs on;
+  /// "" is Marshal's own.
+  final String? externalAgent;
   /// Pending is set only while the agent is genuinely parked on an
   /// approval or question, so the dashboard can resolve it in place.
   final PendingRequest? pending;
@@ -279,6 +283,7 @@ class AgentStatus {
         json['workspace'],
         AgentWorkspace.fromJson,
       ),
+      externalAgent: json['externalAgent'] as String?,
       pending: _objectOrNull(
         json['pending'],
         PendingRequest.fromJson,
@@ -358,6 +363,9 @@ class AgentStatus {
     }
     if (workspace != null) {
       json['workspace'] = workspace!.toJson();
+    }
+    if (externalAgent != null) {
+      json['externalAgent'] = externalAgent;
     }
     if (pending != null) {
       json['pending'] = pending!.toJson();
@@ -4836,6 +4844,553 @@ class EnvBuildStart {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['version'] = version;
+    return json;
+  }
+}
+
+/// ExternalAgent is one agent Marshal holds, as config/external_agents reports
+/// it. A null in a write removes the entry.
+class ExternalAgent {
+  const ExternalAgent({
+    this.label,
+    required this.command,
+    this.args,
+    this.envPass,
+    this.envNames,
+    this.secrets,
+    this.keys,
+    this.ownSignIn,
+    this.program,
+    this.programEnv,
+    this.askMode,
+    this.actMode,
+    required this.title,
+    this.signIn,
+    this.problem,
+  });
+
+  /// Label is the name the person gave it; Title is what it is, which the
+  /// catalog knows and a hand-written entry does not.
+  final String? label;
+  final String command;
+  final List<String>? args;
+  /// EnvPass are the variables the agent inherits from Marshal's own
+  /// environment. EnvNames are the variables the entry declares, sorted.
+  final List<String>? envPass;
+  final List<String>? envNames;
+  /// Secrets are the variables whose values are in the key store, names only.
+  final List<String>? secrets;
+  /// Keys are the variables the catalog offers for this command.
+  final List<String>? keys;
+  /// OwnSignIn is set for an agent that signs in with the user's own
+  /// program, so Marshal holds no secret for it.
+  final bool? ownSignIn;
+  final String? program;
+  final String? programEnv;
+  final String? askMode;
+  final String? actMode;
+  final String title;
+  /// SignIn is the program a user runs to sign in.
+  final String? signIn;
+  /// Problem is why a turn would be refused now, in the agent's terms.
+  final String? problem;
+
+  factory ExternalAgent.fromJson(Map<String, dynamic> json) {
+    return ExternalAgent(
+      label: json['label'] as String?,
+      command: json['command'] as String,
+      args: _listOrNull(
+        json['args'],
+        (value) => value as String,
+      ),
+      envPass: _listOrNull(
+        json['envPass'],
+        (value) => value as String,
+      ),
+      envNames: _listOrNull(
+        json['envNames'],
+        (value) => value as String,
+      ),
+      secrets: _listOrNull(
+        json['secrets'],
+        (value) => value as String,
+      ),
+      keys: _listOrNull(
+        json['keys'],
+        (value) => value as String,
+      ),
+      ownSignIn: json['ownSignIn'] as bool?,
+      program: json['program'] as String?,
+      programEnv: json['programEnv'] as String?,
+      askMode: json['askMode'] as String?,
+      actMode: json['actMode'] as String?,
+      title: json['title'] as String,
+      signIn: json['signIn'] as String?,
+      problem: json['problem'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (label != null) {
+      json['label'] = label;
+    }
+    json['command'] = command;
+    if (args != null) {
+      json['args'] = args!;
+    }
+    if (envPass != null) {
+      json['envPass'] = envPass!;
+    }
+    if (envNames != null) {
+      json['envNames'] = envNames!;
+    }
+    if (secrets != null) {
+      json['secrets'] = secrets!;
+    }
+    if (keys != null) {
+      json['keys'] = keys!;
+    }
+    if (ownSignIn != null) {
+      json['ownSignIn'] = ownSignIn;
+    }
+    if (program != null) {
+      json['program'] = program;
+    }
+    if (programEnv != null) {
+      json['programEnv'] = programEnv;
+    }
+    if (askMode != null) {
+      json['askMode'] = askMode;
+    }
+    if (actMode != null) {
+      json['actMode'] = actMode;
+    }
+    json['title'] = title;
+    if (signIn != null) {
+      json['signIn'] = signIn;
+    }
+    if (problem != null) {
+      json['problem'] = problem;
+    }
+    return json;
+  }
+}
+
+/// DetectedAgent is a known agent as this machine has it: what it would be
+/// added as, and whether its programs are found.
+class DetectedAgent {
+  const DetectedAgent({
+    required this.id,
+    required this.title,
+    required this.command,
+    this.args,
+    this.program,
+    this.programEnv,
+    this.askMode,
+    this.actMode,
+    this.signIn,
+    this.keys,
+    this.ownSignIn,
+    this.docs,
+    required this.installed,
+    this.missing,
+  });
+
+  /// ID is the name the entry takes when it is added.
+  final String id;
+  final String title;
+  final String command;
+  final List<String>? args;
+  final String? program;
+  final String? programEnv;
+  final String? askMode;
+  final String? actMode;
+  final String? signIn;
+  final List<String>? keys;
+  final bool? ownSignIn;
+  final String? docs;
+  /// Installed says the programs it needs are on this machine. Missing names
+  /// the ones that are not.
+  final bool installed;
+  final List<String>? missing;
+
+  factory DetectedAgent.fromJson(Map<String, dynamic> json) {
+    return DetectedAgent(
+      id: json['id'] as String,
+      title: json['title'] as String,
+      command: json['command'] as String,
+      args: _listOrNull(
+        json['args'],
+        (value) => value as String,
+      ),
+      program: json['program'] as String?,
+      programEnv: json['programEnv'] as String?,
+      askMode: json['askMode'] as String?,
+      actMode: json['actMode'] as String?,
+      signIn: json['signIn'] as String?,
+      keys: _listOrNull(
+        json['keys'],
+        (value) => value as String,
+      ),
+      ownSignIn: json['ownSignIn'] as bool?,
+      docs: json['docs'] as String?,
+      installed: json['installed'] as bool,
+      missing: _listOrNull(
+        json['missing'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['title'] = title;
+    json['command'] = command;
+    if (args != null) {
+      json['args'] = args!;
+    }
+    if (program != null) {
+      json['program'] = program;
+    }
+    if (programEnv != null) {
+      json['programEnv'] = programEnv;
+    }
+    if (askMode != null) {
+      json['askMode'] = askMode;
+    }
+    if (actMode != null) {
+      json['actMode'] = actMode;
+    }
+    if (signIn != null) {
+      json['signIn'] = signIn;
+    }
+    if (keys != null) {
+      json['keys'] = keys!;
+    }
+    if (ownSignIn != null) {
+      json['ownSignIn'] = ownSignIn;
+    }
+    if (docs != null) {
+      json['docs'] = docs;
+    }
+    json['installed'] = installed;
+    if (missing != null) {
+      json['missing'] = missing!;
+    }
+    return json;
+  }
+}
+
+/// ExternalAgents is GET /api/external-agents' answer.
+class ExternalAgents {
+  const ExternalAgents({
+    required this.agents,
+    required this.detected,
+    required this.projects,
+    required this.keyStore,
+    this.allowed,
+  });
+
+  final Map<String, ExternalAgent> agents;
+  final List<DetectedAgent> detected;
+  /// Projects are the roots permitted to run an external agent.
+  final List<String> projects;
+  /// KeyStore is where a secret's value is kept: keychain, or file.
+  final String keyStore;
+  /// Allowed is the root this answer was asked about, when the request
+  /// named one.
+  final bool? allowed;
+
+  factory ExternalAgents.fromJson(Map<String, dynamic> json) {
+    return ExternalAgents(
+      agents: _map(
+        json['agents'],
+        (value) => _object(value, ExternalAgent.fromJson),
+      ),
+      detected: _list(
+        json['detected'],
+        (value) => _object(value, DetectedAgent.fromJson),
+      ),
+      projects: _list(
+        json['projects'],
+        (value) => value as String,
+      ),
+      keyStore: json['keyStore'] as String,
+      allowed: json['allowed'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['agents'] = {for (final entry in agents.entries) entry.key: entry.value.toJson()};
+    json['detected'] = [
+      for (final value in detected) value.toJson(),
+    ];
+    json['projects'] = projects;
+    json['keyStore'] = keyStore;
+    if (allowed != null) {
+      json['allowed'] = allowed;
+    }
+    return json;
+  }
+}
+
+/// ExternalAgentWrite is one agent as PUT takes it.
+class ExternalAgentWrite {
+  const ExternalAgentWrite({
+    required this.label,
+    required this.command,
+    required this.args,
+    required this.envPass,
+    required this.program,
+    required this.programEnv,
+    required this.askMode,
+    required this.actMode,
+  });
+
+  final String label;
+  final String command;
+  final List<String> args;
+  final List<String> envPass;
+  final String program;
+  final String programEnv;
+  final String askMode;
+  final String actMode;
+
+  factory ExternalAgentWrite.fromJson(Map<String, dynamic> json) {
+    return ExternalAgentWrite(
+      label: json['label'] as String,
+      command: json['command'] as String,
+      args: _list(
+        json['args'],
+        (value) => value as String,
+      ),
+      envPass: _list(
+        json['envPass'],
+        (value) => value as String,
+      ),
+      program: json['program'] as String,
+      programEnv: json['programEnv'] as String,
+      askMode: json['askMode'] as String,
+      actMode: json['actMode'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['label'] = label;
+    json['command'] = command;
+    json['args'] = args;
+    json['envPass'] = envPass;
+    json['program'] = program;
+    json['programEnv'] = programEnv;
+    json['askMode'] = askMode;
+    json['actMode'] = actMode;
+    return json;
+  }
+}
+
+/// ExternalAgentsUpdate is PUT /api/external-agents' body. A null is removed.
+class ExternalAgentsUpdate {
+  const ExternalAgentsUpdate({
+    required this.agents,
+  });
+
+  final Map<String, ExternalAgentWrite?> agents;
+
+  factory ExternalAgentsUpdate.fromJson(Map<String, dynamic> json) {
+    return ExternalAgentsUpdate(
+      agents: _map(
+        json['agents'],
+        (value) => _objectOrNull(value, ExternalAgentWrite.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['agents'] = {for (final entry in agents.entries) entry.key: entry.value?.toJson()};
+    return json;
+  }
+}
+
+/// AgentProbeRequest is POST /api/external-agents/probe's body: one of the two.
+/// A name tests the entry Marshal holds; a config tests a candidate that is not
+/// stored yet.
+class AgentProbeRequest {
+  const AgentProbeRequest({
+    this.name,
+    this.config,
+  });
+
+  final String? name;
+  final ExternalAgentWrite? config;
+
+  factory AgentProbeRequest.fromJson(Map<String, dynamic> json) {
+    return AgentProbeRequest(
+      name: json['name'] as String?,
+      config: _objectOrNull(
+        json['config'],
+        ExternalAgentWrite.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (name != null) {
+      json['name'] = name;
+    }
+    if (config != null) {
+      json['config'] = config!.toJson();
+    }
+    return json;
+  }
+}
+
+/// AgentMode is one mode a tested agent offers.
+class AgentMode {
+  const AgentMode({
+    required this.id,
+    this.name,
+  });
+
+  final String id;
+  final String? name;
+
+  factory AgentMode.fromJson(Map<String, dynamic> json) {
+    return AgentMode(
+      id: json['id'] as String,
+      name: json['name'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    if (name != null) {
+      json['name'] = name;
+    }
+    return json;
+  }
+}
+
+/// AgentProbe is POST /api/external-agents/probe's answer. A failed test is an
+/// answer with Error set, not a failed request: the agent's own words are what
+/// the person needs to read.
+class AgentProbe {
+  const AgentProbe({
+    this.name,
+    this.version,
+    this.programPath,
+    required this.loadSession,
+    required this.modes,
+    required this.needsSignIn,
+    this.missingEnv,
+    this.error,
+  });
+
+  final String? name;
+  final String? version;
+  final String? programPath;
+  final bool loadSession;
+  final List<AgentMode> modes;
+  final bool needsSignIn;
+  /// MissingEnv are the envPass names not set where the test ran.
+  final List<String>? missingEnv;
+  final String? error;
+
+  factory AgentProbe.fromJson(Map<String, dynamic> json) {
+    return AgentProbe(
+      name: json['name'] as String?,
+      version: json['version'] as String?,
+      programPath: json['programPath'] as String?,
+      loadSession: json['loadSession'] as bool,
+      modes: _list(
+        json['modes'],
+        (value) => _object(value, AgentMode.fromJson),
+      ),
+      needsSignIn: json['needsSignIn'] as bool,
+      missingEnv: _listOrNull(
+        json['missingEnv'],
+        (value) => value as String,
+      ),
+      error: json['error'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (name != null) {
+      json['name'] = name;
+    }
+    if (version != null) {
+      json['version'] = version;
+    }
+    if (programPath != null) {
+      json['programPath'] = programPath;
+    }
+    json['loadSession'] = loadSession;
+    json['modes'] = [
+      for (final value in modes) value.toJson(),
+    ];
+    json['needsSignIn'] = needsSignIn;
+    if (missingEnv != null) {
+      json['missingEnv'] = missingEnv!;
+    }
+    if (error != null) {
+      json['error'] = error;
+    }
+    return json;
+  }
+}
+
+/// ExternalAgentSecret is PUT /api/external-agents/{name}/secrets/{variable}'s
+/// body. It goes one way: no route answers a value back. An empty value is a
+/// delete, which is what the DELETE route sends.
+class ExternalAgentSecret {
+  const ExternalAgentSecret({
+    required this.value,
+  });
+
+  final String value;
+
+  factory ExternalAgentSecret.fromJson(Map<String, dynamic> json) {
+    return ExternalAgentSecret(
+      value: json['value'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['value'] = value;
+    return json;
+  }
+}
+
+/// ExternalAgentsAllow is PUT /api/external-agents/projects' body.
+class ExternalAgentsAllow {
+  const ExternalAgentsAllow({
+    required this.root,
+    required this.allowed,
+  });
+
+  final String root;
+  final bool allowed;
+
+  factory ExternalAgentsAllow.fromJson(Map<String, dynamic> json) {
+    return ExternalAgentsAllow(
+      root: json['root'] as String,
+      allowed: json['allowed'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['root'] = root;
+    json['allowed'] = allowed;
     return json;
   }
 }
@@ -12584,6 +13139,7 @@ class ProjectSettings {
     this.mode,
     this.auto,
     this.isolated,
+    this.agent,
     this.shipTarget,
     required this.intake,
     this.automations,
@@ -12601,6 +13157,10 @@ class ProjectSettings {
   final bool? auto;
   /// Isolated is the default isolation; nil leaves the caller's default.
   final bool? isolated;
+  /// Agent is the external agent a person's own start uses in this project;
+  /// "" is Marshal's own. A default may name an entry that has since been
+  /// removed, which the composer reports rather than refuses.
+  final String? agent;
   final String? shipTarget;
   final ProjectIntake intake;
   final Automations? automations;
@@ -12624,6 +13184,7 @@ class ProjectSettings {
       mode: json['mode'] as String?,
       auto: json['auto'] as bool?,
       isolated: json['isolated'] as bool?,
+      agent: json['agent'] as String?,
       shipTarget: json['shipTarget'] as String?,
       intake: _object(
         json['intake'],
@@ -12659,6 +13220,9 @@ class ProjectSettings {
     }
     if (isolated != null) {
       json['isolated'] = isolated;
+    }
+    if (agent != null) {
+      json['agent'] = agent;
     }
     if (shipTarget != null) {
       json['shipTarget'] = shipTarget;
@@ -14538,6 +15102,7 @@ class SessionSummary {
     this.title,
     this.updatedAt,
     this.messageCount,
+    this.externalAgent,
   });
 
   final String sessionID;
@@ -14545,6 +15110,9 @@ class SessionSummary {
   /// UpdatedAt is when the session last changed, Unix milliseconds.
   final int? updatedAt;
   final int? messageCount;
+  /// ExternalAgent is the title of the external agent the session runs on;
+  /// "" is Marshal's own.
+  final String? externalAgent;
 
   factory SessionSummary.fromJson(Map<String, dynamic> json) {
     return SessionSummary(
@@ -14552,6 +15120,7 @@ class SessionSummary {
       title: json['title'] as String?,
       updatedAt: (json['updatedAt'] as num?)?.toInt(),
       messageCount: (json['messageCount'] as num?)?.toInt(),
+      externalAgent: json['externalAgent'] as String?,
     );
   }
 
@@ -14566,6 +15135,9 @@ class SessionSummary {
     }
     if (messageCount != null) {
       json['messageCount'] = messageCount;
+    }
+    if (externalAgent != null) {
+      json['externalAgent'] = externalAgent;
     }
     return json;
   }
@@ -14863,6 +15435,7 @@ class SessionRow {
     required this.viewers,
     required this.busy,
     this.pending,
+    this.externalAgent,
   });
 
   final String sessionID;
@@ -14877,6 +15450,9 @@ class SessionRow {
   final bool busy;
   /// a turn the bridge started is parked on it
   final PendingRequest? pending;
+  /// ExternalAgent is the title of the external agent the session runs on;
+  /// "" is Marshal's own.
+  final String? externalAgent;
 
   factory SessionRow.fromJson(Map<String, dynamic> json) {
     return SessionRow(
@@ -14891,6 +15467,7 @@ class SessionRow {
         json['pending'],
         PendingRequest.fromJson,
       ),
+      externalAgent: json['externalAgent'] as String?,
     );
   }
 
@@ -14912,6 +15489,9 @@ class SessionRow {
     if (pending != null) {
       json['pending'] = pending!.toJson();
     }
+    if (externalAgent != null) {
+      json['externalAgent'] = externalAgent;
+    }
     return json;
   }
 }
@@ -14930,6 +15510,7 @@ class SpawnRequest {
     this.baseRef,
     this.routing,
     this.workspace,
+    this.agent,
   });
 
   final String project;
@@ -14954,6 +15535,10 @@ class SpawnRequest {
   final Object? routing;
   /// Workspace is the workspace reference the agent runs in.
   final String? workspace;
+  /// Agent names the external agent this start runs on; "" takes the
+  /// project's default, and MarshalAgent is Marshal's own whatever that
+  /// default is.
+  final String? agent;
 
   factory SpawnRequest.fromJson(Map<String, dynamic> json) {
     return SpawnRequest(
@@ -14968,6 +15553,7 @@ class SpawnRequest {
       baseRef: json['baseRef'] as String?,
       routing: json['routing'],
       workspace: json['workspace'] as String?,
+      agent: json['agent'] as String?,
     );
   }
 
@@ -15003,6 +15589,9 @@ class SpawnRequest {
     }
     if (workspace != null) {
       json['workspace'] = workspace;
+    }
+    if (agent != null) {
+      json['agent'] = agent;
     }
     return json;
   }

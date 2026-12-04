@@ -42,6 +42,15 @@ const (
 	AuditCARotated       = "ca_rotated"
 	AuditNetworkDecision = "network_decision"
 
+	// The external agents a project's own starts may run on. An agent's
+	// change carries no detail — a command line can hold anything — and a
+	// secret's carries the agent and the variable's name, never the value.
+	AuditExternalAgentsChanged      = "external_agents_changed"
+	AuditExternalAgentsAllowed      = "external_agents_allowed"
+	AuditExternalAgentsRevoked      = "external_agents_revoked"
+	AuditExternalAgentSecretSet     = "external_agent_secret_set"
+	AuditExternalAgentSecretDeleted = "external_agent_secret_deleted"
+
 	AuditWorkspaceCreated   = "workspace_created"
 	AuditWorkspacePublished = "workspace_published"
 	AuditWorkspaceDeleted   = "workspace_deleted"

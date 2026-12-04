@@ -37,13 +37,16 @@ type SessionStatus struct {
 	LastRun *RunResult `json:"lastRun,omitempty"`
 	// AgentReady says the session's agent runner is built, so Prompt, Review
 	// and RunAgent can start. It is false while the provider is not built.
-	AgentReady  bool       `json:"agentReady,omitempty"`
-	Workspace   Workspace  `json:"workspace"`
-	Browser     Browser    `json:"browser"`
-	Sandbox     Sandbox    `json:"sandbox"`
-	Steering    Steering   `json:"steering"`
-	RunningJobs int        `json:"runningJobs,omitempty"`
-	Subagents   []Subagent `json:"subagents,omitempty"`
+	AgentReady bool `json:"agentReady,omitempty"`
+	// ExternalAgent is the external agent the session's turns run on, as
+	// Deps.ExternalAgent names it; "" is Marshal's own.
+	ExternalAgent string     `json:"externalAgent,omitempty"`
+	Workspace     Workspace  `json:"workspace"`
+	Browser       Browser    `json:"browser"`
+	Sandbox       Sandbox    `json:"sandbox"`
+	Steering      Steering   `json:"steering"`
+	RunningJobs   int        `json:"runningJobs,omitempty"`
+	Subagents     []Subagent `json:"subagents,omitempty"`
 	// SubagentControls is which child controls this session actually
 	// registers. Absent — an older agent, or another ACP backend — means
 	// unsupported, so a client offers no control and never infers support

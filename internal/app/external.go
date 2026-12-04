@@ -30,10 +30,11 @@ func WithExternalAgent(name string) Option {
 	}
 }
 
-// withExternalDial replaces the process an external agent is started with. It
-// is unexported: it exists for tests, whose agent is scripted over a pipe
-// rather than started as a program.
-func withExternalDial(dial extagent.Dial) Option {
+// WithExternalAgentDial replaces the process an external agent is started
+// with. It is the seam for a scripted agent, like WithProgramRunner: a test
+// hands over an agent that answers over a pipe rather than one started as a
+// program.
+func WithExternalAgentDial(dial extagent.Dial) Option {
 	return func(opts *options) {
 		opts.externalDial = dial
 	}

@@ -221,7 +221,11 @@ func newTurnManagerFor(manager *SessionManager, log *slog.Logger, notify NotifyF
 			if !ok || rt == nil {
 				return nil, false
 			}
-			if rt.Runner == nil {
+			// TurnRunner answers the engine that runs an external session's
+			// turns, so a session with no provider still has a turn runner: a
+			// nil one is a provider that is not built.
+			runner := rt.TurnRunner()
+			if runner == nil {
 				reason := "agent runner not built"
 				if rt.State != nil {
 					// Only surface provider-originated notices as the
@@ -236,7 +240,7 @@ func newTurnManagerFor(manager *SessionManager, log *slog.Logger, notify NotifyF
 				return nil, false
 			}
 			var run RunnerFunc
-			run = rt.Runner.Run
+			run = runner.Run
 			evBroker, _ := rt.EventBroker.(*pubsub.Broker[session.Event])
 
 			// Box rt.SwarmRunner (a concrete *swarm.Orchestrator) into the

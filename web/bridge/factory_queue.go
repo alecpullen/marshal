@@ -452,6 +452,13 @@ func factoryApplyDropNeed(i *FactoryItem, c FactoryCommand, now time.Time) error
 	if !found {
 		return fmt.Errorf("%w: item %s does not need %s", ErrFactoryConflict, i.ID, id)
 	}
+	if len(i.Effects) > 0 && !factoryDecisionNamesNeed(i.Decision, id) {
+		// An item that has started keeps its needs: they are what it was built
+		// on. The one exception is decision 19 — a need that failed or
+		// conflicts, which the person answers by dropping exactly the need its
+		// decision names, so the item returns to the queue.
+		return fmt.Errorf("%w: item %s has started, so %s can be dropped only for the decision it raised", ErrFactoryConflict, i.ID, id)
+	}
 	i.Needs = factoryEdges(kept)
 	if factoryDecisionNamesNeed(i.Decision, id) {
 		i.Decision = nil

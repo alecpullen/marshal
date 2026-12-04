@@ -145,6 +145,28 @@ func factoryParkedResumeTo(i FactoryItem) string {
 	return park.ResumeTo
 }
 
+// factoryJournalsResumedAfterWaiting journals the end of a wait (spec §3.3): a
+// resume that continues the step a park handed the person records it beside the
+// resume, so the wait's end is as visible as its start. The park is the effect
+// immediately before the resume, or — when the resume replaces one an operator
+// attested as stopped — the park that resume followed. Every other effect in
+// between names no step, so nothing is written.
+func factoryJournalsResumedAfterWaiting(i *FactoryItem, e *FactoryEffect, now time.Time) {
+	if e == nil || e.Kind != "resume" || len(i.Effects) < 2 || i.Effects[len(i.Effects)-1].ID != e.ID {
+		return
+	}
+	for n := len(i.Effects) - 2; n >= 0; n-- {
+		prev := i.Effects[n]
+		if prev.Kind == "resume" {
+			continue
+		}
+		if prev.Kind == "park" && prev.ResumeTo != "" {
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "resumed_after_waiting", EffectID: e.ID, Message: prev.ResumeTo})
+		}
+		return
+	}
+}
+
 // factoryRoundBase is the commit the next round stands on. A round starts where
 // the previous one did, so a base a conflict repair moved onto the target
 // branch stays moved for every later round.
@@ -764,7 +786,7 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 	if kind == "resume" && last != nil && last.Kind == "park" && last.ResumeTo != "" {
 		// The resume that follows a park is journalled as such, so the wait's
 		// end is as visible as its start (spec §3.3).
-		i.History = append(i.History, FactoryEvent{At: now, Kind: "resumed_after_waiting", EffectID: e.ID, Message: last.ResumeTo})
+		factoryJournalsResumedAfterWaiting(&i, e, now)
 	}
 	return i, e, nil
 }
@@ -1600,7 +1622,13 @@ func (c *FactoryController) factoryQueueWaiting(i FactoryItem) (string, []string
 	// needs still waiting are the ones named: a failed one is a question for
 	// the person, which the decision above reports.
 	if i.State == "queued" && len(i.Needs) > 0 {
-		if met, _, waiting := factoryNeedsMet(c.factoryNeedView(), i); !met {
+		if met, failed, waiting := factoryNeedsMet(c.factoryNeedView(), i); !met {
+			if len(waiting) == 0 {
+				// Nothing is still on its way, so the needs the person answers
+				// are the failed ones, and they are named: the queue never
+				// reports `need` without saying which (spec §7.1).
+				return "need", failed
+			}
 			return "need", waiting
 		}
 	}
@@ -1877,18 +1905,17 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// factory does not own has nothing left to advance.
 		return nil
 	}
-	if len(i.Effects) > 0 {
-		e := i.Effects[len(i.Effects)-1]
-		if e.Status == "prepared" && i.State != "stopping" {
-			return c.dispatchIfLaneFree(ctx, i, e)
-		}
-	}
 	if i.State == "queued" && len(i.Needs) > 0 {
 		// A queued item starts only when every need is met (spec §4.1). A need
 		// that is still waiting is simply not this item's turn; a need that
 		// failed is a question for the person, raised once and answered by
 		// drop_need or stop. Either way nothing is derived or written for the
 		// item here.
+		//
+		// The gate comes before the prepared effect below, because a queued
+		// item's spawn may have been left prepared while its need was met: a
+		// need that has since failed or closed must still stop that spawn, so
+		// the question is raised instead of the prepared effect dispatched.
 		view := c.factoryNeedView()
 		met, failed, _ := factoryNeedsMet(view, i)
 		if !met {
@@ -1915,6 +1942,12 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			// (spec §4.2): one effect records it, and makes the merge commit
 			// several needs have to share.
 			return c.stackQueued(ctx, i, view)
+		}
+	}
+	if len(i.Effects) > 0 {
+		e := i.Effects[len(i.Effects)-1]
+		if e.Status == "prepared" && i.State != "stopping" {
+			return c.dispatchIfLaneFree(ctx, i, e)
 		}
 	}
 	if i.State == "stopping" {
@@ -1995,6 +2028,15 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		return err
 	}
 	if e == nil && reflect.DeepEqual(next, i) {
+		return nil
+	}
+	if e != nil && factoryLaneEffects[e.Kind] && (!c.factoryLaneFree(i.ID) || c.factoryNotAlongsideLaneHeld(i.ID) != "") {
+		// The spawn or resume this pass would derive has no lane to run on: the
+		// item records nothing new and is revisited on the next tick, exactly
+		// as a prepared spawn that could not be dispatched is (spec §3.1).
+		// Journalling it prepared instead would make every item waiting for a
+		// lane count as holding one, so two of them would wait for each
+		// other's phantom lane and neither would ever start.
 		return nil
 	}
 	next, err = c.internalUpdate(i, "advance", func(dst *FactoryItem) error { *dst = next; dst.Version = i.Version; return nil })
@@ -2765,7 +2807,11 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		i.Decision = nil
 		i.State = "repairing"
 		if attested {
-			factoryNext(i, "resume", "implementer", 0, now)
+			// The retry resumes the worker the attestation released, which is
+			// the wait a park handed to the person ending: the event the tick
+			// derives for a resume is journalled here too (spec §3.3).
+			e := factoryNext(i, "resume", "implementer", 0, now)
+			factoryJournalsResumedAfterWaiting(i, e, now)
 		}
 	case "complete", "reopen":
 		return factoryApplyCompletion(i, c, p, now)

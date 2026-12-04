@@ -6,7 +6,9 @@ Landed so far on `feat/remote-studio`, each task with its own tests: plan 1.1 (a
 
 The second increment: plan 1.3 (where each retained agent stands, and daemon capacity), plan 3.1 (work discoverable and reopenable by type), plan 3.3 (durable prompt admission with receipts), plan 4.3 (idempotent cross-host assignment with destination grants).
 
-The third increment: plan 3.2 (operator state that follows a person across devices), plan 4.4 (coordinate, reconcile and stop with every browser closed), plan 5.1 (webhook destinations configured and tested from Studio), plan 6.2 (a server whose provisioning is checkable, with the runbook). Its unproven claims are named in the deployment guide — a cold boot, a macOS LaunchAgent, a logged-out box and a real authenticating proxy have not been observed here. The remaining tasks in the table below are unstarted.
+The third increment: plan 3.2 (operator state that follows a person across devices), plan 4.4 (coordinate, reconcile and stop with every browser closed), plan 5.1 (webhook destinations configured and tested from Studio), plan 6.2 (a server whose provisioning is checkable, with the runbook). Its unproven claims are named in the deployment guide — a cold boot, a macOS LaunchAgent, a logged-out box and a real authenticating proxy have not been observed here.
+
+The fourth increment: plan 5.2 (a device subscribed to push, with RFC 8291/8292 senders verified against the RFCs' own vectors), and the composition-root wiring the earlier tasks left out — the Settings host document, the shared places and Continue, the cross-host project catalogue and the remembered destination now have production call sites and a `composition_root_test.dart` that drives the real screens. What remains: plan 5.3 (the exact pending decision, once per occurrence) and plan 7 (the acceptance harness and the journey it runs).
 
 ## Product contract
 

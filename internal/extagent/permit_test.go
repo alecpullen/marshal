@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -341,6 +342,41 @@ func TestACommandMarshalCannotSeeIsConfirmedInAct(t *testing.T) {
 
 	if got := selected(t, waitResult(t, done)); got != optionID("allow_once") {
 		t.Fatalf("approved answer = %q, want allow_once", got)
+	}
+}
+
+// TestAnUnknownKindIsConfirmedInAct: a kind this engine does not know is
+// something Marshal can see neither the shape nor the target of, so Act asks
+// the user rather than allowing it silently. Ask, which admits only proven
+// reads, refuses it.
+func TestAnUnknownKindIsConfirmedInAct(t *testing.T) {
+	f := newPermitFixture(t, config.Default())
+	done := f.goPermission(permissionParams(t, map[string]any{
+		"toolCallId": "c1",
+		"kind":       "other",
+		"title":      "Do something Marshal cannot see",
+	}))
+
+	pending := f.awaitApproval(t)
+	if pending.Name != "ext.other" {
+		t.Errorf("approval name = %q, want ext.other", pending.Name)
+	}
+	pending.Respond(session.UserApprovalDecision{Approved: true})
+
+	if got := selected(t, waitResult(t, done)); got != optionID("allow_once") {
+		t.Fatalf("approved answer = %q, want allow_once", got)
+	}
+
+	// Ask never lets an unknown kind through.
+	refusing := newPermitFixture(t, config.Default())
+	refusing.ask(t)
+	answer := refusing.permission(t, permissionParams(t, map[string]any{
+		"toolCallId": "c2",
+		"kind":       "other",
+		"title":      "Do something Marshal cannot see",
+	}))
+	if got := selected(t, answer); got != optionID("reject_once") {
+		t.Fatalf("Ask answered an unknown kind with %q, want the reject option", got)
 	}
 }
 
@@ -892,6 +928,52 @@ func TestAutoDeclinesAQuestion(t *testing.T) {
 	}
 	if pending := f.state.PendingQuestion(); pending != nil {
 		t.Fatalf("Auto left a question on screen: %+v", pending)
+	}
+}
+
+// TestAnAnswerClaimedAsTheTurnEndsIsKept: an answer that claimed the prompt
+// just before the turn ended is returned to the agent rather than discarded as
+// a cancellation, so the agent hears what the user chose.
+//
+// The order is the point, and the scheduler decides it: the turn ends first, so
+// its cancellation is what wakes the wait, and the answer claims the prompt
+// behind it. The wait runs on one thread, so nothing can wake it between the
+// two.
+func TestAnAnswerClaimedAsTheTurnEndsIsKept(t *testing.T) {
+	prev := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(prev)
+
+	f := newPermitFixture(t, config.Default())
+	params := elicitationParams(t, `{
+		"type": "object",
+		"properties": {
+			"db": {"type": "string", "description": "Which database?", "enum": ["postgres", "mysql"]}
+		}
+	}`, "Pick a database")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan result, 1)
+	go func() {
+		answer, err := f.p.elicitation(ctx, params)
+		done <- result{answer: answer, err: err}
+	}()
+
+	// The question is registered before the wait reaches the select its
+	// cancellation wakes, so a moment here is what puts it there.
+	question := f.awaitQuestion(t)
+	time.Sleep(5 * time.Millisecond)
+
+	// The turn ends, and the answer claims the prompt just behind it.
+	cancel()
+	question.Respond([]session.Answer{{Question: "Pick a database", Answer: "postgres"}})
+
+	answer := waitElicitation(t, done)
+	if answer.Action != "accept" {
+		t.Fatalf("action = %q, want accept: the answer the prompt had claimed was dropped", answer.Action)
+	}
+	if got := contentString(t, answer.Content, "db"); got != "postgres" {
+		t.Fatalf("content db = %q, want postgres", got)
 	}
 }
 

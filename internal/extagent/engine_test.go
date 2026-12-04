@@ -1,6 +1,7 @@
 package extagent_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -996,5 +997,154 @@ func TestCloseEndsARunningTurn(t *testing.T) {
 	}
 	if err := f.engine.Run(context.Background(), "again"); err == nil {
 		t.Fatal("a Run after Close was not refused")
+	}
+}
+
+// TestAFailingCancelClosesTheConnection: an agent that answers a cancel with an
+// error has answered on a connection Marshal cannot trust, so it is closed and
+// the next turn dials again.
+func TestAFailingCancelClosesTheConnection(t *testing.T) {
+	f := newFixture(t)
+	started := make(chan struct{})
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		close(started)
+		<-turn.Cancelled()
+		// The agent ends the turn it was asked to cancel as a failure.
+		return "", errors.New("boom")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := f.runAsync(ctx, "wait")
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the turn never started")
+	}
+	cancel()
+
+	if err := f.waitTurn(t, done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %v, want the context's error", err)
+	}
+
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		turn.Text("ok")
+		return "end_turn", nil
+	}
+	if err := f.run("again"); err != nil {
+		t.Fatalf("the next turn: %v", err)
+	}
+	if got := f.dialCount(); got != 2 {
+		t.Errorf("%d processes were started, want a new one after the failed cancel", got)
+	}
+	if got := len(calls(f.agent, "initialize")); got != 2 {
+		t.Errorf("%d initializes ran, want a second on the new connection", got)
+	}
+	if got := len(calls(f.agent, "session/new")); got != 2 {
+		t.Errorf("%d sessions were opened, want a second on the new connection", got)
+	}
+}
+
+// TestCloseDuringAStartIsHonoured: a Close that lands while initialize is in
+// flight aborts the start, and the program the dial just started is closed
+// rather than left running with nothing owning it.
+func TestCloseDuringAStartIsHonoured(t *testing.T) {
+	dir := t.TempDir()
+	state := session.New(config.Default(), dir, time.Unix(1000, 0), session.Persistence{})
+
+	dialed := make(chan struct{})
+	peerEnded := make(chan error, 1)
+	dial := func(context.Context, extagent.Spec, string) (rpc.Transport, func() string, error) {
+		client, peer := rpc.Pipe()
+		go func() {
+			// The agent's end reads the frames and answers none: initialize
+			// stays in flight until the engine gives up on it.
+			reader := bufio.NewReader(peer)
+			for {
+				if _, err := reader.ReadString('\n'); err != nil {
+					peerEnded <- err
+					return
+				}
+			}
+		}()
+		close(dialed)
+		return client, func() string { return "" }, nil
+	}
+
+	engine := extagent.New(extagent.Deps{
+		Name:  "claude-code",
+		State: state,
+		Resolve: func() (config.ExternalAgentConfig, error) {
+			return config.ExternalAgentConfig{Label: "Claude Code", Command: "claude"}, nil
+		},
+		Dial:    dial,
+		Now:     func() time.Time { return time.Unix(1000, 0) },
+		Allowed: func() (bool, error) { return true, nil },
+	})
+	t.Cleanup(func() { _ = engine.Close() })
+
+	done := make(chan error, 1)
+	go func() { done <- engine.Run(context.Background(), "go") }()
+
+	select {
+	case <-dialed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the engine never dialed")
+	}
+
+	if err := engine.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Run = nil, want the closed engine's error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after Close: the initialize in flight was not aborted")
+	}
+
+	select {
+	case <-peerEnded:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the just-dialed transport was left open")
+	}
+}
+
+// TestAnUnknownStopReasonIsReported: a stop reason this engine does not know
+// is said in the transcript rather than read as an ordinary end of turn.
+func TestAnUnknownStopReasonIsReported(t *testing.T) {
+	f := newFixture(t)
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		return "context_limit", nil
+	}
+
+	if err := f.run("go"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !hasSystem(f.state, "stopped this turn early: context_limit") {
+		t.Fatalf("the transcript does not say why the turn stopped: %+v", f.state.Messages())
+	}
+}
+
+// TestAPermissionStoreErrorIsNamed: a permission store that cannot be read is
+// named in the refusal, rather than sending the user to a command that would
+// fail the same way.
+func TestAPermissionStoreErrorIsNamed(t *testing.T) {
+	f := newFixture(t)
+	f.setAllowed(false, errors.New("agent-projects.json: bad"))
+
+	err := f.run("go")
+	if !errors.Is(err, extagent.ErrNotAllowed) {
+		t.Fatalf("Run = %v, want ErrNotAllowed", err)
+	}
+	if !strings.Contains(err.Error(), "agent-projects.json: bad") {
+		t.Errorf("Run = %q, want the store's error named", err)
+	}
+	if strings.Contains(err.Error(), "marshal agents allow") {
+		t.Errorf("Run = %q, want no advice that would fail the same way", err)
+	}
+	if got := f.dialCount(); got != 0 {
+		t.Errorf("%d processes were started, want none", got)
 	}
 }

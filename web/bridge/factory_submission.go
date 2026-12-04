@@ -113,6 +113,22 @@ func factoryCheckSubmissionShape(sub factorySubmission) error {
 		positions[plan.Key] = at
 	}
 
+	// The entry each plan starts, by the entry's id: one entry is one piece of
+	// work, and two plans that start it would write the whole submission and
+	// then fail the second start, so the call is refused here — before anything
+	// is written — naming the plan that repeats it.
+	started := make(map[string]string, len(sub.Plans))
+	for _, plan := range sub.Plans {
+		entryID := strings.TrimSpace(plan.Create.BacklogEntryID)
+		if entryID == "" {
+			continue
+		}
+		if first, taken := started[entryID]; taken {
+			return fmt.Errorf("%w: plan %q starts backlog entry %s, which plan %q already starts, and one entry becomes one plan", ErrFactoryConflict, plan.Key, entryID, first)
+		}
+		started[entryID] = plan.Key
+	}
+
 	for at, plan := range sub.Plans {
 		for _, need := range plan.Needs {
 			key, ok := factorySubmissionKeyTarget(need)
@@ -215,6 +231,79 @@ func factorySubmissionEdges(planKey, kind string, edges []string, ids map[string
 	return out, nil
 }
 
+// factorySubmissionNotAlongside answers one plan's not-alongside edges, which
+// may point either way: a key naming an earlier plan becomes that plan's item
+// id, and a key naming a later plan is left to that plan. The relation is
+// symmetric (spec §2.1), so an edge the call could only write forwards is
+// recorded on the plan it names, once that plan's own id is known
+// (factorySubmissionForward), and this plan's list keeps only the references it
+// could resolve.
+//
+// A key naming no plan of the submission, or the plan itself, is refused here
+// naming the plan that wrote it, as the shape check does. positions is the
+// place of every plan of the call by key, and at is this plan's own.
+func factorySubmissionNotAlongside(planKey string, edges []string, ids map[string]string, positions map[string]int, at int) ([]string, error) {
+	if len(edges) == 0 {
+		return nil, nil
+	}
+	var resolved []string
+	for _, edge := range edges {
+		key, isKey := factorySubmissionKeyTarget(edge)
+		if !isKey {
+			resolved = append(resolved, edge)
+			continue
+		}
+		if id, ok := ids[key]; ok && key != planKey {
+			resolved = append(resolved, id)
+			continue
+		}
+		other, known := positions[key]
+		switch {
+		case !known:
+			return nil, fmt.Errorf("%w: plan %q has a not-alongside edge on key %q, which names no plan of the submission", ErrFactoryConflict, planKey, key)
+		case other == at:
+			return nil, fmt.Errorf("%w: plan %q cannot be not-alongside itself", ErrFactoryConflict, planKey)
+		case other < at:
+			// An earlier plan's item id is in ids already, so a key that is not
+			// there names a plan this call did not write.
+			return nil, fmt.Errorf("%w: plan %q has a not-alongside edge on key %q, which names no earlier plan of the submission", ErrFactoryConflict, planKey, key)
+		}
+		// A later plan of the call: the edge is recorded on the plan it names
+		// once that plan's id is known (factorySubmissionForward), and this
+		// plan's own list keeps only the references it could resolve.
+	}
+	return resolved, nil
+}
+
+// factorySubmissionForward records, under the key of each later plan this plan
+// named in its not-alongside list, the item id this plan was written as. The
+// relation is symmetric (spec §2.1), so an edge a plan could only write
+// forwards is written on the plan it names, once that plan's own id is known
+// (factorySubmissionNotAlongside).
+//
+// ids holds every plan written so far, this one included, so a key it resolves
+// is an earlier plan's — the plan's own list carries it — and only a key that
+// names nothing yet is a forward reference.
+func factorySubmissionForward(forward map[string][]string, planKey string, notAlongside []string, ids map[string]string) {
+	if len(notAlongside) == 0 {
+		return
+	}
+	id, ok := ids[planKey]
+	if !ok {
+		return
+	}
+	for _, edge := range notAlongside {
+		key, isKey := factorySubmissionKeyTarget(edge)
+		if !isKey || key == planKey {
+			continue
+		}
+		if _, resolved := ids[key]; resolved {
+			continue
+		}
+		forward[key] = append(forward[key], id)
+	}
+}
+
 // Submit writes one call's plans as drafts: every one of them, in the order the
 // call gives, or none at all.
 //
@@ -273,6 +362,18 @@ func (s *FactoryStore) Submit(sub factorySubmission, now time.Time) ([]FactoryIt
 		return factoryCopy(found), true
 	}
 
+	// The place of every plan of the call by key, so a not-alongside edge that
+	// names a later plan can be told from one that names nothing.
+	positions := make(map[string]int, size)
+	for at, plan := range sub.Plans {
+		positions[plan.Key] = at
+	}
+	// forward holds, by key, the item ids of the earlier plans that named it in
+	// their not-alongside list. The relation is symmetric (spec §2.1), so a plan
+	// that could only write an edge forwards has it recorded on the plan it
+	// names once that plan's id is known.
+	forward := make(map[string][]string, size)
+
 	for at, plan := range sub.Plans {
 		request := factorySubmissionPlanRequest(sub.RequestID, plan.Key)
 		create := plan.Create
@@ -290,18 +391,30 @@ func (s *FactoryStore) Submit(sub factorySubmission, now time.Time) ([]FactoryIt
 			if e != nil {
 				return nil, e
 			}
+			// A repeat is the same call: a plan this request already wrote
+			// belongs to a submission of this call's size, at this plan's
+			// place. Anything else is a different plan set under one request
+			// id, which the specification refuses as a conflict rather than
+			// silently extending the first call (§5.4).
+			if ref := written.Submission; ref == nil || ref.ID != sub.ID || ref.Size != size || ref.Position != at+1 {
+				return nil, fmt.Errorf("%w: plan %q was written by a plan set this call is not, and a repeat submits the same call", ErrFactoryConflict, plan.Key)
+			}
 			ids[plan.Key] = written.ID
 			items[at] = written
+			factorySubmissionForward(forward, plan.Key, plan.NotAlongside, ids)
 			continue
 		}
 		needs, e := factorySubmissionEdges(plan.Key, "need", plan.Needs, ids)
 		if e != nil {
 			return nil, e
 		}
-		notAlongside, e := factorySubmissionEdges(plan.Key, "not-alongside", plan.NotAlongside, ids)
+		notAlongside, e := factorySubmissionNotAlongside(plan.Key, plan.NotAlongside, ids, positions, at)
 		if e != nil {
 			return nil, e
 		}
+		// The earlier plans that named this one: their ids are exactly what this
+		// plan's own not-alongside list records.
+		notAlongside = append(notAlongside, forward[plan.Key]...)
 		resolved := plan.Resolved
 		resolved.RequestID = request
 		resolved.Needs, resolved.NotAlongside = needs, notAlongside
@@ -329,6 +442,7 @@ func (s *FactoryStore) Submit(sub factorySubmission, now time.Time) ([]FactoryIt
 		built[id] = draft
 		ids[plan.Key] = id
 		items[at] = draft
+		factorySubmissionForward(forward, plan.Key, plan.NotAlongside, ids)
 		appends = append(appends, submissionAppend{at: at, request: request, hash: hash, item: draft})
 	}
 

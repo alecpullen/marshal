@@ -20,7 +20,7 @@ func newBacklogReconcileEnv(t *testing.T) *backlogReconcileEnv {
 	store, _ := openBacklogStore(t)
 	drafts, _ := openWorkingDraftStore(t)
 	env := &backlogReconcileEnv{t: t, store: store, drafts: drafts, items: map[string]FactoryItem{}}
-	env.follow = newBacklogReconciler(store, drafts, env.itemByID, backlogTestClock())
+	env.follow = newBacklogReconciler(store, drafts, env.itemByID, env.allItems, backlogTestClock())
 	return env
 }
 
@@ -28,6 +28,16 @@ func newBacklogReconcileEnv(t *testing.T) *backlogReconcileEnv {
 func (e *backlogReconcileEnv) itemByID(id string) (FactoryItem, bool) {
 	item, ok := e.items[id]
 	return item, ok
+}
+
+// allItems is the reconciler's listing of the same items, which is where the
+// adoption pass looks for an item that names an entry still open.
+func (e *backlogReconcileEnv) allItems() []FactoryItem {
+	out := make([]FactoryItem, 0, len(e.items))
+	for _, item := range e.items {
+		out = append(out, item)
+	}
+	return out
 }
 
 // item records one factory item the reconciler may read. A record with no time
@@ -41,6 +51,17 @@ func (e *backlogReconcileEnv) item(item FactoryItem) {
 		item.UpdatedAt = backlogTestTime
 	}
 	e.items[item.ID] = item
+}
+
+// open creates an entry and leaves it open, so a test can describe the item
+// that names it without going through a start.
+func (e *backlogReconcileEnv) open(requestID, title string) BacklogEntry {
+	e.t.Helper()
+	entry, err := e.store.Create(backlogTestCreate(requestID, title), backlogTestPerson)
+	if err != nil {
+		e.t.Fatalf("create entry %q: %v", title, err)
+	}
+	return entry
 }
 
 // start creates an open entry and starts it the way the start route does: with
@@ -284,6 +305,76 @@ func TestBacklogReconcilerRepairsAMissedEvent(t *testing.T) {
 	}
 }
 
+// TestBacklogEntryAdoptsAnItemThatNamesIt covers the link a failed start leaves
+// behind: the item was written and the start that would have recorded it was
+// not, so the entry is still open while the item names it. The next pass settles
+// the entry to that item rather than leaving it open forever (queue
+// specification §6.3).
+func TestBacklogEntryAdoptsAnItemThatNamesIt(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	entry := env.open("entry-1", "Ship the backlog")
+	// The item was written with the entry's id and the start never committed.
+	env.item(FactoryItem{ID: "item-1", State: "draft", BacklogEntryID: entry.ID})
+
+	env.reconcile()
+
+	adopted := env.entry(entry.ID)
+	if adopted.State != backlogStarted {
+		t.Fatalf("entry is %s with an item naming it, want started", adopted.State)
+	}
+	if adopted.Started == nil || adopted.Started.ItemID != "item-1" || adopted.Started.DraftID != "" {
+		t.Fatalf("entry start = %+v, want the item that names it", adopted.Started)
+	}
+	if adopted.Note != "" {
+		t.Fatalf("entry note = %q, want none on an adopted entry", adopted.Note)
+	}
+	// The adoption is written once: the pass that follows it changes nothing.
+	env.reconcile()
+	if after := env.entry(entry.ID); after.Version != adopted.Version {
+		t.Fatalf("a second pass moved the entry from version %d to %d", adopted.Version, after.Version)
+	}
+}
+
+// TestBacklogEntryAdoptsACompletedItemAsDone covers the same lost link whose
+// work is already done: the entry settles straight to done, as it would have
+// from its own start record.
+func TestBacklogEntryAdoptsACompletedItemAsDone(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	entry := env.open("entry-1", "Ship the backlog")
+	env.item(FactoryItem{ID: "item-1", State: "checking", BacklogEntryID: entry.ID,
+		Completion: &FactoryCompletion{Status: "complete"}})
+
+	env.reconcile()
+
+	adopted := env.entry(entry.ID)
+	if adopted.State != backlogDone {
+		t.Fatalf("entry is %s with a completed item naming it, want done", adopted.State)
+	}
+	if adopted.Started == nil || adopted.Started.ItemID != "item-1" {
+		t.Fatalf("entry start = %+v, want the item that names it", adopted.Started)
+	}
+}
+
+// TestBacklogEntryIsNotAdoptedByAnEndedItem covers the item that ended without
+// the work being done: the entry is work again, which is the state it already
+// has, so a pass leaves it open rather than starting it only to reopen it.
+func TestBacklogEntryIsNotAdoptedByAnEndedItem(t *testing.T) {
+	for _, state := range []string{"closed", "stopped"} {
+		t.Run(state, func(t *testing.T) {
+			env := newBacklogReconcileEnv(t)
+			entry := env.open("entry-1", "Ship the backlog")
+			env.item(FactoryItem{ID: "item-1", State: state, BacklogEntryID: entry.ID})
+
+			env.reconcile()
+
+			got := env.entry(entry.ID)
+			if got.State != backlogOpen || got.Started != nil || got.Version != entry.Version {
+				t.Fatalf("entry = %+v, want the open entry it already was", got)
+			}
+		})
+	}
+}
+
 // TestBacklogEntryFollowsAnItemUpdate is the wiring: the controller's item
 // observer, the fleet it is installed on, and the reconciler the backlog setup
 // gives it — nothing here calls the reconciler itself.
@@ -298,7 +389,7 @@ func TestBacklogEntryFollowsAnItemUpdate(t *testing.T) {
 	t.Cleanup(func() { _ = items.Close() })
 	controller := NewFactoryController(items, nil, backlogTestClock())
 	f.SetFactoryController(controller)
-	f.setBacklog(store, newBacklogReconciler(store, drafts, f.backlogItem, backlogTestClock()))
+	f.setBacklog(store, newBacklogReconciler(store, drafts, f.backlogItem, f.backlogItems, backlogTestClock()))
 
 	// The work starts the way the backlog's start route starts it.
 	created, err := store.Create(backlogTestCreate("entry-1", "Ship the backlog"), backlogTestPerson)

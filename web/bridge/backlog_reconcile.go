@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -32,31 +33,58 @@ const backlogReconcileDay = "2006-01-02"
 // controller — and a test passes a map lookup, so each state is exact.
 type backlogItemSource func(id string) (FactoryItem, bool)
 
+// backlogItemList answers every factory item. It is what lets a pass find the
+// item that names an open entry — the link a start that could not be recorded
+// leaves behind — which no id-based lookup can find. The fleet's controller is
+// the production implementation.
+type backlogItemList func() []FactoryItem
+
 // backlogReconciler follows the started backlog entries of one bridge to their
 // work: the working draft each began as, the factory item that draft became,
 // and how that item ended.
+//
+// It carries the link the other way too: an item whose BacklogEntryID names an
+// entry still open is work that was written and whose start was not, so the
+// entry is adopted by the item rather than left open forever (backlogAdopt).
 type backlogReconciler struct {
 	store  *BacklogStore
 	drafts *WorkingDraftStore
 	items  backlogItemSource
+	all    backlogItemList
 	now    func() time.Time
 }
 
-func newBacklogReconciler(store *BacklogStore, drafts *WorkingDraftStore, items backlogItemSource, now func() time.Time) *backlogReconciler {
+func newBacklogReconciler(store *BacklogStore, drafts *WorkingDraftStore, items backlogItemSource, all backlogItemList, now func() time.Time) *backlogReconciler {
 	if now == nil {
 		now = time.Now
 	}
-	return &backlogReconciler{store: store, drafts: drafts, items: items, now: now}
+	return &backlogReconciler{store: store, drafts: drafts, items: items, all: all, now: now}
 }
 
-// Reconcile follows every started entry, of every project, once. It is the
-// start-up pass, and the repair for whatever moved while no bridge was running
-// (decision 5): the entries are compared with the work as it is now, not with
-// what an event said it was.
+// Reconcile follows every started entry, of every project, once, and then
+// adopts any entry an item names. It is the start-up pass, and the repair for
+// whatever moved while no bridge was running (decision 5): the entries are
+// compared with the work as it is now, not with what an event said it was.
+//
+// Adoption runs first, so an entry this pass starts is followed by the same
+// pass and settles all the way in one go.
 func (r *backlogReconciler) Reconcile() error {
 	if r == nil || r.store == nil {
 		return nil
 	}
+	var errs []error
+	if r.all != nil {
+		for _, item := range r.all() {
+			if err := r.adopt(item); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", item.ID, err))
+			}
+		}
+	}
+	return errors.Join(append(errs, r.followStarted())...)
+}
+
+// followStarted compares every started entry with the work it names, once.
+func (r *backlogReconciler) followStarted() error {
 	entries, err := r.store.startedEntries()
 	if err != nil {
 		return err
@@ -71,13 +99,57 @@ func (r *backlogReconciler) Reconcile() error {
 }
 
 // Observe is the controller's item observer. The item that changed is not
-// special: every started entry is compared with its work again, which is what
-// repairs the change that arrived while nothing was watching (decision 1). A
-// failed pass is reported and left for the next one.
+// special beyond being the one whose link is repaired first: an item that names
+// an entry which is still open is the lost start of decision 2, and every
+// started entry is then compared with its work again, which is what repairs the
+// change that arrived while nothing was watching (decision 1). A failed pass is
+// reported and left for the next one.
 func (r *backlogReconciler) Observe(item FactoryItem) {
-	if err := r.Reconcile(); err != nil {
+	if err := r.adopt(item); err != nil {
+		slog.Default().Warn("webbridge: adopt the backlog entry an item names", "item", item.ID, "err", err)
+	}
+	if err := r.followStarted(); err != nil {
 		slog.Default().Warn("webbridge: reconcile backlog entries", "item", item.ID, "err", err)
 	}
+}
+
+// adopt settles the entry an item names when that entry is still open: a draft
+// creation writes the item and then records the start, and a backlog write that
+// lands between the two makes the start fail with the item already written and
+// the entry still open (a create's admission and a submission's, both). The
+// item's own link is the durable record that the work exists, so the entry is
+// settled to it — done when the item's completion says the work is done — and
+// the link is never lost.
+//
+// A start record cannot be on an open entry (backlogCheckEntry), so an open
+// entry the item names is exactly the lost link. An item that ended without the
+// work being done is skipped: the entry is already work again, and starting it
+// would only reopen it on the next pass.
+func (r *backlogReconciler) adopt(item FactoryItem) error {
+	if r == nil || r.store == nil || strings.TrimSpace(item.BacklogEntryID) == "" {
+		return nil
+	}
+	entry, err := r.store.Get(item.BacklogEntryID)
+	if err != nil {
+		// An entry this store does not hold is not a link to repair: nothing
+		// says the work ended, and the item may belong to another project.
+		if errors.Is(err, ErrFactoryNotFound) {
+			return nil
+		}
+		return err
+	}
+	if entry.State != backlogOpen || entry.Started != nil {
+		return nil
+	}
+	start := BacklogStart{ItemID: item.ID}
+	if factoryCompletionStatus(item) == "complete" {
+		return r.settle(entry, start, backlogDone, "")
+	}
+	switch item.State {
+	case "closed", "stopped":
+		return nil
+	}
+	return r.settle(entry, start, backlogStarted, "")
 }
 
 // follow corrects one started entry to the work it names: its draft, the item

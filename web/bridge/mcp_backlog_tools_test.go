@@ -204,6 +204,94 @@ func TestMCPCreateDraftStartsAnEntry(t *testing.T) {
 	}
 }
 
+// TestMCPCreateDraftStartsAnEntryWithoutTheBacklogCapability is the plan's
+// deliberate rule: a client that may create a draft may start an entry, because
+// the entry is only reachable through the project the draft belongs to. The
+// backlog capability gates reading and editing entries, not starting one.
+func TestMCPCreateDraftStartsAnEntryWithoutTheBacklogCapability(t *testing.T) {
+	// fullGrant holds read, createDraft, editDraft, answerQuestion and
+	// approveAndQueue, and no backlog.
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	store := f.fleet.backlogStore()
+	if store == nil {
+		t.Fatal("the fixture's bridge opened no backlog store")
+	}
+	// The entry exists regardless of who may read entries: the person's own
+	// (the Studio's) source, so this client's capability is not what made it.
+	entry, err := store.Create(BacklogEntryCreate{
+		RequestID: "cap-create-1", ProjectRoot: f.root, Title: "Ship it", Notes: "notes",
+	}, backlogTestPerson)
+	if err != nil {
+		t.Fatalf("create the entry: %v", err)
+	}
+
+	args := f.proposal("cap-start-draft-1")
+	args["backlogEntryId"] = entry.ID
+	created := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, args)
+	itemID, _ := created["itemId"].(string)
+	if itemID == "" {
+		t.Fatalf("the create answered no item: %v", created)
+	}
+	item, err := f.store.Get(itemID)
+	if err != nil {
+		t.Fatalf("read the created item: %v", err)
+	}
+	if item.BacklogEntryID != entry.ID {
+		t.Fatalf("item backlog entry = %q, want %q", item.BacklogEntryID, entry.ID)
+	}
+	started, err := store.Get(entry.ID)
+	if err != nil {
+		t.Fatalf("read the started entry: %v", err)
+	}
+	if started.State != backlogStarted || started.Started == nil || started.Started.ItemID != itemID {
+		t.Fatalf("entry = %s with start %+v, want it started by %s", started.State, started.Started, itemID)
+	}
+	// The capability is still absent: the client may not read the list.
+	if code := factoryToolErrorCode(t, f.srv, f.token, factoryToolBacklogList,
+		map[string]any{"projectId": f.projectID}); code != factoryCodeNotFound {
+		t.Fatalf("backlog_list without the capability = %q, want %q", code, factoryCodeNotFound)
+	}
+}
+
+// TestMCPUpdateDraftStartsAnEntry: an update accepts backlogEntryId, exactly as
+// a create does (§7.2), and starts that entry with the item it replaced.
+func TestMCPUpdateDraftStartsAnEntry(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, backlogGrant())
+
+	added := factoryToolOK(t, f.srv, f.token, factoryToolBacklogAdd, backlogAddBody(f.projectID, "update-start-1", "Ship it"))
+	entryID := backlogEntryID(t, added)
+	created := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("update-start-2"))
+	itemID := created["itemId"].(string)
+
+	args := f.update(itemID, "update-start-3", 1, "Add the thing, revised")
+	args["backlogEntryId"] = entryID
+	updated := factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft, args)
+	if updated["itemId"] != itemID || updated["version"] != float64(2) {
+		t.Fatalf("the update answered %v, want item %s at version 2", updated, itemID)
+	}
+	entry, err := f.fleet.backlogStore().Get(entryID)
+	if err != nil {
+		t.Fatalf("read the started entry: %v", err)
+	}
+	if entry.State != backlogStarted || entry.Started == nil || entry.Started.ItemID != itemID {
+		t.Fatalf("entry = %s with start %+v, want it started by %s", entry.State, entry.Started, itemID)
+	}
+
+	// A repeat of the replacement replays both: the draft it wrote and the
+	// start it recorded.
+	again := factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft, args)
+	if again["version"] != float64(2) {
+		t.Fatalf("a repeat answered version %v, want the stored 2", again["version"])
+	}
+	replayed, err := f.fleet.backlogStore().Get(entryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayed.Version != entry.Version {
+		t.Fatalf("a repeat moved the entry from version %d to %d", entry.Version, replayed.Version)
+	}
+}
+
 // TestMCPCreateDraftRefusesAStartedEntry: only an open entry starts a draft, so
 // a started — or missing — entry refuses the request before the draft is made.
 func TestMCPCreateDraftRefusesAStartedEntry(t *testing.T) {

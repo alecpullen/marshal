@@ -599,6 +599,161 @@ func TestFactorySubmissionShapeLimits(t *testing.T) {
 	})
 }
 
+// TestFactorySubmissionShapeRefusesOneEntryOnTwoPlans proves one backlog entry
+// becomes one plan: two plans naming it would write the whole submission and
+// then fail the second start, so the call is refused before anything is written,
+// naming the plan that repeats it.
+func TestFactorySubmissionShapeRefusesOneEntryOnTwoPlans(t *testing.T) {
+	entry := "0123456789abcdef0123456789abcdef"
+	withEntry := func(key, entryID string) factorySubmissionPlan {
+		plan := submissionPlan(key, nil, nil)
+		plan.Create.BacklogEntryID = entryID
+		return plan
+	}
+
+	err := factoryCheckSubmissionShape(submissionOf(
+		withEntry("alpha", entry),
+		submissionPlan("beta", nil, nil),
+		withEntry("gamma", entry),
+	))
+	if !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("two plans starting one entry were accepted: %v", err)
+	}
+	if !strings.Contains(err.Error(), `"gamma"`) || !strings.Contains(err.Error(), `"alpha"`) {
+		t.Fatalf("the refusal does not name the plans that start the entry: %v", err)
+	}
+
+	// Two plans starting two different entries, and one plan starting one, are
+	// both what the call may name.
+	if err := factoryCheckSubmissionShape(submissionOf(
+		withEntry("alpha", entry),
+		withEntry("beta", "fedcba9876543210fedcba9876543210"),
+		submissionPlan("gamma", nil, nil),
+	)); err != nil {
+		t.Fatalf("two plans starting two entries were refused: %v", err)
+	}
+}
+
+// TestFactorySubmitRefusesAChangedPlanSetOnRepeat proves a repeat is the same
+// call: a plan the journal already holds for this request was written as part of
+// a submission of one size — and at one place in it — so a call whose plan set
+// moved is a different call under one request id, and is refused whole rather
+// than silently extending the first (§5.4).
+func TestFactorySubmitRefusesAChangedPlanSetOnRepeat(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		plans []factorySubmissionPlan
+	}{
+		{
+			name: "one plan more",
+			plans: []factorySubmissionPlan{
+				submittedPlan("alpha", "repo", nil, nil),
+				submittedPlan("beta", "repo", nil, nil),
+				submittedPlan("gamma", "repo", nil, nil),
+			},
+		},
+		{
+			name: "one plan fewer",
+			plans: []factorySubmissionPlan{
+				submittedPlan("alpha", "repo", nil, nil),
+			},
+		},
+		{
+			name: "the same plans in another place",
+			plans: []factorySubmissionPlan{
+				submittedPlan("beta", "repo", nil, nil),
+				submittedPlan("alpha", "repo", nil, nil),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := submissionStore(t)
+			now := time.Now().UTC()
+			sub := submissionOf(
+				submittedPlan("alpha", "repo", nil, nil),
+				submittedPlan("beta", "repo", nil, nil),
+			)
+			if _, e := s.Submit(sub, now); e != nil {
+				t.Fatalf("submit: %v", e)
+			}
+
+			changed := sub
+			changed.Plans = tc.plans
+			if _, e := s.Submit(changed, now); !errors.Is(e, ErrFactoryConflict) {
+				t.Fatalf("a repeat with a different plan set answered %v", e)
+			}
+			// The refused call wrote nothing, and the drafts the first call made
+			// still say what they said.
+			if all := s.List(); len(all) != 2 {
+				t.Fatalf("the journal holds %d items, not the two the first call wrote", len(all))
+			}
+			for _, key := range []string{"alpha", "beta"} {
+				written, ok := s.ItemForRequest("req-1:" + key)
+				if !ok {
+					t.Fatalf("plan %q names no draft", key)
+				}
+				if ref := written.Submission; ref == nil || ref.Size != 2 {
+					t.Fatalf("plan %q carries submission %+v, want the two-plan set", key, ref)
+				}
+			}
+		})
+	}
+}
+
+// TestFactorySubmitRecordsAForwardNotAlongside proves the symmetric relation
+// survives a forward reference: a plan that names a later plan of the call has
+// the edge written on the plan it named, once that plan's id is known, so the
+// two items are joined whichever side the client wrote it on (spec §2.1). The
+// scheduler reads the relation from both sides.
+func TestFactorySubmitRecordsAForwardNotAlongside(t *testing.T) {
+	s := submissionStore(t)
+	now := time.Now().UTC()
+	sub := submissionOf(
+		submittedPlan("alpha", "repo", nil, []string{"key:beta"}),
+		submittedPlan("beta", "repo", nil, nil),
+	)
+
+	items, e := s.Submit(sub, now)
+	if e != nil {
+		t.Fatalf("a forward not-alongside was refused: %v", e)
+	}
+	if len(items) != 2 {
+		t.Fatalf("the call answered %d items for 2 plans", len(items))
+	}
+	alpha, beta := items[0], items[1]
+
+	// The later plan carries the edge the earlier one could only write forwards,
+	// and the earlier one's own list is empty.
+	if !factorySameEdges(beta.NotAlongside, []string{alpha.ID}) {
+		t.Fatalf("plan beta is not-alongside %v, want [%s]", beta.NotAlongside, alpha.ID)
+	}
+	if !factorySameEdges(beta.Draft.NotAlongside, []string{alpha.ID}) {
+		t.Fatalf("plan beta's draft is not-alongside %v, want [%s]", beta.Draft.NotAlongside, alpha.ID)
+	}
+	if len(alpha.NotAlongside) != 0 {
+		t.Fatalf("plan alpha kept a not-alongside list %v, want the forward edge written on beta", alpha.NotAlongside)
+	}
+	// The relation is one relationship: it joins the two items from whichever
+	// side it is read.
+	if !factoryNotAlongsidePartner(alpha, beta) || !factoryNotAlongsidePartner(beta, alpha) {
+		t.Fatalf("the two items are not joined: alpha %v, beta %v", alpha.NotAlongside, beta.NotAlongside)
+	}
+	// Nothing kept a key as an edge.
+	for _, item := range items {
+		for _, edge := range append(append([]string(nil), item.Needs...), item.NotAlongside...) {
+			if strings.HasPrefix(edge, factorySubmissionKeyPrefix) {
+				t.Fatalf("item %s kept the key %q as an edge", item.ID, edge)
+			}
+		}
+	}
+	// A forward reference to a plan the call does not name is still refused.
+	unknown := submissionOf(submittedPlan("alpha", "repo", nil, []string{"key:nowhere"}))
+	unknown.RequestID = "req-2"
+	if _, e := s.Submit(unknown, now); !errors.Is(e, ErrFactoryConflict) || !strings.Contains(e.Error(), "nowhere") {
+		t.Fatalf("a not-alongside naming no plan of the call answered %v", e)
+	}
+}
+
 // TestFactorySubmissionIDIsStable proves a repeat names the same submission:
 // the digest depends on the client, the project and the request, and on nothing
 // else, so a client retrying one call finds the drafts the first attempt wrote.

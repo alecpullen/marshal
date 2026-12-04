@@ -1537,6 +1537,16 @@ type factorySpawnTag struct {
 	native                 bool
 }
 
+// agentTitleOrName names the agent a stored spawn runs on. A resumed spawn
+// (a replay that had to start the agent again) carries no title, and the name
+// is still what a fleet row and a thread header can show.
+func agentTitleOrName(title, name string) string {
+	if title != "" {
+		return title
+	}
+	return name
+}
+
 func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *factorySpawnTag) (string, error) {
 	// The daily cap gates every way an agent can start: the UI, an issue,
 	// an approved intake submission and MCP all come through here. There is
@@ -1585,7 +1595,7 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		// start was checked: the fleet and a listing name it from here, so the
 		// record keeps what the entry may no longer say.
 		ExternalAgent:      opts.Agent,
-		ExternalAgentTitle: opts.AgentTitle,
+		ExternalAgentTitle: agentTitleOrName(opts.AgentTitle, opts.Agent),
 	}
 	if tag != nil {
 		a.FactoryItemID, a.FactoryRole, a.FactorySpawnEffectID = tag.itemID, tag.role, tag.effectID

@@ -38,9 +38,10 @@
 # deletes the keychain and the password; if the password file is lost before
 # that, deleting the keychain is the way out, because nothing can unlock it.
 #
-# The keychain's password is passed to `security` in argv for the two calls
-# that have no stdin form. It is this keychain's own password, kept as above,
-# and it is not the login keychain's.
+# The keychain's password is passed to `security` in argv for the three calls
+# that take it that way (create-keychain, set-key-partition-list and
+# unlock-keychain). It is this keychain's own password, kept as above, and it
+# is not the login keychain's.
 
 set -euo pipefail
 umask 077

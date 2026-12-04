@@ -487,7 +487,7 @@ func (m *ConfigManager) ProbeExternalAgent(ctx context.Context, params json.RawM
 		}
 	}
 	var values []string
-	if len(agent.Secrets) > 0 && name != "" {
+	if len(agent.Secrets) > 0 && name != "" && extagent.TakesSecrets(agent) {
 		// A key that cannot be read is the agent's answer, not a protocol
 		// error: the test reports it in the agent's place.
 		if values, err = m.secrets.Values(name, agent.Secrets); err != nil {
@@ -606,6 +606,12 @@ func (m *ConfigManager) SetExternalAgentSecret(ctx context.Context, params json.
 		}
 		next := withAgentSecret(p.Name, cfg, agent, p.Variable, true)
 		if err := config.SaveUserConfigExternalAgents(m.path(), next); err != nil {
+			// The value is stored before the name, so a failed save would leave
+			// a key nothing names: take it back.
+			if delErr := m.secrets.Delete(p.Name, p.Variable); delErr != nil {
+				slog.Warn("external agent: could not remove a secret after a failed save",
+					"agent", p.Name, "variable", p.Variable, "error", delErr)
+			}
 			return nil, invalidParamsError("save external agents: %v", err)
 		}
 		m.reportWrite()

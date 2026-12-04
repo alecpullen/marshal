@@ -753,6 +753,9 @@ class NewWorkModel extends ChangeNotifier {
     _agentsUnreadable = failed;
     _projectAgent = failed ? null : fallback;
     _settleAgentChip();
+    // A project change starts this read without awaiting it, so the chip and
+    // the note must rebuild when the answer lands.
+    notifyListeners();
   }
 
   /// Puts the chip where the answer leaves it: on the person's own choice, or
@@ -984,6 +987,17 @@ class NewWorkModel extends ChangeNotifier {
       // one would be a second ask, and the first may yet answer.
       return;
     }
+    final refusal = _agentRefusal;
+    if (refusal != null) {
+      // What this start would need before it can run on that agent. Said
+      // before anything is sent, so a press changes nothing but the words,
+      // and before the prompt check: the agent is the more fundamental fact.
+      _promptMissing = false;
+      _failure = refusal;
+      _outcomeUnknown = false;
+      notifyListeners();
+      return;
+    }
     if (!canStart) {
       // An agent starts with a blank box, so this is a planning thread's first
       // turn or a work item's plan with nothing in it: say what Start needs
@@ -996,14 +1010,6 @@ class NewWorkModel extends ChangeNotifier {
     _promptMissing = false;
     _failure = null;
     _outcomeUnknown = false;
-    final refusal = _agentRefusal;
-    if (refusal != null) {
-      // What this start would need before it can run on that agent. Said
-      // before anything is sent, so a press changes nothing but the words.
-      _failure = refusal;
-      notifyListeners();
-      return;
-    }
     notifyListeners();
     if (_kind == NewWorkKind.planFirst) {
       await _startPlanning();

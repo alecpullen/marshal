@@ -502,13 +502,19 @@ func (k processKey) spec(title string, cfg config.ExternalAgentConfig, secrets f
 				cause:   ErrSecret,
 			}
 		}
-		if secrets != nil {
-			values, err := secrets(cfg.Secrets)
-			if err != nil {
-				return Spec{}, err
+		if secrets == nil {
+			// Fail closed: an entry with a secret cannot run on an engine with
+			// no store to read it from, rather than starting without it.
+			return Spec{}, &refusal{
+				message: fmt.Sprintf("%s has a secret, and this session has no key store to read it from.", title),
+				cause:   ErrSecret,
 			}
-			env = append(env, values...)
 		}
+		values, err := secrets(cfg.Secrets)
+		if err != nil {
+			return Spec{}, err
+		}
+		env = append(env, values...)
 	}
 	if program != "" {
 		env = append(env, k.programEnv+"="+program)

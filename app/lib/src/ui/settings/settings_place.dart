@@ -75,7 +75,8 @@ class SettingsPlace extends StatelessWidget {
   final StateKind? state;
 
   /// The section this build opens: the one the place names, kept inside the
-  /// ten, so a link naming a section this build does not know still opens one.
+  /// eleven, so a link naming a section this build does not know still opens
+  /// one.
   SettingsSectionKind get _open {
     final values = SettingsSectionKind.values;
     if (index <= 0) return values.first;

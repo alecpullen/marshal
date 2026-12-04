@@ -114,7 +114,7 @@ func TestExternalAgentsPassThrough(t *testing.T) {
 }
 
 func TestAnOlderChildAnswers501(t *testing.T) {
-	s, _, agent := libraryServer(t)
+	s, f, agent := libraryServer(t)
 	// An older child still initializes and answers the methods it has; it is
 	// the five config methods it does not know.
 	agent.handler = func(method string, _ json.RawMessage) (any, *rpcError, bool) {
@@ -123,13 +123,24 @@ func TestAnOlderChildAnswers501(t *testing.T) {
 		}
 		return nil, nil, false
 	}
-	for _, tc := range []struct{ method, path, want string }{
-		{http.MethodGet, "/api/external-agents", "external_agents_unsupported"},
-		{http.MethodPut, "/api/external-agents", "set_external_agents_unsupported"},
-		{http.MethodPost, "/api/external-agents/probe", "probe_external_agent_unsupported"},
-		{http.MethodPut, "/api/external-agents/x/secrets/KEY", "set_external_agent_secret_unsupported"},
+	// The allow route checks the project is registered before it calls the
+	// child, so its older-child answer is reachable only for a known project.
+	root := t.TempDir()
+	if err := f.ws.AddProject(root); err != nil {
+		t.Fatalf("register project: %v", err)
+	}
+	for _, tc := range []struct {
+		method, path, want string
+		body               any
+	}{
+		{http.MethodGet, "/api/external-agents", "external_agents_unsupported", nil},
+		{http.MethodPut, "/api/external-agents", "set_external_agents_unsupported", map[string]any{"agents": map[string]any{}}},
+		{http.MethodPost, "/api/external-agents/probe", "probe_external_agent_unsupported", map[string]any{}},
+		{http.MethodPut, "/api/external-agents/projects", "allow_external_agents_unsupported", map[string]any{"root": root, "allowed": true}},
+		{http.MethodPut, "/api/external-agents/x/secrets/KEY", "set_external_agent_secret_unsupported", map[string]any{"value": "v"}},
+		{http.MethodDelete, "/api/external-agents/x/secrets/KEY", "set_external_agent_secret_unsupported", nil},
 	} {
-		rec := doReq(t, s, tc.method, tc.path, map[string]any{"agents": map[string]any{}}, nil)
+		rec := doReq(t, s, tc.method, tc.path, tc.body, nil)
 		if rec.Code != http.StatusNotImplemented || !strings.Contains(rec.Body.String(), tc.want) {
 			t.Fatalf("%s %s = %d %s, want 501 %s", tc.method, tc.path, rec.Code, rec.Body.String(), tc.want)
 		}

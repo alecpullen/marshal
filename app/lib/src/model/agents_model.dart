@@ -43,8 +43,21 @@ class AgentCommandError implements Exception {
   // nothing at all.
   var started = false;
   var quoted = false;
+  var escaped = false;
   for (final rune in line.runes) {
     final char = String.fromCharCode(rune);
+    if (escaped) {
+      // A backslash makes the next character part of the word, so an argument
+      // can hold a quote or a backslash of its own.
+      current.write(char);
+      started = true;
+      escaped = false;
+      continue;
+    }
+    if (char == r'\') {
+      escaped = true;
+      continue;
+    }
     if (char == '"') {
       quoted = !quoted;
       started = true;
@@ -64,6 +77,11 @@ class AgentCommandError implements Exception {
   // A quote that is still open is the one thing a command cannot say: the
   // person meant a space it does not name.
   if (quoted) throw const AgentCommandError('Close the quote in the command.');
+  if (escaped) {
+    // A trailing backslash is itself.
+    current.write(r'\');
+    started = true;
+  }
   if (started) words.add(current.toString());
   if (words.isEmpty) return ('', const []);
   return (words.first, List.unmodifiable(words.skip(1)));
@@ -250,9 +268,7 @@ class AgentsModel extends SectionModel<AgentRow> {
 
   /// A section with rows and no bridge, for the gallery and the screens the
   /// enforcement tests pump. A write on it says so rather than pretending.
-  AgentsModel.fixture(List<AgentRow> rows)
-    : _bridge = null,
-      _fixture = rows {
+  AgentsModel.fixture(List<AgentRow> rows) : _bridge = null, _fixture = rows {
     // The rows are there before the first read, as every fixture section's
     // are: a screen pumped with one draws its rows, not its empty state.
     replaceItems(rows);
@@ -335,9 +351,7 @@ class AgentsModel extends SectionModel<AgentRow> {
       askMode: row.askMode,
       actMode: row.actMode,
     );
-    await bridge.setExternalAgents(
-      ExternalAgentsUpdate(agents: {name: write}),
-    );
+    await bridge.setExternalAgents(ExternalAgentsUpdate(agents: {name: write}));
     final commandLine = _commandLine(command, args);
     return AgentRow(
       kind: AgentRowKind.configured,
@@ -508,13 +522,16 @@ class AgentsModel extends SectionModel<AgentRow> {
   /// The three runs of rows the answer gives: the agents held by title, the
   /// agents found in the order sent, and the projects allowed by path.
   List<AgentRow> _rows(ExternalAgents answer) {
-    final configured = [
-      for (final entry in answer.agents.entries)
-        _configuredRow(entry.key, entry.value),
-    ]..sort((a, b) {
-      final bytitle = a.title.toLowerCase().compareTo(b.title.toLowerCase());
-      return bytitle != 0 ? bytitle : a.id.compareTo(b.id);
-    });
+    final configured =
+        [
+          for (final entry in answer.agents.entries)
+            _configuredRow(entry.key, entry.value),
+        ]..sort((a, b) {
+          final bytitle = a.title.toLowerCase().compareTo(
+            b.title.toLowerCase(),
+          );
+          return bytitle != 0 ? bytitle : a.id.compareTo(b.id);
+        });
     final projects = [for (final root in answer.projects) _projectRow(root)]
       ..sort((a, b) => a.id.compareTo(b.id));
     return List.unmodifiable([
@@ -720,10 +737,20 @@ class AgentsModel extends SectionModel<AgentRow> {
 
   /// A program and its arguments as the one field a person edits.
   static String _commandLine(String command, List<String> args) => [
-    command,
-    for (final arg in args)
-      arg.isEmpty ? '""' : arg.contains(' ') ? '"$arg"' : arg,
+    _commandWord(command),
+    for (final arg in args) _commandWord(arg),
   ].join(' ');
+
+  /// One word of a command line: quoted and escaped only when it has to be, so
+  /// [splitCommand] reads back exactly the word it was given.
+  static String _commandWord(String value) {
+    final escaped = value.replaceAll(r'\', r'\\').replaceAll('"', r'\"');
+    if (escaped.isEmpty) return '""';
+    if (!value.contains(' ') && !value.contains('"') && !value.contains(r'\')) {
+      return value;
+    }
+    return '"$escaped"';
+  }
 
   /// A project's own name: the last part of its root.
   static String _projectName(String root) {

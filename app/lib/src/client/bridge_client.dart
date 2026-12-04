@@ -1326,6 +1326,115 @@ class BridgeClient {
     return FactoryItem.fromJson(body['item'] as Map<String, dynamic>);
   }
 
+  /// GET /api/factory/host-settings: the host's factory settings — how many
+  /// work items it runs at once — with the host's agent-slot limit, the lanes
+  /// actually in use and the ETag naming the stored bytes.
+  Future<FactoryHostSettingsState> factoryHostSettings() =>
+      _objectOf('/api/factory/host-settings', FactoryHostSettingsState.fromJson);
+
+  /// PUT /api/factory/host-settings: writes the settings over the version
+  /// [etag] names. A stale write is refused with 412 and changes nothing, so
+  /// the caller reads again rather than overwriting a choice it has not seen.
+  Future<FactoryHostSettingsState> putFactoryHostSettings(
+    FactoryHostSettings v,
+    String etag,
+  ) async {
+    final response = await _send(
+      Request(
+        method: 'PUT',
+        path: '/api/factory/host-settings',
+        body: v,
+        headers: {if (etag.isNotEmpty) 'If-Match': etag},
+      ),
+    );
+    return FactoryHostSettingsState.fromJson(_object(response));
+  }
+
+  /// GET /api/factory/queue: the host's queue as the scheduler derives it —
+  /// how many lanes it runs, how many an item holds now, and one entry per item
+  /// the controller owns, in rank order, saying whether it holds a lane and why
+  /// it is waiting (queue spec §7.1).
+  Future<FactoryQueueStatus> factoryQueue() =>
+      _objectOf('/api/factory/queue', FactoryQueueStatus.fromJson);
+
+  // A project's backlog (queue spec §7.1): ranked work that is not a plan yet.
+  // Every by-id route names a request and the version the caller saw, so a lost
+  // answer is replayed and a stale edit is refused rather than overwriting one
+  // the person has not seen. The routes answer `{"entry": …}`, and a start
+  // answers its working draft beside the entry.
+
+  /// GET /api/factory/backlog?project=…: one project's entries in rank order.
+  Future<List<BacklogEntry>> backlog(String projectRoot) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/backlog',
+      (json) => json,
+      query: {'project': projectRoot},
+    );
+    return List.unmodifiable([
+      for (final value in (body['entries'] as List<dynamic>? ?? const []))
+        BacklogEntry.fromJson(value as Map<String, dynamic>),
+    ]);
+  }
+
+  /// POST /api/factory/backlog: adds one entry, and answers it as stored.
+  Future<BacklogEntry> createBacklogEntry(BacklogEntryCreate c) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/backlog',
+      (json) => json,
+      method: 'POST',
+      body: c,
+    );
+    return BacklogEntry.fromJson(body['entry'] as Map<String, dynamic>);
+  }
+
+  /// PUT /api/factory/backlog/{id}: one conditional edit — the fields given, a
+  /// state change between open and dropped, or a move beside a neighbour. A
+  /// stale version is refused with 409, which carries the entry as stored now.
+  Future<BacklogEntry> updateBacklogEntry(String id, BacklogEntryUpdate u) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/backlog/${Uri.encodeComponent(id)}',
+      (json) => json,
+      method: 'PUT',
+      body: u,
+    );
+    return BacklogEntry.fromJson(body['entry'] as Map<String, dynamic>);
+  }
+
+  /// DELETE /api/factory/backlog/{id}: records a tombstone, over the version
+  /// [expectedVersion] names. [requestID] makes a retried delete a replay.
+  Future<void> deleteBacklogEntry(
+    String id,
+    String requestID,
+    int expectedVersion,
+  ) => _send(
+    Request(
+      method: 'DELETE',
+      path: '/api/factory/backlog/${Uri.encodeComponent(id)}',
+      body: {'requestId': requestID, 'expectedVersion': expectedVersion},
+    ),
+  );
+
+  /// POST /api/factory/backlog/{id}/start: starts one open entry, which creates
+  /// the working draft it becomes, and answers both. The draft's request id is
+  /// derived from [requestID], so a start whose answer was lost creates neither
+  /// a second draft nor a second start record.
+  Future<({BacklogEntry entry, WorkingDraft draft})> startBacklogEntry(
+    String id,
+    String requestID,
+    int expectedVersion,
+  ) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/backlog/${Uri.encodeComponent(id)}/start',
+      (json) => json,
+      method: 'POST',
+      body: {'requestId': requestID, 'expectedVersion': expectedVersion},
+    );
+    return (
+      entry: BacklogEntry.fromJson(body['entry'] as Map<String, dynamic>),
+      draft: WorkingDraft.fromJson(body['draft'] as Map<String, dynamic>),
+    );
+  }
+
   /// GET /api/factory/settings-version?projectRoot=…: the combined version a
   /// factory approval checks against, composed from the project's settings and
   /// the control session's reported defaults. It is served from the same

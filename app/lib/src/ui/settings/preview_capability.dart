@@ -1,4 +1,4 @@
-import '../../client/contract.g.dart' as contract;
+import '../../model/hosts_model.dart';
 import '../kit/kit.dart';
 
 /// What preview links this daemon can issue for the device this Studio is
@@ -16,7 +16,7 @@ class PreviewCapabilityRow extends StatelessWidget {
   const PreviewCapabilityRow({super.key, required this.capability});
 
   /// The daemon's answer, or null when it does not give one.
-  final contract.PreviewCapability? capability;
+  final PreviewCapability? capability;
 
   @override
   Widget build(BuildContext context) {
@@ -47,7 +47,7 @@ class PreviewCapabilityRow extends StatelessWidget {
 
   /// The reason and the action as one sentence, so a reader who stops at the
   /// first line still has the next step.
-  static String _sentence(contract.PreviewCapability capability) {
+  static String _sentence(PreviewCapability capability) {
     final reason = capability.reason?.trim() ?? '';
     final action = capability.action?.trim() ?? '';
     if (reason.isEmpty) return action;
@@ -66,7 +66,7 @@ class PreviewCapabilityRow extends StatelessWidget {
 class HostProblemLines extends StatelessWidget {
   const HostProblemLines({super.key, required this.problem});
 
-  final contract.HostProblem problem;
+  final HostProblem problem;
 
   @override
   Widget build(BuildContext context) {
@@ -87,16 +87,16 @@ class HostProblemLines extends StatelessWidget {
 
   /// The kind in the words an operator uses, for the row that names it without
   /// quoting ssh. A kind this build does not know reads as the daemon's own.
-  static String kindWords(contract.HostProblemKind kind) => switch (kind) {
-    contract.HostProblemKind.hostProblemStatusProbe =>
+  static String kindWords(HostProblemKind kind) => switch (kind) {
+    HostProblemKind.hostProblemStatusProbe =>
       'The host answered, but its daemon status did not',
-    contract.HostProblemKind.hostProblemMarshalPath =>
+    HostProblemKind.hostProblemMarshalPath =>
       'No marshal on the host, or one it cannot run',
-    contract.HostProblemKind.hostProblemAuthentication =>
+    HostProblemKind.hostProblemAuthentication =>
       'The host key or the login was refused',
-    contract.HostProblemKind.hostProblemDaemonDown =>
+    HostProblemKind.hostProblemDaemonDown =>
       'The daemon on the host is not running',
-    contract.HostProblemKind.hostProblemForwarding =>
+    HostProblemKind.hostProblemForwarding =>
       'The tunnel is up and nothing answers through it',
     _ => 'The tunnel to the host failed',
   };

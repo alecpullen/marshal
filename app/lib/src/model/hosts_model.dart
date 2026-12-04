@@ -5,6 +5,11 @@ import '../client/fleet_profiles.dart';
 import 'fleet_store.dart' show HostTunnel, HostView;
 import 'section_model.dart';
 
+// A host's own wire types reach its screens through the model, so `ui/` reads
+// `model/` and never `client/` (test/boundary_test.dart).
+export '../client/contract.g.dart'
+    show HostProblem, HostProblemKind, PreviewCapability;
+
 /// What the add form holds: a host's name, the SSH destination it is reached
 /// at, and — when the operator names one — the remote binary its profile runs
 /// (contract.HostAdd.Marshal).

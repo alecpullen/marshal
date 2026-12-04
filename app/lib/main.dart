@@ -18,6 +18,7 @@ import 'src/model/connections_model.dart';
 import 'src/model/environment_model.dart';
 import 'src/model/environments_model.dart';
 import 'src/model/factory_store.dart';
+import 'src/model/factory_settings_model.dart';
 import 'src/model/fleet_store.dart';
 import 'src/model/general_model.dart';
 import 'src/model/handoff_choices.dart';
@@ -72,6 +73,7 @@ import 'src/ui/settings/access_section.dart';
 import 'src/ui/settings/connections_section.dart';
 import 'src/ui/settings/environment_designer.dart';
 import 'src/ui/settings/environments_section.dart';
+import 'src/ui/settings/factory_section.dart';
 import 'src/ui/settings/general_section.dart';
 import 'src/ui/settings/hosts_section.dart';
 import 'src/ui/settings/models_section.dart';
@@ -762,6 +764,8 @@ class _Sections {
             NotificationsSection(model: models.notifications, state: state),
         SettingsSectionKind.access: (state) =>
             AccessSection(model: models.access, state: state),
+        SettingsSectionKind.factory: (state) =>
+            FactorySection(model: models.factory, state: state),
         SettingsSectionKind.general: (state) =>
             GeneralSection(model: models.general, state: state),
       },
@@ -882,6 +886,7 @@ class _Settings {
        usage = UsageModel(client),
        notifications = NotificationsModel(client),
        access = AccessModel(client),
+       factory = FactorySettingsModel(client),
        general = GeneralModel(
          preferences: preferences,
          keyboard: [for (final key in threadKeys) (key.key, key.description)],
@@ -901,6 +906,9 @@ class _Settings {
     ]) {
       unawaited(model.load());
     }
+    // The lanes are one setting, not a list of rows, so they load beside the
+    // sections rather than in their loop.
+    unawaited(factory.load());
   }
 
   final FleetStore store;
@@ -914,6 +922,7 @@ class _Settings {
   final UsageModel usage;
   final NotificationsModel notifications;
   final AccessModel access;
+  final FactorySettingsModel factory;
   final GeneralModel general;
 
   /// Disposes the ten models this set built, and nothing that is not its own:
@@ -933,5 +942,6 @@ class _Settings {
     ]) {
       model.dispose();
     }
+    factory.dispose();
   }
 }

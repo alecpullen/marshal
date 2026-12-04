@@ -128,6 +128,13 @@ type FactoryCreate struct {
 	// so those journals keep their bytes. The field is a pointer because
 	// "no selection" and "an empty selection" are different approvals.
 	EditSnapshot *EditSnapshot `json:"editSnapshot,omitempty"`
+	// Needs, NotAlongside and BacklogEntryID are the queue's edges and the
+	// backlog entry a submission came from, carried on the draft so a create or
+	// replace states them in one record. They are optional, so a draft written
+	// before they existed keeps its bytes.
+	Needs          []string `json:"needs,omitempty"`
+	NotAlongside   []string `json:"notAlongside,omitempty"`
+	BacklogEntryID string   `json:"backlogEntryId,omitempty"`
 }
 
 type FactoryApproval struct {
@@ -476,6 +483,18 @@ type FactoryItem struct {
 	CreatedAt  time.Time          `json:"createdAt"`
 	ApprovedAt time.Time          `json:"approvedAt"`
 	UpdatedAt  time.Time          `json:"updatedAt"`
+	// Rank places the item in its host's queue: a fractional-index string that
+	// sorts bytewise, so a move rewrites the one item that moved. An item
+	// without one sorts after every ranked item by ApprovedAt and id, which is
+	// the order a journal written before ranks existed replays in.
+	Rank string `json:"rank,omitempty"`
+	// Needs and NotAlongside are the queue's edges, kept on the item because it
+	// is the item the scheduler reads; BacklogEntryID names the backlog entry a
+	// submission came from. All three are optional, so an item journalled
+	// before they existed replays unchanged.
+	Needs          []string `json:"needs,omitempty"`
+	NotAlongside   []string `json:"notAlongside,omitempty"`
+	BacklogEntryID string   `json:"backlogEntryId,omitempty"`
 }
 
 type FactoryCommand struct {
@@ -504,6 +523,11 @@ type FactoryCommand struct {
 	// leaves it nil, so a command those kinds do not carry marshals as it
 	// always did.
 	Completion *FactoryCompletionCommand `json:"completion,omitempty"`
+	// Queue is the structured payload of the `rank` command: the neighbour the
+	// item is placed beside, or neither for the bottom of the queue. Every
+	// other kind leaves it nil, so a command those kinds do not carry marshals
+	// as it always did.
+	Queue *FactoryQueueCommand `json:"queue,omitempty"`
 	// SettingsVersion is the settings version the review surface displayed:
 	// the project's settings ETag and the session's reported defaults digest,
 	// as one string. An approval that carries it is refused when either side
@@ -517,6 +541,19 @@ type FactoryCommand struct {
 	// are set together, or neither is.
 	ImplementerFreeze *FactorySubagentSettings `json:"-"`
 	ReviewerFreeze    *FactorySubagentSettings `json:"-"`
+}
+
+// FactoryQueueCommand is one queue movement's structured payload. Before or
+// After names the neighbour the item is placed immediately before or
+// immediately after, and neither means the bottom of the queue; naming both is
+// refused. ItemID and the two edge lists belong to the commands that create,
+// drop or set edges, and the rank command reads none of them.
+type FactoryQueueCommand struct {
+	Before       string   `json:"before,omitempty"`
+	After        string   `json:"after,omitempty"`
+	Needs        []string `json:"needs,omitempty"`
+	NotAlongside []string `json:"notAlongside,omitempty"`
+	ItemID       string   `json:"itemId,omitempty"`
 }
 
 // FactorySettingsVersion is GET /api/factory/settings-version's answer: the

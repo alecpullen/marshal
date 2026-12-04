@@ -845,6 +845,34 @@ func (s *FactoryStore) createResolved(req, resolved FactoryCreate, p *factoryPri
 
 // Update runs mutate under the store mutex. The callback must not perform I/O or reenter the store.
 func (s *FactoryStore) Update(id, requestID string, expectedVersion uint64, command json.RawMessage, mutate func(*FactoryItem) error, now time.Time) (FactoryItem, error) {
+	return s.update(id, requestID, expectedVersion, command, func(i *FactoryItem, _ factoryItemView, _ factoryItems) error {
+		if mutate == nil {
+			return fmt.Errorf("mutation required")
+		}
+		return mutate(i)
+	}, now)
+}
+
+// UpdateWithView is Update for a mutation that must see the journal's other
+// items: a rule that spans two items — an edge, a need, where the queue ends —
+// cannot be checked against the item alone, and checking it outside this lock
+// would race the write it is about.
+//
+// The view answers one item by id and the items answer every one of them, both
+// read from the map this store already holds the lock over and both copies, so
+// a mutation can neither reach the store's own values nor the journal's. The
+// items are read when the mutation asks for them, so an update that asks
+// nothing pays nothing.
+//
+// The callback must not perform I/O or reenter the store.
+func (s *FactoryStore) UpdateWithView(id, requestID string, expectedVersion uint64, command json.RawMessage, mutate func(*FactoryItem, factoryItemView, factoryItems) error, now time.Time) (FactoryItem, error) {
+	return s.update(id, requestID, expectedVersion, command, mutate, now)
+}
+
+// update is the body Update and UpdateWithView share. Its mutate is never nil
+// and sees the journal as it stands under the lock, before this item's own
+// mutation is applied.
+func (s *FactoryStore) update(id, requestID string, expectedVersion uint64, command json.RawMessage, mutate func(*FactoryItem, factoryItemView, factoryItems) error, now time.Time) (FactoryItem, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.unavailable {
@@ -877,7 +905,23 @@ func (s *FactoryStore) Update(id, requestID string, expectedVersion uint64, comm
 	if mutate == nil {
 		return FactoryItem{}, fmt.Errorf("mutation required")
 	}
-	if e = mutate(&i); e != nil {
+	// The view and the items read the map under the lock already held, so the
+	// mutation sees one journal: the same state its own item was copied from.
+	view := func(itemID string) (FactoryItem, bool) {
+		found, ok := s.items[itemID]
+		if !ok {
+			return FactoryItem{}, false
+		}
+		return factoryCopy(found), true
+	}
+	items := func() []FactoryItem {
+		all := make([]FactoryItem, 0, len(s.items))
+		for _, found := range s.items {
+			all = append(all, factoryCopy(found))
+		}
+		return all
+	}
+	if e = mutate(&i, view, items); e != nil {
 		return FactoryItem{}, e
 	}
 	if i.ID != old.ID || i.Version != old.Version {

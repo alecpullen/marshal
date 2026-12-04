@@ -1198,10 +1198,12 @@ func factoryEffectInFlight(i FactoryItem) bool {
 
 // factoryScheduleOrder is the order one tick visits the journal's items in
 // (spec §3.2): the items that have already started, then the ones that have
-// not, each group oldest approval first and then by id. Until ranks exist
-// (plan 2) the approval time is the order. An item with an effect in flight is
-// left out of the order: it is reconciled by the passes before this one, and it
-// must not stop the items behind it from advancing.
+// not, each group in the queue's order. That order is the rank a person set,
+// and — for items carrying none — approval time and then id, exactly as the
+// queue is read, so the scheduler starts work in the order the person sees it.
+// An item with an effect in flight is left out of the order: it is reconciled
+// by the passes before this one, and it must not stop the items behind it from
+// advancing.
 func factoryScheduleOrder(items []FactoryItem) []FactoryItem {
 	started := make([]FactoryItem, 0, len(items))
 	fresh := make([]FactoryItem, 0, len(items))
@@ -1215,16 +1217,11 @@ func factoryScheduleOrder(items []FactoryItem) []FactoryItem {
 		}
 		fresh = append(fresh, i)
 	}
-	byApproval := func(group []FactoryItem) {
-		sort.SliceStable(group, func(a, b int) bool {
-			if group[a].ApprovedAt.Equal(group[b].ApprovedAt) {
-				return group[a].ID < group[b].ID
-			}
-			return group[a].ApprovedAt.Before(group[b].ApprovedAt)
-		})
+	byRank := func(group []FactoryItem) {
+		sort.SliceStable(group, func(a, b int) bool { return factoryRankLess(group[a], group[b]) })
 	}
-	byApproval(started)
-	byApproval(fresh)
+	byRank(started)
+	byRank(fresh)
 	return append(started, fresh...)
 }
 
@@ -1284,32 +1281,66 @@ func (c *FactoryController) Queue() FactoryQueueStatus {
 		if entry.Lane {
 			status.Held++
 		}
-		entry.Waiting = c.factoryQueueWaiting(i)
+		entry.Waiting, entry.On = c.factoryQueueWaiting(i)
 		status.Items = append(status.Items, entry)
 	}
 	return status
 }
 
-// factoryQueueWaiting names the first reason an owned item waits, in the order
-// spec §7.1 reads them: a decision for the person, then CI, then a lane. Plans 2
-// and 3 put not_alongside and need ahead of these.
+// factoryQueueWaiting names the first reason an owned item waits, and the items
+// that reason names, in the order spec §7.1 reads them: a decision for the
+// person, the needs it was approved against, an item it is not alongside, then
+// CI, then a lane.
 //
 // An item that waits for none of them answers nothing: it is running, or it is
 // ready for the person to merge without a decision of its own, which is not a
 // wait the factory controls.
-func (c *FactoryController) factoryQueueWaiting(i FactoryItem) string {
+func (c *FactoryController) factoryQueueWaiting(i FactoryItem) (string, []string) {
 	if i.Decision != nil {
-		return "person"
+		return "person", nil
+	}
+	// A queued item starts only when every need is met, which is the gate the
+	// scheduler itself applies before it derives anything (spec §4.1). The
+	// needs still waiting are the ones named: a failed one is a question for
+	// the person, which the decision above reports.
+	if i.State == "queued" && len(i.Needs) > 0 {
+		if met, _, waiting := factoryNeedsMet(c.factoryNeedView(), i); !met {
+			return "need", waiting
+		}
+	}
+	if on := c.factoryQueueNotAlongsideBlocked(i); len(on) > 0 {
+		return "not_alongside", on
 	}
 	// A item that holds a lane is running, so it is not waiting for CI even
 	// while it is checking: spec §3.1 has a waiting item hold no lane.
 	if i.State == "checking" && !factoryHoldsLane(i) {
-		return "ci"
+		return "ci", nil
 	}
 	if c.factoryQueueLaneBlocked(i) {
-		return "lane"
+		return "lane", nil
 	}
-	return ""
+	return "", nil
+}
+
+// factoryQueueNotAlongsideBlocked names the items whose lane keeps this item's
+// spawn or resume prepared because the two are joined by not-alongside: exactly
+// the partners dispatchIfLaneFree refuses on (spec §4.2).
+//
+// It reads the same next step factoryQueueLaneBlocked reads, and for the same
+// reason: a queued item's next step is the spawn AdvanceFactory derives for it,
+// so it can say what it is waiting for before its first tick has run.
+func (c *FactoryController) factoryQueueNotAlongsideBlocked(i FactoryItem) []string {
+	next := i.State == "queued"
+	if e := factoryLastEffect(i); e != nil {
+		next = e.Status == "prepared" && factoryLaneEffects[e.Kind]
+	}
+	if !next {
+		return nil
+	}
+	if id := c.factoryNotAlongsideLaneHeld(i.ID); id != "" {
+		return []string{id}
+	}
+	return nil
 }
 
 // factoryQueueLaneBlocked reports whether the item's next step is a spawn or a
@@ -1337,11 +1368,53 @@ func (c *FactoryController) factoryNeedView() factoryItemView {
 	return func(id string) (FactoryItem, bool) { return c.Item(id) }
 }
 
+// factoryNotAlongsidePartner is the item two items' not-alongside edges join
+// them to, read from either side: self lists other, or other lists self. The
+// edge is one relationship, so it is honoured whichever side a person wrote it
+// on.
+func factoryNotAlongsidePartner(self, other FactoryItem) bool {
+	return factoryNamesItem(self.NotAlongside, other.ID) || factoryNamesItem(other.NotAlongside, self.ID)
+}
+
+// factoryNamesItem reports whether ids names id.
+func factoryNamesItem(ids []string, id string) bool {
+	for _, other := range ids {
+		if other == id {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryNotAlongsideLaneHeld is the item joined to itemID by a not-alongside
+// edge that holds a lane now, or "" when none does. Not-alongside items never
+// hold lanes together (spec §4.2), so a partner holding one is the reason this
+// item's spawn or resume cannot start yet.
+func (c *FactoryController) factoryNotAlongsideLaneHeld(itemID string) string {
+	if c == nil || c.store == nil {
+		return ""
+	}
+	self, err := c.store.Get(itemID)
+	if err != nil {
+		return ""
+	}
+	for _, other := range c.store.List() {
+		if other.ID == itemID || !factoryNotAlongsidePartner(self, other) {
+			continue
+		}
+		if factoryHoldsLane(other) {
+			return other.ID
+		}
+	}
+	return ""
+}
+
 // dispatchIfLaneFree dispatches a prepared effect, unless it is a spawn or a
-// resume and every lane is held: the effect then stays prepared, writes
-// nothing, and the next tick tries again (spec §3.1, decision 2).
+// resume and every lane is held, or an item it is joined to by not-alongside
+// holds one: the effect then stays prepared, writes nothing, and the next tick
+// tries again (spec §3.1, decision 2; spec §4.2).
 func (c *FactoryController) dispatchIfLaneFree(ctx context.Context, i FactoryItem, e FactoryEffect) error {
-	if factoryLaneEffects[e.Kind] && !c.factoryLaneFree(i.ID) {
+	if factoryLaneEffects[e.Kind] && (!c.factoryLaneFree(i.ID) || c.factoryNotAlongsideLaneHeld(i.ID) != "") {
 		return nil
 	}
 	return c.dispatch(ctx, i, e)

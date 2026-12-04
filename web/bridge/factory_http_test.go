@@ -1610,3 +1610,63 @@ func TestFactoryQueueReportsLanesAndReasons(t *testing.T) {
 	}
 	t.Fatalf("the queue does not list %s", blocked.ID)
 }
+
+// TestFactoryQueueReportsNeedsAndNotAlongside pins the two reasons plan 2 puts
+// ahead of ci and lane (spec §7.1): a queued item says which needs still hold
+// it back, and an item joined to one holding a lane by not-alongside says which
+// item that is. Both name what they wait on, and both are reported before the
+// lane every one of them also waits for at one lane.
+func TestFactoryQueueReportsNeedsAndNotAlongside(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	concrete, ok := f.api.(*factoryAPI)
+	if !ok || concrete.controller == nil {
+		t.Fatal("the fixture's factory API has no controller")
+	}
+	c := concrete.controller
+	// The host's default is one lane, and this item holds it: everything below
+	// that wants a lane waits for it too, so each entry proves which reason
+	// comes first.
+	clock := &scheduleClock{at: time.Date(2026, 12, 4, 19, 0, 0, 0, time.UTC)}
+	runner := scheduleFixture(t, c, f.store, "runner", clock.at, scheduleLiveImplementer)
+	// A need that has not reached ready keeps its dependent queued, and the
+	// need's own id is what the entry names.
+	need := queueDraft(t, f.store, "need", clock.advance(time.Minute))
+	waitingNeed := queueItem(t, c, f.store, "waiting-need", clock.advance(time.Minute))
+	if _, err := factoryEdgesOf(t, c, f.store, waitingNeed.ID, "edges-waiting-need", []string{need.ID}, []string{runner.ID}); err != nil {
+		t.Fatalf("waiting-need's edges: %v", err)
+	}
+	// Joined to the item holding the lane by not-alongside, from its own side.
+	notAlone := queueItem(t, c, f.store, "not-alongside", clock.advance(time.Minute))
+	if _, err := factoryEdgesOf(t, c, f.store, notAlone.ID, "edges-not-alongside", nil, []string{runner.ID}); err != nil {
+		t.Fatalf("not-alongside's edges: %v", err)
+	}
+	waitingCI := scheduleFixture(t, c, f.store, "waiting-ci", clock.advance(time.Minute), scheduleWaitingOnCI)
+	waitingLane := queueItem(t, c, f.store, "waiting-lane", clock.advance(time.Minute))
+
+	status := c.Queue()
+	if status.Lanes != 1 || status.Held != 1 {
+		t.Fatalf("lanes = %d, held = %d, want the host's one lane held by the running item", status.Lanes, status.Held)
+	}
+	want := []FactoryQueueEntry{
+		{ItemID: runner.ID, Rank: runner.Rank, Lane: true},
+		{ItemID: waitingNeed.ID, Rank: waitingNeed.Rank, Waiting: "need", On: []string{need.ID}},
+		{ItemID: notAlone.ID, Rank: notAlone.Rank, Waiting: "not_alongside", On: []string{runner.ID}},
+		{ItemID: waitingCI.ID, Rank: waitingCI.Rank, Waiting: "ci"},
+		{ItemID: waitingLane.ID, Rank: waitingLane.Rank, Waiting: "lane"},
+	}
+	if got := mustJSON(t, status.Items); !bytes.Equal(got, mustJSON(t, want)) {
+		t.Fatalf("queue items = %s, want %s", got, mustJSON(t, want))
+	}
+
+	served := doReq(t, f.srv, http.MethodGet, "/api/factory/queue", nil, f.headers())
+	if served.Code != http.StatusOK {
+		t.Fatalf("get queue: status %d, body %s", served.Code, served.Body.String())
+	}
+	var routed FactoryQueueStatus
+	if err := json.Unmarshal(served.Body.Bytes(), &routed); err != nil {
+		t.Fatalf("decode queue: %v", err)
+	}
+	if got, served := mustJSON(t, routed), mustJSON(t, status); !bytes.Equal(got, served) {
+		t.Fatalf("served queue = %s, want the controller's %s", got, served)
+	}
+}

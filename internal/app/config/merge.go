@@ -224,6 +224,14 @@ func merge(cfg *Config, file configFile) error {
 			cfg.CustomAgents[name] = a.runtime(name)
 		}
 	}
+	if file.ExternalAgents != nil {
+		if cfg.ExternalAgents == nil {
+			cfg.ExternalAgents = map[string]ExternalAgentConfig{}
+		}
+		for name, a := range file.ExternalAgents {
+			cfg.ExternalAgents[name] = a
+		}
+	}
 	// Rewrite references to renamed presets in agent profiles and custom
 	// agents so they point at the canonical key. This must run after both
 	// the presets and profiles/custom agents have been merged.

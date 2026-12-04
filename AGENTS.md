@@ -179,6 +179,7 @@ Runtime & orchestration
   internal/acp/            ACP v1 transport (sessions, prompts, permissions, status, sheet, requests, settings, controls, browsers, end flow, embedding)
   internal/acp/service/    the agent side of the client seam: Host/Session over a runtime
   internal/acp/acptest/    the test agent: a test state served over a pipe, for TUI tests
+  internal/extagent/       runs a session's turns on an external ACP agent: process, client, transcript, permissions (docs/external-agents/)
   internal/viewmodel/      transcript tree (turn → step → row) + JSON projection, shared with ACP
   internal/worker/         lifecycle contract for supervised background workers
   internal/pubsub/         in-process typed event broker
@@ -376,7 +377,10 @@ Merged in order, later wins:
 `[providers]` and `[models.presets]` are **user-global only**. Project configs
 never carry them; every editing surface saves them to the user config, and a
 trusted project file that still has them is hoisted on load (a conflicting
-entry stays project-local with a deprecation diagnostic).
+entry stays project-local with a deprecation diagnostic). `[external_agents]` is
+user-global only too: a project file's table is ignored, not hoisted — it stays
+on disk, with a diagnostic, because a repository must not choose a program that
+runs on the user's machine (`docs/external-agents/`).
 
 `MARSHAL_CONFIG_DIR` / `XDG_CONFIG_HOME` relocate the config dir;
 `MARSHAL_DATA_DIR` / `XDG_DATA_HOME` relocate the data dir (trust store, model

@@ -3,6 +3,12 @@
 Date: 2026-11-15
 Status: design and implementation plan approved 2026-11-15. Builds on [Workers and external planners](worker-and-planner-integration.md).
 
+**Superseded in part:** [docs/external-agents/design.md](../design.md) supersedes
+this document's worker boundary from 2026-12-01 — an external agent runs inside a
+Marshal session, not behind the bridge's `WorkerBackend` — and the planner this
+document describes stays until
+[plan 5](../external-agents/plans/2026-12-01-ea-5-plan-first-plan.md).
+
 ## Intent
 
 Let a user hold a Claude planning conversation entirely in Studio on a phone or

@@ -32,6 +32,14 @@ var callVerbs = []struct{ prefix, verb string }{
 	{"browser.", "web"},
 	{"todo.write", "plan"},
 	{"mcp.", "mcp"},
+	{"ext.read", "read"},
+	{"ext.edit", "edit"},
+	{"ext.delete", "edit"},
+	{"ext.move", "edit"},
+	{"ext.search", "search"},
+	{"ext.execute", "shell"},
+	{"ext.fetch", "web"},
+	{"ext.", "tool"},
 }
 
 // CallVerb is the verb a call's row leads with. A tool outside the table

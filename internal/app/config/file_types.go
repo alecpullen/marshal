@@ -428,11 +428,16 @@ type configFile struct {
 	// RoleBinding values happens in merge().
 	AgentProfilesRaw map[string]map[string]any `toml:"agent_profiles"`
 	// CustomAgents mirrors config.CustomAgents for the file layer.
-	CustomAgents map[string]fileCustomAgent           `toml:"custom_agents"`
-	Agents       map[routing.AgentRole]fileAgentEntry `toml:"agents"`
-	LSP          *fileLSP                             `toml:"lsp"`
-	Scratchpad   *fileScratchpad                      `toml:"scratchpad"`
-	Budgets      *fileBudgets                         `toml:"budgets"`
+	CustomAgents map[string]fileCustomAgent `toml:"custom_agents"`
+	// ExternalAgents mirrors config.ExternalAgents. It stays a plain map for
+	// the same reason Providers does: nil already distinguishes absent from
+	// present. User-global only, so LoadLayers strips it from a project file
+	// before the merge.
+	ExternalAgents map[string]ExternalAgentConfig       `toml:"external_agents"`
+	Agents         map[routing.AgentRole]fileAgentEntry `toml:"agents"`
+	LSP            *fileLSP                             `toml:"lsp"`
+	Scratchpad     *fileScratchpad                      `toml:"scratchpad"`
+	Budgets        *fileBudgets                         `toml:"budgets"`
 }
 
 type fileBudgets struct {

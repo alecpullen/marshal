@@ -115,6 +115,9 @@ type Deps struct {
 	// Tools reads the runtime's current tool names; false while the runtime
 	// has no runner or no registry. Nil means the session has no tools.
 	Tools func() ([]string, bool)
+	// ExternalAgent names the external agent the runtime's current session
+	// runs on; "" is Marshal's own agent, and nil means it cannot say.
+	ExternalAgent func() string
 	// SkillIndex reads the runtime's skill index, the one LoadSkill checks
 	// against. Nil, or a nil index, means the session has none.
 	SkillIndex func() *skills.Index
@@ -212,6 +215,10 @@ type Session struct {
 	// tools reads the runtime's current tool names. Nil means the session has
 	// no tools.
 	tools func() ([]string, bool)
+
+	// externalAgent names the external agent the runtime's current session runs
+	// on; "" is Marshal's own, and nil means it cannot say.
+	externalAgent func() string
 
 	// skillIndex is Deps.SkillIndex. skillListing is the last Skills listing,
 	// by source and source name; pluginScans holds the staged plugin scans by
@@ -354,7 +361,7 @@ var errSessionClosed = &acpwire.Error{
 
 // New builds the host and the session over d.State.
 func New(d Deps) (*Host, *Session) {
-	sess := withRecord(newSession(d), d)
+	sess := withExternalAgent(withRecord(newSession(d), d), d)
 	return &Host{deps: d, current: sess}, sess
 }
 
@@ -364,6 +371,14 @@ func New(d Deps) (*Host, *Session) {
 func withRecord(sess *Session, d Deps) *Session {
 	sess.configWritten = d.ConfigWritten
 	sess.pendingRestart = d.PendingRestart
+	return sess
+}
+
+// withExternalAgent gives sess the runtime's external agent, which its status
+// names. Like withRecord it is applied here, not in newSession, so every
+// construction path keeps it.
+func withExternalAgent(sess *Session, d Deps) *Session {
+	sess.externalAgent = d.ExternalAgent
 	return sess
 }
 
@@ -384,7 +399,7 @@ func (h *Host) swap(state *session.State) *Session {
 	}
 	d := h.deps
 	d.State = state
-	sess := withRecord(newSession(d), d)
+	sess := withExternalAgent(withRecord(newSession(d), d), d)
 	h.current = sess
 	return sess
 }
@@ -489,6 +504,7 @@ func (s *Session) Status() acpwire.SessionStatus {
 		Run:             run,
 		LastRun:         lastRun,
 		AgentReady:      s.currentRunner() != nil,
+		ExternalAgent:   s.externalAgentName(),
 		Workspace: acpwire.Workspace{
 			ProjectRoot:  ws.ProjectRoot,
 			ActiveRoot:   ws.ActiveRoot,
@@ -601,6 +617,15 @@ func (s *Session) SendNow(ctx context.Context, req acpwire.SendNowRequest) (acpw
 	s.absorbReceipt(receipt)
 	s.signal()
 	return viewmodel.SteeringReceiptOf(receipt), nil
+}
+
+// externalAgentName is the external agent the session's turns run on, as the
+// runtime names it; "" is Marshal's own.
+func (s *Session) externalAgentName() string {
+	if s.externalAgent == nil {
+		return ""
+	}
+	return s.externalAgent()
 }
 
 // interactionOf copies an interaction state onto the wire. Status uses it

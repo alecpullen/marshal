@@ -530,6 +530,154 @@ func TestAgentRequestsAreAnswered(t *testing.T) {
 	})
 }
 
+// TestAnInboundCancelEndsItsRequest checks that a $/cancel_request names one
+// request, that the request's handler sees its context end, and that the
+// handler returning that context's error answers -32800 "request cancelled".
+func TestAnInboundCancelEndsItsRequest(t *testing.T) {
+	const agentID = "marshal-out-1"
+	started := make(chan struct{})
+	answer := make(chan error, 1)
+
+	f := start(t, Handlers{
+		Request: func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+			close(started)
+			<-ctx.Done()
+			err := ctx.Err()
+			answer <- err
+			return nil, err
+		},
+	})
+	f.send(t, `{"jsonrpc":"2.0","id":"`+agentID+`","method":"session/request_permission","params":{}}`)
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("handler never started")
+	}
+
+	f.send(t, `{"jsonrpc":"2.0","method":"$/cancel_request","params":{"id":"`+agentID+`"}}`)
+
+	select {
+	case err := <-answer:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("handler's context error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancel did not end the request within a second")
+	}
+
+	frame := f.recv(t)
+	if got := rawString(t, frame["id"]); got != agentID {
+		t.Fatalf("answer id = %q, want %q", got, agentID)
+	}
+	var wire struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(frame["error"], &wire); err != nil {
+		t.Fatalf("decode answer error: %v", err)
+	}
+	if wire.Code != -32800 {
+		t.Fatalf("answer error code = %d, want -32800", wire.Code)
+	}
+	if wire.Message != "request cancelled" {
+		t.Fatalf("answer error message = %q, want %q", wire.Message, "request cancelled")
+	}
+}
+
+// TestAnInboundCancelForAnUnknownRequestIsIgnored checks that a
+// $/cancel_request naming an ID no request waits under writes nothing and
+// leaves the connection usable.
+func TestAnInboundCancelForAnUnknownRequestIsIgnored(t *testing.T) {
+	f := start(t, Handlers{
+		Request: func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+			return map[string]any{"ok": true}, nil
+		},
+	})
+
+	f.send(t, `{"jsonrpc":"2.0","method":"$/cancel_request","params":{"id":"nobody"}}`)
+
+	// The next frame on the agent's side is the answer to this request: an
+	// answer to the unknown cancel would have arrived before it.
+	var result struct {
+		OK bool `json:"ok"`
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- f.conn.Call(context.Background(), "ping", nil, &result)
+	}()
+	req := f.recv(t)
+	if got := rawString(t, req["method"]); got != "ping" {
+		t.Fatalf("frame method = %q, want the ping request", got)
+	}
+	f.send(t, `{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`)
+	if err := <-errCh; err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+	if !result.OK {
+		t.Fatalf("ping result = %+v, want ok true", result)
+	}
+}
+
+// TestAnInboundCancelIsNotANotification checks that $/cancel_request does not
+// reach Notify, in order with the notifications around it.
+func TestAnInboundCancelIsNotANotification(t *testing.T) {
+	notifies := make(chan string, 4)
+	f := start(t, Handlers{
+		Notify: func(method string, params json.RawMessage) {
+			notifies <- method
+		},
+	})
+
+	f.send(t, `{"jsonrpc":"2.0","method":"$/cancel_request","params":{"id":"nobody"}}`)
+	f.send(t, `{"jsonrpc":"2.0","method":"session/update","params":{"x":1}}`)
+
+	// The notification after the cancel is handled in arrival order, so once
+	// it arrives the cancel has been dealt with.
+	select {
+	case got := <-notifies:
+		if got != "session/update" {
+			t.Fatalf("first notification = %q, want %q", got, "session/update")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no notification within a second")
+	}
+	select {
+	case got := <-notifies:
+		t.Fatalf("second notification = %q, want the cancel to have been dropped", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// TestAHandlersCodeIsAnswered checks that Errorf answers with its own
+// JSON-RPC code.
+func TestAHandlersCodeIsAnswered(t *testing.T) {
+	const agentID = "marshal-out-2"
+	f := start(t, Handlers{
+		Request: func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+			return nil, Errorf(-32601, "method not found: %s", method)
+		},
+	})
+
+	f.send(t, `{"jsonrpc":"2.0","id":"`+agentID+`","method":"fs/read_text_file","params":{}}`)
+	frame := f.recv(t)
+	if got := rawString(t, frame["id"]); got != agentID {
+		t.Fatalf("answer id = %q, want %q", got, agentID)
+	}
+	var wire struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(frame["error"], &wire); err != nil {
+		t.Fatalf("decode answer error: %v", err)
+	}
+	if wire.Code != -32601 {
+		t.Fatalf("answer error code = %d, want -32601", wire.Code)
+	}
+	if wire.Message != "method not found: fs/read_text_file" {
+		t.Fatalf("answer error message = %q, want %q", wire.Message, "method not found: fs/read_text_file")
+	}
+}
+
 // TestConnectionEndFailsPendingCalls checks that ending the connection fails a
 // waiting call with ErrClosed, closes Done, and refuses later calls.
 func TestConnectionEndFailsPendingCalls(t *testing.T) {

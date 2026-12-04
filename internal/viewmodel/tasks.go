@@ -21,7 +21,9 @@ type ReceiptInfo struct {
 }
 
 // IsShellFamily reports whether a tool's subject is a command line.
-func IsShellFamily(name string) bool { return name == "shell.run" || name == "test.run" }
+func IsShellFamily(name string) bool {
+	return name == "shell.run" || name == "test.run" || name == "ext.execute"
+}
 
 // EventFailed is the one definition of a failed call: an error, a denial, or
 // a non-zero exit. The task failure rule and the step glyph both use it.

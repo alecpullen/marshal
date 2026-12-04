@@ -19,10 +19,15 @@ import (
 const verifyProposalPrompt = "Inspect this repository and return exactly one JSON object with \"build\" and \"test\" fields: the shell commands (argv, no pipes) to compile and test it, or empty strings if a step does not apply. Only propose commands that will actually work."
 
 // TurnRunner returns the runtime's current agent runner, or nil while the
-// provider is not built. It never returns a typed nil.
+// provider is not built. An external session answers the engine that runs its
+// turns instead: its turns are the agent's own, so a runtime with no provider
+// still has a turn runner. It never returns a typed nil.
 func (rt *Runtime) TurnRunner() service.Runner {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	if rt.External != nil {
+		return rt.External
+	}
 	if rt.Runner == nil {
 		return nil
 	}
@@ -31,10 +36,15 @@ func (rt *Runtime) TurnRunner() service.Runner {
 
 // ToolNames names every tool the runtime's current registry holds, sorted, as
 // the session reports them. It reports false while the runtime has no runner or
-// no registry: its provider is not built.
+// no registry: its provider is not built. An external session reports an empty
+// list and true: its tools are the agent's own, and Marshal's registry is not
+// what runs them.
 func (rt *Runtime) ToolNames() ([]string, bool) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	if rt.External != nil {
+		return []string{}, true
+	}
 	if rt.Runner == nil || rt.ToolRegistry == nil {
 		return nil, false
 	}

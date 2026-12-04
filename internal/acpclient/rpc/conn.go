@@ -13,13 +13,14 @@ import (
 
 // Handlers are what a Conn does with the frames the agent starts.
 type Handlers struct {
-	// Notify receives every notification except $/progress, in arrival
-	// order, on the connection's read goroutine. It must not block on the
-	// connection. Nil drops them.
+	// Notify receives every notification except $/progress and
+	// $/cancel_request, in arrival order, on the connection's read
+	// goroutine. It must not block on the connection. Nil drops them.
 	Notify func(method string, params json.RawMessage)
 	// Request answers an agent-to-client request, on its own goroutine. Its
-	// context ends when the connection does. Nil answers every request with
-	// method not found.
+	// context ends when the connection does, or when the agent sends
+	// $/cancel_request for it. Nil answers every request with method not
+	// found.
 	Request func(ctx context.Context, method string, params json.RawMessage) (any, error)
 }
 
@@ -35,6 +36,9 @@ type Conn struct {
 
 	pendMu  sync.Mutex
 	pending map[string]*call
+
+	reqMu     sync.Mutex
+	answering map[string]context.CancelFunc
 
 	failOnce sync.Once
 	done     chan struct{}
@@ -62,12 +66,13 @@ type callResult struct {
 func NewConn(t Transport, h Handlers) *Conn {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Conn{
-		t:       t,
-		h:       h,
-		pending: make(map[string]*call),
-		done:    make(chan struct{}),
-		ctx:     ctx,
-		cancel:  cancel,
+		t:         t,
+		h:         h,
+		pending:   make(map[string]*call),
+		answering: make(map[string]context.CancelFunc),
+		done:      make(chan struct{}),
+		ctx:       ctx,
+		cancel:    cancel,
 	}
 	go c.readLoop()
 	return c
@@ -283,11 +288,15 @@ func (c *Conn) dispatch(frame []byte) {
 			return
 		}
 		if hasID {
-			go c.answer(idRaw, method, probe["params"])
+			c.startAnswer(idRaw, method, probe["params"])
 			return
 		}
 		if method == acpwire.MethodProgress {
 			c.deliverProgress(probe["params"])
+			return
+		}
+		if method == acpwire.MethodCancelRequest {
+			c.cancelAnswering(probe["params"])
 			return
 		}
 		if c.h.Notify != nil {
@@ -345,9 +354,33 @@ func (c *Conn) deliverProgress(params json.RawMessage) {
 	}
 }
 
-// answer runs one agent request's handler and writes its answer back with
-// the request's raw ID.
-func (c *Conn) answer(idRaw json.RawMessage, method string, params json.RawMessage) {
+// startAnswer files a request's own context, under the connection's, by the
+// request's compact ID, and then answers it on its own goroutine. The context
+// is filed here rather than in the goroutine so that a $/cancel_request that
+// follows its request closely still finds it.
+func (c *Conn) startAnswer(idRaw json.RawMessage, method string, params json.RawMessage) {
+	key := compactID(idRaw)
+	ctx, cancel := context.WithCancel(c.ctx)
+
+	c.reqMu.Lock()
+	c.answering[key] = cancel
+	c.reqMu.Unlock()
+
+	go c.answer(ctx, key, cancel, idRaw, method, params)
+}
+
+// answer runs one agent request's handler and writes its answer back with the
+// request's raw ID. The request has a context of its own, under the
+// connection's, so the agent can end it with $/cancel_request; a handler that
+// returns that context's error answers -32800 rather than an internal error.
+func (c *Conn) answer(ctx context.Context, key string, cancel context.CancelFunc, idRaw json.RawMessage, method string, params json.RawMessage) {
+	defer cancel()
+	defer func() {
+		c.reqMu.Lock()
+		delete(c.answering, key)
+		c.reqMu.Unlock()
+	}()
+
 	frame := map[string]any{
 		"jsonrpc": "2.0",
 		"id":      idRaw,
@@ -356,16 +389,19 @@ func (c *Conn) answer(idRaw json.RawMessage, method string, params json.RawMessa
 	var result any
 	var err error
 	if c.h.Request != nil {
-		result, err = c.h.Request(c.ctx, method, params)
+		result, err = c.h.Request(ctx, method, params)
 	} else {
 		err = &codeError{code: -32601, message: "method not found: " + method}
 	}
 
-	if err != nil {
+	switch {
+	case err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()):
+		frame["error"] = answerError(&codeError{code: -32800, message: "request cancelled"})
+	case err != nil:
 		frame["error"] = answerError(err)
-	} else if result == nil {
+	case result == nil:
 		frame["result"] = nil
-	} else {
+	default:
 		frame["result"] = result
 	}
 
@@ -374,6 +410,28 @@ func (c *Conn) answer(idRaw json.RawMessage, method string, params json.RawMessa
 		return
 	}
 	_ = c.send(body)
+}
+
+// cancelAnswering ends the request an inbound $/cancel_request names, leaving
+// the notification out of Notify. An ID no request waits under is ignored.
+func (c *Conn) cancelAnswering(params json.RawMessage) {
+	var p acpwire.CancelRequestParams
+	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	key := compactID(p.ID)
+
+	c.reqMu.Lock()
+	cancel, ok := c.answering[key]
+	c.reqMu.Unlock()
+	if ok {
+		cancel()
+	}
+}
+
+// Errorf is an error a Handlers.Request answers with the given JSON-RPC code.
+func Errorf(code int, format string, args ...any) error {
+	return &codeError{code: code, message: fmt.Sprintf(format, args...)}
 }
 
 // answerError shapes a handler's error as the agent reads errors: an

@@ -1,0 +1,623 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"marshal/internal/acpclient/rpc"
+	"marshal/internal/app/config"
+	"marshal/internal/app/session"
+	"marshal/internal/db"
+	"marshal/internal/extagent"
+	"marshal/internal/extagent/extagenttest"
+	"marshal/internal/trust"
+)
+
+// These tests start a runtime whose session runs on a scripted external agent:
+// one over a pipe, never a program, so nothing here starts a process. The
+// config is written where a user writes it (the user config) rather than
+// injected through a loader, because the trust question — which decides whether
+// the agent may run at all — is answered by the same load.
+const externalAgentsTOML = `
+[external_agents.scripted]
+label = "Scripted Agent"
+command = "scripted-agent"
+`
+
+// mockProviderTOML is the provider a reload or a new session needs: an external
+// session needs none, but the runtime's runner is rebuilt by both.
+const mockProviderTOML = `
+[privacy]
+remote_providers_allowed = true
+
+[profile]
+default = "mock_profile"
+
+[providers.mock]
+type = "openai_compatible"
+base_url = "http://127.0.0.1:11434/v1"
+api_key = "mock-key"
+
+[models.presets."mock/mock-model"]
+local_only = true
+
+[agent_profiles.mock_profile]
+implementer = "mock/mock-model"
+planner = "mock/mock-model"
+repo_scout = "mock/mock-model"
+tester = "mock/mock-model"
+reviewer = "mock/mock-model"
+`
+
+// externalHome writes the user config the runtime loads: the scripted agent,
+// and — when withProvider is set — a local provider the rebuild paths need.
+func externalHome(t *testing.T, withProvider bool) string {
+	t.Helper()
+	home := t.TempDir()
+	body := externalAgentsTOML
+	if withProvider {
+		body = mockProviderTOML + externalAgentsTOML
+	}
+	path := config.UserConfigPath(home)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("create config dir: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("write user config: %v", err)
+	}
+	return home
+}
+
+// trustedProject marks work as a project with a config the user trusts. The
+// config exists so the trust answer applies at all: a project with no config
+// needs no decision.
+func trustedProject(t *testing.T, work string) Option {
+	t.Helper()
+	dir := filepath.Join(work, ".marshal")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("create .marshal: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[project]\nname = \"external-test\"\n"), 0o644); err != nil {
+		t.Fatalf("write project config: %v", err)
+	}
+	return WithTrustResolver(&fakeTrustResolver{decision: trust.DecisionTrustPermanent})
+}
+
+// untrustedProject answers the trust question no, for a project the user has
+// not allowed.
+func untrustedProject() Option {
+	return WithTrustResolver(&fakeTrustResolver{decision: trust.DecisionDontTrust})
+}
+
+// recordedDial is the scripted agent behind a record of what was dialled and
+// the transports it handed back, so a test can see the command a turn ran with
+// and the point the agent's process was closed.
+type recordedDial struct {
+	agent *extagenttest.Agent
+
+	mu         sync.Mutex
+	specs      []extagent.Spec
+	transports []*trackedTransport
+}
+
+func newRecordedDial(agent *extagenttest.Agent) *recordedDial {
+	return &recordedDial{agent: agent}
+}
+
+// Dial satisfies extagent.Dial.
+func (d *recordedDial) Dial(ctx context.Context, spec extagent.Spec, dir string) (rpc.Transport, func() string, error) {
+	transport, stderr, err := d.agent.Dial(ctx, spec, dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	tracked := &trackedTransport{Transport: transport}
+	d.mu.Lock()
+	d.specs = append(d.specs, spec)
+	d.transports = append(d.transports, tracked)
+	d.mu.Unlock()
+	return tracked, stderr, nil
+}
+
+// Specs is every spec dialled, in order.
+func (d *recordedDial) Specs() []extagent.Spec {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]extagent.Spec(nil), d.specs...)
+}
+
+// Transports is every transport handed out, in order.
+func (d *recordedDial) Transports() []*trackedTransport {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]*trackedTransport(nil), d.transports...)
+}
+
+// trackedTransport records that the engine closed the agent's process.
+type trackedTransport struct {
+	rpc.Transport
+
+	mu     sync.Mutex
+	closed bool
+}
+
+// Close ends the transport and records that it did.
+func (t *trackedTransport) Close() error {
+	t.mu.Lock()
+	t.closed = true
+	t.mu.Unlock()
+	return t.Transport.Close()
+}
+
+// Closed reports whether the engine closed this transport.
+func (t *trackedTransport) Closed() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.closed
+}
+
+// startExternal starts a runtime over the scripted agent.
+func startExternal(t *testing.T, home, work string, dial *recordedDial, opts ...Option) *Runtime {
+	t.Helper()
+	base := []Option{
+		WithWorkingDir(work),
+		WithHomeDir(home),
+		WithExternalAgentDial(dial.Dial),
+	}
+	rt, err := StartRuntime(context.Background(), append(base, opts...)...)
+	if err != nil {
+		t.Fatalf("StartRuntime: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Close(context.Background()) })
+	return rt
+}
+
+// runTurn runs one turn on the runtime's turn runner.
+func runTurn(t *testing.T, rt *Runtime, goal string) error {
+	t.Helper()
+	runner := rt.TurnRunner()
+	if runner == nil {
+		t.Fatal("TurnRunner() = nil, want a turn runner")
+	}
+	return runner.Run(context.Background(), goal)
+}
+
+// agentSaw reports whether the scripted agent was asked to run text.
+func agentSaw(agent *extagenttest.Agent, text string) bool {
+	for _, call := range agent.Calls() {
+		if call.Method == "session/prompt" && strings.Contains(string(call.Params), text) {
+			return true
+		}
+	}
+	return false
+}
+
+// sessionRows counts the session rows a working directory's database holds. A
+// directory that never reached the database has none.
+func sessionRows(t *testing.T, work string) int {
+	t.Helper()
+	path := db.Path(work)
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return 0
+	}
+	database, err := db.Open(path)
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+	var rows int
+	if err := database.SQLDB().QueryRow(`SELECT COUNT(*) FROM agent_sessions`).Scan(&rows); err != nil {
+		t.Fatalf("count sessions: %v", err)
+	}
+	return rows
+}
+
+func TestAnExternalSessionRunsItsTurns(t *testing.T) {
+	home := externalHome(t, false)
+	work := t.TempDir()
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	rt := startExternal(t, home, work, dial, trustedProject(t, work), WithExternalAgent("scripted"))
+	if got := rt.ExternalAgent(); got != "scripted" {
+		t.Fatalf("ExternalAgent() = %q, want scripted", got)
+	}
+	if got := rt.TurnRunner(); got == nil || got != rt.External {
+		t.Fatalf("TurnRunner() = %v, want the external engine", got)
+	}
+
+	if err := runTurn(t, rt, "say hello"); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	if !agentSaw(agent, "say hello") {
+		t.Fatalf("the agent never received the turn: %+v", agent.Calls())
+	}
+	messages := rt.State.Messages()
+	if len(messages) == 0 {
+		t.Fatal("the turn left no message")
+	}
+	last := messages[len(messages)-1]
+	if last.Role != session.RoleAssistant || last.Content != "ok" {
+		t.Fatalf("last message = %+v, want the agent's own answer", last)
+	}
+	// The binding names the agent and the agent's own session, so a resume can
+	// come back to it.
+	binding, ok, err := must[*db.DB](rt.DB).LoadExternalAgentSession(rt.SessionID)
+	if err != nil {
+		t.Fatalf("load binding: %v", err)
+	}
+	if !ok || binding.Agent != "scripted" || binding.SessionID == "" {
+		t.Fatalf("binding = %+v (ok=%v), want the agent and its session", binding, ok)
+	}
+}
+
+func TestAnExternalSessionNeedsNoProvider(t *testing.T) {
+	home := externalHome(t, false)
+	work := t.TempDir()
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	rt := startExternal(t, home, work, dial, trustedProject(t, work), WithExternalAgent("scripted"))
+	if rt.Runner != nil {
+		t.Fatal("a runtime with no provider built a runner")
+	}
+	if rt.External == nil {
+		t.Fatal("no external engine was installed")
+	}
+	names, ok := rt.ToolNames()
+	if !ok || len(names) != 0 {
+		t.Fatalf("ToolNames() = %v, %v; want an empty list and true", names, ok)
+	}
+	if err := runTurn(t, rt, "do it"); err != nil {
+		t.Fatalf("turn without a provider: %v", err)
+	}
+	if !agentSaw(agent, "do it") {
+		t.Fatal("the agent never received the turn")
+	}
+}
+
+func TestAProjectWithNoConfigCanBeAllowed(t *testing.T) {
+	home := externalHome(t, false)
+	work := t.TempDir()
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	// No project config, and the trust question is not this agent's: the
+	// project must be allowed explicitly.
+	rt := startExternal(t, home, work, dial, untrustedProject(), WithExternalAgent("scripted"))
+	if err := runTurn(t, rt, "first"); !errors.Is(err, extagent.ErrNotAllowed) {
+		t.Fatalf("refused turn error = %v, want ErrNotAllowed", err)
+	}
+	if agentSaw(agent, "first") {
+		t.Fatal("the agent ran in a project that had not allowed it")
+	}
+
+	if err := trust.NewAgentProjects(rt.DataDir).Allow(rt.WorkingDir); err != nil {
+		t.Fatalf("allow project: %v", err)
+	}
+	if err := runTurn(t, rt, "second"); err != nil {
+		t.Fatalf("turn after the project was allowed: %v", err)
+	}
+	if !agentSaw(agent, "second") {
+		t.Fatal("the agent never received the allowed turn")
+	}
+}
+
+func TestATrustedProjectNeedsNoPermission(t *testing.T) {
+	home := externalHome(t, false)
+	work := t.TempDir()
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	rt := startExternal(t, home, work, dial, trustedProject(t, work), WithExternalAgent("scripted"))
+	allowed, err := trust.NewAgentProjects(rt.DataDir).Allowed(rt.WorkingDir)
+	if err != nil {
+		t.Fatalf("read allow-list: %v", err)
+	}
+	if allowed {
+		t.Fatal("premise broken: the project is on the allow-list")
+	}
+	if err := runTurn(t, rt, "go"); err != nil {
+		t.Fatalf("turn in a trusted project: %v", err)
+	}
+	if !agentSaw(agent, "go") {
+		t.Fatal("the agent never received the turn")
+	}
+}
+
+func TestAnUnknownExternalAgentFailsTheStart(t *testing.T) {
+	home := externalHome(t, false)
+	work := t.TempDir()
+
+	_, err := StartRuntime(context.Background(),
+		WithWorkingDir(work),
+		WithHomeDir(home),
+		WithExternalAgent("nope"),
+	)
+	if !errors.Is(err, ErrInvalidExternalAgent) {
+		t.Fatalf("StartRuntime error = %v, want ErrInvalidExternalAgent", err)
+	}
+	if !strings.Contains(err.Error(), "nope") {
+		t.Fatalf("error %q does not name the agent", err)
+	}
+	if rows := sessionRows(t, work); rows != 0 {
+		t.Fatalf("a refused start left %d session row(s)", rows)
+	}
+}
+
+func TestAResumeComesBackToTheSameAgent(t *testing.T) {
+	home := externalHome(t, false)
+	work := t.TempDir()
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	first := startExternal(t, home, work, dial, trustedProject(t, work), WithExternalAgent("scripted"))
+	if err := runTurn(t, first, "before the restart"); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	sessionID := first.SessionID
+	if err := first.Close(context.Background()); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	resumed, err := StartRuntime(context.Background(),
+		WithWorkingDir(work),
+		WithHomeDir(home),
+		WithExistingSession(sessionID),
+		WithExternalAgentDial(dial.Dial),
+		WithTrustResolver(&fakeTrustResolver{decision: trust.DecisionTrustPermanent}),
+	)
+	if err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	defer func() { _ = resumed.Close(context.Background()) }()
+	if got := resumed.ExternalAgent(); got != "scripted" {
+		t.Fatalf("resumed ExternalAgent() = %q, want scripted", got)
+	}
+	if err := runTurn(t, resumed, "after the restart"); err != nil {
+		t.Fatalf("turn after the restart: %v", err)
+	}
+	if !agentSaw(agent, "after the restart") {
+		t.Fatal("the resumed session did not run on the agent")
+	}
+
+	// A resume keeps the agent its binding names: naming one at the same time
+	// is refused rather than silently ignored.
+	if _, err := StartRuntime(context.Background(),
+		WithWorkingDir(work),
+		WithHomeDir(home),
+		WithExternalAgent("scripted"),
+		WithExistingSession(sessionID),
+	); !errors.Is(err, ErrInvalidExternalAgent) {
+		t.Fatalf("StartRuntime error = %v, want ErrInvalidExternalAgent", err)
+	}
+}
+
+func TestAResumeOpensWhenTheAgentIsGone(t *testing.T) {
+	home := externalHome(t, false)
+	work := t.TempDir()
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	first := startExternal(t, home, work, dial, trustedProject(t, work), WithExternalAgent("scripted"))
+	if err := runTurn(t, first, "before the agent was removed"); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	sessionID := first.SessionID
+	if err := first.Close(context.Background()); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	// The agent is gone: the user config no longer names it.
+	if err := os.Remove(config.UserConfigPath(home)); err != nil {
+		t.Fatalf("remove user config: %v", err)
+	}
+
+	resumed, err := StartRuntime(context.Background(),
+		WithWorkingDir(work),
+		WithHomeDir(home),
+		WithExistingSession(sessionID),
+		WithExternalAgentDial(dial.Dial),
+		WithTrustResolver(&fakeTrustResolver{decision: trust.DecisionTrustPermanent}),
+	)
+	if err != nil {
+		t.Fatalf("a resume must open even when the agent is gone: %v", err)
+	}
+	defer func() { _ = resumed.Close(context.Background()) }()
+	if got := resumed.ExternalAgent(); got != "scripted" {
+		t.Fatalf("resumed ExternalAgent() = %q, want scripted", got)
+	}
+	if len(resumed.State.Messages()) == 0 {
+		t.Fatal("the resumed session has no history to read")
+	}
+	err = runTurn(t, resumed, "after the agent was removed")
+	if !errors.Is(err, extagent.ErrUnconfigured) {
+		t.Fatalf("turn error = %v, want ErrUnconfigured", err)
+	}
+	if !strings.Contains(err.Error(), "scripted") {
+		t.Fatalf("refusal %q does not name the agent", err)
+	}
+}
+
+func TestAnEmptyAgentBindingFailsTheResume(t *testing.T) {
+	home := externalHome(t, false)
+	work := t.TempDir()
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	first := startExternal(t, home, work, dial, trustedProject(t, work), WithExternalAgent("scripted"))
+	if err := runTurn(t, first, "before the binding was lost"); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	sessionID := first.SessionID
+	if err := first.Close(context.Background()); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	// The binding survives, but names no agent: the agent was lost. Resuming
+	// the session must refuse rather than run it on Marshal's own runner,
+	// which is the quiet substitution the binding exists to prevent.
+	database, err := db.Open(db.Path(work))
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	if err := database.SaveExternalAgentSession(sessionID, db.ExternalAgentSession{Agent: "", Title: "Scripted Agent"}); err != nil {
+		_ = database.Close()
+		t.Fatalf("overwrite binding: %v", err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatalf("close database: %v", err)
+	}
+
+	resumed, err := StartRuntime(context.Background(),
+		WithWorkingDir(work),
+		WithHomeDir(home),
+		WithExistingSession(sessionID),
+		WithExternalAgentDial(dial.Dial),
+		WithTrustResolver(&fakeTrustResolver{decision: trust.DecisionTrustPermanent}),
+	)
+	if err == nil {
+		_ = resumed.Close(context.Background())
+		t.Fatal("a resume of a session that names no agent opened")
+	}
+	if !strings.Contains(err.Error(), "the session names no agent") {
+		t.Fatalf("resume error = %q, want it to name the missing agent", err)
+	}
+}
+
+func TestANewSessionKeepsTheAgent(t *testing.T) {
+	home := externalHome(t, true)
+	work := t.TempDir()
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	rt := startExternal(t, home, work, dial, trustedProject(t, work), WithExternalAgent("scripted"))
+	if err := runTurn(t, rt, "first"); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+
+	if _, err := rt.NewSession("second"); err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	if got := rt.ExternalAgent(); got != "scripted" {
+		t.Fatalf("ExternalAgent() after a new session = %q, want scripted", got)
+	}
+	binding, ok, err := must[*db.DB](rt.DB).LoadExternalAgentSession(rt.SessionID)
+	if err != nil {
+		t.Fatalf("load binding: %v", err)
+	}
+	if !ok || binding.Agent != "scripted" || binding.SessionID != "" {
+		t.Fatalf("new session binding = %+v (ok=%v), want the agent and no session", binding, ok)
+	}
+	if err := runTurn(t, rt, "after the new session"); err != nil {
+		t.Fatalf("turn in the new session: %v", err)
+	}
+	if !agentSaw(agent, "after the new session") {
+		t.Fatal("the new session did not run on the agent")
+	}
+}
+
+func TestAReloadChangesTheCommandAtTheNextTurn(t *testing.T) {
+	home := externalHome(t, true)
+	work := t.TempDir()
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	rt := startExternal(t, home, work, dial, trustedProject(t, work), WithExternalAgent("scripted"))
+	if err := runTurn(t, rt, "before the reload"); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+
+	reloaded := rt.Config
+	reloaded.ExternalAgents = map[string]config.ExternalAgentConfig{
+		"scripted": {Label: "Scripted Agent", Command: "scripted-agent-renamed"},
+	}
+	if err := rt.ConfigReloader(reloaded); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if err := runTurn(t, rt, "after the reload"); err != nil {
+		t.Fatalf("turn after the reload: %v", err)
+	}
+
+	specs := dial.Specs()
+	if len(specs) != 2 {
+		t.Fatalf("dials = %d, want one per turn: %+v", len(specs), specs)
+	}
+	if specs[0].Command != "scripted-agent" {
+		t.Fatalf("first dial command = %q, want the configured one", specs[0].Command)
+	}
+	if specs[1].Command != "scripted-agent-renamed" {
+		t.Fatalf("second dial command = %q, want the reloaded one", specs[1].Command)
+	}
+}
+
+func TestCloseEndsTheAgent(t *testing.T) {
+	home := externalHome(t, false)
+	work := t.TempDir()
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	rt := startExternal(t, home, work, dial, trustedProject(t, work), WithExternalAgent("scripted"))
+	if err := runTurn(t, rt, "hello"); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	transports := dial.Transports()
+	if len(transports) != 1 {
+		t.Fatalf("transports = %d, want one", len(transports))
+	}
+	if transports[0].Closed() {
+		t.Fatal("the agent's process was closed during the turn")
+	}
+	if err := rt.Close(context.Background()); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if !transports[0].Closed() {
+		t.Fatal("Close left the agent's process running")
+	}
+}
+
+func TestExitAnalysisRefusesAnExternalAgent(t *testing.T) {
+	home := externalHome(t, true)
+	work := t.TempDir()
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	rt := startExternal(t, home, work, dial, trustedProject(t, work), WithExternalAgent("scripted"))
+	// The operation startRuntime installs is what RunExitAnalysis invokes; the
+	// end flow around it is another plan's subject.
+	err := rt.runScopedAnalysis(context.Background(), nil, "summarise the session")
+	if err == nil {
+		t.Fatal("exit analysis ran on an external agent")
+	}
+	if got, want := err.Error(), "exit analysis is not available for an external agent"; got != want {
+		t.Fatalf("exit analysis error = %q, want %q", got, want)
+	}
+}
+
+func TestAnOrdinarySessionHasNoExternalAgent(t *testing.T) {
+	home := externalHome(t, true)
+	work := t.TempDir()
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	rt := startExternal(t, home, work, dial, trustedProject(t, work))
+	if got := rt.ExternalAgent(); got != "" {
+		t.Fatalf("ExternalAgent() = %q, want Marshal's own", got)
+	}
+	if rt.External != nil {
+		t.Fatal("an ordinary session got an external engine")
+	}
+	if rt.TurnRunner() == nil {
+		t.Fatal("an ordinary session has no turn runner")
+	}
+	names, ok := rt.ToolNames()
+	if !ok || len(names) == 0 {
+		t.Fatalf("ToolNames() = %d names, %v; want the registry's", len(names), ok)
+	}
+	if specs := dial.Specs(); len(specs) != 0 {
+		t.Fatalf("an ordinary session dialled an agent: %+v", specs)
+	}
+}

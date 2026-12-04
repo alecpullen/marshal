@@ -98,72 +98,77 @@ class _SidebarState extends State<Sidebar> {
     final above = fixed.take(navAboveProjects).toList();
     final below = fixed.skip(navAboveProjects).toList();
     final tree = _tree();
-    final found = _query.text.trim().isEmpty
+    final settingsSidebar =
+        widget.place.kind == PlaceKind.settings && !widget.inPanel;
+    final found = settingsSidebar || _query.text.trim().isEmpty
         ? null
         : searchNav(fixed, tree, _query.text);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            Space.s12,
-            Space.s12,
-            Space.s12,
-            Space.s8,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              HostSwitcher(
-                hosts: widget.hosts,
-                selected: widget.host,
-                onSelect: widget.onHost ?? (_) {},
-                now: now,
-              ),
-              const SizedBox(height: Space.s8),
-              // The search finds by title: what is typed narrows the sidebar to
-              // the places, threads and projects whose words it holds, and
-              // Enter opens the first of them. The plus beside it starts work,
-              // the way a page header's New does (F9 B3).
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Expanded(
-                    child: Tip(
-                      message: 'Find a thread, project or place (⌘K)',
-                      child: CallbackShortcuts(
-                        // Escape is the field's own: it empties the search and
-                        // lets the keyboard go, so the tree's shortcuts work
-                        // again.
-                        bindings: {
-                          const SingleActivator(LogicalKeyboardKey.escape):
-                              _escape,
-                        },
-                        child: Field.search(
-                          controller: _query,
-                          hint: 'Search threads and places',
-                          focusNode: widget.searchFocus,
-                          onChanged: (_) => setState(() {}),
-                          onSubmitted: (text) =>
-                              _openFirst(searchNav(fixed, tree, text)),
+        if (!settingsSidebar)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              Space.s12,
+              Space.s12,
+              Space.s12,
+              Space.s8,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                HostSwitcher(
+                  hosts: widget.hosts,
+                  selected: widget.host,
+                  onSelect: widget.onHost ?? (_) {},
+                  now: now,
+                ),
+                const SizedBox(height: Space.s8),
+                // The search finds by title: what is typed narrows the sidebar to
+                // the places, threads and projects whose words it holds, and
+                // Enter opens the first of them. The plus beside it starts work,
+                // the way a page header's New does (F9 B3).
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Expanded(
+                      child: Tip(
+                        message: 'Find a thread, project or place (⌘K)',
+                        child: CallbackShortcuts(
+                          // Escape is the field's own: it empties the search and
+                          // lets the keyboard go, so the tree's shortcuts work
+                          // again.
+                          bindings: {
+                            const SingleActivator(LogicalKeyboardKey.escape):
+                                _escape,
+                          },
+                          child: Field.search(
+                            controller: _query,
+                            hint: 'Search threads and places',
+                            focusNode: widget.searchFocus,
+                            onChanged: (_) => setState(() {}),
+                            onSubmitted: (text) =>
+                                _openFirst(searchNav(fixed, tree, text)),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  if (widget.onNew != null) ...[
-                    const SizedBox(width: Space.s8),
-                    IconBtn(Glyphs.plus, tooltip: 'New', onTap: widget.onNew),
+                    if (widget.onNew != null) ...[
+                      const SizedBox(width: Space.s8),
+                      IconBtn(Glyphs.plus, tooltip: 'New', onTap: widget.onNew),
+                    ],
                   ],
-                ],
-              ),
-            ],
+                ),
+              ],
+            ),
           ),
-        ),
         if (found != null)
           Expanded(child: _results(found))
         else if (widget.place.kind == PlaceKind.settings)
-          Expanded(child: _sections())
+          Expanded(
+            child: _sections(topPadding: settingsSidebar ? Space.s12 : 0),
+          )
         else ...[
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: Space.s8),
@@ -249,10 +254,10 @@ class _SidebarState extends State<Sidebar> {
   /// then the ten sections in the design's order. A section is a place, so its
   /// row opens one through [_open] as every other row does — the shell's guard
   /// is asked with it, and the address follows.
-  Widget _sections() {
+  Widget _sections({double topPadding = 0}) {
     final open = sectionIndex(widget.place);
     return ListView(
-      padding: const EdgeInsets.fromLTRB(Space.s8, 0, Space.s8, Space.s8),
+      padding: EdgeInsets.fromLTRB(Space.s8, topPadding, Space.s8, Space.s8),
       children: [
         if (widget.onLeaveSettings != null)
           NavRow(
@@ -416,8 +421,9 @@ class _SidebarState extends State<Sidebar> {
   /// The mark each fixed place carries (§6: a kind is an icon and a tooltip,
   /// and a place is its icon here).
   static IconData _icon(PlaceKind kind) => switch (kind) {
+    PlaceKind.floor => Glyphs.square_grid_2x2,
     PlaceKind.marshal => Glyphs.chat_bubble_2,
-    PlaceKind.overview => Glyphs.square_grid_2x2,
+    PlaceKind.overview => Glyphs.gauge,
     PlaceKind.inbox => Glyphs.tray,
     PlaceKind.pulls => Glyphs.arrow_merge,
     PlaceKind.automations => Glyphs.bolt,

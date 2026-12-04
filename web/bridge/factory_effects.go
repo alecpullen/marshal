@@ -101,20 +101,11 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 		}
 	}
 	if item.BaseSHA == "" && len(item.Approvals) > 0 && f.fleet.git != nil {
-		branch := item.Approvals[len(item.Approvals)-1].Config.TargetBranch
-		if branch == "" {
-			branch = repo.Branch
-		}
-		if branch != "" {
-			raw, e := f.fleet.git.runCtx(ctx, "", cred, "ls-remote", repo.URL, "refs/heads/"+branch)
-			if e != nil {
-				o.Error = e.Error()
-			} else {
-				fields := strings.Fields(string(raw))
-				if len(fields) == 2 && fields[1] == "refs/heads/"+branch {
-					o.BaseSHA = fields[0]
-				}
-			}
+		sha, e := f.targetHead(ctx, item, repo, cred)
+		if e != nil {
+			o.Error = e.Error()
+		} else if sha != "" {
+			o.BaseSHA = sha
 		}
 	}
 	if len(item.PRs) > 0 {
@@ -123,6 +114,15 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 			o.Error = e.Error()
 		} else {
 			o.PR = &p
+			// The target branch's head is read only for a delivery PR that
+			// conflicts with it, which is the one case that merges it. A read
+			// that fails leaves it empty, and the item waits as it did before
+			// the conflict was known to mean anything.
+			if p.State == "open" && p.Mergeable == "conflicting" && f.fleet.git != nil {
+				if sha, e := f.targetHead(ctx, item, repo, cred); e == nil {
+					o.TargetHead = sha
+				}
+			}
 		}
 	} else if item.Branch != "" {
 		base := ""
@@ -151,6 +151,35 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 	}
 	return o, nil
 }
+
+// targetHead reads the head of the item's target branch from the remote, the
+// way the base of a queued item is read. It is empty when the remote has no
+// such branch.
+func (f *factoryEffects) targetHead(ctx context.Context, item FactoryItem, repo Repo, cred Credential) (string, error) {
+	if len(item.Approvals) == 0 {
+		return "", nil
+	}
+	branch := item.Approvals[len(item.Approvals)-1].Config.TargetBranch
+	if branch == "" {
+		branch = repo.Branch
+	}
+	if branch == "" {
+		return "", nil
+	}
+	url := repo.URL
+	if gitRepo, ok := f.fleet.ws.Repo(item.RepoID); ok {
+		url = gitRepo.URL
+	}
+	raw, err := f.fleet.git.runCtx(ctx, "", cred, "ls-remote", url, "refs/heads/"+branch)
+	if err != nil {
+		return "", err
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) == 2 && fields[1] == "refs/heads/"+branch {
+		return fields[0], nil
+	}
+	return "", nil
+}
 func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
 	out := FactoryOutcome{EffectID: e.ID}
 	if f.fleet == nil && f.openForge == nil {
@@ -160,7 +189,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 	case "spawn":
 		w, err := f.fleet.SpawnFactoryWorker(ctx, item, e.WorkerRole, e.ID)
 		if err != nil {
-			return out, fmt.Errorf("%w: spawn: %v", ErrFactoryUncertain, err)
+			return out, factorySpawnFailure(err)
 		}
 		out.Worker = &w
 	case "seed":
@@ -382,4 +411,15 @@ func (f *factoryEffects) Cancel(ctx context.Context, item FactoryItem) error {
 		}
 	}
 	return nil
+}
+
+// factorySpawnFailure classifies a spawn that returned an error. One that never
+// got an agent slot persisted nothing, so it is a refusal the operator can
+// retry. Anything else may have left a worker behind, and stays uncertain until
+// recovery finds it or proves it absent.
+func factorySpawnFailure(err error) error {
+	if errors.Is(err, ErrNoAgentSlot) {
+		return fmt.Errorf("%w: spawn: %v", ErrFactoryRefused, err)
+	}
+	return fmt.Errorf("%w: spawn: %v", ErrFactoryUncertain, err)
 }

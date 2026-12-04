@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1161,6 +1162,86 @@ func TestCancelledCaptureRemovesPartialObjects(t *testing.T) {
 	if len(matches) != 0 {
 		t.Fatalf("cancelled capture left partial objects: %v", matches)
 	}
+}
+
+// A capture that is cut short keeps the blobs it already published, so a retry
+// resumes instead of starting over. Before blobs were published in windows, an
+// interrupted capture lost everything and a workspace too slow to capture inside
+// its deadline could never be captured at all: every attempt was cold.
+func TestInterruptedCaptureKeepsPublishedBlobsForTheRetry(t *testing.T) {
+	requireGit(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	published := 0
+	m, cat, workspace, genDir := testCaptureEnv(t, WithWriteObserver(func(ev WriteEvent) {
+		if ev.Kind != "object" {
+			return
+		}
+		published++
+		// The first window has just been published: the deadline lands here.
+		cancel()
+	}))
+	const files = 3 * incrementalFlushObjects
+	for i := 0; i < files; i++ {
+		writeWorkspaceFile(t, workspace, fmt.Sprintf("f%03d.txt", i), fmt.Sprintf("content %d\n", i))
+	}
+
+	plan, err := m.planCapture(context.Background(), cat, captureRequest(workspace))
+	if err != nil {
+		t.Fatalf("planCapture: %v", err)
+	}
+	req := captureRequest(workspace)
+	req.Allowance = plan.Allowance
+
+	if _, err := m.captureToGeneration(ctx, cat, activeID(t, cat), plan, req); !errors.Is(err, ErrInterruptedCapture) {
+		t.Fatalf("interrupted capture error = %v, want ErrInterruptedCapture", err)
+	}
+	if published < incrementalFlushObjects || published >= files {
+		t.Fatalf("interrupted capture published %d objects, want one window (%d) of %d",
+			published, incrementalFlushObjects, files)
+	}
+	if got := countLooseObjects(t, genDir); got != published {
+		t.Fatalf("store holds %d loose objects after the interruption, want the %d published", got, published)
+	}
+	if refs, readErr := os.ReadDir(filepath.Join(genDir, "refs", "snapshots")); readErr == nil && len(refs) > 0 {
+		t.Fatalf("an interrupted capture published a ref: %v", refs)
+	}
+
+	// The retry finds the published window already present and writes the rest.
+	result, _ := runCapture(t, m, cat, workspace, captureRequest(workspace))
+	if result.Hash == "" {
+		t.Fatal("retry published no snapshot")
+	}
+	if result.Deduped < incrementalFlushObjects {
+		t.Fatalf("retry deduped %d objects, want at least the %d the first attempt kept",
+			result.Deduped, incrementalFlushObjects)
+	}
+	if got := countLooseObjects(t, genDir); got < files {
+		t.Fatalf("store holds %d loose objects after the retry, want at least the %d files", got, files)
+	}
+}
+
+// countLooseObjects counts the published loose objects of a generation.
+func countLooseObjects(t *testing.T, genDir string) int {
+	t.Helper()
+	n := 0
+	err := filepath.WalkDir(filepath.Join(genDir, "objects"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		dir := filepath.Base(filepath.Dir(path))
+		if len(dir) == 2 && len(d.Name()) == 38 {
+			n++
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk objects: %v", err)
+	}
+	return n
 }
 
 // A cancellation while a git subprocess is running must leave no child process

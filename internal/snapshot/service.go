@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"log/slog"
 )
@@ -54,6 +55,12 @@ type Service struct {
 	// sync.Mutex so a caller can give up when its context ends instead of
 	// queueing behind an in-flight snapshot indefinitely.
 	sem chan struct{}
+
+	// warm is set once a capture has published a snapshot for this workspace
+	// in this process. Until then the first capture still has the whole
+	// workspace to write, which is the one capture that legitimately takes
+	// long (see ColdCapture).
+	warm atomic.Bool
 
 	// mu guards the lazily resolved manager and catalog. It is a leaf lock and
 	// is never held while the store lock is taken.
@@ -122,6 +129,15 @@ func (s *Service) managerOptions() []ManagerOption {
 
 // Enabled reports whether capture is possible at all.
 func (s *Service) Enabled() bool { return s.enabled }
+
+// ColdCapture reports whether the next capture is likely the workspace's first:
+// no capture has published a snapshot for it in this process. A first capture
+// has every file to write and sync, so on a slow disk it takes far longer than
+// the incremental captures after it; a caller that bounds a capture by time
+// uses this to give that one a longer bound instead of failing it every time.
+// It is a hint, not a guarantee: a workspace whose store already holds its
+// files looks cold here too, and simply finishes early.
+func (s *Service) ColdCapture() bool { return s.enabled && !s.warm.Load() }
 
 // WorkTree is the workspace root this service captures.
 func (s *Service) WorkTree() string { return s.workTree }
@@ -467,6 +483,7 @@ func (s *Service) Track(ctx context.Context) (string, error) {
 			Ignore:        s.ignore,
 			MaxFileBytes:  s.maxFile,
 			Bounds:        defaultCaptureBounds(),
+			DonorRoots:    donorRootsFor(s.workTree),
 		})
 		return captureErr
 	})
@@ -477,6 +494,9 @@ func (s *Service) Track(ctx context.Context) (string, error) {
 		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
 			return "", s.recordEarlyCaptureFailure(err)
 		}
+	}
+	if err == nil && hash != "" {
+		s.warm.Store(true)
 	}
 	return hash, err
 }

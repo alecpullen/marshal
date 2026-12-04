@@ -51,7 +51,7 @@ void main() {
     expect(styleOf(tester, 'Start work').fontSize, title.fontSize);
     final centre = tester.getCenter(find.byType(Sheet));
     expect(centre.dx, closeTo(600, 1));
-    expect(tester.getSize(find.byType(Sheet)).width, Sheet.maxWidth);
+    expect(tester.getSize(find.byType(Sheet)).width, Layout.reading);
   });
 
   testWidgets('a bottom sheet across a narrow window', (tester) async {
@@ -99,5 +99,62 @@ void main() {
       ),
     );
     expect(tester.takeException(), isA<AssertionError>());
+  });
+
+  testWidgets('headerTrailing renders between title and close button', (
+    tester,
+  ) async {
+    await open(
+      tester,
+      content: const Sheet(
+        title: 'Agent transcript',
+        headerTrailing: Pill('Running'),
+        child: Text('Body'),
+      ),
+    );
+    final titleRect = tester.getRect(find.text('Agent transcript'));
+    final trailingRect = tester.getRect(find.text('Running'));
+    final closeRect = tester.getRect(find.byType(IconBtn));
+    expect(trailingRect.left, greaterThanOrEqualTo(titleRect.left));
+    expect(closeRect.left, greaterThan(trailingRect.right));
+  });
+
+  testWidgets('scrollable: false omits outer SingleChildScrollView', (
+    tester,
+  ) async {
+    await open(
+      tester,
+      content: Sheet(
+        title: 'Live stream',
+        scrollable: false,
+        child: Column(
+          children: [
+            Expanded(
+              child: ListView(children: const [Text('Turn 1'), Text('Turn 2')]),
+            ),
+            const Text('Pinned footer'),
+          ],
+        ),
+      ),
+    );
+    expect(find.byType(SingleChildScrollView), findsNothing);
+    expect(find.text('Turn 1'), findsOneWidget);
+    expect(find.text('Pinned footer'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('custom maxWidth widens the modal on wide windows', (
+    tester,
+  ) async {
+    await open(
+      tester,
+      width: 1400,
+      content: const Sheet(
+        title: 'Wide modal',
+        maxWidth: Layout.page,
+        child: Text('Expanded workspace'),
+      ),
+    );
+    expect(tester.getSize(find.byType(Sheet)).width, Layout.page);
   });
 }

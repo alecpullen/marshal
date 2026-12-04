@@ -5456,6 +5456,7 @@ class FactoryPR {
     required this.baseSHA,
     required this.state,
     required this.draft,
+    this.mergeable,
   });
 
   final int number;
@@ -5467,6 +5468,13 @@ class FactoryPR {
   final String baseSHA;
   final String state;
   final bool draft;
+  /// Mergeable is what the forge said about merging the pull request into its
+  /// base at the moment it was read: "clean", "conflicting" or "unknown". A
+  /// forge computes it lazily, so "not yet computed" is "unknown" and never
+  /// "conflicting". It is an observation, not a property the factory owns, and
+  /// it is omitted when absent, so a record journalled before it existed keeps
+  /// its bytes.
+  final String? mergeable;
 
   factory FactoryPR.fromJson(Map<String, dynamic> json) {
     return FactoryPR(
@@ -5479,6 +5487,7 @@ class FactoryPR {
       baseSHA: json['baseSha'] as String,
       state: json['state'] as String,
       draft: json['draft'] as bool,
+      mergeable: json['mergeable'] as String?,
     );
   }
 
@@ -5493,6 +5502,9 @@ class FactoryPR {
     json['baseSha'] = baseSHA;
     json['state'] = state;
     json['draft'] = draft;
+    if (mergeable != null) {
+      json['mergeable'] = mergeable;
+    }
     return json;
   }
 }

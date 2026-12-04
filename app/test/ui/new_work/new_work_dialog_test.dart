@@ -356,4 +356,19 @@ void main() {
     expect(find.textContaining('Host: studio'), findsOneWidget);
     model.dispose();
   });
+
+  testWidgets(
+    'a work item dialog is titled New work order with Review handoff',
+    (tester) async {
+      final (:model, spawns: _) = _dialog();
+      model.selectKind(NewWorkKind.workItem);
+      await pumpKit(tester, newWorkDialog(model), height: 900);
+
+      expect(find.text('New work order'), findsOneWidget);
+      expect(find.text('Review handoff'), findsOneWidget);
+      expect(find.text('Start a new agent'), findsNothing);
+      expect(find.text('Start'), findsNothing);
+      model.dispose();
+    },
+  );
 }

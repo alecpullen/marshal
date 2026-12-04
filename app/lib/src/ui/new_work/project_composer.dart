@@ -30,6 +30,7 @@ class ProjectComposer extends StatefulWidget {
     this.onStarted,
     this.onPlanned,
     this.onWorkItem,
+    this.inSheet = false,
   });
 
   final NewWorkModel model;
@@ -54,6 +55,11 @@ class ProjectComposer extends StatefulWidget {
   final void Function(String agentId)? onStarted;
   final void Function(StartedPlanner planner)? onPlanned;
   final void Function(String prompt)? onWorkItem;
+
+  /// Whether this composer is hosted inside a `Sheet` whose header already
+  /// supplies the title. When true, the composer omits its own `PageBody`
+  /// heading so the modal does not show two headers.
+  final bool inSheet;
 
   /// The label the non-prompt controls sit behind (design-system.md §5: at
   /// most one primary action, and the prompt is what a person came to write).
@@ -142,66 +148,84 @@ class _ProjectComposerState extends State<ProjectComposer> {
         final model = widget.model;
         final e = Ember.of(context);
         final root = model.choices['Project'] ?? widget.project;
+        final activeHost = model.choices['Host'] ?? widget.host;
         final failure = model.failure;
+        final isWorkOrder = model.kind == NewWorkKind.workItem;
+        final submitLabel = model.starting
+            ? 'Starting…'
+            : (isWorkOrder ? 'Review handoff' : 'Send');
+        final promptLabel = isWorkOrder
+            ? 'Work order brief'
+            : (model.promptOptional
+                  ? 'What should it do? (optional)'
+                  : 'What should it do?');
+        final promptHint = isWorkOrder
+            ? 'Describe the goal, scope, and acceptance criteria'
+            : 'Describe the work in a sentence or two';
+        final children = <Widget>[
+          _identity(e, root, host: widget.inSheet ? activeHost : null),
+          const SizedBox(height: Space.s12),
+          Field.multiline(
+            label: promptLabel,
+            controller: _prompt,
+            hint: promptHint,
+            error: model.promptError,
+            onChanged: model.prefill,
+          ),
+          if (failure != null) ...[
+            const SizedBox(height: Space.s8),
+            Text(failure, style: e.small.tint(e.err)),
+          ],
+          // Uncertainty is said out loud: the bridge may have started the
+          // agent even though its answer never arrived, and pressing Send
+          // again resolves that same request rather than starting a second
+          // one. The draft stays, which is what makes that possible.
+          if (model.outcomeUnknown) ...[
+            const SizedBox(height: Space.s8),
+            Text(
+              'The bridge did not confirm this request. Send it again — the '
+              'same request is resolved first, so it will not start a second '
+              'agent.',
+              style: e.small.tint(e.muted),
+            ),
+          ],
+          const SizedBox(height: Space.s12),
+          Wrap(
+            spacing: Space.s8,
+            runSpacing: Space.s8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              // A request in flight is not asked twice: the button goes
+              // quiet until the bridge answers.
+              Btn.primary(
+                submitLabel,
+                onTap: model.starting ? null : () => unawaited(_send()),
+              ),
+              Btn(
+                ProjectComposer.optionsLabel,
+                icon: _options ? Glyphs.chevron_down : Glyphs.chevron_right,
+                onTap: () => setState(() => _options = !_options),
+              ),
+            ],
+          ),
+          if (_options) ...[
+            const SizedBox(height: Space.s16),
+            _optionsBody(e, model),
+          ],
+        ];
+        if (widget.inSheet) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: children,
+          );
+        }
         return PageBody(
           // The page's own name is what it does; the project it does it in
           // sits above the input, where a person checks it before typing.
-          title: 'Start a new agent',
-          subtitle:
-              '${projectName(root)} on ${model.choices['Host'] ?? widget.host}',
-          children: [
-            _identity(e, root),
-            const SizedBox(height: Space.s12),
-            Field.multiline(
-              label: model.promptOptional
-                  ? 'What should it do? (optional)'
-                  : 'What should it do?',
-              controller: _prompt,
-              hint: 'Describe the work in a sentence or two',
-              error: model.promptError,
-              onChanged: model.prefill,
-            ),
-            if (failure != null) ...[
-              const SizedBox(height: Space.s8),
-              Text(failure, style: e.small.tint(e.err)),
-            ],
-            // Uncertainty is said out loud: the bridge may have started the
-            // agent even though its answer never arrived, and pressing Send
-            // again resolves that same request rather than starting a second
-            // one. The draft stays, which is what makes that possible.
-            if (model.outcomeUnknown) ...[
-              const SizedBox(height: Space.s8),
-              Text(
-                'The bridge did not confirm this request. Send it again — the '
-                'same request is resolved first, so it will not start a second '
-                'agent.',
-                style: e.small.tint(e.muted),
-              ),
-            ],
-            const SizedBox(height: Space.s12),
-            Wrap(
-              spacing: Space.s8,
-              runSpacing: Space.s8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                // A request in flight is not asked twice: the button goes
-                // quiet until the bridge answers.
-                Btn.primary(
-                  model.starting ? 'Starting…' : 'Send',
-                  onTap: model.starting ? null : () => unawaited(_send()),
-                ),
-                Btn(
-                  ProjectComposer.optionsLabel,
-                  icon: _options ? Glyphs.chevron_down : Glyphs.chevron_right,
-                  onTap: () => setState(() => _options = !_options),
-                ),
-              ],
-            ),
-            if (_options) ...[
-              const SizedBox(height: Space.s16),
-              _optionsBody(e, model),
-            ],
-          ],
+          title: isWorkOrder ? 'New work order' : 'Start a new agent',
+          subtitle: '${projectName(root)} on $activeHost',
+          children: children,
         );
       },
     );
@@ -210,13 +234,14 @@ class _ProjectComposerState extends State<ProjectComposer> {
   /// The project this conversation is in, above the input: its name, its root
   /// and the host that serves it, so two projects with the same name read as
   /// two projects.
-  Widget _identity(Ember e, String root) => Wrap(
+  Widget _identity(Ember e, String root, {String? host}) => Wrap(
     spacing: Space.s8,
     runSpacing: Space.s4,
     crossAxisAlignment: WrapCrossAlignment.center,
     children: [
       Text(projectName(root), style: e.bodyStrong),
       Text(root, style: e.small.tint(e.muted)),
+      if (host != null) Text('on $host', style: e.small.tint(e.muted)),
     ],
   );
 

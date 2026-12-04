@@ -157,6 +157,31 @@ func TestRepoRoutes(t *testing.T) {
 	}
 }
 
+// TestALegacyPathRepoCanBeGivenACredential pins that a repo the v2 -> v3
+// migration registered under its path can still be updated. Its id would be
+// refused as a new one, and refusing it on re-registration left no way to
+// attach a credential: the Studio's "use this credential" re-registers the
+// repo whole.
+func TestALegacyPathRepoCanBeGivenACredential(t *testing.T) {
+	s, f := testCredServer(t)
+	f.creds.Put(Credential{ID: "pat1", Kind: "pat", EnvVar: "X", OwnerID: DefaultOwnerID})
+	const legacy = "/home/me/projects/app"
+	if err := f.ws.PutRepo(Repo{ID: legacy, URL: legacy, OwnerID: DefaultOwnerID}); err != nil {
+		t.Fatal(err)
+	}
+	rec := doReq(t, s, http.MethodPost, "/api/repos", map[string]any{"id": legacy, "url": legacy, "credRef": "pat1"}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("re-register a legacy repo = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if got, ok := f.ws.Repo(legacy); !ok || got.CredRef != "pat1" {
+		t.Fatalf("repo = %+v, want credRef pat1", got)
+	}
+	// A path-shaped id that is not already registered is still refused.
+	if c := doReq(t, s, http.MethodPost, "/api/repos", map[string]any{"id": "/home/me/projects/other", "url": "u"}, nil).Code; c != http.StatusBadRequest {
+		t.Fatalf("a new path id = %d, want 400", c)
+	}
+}
+
 func TestCredentialsSurviveReloadAndMigrate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fleet.json")
 	ws := NewWorkspace(path)

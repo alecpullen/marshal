@@ -70,6 +70,11 @@ type CaptureRequest struct {
 	Author    string
 	Committer string
 
+	// DonorRoots are other workspaces whose stores may supply a blob this
+	// workspace's own store lacks, by hard link (see donor.go). The service
+	// sets it to the repository's main checkout for a linked worktree.
+	DonorRoots []string
+
 	// beforePublish, when set, runs AFTER every object is durable and BEFORE
 	// the publication ref is written. It is the publication-intent hook: the
 	// intent has to be recorded before the ref exists, because a crash between
@@ -140,6 +145,8 @@ type captureResult struct {
 	Trees   int
 	// Deduped counts objects that already existed and were verified.
 	Deduped int
+	// Linked counts blobs hard-linked from a donor store rather than written.
+	Linked int
 	// Verified counts objects whose hash Git independently confirmed.
 	Verified int
 	// Spent is the budget's charged total, which can never exceed the
@@ -378,7 +385,9 @@ func newTreeTrie(entries []eligibleEntry) *treeTrie {
 // ref that retains it is written, and the ref is the last thing written. An
 // interrupted capture therefore leaves unreachable objects and no ref, which is
 // invisible to rollback and reclaimable as a whole generation — never a ref
-// naming objects that are not there.
+// naming objects that are not there. Blobs are published in windows as the
+// capture goes (see flushWhenFull), so an interrupted capture keeps the work it
+// finished and a retry skips it.
 func (m *Manager) captureToGeneration(ctx context.Context, cat *Catalog, generationID string, plan *capturePlan, req CaptureRequest) (*captureResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, interruptedCapture(err)
@@ -413,6 +422,7 @@ func (m *Manager) captureToGeneration(ctx context.Context, cat *Catalog, generat
 	// Git agreement is batched for the whole capture and completed by
 	// flushPending below, before the crash boundary.
 	writer.deferGit = true
+	writer.donors = m.donorObjectDirs(req.DonorRoots, cat.Workspace())
 
 	result := &captureResult{Allowance: req.Allowance, Entries: len(plan.Entries)}
 
@@ -437,6 +447,12 @@ func (m *Manager) captureToGeneration(ctx context.Context, cat *Catalog, generat
 			leaf.file.Mode = actualGitMode(req.WorkspaceRoot, entry)
 		}
 		result.Blobs++
+		// Publish the blobs written so far once a window is full, so a capture
+		// that is cut short leaves its progress behind for the retry instead
+		// of discarding it (see flushWhenFull).
+		if err := writer.flushWhenFull(); err != nil {
+			return nil, err
+		}
 	}
 
 	// Build and write the trees bottom-up.
@@ -504,6 +520,7 @@ func (m *Manager) captureToGeneration(ctx context.Context, cat *Catalog, generat
 	result.Hash = commitHash
 	result.Verified = verified
 	result.Deduped = deduped
+	result.Linked = writer.Linked()
 	result.Spent = budget.Spent()
 	return result, nil
 }

@@ -32,6 +32,11 @@ var ErrUnregisteredRepo = errors.New("bridge: repo is not registered")
 // does not track. The HTTP layer maps it to 404.
 var ErrUnknownAgent = errors.New("bridge: unknown agent")
 
+// ErrNoAgentSlot is a spawn that gave up waiting for a concurrency slot. It
+// fails before the agent's record or ownership is persisted and removes the
+// tree it made, so nothing it started survives: the spawn did not happen.
+var ErrNoAgentSlot = errors.New("wait for an agent slot")
+
 // ErrUnknownPending is returned for an intake submission id the workspace
 // does not hold — already approved, denied, or expired. The HTTP layer
 // maps it to 404.
@@ -1199,6 +1204,14 @@ func (f *Fleet) RuntimeForSession(id string) (*agentRuntime, error) {
 	if !ok || a.Project == "" {
 		return nil, ErrUnknownSession
 	}
+	// A factory worker runs when its item says so: Resume after a park,
+	// ResumeFactoryWorkerFresh or reattachFactoryWorker after a restart. A
+	// session read — the Studio opening its transcript — that started one here
+	// would run a parked worker behind its item, and a start that failed would
+	// retire it below. That retirement removed a parked implementer's checkout.
+	if f.factoryControlsAgent(a) {
+		return nil, fmt.Errorf("%w: factory worker %s is not running; its work item starts it", ErrFactoryConflict, a.ID)
+	}
 	// The agent was persisted but has no live runtime — start one.
 	if err := f.slots.acquire(context.Background()); err != nil {
 		return nil, fmt.Errorf("wait for an agent slot: %w", err)
@@ -1776,7 +1789,7 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	defer cancelSlot()
 	if err := f.slots.acquire(slotCtx); err != nil {
 		cleanTree()
-		return "", fmt.Errorf("wait for an agent slot: %w", err)
+		return "", fmt.Errorf("%w: all %d are in use after %s: %v", ErrNoAgentSlot, f.slots.limit, slotWait, err)
 	}
 	if tag != nil {
 		// Persist ownership before any runtime can begin work.
@@ -2484,6 +2497,15 @@ func (f *Fleet) releaseAgent(id string, destroy bool) {
 				"agent", id, "path", rt.viewerSocket, "err", err)
 		}
 	}
+	// A factory worker's checkout is its item's until the item retires it: a
+	// parked worker resumes against it. Stopping the worker here — a failed
+	// start, a failed restore — stops its compute and keeps the tree.
+	if a, ok := f.ws.Agent(id); ok && f.factoryControlsAgent(a) {
+		slog.Default().Warn("webbridge: kept a factory worker's checkout; its work item has not retired it",
+			"agent", id, "item", a.FactoryItemID)
+		f.slots.release()
+		return
+	}
 	// A pooled agent's tree lives in its pool directory, not work/<id>.
 	if poolRoot := filepath.Join(f.stateDir, "pool") + string(filepath.Separator); strings.HasPrefix(rt.root, poolRoot) {
 		_ = os.RemoveAll(filepath.Dir(rt.root))
@@ -2498,7 +2520,8 @@ func (f *Fleet) releaseAgent(id string, destroy bool) {
 }
 
 // stopAgent retires an agent: it stops the child and removes a
-// git-sourced working tree.
+// git-sourced working tree — except a factory worker's, which stays until
+// its item retires it (factoryControlsAgent).
 func (f *Fleet) stopAgent(id string) { f.releaseAgent(id, true) }
 
 // releaseProjectAgent closes a released agent's session on its project's child

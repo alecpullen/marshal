@@ -1,12 +1,14 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart' show LogicalKeyboardKey, TextInputAction;
+import 'package:flutter/services.dart'
+    show LogicalKeyboardKey, SystemChannels, TextInputAction;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/host.dart'
     show HostKind, HostReach, HostRegistry;
 import 'package:marshal_app/src/model/fleet_store.dart'
     show FleetStore, HostView;
+import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/general_model.dart';
 import 'package:marshal_app/src/model/hosts_model.dart';
 import 'package:marshal_app/src/model/inbox_model.dart' as inbox;
@@ -16,7 +18,10 @@ import 'package:marshal_app/src/client/event_stream.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart' show Density;
+import 'package:marshal_app/src/ui/floor/floor_inspector.dart';
+import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
+import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
@@ -177,6 +182,31 @@ void main() {
     );
   }
 
+  /// The standalone Sidebar widget for sidebar-specific unit tests.
+  (Widget, List<Place>) sidebarAt(
+    Place place, {
+    VoidCallback? onNew,
+    VoidCallback? onAddProject,
+  }) {
+    final opened = <Place>[];
+    final nav = shellNavFor(place);
+    return (
+      SizedBox(
+        width: Layout.sidebar,
+        child: Sidebar(
+          nav: nav,
+          hosts: shellHosts,
+          place: place,
+          now: shellNow,
+          onSelect: opened.add,
+          onNew: onNew,
+          onAddProject: onAddProject,
+        ),
+      ),
+      opened,
+    );
+  }
+
   /// The top line's switcher: the one above the place, drawn after the
   /// sidebar's.
   Finder topSwitcher() => find.byType(HostSwitcher).last;
@@ -250,7 +280,7 @@ void main() {
     expect(
       find.descendant(
         of: find.byType(HostSwitcher).first,
-        matching: find.text('All hosts'),
+        matching: find.text('local'),
       ),
       findsOneWidget,
     );
@@ -448,7 +478,8 @@ void main() {
 
   testWidgets('Back returns to the place before Settings', (tester) async {
     // Settings is a place like any other, so its Back row leaves it for the
-    // place the person came from (F2), here the Overview the Studio opened at.
+    // place the person came from (F2), here the Factory floor the Studio
+    // opened at.
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -469,12 +500,7 @@ void main() {
     );
     await tester.pump();
 
-    await tester.tap(
-      find.descendant(
-        of: find.byType(Sidebar),
-        matching: find.text('Settings'),
-      ),
-    );
+    await tester.tap(find.byTooltip('Settings'));
     await tester.pump();
     expect(find.text('Back'), findsOneWidget);
 
@@ -484,66 +510,48 @@ void main() {
     expect(find.text('Back'), findsNothing);
     expect(
       tester
-          .widgetList<NavRow>(
-            find.descendant(
-              of: find.byType(Sidebar),
-              matching: find.byType(NavRow),
-            ),
-          )
-          .where((row) => row.selected)
-          .map((row) => row.label),
-      ['Overview'],
+          .widget<Rail>(find.byType(Rail))
+          .items
+          .where((item) => item.active)
+          .map((item) => item.tooltip),
+      ['Factory floor'],
     );
 
     // Back returns wherever the person came from, not only where the Studio
     // opened: from Needs you, it goes back to Needs you.
-    await tester.tap(
-      find.descendant(
-        of: find.byType(Sidebar),
-        matching: find.text('Needs you'),
-      ),
-    );
+    await tester.tap(find.byTooltip('Needs you'));
     await tester.pump();
-    await tester.tap(
-      find.descendant(
-        of: find.byType(Sidebar),
-        matching: find.text('Settings'),
-      ),
-    );
+    await tester.tap(find.byTooltip('Settings'));
     await tester.pump();
     await tester.tap(find.text('Back'));
     await tester.pump();
 
     expect(
       tester
-          .widgetList<NavRow>(
-            find.descendant(
-              of: find.byType(Sidebar),
-              matching: find.byType(NavRow),
-            ),
-          )
-          .where((row) => row.selected)
-          .map((row) => row.label),
+          .widget<Rail>(find.byType(Rail))
+          .items
+          .where((item) => item.active)
+          .map((item) => item.tooltip),
       ['Needs you'],
     );
   });
 
-  testWidgets('selecting a row changes the place', (tester) async {
-    final (shell, opened) = shellAt(const Place.overview());
+  testWidgets('selecting a rail item changes the place', (tester) async {
+    final (shell, opened) = shellAt(const Place.floor());
     await tester.pumpWidget(
       EmberApp(brightness: Brightness.light, home: shell),
     );
 
-    await tester.tap(find.text('Needs you'));
+    await tester.tap(find.byTooltip('Needs you'));
     await tester.pump();
 
     expect(opened, [const Place(PlaceKind.inbox)]);
   });
 
   testWidgets('a thread row opens its thread', (tester) async {
-    final (shell, opened) = shellAt(const Place.overview());
+    final (sidebar, opened) = sidebarAt(const Place.overview());
     await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: shell),
+      EmberApp(brightness: Brightness.light, home: sidebar),
     );
 
     await tester.tap(find.text('Reliable session recovery'));
@@ -553,9 +561,9 @@ void main() {
   });
 
   testWidgets('Earlier opens its threads and a thread opens', (tester) async {
-    final (shell, opened) = shellAt(const Place.overview());
+    final (sidebar, opened) = sidebarAt(const Place.overview());
     await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: shell),
+      EmberApp(brightness: Brightness.light, home: sidebar),
     );
 
     // The earlier threads start closed: a project shows the work in flight.
@@ -571,10 +579,17 @@ void main() {
   });
 
   testWidgets('an open earlier thread shows its group open', (tester) async {
+    tester.view.physicalSize = const Size(600, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
     // The place is one of the project's earlier threads: its group is drawn
-    // open without a tap, so the row being read is always visible.
+    // open without a tap, so the row being read is always visible in the
+    // navigation panel.
     final fixture = await _fixtureListingSession(tester, open: false);
     await _pumpSessionPlace(tester, fixture, storeFor: _emptyStore);
+    await tester.tap(find.byTooltip('Projects and threads'));
+    await tester.pump();
 
     final earlier = tester
         .widgetList<NavRow>(find.byType(NavRow))
@@ -766,9 +781,9 @@ void main() {
   });
 
   testWidgets('an unreachable host is listed with its age', (tester) async {
-    final (shell, _) = shellAt(const Place.overview());
+    final (sidebar, _) = sidebarAt(const Place.overview());
     await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: shell),
+      EmberApp(brightness: Brightness.light, home: sidebar),
     );
 
     await tester.tap(find.text('All hosts'));
@@ -783,31 +798,28 @@ void main() {
     expect(find.text('live'), findsOneWidget);
   });
 
-  testWidgets('the wide layout draws the sidebar and no app bar', (
-    tester,
-  ) async {
-    final (shell, _) = shellAt(const Place.overview());
+  testWidgets('the wide layout draws the rail and no app bar', (tester) async {
+    final (shell, _) = shellAt(const Place.floor());
     await tester.pumpWidget(
       EmberApp(brightness: Brightness.light, home: shell),
     );
 
-    expect(find.text('PROJECTS'), findsOneWidget);
+    expect(find.byType(Rail), findsOneWidget);
+    expect(find.byType(Sidebar), findsNothing);
     expect(find.byTooltip('Projects and threads'), findsNothing);
-    // The search field is drawn here, above the tree. It has no label above
-    // it: a magnifying glass names it, and its tooltip says what it finds.
-    expect(find.byType(Field), findsOneWidget);
-    expect(find.byIcon(Glyphs.search), findsOneWidget);
-    expect(find.text('Search'), findsNothing);
-    expect(
-      find.byTooltip('Find a thread, project or place (⌘K)'),
-      findsOneWidget,
-    );
+    expect(find.byTooltip('Factory floor'), findsOneWidget);
+    expect(find.byTooltip('Needs you'), findsOneWidget);
+    expect(find.byTooltip('Pull requests'), findsOneWidget);
+    expect(find.byTooltip('Automations'), findsOneWidget);
+    expect(find.byTooltip('Library'), findsOneWidget);
+    expect(find.byTooltip('Settings'), findsOneWidget);
+    expect(find.byTooltip('Open Fleet in TUI'), findsOneWidget);
   });
 
   testWidgets('typing filters the sidebar to what matches', (tester) async {
-    final (shell, _) = shellAt(const Place.overview());
+    final (sidebar, _) = sidebarAt(const Place.overview());
     await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: shell),
+      EmberApp(brightness: Brightness.light, home: sidebar),
     );
 
     await tester.enterText(find.byType(Field), 'recover');
@@ -829,9 +841,9 @@ void main() {
   });
 
   testWidgets('Enter opens the first match', (tester) async {
-    final (shell, opened) = shellAt(const Place.overview());
+    final (sidebar, opened) = sidebarAt(const Place.overview());
     await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: shell),
+      EmberApp(brightness: Brightness.light, home: sidebar),
     );
 
     await tester.enterText(find.byType(Field), 'studio');
@@ -849,9 +861,9 @@ void main() {
   });
 
   testWidgets('Escape restores the tree', (tester) async {
-    final (shell, opened) = shellAt(const Place.overview());
+    final (sidebar, opened) = sidebarAt(const Place.overview());
     await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: shell),
+      EmberApp(brightness: Brightness.light, home: sidebar),
     );
 
     await tester.enterText(find.byType(Field), 'recover');
@@ -878,9 +890,9 @@ void main() {
   });
 
   testWidgets('nothing matching says so', (tester) async {
-    final (shell, _) = shellAt(const Place.overview());
+    final (sidebar, _) = sidebarAt(const Place.overview());
     await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: shell),
+      EmberApp(brightness: Brightness.light, home: sidebar),
     );
 
     await tester.enterText(find.byType(Field), 'zzz');
@@ -910,15 +922,12 @@ void main() {
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    final (shell, _) = shellAt(const Place.overview(), onNew: () {});
+    final (sidebar, _) = sidebarAt(const Place.overview(), onNew: () {});
     await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: shell),
+      EmberApp(brightness: Brightness.light, home: sidebar),
     );
 
-    // The wide layout draws the sidebar and no app bar, so the one plus is
-    // the sidebar's.
     expect(find.byTooltip('New'), findsOneWidget);
-    expect(find.byTooltip('Projects and threads'), findsNothing);
   });
 
   testWidgets('one row is filled for the open thread', (tester) async {
@@ -940,14 +949,15 @@ void main() {
     await tester.pumpWidget(
       EmberApp(
         brightness: Brightness.light,
-        home: Shell(
-          nav: nav,
-          hosts: shellHosts,
-          place: place,
-          now: shellNow,
-          onRetry: () {},
-          onSelect: (_) {},
-          content: (_) => plannedPlace(place, nav),
+        home: SizedBox(
+          width: Layout.sidebar,
+          child: Sidebar(
+            nav: nav,
+            hosts: shellHosts,
+            place: place,
+            now: shellNow,
+            onSelect: (_) {},
+          ),
         ),
       ),
     );
@@ -979,13 +989,13 @@ void main() {
   });
 
   testWidgets('the sidebar rows share one edge', (tester) async {
-    final (shell, _) = shellAt(
+    final (sidebar, _) = sidebarAt(
       const Place.overview(),
       onNew: () {},
       onAddProject: () {},
     );
     await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: shell),
+      EmberApp(brightness: Brightness.light, home: sidebar),
     );
 
     double left(Finder finder) => tester.getTopLeft(finder).dx;
@@ -998,10 +1008,12 @@ void main() {
     expect(left(find.byType(Field)), edge);
     expect(
       left(
-        find.descendant(
-          of: find.byType(Sidebar),
-          matching: find.byIcon(Glyphs.square_grid_2x2),
-        ),
+        find
+            .descendant(
+              of: find.byType(Sidebar),
+              matching: find.byIcon(Glyphs.square_grid_2x2),
+            )
+            .first,
       ),
       edge,
     );
@@ -1015,6 +1027,57 @@ void main() {
     );
     expect(right(plus('New')), right(plus('Add a project')));
   });
+
+  testWidgets(
+    'Studio defaults to FloorScreen and Rail TUI copies command with notice',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final clipboard = <String>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          final args = call.arguments as Map<dynamic, dynamic>;
+          clipboard.add(args['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+
+      final store = FleetStore(HostRegistry(discovery: () async => []));
+      addTearDown(store.dispose);
+      final asks = InboxModel(
+        store,
+        client: (host) => throw StateError('no host answers'),
+      );
+      addTearDown(asks.dispose);
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: Studio(store: store, inbox: asks),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byType(FloorScreen), findsOneWidget);
+      expect(find.byType(Rail), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Open Fleet in TUI'));
+      await tester.pump();
+
+      expect(clipboard, ['marshal fleet']);
+      expect(find.text('Copied for TUI: marshal fleet'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Dismiss'));
+      await tester.pump();
+      expect(find.text('Copied for TUI: marshal fleet'), findsNothing);
+    },
+  );
 
   testWidgets('New starts work in the first project', (tester) async {
     tester.view.physicalSize = const Size(600, 900);
@@ -1225,5 +1288,317 @@ void main() {
     await tester.pump();
 
     expect(opens, 2, reason: 'Reopen opens the session again');
+  });
+
+  testWidgets(
+    'Settings sidebar omits thread search and duplicate host switcher',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final (shell, _) = hostShellAt(const Place(PlaceKind.settings));
+      await tester.pumpWidget(
+        EmberApp(brightness: Brightness.light, home: shell),
+      );
+      await tester.pump();
+
+      final sidebar = find.byType(Sidebar);
+      expect(sidebar, findsOneWidget);
+      expect(
+        find.descendant(of: sidebar, matching: find.byType(HostSwitcher)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: sidebar, matching: find.byType(Field)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: sidebar,
+          matching: find.text('Search threads and places'),
+        ),
+        findsNothing,
+      );
+      // The content area's own host switcher remains intact.
+      expect(find.byType(HostSwitcher), findsOneWidget);
+    },
+  );
+
+  testWidgets('Overview and Factory floor use distinct icons in Sidebar', (
+    tester,
+  ) async {
+    final (sidebar, _) = sidebarAt(const Place.overview());
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: sidebar),
+    );
+
+    final floorRow = tester.widget<NavRow>(
+      find.widgetWithText(NavRow, 'Factory floor'),
+    );
+    final overviewRow = tester.widget<NavRow>(
+      find.widgetWithText(NavRow, 'Overview'),
+    );
+    expect(floorRow.icon, Glyphs.square_grid_2x2);
+    expect(overviewRow.icon, isNot(floorRow.icon));
+    expect(overviewRow.icon, Glyphs.gauge);
+  });
+
+  testWidgets(
+    'Copied for TUI banner stays visible past 5s and dismisses at 6s',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+
+      final store = FleetStore(HostRegistry(discovery: () async => []));
+      addTearDown(store.dispose);
+      final asks = InboxModel(
+        store,
+        client: (host) => throw StateError('no host answers'),
+      );
+      addTearDown(asks.dispose);
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: Studio(store: store, inbox: asks),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(find.byTooltip('Open Fleet in TUI'));
+      await tester.pump();
+      expect(find.text('Copied for TUI: marshal fleet'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 5));
+      expect(find.text('Copied for TUI: marshal fleet'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Copied for TUI: marshal fleet'), findsNothing);
+    },
+  );
+
+  testWidgets('New work order on Factory floor opens Work Order modal', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final started = await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/marshal')],
+          agents: [agent(id: 'a-1', project: '/home/u/marshal')],
+        ),
+      ], now: DateTime.utc(2026, 11, 17, 12)),
+    );
+    final fixture = started!;
+    await tester.runAsync(() => fixture.refresh());
+    fixture.bridges['local']!
+      ..reply(
+        'GET',
+        '/api/prompts/recent',
+        const FakeReply(200, body: '{"prompts":[]}'),
+      )
+      ..reply('GET', '/api/recipes', const FakeReply(200, body: '[]'));
+    final inboxModel = inbox.InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+    );
+    addTearDown(inboxModel.dispose);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          store: fixture.store,
+          inbox: inboxModel,
+          newWorkFor: (host, root) => NewWorkModel.forProject(
+            project(root),
+            fixture.clientFor(host),
+            host: host,
+          ),
+        ),
+      ),
+    );
+    for (var i = 0; i < 8; i++) {
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 30)),
+      );
+    }
+    await tester.pump();
+
+    await tester.tap(find.text('New work order'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.byType(Sheet), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(Sheet),
+        matching: find.text('New work order'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Work order brief'), findsOneWidget);
+    expect(find.text('Review handoff'), findsOneWidget);
+    expect(find.text('Start a new agent'), findsNothing);
+    expect(find.text('Send'), findsNothing);
+  });
+
+  group('Floor popup transcript modal', () {
+    Future<({ModelFixture fixture, FactoryStore factory, InboxModel inbox})>
+    pumpFloorStudio(WidgetTester tester, {List<String>? clipboard}) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      if (clipboard != null) {
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
+          if (call.method == 'Clipboard.setData') {
+            final args = call.arguments as Map<dynamic, dynamic>;
+            clipboard.add(args['text'] as String);
+          }
+          return null;
+        });
+        addTearDown(
+          () =>
+              messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+        );
+      }
+
+      final item = factoryItem(
+        id: 'wo-impl',
+        title: 'Factory floor live modal',
+        state: 'implementing',
+        project: '/home/u/marshal',
+        workers: [
+          factoryWorker(
+            agentId: 'ag-impl',
+            sessionId: 'sess-impl',
+            role: 'implementer',
+          ),
+        ],
+      );
+      final started = await tester.runAsync(
+        () => ModelFixture.start([
+          FixtureHost(
+            name: 'local',
+            projects: [project('/home/u/marshal')],
+            agents: [agent(id: 'a-1', project: '/home/u/marshal')],
+            factoryItems: [item],
+          ),
+        ], now: DateTime.utc(2026, 11, 17, 12)),
+      );
+      final fixture = started!;
+      await tester.runAsync(() => fixture.refresh());
+      final factoryStore = FactoryStore(
+        fixture.registry,
+        now: fixture.clock.now,
+      );
+      addTearDown(factoryStore.dispose);
+      await tester.runAsync(() => factoryStore.refresh('local'));
+
+      final inboxModel = inbox.InboxModel(
+        fixture.store,
+        client: fixture.clientFor,
+      );
+      addTearDown(inboxModel.dispose);
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: Studio(
+            store: fixture.store,
+            inbox: inboxModel,
+            factory: factoryStore,
+            threadStore: (thread) => _emptyStore(thread.id),
+          ),
+        ),
+      );
+      for (var i = 0; i < 6; i++) {
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+      }
+      await tester.pump();
+
+      return (fixture: fixture, factory: factoryStore, inbox: inboxModel);
+    }
+
+    testWidgets(
+      'Open transcript in FloorInspector opens Sheet modal without leaving FloorScreen and Copy TUI cmd copies command',
+      (tester) async {
+        final clipboard = <String>[];
+        await pumpFloorStudio(tester, clipboard: clipboard);
+
+        expect(find.byType(FloorScreen), findsOneWidget);
+        expect(find.byType(FloorInspector), findsOneWidget);
+
+        await tester.tap(find.text('Open transcript'));
+        await tester.pump();
+
+        expect(find.byType(Sheet), findsOneWidget);
+        expect(find.byType(Transcript), findsOneWidget);
+        expect(find.byType(FloorScreen), findsOneWidget);
+        expect(find.byType(ThreadScreen), findsNothing);
+
+        await tester.tap(find.text('Copy TUI cmd'));
+        await tester.pump();
+
+        expect(clipboard, ['marshal attach ag-impl']);
+        expect(find.text('Copied'), findsOneWidget);
+        expect(
+          find.text('Copied for TUI: marshal attach ag-impl'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'clicking worker slot in WorkerRack opens popup transcript modal with Copy TUI cmd',
+      (tester) async {
+        final clipboard = <String>[];
+        await pumpFloorStudio(tester, clipboard: clipboard);
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(WorkerRack),
+            matching: find.text('Implementer'),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.byType(Sheet), findsOneWidget);
+        expect(find.byType(Transcript), findsOneWidget);
+        expect(find.text('Copy TUI cmd'), findsOneWidget);
+        expect(find.byType(FloorScreen), findsOneWidget);
+
+        await tester.tap(find.text('Copy TUI cmd'));
+        await tester.pump();
+
+        expect(clipboard, ['marshal attach ag-impl']);
+        expect(
+          find.text('Copied for TUI: marshal attach ag-impl'),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }

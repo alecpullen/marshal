@@ -57,6 +57,36 @@ func factoryDecision(i *FactoryItem, kind, reason string, now time.Time) {
 	i.History = append(i.History, FactoryEvent{At: now, Kind: kind, Message: reason})
 }
 func factoryNext(i *FactoryItem, kind, role string, round int, now time.Time) *FactoryEffect {
+	return factoryNextBased(i, kind, role, round, "", now)
+}
+
+// factoryRoundBase is the commit the next round stands on. A round starts where
+// the previous one did, so a base a conflict repair moved onto the target
+// branch stays moved for every later round.
+func factoryRoundBase(i FactoryItem) string {
+	if n := len(i.Rounds); n > 0 && i.Rounds[n-1].BaseSHA != "" {
+		return i.Rounds[n-1].BaseSHA
+	}
+	return i.BaseSHA
+}
+
+// factoryRoundPRBase is the base the forge reports for the pull request that
+// stands behind round r. Normally it is the round's own base. A conflict repair
+// moves the round onto the target branch's head, but a forge reports a pull
+// request's base as the branch stood when the pull request was opened and never
+// moves it, so the pull request keeps saying what the factory recorded when it
+// first saw it. The check that ties the pull request to its round compares
+// that; the review is tied to the round's own base separately.
+func factoryRoundPRBase(i FactoryItem, r FactoryRound) string {
+	if len(i.PRs) > 0 && r.BaseSHA != "" && i.BaseSHA != "" && r.BaseSHA != i.BaseSHA {
+		return i.PRs[len(i.PRs)-1].BaseSHA
+	}
+	return r.BaseSHA
+}
+
+// factoryNextBased derives the next effect. base, when it is set, is the commit
+// a new implement round stands on instead of the previous round's.
+func factoryNextBased(i *FactoryItem, kind, role string, round int, base string, now time.Time) *FactoryEffect {
 	e := FactoryEffect{ID: fmt.Sprintf("%s-%d", i.ID, len(i.Effects)+1), Kind: kind, Status: "prepared", WorkerRole: role, Round: round, CreatedAt: now}
 	if len(i.Approvals) > 0 {
 		e.ApprovalRevision = i.Approvals[len(i.Approvals)-1].Revision
@@ -68,6 +98,12 @@ func factoryNext(i *FactoryItem, kind, role string, round int, now time.Time) *F
 		r := i.Rounds[len(i.Rounds)-1]
 		e.ExpectedHead = r.HeadSHA
 		e.ExpectedBase = r.BaseSHA
+		if kind == "set_ready" || kind == "set_draft" {
+			e.ExpectedBase = factoryRoundPRBase(*i, r)
+		}
+	}
+	if base != "" {
+		e.ExpectedBase = base
 	}
 	if e.ExpectedBase == "" {
 		e.ExpectedBase = i.BaseSHA
@@ -80,7 +116,11 @@ func factoryNext(i *FactoryItem, kind, role string, round int, now time.Time) *F
 		} else {
 			i.State = "implementing"
 		}
-		i.Rounds = append(i.Rounds, FactoryRound{Number: round, ApprovalRevision: e.ApprovalRevision, ImplementEffectID: e.ID, BaseSHA: i.BaseSHA, StartedAt: now})
+		roundBase := base
+		if roundBase == "" {
+			roundBase = factoryRoundBase(*i)
+		}
+		i.Rounds = append(i.Rounds, FactoryRound{Number: round, ApprovalRevision: e.ApprovalRevision, ImplementEffectID: e.ID, BaseSHA: roundBase, StartedAt: now})
 	case "review":
 		i.State = "reviewing"
 	case "set_ready":
@@ -247,6 +287,11 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 	kind := ""
 	role := ""
 	round := 0
+	// conflictRepair is the target branch commit a repair derived by this
+	// pass merges, and base is the commit a round derived by this pass stands
+	// on instead of the previous round's.
+	conflictRepair := ""
+	base := ""
 	if last == nil {
 		if i.State != "queued" {
 			return i, nil, nil
@@ -256,7 +301,13 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 	} else {
 		switch last.Kind {
 		case "spawn":
-			if last.WorkerRole == "implementer" && len(i.PRs) == 0 {
+			if last.Outcome != nil && last.Outcome.Error != "" {
+				// A failed spawn made no worker, so the retry spawns again:
+				// moving on would hand the next step a worker that is not
+				// there.
+				kind = "spawn"
+				role = last.WorkerRole
+			} else if last.WorkerRole == "implementer" && len(i.PRs) == 0 {
 				kind = "seed"
 				role = "implementer"
 			} else if last.WorkerRole == "reviewer" {
@@ -267,7 +318,11 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 				role = "implementer"
 			}
 		case "seed":
-			if last.Outcome != nil && last.Outcome.Error != "" {
+			if last.Outcome != nil && last.Outcome.Error != "" && factoryWorker(i, "implementer") == nil {
+				// A seed refused for want of a worker is retried by making
+				// one first; retrying the seed alone would be refused again.
+				kind = "spawn"
+			} else if last.Outcome != nil && last.Outcome.Error != "" {
 				kind = "seed"
 			} else {
 				kind = "publish"
@@ -312,17 +367,33 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 					c := factoryCopy(*observed.CI)
 					r.CI = &c
 				}
-				if r.CI == nil || r.CI.HeadSHA != r.HeadSHA {
+				// A delivery PR that conflicts with its target branch gets no
+				// workflow run from the forge, so what the factory is waiting
+				// for would never come. That is checked before the wait, and
+				// before the wait's timeout, which is a question for a person
+				// the repair can answer.
+				conflictTarget := factoryConflictTarget(i, observed)
+				evidence := r.CI != nil && r.CI.HeadSHA == r.HeadSHA
+				if !evidence && conflictTarget == "" {
 					i.State = "checking"
 					return i, nil, nil
 				}
 				conf := i.Approvals[len(i.Approvals)-1].Config
-				ciState, _ := EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+				ciState := "waiting"
+				if evidence {
+					ciState, _ = EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+				}
 				switch ciState {
 				case "passed", "failed":
 					kind = "spawn"
 					role = "reviewer"
 				case "waiting":
+					if conflictTarget != "" {
+						kind = "resume"
+						role = "implementer"
+						conflictRepair = conflictTarget
+						break
+					}
 					i.State = "checking"
 					since := r.StartedAt
 					for n := len(i.Effects) - 1; n >= 0; n-- {
@@ -420,10 +491,18 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 			factoryDecision(&i, "exhausted", "implementation round allowance exhausted", now)
 			return i, nil, nil
 		}
+		if kind == "implement" && last != nil {
+			// A round that follows a conflict repair's resume stands on the
+			// target head that resume recorded, whatever the delivery PR says
+			// now: the forge recomputes mergeability when a branch moves.
+			if target, ok := factoryConflictResume(i, *last); ok {
+				base = target
+			}
+		}
 	}
 	if kind == "set_ready" {
 		if !factoryReadyEvidence(i, observed) {
-			if observed.PR != nil && len(i.Rounds) > 0 && (!factoryPRMatches(i, *observed.PR) || observed.PR.HeadSHA != i.Rounds[len(i.Rounds)-1].HeadSHA || observed.PR.BaseSHA != i.Rounds[len(i.Rounds)-1].BaseSHA) {
+			if observed.PR != nil && len(i.Rounds) > 0 && (!factoryPRMatches(i, *observed.PR) || observed.PR.HeadSHA != i.Rounds[len(i.Rounds)-1].HeadSHA || observed.PR.BaseSHA != factoryRoundPRBase(i, i.Rounds[len(i.Rounds)-1])) {
 				factoryDecision(&i, "conflict", "PR revision changed after review", now)
 			} else {
 				i.State = "checking"
@@ -431,8 +510,52 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 			return i, nil, nil
 		}
 	}
-	e := factoryNext(&i, kind, role, round, now)
+	e := factoryNextBased(&i, kind, role, round, base, now)
+	if conflictRepair != "" && kind == "resume" {
+		// The resume carries the commit to merge as the base it expects the
+		// repair to stand on, and the event is what marks it a conflict repair.
+		i.Effects[len(i.Effects)-1].ExpectedBase = conflictRepair
+		e.ExpectedBase = conflictRepair
+		i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_conflicting", EffectID: e.ID, Message: fmt.Sprintf("delivery PR #%d conflicts with %s; resuming the implementer to merge %s", observed.PR.Number, factoryTargetBranch(i), conflictRepair)})
+	}
 	return i, e, nil
+}
+
+// factoryTargetBranch is the branch the item's delivery PR merges into.
+func factoryTargetBranch(i FactoryItem) string {
+	if len(i.Approvals) == 0 {
+		return ""
+	}
+	return i.Approvals[len(i.Approvals)-1].Config.TargetBranch
+}
+
+// factoryConflictTarget is the target branch commit a repair of the delivery
+// PR's conflict merges: the head the observation read, when the forge says the
+// open delivery PR conflicts with its base. It is empty when the PR does not
+// conflict, when the forge has not said ("unknown" is not "conflicting"), and
+// when the target head could not be read, since a repair with nothing to merge
+// would only spend a round.
+func factoryConflictTarget(i FactoryItem, o FactoryObservation) string {
+	if o.PR == nil || o.PR.State != "open" || o.PR.Mergeable != "conflicting" || o.Error != "" {
+		return ""
+	}
+	return strings.TrimSpace(o.TargetHead)
+}
+
+// factoryConflictResume reports whether e is the resume of a conflict repair
+// and the target commit that repair merges. The repair is marked by the
+// pr_conflicting event the resume was derived with, and the commit is the base
+// the resume carries.
+func factoryConflictResume(i FactoryItem, e FactoryEffect) (string, bool) {
+	if e.Kind != "resume" || e.ExpectedBase == "" {
+		return "", false
+	}
+	for _, ev := range i.History {
+		if ev.Kind == "pr_conflicting" && ev.EffectID == e.ID {
+			return e.ExpectedBase, true
+		}
+	}
+	return "", false
 }
 func factoryReadyEvidence(i FactoryItem, o FactoryObservation) bool {
 	if len(i.Rounds) == 0 || len(i.PRs) == 0 || o.PR == nil || o.CI == nil {
@@ -445,7 +568,7 @@ func factoryReadyEvidence(i FactoryItem, o FactoryObservation) bool {
 	if r.ApprovalRevision != approval.Revision {
 		return false
 	}
-	if !factoryPRMatches(i, *p) || p.State != "open" || !p.Draft || p.HeadSHA == "" || p.BaseSHA == "" || p.HeadSHA != r.HeadSHA || p.BaseSHA != r.BaseSHA || o.CI.HeadSHA != r.HeadSHA || r.Review == nil || r.Review.Outcome != "complete" || !r.Review.InputsAccessible || r.Review.BaseSHA != r.BaseSHA || r.Review.HeadSHA != r.HeadSHA || r.Review.Findings == nil || len(r.Review.Findings) != 0 {
+	if !factoryPRMatches(i, *p) || p.State != "open" || !p.Draft || p.HeadSHA == "" || p.BaseSHA == "" || p.HeadSHA != r.HeadSHA || p.BaseSHA != factoryRoundPRBase(i, r) || o.CI.HeadSHA != r.HeadSHA || r.Review == nil || r.Review.Outcome != "complete" || !r.Review.InputsAccessible || r.Review.BaseSHA != r.BaseSHA || r.Review.HeadSHA != r.HeadSHA || r.Review.Findings == nil || len(r.Review.Findings) != 0 {
 		return false
 	}
 	status, _ := EvaluateFactoryCI(*o.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)

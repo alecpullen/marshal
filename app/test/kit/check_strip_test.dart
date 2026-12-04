@@ -21,7 +21,7 @@ void main() {
       for (final d in decorationsUnder(tester, find.byType(CheckStrip)))
         d.color,
     ];
-    expect(colours, [e.ok, e.err, e.fg, e.border]);
+    expect(colours, [e.ok, e.err, e.active, e.border]);
 
     final xs = [
       for (final c in tester.widgetList<Container>(

@@ -20,7 +20,7 @@ void main() {
   testWidgets('each status: its colour, its shape, its word', (tester) async {
     for (final (status, colour, hollow) in [
       (Status.needsYou, e.warn, false),
-      (Status.running, e.fg, false),
+      (Status.running, e.active, false),
       (Status.ready, e.ok, false),
       (Status.failed, e.err, false),
       (Status.idle, e.faint, true),

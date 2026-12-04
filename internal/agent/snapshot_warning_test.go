@@ -246,6 +246,53 @@ func TestTurnStartCaptureKeepsTheManagersDeadline(t *testing.T) {
 	}
 }
 
+// coldFakeSnapshotter is a fakeWriteSnapshotter that also reports whether its
+// next capture is the workspace's first, the way snapshot.Service does.
+type coldFakeSnapshotter struct {
+	fakeWriteSnapshotter
+	cold bool
+}
+
+func (f *coldFakeSnapshotter) ColdCapture() bool { return f.cold }
+
+// A workspace's first pre-write capture has every file to write, so it gets a
+// longer bound than the incremental captures after it. At the ordinary five
+// seconds it failed every time on a slow disk and the workspace never got a
+// snapshot at all.
+func TestFirstPreWriteCaptureGetsTheColdBound(t *testing.T) {
+	state := newTestState(t)
+	snap := &coldFakeSnapshotter{fakeWriteSnapshotter: fakeWriteSnapshotter{hash: "0123456789abcdef"}, cold: true}
+	runner, _ := writeToolRunner(t, state, snap, &fakeSnapshotRecorder{})
+	runner.SnapshotCaptureDeadline = 20 * time.Millisecond
+	runner.SnapshotColdCaptureDeadline = 2 * time.Second
+
+	runner.snapshotCapture(context.Background(), SnapshotPhasePreWrite, nil)
+	if remaining := time.Until(snap.lastDeadline); remaining < time.Second || remaining > runner.SnapshotColdCaptureDeadline {
+		t.Fatalf("cold pre-write deadline is %s away, want near the cold bound %s", remaining, runner.SnapshotColdCaptureDeadline)
+	}
+
+	// Once the workspace has a snapshot the short bound applies again.
+	snap.cold = false
+	runner.snapshotCapture(context.Background(), SnapshotPhasePreWrite, nil)
+	if remaining := time.Until(snap.lastDeadline); remaining > runner.SnapshotCaptureDeadline {
+		t.Fatalf("warm pre-write deadline is %s away, want at most the short bound %s", remaining, runner.SnapshotCaptureDeadline)
+	}
+}
+
+// A Snapshotter that cannot say whether it is cold keeps the short bound.
+func TestSnapshotterWithoutColdHintKeepsTheShortBound(t *testing.T) {
+	state := newTestState(t)
+	snap := &fakeWriteSnapshotter{hash: "0123456789abcdef"}
+	runner, _ := writeToolRunner(t, state, snap, &fakeSnapshotRecorder{})
+	runner.SnapshotCaptureDeadline = 20 * time.Millisecond
+	runner.SnapshotColdCaptureDeadline = 2 * time.Second
+
+	runner.snapshotCapture(context.Background(), SnapshotPhasePreWrite, nil)
+	if remaining := time.Until(snap.lastDeadline); remaining > runner.SnapshotCaptureDeadline {
+		t.Fatalf("pre-write deadline is %s away, want at most the short bound %s", remaining, runner.SnapshotCaptureDeadline)
+	}
+}
+
 // TestPreWriteCaptureSkipIsVisible is the regression the plan calls out: the
 // old hook matched neither branch when Track returned ("", nil), so a skip was
 // completely silent.

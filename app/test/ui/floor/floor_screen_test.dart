@@ -1,0 +1,452 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/host.dart';
+import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/overview_model.dart';
+import 'package:marshal_app/src/model/thread_ref.dart';
+import 'package:marshal_app/src/ui/floor/floor_screen.dart';
+import 'package:marshal_app/src/ui/kit/kit.dart';
+
+import '../../model/support.dart';
+import '../../support/kit.dart';
+
+void main() {
+  final now = DateTime.utc(2026, 11, 17, 12);
+
+  FloorModel sampleFloor() {
+    final planItem = factoryItem(
+      id: 'wo-plan',
+      title: 'Draft intake workflow',
+      state: 'queued',
+      project: '/home/u/marshal',
+      workers: [
+        factoryWorker(agentId: 'ag-plan', sessionId: 's-plan', role: 'planner'),
+      ],
+    );
+    final implItem = factoryItem(
+      id: 'wo-impl',
+      title: 'Stacked PR DAG & conduits',
+      state: 'implementing',
+      project: '/home/u/marshal',
+      workers: [
+        factoryWorker(
+          agentId: 'ag-impl',
+          sessionId: 's-impl',
+          role: 'implementer',
+        ),
+      ],
+      prs: [
+        factoryPR(number: 101, headSHA: 'sha10100', baseRef: 'main'),
+        FactoryPR.fromJson({
+          'number': 102,
+          'url': 'https://forge.test/o/r/pull/102',
+          'nodeId': 'node-102',
+          'headRef': 'factory/wo-impl-2',
+          'baseRef': 'factory/item-1',
+          'headSha': 'sha10200',
+          'baseSha': 'sha10100',
+          'state': 'open',
+          'draft': true,
+        }),
+      ],
+    );
+    final reviewItem = factoryItem(
+      id: 'wo-rev',
+      title: 'Verify telemetry host chips',
+      state: 'reviewing',
+      project: '/home/u/widgets',
+      workers: [
+        factoryWorker(agentId: 'ag-rev', sessionId: 's-rev', role: 'reviewer'),
+      ],
+    );
+    final readyItem = factoryItem(
+      id: 'wo-ship',
+      title: 'Ship worker rack slots',
+      state: 'ready',
+      project: '/home/u/widgets',
+    );
+
+    return buildFloorModel(
+      items: [
+        (host: 'studio-box', item: planItem),
+        (host: 'studio-box', item: implItem),
+        (host: 'mac-mini', item: reviewItem),
+        (host: 'local', item: readyItem),
+      ],
+      independentAgents: const [],
+      hosts: [
+        HostCapacity(
+          host: 'studio-box',
+          reach: HostReach.live,
+          lastContact: now,
+          threads: 2,
+          needsYou: 0,
+        ),
+        HostCapacity(
+          host: 'mac-mini',
+          reach: HostReach.live,
+          lastContact: now,
+          threads: 1,
+          needsYou: 0,
+        ),
+      ],
+      needsYouCount: 0,
+      readyPullCount: 1,
+      spend: const SpendSummary(
+        day: '2026-11-17',
+        spentUSD: 4.2,
+        capUSD: 10,
+        blocked: false,
+      ),
+      selectedItemId: 'wo-impl',
+    );
+  }
+
+  testWidgets(
+    'renders all 4 pipeline bays, DAG canvas, worker rack and inspector',
+    (tester) async {
+      final floor = sampleFloor();
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: floor,
+          now: now,
+          onNewWorkOrder: () {},
+          onSelectProject: (_) {},
+          onAttachTui: (_) {},
+        ),
+        width: 1440,
+        height: 900,
+      );
+
+      expect(find.text('Factory floor'), findsOneWidget);
+      expect(find.text('PLAN'), findsOneWidget);
+      expect(find.text('IMPLEMENT'), findsOneWidget);
+      expect(find.text('REVIEW'), findsOneWidget);
+      expect(find.text('READY'), findsOneWidget);
+
+      expect(find.byType(OrderCard), findsNWidgets(4));
+      expect(find.byType(DagCanvas), findsOneWidget);
+      expect(find.byType(WorkerRack), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'tapping OrderCard fires onSelectOrder and rack slot fires onAttachTui',
+    (tester) async {
+      final floor = sampleFloor();
+      (String, String)? selectedOrder;
+      String? attachedCommand;
+
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: floor,
+          now: now,
+          onSelectOrder: (host, id) => selectedOrder = (host, id),
+          onAttachTui: (cmd) => attachedCommand = cmd,
+        ),
+        width: 1440,
+        height: 900,
+      );
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(OrderCard),
+          matching: find.text('Verify telemetry host chips'),
+        ),
+      );
+      await tester.pump();
+      expect(selectedOrder, ('mac-mini', 'wo-rev'));
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(WorkerRack),
+          matching: find.text('Implementer'),
+        ),
+      );
+      await tester.pump();
+      expect(attachedCommand, 'marshal attach ag-impl --host studio-box');
+    },
+  );
+
+  testWidgets('tapping DAG node fires onSelectNode and opens Sheet at 800px', (
+    tester,
+  ) async {
+    final floor = sampleFloor();
+    String? selectedNode;
+
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: floor,
+        now: now,
+        onSelectNode: (id) => selectedNode = id,
+        onAttachTui: (_) {},
+      ),
+      width: 800,
+      height: 900,
+    );
+
+    await tester.tap(find.text('#101'));
+    await tester.pump();
+
+    expect(selectedNode, 'pr-101');
+    expect(find.byType(Sheet), findsOneWidget);
+  });
+
+  for (final kind in const [
+    StateKind.loading,
+    StateKind.empty,
+    StateKind.stale,
+    StateKind.error,
+    StateKind.unavailable,
+    StateKind.unauthorized,
+  ]) {
+    testWidgets('renders StateMessage for ${kind.name}', (tester) async {
+      final floor = sampleFloor();
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: floor,
+          now: now,
+          state: kind,
+          staleAge: '4m',
+          onRetry: () {},
+          onNewWorkOrder: () {},
+        ),
+        width: 1440,
+        height: 900,
+      );
+
+      final messages = tester
+          .widgetList<StateMessage>(find.byType(StateMessage))
+          .map((m) => m.kind)
+          .toList();
+      expect(messages, contains(kind));
+      if (kind == StateKind.empty) {
+        expect(messages, [StateKind.empty]);
+        expect(find.byType(PipelineBay), findsNWidgets(4));
+        expect(find.byType(OrderCard), findsNothing);
+        expect(find.text('New work order'), findsOneWidget);
+      }
+    });
+  }
+
+  FloorModel idleFloor({bool withRack = false}) => buildFloorModel(
+    items: const [],
+    independentAgents: withRack
+        ? [
+            threadFor(
+              'studio-box',
+              agent(
+                id: 'ag-coord-1',
+                name: 'Floor coordinator',
+                project: '/home/u/marshal',
+                status: AgentState.agentRunning,
+                activity: 'Watching repo queue',
+              ),
+            ),
+          ]
+        : const [],
+    hosts: [
+      HostCapacity(
+        host: 'studio-box',
+        reach: HostReach.live,
+        lastContact: now,
+        threads: withRack ? 1 : 0,
+        needsYou: 0,
+      ),
+    ],
+    needsYouCount: 0,
+    readyPullCount: 0,
+  );
+
+  testWidgets(
+    'idle floor on desktop keeps 4 empty bays, empty state, active rack, and one CTA',
+    (tester) async {
+      String? attached;
+      var newWorkOrderTaps = 0;
+
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: idleFloor(withRack: true),
+          now: now,
+          onNewWorkOrder: () => newWorkOrderTaps++,
+          onAttachTui: (cmd) => attached = cmd,
+        ),
+        width: 1440,
+        height: 900,
+      );
+
+      expect(find.byType(TelemetryBar), findsOneWidget);
+      expect(find.byType(PipelineBay), findsNWidgets(4));
+      expect(find.text('PLAN'), findsOneWidget);
+      expect(find.text('IMPLEMENT'), findsOneWidget);
+      expect(find.text('REVIEW'), findsOneWidget);
+      expect(find.text('READY'), findsOneWidget);
+      expect(find.text('Nothing in this station'), findsNWidgets(4));
+      expect(find.byType(OrderCard), findsNothing);
+
+      final emptyState = tester.widget<StateMessage>(find.byType(StateMessage));
+      expect(emptyState.kind, StateKind.empty);
+      expect(find.text('New work order'), findsOneWidget);
+
+      await tester.tap(find.text('New work order'));
+      await tester.pump();
+      expect(newWorkOrderTaps, 1);
+
+      expect(find.byType(WorkerRack), findsOneWidget);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(WorkerRack),
+          matching: find.text('Watching repo queue'),
+        ),
+      );
+      await tester.pump();
+      expect(attached, 'marshal attach ag-coord-1 --host studio-box');
+    },
+  );
+
+  testWidgets('idle floor without rack omits WorkerRack', (tester) async {
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: idleFloor(withRack: false),
+        now: now,
+        onNewWorkOrder: () {},
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(find.byType(PipelineBay), findsNWidgets(4));
+    expect(find.byType(StateMessage), findsOneWidget);
+    expect(find.byType(WorkerRack), findsNothing);
+  });
+
+  testWidgets(
+    'narrow floor at 390px renders compact status strip without duplicate header or CTA',
+    (tester) async {
+      final floor = sampleFloor();
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: floor,
+          now: now,
+          onNewWorkOrder: () {},
+          onSelectProject: (_) {},
+          onAttachTui: (_) {},
+        ),
+        width: 390,
+        height: 900,
+      );
+
+      expect(find.byType(TelemetryBar), findsNothing);
+      expect(find.text('Factory floor'), findsNothing);
+      expect(find.text('New work order'), findsNothing);
+      expect(find.text('4 active orders'), findsOneWidget);
+      expect(find.text('All projects'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'idle narrow floor at 390px omits empty bays and keeps rack when active',
+    (tester) async {
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: idleFloor(withRack: true),
+          now: now,
+          onNewWorkOrder: () {},
+          onAttachTui: (_) {},
+        ),
+        width: 390,
+        height: 900,
+      );
+
+      expect(find.byType(TelemetryBar), findsNothing);
+      expect(find.text('Factory floor'), findsNothing);
+      expect(find.text('0 active orders'), findsOneWidget);
+      expect(find.text('1 running'), findsOneWidget);
+      expect(find.byType(PipelineBay), findsNothing);
+      expect(find.byType(StateMessage), findsOneWidget);
+      expect(find.text('New work order'), findsOneWidget);
+      expect(find.byType(WorkerRack), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'tapping rack slot prefers onOpenTranscript over onAttachTui and shows running pill',
+    (tester) async {
+      final floor = sampleFloor();
+      (String, String)? openedTranscript;
+      String? attachedCommand;
+
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: floor,
+          now: now,
+          onOpenTranscript: (host, id) => openedTranscript = (host, id),
+          onAttachTui: (cmd) => attachedCommand = cmd,
+        ),
+        width: 1440,
+        height: 900,
+      );
+
+      final rack = tester.widget<WorkerRack>(find.byType(WorkerRack));
+      expect(
+        rack.hint,
+        'Click a worker to inspect transcript or copy TUI command',
+      );
+      final implSlot = rack.slots.firstWhere((s) => s.role == 'Implementer');
+      expect(
+        implSlot.tooltip,
+        'Implementer on studio-box · Stacked PR DAG & conduits',
+      );
+
+      final expectedRunning = floor.rack
+          .where((s) => s.status == ThreadStatus.running)
+          .length;
+      expect(find.text('$expectedRunning running'), findsOneWidget);
+      expect(
+        tester.widget<TelemetryBar>(find.byType(TelemetryBar)).runningCount,
+        expectedRunning,
+      );
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(WorkerRack),
+          matching: find.text('Implementer'),
+        ),
+      );
+      await tester.pump();
+      expect(openedTranscript, ('studio-box', 'ag-impl'));
+      expect(attachedCommand, isNull);
+    },
+  );
+
+  testWidgets(
+    'narrow strip displays running count beside order count when work is running',
+    (tester) async {
+      final floor = sampleFloor();
+      final expectedRunning = floor.rack
+          .where((s) => s.status == ThreadStatus.running)
+          .length;
+
+      await pumpKit(
+        tester,
+        FloorScreen(model: floor, now: now, onSelectProject: (_) {}),
+        width: 390,
+        height: 900,
+      );
+
+      expect(find.text('4 active orders'), findsOneWidget);
+      expect(find.text('$expectedRunning running'), findsOneWidget);
+      expect(find.text('All projects'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+}

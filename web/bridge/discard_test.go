@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 )
@@ -108,6 +109,11 @@ func TestSpawnFailsWhenThePoolIsFull(t *testing.T) {
 	case err := <-done:
 		if err == nil {
 			t.Fatal("Spawn succeeded with a full pool")
+		}
+		// The factory reads this as a refusal, not an unknown outcome: a
+		// spawn that got no slot persisted nothing.
+		if !errors.Is(err, ErrNoAgentSlot) {
+			t.Fatalf("full-pool error = %v, want ErrNoAgentSlot", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Spawn blocked with a full pool instead of reporting it")

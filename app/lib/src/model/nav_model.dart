@@ -8,10 +8,10 @@ import 'thread_ref.dart';
 import 'work_item_model.dart' show threadOfItem;
 
 /// The fixed places that sit above the projects in the sidebar; the rest of
-/// [NavModel.fixed] sits below them, as the mock's sidebar does (Marshal,
-/// Overview, Needs you and Pull requests above the tree; Automations, Library
-/// and Settings at its foot).
-const navAboveProjects = 4;
+/// [NavModel.fixed] sits below them (Factory floor, Marshal, Overview, Needs you
+/// and Pull requests above the tree; Automations, Library and Settings at its
+/// foot).
+const navAboveProjects = 5;
 
 /// How old an idle thread must be to count as earlier (F2 Decisions): an
 /// agent that is idle and was last active more than a day ago.
@@ -202,9 +202,13 @@ NavModel buildNavModel(
   final now = store.now;
   final inboxCount = store.inbox().length;
   final fixed = [
-    // Marshal is the first primary row (agent-first Studio, task 5): it is the
-    // cross-project conversation the operator opens Studio to have, and the
-    // fleet screens it reads sit beside it.
+    NavPlace(
+      kind: PlaceKind.floor,
+      label: _label(PlaceKind.floor),
+      active: place.kind == PlaceKind.floor,
+    ),
+    // Marshal is the cross-project conversation the operator opens Studio to
+    // have, and the fleet screens it reads sit beside it.
     NavPlace(
       kind: PlaceKind.marshal,
       label: _label(PlaceKind.marshal),
@@ -295,6 +299,7 @@ int? _countOrNull(int count) => count == 0 ? null : count;
 /// called Needs you on screen: its kind, its route and `Place.inbox()` keep
 /// their names, and only the visible words say Needs you.
 String _label(PlaceKind kind) => switch (kind) {
+  PlaceKind.floor => 'Factory floor',
   PlaceKind.overview => 'Overview',
   PlaceKind.inbox => 'Needs you',
   PlaceKind.pulls => 'Pull requests',

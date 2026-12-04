@@ -19,14 +19,17 @@ class Sheet extends StatelessWidget {
     required this.title,
     required this.child,
     this.actions = const [],
+    this.headerTrailing,
+    this.scrollable = true,
+    this.maxWidth = Layout.reading,
   });
 
   final String title;
   final Widget child;
   final List<Widget> actions;
-
-  /// The widest a sheet grows: the reading column.
-  static const double maxWidth = Layout.reading;
+  final Widget? headerTrailing;
+  final bool scrollable;
+  final double maxWidth;
 
   /// Shows [sheet] over the current screen: centred on a wide window, along
   /// the bottom edge on a narrow one. Nothing animates (§9).
@@ -46,7 +49,7 @@ class Sheet extends StatelessWidget {
             child: Padding(
               padding: EdgeInsets.all(narrow ? 0 : Space.s24),
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: maxWidth),
+                constraints: BoxConstraints(maxWidth: sheet.maxWidth),
                 child: _Surface(narrow: narrow, child: sheet),
               ),
             ),
@@ -81,6 +84,11 @@ class Sheet extends StatelessWidget {
           child: Row(
             children: [
               Expanded(child: Text(title, style: e.title)),
+              if (headerTrailing != null) ...[
+                const SizedBox(width: Space.s8),
+                headerTrailing!,
+                const SizedBox(width: Space.s8),
+              ],
               IconBtn(
                 Glyphs.xmark,
                 tooltip: 'Close',
@@ -91,10 +99,12 @@ class Sheet extends StatelessWidget {
         ),
         const Hairline(),
         Flexible(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(Space.s16),
-            child: child,
-          ),
+          child: scrollable
+              ? SingleChildScrollView(
+                  padding: const EdgeInsets.all(Space.s16),
+                  child: child,
+                )
+              : child,
         ),
         if (actions.isNotEmpty) ...[
           const Hairline(),

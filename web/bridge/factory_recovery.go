@@ -114,6 +114,32 @@ func factorySeedDidNotRun(item FactoryItem, o FactoryObservation) bool {
 	return o.Error == "" && !o.Dirty && item.BaseSHA != "" && o.HeadSHA == item.BaseSHA
 }
 
+// executing reports whether an execution of the effect id is in flight in this
+// controller.
+func (c *FactoryController) executing(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.execCancels[id]
+	return ok
+}
+
+// factorySpawnDidNotRun reports whether an uncertain spawn provably made no
+// worker. A spawn persists its ownership tag before any runtime can begin work,
+// and the tag is the only evidence recovery accepts for it (Observe), so an
+// observation that read cleanly and found no agent carrying this effect's tag
+// proves nothing was started.
+func factorySpawnDidNotRun(e FactoryEffect, o FactoryObservation) bool {
+	if o.Error != "" {
+		return false
+	}
+	for _, w := range o.Workers {
+		if w.SpawnEffectID == e.ID {
+			return false
+		}
+	}
+	return true
+}
+
 func recoveryStopConfirmed(item FactoryItem, obs FactoryObservation) bool {
 	for _, w := range item.Workers {
 		if !w.Parked && (!obs.RuntimeKnown || !obs.TurnIdle || !obs.ActiveWorkKnown || !obs.WorkIdle) {
@@ -450,7 +476,32 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 					return c.internalUpdate(item, "seed_not_run", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
 				}
 			}
-			if attest && e.Kind != "spawn" && len(item.Workers) > 0 && strings.Contains(reason, item.Workers[len(item.Workers)-1].AgentID) && !obs.RuntimeKnown {
+			if e.Kind == "spawn" && !c.executing(e.ID) && factorySpawnDidNotRun(e, obs) {
+				// No agent carries this spawn's ownership tag, so it started
+				// nothing. Record a definite failure so the operator can retry
+				// it instead of leaving the item uncertain forever.
+				//
+				// Only a spawn with no execution in flight: a recover sent while
+				// a spawn still waits for its slot would otherwise mark it not
+				// run, and the spawn would then start a worker no item owns. A
+				// spawn that completes between this check and the write below
+				// changes the item's version, so the write conflicts.
+				copy := factoryCopy(item)
+				copy.Effects[len(copy.Effects)-1].Status = "dispatched"
+				next, err := CompleteFactoryEffect(copy, e.ID, FactoryOutcome{
+					EffectID:  e.ID,
+					Error:     "spawn did not run: no agent carries its ownership tag",
+					Confirmed: true,
+				}, c.now())
+				if err == nil {
+					return c.internalUpdate(item, "spawn_not_run", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
+				}
+			}
+			refused := ""
+			if attest {
+				refused = factoryAttestationRefusal(item, e, obs, reason)
+			}
+			if attest && refused == "" {
 				known := item.Workers[len(item.Workers)-1]
 				return c.internalUpdate(item, "attested", func(dst *FactoryItem) error {
 					last := &dst.Effects[len(dst.Effects)-1]
@@ -466,6 +517,9 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 				msg := fmt.Sprintf("%s outcome or worker ownership unconfirmed", e.Kind)
 				if obs.Error != "" {
 					msg += ": " + obs.Error
+				}
+				if refused != "" {
+					msg += "; attestation refused: " + refused
 				}
 				factoryDecision(dst, "recovery", msg, c.now())
 				if stopping {
@@ -508,6 +562,31 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 		})
 	}
 	return item, nil
+}
+
+// factoryAttestationRefusal says why an operator's attestation that the
+// previous worker stopped cannot settle effect e, or "" when it can. The
+// attestation stands in for evidence the bridge cannot read, so it is refused
+// only where the bridge holds evidence against it: a worker runtime that is
+// live in the fleet right now. A fully parked item reads as known-idle
+// (Observe's parked shortcut), and that must not be mistaken for a runtime:
+// a parked worker whose resume failed has none, and the attestation is the
+// only way out of the uncertain resume.
+func factoryAttestationRefusal(item FactoryItem, e FactoryEffect, obs FactoryObservation, reason string) string {
+	if e.Kind == "spawn" {
+		return "a spawn is settled by its ownership tag, not by attestation"
+	}
+	if len(item.Workers) == 0 {
+		return "the item has no worker to attest"
+	}
+	known := item.Workers[len(item.Workers)-1]
+	if !strings.Contains(reason, known.AgentID) {
+		return "the reason does not name worker " + known.AgentID
+	}
+	if len(obs.LiveRuntimes) > 0 {
+		return "a runtime is still live for " + strings.Join(obs.LiveRuntimes, ", ")
+	}
+	return ""
 }
 
 func factoryStateAfterRecovery(e FactoryEffect) string {

@@ -210,6 +210,21 @@ that legitimately takes longer than five seconds to enumerate does not lose the
 turn's baseline rollback point. The bound is injectable on `Runner` for tests,
 which pin it precisely instead of spending five real seconds.
 
+**Amendment — a workspace's first capture.** The five-second bound assumed a
+capture is cheap, which holds only once the store already holds the workspace's
+files. The first capture of a workspace writes and syncs every file, and on a
+slow disk (btrfs measured at about 3.5 ms per synced file) that alone outruns
+five seconds. Two things made that fatal rather than slow: a capture published
+every object in one batch at the end, so a timeout threw all of its work away
+and the retry started cold again; and the timeout backed the workspace off for
+five minutes. Two changes fix it. A capture now publishes its blobs in windows
+of 64 objects or 8 MiB as it goes (`objectWriter.flushWhenFull`); an object
+published ahead of its snapshot is only an unreachable object, so the ref is
+still the last thing written, and a retry finds those objects present and skips
+them. And the pre-write bound is 30 seconds while the workspace is cold
+(`Service.ColdCapture`, `snapshotColdCaptureDeadline`), which is paid once per
+workspace; the five-second bound applies from the first published snapshot on.
+
 ## 3. Index defaults (C1, C2, C4)
 
 ### C1 — ignore defaults

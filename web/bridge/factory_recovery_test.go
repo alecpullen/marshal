@@ -145,6 +145,78 @@ func TestFactoryRecoverySeedThatNeverRanBecomesRetryable(t *testing.T) {
 	}
 }
 
+// TestFactorySpawnFailureClassifies pins that a spawn which never got an agent
+// slot is a retryable refusal, and that any other spawn error stays uncertain.
+// Strix's first factory run met the first case with four idle agents holding
+// every slot, and it blocked the item for good as an unknown outcome.
+func TestFactorySpawnFailureClassifies(t *testing.T) {
+	noSlot := factorySpawnFailure(fmt.Errorf("%w: all 4 are in use after 2m0s: %v", ErrNoAgentSlot, context.DeadlineExceeded))
+	if !errors.Is(noSlot, ErrFactoryRefused) || errors.Is(noSlot, ErrFactoryUncertain) {
+		t.Fatalf("no slot = %v, want a refusal", noSlot)
+	}
+	other := factorySpawnFailure(errors.New("child exited"))
+	if !errors.Is(other, ErrFactoryUncertain) || errors.Is(other, ErrFactoryRefused) {
+		t.Fatalf("other spawn error = %v, want uncertain", other)
+	}
+}
+
+// TestFactoryRecoverySpawnThatNeverRanBecomesRetryable releases an item an
+// uncertain spawn left recovering when no agent carries the spawn's ownership
+// tag: nothing was started, so the failure is definite and retryable. A spawn
+// whose worker is found, whose observation failed, or that is still executing
+// is not released this way.
+func TestFactoryRecoverySpawnThatNeverRanBecomesRetryable(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		observation FactoryObservation
+		inFlight    bool
+		wantNotRun  bool
+	}{
+		{"no tagged agent", FactoryObservation{}, false, true},
+		{"observation failed", FactoryObservation{Error: "boom"}, false, false},
+		{"a tagged agent exists", FactoryObservation{Workers: []FactoryWorker{{AgentID: "a", SessionID: "s", Role: "implementer", SpawnEffectID: "spawn-id"}}}, false, false},
+		// A spawn still waiting for its slot has not written its tag yet.
+		{"the spawn is still executing", FactoryObservation{}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := OpenFactoryStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			i, err := s.Create(factoryReq(), time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = s.Update(i.ID, "prepare-spawn", i.Version, json.RawMessage(`{"kind":"prepare"}`), func(dst *FactoryItem) error {
+				dst.State = "preparing"
+				dst.BaseSHA = "base"
+				dst.Branch = "marshal/factory/" + dst.ID
+				dst.Effects = []FactoryEffect{{ID: "spawn-id", Kind: "spawn", Status: "uncertain", WorkerRole: "implementer"}}
+				return nil
+			}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := NewFactoryController(s, &recoveryEffects{observation: tc.observation}, time.Now)
+			if tc.inFlight {
+				c.execCancels["spawn-id"] = func() {}
+			}
+			if err := c.Recover(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := s.Get(i.ID)
+			notRun := got.Effects[0].Outcome != nil && strings.Contains(got.Effects[0].Outcome.Error, "spawn did not run")
+			if notRun != tc.wantNotRun {
+				t.Fatalf("spawn did not run = %v, want %v: %+v", notRun, tc.wantNotRun, got.Effects[0])
+			}
+			if tc.wantNotRun && (got.Decision == nil || got.Decision.Kind != "worker_failed") {
+				t.Fatalf("spawn failure is not actionable: %+v", got.Decision)
+			}
+		})
+	}
+}
+
 func TestFactoryAdvanceRetriesFailedSeed(t *testing.T) {
 	now := time.Now().UTC()
 	obs := FactoryObservation{RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, HeadSHA: "base", TreeSHA: "tree", BaseSHA: "base", ObservedAt: now}
@@ -170,6 +242,55 @@ func TestFactoryAdvanceRetriesFailedSeed(t *testing.T) {
 			}
 			if e.Kind == "seed" && e.Worker == nil {
 				t.Fatal("retried seed lost its worker")
+			}
+		})
+	}
+}
+
+// TestFactoryAdvanceRetriesFailedSpawn pins that a retry after a spawn that
+// made no worker spawns again, and that a seed refused for want of a worker
+// does too. Plan 22's first retry on alec-strix moved past a spawn that did not
+// run to a seed with no worker, and every retry after it re-seeded with none.
+func TestFactoryAdvanceRetriesFailedSpawn(t *testing.T) {
+	now := time.Now().UTC()
+	obs := FactoryObservation{RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, HeadSHA: "base", TreeSHA: "tree", BaseSHA: "base", ObservedAt: now}
+	failed := func(id, msg string) *FactoryOutcome {
+		return &FactoryOutcome{EffectID: id, Error: msg, Confirmed: true}
+	}
+	for _, tc := range []struct {
+		name    string
+		workers []FactoryWorker
+		effects []FactoryEffect
+		want    string
+	}{
+		{"a failed spawn spawns again", nil,
+			[]FactoryEffect{{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", Outcome: failed("spawn-1", "spawn did not run")}}, "spawn"},
+		{"a seed with no worker spawns first", nil,
+			[]FactoryEffect{
+				{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", Outcome: failed("spawn-1", "spawn did not run")},
+				{ID: "seed-2", Kind: "seed", Status: "completed", WorkerRole: "implementer", Outcome: failed("seed-2", "seed worker missing")},
+			}, "spawn"},
+		{"a seed with its worker retries the seed", []FactoryWorker{{AgentID: "worker", SessionID: "session", Role: "implementer", SpawnEffectID: "spawn-1"}},
+			[]FactoryEffect{{ID: "seed-2", Kind: "seed", Status: "completed", WorkerRole: "implementer", Outcome: failed("seed-2", "seed did not run")}}, "seed"},
+		{"a spawn that worked seeds", []FactoryWorker{{AgentID: "worker", SessionID: "session", Role: "implementer", SpawnEffectID: "spawn-1"}},
+			[]FactoryEffect{{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", Outcome: &FactoryOutcome{EffectID: "spawn-1", Confirmed: true}}}, "seed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := loopItem()
+			i.State = "preparing"
+			i.PRs = nil
+			i.Rounds = nil
+			i.Workers = tc.workers
+			i.Effects = tc.effects
+			_, e, err := AdvanceFactory(i, obs, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e == nil || e.Kind != tc.want {
+				t.Fatalf("wanted %s, got %+v", tc.want, e)
+			}
+			if e.Kind == "spawn" && e.WorkerRole != "implementer" {
+				t.Fatalf("respawn role = %q, want implementer", e.WorkerRole)
 			}
 		})
 	}

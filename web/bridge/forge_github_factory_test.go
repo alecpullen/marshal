@@ -359,3 +359,58 @@ func TestFactoryPRDescriptionCapability(t *testing.T) {
 		t.Fatalf("forge without the capability reported %v", err)
 	}
 }
+
+// TestFactoryGitHubPRMergeability maps what GitHub's REST pull request says
+// about merging into FactoryPR.Mergeable. GitHub computes mergeability lazily:
+// the field is null until it has, and a null is "unknown", never "conflicting".
+func TestFactoryGitHubPRMergeability(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fields string
+		want   string
+	}{
+		{"conflicts", `"mergeable":false,"mergeable_state":"dirty"`, "conflicting"},
+		{"conflicts without a state", `"mergeable":false`, "conflicting"},
+		{"dirty state alone", `"mergeable":null,"mergeable_state":"dirty"`, "conflicting"},
+		{"clean", `"mergeable":true,"mergeable_state":"clean"`, "clean"},
+		{"mergeable but blocked by checks", `"mergeable":true,"mergeable_state":"blocked"`, "clean"},
+		{"mergeable but behind", `"mergeable":true,"mergeable_state":"behind"`, "clean"},
+		{"not yet computed", `"mergeable":null,"mergeable_state":"unknown"`, "unknown"},
+		{"field absent", `"x":1`, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, `{"number":7,"node_id":"node","state":"open","draft":true,%s,"head":{"ref":"branch","sha":"h"},"base":{"ref":"main","sha":"b"}}`, tc.fields)
+			}))
+			defer srv.Close()
+			g := &githubForge{srv.Client()}
+			repo := Repo{URL: "https://github.com/o/r", APIBase: srv.URL}
+			got, err := g.GetFactoryPR(context.Background(), repo, 7, Credential{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Mergeable != tc.want {
+				t.Fatalf("Mergeable = %q, want %q", got.Mergeable, tc.want)
+			}
+		})
+	}
+}
+
+// TestFactoryGitHubPRListLeavesMergeabilityUnsaid proves a pull request found by
+// listing, which GitHub answers without a mergeability, records none: only a
+// direct read says anything about it.
+func TestFactoryGitHubPRListLeavesMergeabilityUnsaid(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[{"number":7,"node_id":"node","state":"open","draft":true,"head":{"ref":"branch","sha":"h"},"base":{"ref":"main","sha":"b"}}]`)
+	}))
+	defer srv.Close()
+	g := &githubForge{srv.Client()}
+	repo := Repo{URL: "https://github.com/o/r", APIBase: srv.URL}
+	pr, err := g.FindFactoryPR(context.Background(), repo, "branch", "main", Credential{})
+	if err != nil || pr == nil {
+		t.Fatal(pr, err)
+	}
+	if pr.Mergeable != "" {
+		t.Fatalf("a listed pull request carries Mergeable %q", pr.Mergeable)
+	}
+}

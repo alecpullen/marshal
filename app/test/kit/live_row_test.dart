@@ -23,6 +23,11 @@ void main() {
       e.bodyStrong.fontWeight,
     );
     expect(styleOf(tester, 'ok  0.12s').color, e.muted);
+    expect(find.byType(RunningBar), findsOneWidget);
+    expect(
+      tester.widget<RunningBar>(find.byType(RunningBar)).tooltip,
+      'Running the tests running',
+    );
   });
 
   testWidgets('mono details are output, not prose', (tester) async {
@@ -45,6 +50,7 @@ void main() {
       ),
     );
     expect(tester.widget<Dot>(find.byType(Dot)).status, Status.failed);
+    expect(find.byType(RunningBar), findsNothing);
   });
 
   testWidgets('a row with no detail is one line', (tester) async {

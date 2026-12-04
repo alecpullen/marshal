@@ -51,5 +51,10 @@ F0 was executed directly from its spec and has no plan.
 | 19 | [Studio navigation: search, Settings, kept preferences](2026-11-18-studio-navigation-plan.md) | 15, 16, 18 |
 | 20 | [Agent-first Studio](2026-11-21-agent-first-studio-plan.md) | Existing Studio navigation, fleet and thread surfaces |
 | 21 | [The factory takes work from the Studio](2026-12-01-factory-ready-plan.md) | PR 216; not run by the factory, which it repairs |
+| 22 | [FF-1 tokens & design-rule guardrails](2026-12-03-ff-1-tokens-and-rules-plan.md) | `main` (`1a99dc76`); spec [`../factory-floor.md`](../factory-floor.md) |
+| 23 | [FF-2 Factory Floor kit primitives](2026-12-03-ff-2-floor-kit-plan.md) | 22; parallel-safe with 24 |
+| 24 | [FF-3 Factory Floor projection models](2026-12-03-ff-3-floor-models-plan.md) | 22; parallel-safe with 23 |
+| 25 | [FF-4 Factory Floor screen & inspector](2026-12-03-ff-4-floor-screen-plan.md) | 23, 24 |
+| 26 | [FF-5 Slim Icon Rail & `/floor` cutover](2026-12-03-ff-5-shell-rail-cutover-plan.md) | 25 |
 
 The Svelte Studio is frozen, bug fixes only, from the start of plan 2.

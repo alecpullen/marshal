@@ -838,4 +838,56 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets(
+    'running items use active Surface with LiveRow, RunningBar, project/host, and header Dot',
+    (tester) async {
+      final opened = <Place>[];
+      final overview = OverviewModel(
+        needsYou: const [],
+        running: [thread('a-1', 'Reliable session recovery', stepsDone: 2)],
+        needsYouTotal: 0,
+        sources: const [],
+        projects: const [],
+        capacity: const [],
+        spend: null,
+      );
+      await tester.pumpWidget(show(overview, opened: opened));
+
+      expect(find.byTooltip('Running now'), findsOneWidget);
+      expect(find.byType(LiveRow), findsOneWidget);
+      expect(find.byType(RunningBar), findsOneWidget);
+      expect(find.text('marshal · local'), findsOneWidget);
+
+      final surfaces = tester.widgetList<Surface>(find.byType(Surface));
+      expect(
+        surfaces.any(
+          (s) => s.level == SurfaceLevel.card && s.tone == SurfaceTone.active,
+        ),
+        isTrue,
+      );
+
+      await tester.tap(find.text('Reliable session recovery'));
+      await tester.pump();
+      expect(opened, [const Place(PlaceKind.thread, host: 'local', id: 'a-1')]);
+    },
+  );
+
+  testWidgets('omits header Running now dot when nothing is running', (
+    tester,
+  ) async {
+    const overview = OverviewModel(
+      needsYou: [],
+      running: [],
+      needsYouTotal: 0,
+      sources: [],
+      projects: [],
+      capacity: [],
+      spend: null,
+    );
+    await tester.pumpWidget(show(overview));
+
+    expect(find.byTooltip('Running now'), findsNothing);
+    expect(find.byType(LiveRow), findsNothing);
+  });
 }

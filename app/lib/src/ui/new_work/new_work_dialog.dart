@@ -23,38 +23,41 @@ Sheet newWorkDialog(
   void Function(String prompt)? onWorkItem,
   List<DraftVersion> drafts = const [],
   void Function(DraftVersion draft)? onOpenDraft,
-}) => Sheet(
-  title: 'Start a new agent',
-  actions: [
-    Btn.primary(
-      'Start',
-      onTap: () async {
-        if (model.kind == NewWorkKind.workItem) {
-          // "Work item" opens the handoff review with the prompt as the
-          // plan's starting text (F6 decision 9); nothing is spawned here.
-          // A work item whose box is blank has no plan to review, so the
-          // model says what it needs instead of opening an empty review.
-          if (!model.canStart) {
-            await model.start();
+}) {
+  final isWorkOrder = model.kind == NewWorkKind.workItem;
+  return Sheet(
+    title: isWorkOrder ? 'New work order' : 'Start a new agent',
+    actions: [
+      Btn.primary(
+        isWorkOrder ? 'Review handoff' : 'Start',
+        onTap: () async {
+          if (model.kind == NewWorkKind.workItem) {
+            // "Work item" opens the handoff review with the prompt as the
+            // plan's starting text (F6 decision 9); nothing is spawned here.
+            // A work item whose box is blank has no plan to review, so the
+            // model says what it needs instead of opening an empty review.
+            if (!model.canStart) {
+              await model.start();
+              return;
+            }
+            onWorkItem?.call(model.prompt.trim());
             return;
           }
-          onWorkItem?.call(model.prompt.trim());
-          return;
-        }
-        await model.start();
-        final planner = model.startedPlanner;
-        if (planner != null) {
-          onPlanned?.call(planner);
-          return;
-        }
-        final started = model.started;
-        if (started != null) onStarted?.call(started.agentID);
-      },
-    ),
-    Btn('Cancel', onTap: onCancel),
-  ],
-  child: NewWorkForm(model: model, drafts: drafts, onOpenDraft: onOpenDraft),
-);
+          await model.start();
+          final planner = model.startedPlanner;
+          if (planner != null) {
+            onPlanned?.call(planner);
+            return;
+          }
+          final started = model.started;
+          if (started != null) onStarted?.call(started.agentID);
+        },
+      ),
+      Btn('Cancel', onTap: onCancel),
+    ],
+    child: NewWorkForm(model: model, drafts: drafts, onOpenDraft: onOpenDraft),
+  );
+}
 
 /// The dialog's body: the prompt, the kind, the chips and the three lists.
 class NewWorkForm extends StatefulWidget {

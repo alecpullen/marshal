@@ -522,10 +522,7 @@ func BuildFactoryContinuationPrompt(item FactoryItem, effect FactoryEffect, dele
 		b.WriteString("Stay inside the approved scope; do not push or merge.\n")
 	}
 	fmt.Fprintf(&b, "Emit a fresh report for the original operation %s and the same candidate. The report written before the children settled is not this result.\n", effect.ID)
-	fmt.Fprintf(&b, "Finish with a fenced JSON block containing continuationId (%q), operationId, outcome (complete or needs_input), summary, question, reason, baseSha, headSha, inputsAccessible, and findings.\n", delegated.ContinuationID)
-	if effect.Kind == "implement" {
-		b.WriteString("A complete report must also include narration with issue, approach, existingBehaviour, alternatives, tradeoffs, choice, verification, limitations, and excerpts, each excerpt carrying path, lang and code.\n")
-	}
+	b.WriteString(factoryReportFieldsPrompt(effect.Kind, delegated.ContinuationID))
 	return b.String(), nil
 }
 
@@ -822,6 +819,16 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 	}
 	if matched > 0 && live == 0 && unaccounted == 0 {
 		obs.RuntimeKnown, obs.TurnIdle, obs.ActiveWorkKnown, obs.WorkIdle = true, true, true, true
+	}
+	// The shortcut above says nothing about runtimes, only that none of the
+	// matched workers is recorded as running. Which of the item's workers has
+	// a runtime in the fleet is read separately, for every row and whether it
+	// is parked or not: a resume whose runtime stop was not confirmed leaves
+	// one behind a worker that is still recorded parked.
+	for _, worker := range item.Workers {
+		if _, err := w.fleet.runtimeForAgent(worker.AgentID); err == nil {
+			obs.LiveRuntimes = append(obs.LiveRuntimes, worker.AgentID)
+		}
 	}
 	for _, worker := range item.Workers {
 		a, ok := w.fleet.ws.Agent(worker.AgentID)

@@ -223,12 +223,14 @@ const automationsSections = ['bots', 'schedules', 'watches', 'recipes'];
 const librarySections = ['skills', 'plugins', 'mcp', 'memory'];
 
 /// Settings' section names, in the design's order (F7 decision 7), which is
-/// also `SettingsSectionKind`'s.
+/// also `SettingsSectionKind`'s. `agents` is external-agents plan 2's addition,
+/// after `models`.
 const settingsSections = [
   'hosts',
   'environments',
   'connections',
   'models',
+  'agents',
   'secrets',
   'network',
   'usage',

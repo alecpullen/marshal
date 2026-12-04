@@ -2,12 +2,15 @@ import '../../model/general_model.dart';
 import '../kit/kit.dart';
 import 'placeholder.dart';
 
-/// Settings' ten sections, in the order the design fixes (F7 decision 7).
+/// Settings' eleven sections, in the order the design fixes (F7 decision 7),
+/// with Agents added after Models and routing (external-agents plan 2, task
+/// 10).
 enum SettingsSectionKind {
   hosts,
   environments,
   connections,
   models,
+  agents,
   secrets,
   network,
   usage,
@@ -23,6 +26,7 @@ extension SettingsSectionName on SettingsSectionKind {
     SettingsSectionKind.environments => 'Environments',
     SettingsSectionKind.connections => 'Connections',
     SettingsSectionKind.models => 'Models and routing',
+    SettingsSectionKind.agents => 'Agents',
     SettingsSectionKind.secrets => 'Secrets',
     SettingsSectionKind.network => 'Network',
     SettingsSectionKind.usage => 'Usage and audit',
@@ -35,13 +39,13 @@ extension SettingsSectionName on SettingsSectionKind {
 /// Builds one section's page, given the state the shell knows.
 typedef SettingsSectionBuild = Widget Function(StateKind? state);
 
-/// Settings (F7 decision 7): one place with ten sections, and the open one
-/// drawn here. The ten are the sidebar's rows while Settings is open (F2), so
-/// this place draws no list of its own: a section is a place, named by the
+/// Settings (F7 decision 7): one place with eleven sections, and the open one
+/// drawn here. The eleven are the sidebar's rows while Settings is open (F2),
+/// so this place draws no list of its own: a section is a place, named by the
 /// address and by the sidebar, and this is what the place shows.
 ///
 /// A section this step does not build is drawn planned, with one line
-/// saying what it will hold (decision 9); the order of the ten is fixed
+/// saying what it will hold (decision 9); the order of the eleven is fixed
 /// here, so a section cannot move or go missing as the later steps land.
 ///
 /// The appearance a person chose is the whole window's, not this place's: the

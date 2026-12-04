@@ -380,7 +380,7 @@ void main() {
 
   testWidgets('appearance changes the theme', (tester) async {
     final preferences = GeneralPreferences();
-    await pump(tester, place(section: 9, preferences: preferences));
+    await pump(tester, place(section: 10, preferences: preferences));
 
     // General opens as the system's.
     expect(preferences.appearance, Appearance.system);

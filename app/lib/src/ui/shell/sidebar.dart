@@ -11,8 +11,8 @@ import 'host_switcher.dart';
 /// The Studio's navigation (design-system.md §2's layout and the mock's
 /// sidebar): the host switcher, the search field, the four fixed places
 /// above the tree, the projects with their threads, and the three at its
-/// foot. In Settings the tree and those rows are replaced by the ten sections
-/// under a Back row (F7 decision 7).
+/// foot. In Settings the tree and those rows are replaced by the eleven
+/// sections under a Back row (F7 decision 7).
 ///
 /// It draws the model it is given and never fetches (F2 decision 3): the same
 /// [NavModel] makes the same sidebar in a test as on screen.

@@ -250,7 +250,7 @@ is open, and the page beside the sidebar draws the open section alone.
 
 Desktop (`width >= Layout.narrow`) uses the **Slim Icon Rail** (`Rail`,
 `Layout.rail` = 52px) as its primary chrome, except when **Settings** is open
-(Settings keeps its section-list `Sidebar` so its ten sections remain one
+(Settings keeps its section-list `Sidebar` so its eleven sections remain one
 click apart under a `Back` row). **Factory floor** (`/floor`, and `/`
 resolves to it) is the default home place. The rail holds **Factory floor**,
 **Needs you** (with its live ask count), **Pull requests** (with its ready

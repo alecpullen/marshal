@@ -12894,6 +12894,386 @@ class NotifyTestResult {
   }
 }
 
+/// NotifyOccurrenceRef is what one occurrence is tracked by: the daemon instance
+/// that owns the ask, the kind of request, and the request's own ID.
+///
+/// It is the identity half of the WorkRef plans 3 and 4 use — an instance, not a
+/// host alias, a public URL or a socket, so a relabeled host or a new origin
+/// keeps naming the same ask, and a replacement daemon at the same alias names a
+/// different one. Kind is the request kind: "approval", "question", "intake" or
+/// "pull". ID is the request's own identifier, which is also its generation: a
+/// new request on the same thread is a new occurrence.
+class NotifyOccurrenceRef {
+  const NotifyOccurrenceRef({
+    required this.instanceID,
+    required this.kind,
+    required this.id,
+  });
+
+  final String instanceID;
+  final String kind;
+  final String id;
+
+  factory NotifyOccurrenceRef.fromJson(Map<String, dynamic> json) {
+    return NotifyOccurrenceRef(
+      instanceID: json['instanceId'] as String,
+      kind: json['kind'] as String,
+      id: json['id'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['instanceId'] = instanceID;
+    json['kind'] = kind;
+    json['id'] = id;
+    return json;
+  }
+}
+
+/// NotifyDeliveryState is where one destination's delivery of one occurrence has
+/// got to.
+enum NotifyDeliveryState {
+  notifyDeliveryPending('pending'),
+  notifyDeliveryDelivering('delivering'),
+  notifyDeliveryDelivered('delivered'),
+  notifyDeliveryUnconfirmed('unconfirmed'),
+  notifyDeliveryFailed('failed'),
+  notifyDeliverySuppressed('suppressed'),
+  unknown('unknown');
+
+  const NotifyDeliveryState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static NotifyDeliveryState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// NotifyOccurrenceTarget is one destination's delivery of one occurrence: where
+/// it got to, how many attempts it took, when the receipt was recorded, and —
+/// when it failed — the bridge's own bounded words. It carries no endpoint, no
+/// key and no response body.
+class NotifyOccurrenceTarget {
+  const NotifyOccurrenceTarget({
+    required this.channel,
+    required this.id,
+    this.name,
+    required this.state,
+    required this.attempts,
+    this.receiptAt,
+    this.detail,
+    this.rawEnums = const {},
+  });
+
+  /// Channel is "webhook" or "device".
+  final String channel;
+  /// ID is the webhook's or device's opaque ID.
+  final String id;
+  /// Name is the person's name for a device, or empty for a webhook.
+  final String? name;
+  final NotifyDeliveryState state;
+  /// Attempts is how many times the bridge tried to deliver to this target.
+  final int attempts;
+  /// ReceiptAt is when the destination answered, in Unix milliseconds.
+  final int? receiptAt;
+  final String? detail;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory NotifyOccurrenceTarget.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final stateWire = json['state'] as String;
+    final state = NotifyDeliveryState.fromWire(stateWire);
+    if (state == NotifyDeliveryState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    return NotifyOccurrenceTarget(
+      channel: json['channel'] as String,
+      id: json['id'] as String,
+      name: json['name'] as String?,
+      state: state,
+      attempts: (json['attempts'] as num).toInt(),
+      receiptAt: (json['receiptAt'] as num?)?.toInt(),
+      detail: json['detail'] as String?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['channel'] = channel;
+    json['id'] = id;
+    if (name != null) {
+      json['name'] = name;
+    }
+    json['state'] = rawEnums['state'] ?? state.wire;
+    json['attempts'] = attempts;
+    if (receiptAt != null) {
+      json['receiptAt'] = receiptAt;
+    }
+    if (detail != null) {
+      json['detail'] = detail;
+    }
+    return json;
+  }
+}
+
+/// NotifyOccurrence is one pending decision the home daemon tracks for a person
+/// who may have no Studio open: the ask in its own words, the host that owns it,
+/// the link that opens it, and where each destination's delivery stands.
+///
+/// Resolved is what a link checks after sign-in: an ask answered on another
+/// device reads resolved with its receipt time rather than being delivered
+/// again. Source says how much this daemon can vouch for what it read — an
+/// unresolvable host is never an all-clear.
+class NotifyOccurrence {
+  const NotifyOccurrence({
+    required this.id,
+    required this.ref,
+    required this.host,
+    this.projectID,
+    required this.ask,
+    this.thread,
+    required this.url,
+    required this.firstSeenAt,
+    required this.updatedAt,
+    this.resolved,
+    this.resolvedAt,
+    required this.source,
+    this.sourceObservedAt,
+    this.sourceReason,
+    required this.targets,
+    this.rawEnums = const {},
+  });
+
+  /// ID is the occurrence's stable identity: the same ask on the same
+  /// instance is the same ID across a restart, a relabeled host and a second
+  /// daemon's webhook. An external receiver deduplicates on it.
+  final String id;
+  final NotifyOccurrenceRef ref;
+  /// Host is the host the ask belongs to, as the Studio names it: the host
+  /// alias, or "local" for this daemon.
+  final String host;
+  /// ProjectID is the owning project's opaque ID, when this daemon can name
+  /// it. A remote host's project IDs are that host's, so it is empty there.
+  final String? projectID;
+  /// Ask is the pending decision in the ask's own words: the command an
+  /// approval is about, the question asked, the submission's title.
+  final String ask;
+  /// Thread is the thread the ask is answered in; empty for an ask that has
+  /// none (a submission before it starts, a pull request).
+  final String? thread;
+  /// URL is the link that opens the ask, at this daemon's public origin.
+  final String url;
+  /// FirstSeenAt and UpdatedAt are Unix milliseconds.
+  final int firstSeenAt;
+  final int updatedAt;
+  /// Resolved is true when the source inbox no longer carries the ask: it was
+  /// answered, cancelled or discarded, here or on another device.
+  final bool? resolved;
+  final int? resolvedAt;
+  /// Source is the freshness of the read this occurrence was last observed
+  /// in. A source that is not fresh is labelled as such and never read as an
+  /// all-clear.
+  final CoordinatorSourceState source;
+  /// SourceObservedAt is when that read happened, Unix milliseconds, and
+  /// SourceReason says why it is not current.
+  final int? sourceObservedAt;
+  final String? sourceReason;
+  /// Targets is one entry per destination that hears needs_you, whether or
+  /// not it has been delivered to yet.
+  final List<NotifyOccurrenceTarget> targets;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory NotifyOccurrence.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final sourceWire = json['source'] as String;
+    final source = CoordinatorSourceState.fromWire(sourceWire);
+    if (source == CoordinatorSourceState.unknown) {
+      rawEnums['source'] = sourceWire;
+    }
+    return NotifyOccurrence(
+      id: json['id'] as String,
+      ref: _object(
+        json['ref'],
+        NotifyOccurrenceRef.fromJson,
+      ),
+      host: json['host'] as String,
+      projectID: json['projectId'] as String?,
+      ask: json['ask'] as String,
+      thread: json['thread'] as String?,
+      url: json['url'] as String,
+      firstSeenAt: (json['firstSeenAt'] as num).toInt(),
+      updatedAt: (json['updatedAt'] as num).toInt(),
+      resolved: json['resolved'] as bool?,
+      resolvedAt: (json['resolvedAt'] as num?)?.toInt(),
+      source: source,
+      sourceObservedAt: (json['sourceObservedAt'] as num?)?.toInt(),
+      sourceReason: json['sourceReason'] as String?,
+      targets: _list(
+        json['targets'],
+        (value) => _object(value, NotifyOccurrenceTarget.fromJson),
+      ),
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['ref'] = ref.toJson();
+    json['host'] = host;
+    if (projectID != null) {
+      json['projectId'] = projectID;
+    }
+    json['ask'] = ask;
+    if (thread != null) {
+      json['thread'] = thread;
+    }
+    json['url'] = url;
+    json['firstSeenAt'] = firstSeenAt;
+    json['updatedAt'] = updatedAt;
+    if (resolved != null) {
+      json['resolved'] = resolved;
+    }
+    if (resolvedAt != null) {
+      json['resolvedAt'] = resolvedAt;
+    }
+    json['source'] = rawEnums['source'] ?? source.wire;
+    if (sourceObservedAt != null) {
+      json['sourceObservedAt'] = sourceObservedAt;
+    }
+    if (sourceReason != null) {
+      json['sourceReason'] = sourceReason;
+    }
+    json['targets'] = [
+      for (final value in targets) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// NotifyOccurrenceSource is one source's contribution to an occurrence read:
+/// where this daemon looked, what it last heard, and why it has no current
+/// evidence from there.
+class NotifyOccurrenceSource {
+  const NotifyOccurrenceSource({
+    required this.host,
+    this.instanceID,
+    required this.state,
+    this.observedAt,
+    this.reason,
+    this.rawEnums = const {},
+  });
+
+  final String host;
+  final String? instanceID;
+  final CoordinatorSourceState state;
+  final int? observedAt;
+  final String? reason;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory NotifyOccurrenceSource.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final stateWire = json['state'] as String;
+    final state = CoordinatorSourceState.fromWire(stateWire);
+    if (state == CoordinatorSourceState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    return NotifyOccurrenceSource(
+      host: json['host'] as String,
+      instanceID: json['instanceId'] as String?,
+      state: state,
+      observedAt: (json['observedAt'] as num?)?.toInt(),
+      reason: json['reason'] as String?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['host'] = host;
+    if (instanceID != null) {
+      json['instanceId'] = instanceID;
+    }
+    json['state'] = rawEnums['state'] ?? state.wire;
+    if (observedAt != null) {
+      json['observedAt'] = observedAt;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
+/// NotifyOccurrenceList is GET /api/notifications/occurrences' answer: every
+/// occurrence this daemon is tracking, oldest first, and the sources it read.
+///
+/// Partial is true when a source could not be read fresh, so a caller never
+/// reads the list as "nothing needs you".
+class NotifyOccurrenceList {
+  const NotifyOccurrenceList({
+    required this.occurrences,
+    required this.sources,
+    this.partial,
+    required this.observedAt,
+  });
+
+  final List<NotifyOccurrence> occurrences;
+  final List<NotifyOccurrenceSource> sources;
+  final bool? partial;
+  final int observedAt;
+
+  factory NotifyOccurrenceList.fromJson(Map<String, dynamic> json) {
+    return NotifyOccurrenceList(
+      occurrences: _list(
+        json['occurrences'],
+        (value) => _object(value, NotifyOccurrence.fromJson),
+      ),
+      sources: _list(
+        json['sources'],
+        (value) => _object(value, NotifyOccurrenceSource.fromJson),
+      ),
+      partial: json['partial'] as bool?,
+      observedAt: (json['observedAt'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['occurrences'] = [
+      for (final value in occurrences) value.toJson(),
+    ];
+    json['sources'] = [
+      for (final value in sources) value.toJson(),
+    ];
+    if (partial != null) {
+      json['partial'] = partial;
+    }
+    json['observedAt'] = observedAt;
+    return json;
+  }
+}
+
 /// OperatorDraft is one ordinary composer draft. It belongs to the daemon that
 /// serves the work and to the work itself, so two devices on the same daemon
 /// share it and a draft never lands on another host's work by a matching id.

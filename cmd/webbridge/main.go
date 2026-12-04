@@ -715,6 +715,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	defer shutdownFactory()
 
 	api := bridge.NewServer(fleet, cfg.publicURL, bridge.NewFactoryAPI(factoryStore, factoryController, fleet))
+	// The occurrence ledger watches this daemon's inbox and every enrolled
+	// host's with no Studio attached, so a pending decision reaches a device
+	// that is not looking (plan 5 task 3). It starts here, once, because a
+	// Server alone does not imply a serving daemon: the loop reads fleets.
+	api.StartOccurrences()
 	// The Studio is a directory of files, served at / by the one Server the
 	// socket and the web listener share (D12). A given --studio-dir is
 	// served as it is; otherwise the search runs beside this binary. A daemon

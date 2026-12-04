@@ -175,6 +175,29 @@ class BridgeClient {
     NotifyTestResult.fromJson,
   );
 
+  /// GET /api/notifications/occurrences: every pending decision this daemon is
+  /// tracking for a person with no Studio open, and how fresh each source it
+  /// read was (plan 5 task 3).
+  ///
+  /// An entry names the ask in its own words, the host that owns it and the
+  /// link that opens it. A list whose sources are not all fresh is partial: it
+  /// is never read as "nothing needs you".
+  Future<NotifyOccurrenceList> notificationOccurrences() => _objectOf(
+    '/api/notifications/occurrences',
+    NotifyOccurrenceList.fromJson,
+  );
+
+  /// GET /api/notifications/occurrences/{id}: one occurrence as its delivery
+  /// stands now.
+  ///
+  /// It is what a notification's link rechecks after sign-in: resolved is an
+  /// answer already given — possibly on another device — and a source that is
+  /// not fresh is labelled as such. A record the daemon no longer holds is 404.
+  Future<NotifyOccurrence> notificationOccurrence(String id) => _objectOf(
+    '/api/notifications/occurrences/${Uri.encodeComponent(id)}',
+    NotifyOccurrence.fromJson,
+  );
+
   /// GET /api/push: whether this daemon can deliver Web Push, the application
   /// server key a browser subscribes with, and the devices it holds.
   Future<PushConfig> pushConfig() =>

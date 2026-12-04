@@ -121,6 +121,8 @@ issues, and so does a route the client issues that has no row.
 | PUT | `/api/notifications` | saveNotifications |  |
 | POST | `/api/notifications/test` | testNotifications |  |
 | GET | `/api/notifications/tests/X` | notificationTest |  |
+| GET | `/api/notifications/occurrences` | notificationOccurrences | the pending decisions this daemon tracks for a device with no Studio open (plan 5.3) |
+| GET | `/api/notifications/occurrences/X` | notificationOccurrence | what a notification's link rechecks after sign-in: resolved, stale or gone (plan 5.3) |
 | GET | `/api/push` | pushConfig | the device this Studio is open on, and whether the daemon can deliver to it |
 | POST | `/api/push/subscriptions` | subscribePush | the browser's subscription is a credential: it goes in the body and never comes back |
 | PUT | `/api/push/subscriptions/X` | savePushDevice | a device's name and event filters |

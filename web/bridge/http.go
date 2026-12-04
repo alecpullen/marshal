@@ -152,6 +152,12 @@ type Server struct {
 	// daemon sees the same text. Nil on a server with no fleet state
 	// directory, whose routes then answer unavailable.
 	operatorState *operatorStateStore
+	// occurrences is the occurrence ledger (occurrences.go): the exact pending
+	// decision, delivered once to each destination with no Studio open, and
+	// kept across a restart. It is nil on a server with no fleet state
+	// directory, and the notifier then keeps the delta-derived needs_you event
+	// it always sent.
+	occurrences *occurrenceLedger
 	// receiptsOnce guards the one creation of receipts on a server NewServer
 	// did not build — a hand-built one in a test seam (receiptStore).
 	receiptsOnce sync.Once
@@ -218,6 +224,12 @@ func NewServer(target any, args ...any) *Server {
 		// Marshal's own destination is host-local state: it exists when this
 		// server has the fleet's state directory to keep it in.
 		s.coordinatorSetup(fleet)
+		// The occurrence ledger (occurrences.go, plan 5 task 3) watches this
+		// daemon's own inbox and every enrolled host's with no Studio attached,
+		// and delivers each pending decision once per destination. It needs the
+		// same private state directory; without one, the notifier keeps sending
+		// the delta-derived needs_you event it always sent.
+		s.occurrenceSetup(fleet)
 	}
 	for _, arg := range args {
 		if factory, ok := arg.(FactoryAPI); ok {

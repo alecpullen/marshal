@@ -170,6 +170,113 @@ jobs:
       - name: Check formatting
         run: dart format --output=none --set-exit-if-changed lib test
 
+  # The remote-operator acceptance journey (remote Studio plan 7): two real
+  # daemons, a real SSH forward, an authenticating proxy in front of the
+  # published origin, two independent contexts and a scripted agent that parks
+  # an approval. It runs `scripts/e2e` group J, the one group that boots its
+  # own deployment instead of taking `--base`.
+  #
+  # It needs what plan 2.1's Go fixture needs (ssh, sshd, ssh-keygen), the two
+  # Go binaries, and the Studio build — so it runs after the `go` and `app`
+  # jobs, installs the server package, and passes `--require-fixtures`: a
+  # missing fixture is exit code 2 here, never a silent skip. The browser and
+  # phone halves of the journey are not in this job (a Flutter tap, a
+  # 390-pixel layout, a bookmark after cleared storage and closed-device push
+  # need a browser engine and hardware); docs/remote-studio/acceptance/
+  # records those as unobserved.
+  remote-operator:
+    name: Remote operator acceptance (plan 7)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [go, app]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # The Studio the `app` job built is what a daemon serves at /; group J
+      # reads the served index (and the host marker the fixture injects).
+      - uses: actions/download-artifact@v4
+        with:
+          name: studio-web-appjob
+          path: share/marshal/studio
+      # Plan 2.1's fixture boots a disposable unprivileged sshd; the runner
+      # image carries the client and no server. A missing program fails here,
+      # before the suite could skip.
+      - name: Install the SSH fixture's server
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-server
+          for program in ssh sshd ssh-keygen; do
+            if ! command -v "$program" >/dev/null; then
+              echo "$program is not on PATH; the remote-operator fixture cannot boot" >&2
+              exit 1
+            fi
+          done
+      - name: Build the binaries the daemons run
+        run: CGO_ENABLED=1 go build ./cmd/marshal ./cmd/webbridge
+      # The invocation, revision and versions that answer "on what?".
+      # Recorded before the run so a failure has them too, and redacted on the
+      # way out like everything else this job prints.
+      - name: Record the invocation
+        run: |
+          {
+            echo "invocation: python3 scripts/e2e/run_e2e.py --groups J --remote-operator --require-fixtures --studio-dir share/marshal/studio --json <report> -v"
+            echo "revision: $(git rev-parse HEAD)"
+            echo "dirty: $(git status --porcelain | wc -l) files"
+            echo "go: $(go version)"
+            echo "python: $(python3 --version 2>&1)"
+            echo "ssh: $(ssh -V 2>&1)"
+            echo "sshd: $(sshd -V 2>&1 | head -1 || true)"
+          } > "$RUNNER_TEMP/remote-operator-invocation.txt"
+      - name: Run the remote operator group
+        run: |
+          set +e
+          python3 scripts/e2e/run_e2e.py \
+            --groups J --remote-operator --require-fixtures \
+            --studio-dir "$GITHUB_WORKSPACE/share/marshal/studio" \
+            --json "$RUNNER_TEMP/remote-operator.json" -v 2>&1 \
+            | tee "$RUNNER_TEMP/remote-operator.log"
+          code=${PIPESTATUS[0]}
+          echo "exit code: $code" | tee -a "$RUNNER_TEMP/remote-operator.log"
+          exit "$code"
+      # Teardown after failed assertions: the driver's own finally ends every
+      # process it started, and this is the backstop for a stray daemon, tunnel
+      # or sshd. The patterns name the fixture's own temporary tree, so nothing
+      # else on the runner matches them.
+      - name: Tear down anything the fixture left
+        if: always()
+        run: |
+          pkill -f 'webbridge --socket [^ ]*marshal-remote-operator-' || true
+          pkill -f 'sshd -D -e -f [^ ]*marshal-remote-operator-' || true
+          pkill -f 'ssh -N .*marshal-remote-operator-' || true
+          echo "fixture teardown done"
+      # Credentials, cookies, notification endpoints and message content are
+      # removed before anything is printed or uploaded; host and operation ids
+      # stay, because they are what a failure is triaged by.
+      - name: Record the outcome
+        if: always()
+        run: |
+          python3 scripts/e2e/redact_report.py --json "$RUNNER_TEMP/remote-operator.json" \
+            --out "$RUNNER_TEMP/remote-operator-redacted.json" || true
+          python3 scripts/e2e/redact_report.py --filter \
+            < "$RUNNER_TEMP/remote-operator.log" > "$RUNNER_TEMP/remote-operator-redacted.log" || true
+          python3 scripts/e2e/redact_report.py --filter \
+            < "$RUNNER_TEMP/remote-operator-invocation.txt" > "$RUNNER_TEMP/remote-operator-invocation-redacted.txt" || true
+          cat "$RUNNER_TEMP/remote-operator-invocation-redacted.txt"
+          cat "$RUNNER_TEMP/remote-operator-redacted.json"
+          echo "--- log (redacted) ---"
+          cat "$RUNNER_TEMP/remote-operator-redacted.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: remote-operator-report
+          path: |
+            ${{ runner.temp }}/remote-operator-redacted.json
+            ${{ runner.temp }}/remote-operator-redacted.log
+            ${{ runner.temp }}/remote-operator-invocation-redacted.txt
+          if-no-files-found: warn
+
   release-config:
     name: Installer and release config
     runs-on: ubuntu-latest

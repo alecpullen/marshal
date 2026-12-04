@@ -1,3 +1,4 @@
+import '../../model/age.dart';
 import '../../model/dag_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/overview_model.dart' show HostCapacity;
@@ -32,6 +33,7 @@ class FloorScreen extends StatefulWidget {
     this.queueStaleAge,
     this.onMoveQueueRow,
     this.onRetryQueue,
+    this.onApproveTogether,
   });
 
   final FloorModel model;
@@ -69,6 +71,11 @@ class FloorScreen extends StatefulWidget {
 
   /// Reads the queue again.
   final VoidCallback? onRetryQueue;
+
+  /// Opens the approve-together sheet: every draft, or one submission's group
+  /// when one is named. Null leaves the entry and the ask off rather than
+  /// drawing a control that would do nothing.
+  final void Function(String? submissionID)? onApproveTogether;
 
   @override
   State<FloorScreen> createState() => _FloorScreenState();
@@ -117,8 +124,7 @@ class _FloorScreenState extends State<FloorScreen> {
 
           if (isEmpty) {
             final emptyMessage = _stateMessage(StateKind.empty, model);
-            final rack =
-                model.rack.isNotEmpty || model.lanes.isNotEmpty
+            final rack = model.rack.isNotEmpty || model.lanes.isNotEmpty
                 ? _workerRack(model)
                 : null;
             if (isNarrow) {
@@ -189,7 +195,16 @@ class _FloorScreenState extends State<FloorScreen> {
             expandCanvas: isWide,
           );
           final rack = _workerRack(model);
-          final bayHeader = _bayHeader(model);
+          // What the floor says above its two views: a submission of drafts
+          // waiting for one person's approval, then the assembly line and the
+          // queue.
+          final header = <Widget>[
+            for (final ask in _submissionAsks(model)) ...[
+              ask,
+              const SizedBox(height: Space.s12),
+            ],
+            _bayHeader(model),
+          ];
           final queueSection = _queueSection(model);
 
           final floorBody = _queue
@@ -206,7 +221,7 @@ class _FloorScreenState extends State<FloorScreen> {
                                       CrossAxisAlignment.stretch,
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    bayHeader,
+                                    ...header,
                                     const SizedBox(height: Space.s16),
                                     queueSection,
                                   ],
@@ -227,7 +242,7 @@ class _FloorScreenState extends State<FloorScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  bayHeader,
+                                  ...header,
                                   const SizedBox(height: Space.s16),
                                   queueSection,
                                 ],
@@ -260,7 +275,7 @@ class _FloorScreenState extends State<FloorScreen> {
                                               CrossAxisAlignment.stretch,
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
-                                            bayHeader,
+                                            ...header,
                                             const SizedBox(height: Space.s12),
                                             bayLayout,
                                           ],
@@ -287,7 +302,7 @@ class _FloorScreenState extends State<FloorScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  bayHeader,
+                                  ...header,
                                   const SizedBox(height: Space.s12),
                                   bayLayout,
                                 ],
@@ -463,10 +478,104 @@ class _FloorScreenState extends State<FloorScreen> {
       spendFraction: spendFraction,
       spendTooltip: spendTooltip,
       filter: _filterMenu(model),
-      primaryAction: showPrimaryAction && widget.onNewWorkOrder != null
-          ? Btn.primary('New work order', onTap: widget.onNewWorkOrder)
-          : null,
+      primaryAction: showPrimaryAction ? _workOrderAction(model) : null,
     );
+  }
+
+  /// The telemetry bar's work-order action: the primary button that starts one,
+  /// and — once two drafts exist — the menu beside it that approves them
+  /// together.
+  Widget? _workOrderAction(FloorModel model) {
+    final newWork = widget.onNewWorkOrder;
+    final approve = widget.onApproveTogether;
+    final primary = newWork == null
+        ? null
+        : Btn.primary('New work order', onTap: newWork);
+    if (approve == null || _draftsOf(model).length < 2) return primary;
+    final menu = Menu(
+      choices: [
+        MenuChoice(
+          'Approve drafts together',
+          'Choose several drafts, set their needs, and approve them in one '
+              'action',
+          onSelect: () => approve(null),
+        ),
+      ],
+      anchor: (context, toggle) => IconBtn(
+        Glyphs.chevron_down,
+        tooltip: 'More work order actions',
+        onTap: toggle,
+      ),
+    );
+    if (primary == null) return menu;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        primary,
+        const SizedBox(width: Space.s8),
+        menu,
+      ],
+    );
+  }
+
+  /// The drafts of the host whose queue the Floor reads: the orders still
+  /// waiting for an approval. They are the ones "Approve drafts together"
+  /// covers, so the entry and the sheet count the same set.
+  List<FloorOrderSummary> _draftsOf(FloorModel model) {
+    final host = model.queueHost;
+    return [
+      for (final order in model.allOrders)
+        if (order.item.state == 'draft' && (host == null || order.host == host))
+          order,
+    ];
+  }
+
+  /// One ask per submission of drafts (queue spec §5.4, §8): the plans the
+  /// person can still approve, under the call that carried them.
+  List<Widget> _submissionAsks(FloorModel model) {
+    final approve = widget.onApproveTogether;
+    if (approve == null) return const [];
+    final groups = <String, ({String title, int count, String? at})>{};
+    for (final order in _draftsOf(model)) {
+      final submission = order.item.submission;
+      if (submission == null) continue;
+      final held = groups[submission.id];
+      final at = order.item.createdAt;
+      final oldest = held?.at;
+      groups[submission.id] = (
+        title: submission.title,
+        count: (held?.count ?? 0) + 1,
+        at: oldest == null || (at.isNotEmpty && at.compareTo(oldest) < 0)
+            ? at
+            : oldest,
+      );
+    }
+    return [
+      for (final MapEntry(key: id, value: group) in groups.entries)
+        AskCard(
+          kind: AskKind.approval,
+          title:
+              '${group.title}: ${group.count == 1 ? '1 plan' : '${group.count} plans'} '
+              'to approve',
+          waiting: _ageOf(group.at),
+          waitingSince: null,
+          actions: [
+            AskAction(
+              'Review the plans',
+              primary: true,
+              onTap: () => approve(id),
+            ),
+          ],
+        ),
+    ];
+  }
+
+  /// How long a submission has waited, in the design system's words: from the
+  /// oldest of its drafts' creation, or "now" when no time could be read.
+  String _ageOf(String? at) {
+    final parsed = at == null ? null : DateTime.tryParse(at);
+    if (parsed == null) return 'now';
+    return relativeAge(parsed, widget.now);
   }
 
   Widget _narrowStatusStrip(BuildContext context, FloorModel model) {

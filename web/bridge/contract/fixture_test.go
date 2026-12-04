@@ -381,6 +381,11 @@ var fixtureTypes = map[string]reflect.Type{
 	"PlannerContextDecision":  reflect.TypeOf(PlannerContextDecision{}),
 	"PlannerContextQuestion":  reflect.TypeOf(PlannerContextQuestion{}),
 	"PlannerContextView":      reflect.TypeOf(PlannerContextView{}),
+	// The project's recent work (plan 3.1): what a fresh window lists and the
+	// page cursor that continues it.
+	"PlannerWorkKind": reflect.TypeOf(PlannerWorkKind("")),
+	"PlannerSummary":  reflect.TypeOf(PlannerSummary{}),
+	"PlannerList":     reflect.TypeOf(PlannerList{}),
 	// drafts.json — an unfinished handoff and its versioned writes.
 	"WorkingDraft":              reflect.TypeOf(WorkingDraft{}),
 	"WorkingDraftContent":       reflect.TypeOf(WorkingDraftContent{}),

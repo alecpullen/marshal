@@ -16,10 +16,10 @@ A planner URL from a fresh browser, colliding IDs, simultaneous edits, an unknow
 
 ## Task 1: Make work discoverable and reopenable by type
 
-- [ ] Add a fresh-window case in `app/test/ui/shell_test.dart` where GET by planner ID succeeds, fleet agent/session lists exclude the planner and the initiating window is gone. Assert the planning screen, its journal and a working next action. Repeat with a plan run, a closed session, and an offline owner.
-- [ ] Expose a bounded project-scoped planner list from `web/bridge/planner_store.go` and `planner_service.go`. Extend `contract/planner.go` in the bridge. Return IDs, state, last update and project. Page from a stable cursor. Reuse the existing planner detail and event routes for content. Include planners and runs in recent work.
-- [ ] Extend `app/lib/src/model/place.dart`, `app/lib/src/ui/shell/shell.dart` and `app/lib/main.dart` with typed destinations. Read the owner on a cold open; distinguish missing, inaccessible and still loading. Resolve a legacy untyped link only when unambiguous. Preserve browser Back and reload. The initial planner lookup fix can ship before the durable IDs.
-- [ ] Run `scripts/test.sh full ./web/bridge -run Planner` and `cd app && flutter test test/model/place_test.dart test/ui/shell_test.dart test/ui/factory/planning_test.dart`. Commit.
+- [x] Add a fresh-window case in `app/test/ui/shell_test.dart` where GET by planner ID succeeds, fleet agent/session lists exclude the planner and the initiating window is gone. Assert the planning screen, its journal and a working next action. Repeat with a plan run, a closed session, and an offline owner.
+- [x] Expose a bounded project-scoped planner list from `web/bridge/planner_store.go` and `planner_service.go`. Extend `contract/planner.go` in the bridge. Return IDs, state, last update and project. Page from a stable cursor. Reuse the existing planner detail and event routes for content. Include planners and runs in recent work.
+- [x] Extend `app/lib/src/model/place.dart`, `app/lib/src/ui/shell/shell.dart` and `app/lib/main.dart` with typed destinations. Read the owner on a cold open; distinguish missing, inaccessible and still loading. Resolve a legacy untyped link only when unambiguous. Preserve browser Back and reload. The initial planner lookup fix can ship before the durable IDs.
+- [x] Run `scripts/test.sh full ./web/bridge -run Planner` and `cd app && flutter test test/model/place_test.dart test/ui/shell_test.dart test/ui/factory/planning_test.dart`. Commit.
 
 ## Task 2: Keep work context across devices
 

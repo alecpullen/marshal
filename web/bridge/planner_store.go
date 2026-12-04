@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -387,6 +389,153 @@ func (s *plannerStore) lastSequence(id string) (uint64, error) {
 func plannerTextHash(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
+}
+
+// The recent-work listing's bounds. A page is what one screen reads: the
+// default is a screenful, and the maximum is what a caller may ask for in one
+// request, so neither a client nor a bridge ever builds a list of everything
+// it has heard of.
+const (
+	plannerListDefaultLimit = 20
+	plannerListMaxLimit     = 100
+)
+
+// plannerListCursor is where a page of recent work stopped: the sort key of
+// the last entry it returned.
+//
+// It is a position in the listing's order rather than an offset, which is what
+// makes a page boundary stable: work that appears while a person pages is
+// newer than the cursor and can never be slipped into a page already read,
+// and work that is deleted cannot shift an unread page. The order is total —
+// update time, then kind, then id — so two entries never share a key.
+type plannerListCursor struct {
+	UpdatedAt time.Time
+	Kind      string
+	ID        string
+}
+
+// plannerListCursorOf names the position one entry holds.
+func plannerListCursorOf(entry PlannerSummary) plannerListCursor {
+	return plannerListCursor{
+		UpdatedAt: entry.UpdatedAt,
+		Kind:      string(entry.Kind),
+		ID:        entry.ID,
+	}
+}
+
+// encode writes the cursor as the opaque token the list answers with. A
+// client passes it back unchanged; nothing about its shape is a promise.
+func (c plannerListCursor) encode() string {
+	if c.ID == "" {
+		return ""
+	}
+	// Nanoseconds, not milliseconds: a truncated key would compare equal to
+	// entries in the same millisecond and the ordering tiebreak would decide a
+	// position the entry does not hold, which can skip one between two pages.
+	raw := fmt.Sprintf("%d|%s|%s", c.UpdatedAt.UTC().UnixNano(), c.Kind, c.ID)
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+// parsePlannerListCursor reads a token an earlier page answered with. A token
+// this build did not write is the caller's mistake, never a silently empty
+// page: paging from a position nobody named would hide work.
+func parsePlannerListCursor(raw string) (plannerListCursor, error) {
+	if raw == "" {
+		return plannerListCursor{}, nil
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return plannerListCursor{}, fmt.Errorf("%w: cursor is not one this bridge wrote", errPlannerInvalid)
+	}
+	parts := strings.Split(string(decoded), "|")
+	if len(parts) != 3 || parts[2] == "" {
+		return plannerListCursor{}, fmt.Errorf("%w: cursor is not one this bridge wrote", errPlannerInvalid)
+	}
+	nanos, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil {
+		return plannerListCursor{}, fmt.Errorf("%w: cursor is not one this bridge wrote", errPlannerInvalid)
+	}
+	if parts[1] != string(plannerWorkPlanner) && parts[1] != string(plannerWorkRun) {
+		return plannerListCursor{}, fmt.Errorf("%w: cursor names an unknown kind of work", errPlannerInvalid)
+	}
+	return plannerListCursor{
+		UpdatedAt: time.Unix(0, nanos).UTC(),
+		Kind:      parts[1],
+		ID:        parts[2],
+	}, nil
+}
+
+// plannerListClamp bounds one page request. A caller that asks for nothing
+// gets a screenful; a caller that asks for everything gets the maximum.
+func plannerListClamp(limit int) int {
+	if limit <= 0 {
+		return plannerListDefaultLimit
+	}
+	if limit > plannerListMaxLimit {
+		return plannerListMaxLimit
+	}
+	return limit
+}
+
+// plannerListBefore reports whether a sorts before b: newest update first,
+// then kind, then id. It is a total order over entries, which is what lets a
+// cursor name one place in the sequence.
+func plannerListBefore(a, b PlannerSummary) bool {
+	if !a.UpdatedAt.Equal(b.UpdatedAt) {
+		return a.UpdatedAt.After(b.UpdatedAt)
+	}
+	if a.Kind != b.Kind {
+		return a.Kind < b.Kind
+	}
+	return a.ID < b.ID
+}
+
+// plannerListAfterCursor reports whether entry comes strictly after cursor in
+// the listing's order, which is the set the next page holds.
+func plannerListAfterCursor(cursor plannerListCursor, entry PlannerSummary) bool {
+	if !entry.UpdatedAt.Equal(cursor.UpdatedAt) {
+		return entry.UpdatedAt.Before(cursor.UpdatedAt)
+	}
+	if string(entry.Kind) != cursor.Kind {
+		return string(entry.Kind) > cursor.Kind
+	}
+	return entry.ID > cursor.ID
+}
+
+// plannerListPage orders items newest first, keeps the ones that come after
+// after, and returns at most limit of them with the cursor that continues the
+// listing. The cursor is empty when the page is the last one, so a caller
+// stops on an empty token rather than on a short page.
+func plannerListPage(items []PlannerSummary, after *plannerListCursor, limit int) ([]PlannerSummary, string) {
+	ordered := make([]PlannerSummary, len(items))
+	copy(ordered, items)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return plannerListBefore(ordered[i], ordered[j])
+	})
+	if after != nil {
+		kept := ordered[:0]
+		for _, entry := range ordered {
+			if plannerListAfterCursor(*after, entry) {
+				kept = append(kept, entry)
+			}
+		}
+		ordered = kept
+	}
+	if len(ordered) > limit {
+		return ordered[:limit], plannerListCursorOf(ordered[limit-1]).encode()
+	}
+	if len(ordered) == 0 {
+		return []PlannerSummary{}, ""
+	}
+	return ordered, ""
+}
+
+// plannerListKeepsProject reports whether an entry belongs to the project a
+// listing is scoped to. An empty project is the whole bridge: a person looking
+// for work they started needs to find it whether or not they remember which
+// project it was in.
+func plannerListKeepsProject(entry PlannerSummary, project string) bool {
+	return project == "" || entry.ProjectRoot == project
 }
 
 // plannerHeartbeatWindow is how recent a record's heartbeat must be for its

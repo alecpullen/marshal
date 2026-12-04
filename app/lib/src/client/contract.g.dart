@@ -13602,6 +13602,153 @@ class PlannerContextView {
   }
 }
 
+/// PlannerWorkKind is what one item of a project's recent work is: a planner
+/// this bridge owns, or a plan run one of its agents reports. The two are
+/// separate routes for their content (GET /api/planners/{id} and its journal,
+/// GET /api/runs/{agentId}), so a list entry carries only what a person needs
+/// to choose one.
+enum PlannerWorkKind {
+  plannerWorkPlanner('planner'),
+  plannerWorkRun('run'),
+  unknown('unknown');
+
+  const PlannerWorkKind(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static PlannerWorkKind fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// PlannerSummary is one item of a project's recent work: the id to open, what
+/// state it is in, when it last changed and which project it belongs to.
+///
+/// It is a summary on purpose. A planner's journal and a run's tasks are read
+/// from their own routes when one is opened, so a window that lists a project's
+/// work reads bytes proportional to how much work there is, never to how much
+/// has happened in it.
+class PlannerSummary {
+  const PlannerSummary({
+    required this.kind,
+    required this.id,
+    required this.projectRoot,
+    required this.state,
+    required this.live,
+    this.title,
+    required this.updatedAt,
+    this.rawEnums = const {},
+  });
+
+  final PlannerWorkKind kind;
+  /// ID is the planner's id, or the agent id a run is on.
+  final String id;
+  /// ProjectRoot is the project the work belongs to, as both hosts and places
+  /// name it.
+  final String projectRoot;
+  /// State is the planner's lifecycle state, or the run's own phase.
+  final String state;
+  /// Live is true only when this bridge is driving the work now.
+  final bool live;
+  /// Title is what the work calls itself: an agent's name for a run, and
+  /// empty for a planner, which has none of its own.
+  final String? title;
+  final String updatedAt;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory PlannerSummary.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final kindWire = json['kind'] as String;
+    final kind = PlannerWorkKind.fromWire(kindWire);
+    if (kind == PlannerWorkKind.unknown) {
+      rawEnums['kind'] = kindWire;
+    }
+    return PlannerSummary(
+      kind: kind,
+      id: json['id'] as String,
+      projectRoot: json['projectRoot'] as String,
+      state: json['state'] as String,
+      live: json['live'] as bool,
+      title: json['title'] as String?,
+      updatedAt: json['updatedAt'] as String,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = rawEnums['kind'] ?? kind.wire;
+    json['id'] = id;
+    json['projectRoot'] = projectRoot;
+    json['state'] = state;
+    json['live'] = live;
+    if (title != null) {
+      json['title'] = title;
+    }
+    json['updatedAt'] = updatedAt;
+    return json;
+  }
+}
+
+/// PlannerList is GET /api/planners' answer: one bounded page of a project's
+/// recent work, newest update first, with the cursor that continues it.
+///
+/// Work is ordered by (UpdatedAt, Kind, ID) descending and the cursor names the
+/// last entry a page returned, so a page boundary is stable: work added while a
+/// person pages appears at the top, and is never slipped into a page already
+/// read or dropped between two.
+class PlannerList {
+  const PlannerList({
+    this.projectRoot,
+    required this.work,
+    this.nextCursor,
+  });
+
+  /// ProjectRoot echoes the scope the page was read under, and is empty when
+  /// the page spans every project this bridge holds.
+  final String? projectRoot;
+  final List<PlannerSummary> work;
+  /// NextCursor is empty on the last page. It is opaque to a client, which
+  /// passes it back unchanged.
+  final String? nextCursor;
+
+  factory PlannerList.fromJson(Map<String, dynamic> json) {
+    return PlannerList(
+      projectRoot: json['projectRoot'] as String?,
+      work: _list(
+        json['work'],
+        (value) => _object(value, PlannerSummary.fromJson),
+      ),
+      nextCursor: json['nextCursor'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (projectRoot != null) {
+      json['projectRoot'] = projectRoot;
+    }
+    json['work'] = [
+      for (final value in work) value.toJson(),
+    ];
+    if (nextCursor != null) {
+      json['nextCursor'] = nextCursor;
+    }
+    return json;
+  }
+}
+
 /// TrustState is a project's trust decision.
 enum TrustState {
   trustNA('na'),

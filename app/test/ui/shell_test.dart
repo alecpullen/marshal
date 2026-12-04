@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart'
     show LogicalKeyboardKey, SystemChannels, TextInputAction;
@@ -25,6 +26,10 @@ import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/place_host.dart' show OwnerRead, readOwner;
+import 'package:marshal_app/src/model/planning_model.dart';
+import 'package:marshal_app/src/ui/factory/planning_screen.dart';
+import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/sections/unsaved_guard.dart';
@@ -163,6 +168,123 @@ Future<void> _pumpSessionPlace(
 /// narrow layout reaches the same navigation through the app bar, a place a
 /// later phase brings says so, and a host that is away is listed with the
 /// time it was last seen.
+
+/// A planner record as the bridge reports one: live, active and idle in `w-1`.
+Map<String, Object?> plannerRecord({
+  String id = 'p-1',
+  String project = '/home/u/marshal',
+}) => {
+  'id': id,
+  'projectRoot': project,
+  'repoId': 'repo-1',
+  'backendId': 'b-1',
+  'workspaceId': 'w-1',
+  'occupancy': 'free',
+  'requestedMode': 'bypassPermissions',
+  'confirmedMode': 'bypassPermissions',
+  'modeConfirmed': true,
+  'state': 'active',
+  'live': true,
+  'eventSequence': 1,
+  'capabilities': {
+    'prompt': true,
+    'cancel': true,
+    'permissionRequests': true,
+    'sessionLoad': false,
+    'workspaceEdits': true,
+    'modes': ['bypassPermissions'],
+  },
+  'sessionLoad': false,
+  'resumeAvailable': false,
+  'createdAt': '2026-11-17T03:40:00Z',
+  'updatedAt': '2026-11-17T04:00:00Z',
+};
+
+/// A run digest as an agent reports one: one task in flight and a question the
+/// run stopped on, so the place has a next action to offer.
+Map<String, Object?> runDigest({
+  String planName = 'Ship the login fix',
+  String question = 'Merge the change?',
+}) => {
+  'active': true,
+  'planName': planName,
+  'totalTasks': 1,
+  'doneTasks': 0,
+  'currentTask': 1,
+  'phase': 'implement',
+  'fixRound': 0,
+  'maxFixRounds': 3,
+  'tokensUsed': 0,
+  'tokensMax': 0,
+  'finished': false,
+  'succeeded': false,
+  'tasks': [
+    {
+      'n': 1,
+      'title': 'Read the item',
+      'dependsOn': <int>[],
+      'status': 'running',
+      'fixRounds': 0,
+      'stages': <Object?>[],
+    },
+  ],
+  'gate': {'taskN': 1, 'question': question},
+};
+
+/// The planner's model over one host's client, wired the way the app wires it.
+PlanningModel _plannerModel(
+  ModelFixture fixture,
+  String host,
+  String plannerID,
+) {
+  final client = fixture.clientFor(host);
+  return PlanningModel(
+    plannerID: plannerID,
+    events: (after) => client.plannerEvents(plannerID, after: after),
+    promptPlanner: (request) => client.promptPlanner(plannerID, request),
+    cancelPlanner: () => client.cancelPlanner(plannerID),
+    answerPlanner: (requestID, response) =>
+        client.answerPlanner(plannerID, requestID, response),
+    capture: (request) => client.createPlannerSnapshot(plannerID, request),
+    read: () => client.planner(plannerID),
+  );
+}
+
+/// A fresh window at [place]: no memory of the window that opened the work,
+/// and the app's own seams — the read that finds a typed id, and the screens
+/// the work opens.
+Future<inbox.InboxModel> _pumpFreshWindow(
+  WidgetTester tester,
+  ModelFixture fixture,
+  Place place, {
+  Future<OwnerRead> Function(String host)? ownerFor,
+  Future<void> Function(String host, String agentID, String answer)?
+  answerRunFor,
+  StackStore Function(model.ThreadRef thread)? threadStore,
+}) async {
+  final box = inbox.InboxModel(fixture.store, client: fixture.clientFor);
+  addTearDown(box.dispose);
+  await tester.pumpWidget(
+    EmberApp(
+      brightness: Brightness.light,
+      home: Studio(
+        store: fixture.store,
+        inbox: box,
+        initialPlace: place,
+        // The app's own read: one host's answer for the id a link named, with
+        // a refusal and a silence kept apart from absence.
+        ownerFor: (host, place) async =>
+            await ownerFor?.call(host) ??
+            readOwner(fixture.clientFor(host), place),
+        planningFor: (host, id) => _plannerModel(fixture, host, id),
+        answerRunFor: answerRunFor,
+        threadStore: threadStore,
+      ),
+    ),
+  );
+  await settle(tester);
+  return box;
+}
 
 void main() {
   /// The shell with a recorder for the place it opened.
@@ -1396,6 +1518,244 @@ void main() {
     await tester.pump();
 
     expect(opens, 2, reason: 'Reopen opens the session again');
+  });
+
+  // The fresh-window cases (plan 3.1). A person opens a link on a device that
+  // never had this work open: a planner and a plan run are not in any fleet
+  // list, and a session the fleet lists is closed. What each place shows — the
+  // screen, its journal and a next action that works — is the subject here.
+  testWidgets('a fresh window opens a planner its fleet lists never carry', (
+    tester,
+  ) async {
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/marshal')],
+          // One agent, and it is not the planner: a planner is none of the
+          // things the fleet lists, which is what makes this a fresh window.
+          agents: [agent(id: 'a-1', project: '/home/u/marshal')],
+        ),
+      ]),
+    ))!;
+    fixture.serve('local', '/api/planners/p-1', plannerRecord());
+    fixture.serve('local', '/api/planners/p-1/events', [
+      {
+        'sequence': 1,
+        'kind': 'turn.text',
+        'data': {'text': 'The plan has two tasks.'},
+      },
+    ]);
+    fixture.bridges['local']!.reply(
+      'POST',
+      '/api/planners/p-1/prompt',
+      FakeReply(
+        202,
+        headers: const {'content-type': 'application/json'},
+        body: jsonEncode({'requestId': 'req-1', 'state': 'dispatched'}),
+      ),
+    );
+    await tester.runAsync(() => fixture.refresh());
+
+    // The link names the planner and no host: the id is all a fresh window has.
+    await _pumpFreshWindow(tester, fixture, const Place.planner(id: 'p-1'));
+
+    expect(fixture.store.agents(host: 'local').map((a) => a.id), isNot(contains('p-1')));
+    expect(find.byType(PlanningScreen), findsOneWidget);
+    expect(find.text('The plan has two tasks.'), findsOneWidget);
+
+    // A next action that works: what the person types reaches the planner's
+    // own prompt route.
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(Composer),
+        matching: find.byType(EditableText),
+      ),
+      'Add a task for the tests',
+    );
+    await tester.pump();
+    await tester.tap(find.text('Send'));
+    await settle(tester);
+
+    expect(
+      fixture
+          .requests('local')
+          .where(
+            (r) =>
+                r.method == 'POST' && r.uri == '/api/planners/p-1/prompt',
+          ),
+      hasLength(1),
+      reason: 'the place offered a next action that posted nowhere',
+    );
+  });
+
+  testWidgets('a fresh window opens a plan run and answers its question', (
+    tester,
+  ) async {
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/marshal')],
+          agents: [agent(id: 'a-1', project: '/home/u/marshal')],
+        ),
+      ]),
+    ))!;
+    // The run list carries the digest; the agent's own row is not a thread the
+    // place could resolve from, so the run's id and digest are all there is.
+    fixture.serve('local', '/api/runs', [
+      {
+        'agentId': 'a-1',
+        'name': 'Fix the login bug',
+        'project': '/home/u/marshal',
+        'run': runDigest(),
+        'at': 1763352000000,
+      },
+    ]);
+    fixture.bridges['local']!.reply(
+      'POST',
+      '/api/runs/a-1/answer',
+      FakeReply(
+        200,
+        headers: const {'content-type': 'application/json'},
+        body: '{}',
+      ),
+    );
+    await tester.runAsync(() => fixture.refresh());
+
+    await _pumpFreshWindow(
+      tester,
+      fixture,
+      const Place.run(id: 'a-1'),
+      answerRunFor: (host, agentID, answer) =>
+          fixture.clientFor(host).answerRun(agentID, answer),
+    );
+
+    expect(find.byType(RunScreen), findsOneWidget);
+    expect(find.text('Ship the login fix'), findsWidgets);
+    expect(find.text('Merge the change?'), findsOneWidget);
+
+    // The next action works: answering the question posts to the run's route.
+    await tester.tap(find.text('Answer'));
+    await tester.pump();
+    await tester.pump();
+    await tester.enterText(find.byType(EditableText).last, 'Merge it');
+    await tester.pump();
+    await tester.tap(find.text('Answer').last);
+    await settle(tester);
+
+    expect(
+      fixture
+          .requests('local')
+          .where((r) => r.method == 'POST' && r.uri == '/api/runs/a-1/answer'),
+      hasLength(1),
+    );
+  });
+
+  testWidgets('a fresh window opens a closed session and reopens it', (
+    tester,
+  ) async {
+    // The fleet lists the session and says it is closed: nothing about it is
+    // in a window that never opened it.
+    final fixture = await _fixtureListingSession(tester, open: false);
+    var opens = 0;
+    final store = StackStore(
+      fixture.clientFor('local'),
+      'sess_1',
+      fetcher: (sessionId, subagentId) async =>
+          throw BridgeFailure(404, '{"error":"no such session"}'),
+      events: _quietStream,
+      opener: () async {
+        opens++;
+      },
+    );
+
+    await _pumpFreshWindow(
+      tester,
+      fixture,
+      const Place(PlaceKind.thread, host: 'local', id: 'sess_1'),
+      threadStore: (_) => store,
+    );
+    // The place opens the session, reads it, and draws the store's answer.
+    await tester.pump();
+    await tester.pump();
+    await _pumpFreshWindow(
+      tester,
+      fixture,
+      const Place(PlaceKind.thread, host: 'local', id: 'sess_1'),
+      threadStore: (_) => store,
+    );
+
+    expect(find.text('This session was closed while idle.'), findsOneWidget);
+
+    await tester.tap(find.text('Reopen'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(opens, greaterThan(1), reason: 'the closed session reopened');
+  });
+
+  testWidgets('a fresh window says the owner is away, not that work is gone', (
+    tester,
+  ) async {
+    // The host holding it does not answer. "No host lists that planner" would
+    // be a lie about work this window simply could not read.
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/marshal')],
+          agents: [agent(id: 'a-1', project: '/home/u/marshal')],
+        ),
+      ]),
+    ))!;
+    await tester.runAsync(() => fixture.refresh());
+
+    await _pumpFreshWindow(
+      tester,
+      fixture,
+      const Place.planner(id: 'p-1'),
+      ownerFor: (_) async => const OwnerRead.unreachable(),
+    );
+
+    expect(find.textContaining('is unreachable'), findsOneWidget);
+    expect(find.textContaining('No host in this fleet lists'), findsNothing);
+    expect(find.byType(PlanningScreen), findsNothing);
+  });
+
+  testWidgets('a legacy thread link opens the planner it unambiguously names', (
+    tester,
+  ) async {
+    // A link written before places had kinds — the Svelte Studio's
+    // `#planner/<id>` — names an id and no kind. One host answering for it is
+    // an answer; several would be a guess.
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/marshal')],
+          agents: [agent(id: 'a-1', project: '/home/u/marshal')],
+        ),
+      ]),
+    ))!;
+    fixture.serve('local', '/api/planners/p-1', plannerRecord());
+    fixture.serve('local', '/api/planners/p-1/events', [
+      {
+        'sequence': 1,
+        'kind': 'turn.text',
+        'data': {'text': 'The plan has two tasks.'},
+      },
+    ]);
+    await tester.runAsync(() => fixture.refresh());
+
+    await _pumpFreshWindow(
+      tester,
+      fixture,
+      const Place(PlaceKind.thread, id: 'p-1'),
+    );
+
+    expect(find.byType(PlanningScreen), findsOneWidget);
+    expect(find.text('The plan has two tasks.'), findsOneWidget);
   });
 
   testWidgets(

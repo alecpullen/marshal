@@ -423,6 +423,108 @@ func (s *PlannerService) Get(id string) (PlannerView, error) {
 	return s.view(rec, s.recordLive(rec, s.nowUTC())), nil
 }
 
+// PlannerListQuery is the scope and position of one page of recent work: the
+// project it is read under (empty is the whole bridge), the cursor an earlier
+// page answered with, and how many entries to return.
+type PlannerListQuery struct {
+	Project string
+	Cursor  string
+	Limit   int
+}
+
+// List reports one bounded page of this bridge's recent work — its planners
+// and the plan runs its agents report — newest update first.
+//
+// Only summaries are built here. A planner's journal and its snapshot, and a
+// run's tasks, are read from their own routes when a person opens one (GET
+// /api/planners/{id} and its /events, GET /api/runs/{agentId}), so listing a
+// project's work costs one pass over what the bridge already holds and never
+// copies a conversation.
+//
+// A planner whose record this generation does not drive is reported in the
+// state it is really in — an active record with no owner is unknown, never
+// live — because a list that claims a dead session is running is how a fresh
+// window opens on nothing.
+func (s *PlannerService) List(q PlannerListQuery) (PlannerList, error) {
+	records, err := s.records()
+	if err != nil {
+		return PlannerList{}, err
+	}
+	now := s.nowUTC()
+	work := make([]PlannerSummary, 0, len(records))
+	for _, rec := range records {
+		live := s.recordLive(rec, now)
+		state := rec.State
+		if state == plannerStateActive && !live {
+			state = plannerStateUnknown
+		}
+		entry := PlannerSummary{
+			Kind:        plannerWorkPlanner,
+			ID:          rec.ID,
+			ProjectRoot: rec.ProjectRoot,
+			State:       state,
+			Live:        live,
+			UpdatedAt:   rec.UpdatedAt,
+		}
+		if !plannerListKeepsProject(entry, q.Project) {
+			continue
+		}
+		work = append(work, entry)
+	}
+	// The plan runs are the agents' own digests, which the fleet already
+	// tracks: they are work a person started and can reopen, so a fresh window
+	// must find them in the same list as the planners.
+	if s.fleet != nil {
+		for _, run := range s.fleet.listRuns() {
+			entry := plannerRunSummary(run)
+			if !plannerListKeepsProject(entry, q.Project) {
+				continue
+			}
+			work = append(work, entry)
+		}
+	}
+	var after *plannerListCursor
+	if q.Cursor != "" {
+		cursor, err := parsePlannerListCursor(q.Cursor)
+		if err != nil {
+			return PlannerList{}, err
+		}
+		after = &cursor
+	}
+	page, next := plannerListPage(work, after, plannerListClamp(q.Limit))
+	project := ""
+	if q.Project != "" {
+		project = q.Project
+	}
+	return PlannerList{ProjectRoot: project, Work: page, NextCursor: next}, nil
+}
+
+// plannerRunSummary projects one run the fleet reports into a recent-work
+// entry. A run carries no separate record of its own: its id is the agent's,
+// its update time is when the digest arrived, and its state is the phase the
+// digest names, so nothing here is invented for a run that has not reported
+// one.
+func plannerRunSummary(run runListEntry) PlannerSummary {
+	var digest struct {
+		Phase  string `json:"phase"`
+		Active bool   `json:"active"`
+	}
+	if len(run.Run) > 0 {
+		// A digest this build cannot read leaves the state empty rather than
+		// guessing one: the run's own routes are still the authority.
+		_ = json.Unmarshal(run.Run, &digest)
+	}
+	return PlannerSummary{
+		Kind:        plannerWorkRun,
+		ID:          run.AgentID,
+		ProjectRoot: run.Project,
+		State:       digest.Phase,
+		Live:        digest.Active,
+		Title:       run.Name,
+		UpdatedAt:   time.UnixMilli(run.At).UTC(),
+	}
+}
+
 // Prompt dispatches one turn, or replays the outcome already recorded for the
 // request ID. It takes no request context on purpose: a browser that goes away
 // must not cancel the turn it just started.
@@ -1207,6 +1309,9 @@ func (s *Server) plannerRoutes() {
 // than the server so a test drives exactly the routes a running bridge serves.
 func (svc *PlannerService) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/planners", svc.handleCreate)
+	// The listing is a GET on the collection: what this bridge holds, newest
+	// first, one bounded page at a time (plan 3.1).
+	mux.HandleFunc("GET /api/planners", svc.handleList)
 	mux.HandleFunc("GET /api/planners/{id}", svc.handleGet)
 	mux.HandleFunc("POST /api/planners/{id}/prompt", svc.handlePrompt)
 	mux.HandleFunc("POST /api/planners/{id}/cancel", svc.handleCancel)
@@ -1347,6 +1452,31 @@ func (svc *PlannerService) handleGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+// handleList answers one page of the project's recent work. The scope and the
+// page position come from the query, and a value this build cannot read is the
+// caller's mistake rather than an empty page: a client that pages from a
+// position nobody named would silently miss work.
+func (svc *PlannerService) handleList(w http.ResponseWriter, r *http.Request) {
+	q := PlannerListQuery{
+		Project: strings.TrimSpace(r.URL.Query().Get("project")),
+		Cursor:  strings.TrimSpace(r.URL.Query().Get("cursor")),
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "limit must be a non-negative integer"})
+			return
+		}
+		q.Limit = parsed
+	}
+	list, err := svc.List(q)
+	if err != nil {
+		writePlannerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
 }
 
 func (svc *PlannerService) handlePrompt(w http.ResponseWriter, r *http.Request) {

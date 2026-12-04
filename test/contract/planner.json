@@ -151,6 +151,39 @@
     "requestId": "req-3",
     "state": "dispatched"
   },
+  "PlannerList": {
+    "projectRoot": "/home/u/src/marshal",
+    "work": [
+      {
+        "kind": "planner",
+        "id": "p-1",
+        "projectRoot": "/home/u/src/marshal",
+        "state": "active",
+        "live": true,
+        "updatedAt": "2026-11-17T04:00:00Z"
+      },
+      {
+        "kind": "run",
+        "id": "a-1",
+        "projectRoot": "/home/u/src/marshal",
+        "state": "implement",
+        "live": true,
+        "title": "Fix the login bug",
+        "updatedAt": "2026-11-17T03:58:00Z"
+      }
+    ],
+    "nextCursor": "MTc2MzM1NDQwMDAwMHxwbGFubmVyfHAteg"
+  },
+  "PlannerSummary": {
+    "kind": "run",
+    "id": "a-1",
+    "projectRoot": "/home/u/src/marshal",
+    "state": "implement",
+    "live": true,
+    "title": "Fix the login bug",
+    "updatedAt": "2026-11-17T03:58:00Z"
+  },
+  "PlannerWorkKind": "run",
   "PlannerView": {
     "backendId": "b-1",
     "capabilities": {

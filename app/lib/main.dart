@@ -34,7 +34,7 @@ import 'src/model/notifications_model.dart';
 import 'src/model/new_project_model.dart';
 import 'src/model/new_work_model.dart';
 import 'src/model/per_host.dart';
-import 'src/model/place_host.dart' show placeHost;
+import 'src/model/place_host.dart' show placeHost, readOwner;
 import 'src/model/planning_model.dart';
 import 'src/model/project_model.dart';
 import 'src/model/pulls_model.dart';
@@ -421,6 +421,14 @@ Future<void> main() async {
               .firstWhere((owner) => owner.name == host)
               .client
               .sessionRoster(agentID),
+          // A typed link (plan 3.1): a planner or a plan run, named by its id
+          // alone, which no fleet list carries. The read and its four answers
+          // live in the model, so the screen and the tests share one
+          // implementation of "found, missing, refused, or no answer".
+          ownerFor: (host, place) => readOwner(
+            hosts.hosts.firstWhere((owner) => owner.name == host).client,
+            place,
+          ),
           // The project page (F6 decision 12): its settings are one document
           // read with the ETag that names it, so a save that names a tag the
           // bridge no longer holds is refused rather than overwriting a change

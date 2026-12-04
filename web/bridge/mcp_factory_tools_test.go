@@ -276,6 +276,7 @@ func TestMCPFactoryToolsListedWithSchemas(t *testing.T) {
 		factoryToolList:            {"projectId"},
 		factoryToolGet:             {"projectId", "itemId"},
 		factoryToolCreateDraft:     {"projectId", "requestId", "title", "plan", "spec", "config"},
+		factoryToolSubmitPlans:     {"projectId", "requestId", "title", "plans"},
 		factoryToolUpdateDraft:     {"projectId", "itemId", "requestId", "expectedVersion", "title", "plan", "spec", "config"},
 		factoryToolApproveAndQueue: {"projectId", "itemId", "requestId", "expectedVersion", "authority"},
 		factoryToolAnswerQuestion:  {"projectId", "itemId", "requestId", "expectedVersion", "decisionId", "answer", "authority"},
@@ -1400,4 +1401,1421 @@ func TestMCPRevisionRoutineAuthorizationPolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// withEdges states a draft's queue edges on a create or update argument object.
+// A nil list leaves the argument out, which is how a caller that names no edge
+// of that kind sends it.
+func withEdges(args map[string]any, needs, notAlongside []string) map[string]any {
+	if needs != nil {
+		args["needs"] = needs
+	}
+	if notAlongside != nil {
+		args["notAlongside"] = notAlongside
+	}
+	return args
+}
+
+// edgeNeedStates reads the get view's needs back as id → state.
+func edgeNeedStates(t *testing.T, got map[string]any) map[string]string {
+	t.Helper()
+	raw, ok := got["needs"].([]any)
+	if !ok {
+		return nil
+	}
+	states := make(map[string]string, len(raw))
+	for _, entry := range raw {
+		need, _ := entry.(map[string]any)
+		id, _ := need["itemId"].(string)
+		state, _ := need["state"].(string)
+		if id == "" || state == "" {
+			t.Fatalf("a projected need has no id or no state: %v", entry)
+		}
+		states[id] = state
+	}
+	return states
+}
+
+// seedNeedState stores the state a need's rules read, and the state of its
+// delivery pull request when prState is set. It is the fixture's own write, not
+// a tool call: the states a need can be in are the scheduler's to produce.
+func (f *mcpFactoryToolFixture) seedNeedState(t *testing.T, itemID, state, prState string) {
+	t.Helper()
+	item, err := f.store.Get(itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Update(itemID, "seed-need-"+itemID+"-"+state+"-"+prState, item.Version,
+		json.RawMessage(`{"seed":"need-state"}`), func(dst *FactoryItem) error {
+			dst.State = state
+			dst.PRs = nil
+			if prState != "" {
+				dst.PRs = []FactoryPR{{Number: 1, NodeID: "node-" + dst.ID, HeadRef: dst.Branch, BaseRef: "main", State: prState}}
+			}
+			return nil
+		}, time.Now().UTC()); err != nil {
+		t.Fatalf("seed %s as %s/%s: %v", itemID, state, prState, err)
+	}
+}
+
+// TestMCPFactoryDraftCarriesEdges proves a client that may create and edit
+// drafts can give them needs and not-alongside edges, that the store keeps what
+// it was sent, and that the read view reports each need with its state.
+func TestMCPFactoryDraftCarriesEdges(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+
+	base := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("edges-base"))
+	baseID := base["itemId"].(string)
+	other := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("edges-other"))
+	otherID := other["itemId"].(string)
+
+	created := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft,
+		withEdges(f.proposal("edges-dependent"), []string{baseID}, []string{otherID}))
+	dependentID := created["itemId"].(string)
+
+	// The store holds the edges the draft named, on the item the scheduler
+	// reads and on the draft it was made from.
+	stored, err := f.store.Get(dependentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Needs) != 1 || stored.Needs[0] != baseID {
+		t.Fatalf("journalled needs = %v, want [%s]", stored.Needs, baseID)
+	}
+	if len(stored.NotAlongside) != 1 || stored.NotAlongside[0] != otherID {
+		t.Fatalf("journalled notAlongside = %v, want [%s]", stored.NotAlongside, otherID)
+	}
+	if len(stored.Draft.Needs) != 1 || stored.Draft.Needs[0] != baseID {
+		t.Fatalf("the draft's needs = %v, want [%s]", stored.Draft.Needs, baseID)
+	}
+
+	// A duplicated list is one statement of the edges, and the journal keeps
+	// it as one: sorted and without repetitions.
+	duplicated := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft,
+		withEdges(f.proposal("edges-duplicated"), []string{otherID, baseID, otherID}, nil))
+	normalized, err := f.store.Get(duplicated["itemId"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(normalized.Needs) != 2 || !factorySameEdges(normalized.Needs, []string{baseID, otherID}) {
+		t.Fatalf("duplicated needs were not normalized: %v", normalized.Needs)
+	}
+
+	// The read view shows the edges, with each need's state derived from the
+	// item it names: the need is still a draft, so the dependent waits.
+	got := factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": dependentID})
+	if states := edgeNeedStates(t, got); states[baseID] != "waiting" {
+		t.Fatalf("needs = %v, want %s waiting", states, baseID)
+	}
+	if notAlongside, _ := got["notAlongside"].([]any); len(notAlongside) != 1 || notAlongside[0] != otherID {
+		t.Fatalf("get returned notAlongside %v, want [%s]", got["notAlongside"], otherID)
+	}
+
+	// An edit states the draft's edges too: the need moves to the other item
+	// and the not-alongside edge is dropped with the rest of the old content.
+	updated := factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft,
+		withEdges(f.update(dependentID, "edges-update", 1, "Revised"), []string{otherID}, nil))
+	if updated["version"].(float64) != 2 {
+		t.Fatalf("update returned %v", updated)
+	}
+	edited, err := f.store.Get(dependentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(edited.Needs) != 1 || edited.Needs[0] != otherID {
+		t.Fatalf("edited needs = %v, want [%s]", edited.Needs, otherID)
+	}
+	if len(edited.NotAlongside) != 0 {
+		t.Fatalf("the dropped not-alongside edge survived: %v", edited.NotAlongside)
+	}
+	got = factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": dependentID})
+	if states := edgeNeedStates(t, got); len(states) != 1 || states[otherID] != "waiting" {
+		t.Fatalf("needs after the edit = %v, want only %s waiting", states, otherID)
+	}
+	if _, ok := got["notAlongside"]; ok {
+		t.Fatalf("an item with no not-alongside edges carries the field: %v", got["notAlongside"])
+	}
+}
+
+// TestMCPFactoryDraftRefusesACycle proves an edge set the store cannot carry is
+// refused as a rejected argument — invalid_input, naming no item — and that
+// nothing is written behind the refusal.
+func TestMCPFactoryDraftRefusesACycle(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+
+	first := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("cycle-first"))
+	firstID := first["itemId"].(string)
+	second := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft,
+		withEdges(f.proposal("cycle-second"), []string{firstID}, nil))
+	secondID := second["itemId"].(string)
+
+	// second needs first, so first may not need second: that would close a
+	// cycle among needs.
+	reply, value := runFactoryTool(t, f.srv, f.token, factoryToolUpdateDraft,
+		withEdges(f.update(firstID, "cycle-update", 1, "First"), []string{secondID}, nil))
+	if !reply.IsError {
+		t.Fatalf("a cycle was accepted: %v", value)
+	}
+	if code, _ := value["code"].(string); code != factoryCodeInvalidInput {
+		t.Fatalf("a refused cycle = %q, want %q", code, factoryCodeInvalidInput)
+	}
+	if message, _ := value["message"].(string); message != "invalid request" {
+		t.Fatalf("a refused cycle answered %q, want the fixed rejection text", message)
+	}
+	if text := reply.Content[0].Text; strings.Contains(text, firstID) || strings.Contains(text, secondID) {
+		t.Fatalf("a refused edge names an item: %s", text)
+	}
+	refused, err := f.store.Get(firstID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refused.Needs) != 0 || refused.Version != 1 {
+		t.Fatalf("the refused edit was written anyway: needs %v, version %d", refused.Needs, refused.Version)
+	}
+
+	// An edge naming an item this journal does not hold is refused the same
+	// way, and no item is created.
+	unknown := withEdges(f.proposal("cycle-unknown"), []string{"not-an-item"}, nil)
+	if code := factoryToolErrorCode(t, f.srv, f.token, factoryToolCreateDraft, unknown); code != factoryCodeInvalidInput {
+		t.Fatalf("a create naming an unknown need = %q, want %q", code, factoryCodeInvalidInput)
+	}
+	if n := len(f.api.List()); n != 2 {
+		t.Fatalf("the refused create wrote an item: %d items", n)
+	}
+
+	// A draft that names no edge is unaffected: the same replacement succeeds,
+	// because the refusal above wrote nothing.
+	if plain := factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft, f.update(firstID, "cycle-plain", 1, "First")); plain["version"].(float64) != 2 {
+		t.Fatalf("an edit with no edges returned %v", plain)
+	}
+}
+
+// TestMCPFactoryGetShowsNeeds proves the read view reports each need's id with
+// the state derived from the item it names, and only for items that have
+// edges.
+func TestMCPFactoryGetShowsNeeds(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+
+	ready := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("needs-ready"))
+	readyID := ready["itemId"].(string)
+	stopped := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("needs-stopped"))
+	stoppedID := stopped["itemId"].(string)
+	merged := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("needs-merged"))
+	mergedID := merged["itemId"].(string)
+
+	// An item with no edges reports neither field: an item created before
+	// edges existed reads exactly as it always did.
+	plain := factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": readyID})
+	if _, ok := plain["needs"]; ok {
+		t.Fatalf("an item with no needs carries the field: %v", plain["needs"])
+	}
+	if _, ok := plain["notAlongside"]; ok {
+		t.Fatalf("an item with no not-alongside edges carries the field: %v", plain["notAlongside"])
+	}
+
+	dependent := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft,
+		withEdges(f.proposal("needs-dependent"), []string{readyID, stoppedID, mergedID}, nil))
+	dependentID := dependent["itemId"].(string)
+
+	// Every need is a draft, so the dependent waits on all of them.
+	got := factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": dependentID})
+	for id, state := range edgeNeedStates(t, got) {
+		if state != "waiting" {
+			t.Fatalf("need %s reported %q while it is a draft", id, state)
+		}
+	}
+	if states := edgeNeedStates(t, got); len(states) != 3 {
+		t.Fatalf("get reported %d needs, want the three it was given", len(states))
+	}
+
+	// Each need's state is derived from the item it names, never copied onto
+	// the dependent: ready starts it, a merge satisfies it, and a stopped item
+	// fails it.
+	f.seedNeedState(t, readyID, "ready", "open")
+	f.seedNeedState(t, stoppedID, "stopped", "")
+	f.seedNeedState(t, mergedID, "closed", "merged")
+	got = factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": dependentID})
+	states := edgeNeedStates(t, got)
+	if states[readyID] != "ready" || states[stoppedID] != "failed" || states[mergedID] != "merged" {
+		t.Fatalf("needs = %v, want %s ready, %s failed and %s merged", states, readyID, stoppedID, mergedID)
+	}
+
+	// A need whose item closed without its delivery pull request merging is
+	// failed too.
+	f.seedNeedState(t, mergedID, "closed", "closed")
+	got = factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": dependentID})
+	if state := edgeNeedStates(t, got)[mergedID]; state != "failed" {
+		t.Fatalf("a need closed without a merged delivery pull request reported %q", state)
+	}
+}
+
+// submitArgs is a factory_submit_plans argument object for this fixture's
+// project: one call's plans, in the order they run, and the feature they belong
+// to.
+func (f *mcpFactoryToolFixture) submitArgs(requestID string, plans ...map[string]any) map[string]any {
+	return map[string]any{
+		"projectId": f.projectID, "requestId": requestID,
+		"title": "The feature", "plans": plans,
+	}
+}
+
+// submitConfig is the configuration a submitted plan starts from: the fixture's
+// own valid proposal config, which a plan may state itself or inherit from the
+// call's defaults.
+func (f *mcpFactoryToolFixture) submitConfig() map[string]any {
+	return f.proposal("submit-config")["config"].(map[string]any)
+}
+
+// submittedPlan is one plan of a submission, with the fixture's plan and spec
+// and whatever the plan adds: its config, its edges, the entry it starts.
+func (f *mcpFactoryToolFixture) submittedPlan(key string, extra map[string]any) map[string]any {
+	plan := map[string]any{
+		"key": key, "title": "Add " + key,
+		"plan": "implement " + key, "spec": "the specification for " + key,
+	}
+	for name, value := range extra {
+		plan[name] = value
+	}
+	return plan
+}
+
+// submittedPlans reads the plans a submission answered with, in list order.
+func submittedPlans(t *testing.T, value map[string]any) []map[string]any {
+	t.Helper()
+	raw, ok := value["plans"].([]any)
+	if !ok {
+		t.Fatalf("the submission answered no plans: %v", value)
+	}
+	out := make([]map[string]any, 0, len(raw))
+	for _, plan := range raw {
+		entry, ok := plan.(map[string]any)
+		if !ok {
+			t.Fatalf("a submitted plan is not an object: %v", plan)
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// TestMCPFactorySubmitPlansCreatesTheSet: one call writes every plan as a draft,
+// in the order the call gives, with its key edges resolved to the items the
+// earlier plans became and one submission identity on all of them.
+func TestMCPFactorySubmitPlansCreatesTheSet(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	config := f.submitConfig()
+
+	result := factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, f.submitArgs("feature-set",
+		f.submittedPlan("api", map[string]any{"config": config}),
+		f.submittedPlan("ui", map[string]any{"config": config, "needs": []string{"key:api"}}),
+		f.submittedPlan("docs", map[string]any{"config": config, "notAlongside": []string{"key:ui"}}),
+	))
+	if result["projectId"] != f.projectID {
+		t.Fatalf("the submission answered project %v, want %s", result["projectId"], f.projectID)
+	}
+	submissionID, _ := result["submissionId"].(string)
+	if submissionID == "" {
+		t.Fatalf("the submission carries no id: %v", result)
+	}
+
+	keys := []string{"api", "ui", "docs"}
+	plans := submittedPlans(t, result)
+	if len(plans) != len(keys) {
+		t.Fatalf("the submission answered %d plans, want %d", len(plans), len(keys))
+	}
+	ids := map[string]string{}
+	for at, plan := range plans {
+		if plan["key"] != keys[at] {
+			t.Fatalf("plan %d is %v, want %q", at, plan["key"], keys[at])
+		}
+		id, _ := plan["itemId"].(string)
+		if id == "" {
+			t.Fatalf("plan %q answered no item: %v", keys[at], plan)
+		}
+		ids[keys[at]] = id
+		if plan["state"] != "draft" || plan["version"] != float64(1) {
+			t.Fatalf("plan %q answered %v, want a draft at version 1", keys[at], plan)
+		}
+		if _, refused := plan["refused"]; refused {
+			t.Fatalf("an unapproved plan reports a refusal: %v", plan)
+		}
+		if link, _ := plan["link"].(string); !strings.Contains(link, "/#factory/"+id) {
+			t.Fatalf("plan %q answered link %q, want one naming %s", keys[at], link, id)
+		}
+	}
+
+	// The journal holds the drafts the answer named, in the call's order, with
+	// one submission identity and the calling client's provenance.
+	for at, key := range keys {
+		item, err := f.store.Get(ids[key])
+		if err != nil {
+			t.Fatalf("read the draft of plan %q: %v", key, err)
+		}
+		if item.State != "draft" || item.Version != 1 {
+			t.Fatalf("plan %q was stored as %s at version %d", key, item.State, item.Version)
+		}
+		ref := item.Submission
+		if ref == nil || ref.ID != submissionID || ref.Title != "The feature" || ref.Position != at+1 || ref.Size != len(keys) {
+			t.Fatalf("plan %q carries submission %+v, want %s at position %d of %d", key, ref, submissionID, at+1, len(keys))
+		}
+		if len(item.History) == 0 || item.History[0].Provenance == nil {
+			t.Fatalf("plan %q carries no provenance: %+v", key, item.History)
+		}
+		if p := item.History[0].Provenance; p.ClientID != f.clientID || p.ProjectID != f.projectID ||
+			p.Action != factoryCapabilityCreateDraft || p.RequestID != "feature-set" {
+			t.Fatalf("plan %q was journalled under %+v", key, p)
+		}
+	}
+
+	// A need written as a key is the id of the plan it names, and so is a
+	// not-alongside edge; nothing is left holding a key.
+	ui, err := f.store.Get(ids["ui"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ui.Needs) != 1 || ui.Needs[0] != ids["api"] {
+		t.Fatalf("plan ui needs %v, want [%s]", ui.Needs, ids["api"])
+	}
+	docs, err := f.store.Get(ids["docs"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(docs.NotAlongside) != 1 || docs.NotAlongside[0] != ids["ui"] {
+		t.Fatalf("plan docs is not-alongside %v, want [%s]", docs.NotAlongside, ids["ui"])
+	}
+	if n := len(f.api.List()); n != len(keys) {
+		t.Fatalf("the call wrote %d items, want %d", n, len(keys))
+	}
+}
+
+// TestMCPFactorySubmitPlansAppliesDefaults: a plan's configuration is the
+// call's defaults with the plan's own config laid over them field by field, so
+// a plan that states only what it changes inherits the rest.
+func TestMCPFactorySubmitPlansAppliesDefaults(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+
+	args := f.submitArgs("feature-defaults",
+		f.submittedPlan("inherits", nil),
+		f.submittedPlan("overrides", map[string]any{"config": map[string]any{
+			"targetBranch": "release", "maxRounds": 3,
+		}}),
+	)
+	args["defaults"] = f.submitConfig()
+	plans := submittedPlans(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args))
+	if len(plans) != 2 {
+		t.Fatalf("the submission answered %d plans, want 2", len(plans))
+	}
+
+	inherits, err := f.store.Get(plans[0]["itemId"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := inherits.Draft.Config; c.RepoID != "repo-1" || c.TargetBranch != "main" || !c.Native || len(c.ImplementerRouting) == 0 {
+		t.Fatalf("a plan that states no config inherited %+v, want the call's defaults", c)
+	}
+
+	overrides, err := f.store.Get(plans[1]["itemId"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := overrides.Draft.Config; c.TargetBranch != "release" || c.MaxRounds != 3 {
+		t.Fatalf("the plan's own config was not laid over the defaults: %+v", c)
+	}
+	if c := overrides.Draft.Config; c.RepoID != "repo-1" || !c.Native || len(c.ReviewerRouting) == 0 {
+		t.Fatalf("a plan that states two fields lost the defaults it did not name: %+v", c)
+	}
+}
+
+// TestMCPFactorySubmitPlansNeedsCreateDraftOnEveryRepository: createDraft is
+// authorized on every repository the plans name before anything is written, so
+// one plan in a repository the principal may not create in refuses the call
+// whole — as a denial, naming nothing.
+func TestMCPFactorySubmitPlansNeedsCreateDraftOnEveryRepository(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	if err := f.fleet.ws.PutRepo(Repo{
+		ID: "repo-2", URL: "https://example.invalid/other.git", Branch: "main",
+		OwnerID: DefaultOwnerID, Forge: "github", CredRef: "test-pat",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	client, ok := f.fleet.ws.Client(f.clientID)
+	if !ok {
+		t.Fatal("the fixture client is missing")
+	}
+	client.AllowedRepos = []string{"repo-1", "repo-2"}
+	if err := f.fleet.ws.PutClient(client); err != nil {
+		t.Fatal(err)
+	}
+	second := f.submitConfig()
+	second["repoId"] = "repo-2"
+	plans := []map[string]any{
+		f.submittedPlan("api", map[string]any{"config": f.submitConfig()}),
+		f.submittedPlan("web", map[string]any{"config": second}),
+	}
+
+	// Both repositories are covered: the set is written across them.
+	written := submittedPlans(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, f.submitArgs("feature-two-repos", plans...)))
+	if len(written) != 2 {
+		t.Fatalf("the submission answered %d plans, want 2", len(written))
+	}
+	web, err := f.store.Get(written[1]["itemId"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if web.RepoID != "repo-2" {
+		t.Fatalf("plan web was stored against %q, want repo-2", web.RepoID)
+	}
+
+	// A repository outside the client's allowlist refuses the whole call: the
+	// plan in repo-1 before it is not written either.
+	client.AllowedRepos = []string{"repo-1"}
+	if err := f.fleet.ws.PutClient(client); err != nil {
+		t.Fatal(err)
+	}
+	if code := factoryToolErrorCode(t, f.srv, f.token, factoryToolSubmitPlans, f.submitArgs("feature-two-repos-2", plans...)); code != factoryCodeNotFound {
+		t.Fatalf("a submission naming a repository outside the allowlist = %q, want %q", code, factoryCodeNotFound)
+	}
+	if n := len(f.api.List()); n != 2 {
+		t.Fatalf("the refused submission wrote %d items, want none", n-2)
+	}
+
+	// A grant that does not carry createDraft refuses it too, and the failure
+	// names neither a plan nor a repository.
+	_, reader := testAddClient(t, f.srv, MCPClient{ID: "c2", Name: "reader", FactoryGrants: []MCPFactoryProjectGrant{
+		{ProjectID: f.projectID, Read: true},
+	}})
+	reply, value := runFactoryTool(t, f.srv, reader, factoryToolSubmitPlans, f.submitArgs("feature-two-repos-3", plans...))
+	if !reply.IsError {
+		t.Fatalf("a client without createDraft submitted: %v", value)
+	}
+	if code, _ := value["code"].(string); code != factoryCodeNotFound {
+		t.Fatalf("a denied submission = %q, want %q", code, factoryCodeNotFound)
+	}
+	if text := reply.Content[0].Text; strings.Contains(text, "repo-2") || strings.Contains(text, "repo-1") {
+		t.Fatalf("a denied submission names a repository: %s", text)
+	}
+	if n := len(f.api.List()); n != 2 {
+		t.Fatalf("the denied submission wrote %d items, want none", n-2)
+	}
+}
+
+// TestMCPFactorySubmitPlansRepeatIsIdempotent: the same call made twice names
+// one submission and answers the drafts the first attempt wrote, so a client
+// that lost the response does not make a second set.
+func TestMCPFactorySubmitPlansRepeatIsIdempotent(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	config := f.submitConfig()
+	args := f.submitArgs("feature-repeat",
+		f.submittedPlan("api", map[string]any{"config": config}),
+		f.submittedPlan("ui", map[string]any{"config": config, "needs": []string{"key:api"}}),
+	)
+
+	first := factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args)
+	again := factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args)
+	if again["submissionId"] != first["submissionId"] {
+		t.Fatalf("a repeat named submission %v, want %v", again["submissionId"], first["submissionId"])
+	}
+	wrote, repeated := submittedPlans(t, first), submittedPlans(t, again)
+	if len(wrote) != len(repeated) {
+		t.Fatalf("the repeat answered %d plans, want %d", len(repeated), len(wrote))
+	}
+	for at := range wrote {
+		if repeated[at]["itemId"] != wrote[at]["itemId"] {
+			t.Fatalf("plan %v was written again as %v", wrote[at]["itemId"], repeated[at]["itemId"])
+		}
+		if repeated[at]["version"] != wrote[at]["version"] || repeated[at]["state"] != "draft" {
+			t.Fatalf("the repeat answered %v, want the draft %v", repeated[at], wrote[at])
+		}
+	}
+	if n := len(f.api.List()); n != 2 {
+		t.Fatalf("the repeat left %d items, want the two the first call wrote", n)
+	}
+}
+
+// TestMCPFactorySubmitPlansStartsItsBacklogEntries: a submitted plan that names
+// a backlog entry starts it with the item the plan became, in the same call.
+func TestMCPFactorySubmitPlansStartsItsBacklogEntries(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, backlogGrant())
+
+	added := factoryToolOK(t, f.srv, f.token, factoryToolBacklogAdd, backlogAddBody(f.projectID, "submit-start-1", "Ship it"))
+	entryID := backlogEntryID(t, added)
+	plans := submittedPlans(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, f.submitArgs("feature-start",
+		f.submittedPlan("api", map[string]any{"config": f.submitConfig(), "backlogEntryId": entryID}),
+	)))
+	item, err := f.store.Get(plans[0]["itemId"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.BacklogEntryID != entryID {
+		t.Fatalf("the draft carries entry %q, want %q", item.BacklogEntryID, entryID)
+	}
+	entry, err := f.fleet.backlogStore().Get(entryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.State != backlogStarted || entry.Started == nil || entry.Started.ItemID != item.ID {
+		t.Fatalf("the entry is %q with start %+v, want it started by %s", entry.State, entry.Started, item.ID)
+	}
+}
+
+// TestMCPFactorySubmitPlansRefusesTwoPlansOnOneEntry: one backlog entry becomes
+// one plan, so a call whose plans both start it is refused before anything is
+// written, naming the plan that repeats it — rather than writing the whole
+// submission and failing the second start.
+func TestMCPFactorySubmitPlansRefusesTwoPlansOnOneEntry(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, backlogGrant())
+
+	added := factoryToolOK(t, f.srv, f.token, factoryToolBacklogAdd, backlogAddBody(f.projectID, "submit-dup-1", "Ship it"))
+	entryID := backlogEntryID(t, added)
+	config := f.submitConfig()
+	before := len(f.api.List())
+
+	reply, value := runFactoryTool(t, f.srv, f.token, factoryToolSubmitPlans, f.submitArgs("feature-dup",
+		f.submittedPlan("api", map[string]any{"config": config, "backlogEntryId": entryID}),
+		f.submittedPlan("ui", map[string]any{"config": config, "backlogEntryId": entryID}),
+	))
+	if !reply.IsError {
+		t.Fatalf("two plans starting one entry were accepted: %v", value)
+	}
+	if code, _ := value["code"].(string); code != factoryCodeInvalidInput {
+		t.Fatalf("the refusal answered %q, want %q: %v", code, factoryCodeInvalidInput, value)
+	}
+	if message, _ := value["message"].(string); !strings.Contains(message, `"ui"`) {
+		t.Fatalf("the refusal does not name the plan that repeats the entry: %v", value)
+	}
+	// Nothing was written, and the entry is still open.
+	if after := len(f.api.List()); after != before {
+		t.Fatalf("a refused submission wrote %d items, want the %d it started with", after, before)
+	}
+	entry, err := f.fleet.backlogStore().Get(entryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.State != backlogOpen || entry.Started != nil {
+		t.Fatalf("the entry is %q with start %+v, want it untouched and open", entry.State, entry.Started)
+	}
+}
+
+// TestMCPFactorySubmitPlansApprovesInOrder: a submission that asks to approve is
+// approved in the order its list gives, after every draft is written, so the
+// items are queued in that order — and take their ranks in it — under the
+// authority the call asserted and the request id derived from the call's own.
+func TestMCPFactorySubmitPlansApprovesInOrder(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	config := f.submitConfig()
+	args := f.submitArgs("feature-approve-order",
+		f.submittedPlan("api", map[string]any{"config": config}),
+		f.submittedPlan("ui", map[string]any{"config": config, "needs": []string{"key:api"}}),
+		f.submittedPlan("docs", map[string]any{"config": config, "needs": []string{"key:ui"}}),
+	)
+	args["approve"] = map[string]any{"authority": factoryAuthorityUserDirected}
+
+	result := factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args)
+	if id, _ := result["submissionId"].(string); id == "" {
+		t.Fatalf("the submission carries no id: %v", result)
+	}
+	keys := []string{"api", "ui", "docs"}
+	plans := submittedPlans(t, result)
+	if len(plans) != len(keys) {
+		t.Fatalf("the submission answered %d plans, want %d", len(plans), len(keys))
+	}
+	ids := make([]string, len(keys))
+	for at, plan := range plans {
+		if plan["key"] != keys[at] {
+			t.Fatalf("plan %d is %v, want %q", at, plan["key"], keys[at])
+		}
+		if plan["state"] != "approved" || plan["version"] != float64(2) {
+			t.Fatalf("plan %q answered %v, want an approved item at version 2", keys[at], plan)
+		}
+		if _, refused := plan["refused"]; refused {
+			t.Fatalf("an approved plan reports a refusal: %v", plan)
+		}
+		ids[at] = plan["itemId"].(string)
+	}
+
+	// Every item is queued, one approval each, and the ranks follow the list.
+	previous := ""
+	for at, key := range keys {
+		item, err := f.store.Get(ids[at])
+		if err != nil {
+			t.Fatalf("read the item of plan %q: %v", key, err)
+		}
+		if item.State != "queued" || len(item.Approvals) != 1 || item.Version != 2 {
+			t.Fatalf("plan %q was left as %s at version %d with %d approvals", key, item.State, item.Version, len(item.Approvals))
+		}
+		if item.Approvals[0].Plan != "implement "+key {
+			t.Fatalf("plan %q queued %q, want its own draft", key, item.Approvals[0].Plan)
+		}
+		if item.Rank == "" || (previous != "" && !(previous < item.Rank)) {
+			t.Fatalf("plan %q holds rank %q, which does not follow %q", key, item.Rank, previous)
+		}
+		previous = item.Rank
+		last := item.History[len(item.History)-1]
+		if last.Kind != "approve" || last.Provenance == nil {
+			t.Fatalf("plan %q's approval entry is %+v", key, last)
+		}
+		want := FactoryProvenance{
+			ClientID: f.clientID, ProjectID: f.projectID,
+			Action:    factoryCapabilityApproveAndQueue,
+			RequestID: "feature-approve-order:" + key + ":approve",
+			Authority: factoryAuthorityUserDirected,
+		}
+		if *last.Provenance != want {
+			t.Fatalf("plan %q's approval provenance = %+v, want %+v", key, *last.Provenance, want)
+		}
+	}
+}
+
+// TestMCPFactorySubmitPlansRefusesApprovalWithoutTheCapability: a client whose
+// grant does not carry approveAndQueue is refused whole, and the plans it sent
+// are not written at all — an approval it cannot give is not a set it may make.
+func TestMCPFactorySubmitPlansRefusesApprovalWithoutTheCapability(t *testing.T) {
+	grant := fullGrant()
+	grant.ApproveAndQueue = false
+	grant.ApprovalAuthority = factoryAuthorityNone
+	f := newMCPFactoryToolFixture(t, grant)
+	args := f.submitArgs("feature-approve-denied",
+		f.submittedPlan("api", map[string]any{"config": f.submitConfig()}))
+	args["approve"] = map[string]any{"authority": factoryAuthorityUserDirected}
+
+	reply, value := runFactoryTool(t, f.srv, f.token, factoryToolSubmitPlans, args)
+	if !reply.IsError {
+		t.Fatalf("a submission asking to approve was accepted: %v", value)
+	}
+	if code, _ := value["code"].(string); code != factoryCodeNotFound {
+		t.Fatalf("an approval this grant cannot give = %q, want %q", code, factoryCodeNotFound)
+	}
+	if n := len(f.api.List()); n != 0 {
+		t.Fatalf("the refused call wrote %d items, want none", n)
+	}
+}
+
+// TestMCPFactorySubmitPlansRefusesAMismatchedAuthority: the authority a
+// submission asks to approve under has to be the one stored for the client, in
+// every repository its plans name, so a claim that differs is a denial before
+// anything is written.
+func TestMCPFactorySubmitPlansRefusesAMismatchedAuthority(t *testing.T) {
+	for _, configured := range []string{factoryAuthorityUserDirected, factoryAuthorityStanding} {
+		t.Run(configured, func(t *testing.T) {
+			grant := fullGrant()
+			grant.ApprovalAuthority = configured
+			f := newMCPFactoryToolFixture(t, grant)
+			claimed := factoryAuthorityStanding
+			if configured == factoryAuthorityStanding {
+				claimed = factoryAuthorityUserDirected
+			}
+			args := f.submitArgs("feature-approve-mismatch",
+				f.submittedPlan("api", map[string]any{"config": f.submitConfig()}))
+			args["approve"] = map[string]any{"authority": claimed}
+
+			reply, value := runFactoryTool(t, f.srv, f.token, factoryToolSubmitPlans, args)
+			if !reply.IsError {
+				t.Fatalf("a submission claiming %q against a %q grant was accepted: %v", claimed, configured, value)
+			}
+			if code, _ := value["code"].(string); code != factoryCodeDenied {
+				t.Fatalf("a mismatched authority = %q, want %q", code, factoryCodeDenied)
+			}
+			if n := len(f.api.List()); n != 0 {
+				t.Fatalf("the refused call wrote %d items, want none", n)
+			}
+		})
+	}
+}
+
+// TestMCPFactorySubmitPlansStopsAtARefusedApprovalAndResumes: an approval that
+// is refused part way through the list stops there — the drafts before it stay
+// approved, the refused plan and the ones after it stay drafts, and a repeat of
+// the same call approves the rest without approving anything twice.
+func TestMCPFactorySubmitPlansStopsAtARefusedApprovalAndResumes(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	config := f.submitConfig()
+	// A draft that acknowledges no CI is a draft the approval refuses, so it can
+	// be written and cannot be queued: the one refusal a submission can meet.
+	unacknowledged := f.submitConfig()
+	delete(unacknowledged, "noRequiredCiAcknowledged")
+	args := f.submitArgs("feature-approve-stop",
+		f.submittedPlan("api", map[string]any{"config": config}),
+		f.submittedPlan("ui", map[string]any{"config": unacknowledged}),
+		f.submittedPlan("docs", map[string]any{"config": config}),
+	)
+	args["approve"] = map[string]any{"authority": factoryAuthorityUserDirected}
+
+	plans := submittedPlans(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args))
+	if len(plans) != 3 {
+		t.Fatalf("the submission answered %d plans, want 3", len(plans))
+	}
+	if plans[0]["state"] != "approved" {
+		t.Fatalf("the plan before the refusal is %v, want approved", plans[0])
+	}
+	if plans[1]["state"] != "draft" || plans[1]["refused"] != "configuration unsupported" {
+		t.Fatalf("the refused plan answered %v, want a draft naming its refusal", plans[1])
+	}
+	if plans[2]["state"] != "draft" {
+		t.Fatalf("the plan after the refusal is %v, want the draft it was written as", plans[2])
+	}
+	refusedID, docsID := plans[1]["itemId"].(string), plans[2]["itemId"].(string)
+	item, err := f.store.Get(refusedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.State != "draft" || len(item.Approvals) != 0 || len(item.History) != 1 {
+		t.Fatalf("a refused approval left %s at version %d with %d approvals and %d entries", item.State, item.Version, len(item.Approvals), len(item.History))
+	}
+	if after, err := f.store.Get(docsID); err != nil || after.State != "draft" {
+		t.Fatalf("the plan after the refusal is %v, %v; want a draft", after.State, err)
+	}
+
+	// The draft is fixed the way a person would fix it, and the same call made
+	// again approves the rest: the plan already approved is skipped.
+	factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft, f.update(refusedID, "fix-ui", 1, "Add ui"))
+	resumed := submittedPlans(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args))
+	for at, plan := range resumed {
+		if plan["state"] != "approved" {
+			t.Fatalf("the repeat left plan %d as %v, want it approved", at, plan)
+		}
+		if _, refused := plan["refused"]; refused {
+			t.Fatalf("the repeat reports a refusal on plan %d: %v", at, plan)
+		}
+	}
+	first, err := f.store.Get(plans[0]["itemId"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.store.Get(refusedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := f.store.Get(docsID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Approvals) != 1 {
+		t.Fatalf("the repeat approved the first plan %d times, want one", len(first.Approvals))
+	}
+	if second.State != "queued" || third.State != "queued" {
+		t.Fatalf("the repeat left the refused plan %s and the last %s, want both queued", second.State, third.State)
+	}
+	if !(first.Rank < second.Rank && second.Rank < third.Rank) {
+		t.Fatalf("the ranks %q, %q, %q do not follow the list", first.Rank, second.Rank, third.Rank)
+	}
+	if n := len(f.api.List()); n != 3 {
+		t.Fatalf("the call wrote %d items in total, want the three plans once", n)
+	}
+}
+
+// builtinSubmitArgs is a factory_submit_plans argument object for the built-in
+// fixture: the plan configuration names no project root, which the tool refuses
+// from any caller.
+func builtinSubmitArgs(fx *marshalUserDirectionFixture, requestID, authority string, keys ...string) map[string]any {
+	plans := make([]map[string]any, 0, len(keys))
+	for _, key := range keys {
+		plans = append(plans, map[string]any{
+			"key": key, "title": "Add " + key,
+			"plan": "implement " + key, "spec": "the specification for " + key,
+			"config": map[string]any{
+				"repoId":                   "repo-1",
+				"targetBranch":             "main",
+				"native":                   true,
+				"implementerRouting":       json.RawMessage(`{"profile":"chosen"}`),
+				"reviewerRouting":          json.RawMessage(`{"profile":"chosen"}`),
+				"noRequiredCiAcknowledged": true,
+			},
+		})
+	}
+	args := map[string]any{"projectId": fx.projectID, "requestId": requestID, "title": "The feature", "plans": plans}
+	if authority != "" {
+		args["approve"] = map[string]any{"authority": authority}
+	}
+	return args
+}
+
+// enrollBuiltin makes the fixture's session a live enrollment on this bridge,
+// the way the control plane's trusted session association does. The built-in
+// submit path resolves its verified binding from that record, never from a tool
+// argument, so a submission from a session without one has no authority at all.
+func enrollBuiltin(t *testing.T, fx *marshalUserDirectionFixture) {
+	t.Helper()
+	fx.srv.SetDaemonInfo(testMarshalInstance(testMarshalPID, testMarshalStarted))
+	fx.binding.Generation = marshalGeneration(testMarshalPID, testMarshalStarted)
+	fx.srv.marshalEnroll.put(marshalEnrollmentClientID(fx.binding), fx.binding, time.Now().Add(time.Hour))
+}
+
+// TestMCPFactorySubmitPlansBuiltinApprovesOnlyUnderStanding: a built-in session
+// approves a submission under the standing authority its project configured, and
+// a user-directed one is refused — that authority needs a receipt minted for one
+// operation, which stays factory_approve_and_queue's.
+func TestMCPFactorySubmitPlansBuiltinApprovesOnlyUnderStanding(t *testing.T) {
+	standing := newMarshalUserDirectionFixture(t, directionAccess(factoryAuthorityStanding))
+	enrollBuiltin(t, standing)
+	reply, value := standing.callBuiltin(t, "", factoryToolSubmitPlans,
+		builtinSubmitArgs(standing, "feature-standing", factoryAuthorityStanding, "api", "ui"))
+	if reply.IsError {
+		t.Fatalf("a standing built-in submission was refused: %v", value)
+	}
+	plans := submittedPlans(t, value)
+	if len(plans) != 2 {
+		t.Fatalf("the submission answered %d plans, want 2", len(plans))
+	}
+	previous := ""
+	for at, plan := range plans {
+		if plan["state"] != "approved" || plan["version"] != float64(2) {
+			t.Fatalf("plan %d answered %v, want an approved item at version 2", at, plan)
+		}
+		item, err := standing.store.Get(plan["itemId"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item.State != "queued" {
+			t.Fatalf("plan %d is %s, want it queued", at, item.State)
+		}
+		if previous != "" && !(previous < item.Rank) {
+			t.Fatalf("plan %d holds rank %q, which does not follow %q", at, item.Rank, previous)
+		}
+		previous = item.Rank
+		last := item.History[len(item.History)-1]
+		if last.Kind != "approve" || last.Provenance == nil {
+			t.Fatalf("plan %d's approval entry is %+v", at, last)
+		}
+		key := plans[at]["key"].(string)
+		provenance := *last.Provenance
+		if provenance.SessionID != standing.binding.SessionID || provenance.InstanceID != standing.binding.InstanceID ||
+			provenance.ClientID != "" || provenance.Action != factoryCapabilityApproveAndQueue ||
+			provenance.RequestID != "feature-standing:"+key+":approve" ||
+			provenance.Authority != factoryAuthorityStanding ||
+			provenance.AuthorityOrigin != factoryAuthorityOriginStanding {
+			t.Fatalf("plan %d's approval provenance = %+v", at, provenance)
+		}
+	}
+	if n := standing.srv.factoryAuth.pendingUserDirections(); n != 0 {
+		t.Fatalf("a standing approval minted %d receipts, want none", n)
+	}
+
+	// A user-directed session cannot approve a set: one confirmation covers one
+	// operation, so the call is refused and writes nothing.
+	directed := newMarshalUserDirectionFixture(t, directionAccess(factoryAuthorityUserDirected))
+	reply, value = directed.callBuiltin(t, "", factoryToolSubmitPlans,
+		builtinSubmitArgs(directed, "feature-directed", factoryAuthorityUserDirected, "api"))
+	refused(t, reply, value)
+	if n := len(directed.api.List()); n != 0 {
+		t.Fatalf("the refused call wrote %d items, want none", n)
+	}
+	if n := directed.srv.factoryAuth.pendingUserDirections(); n != 0 {
+		t.Fatalf("the refused call minted %d receipts, want none", n)
+	}
+}
+
+// queuedItem creates one draft through the tool and approves it, so the item is
+// in the queue at the rank approval gave it.
+func (f *mcpFactoryToolFixture) queuedItem(t *testing.T, requestID string) (string, uint64) {
+	t.Helper()
+	created := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal(requestID))
+	id, _ := created["itemId"].(string)
+	if id == "" {
+		t.Fatalf("factory_create_draft answered %v", created)
+	}
+	approved := factoryToolOK(t, f.srv, f.token, factoryToolApproveAndQueue,
+		f.approve(id, requestID+"-approve", 1, factoryAuthorityUserDirected))
+	version, _ := approved["version"].(float64)
+	return id, uint64(version)
+}
+
+// seedLiveWorker gives an item a worker that is not parked, so it holds a lane:
+// the fixture's controller never ticks, and nothing else would.
+func (f *mcpFactoryToolFixture) seedLiveWorker(t *testing.T, itemID string) {
+	t.Helper()
+	item, err := f.store.Get(itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Update(itemID, "seed-live-worker-"+itemID, item.Version,
+		json.RawMessage(`{"seed":"live-worker"}`), func(dst *FactoryItem) error {
+			dst.State = "implementing"
+			dst.Workers = []FactoryWorker{{AgentID: "agent-" + dst.ID, SessionID: "session-" + dst.ID, Role: "implementer"}}
+			return nil
+		}, time.Now().UTC()); err != nil {
+		t.Fatalf("seed a live worker on %s: %v", itemID, err)
+	}
+}
+
+// queueItems reads factory_queue's entries in the order the queue runs in.
+func queueItems(t *testing.T, value map[string]any) []map[string]any {
+	t.Helper()
+	raw, ok := value["items"].([]any)
+	if !ok {
+		t.Fatalf("factory_queue returned no items: %v", value)
+	}
+	items := make([]map[string]any, 0, len(raw))
+	for _, entry := range raw {
+		item, ok := entry.(map[string]any)
+		if !ok {
+			t.Fatalf("a queue entry is not an object: %v", entry)
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+// queueToolIDs names the items factory_queue listed, in the order it listed
+// them.
+func queueToolIDs(t *testing.T, value map[string]any) []string {
+	t.Helper()
+	ids := []string{}
+	for _, item := range queueItems(t, value) {
+		id, _ := item["itemId"].(string)
+		if id == "" {
+			t.Fatalf("a queue entry carries no itemId: %v", item)
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// queueEntry reads one item's queue entry back by its id.
+func queueEntry(t *testing.T, value map[string]any, itemID string) map[string]any {
+	t.Helper()
+	for _, item := range queueItems(t, value) {
+		if item["itemId"] == itemID {
+			return item
+		}
+	}
+	t.Fatalf("factory_queue does not list %s: %v", itemID, value)
+	return nil
+}
+
+// queueOn reads one entry's "on" list.
+func queueOn(t *testing.T, entry map[string]any) []string {
+	t.Helper()
+	raw, ok := entry["on"].([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, id := range raw {
+		out = append(out, id.(string))
+	}
+	return out
+}
+
+// readQueue reads the project's queue through the tool.
+func (f *mcpFactoryToolFixture) readQueue(t *testing.T) map[string]any {
+	t.Helper()
+	return factoryToolOK(t, f.srv, f.token, factoryToolQueue, map[string]any{"projectId": f.projectID})
+}
+
+// TestMCPFactoryQueueShowsWhyItemsWait proves factory_queue answers plan 1's
+// queue for this project: the lanes the host runs, the lane an item holds, the
+// rank, the reason each waiting item waits — with the items that reason names —
+// the needs it was approved against with their states, and the submission it
+// came from.
+func TestMCPFactoryQueueShowsWhyItemsWait(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	config := f.submitConfig()
+	args := f.submitArgs("queue-waits",
+		f.submittedPlan("api", map[string]any{"config": config}),
+		f.submittedPlan("ui", map[string]any{"config": config, "needs": []string{"key:api"}}),
+		f.submittedPlan("docs", map[string]any{"config": config, "notAlongside": []string{"key:api"}}),
+		f.submittedPlan("cli", map[string]any{"config": config}),
+	)
+	args["approve"] = map[string]any{"authority": factoryAuthorityUserDirected}
+	result := factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args)
+	plans := submittedPlans(t, result)
+	keys := []string{"api", "ui", "docs", "cli"}
+	ids := map[string]string{}
+	for at, plan := range plans {
+		ids[keys[at]] = plan["itemId"].(string)
+	}
+	submissionID, _ := result["submissionId"].(string)
+	if submissionID == "" {
+		t.Fatalf("the submission carries no id: %v", result)
+	}
+
+	// api holds the host's one lane, which is what the other items wait on.
+	f.seedLiveWorker(t, ids["api"])
+
+	// A draft is not work the controller owns, so the queue never lists it.
+	draft := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("queue-draft"))
+	draftID := draft["itemId"].(string)
+
+	queue := f.readQueue(t)
+	if lanes, _ := queue["lanes"].(float64); int(lanes) != 1 {
+		t.Fatalf("the queue runs %v lanes, want the host's one", queue["lanes"])
+	}
+	if held, _ := queue["held"].(float64); int(held) != 1 {
+		t.Fatalf("the queue reports %v lanes held, want the one api holds", queue["held"])
+	}
+	if total, _ := queue["total"].(float64); int(total) != 4 {
+		t.Fatalf("the queue holds %v items, want the four approved plans: %v", queue["total"], queue)
+	}
+	if _, ok := queue["truncated"]; ok {
+		t.Fatalf("an untruncated queue reported truncation: %v", queue)
+	}
+
+	// The queue runs in the order the approval gave the plans their ranks.
+	want := []string{ids["api"], ids["ui"], ids["docs"], ids["cli"]}
+	if got := queueToolIDs(t, queue); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("the queue runs %v, want the approval order %v", got, want)
+	}
+	if got := queueToolIDs(t, queue); strings.Contains(strings.Join(got, ","), draftID) {
+		t.Fatalf("the queue lists the draft %s: %v", draftID, got)
+	}
+
+	previous := ""
+	for at, key := range keys {
+		entry := queueEntry(t, queue, ids[key])
+		rank, _ := entry["rank"].(string)
+		if rank == "" {
+			t.Fatalf("%q holds no rank: %v", key, entry)
+		}
+		if previous != "" && !(previous < rank) {
+			t.Fatalf("%q holds rank %q, which does not follow %q", key, rank, previous)
+		}
+		previous = rank
+		submission, _ := entry["submission"].(map[string]any)
+		if submission["id"] != submissionID {
+			t.Fatalf("%q carries submission %v, want %s", key, submission, submissionID)
+		}
+		if position, _ := submission["position"].(float64); int(position) != at+1 {
+			t.Fatalf("%q sits at position %v of its submission, want %d", key, submission["position"], at+1)
+		}
+		if size, _ := submission["size"].(float64); int(size) != len(keys) {
+			t.Fatalf("%q is one of %v plans, want %d", key, submission["size"], len(keys))
+		}
+	}
+
+	// api holds the lane and waits for nothing.
+	api := queueEntry(t, queue, ids["api"])
+	if held, _ := api["lane"].(bool); !held {
+		t.Fatalf("the item holding a worker reports no lane: %v", api)
+	}
+	if waiting, ok := api["waiting"]; ok {
+		t.Fatalf("the item holding the lane waits for %v: %v", waiting, api)
+	}
+
+	// ui waits on the need it was approved against, and the need's state is
+	// the one the item it names gives it.
+	ui := queueEntry(t, queue, ids["ui"])
+	if ui["waiting"] != "need" {
+		t.Fatalf("ui waits for %v, want its need on api: %v", ui["waiting"], ui)
+	}
+	if on := queueOn(t, ui); len(on) != 1 || on[0] != ids["api"] {
+		t.Fatalf("ui's need names %v, want [%s]", on, ids["api"])
+	}
+	states := edgeNeedStates(t, ui)
+	if len(states) != 1 || states[ids["api"]] != "waiting" {
+		t.Fatalf("ui's needs read %v, want %s waiting", states, ids["api"])
+	}
+
+	// docs is not alongside api, which holds the lane it may not share.
+	docs := queueEntry(t, queue, ids["docs"])
+	if docs["waiting"] != "not_alongside" {
+		t.Fatalf("docs waits for %v, want its not-alongside edge on api: %v", docs["waiting"], docs)
+	}
+	if on := queueOn(t, docs); len(on) != 1 || on[0] != ids["api"] {
+		t.Fatalf("docs' not-alongside wait names %v, want [%s]", on, ids["api"])
+	}
+
+	// cli needs nothing and is not alongside anything: the one lane api holds
+	// is the whole of what it waits for.
+	cli := queueEntry(t, queue, ids["cli"])
+	if cli["waiting"] != "lane" {
+		t.Fatalf("cli waits for %v, want the lane api holds: %v", cli["waiting"], cli)
+	}
+	if on := queueOn(t, cli); len(on) != 0 {
+		t.Fatalf("a lane wait names %v, want nothing", on)
+	}
+
+	// factory_get and factory_list carry the same rank and submission, so a
+	// client can navigate from either to the queue's order.
+	got := factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": ids["ui"]})
+	if got["rank"] != ui["rank"] {
+		t.Fatalf("factory_get reports rank %v, want the queue's %v", got["rank"], ui["rank"])
+	}
+	if submission, _ := got["submission"].(map[string]any); submission["id"] != submissionID {
+		t.Fatalf("factory_get reports submission %v, want %s", got["submission"], submissionID)
+	}
+	list := factoryToolOK(t, f.srv, f.token, factoryToolList, map[string]any{"projectId": f.projectID})
+	listed := ""
+	for _, entry := range list["items"].([]any) {
+		item := entry.(map[string]any)
+		if item["itemId"] == ids["ui"] {
+			listed = item["rank"].(string)
+			if submission, _ := item["submission"].(map[string]any); submission["id"] != submissionID {
+				t.Fatalf("factory_list reports submission %v, want %s", item["submission"], submissionID)
+			}
+		}
+	}
+	if listed != ui["rank"] {
+		t.Fatalf("factory_list reports rank %q, want the queue's %v", listed, ui["rank"])
+	}
+}
+
+// TestMCPFactoryRankMovesAnItem proves factory_rank moves one item of the
+// project's queue beside the neighbour it names, to the bottom when it names
+// none, and that the move is what the queue then reads.
+func TestMCPFactoryRankMovesAnItem(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+
+	first, firstVersion := f.queuedItem(t, "rank-first")
+	second, _ := f.queuedItem(t, "rank-second")
+	third, thirdVersion := f.queuedItem(t, "rank-third")
+	if got := queueToolIDs(t, f.readQueue(t)); strings.Join(got, ",") != strings.Join([]string{first, second, third}, ",") {
+		t.Fatalf("the queue runs %v, want the approval order", got)
+	}
+
+	// third goes before first, which is the top of the queue.
+	moved := factoryToolOK(t, f.srv, f.token, factoryToolRank, map[string]any{
+		"projectId": f.projectID, "itemId": third, "requestId": "rank-third-before-first",
+		"expectedVersion": thirdVersion, "before": first,
+	})
+	rank, _ := moved["rank"].(string)
+	if rank == "" {
+		t.Fatalf("the move answered no rank: %v", moved)
+	}
+	if version, _ := moved["version"].(float64); uint64(version) != thirdVersion+1 {
+		t.Fatalf("the move answered version %v, want %d", moved["version"], thirdVersion+1)
+	}
+	stored, err := f.store.Get(third)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Rank != rank || stored.Version != thirdVersion+1 {
+		t.Fatalf("the journal holds rank %q at version %d, want %q at %d", stored.Rank, stored.Version, rank, thirdVersion+1)
+	}
+	if got := queueToolIDs(t, f.readQueue(t)); strings.Join(got, ",") != strings.Join([]string{third, first, second}, ",") {
+		t.Fatalf("the queue runs %v, want third, first, second", got)
+	}
+
+	// first goes after second, which is the bottom of the queue now.
+	moved = factoryToolOK(t, f.srv, f.token, factoryToolRank, map[string]any{
+		"projectId": f.projectID, "itemId": first, "requestId": "rank-first-after-second",
+		"expectedVersion": firstVersion, "after": second,
+	})
+	if got := queueToolIDs(t, f.readQueue(t)); strings.Join(got, ",") != strings.Join([]string{third, second, first}, ",") {
+		t.Fatalf("the queue runs %v, want third, second, first", got)
+	}
+
+	// Naming neither neighbour puts the item at the bottom of the queue.
+	lastVersion := uint64(moved["version"].(float64))
+	moved = factoryToolOK(t, f.srv, f.token, factoryToolRank, map[string]any{
+		"projectId": f.projectID, "itemId": third, "requestId": "rank-third-bottom",
+		"expectedVersion": lastVersion,
+	})
+	if got := queueToolIDs(t, f.readQueue(t)); strings.Join(got, ",") != strings.Join([]string{second, first, third}, ",") {
+		t.Fatalf("the queue runs %v, want the moved item at the bottom", got)
+	}
+	if rank, _ := moved["rank"].(string); rank == "" {
+		t.Fatalf("a move to the bottom answered no rank: %v", moved)
+	}
+
+	// A move of a version the item never had is a conflict, not a move.
+	if code := factoryToolErrorCode(t, f.srv, f.token, factoryToolRank, map[string]any{
+		"projectId": f.projectID, "itemId": third, "requestId": "rank-stale",
+		"expectedVersion": 1, "before": second,
+	}); code != factoryCodeConflict {
+		t.Fatalf("a stale move = %q, want %q", code, factoryCodeConflict)
+	}
+}
+
+// TestMCPFactoryRankRefusesAnotherProject: a neighbour of another project is
+// not found, and another project's item cannot be moved through this project at
+// all — the project a client holds is the whole of its queue.
+func TestMCPFactoryRankRefusesAnotherProject(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+
+	otherRoot := t.TempDir()
+	if err := f.fleet.ws.AddProject(otherRoot); err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := f.store.Create(FactoryCreate{
+		RequestID: "rank-other-project", Title: "other project work", Plan: "plan", Spec: "spec",
+		Config: FactoryConfig{RepoID: "repo-1", ProjectRoot: otherRoot, TargetBranch: "main", Native: true},
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine, version := f.queuedItem(t, "rank-mine")
+	before, err := f.store.Get(mine)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A neighbour in another project is refused, and nothing is written.
+	for _, args := range []map[string]any{
+		{"projectId": f.projectID, "itemId": mine, "requestId": "rank-foreign-before",
+			"expectedVersion": version, "before": foreign.ID},
+		{"projectId": f.projectID, "itemId": mine, "requestId": "rank-foreign-after",
+			"expectedVersion": version, "after": foreign.ID},
+	} {
+		if code := factoryToolErrorCode(t, f.srv, f.token, factoryToolRank, args); code != factoryCodeNotFound {
+			t.Fatalf("a rank beside another project's item = %q, want %q", code, factoryCodeNotFound)
+		}
+	}
+	after, err := f.store.Get(mine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Rank != before.Rank || after.Version != before.Version {
+		t.Fatalf("a refused move changed the item: rank %q (was %q) at version %d (was %d)",
+			after.Rank, before.Rank, after.Version, before.Version)
+	}
+
+	// Another project's item cannot be ranked through this project.
+	if code := factoryToolErrorCode(t, f.srv, f.token, factoryToolRank, map[string]any{
+		"projectId": f.projectID, "itemId": foreign.ID, "requestId": "rank-foreign-item",
+		"expectedVersion": foreign.Version,
+	}); code != factoryCodeNotFound {
+		t.Fatalf("moving another project's item = %q, want %q", code, factoryCodeNotFound)
+	}
+	untouched, err := f.store.Get(foreign.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if untouched.Rank != "" || untouched.Version != foreign.Version {
+		t.Fatalf("a refused move wrote to another project's item: rank %q at version %d", untouched.Rank, untouched.Version)
+	}
+}
+
+// TestMCPFactorySetEdgesRefusesANeedOnAStartedItem: a started item's needs no
+// longer move, and the refusal answers the command's own reason as invalid
+// input. Its not-alongside edges may still move, and nothing is written by the
+// refusal.
+func TestMCPFactorySetEdgesRefusesANeedOnAStartedItem(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+
+	started := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("edges-started"))
+	startedID := started["itemId"].(string)
+	needed := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("edges-needed"))
+	neededID := needed["itemId"].(string)
+
+	// The item has started: it carries an effect, so the base its needs decided
+	// is running work.
+	item, err := f.store.Get(startedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Update(startedID, "seed-started-"+startedID, item.Version,
+		json.RawMessage(`{"seed":"started"}`), func(dst *FactoryItem) error {
+			dst.State = "implementing"
+			dst.Effects = []FactoryEffect{{ID: "op-" + dst.ID, Kind: "implement", Status: "prepared", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1}}
+			return nil
+		}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	seeded, err := f.store.Get(startedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reply, value := runFactoryTool(t, f.srv, f.token, factoryToolSetEdges, map[string]any{
+		"projectId": f.projectID, "itemId": startedID, "requestId": "edges-started-needs",
+		"expectedVersion": seeded.Version, "needs": []string{neededID},
+	})
+	if !reply.IsError {
+		t.Fatalf("a started item's needs were changed: %v", value)
+	}
+	if code, _ := value["code"].(string); code != factoryCodeInvalidInput {
+		t.Fatalf("a refused need change = %q, want %q", code, factoryCodeInvalidInput)
+	}
+	message, _ := value["message"].(string)
+	if !strings.Contains(message, "has started") {
+		t.Fatalf("a refused need change answered %q, want the command's reason", message)
+	}
+	refused, err := f.store.Get(startedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refused.Needs) != 0 || refused.Version != seeded.Version {
+		t.Fatalf("the refused edge set was written anyway: needs %v at version %d", refused.Needs, refused.Version)
+	}
+
+	// Not-alongside says only which items never share a lane, so it moves on a
+	// started item — the refusal above is about the needs, not the edges.
+	moved := factoryToolOK(t, f.srv, f.token, factoryToolSetEdges, map[string]any{
+		"projectId": f.projectID, "itemId": startedID, "requestId": "edges-started-alongside",
+		"expectedVersion": seeded.Version, "notAlongside": []string{neededID},
+	})
+	if version, _ := moved["version"].(float64); uint64(version) != seeded.Version+1 {
+		t.Fatalf("the not-alongside move answered version %v, want %d", moved["version"], seeded.Version+1)
+	}
+	stored, err := f.store.Get(startedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Needs) != 0 || len(stored.NotAlongside) != 1 || stored.NotAlongside[0] != neededID {
+		t.Fatalf("the moved edges are needs %v and notAlongside %v, want the one not-alongside edge", stored.Needs, stored.NotAlongside)
+	}
+	if notAlongside, _ := moved["notAlongside"].([]any); len(notAlongside) != 1 || notAlongside[0] != neededID {
+		t.Fatalf("the move answered notAlongside %v, want [%s]", moved["notAlongside"], neededID)
+	}
+}
+
+// TestMCPFactoryQueueToolsNeedTheirCapabilities: the queue is a read and the
+// two edits are drafts', and neither answers an item to a client whose grant
+// does not carry the capability the tool names.
+func TestMCPFactoryQueueToolsNeedTheirCapabilities(t *testing.T) {
+	t.Run("read only", func(t *testing.T) {
+		f := newMCPFactoryToolFixture(t, MCPFactoryProjectGrant{Read: true})
+		if queue := f.readQueue(t); len(queueItems(t, queue)) != 0 {
+			t.Fatalf("an empty project listed %v", queue)
+		}
+		if code := factoryToolErrorCode(t, f.srv, f.token, factoryToolRank, map[string]any{
+			"projectId": f.projectID, "itemId": "an-item", "requestId": "rank-denied", "expectedVersion": 1,
+		}); code != factoryCodeNotFound {
+			t.Fatalf("factory_rank without editDraft = %q, want %q", code, factoryCodeNotFound)
+		}
+		if code := factoryToolErrorCode(t, f.srv, f.token, factoryToolSetEdges, map[string]any{
+			"projectId": f.projectID, "itemId": "an-item", "requestId": "edges-denied", "expectedVersion": 1,
+		}); code != factoryCodeNotFound {
+			t.Fatalf("factory_set_edges without editDraft = %q, want %q", code, factoryCodeNotFound)
+		}
+	})
+
+	t.Run("editDraft only", func(t *testing.T) {
+		f := newMCPFactoryToolFixture(t, MCPFactoryProjectGrant{EditDraft: true})
+		// The item is written straight to the journal: this grant may not
+		// create one, and what is under test is which tool answers.
+		item, err := f.store.Create(f.handoff("queue-capability-item"), time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code := factoryToolErrorCode(t, f.srv, f.token, factoryToolQueue,
+			map[string]any{"projectId": f.projectID}); code != factoryCodeNotFound {
+			t.Fatalf("factory_queue without read = %q, want %q", code, factoryCodeNotFound)
+		}
+		moved := factoryToolOK(t, f.srv, f.token, factoryToolRank, map[string]any{
+			"projectId": f.projectID, "itemId": item.ID, "requestId": "rank-edit-only",
+			"expectedVersion": item.Version,
+		})
+		if rank, _ := moved["rank"].(string); rank == "" {
+			t.Fatalf("a move under editDraft answered no rank: %v", moved)
+		}
+	})
+
+	t.Run("no capability", func(t *testing.T) {
+		f := newMCPFactoryToolFixture(t, MCPFactoryProjectGrant{})
+		item, err := f.store.Create(f.handoff("queue-ungranted-item"), time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, call := range []struct {
+			tool string
+			args map[string]any
+		}{
+			{factoryToolQueue, map[string]any{"projectId": f.projectID}},
+			{factoryToolRank, map[string]any{"projectId": f.projectID, "itemId": item.ID,
+				"requestId": "rank-ungranted", "expectedVersion": item.Version}},
+			{factoryToolSetEdges, map[string]any{"projectId": f.projectID, "itemId": item.ID,
+				"requestId": "edges-ungranted", "expectedVersion": item.Version}},
+		} {
+			if code := factoryToolErrorCode(t, f.srv, f.token, call.tool, call.args); code != factoryCodeNotFound {
+				t.Fatalf("%s without a grant = %q, want %q", call.tool, code, factoryCodeNotFound)
+			}
+		}
+		untouched, err := f.store.Get(item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if untouched.Rank != "" || untouched.Version != item.Version {
+			t.Fatalf("a denied call wrote to the item: rank %q at version %d", untouched.Rank, untouched.Version)
+		}
+	})
 }

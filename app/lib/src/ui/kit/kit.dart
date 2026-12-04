@@ -61,6 +61,7 @@ export 'pill.dart';
 export 'pipeline_bay.dart';
 export 'pr_card.dart';
 export 'rail.dart';
+export 'ranked_list.dart';
 export 'rows.dart';
 export 'running_bar.dart';
 export 'segments.dart';

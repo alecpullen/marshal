@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -492,6 +494,22 @@ func (g *factoryGit) remoteHead(ctx context.Context, dir, branch string, cred Cr
 // Publish only sends the observed local HEAD when the remote still equals the
 // controller's expected SHA. A lost push response is resolved by rereading it.
 func (g *factoryGit) Publish(ctx context.Context, item FactoryItem, worker FactoryWorker, expectedRemote string) (head, tree string, err error) {
+	return g.publish(ctx, item, worker, expectedRemote, false)
+}
+
+// PublishLease is Publish with the one force the factory ever uses: the push is
+// leased on the head the item published before, so a restacked branch replaces
+// that head and nothing else (spec §4.3). A remote that moved under the item is
+// refused rather than overwritten, and a lost push response is resolved by
+// rereading the remote exactly as Publish resolves one.
+func (g *factoryGit) PublishLease(ctx context.Context, item FactoryItem, worker FactoryWorker, expectedRemote string) (head, tree string, err error) {
+	return g.publish(ctx, item, worker, expectedRemote, true)
+}
+
+// publish is the one publication path: the checkout's own clean branch, pushed
+// to the item's branch only from the remote head the controller expects, with
+// the remote read back afterwards so an uncertain push is settled by evidence.
+func (g *factoryGit) publish(ctx context.Context, item FactoryItem, worker FactoryWorker, expectedRemote string, lease bool) (head, tree string, err error) {
 	a, _, err := g.checkout(item, worker)
 	if err != nil {
 		return "", "", err
@@ -524,7 +542,12 @@ func (g *factoryGit) Publish(ctx context.Context, item FactoryItem, worker Facto
 	if remote != expectedRemote {
 		return "", "", fmt.Errorf("factory: remote branch changed from expected SHA")
 	}
-	_, pushErr := g.fleet.git.Push(a.Project, item.Branch, cred)
+	var pushErr error
+	if lease && expectedRemote != "" {
+		_, pushErr = g.fleet.git.PushLease(a.Project, item.Branch, expectedRemote, cred)
+	} else {
+		_, pushErr = g.fleet.git.Push(a.Project, item.Branch, cred)
+	}
 	remote, readErr := g.remoteHead(ctx, a.Project, item.Branch, cred)
 	if readErr == nil && remote == head {
 		return head, tree, nil
@@ -536,4 +559,293 @@ func (g *factoryGit) Publish(ctx context.Context, item FactoryItem, worker Facto
 		return "", "", fmt.Errorf("factory: pushed branch but remote verification failed: %w", readErr)
 	}
 	return "", "", fmt.Errorf("factory: remote did not reach expected head")
+}
+
+// Restack replays the item's own commits — everything after oldBase — onto
+// newBase in the implementer's checkout, and publishes nothing: the controller
+// journales the new base and the item's next step publishes it (spec §4.3).
+//
+// A rebase git cannot apply is aborted, which leaves the checkout exactly as it
+// was, and answers the paths that conflicted so an implementer turn can resolve
+// them. Both bases must be present in the checkout; the new base is fetched
+// from the base branch it was published on, because a need that moved after the
+// checkout was cut lives on a branch the clone has not seen.
+func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker FactoryWorker, oldBase, newBase string) (head, tree string, conflicts []string, err error) {
+	a, _, err := g.checkout(item, worker)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if worker.Role != "implementer" {
+		return "", "", nil, fmt.Errorf("factory: only implementer can restack")
+	}
+	if oldBase == "" || newBase == "" {
+		return "", "", nil, fmt.Errorf("factory: a restack needs both bases")
+	}
+	head, tree, branch, dirty, err := g.state(ctx, a.Project)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if branch != item.Branch || dirty {
+		return "", "", nil, fmt.Errorf("factory: restack requires clean owned branch")
+	}
+	repo, ok := g.fleet.ws.Repo(item.RepoID)
+	if !ok {
+		return "", "", nil, ErrUnknownRepo
+	}
+	cred, err := g.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if err = g.restackHave(ctx, a.Project, item, cred, oldBase); err != nil {
+		return "", "", nil, err
+	}
+	if err = g.restackHave(ctx, a.Project, item, cred, newBase); err != nil {
+		return "", "", nil, err
+	}
+	// Only the commits after the base the item stands on are its own: a
+	// checkout that does not descend from oldBase would replay someone else's.
+	if _, err := g.git(ctx, a.Project, "merge-base", "--is-ancestor", oldBase, "HEAD"); err != nil {
+		return "", "", nil, fmt.Errorf("factory: the checkout does not stand on %s", factorySeedShortSHA(oldBase))
+	}
+	if _, err := g.git(ctx, a.Project, "rebase", "--onto", newBase, oldBase); err != nil {
+		// NUL-separated, so a path that holds a space or a non-ASCII byte is
+		// reported whole and the implementer is told the file it must resolve.
+		unmerged, _ := g.raw(ctx, a.Project, "diff", "--name-only", "-z", "--diff-filter=U")
+		_, _ = g.git(ctx, a.Project, "rebase", "--abort")
+		paths := factoryPathList(unmerged)
+		if len(paths) == 0 {
+			return "", "", nil, err
+		}
+		return "", "", paths, nil
+	}
+	head, tree, branch, dirty, err = g.state(ctx, a.Project)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if branch != item.Branch || dirty || head == oldBase {
+		return "", "", nil, fmt.Errorf("factory: restack did not produce a clean rebased branch")
+	}
+	return head, tree, nil, nil
+}
+
+// factoryPathList splits git's NUL-separated path output into whole paths. A
+// path holding a space, a quote or a non-ASCII byte is one path, not several,
+// which is what a conflict message has to say to be actionable.
+func factoryPathList(out []byte) []string {
+	fields := bytes.Split(out, []byte{0})
+	paths := make([]string, 0, len(fields))
+	for _, field := range fields {
+		if len(field) == 0 {
+			continue
+		}
+		paths = append(paths, string(field))
+	}
+	return paths
+}
+
+// restackHave makes one commit available in the checkout. A need's head lives
+// on the need's branch, and a clone cut before that need moved has never seen
+// it, so the base branch is fetched once before the rebase needs the commit.
+func (g *factoryGit) restackHave(ctx context.Context, dir string, item FactoryItem, cred Credential, sha string) error {
+	if _, err := g.git(ctx, dir, "cat-file", "-e", sha+"^{commit}"); err == nil {
+		return nil
+	}
+	branch := factoryPRBase(item)
+	if branch == "" {
+		return fmt.Errorf("factory: base %s is not in the checkout", factorySeedShortSHA(sha))
+	}
+	if _, err := g.fleet.git.runCtx(ctx, dir, cred, "fetch", "origin", "refs/heads/"+branch); err != nil {
+		return fmt.Errorf("factory: fetch base branch %s: %v", branch, err)
+	}
+	if _, err := g.git(ctx, dir, "cat-file", "-e", sha+"^{commit}"); err != nil {
+		return fmt.Errorf("factory: base %s is not on %s", factorySeedShortSHA(sha), branch)
+	}
+	return nil
+}
+
+// ReviewCarried reports whether a restack replayed the same patches: the stable
+// patch ids of the item's commits are identical before and after the rebase, so
+// the review the round already had still describes the new head and is carried
+// instead of being made again (spec §4.3).
+func (g *factoryGit) ReviewCarried(ctx context.Context, item FactoryItem, worker FactoryWorker, oldBase, oldHead, newBase, newHead string) (bool, error) {
+	if oldBase == "" || oldHead == "" || newBase == "" || newHead == "" || oldHead == newHead {
+		return false, nil
+	}
+	a, _, err := g.checkout(item, worker)
+	if err != nil {
+		return false, err
+	}
+	before, err := g.patchIDs(ctx, a.Project, oldBase, oldHead)
+	if err != nil {
+		return false, err
+	}
+	after, err := g.patchIDs(ctx, a.Project, newBase, newHead)
+	if err != nil {
+		return false, err
+	}
+	if len(before) == 0 || len(before) != len(after) {
+		return false, nil
+	}
+	for n := range before {
+		if before[n] != after[n] {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// patchIDs answers git's stable patch ids for each commit in base..head, sorted,
+// so two ranges compare as multisets. patch-id reads a diff stream rather than a
+// revision range, so the range is expanded with git log and piped in through the
+// same hardened binary and environment every other git call uses.
+func (g *factoryGit) patchIDs(ctx context.Context, dir, base, head string) ([]string, error) {
+	stream, err := g.raw(ctx, dir, "log", "--no-merges", "--format=commit %H", "--patch", base+".."+head)
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(stream)) == 0 {
+		return nil, nil
+	}
+	if g.fleet.git == nil {
+		return nil, fmt.Errorf("factory: git unavailable")
+	}
+	cmd := exec.CommandContext(ctx, g.fleet.git.bin, hardenedGitArgs("patch-id", "--stable")...)
+	cmd.Dir = dir
+	cmd.Env = gitEnv(g.fleet.git.askpassBin, Credential{})
+	cmd.Stdin = bytes.NewReader(stream)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git patch-id: %w", err)
+	}
+	ids := make([]string, 0, len(out)/41)
+	for _, line := range strings.Split(string(out), "\n") {
+		if fields := strings.Fields(line); len(fields) == 2 {
+			ids = append(ids, fields[0])
+		}
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
+
+// MakeIntegrationBase makes one commit that merges heads, in the order given, on
+// a scratch worktree of the repository's clone, pushes it as the item's
+// integration branch, and answers the merge commit. A merge that conflicts
+// answers the two heads that could not be merged and pushes nothing
+// (spec §4.2).
+//
+// It runs in a scratch worktree of the repository's clone rather than in a
+// worker's checkout: a stack is fixed before any worker exists, and the clone is
+// the one place every need's published head is already present. worker is
+// therefore the zero value here; a restack (spec §4.3) makes its base with the
+// same helper beside the implementer whose checkout it moves.
+func (g *factoryGit) MakeIntegrationBase(ctx context.Context, item FactoryItem, worker FactoryWorker, heads []string) (string, []string, error) {
+	if !factorySafeID.MatchString(item.ID) || len(heads) == 0 {
+		return "", nil, fmt.Errorf("factory: an integration base needs a safe item ID and at least one head")
+	}
+	if g.fleet.git == nil {
+		return "", nil, fmt.Errorf("factory: git unavailable")
+	}
+	repo, ok := g.fleet.ws.Repo(item.RepoID)
+	if !ok {
+		return "", nil, ErrUnknownRepo
+	}
+	cred, err := g.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
+	if err != nil {
+		return "", nil, err
+	}
+	mirror, err := g.fleet.git.EnsureMirrorCapped(ctx, g.fleet.stateDir, repo.URL, cred, g.fleet.limits.MaxCloneMB<<20)
+	if err != nil {
+		return "", nil, err
+	}
+	// A need that has merged leaves no commit of its own for the unmerged heads
+	// to be merged onto: its work is in the target branch and nowhere else, so
+	// the base is the unmerged heads merged on the target's head (spec §4.3).
+	// The target head is the first head, which is the commit the others are
+	// merged onto, so the base descends from it.
+	if item.Stack != nil && factoryStackHasMerged(*item.Stack) {
+		target := factoryTargetBranch(item)
+		if target == "" {
+			target = repo.Branch
+		}
+		if target == "" {
+			return "", nil, fmt.Errorf("factory: an integration base over a merged need needs the target branch")
+		}
+		// The mirror is fetched before it is used, so the branch it holds is the
+		// target's head as the forge has it now.
+		head, err := g.git(ctx, mirror, "rev-parse", "--verify", "refs/heads/"+target)
+		if err != nil {
+			return "", nil, fmt.Errorf("factory: the target branch %s has no head", target)
+		}
+		heads = append([]string{head}, heads...)
+	}
+	dir, err := os.MkdirTemp(g.fleet.stateDir, "integration-"+item.ID+"-")
+	if err != nil {
+		return "", nil, err
+	}
+	defer os.RemoveAll(dir)
+	// cloneTree repoints origin at the repository, so the push below reaches it
+	// and not the mirror the tree was cut from.
+	if _, err := g.fleet.git.cloneTree(dir, mirror, repo.URL, heads[0], false); err != nil {
+		return "", nil, err
+	}
+	// A merge commit needs an identity, and it must not depend on the machine's
+	// git config: the factory's own says what made the commit.
+	identity := []string{"-c", "user.name=Marshal Factory", "-c", "user.email=factory@marshal.invalid"}
+	merged := heads[0]
+	for _, head := range heads[1:] {
+		args := append(append([]string{}, identity...), "merge", "--no-ff", "-m", "Integrate factory needs for "+item.ID, head)
+		if _, err := g.git(ctx, dir, args...); err != nil {
+			unmerged, _ := g.raw(ctx, dir, "diff", "--name-only", "-z", "--diff-filter=U")
+			_, _ = g.git(ctx, dir, "merge", "--abort")
+			if len(factoryPathList(unmerged)) == 0 {
+				return "", nil, err
+			}
+			// The two heads that could not share one tree: the one merged last
+			// and the one that would not go on top of it.
+			return "", []string{merged, head}, nil
+		}
+		merged = head
+	}
+	sha, err := g.git(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		return "", nil, err
+	}
+	branch := factoryIntegrationBranch(item.ID)
+	if err := g.publishIntegrationBase(ctx, dir, item, branch, sha, cred); err != nil {
+		return "", nil, err
+	}
+	remote, err := g.remoteHead(ctx, dir, branch, cred)
+	if err != nil {
+		return "", nil, err
+	}
+	if remote != sha {
+		return "", nil, fmt.Errorf("factory: integration base did not reach the remote")
+	}
+	return sha, nil, nil
+}
+
+// publishIntegrationBase sends the merge commit to the item's integration
+// branch. The branch is the item's own, and a restack makes a commit that does
+// not descend from the one it published before, so a plain push is refused as a
+// non-fast-forward — which is not a question for a person (spec §4.3). The
+// publish is therefore leased: on the base the stack recorded while the branch
+// still holds it, and on the head just read otherwise, so a branch someone else
+// moved is refused rather than overwritten and the branch this item published
+// is replaced.
+func (g *factoryGit) publishIntegrationBase(ctx context.Context, dir string, item FactoryItem, branch, sha string, cred Credential) error {
+	remote, err := g.remoteHead(ctx, dir, branch, cred)
+	if err != nil {
+		return err
+	}
+	switch {
+	case remote == "":
+		// The branch is being made: there is nothing to overwrite, and a plain
+		// push is the one push that cannot take someone else's commit.
+		_, err = g.fleet.git.Push(dir, branch, cred)
+	case item.BaseSHA != "" && item.BaseSHA == remote:
+		_, err = g.fleet.git.PushLease(dir, branch, item.BaseSHA, cred)
+	default:
+		_, err = g.fleet.git.PushLease(dir, branch, remote, cred)
+	}
+	return err
 }

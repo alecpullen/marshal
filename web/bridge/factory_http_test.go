@@ -236,6 +236,71 @@ func TestFactoryMCPScopedRequestReplay(t *testing.T) {
 	}
 }
 
+// TestFactoryEdgeHTTPRouteSetsAndRefuses proves the command route carries the
+// edges: a legal pair is stored on the item — not only on its draft — and the
+// edge that would close a cycle answers a conflict with the item's current
+// version, so a Studio surface can retry against what is stored.
+func TestFactoryEdgeHTTPRouteSetsAndRefuses(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	// The fixture's handoff inherits the target branch and the routes from the
+	// project, so both are stated here rather than written as settings: this
+	// test is about the edges, not about resolution.
+	draft := func(requestID string) FactoryCreate {
+		req := f.handoff(requestID, f.root)
+		req.Config.TargetBranch = "main"
+		req.Config.ImplementerRouting = factoryDefaultsRouting()
+		req.Config.ReviewerRouting = factoryDefaultsRouting()
+		return req
+	}
+	first := f.created(t, draft("create-1"))
+	second := f.created(t, draft("create-2"))
+
+	setEdges := func(id string, cmd FactoryCommand) *httptest.ResponseRecorder {
+		t.Helper()
+		return doReq(t, f.srv, http.MethodPost, "/api/factory/items/"+id+"/commands", cmd, f.headers())
+	}
+	rec := setEdges(first.ID, FactoryCommand{
+		RequestID: "edges-first", Kind: "set_edges", ExpectedVersion: first.Version,
+		Queue: &FactoryQueueCommand{Needs: []string{second.ID}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set edges: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Item FactoryItem `json:"item"`
+	}
+	decodeBody(t, rec, &body)
+	if len(body.Item.Needs) != 1 || body.Item.Needs[0] != second.ID {
+		t.Fatalf("item needs = %v, want [%s]", body.Item.Needs, second.ID)
+	}
+	stored, err := f.store.Get(first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Needs) != 1 || stored.Needs[0] != second.ID {
+		t.Fatalf("journalled needs = %v, want [%s]", stored.Needs, second.ID)
+	}
+
+	// The other half of the cycle is refused, and the refusal names the edge.
+	rec = setEdges(second.ID, FactoryCommand{
+		RequestID: "edges-second", Kind: "set_edges", ExpectedVersion: second.Version,
+		Queue: &FactoryQueueCommand{Needs: []string{first.ID}},
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("a cycle answered status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), first.ID) {
+		t.Fatalf("the refusal does not name the edge: %s", rec.Body.String())
+	}
+	unchanged, err := f.store.Get(second.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unchanged.Needs) != 0 {
+		t.Fatalf("the refused need was written anyway: %v", unchanged.Needs)
+	}
+}
+
 func TestFactoryMCPDraftReplaceVersionAndIdentity(t *testing.T) {
 	fx := newFactoryMCPFixture(t, fullGrant())
 	draft := fx.createDraft(t, "c1", fx.handoff("create-1"))
@@ -1447,5 +1512,161 @@ func TestFactoryHTTPCompletionMergeAmbiguousOutcome(t *testing.T) {
 	// every reviewed merge confirmed.
 	if after.Completion.Status == "complete" || len(after.Completion.Records) != 0 {
 		t.Fatalf("an unproven merge completed the item: %+v", after.Completion)
+	}
+}
+
+// TestFactoryQueueReportsLanesAndReasons pins GET /api/factory/queue to what
+// the scheduler itself does (spec §7.1): the host's lanes, the items holding
+// one, and each owned item's first reason for waiting — a decision for the
+// person, then CI, then a lane. Both the controller and the route are read,
+// because the route is only ever the controller's answer.
+func TestFactoryQueueReportsLanesAndReasons(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	concrete, ok := f.api.(*factoryAPI)
+	if !ok || concrete.controller == nil {
+		t.Fatal("the fixture's factory API has no controller")
+	}
+	c := concrete.controller
+	// The host's default is one lane, so a queued item behind a running one
+	// has nowhere to start.
+	clock := &scheduleClock{at: time.Date(2026, 12, 4, 18, 0, 0, 0, time.UTC)}
+	running := scheduleFixture(t, c, f.store, "running", clock.at, scheduleLiveImplementer)
+	waitingCI := scheduleFixture(t, c, f.store, "waiting-ci", clock.advance(time.Minute), scheduleWaitingOnCI)
+	// A decision is the person's, and it comes before the CI wait it also has:
+	// this item is checking with a parked worker and a question outstanding.
+	waitingPerson := scheduleFixture(t, c, f.store, "waiting-person", clock.advance(time.Minute), func(dst *FactoryItem) {
+		scheduleWaitingOnCI(dst)
+		dst.State = "needs_input"
+		dst.Decision = &FactoryDecision{ID: "decision-" + dst.ID, Kind: "question", Reason: "which branch?", CreatedAt: clock.at}
+	})
+	// An item no tick has derived an effect for yet: its next step is the
+	// spawn AdvanceFactory derives for a queued item, and no lane is free.
+	waitingLane := queueItem(t, c, f.store, "waiting-lane", clock.advance(time.Minute))
+	// Ready for the person to merge, without a decision of its own: the
+	// factory controls nothing about the wait, so the queue names no reason.
+	ready := scheduleFixture(t, c, f.store, "ready", clock.advance(time.Minute), func(dst *FactoryItem) {
+		dst.State = "ready"
+		dst.Workers = []FactoryWorker{{AgentID: "implementer-" + dst.ID, Role: "implementer", Parked: true}}
+		dst.Effects = []FactoryEffect{{ID: "set-ready-" + dst.ID, Kind: "set_ready", Status: "completed"}}
+	})
+	// A draft is not work the controller owns, so the queue never shows it.
+	draft := queueDraft(t, f.store, "draft", clock.at)
+
+	status := c.Queue()
+	if status.Lanes != 1 {
+		t.Fatalf("lanes = %d, want the host's one lane", status.Lanes)
+	}
+	if status.Held != 1 {
+		t.Fatalf("held = %d, want only the running item holding a lane", status.Held)
+	}
+	want := []FactoryQueueEntry{
+		{ItemID: running.ID, Rank: running.Rank, Lane: true},
+		{ItemID: waitingCI.ID, Rank: waitingCI.Rank, Waiting: "ci"},
+		{ItemID: waitingPerson.ID, Rank: waitingPerson.Rank, Waiting: "person"},
+		{ItemID: waitingLane.ID, Rank: waitingLane.Rank, Waiting: "lane"},
+		{ItemID: ready.ID, Rank: ready.Rank},
+	}
+	if got := mustJSON(t, status.Items); !bytes.Equal(got, mustJSON(t, want)) {
+		t.Fatalf("queue items = %s, want %s", got, mustJSON(t, want))
+	}
+	for _, entry := range status.Items {
+		if entry.ItemID == draft.ID {
+			t.Fatalf("the queue lists the draft %s", draft.ID)
+		}
+	}
+
+	served := doReq(t, f.srv, http.MethodGet, "/api/factory/queue", nil, f.headers())
+	if served.Code != http.StatusOK {
+		t.Fatalf("get queue: status %d, body %s", served.Code, served.Body.String())
+	}
+	var routed FactoryQueueStatus
+	if err := json.Unmarshal(served.Body.Bytes(), &routed); err != nil {
+		t.Fatalf("decode queue: %v", err)
+	}
+	if got, want := mustJSON(t, routed), mustJSON(t, status); !bytes.Equal(got, want) {
+		t.Fatalf("served queue = %s, want the controller's %s", got, want)
+	}
+
+	// An item whose spawn stays prepared because the lane is taken waits for
+	// that lane. Spec §3.1 counts a prepared spawn as holding its lane from the
+	// moment it is prepared, so it is reported held and waiting at once: the
+	// lane it wants is the one it counts against.
+	blocked := scheduleFixture(t, c, f.store, "blocked-spawn", clock.advance(time.Minute), func(dst *FactoryItem) {
+		dst.State = "preparing"
+		dst.Effects = []FactoryEffect{{ID: "spawn-" + dst.ID, Kind: "spawn", Status: "prepared", WorkerRole: "implementer", CreatedAt: clock.at}}
+	})
+	status = c.Queue()
+	if status.Held != 2 {
+		t.Fatalf("held = %d, want the live worker and the prepared spawn", status.Held)
+	}
+	for _, entry := range status.Items {
+		if entry.ItemID != blocked.ID {
+			continue
+		}
+		if !entry.Lane || entry.Waiting != "lane" {
+			t.Fatalf("blocked spawn = lane %v, waiting %q, want both", entry.Lane, entry.Waiting)
+		}
+		return
+	}
+	t.Fatalf("the queue does not list %s", blocked.ID)
+}
+
+// TestFactoryQueueReportsNeedsAndNotAlongside pins the two reasons plan 2 puts
+// ahead of ci and lane (spec §7.1): a queued item says which needs still hold
+// it back, and an item joined to one holding a lane by not-alongside says which
+// item that is. Both name what they wait on, and both are reported before the
+// lane every one of them also waits for at one lane.
+func TestFactoryQueueReportsNeedsAndNotAlongside(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	concrete, ok := f.api.(*factoryAPI)
+	if !ok || concrete.controller == nil {
+		t.Fatal("the fixture's factory API has no controller")
+	}
+	c := concrete.controller
+	// The host's default is one lane, and this item holds it: everything below
+	// that wants a lane waits for it too, so each entry proves which reason
+	// comes first.
+	clock := &scheduleClock{at: time.Date(2026, 12, 4, 19, 0, 0, 0, time.UTC)}
+	runner := scheduleFixture(t, c, f.store, "runner", clock.at, scheduleLiveImplementer)
+	// A need that has not reached ready keeps its dependent queued, and the
+	// need's own id is what the entry names.
+	need := queueDraft(t, f.store, "need", clock.advance(time.Minute))
+	waitingNeed := queueItem(t, c, f.store, "waiting-need", clock.advance(time.Minute))
+	if _, err := factoryEdgesOf(t, c, f.store, waitingNeed.ID, "edges-waiting-need", []string{need.ID}, []string{runner.ID}); err != nil {
+		t.Fatalf("waiting-need's edges: %v", err)
+	}
+	// Joined to the item holding the lane by not-alongside, from its own side.
+	notAlone := queueItem(t, c, f.store, "not-alongside", clock.advance(time.Minute))
+	if _, err := factoryEdgesOf(t, c, f.store, notAlone.ID, "edges-not-alongside", nil, []string{runner.ID}); err != nil {
+		t.Fatalf("not-alongside's edges: %v", err)
+	}
+	waitingCI := scheduleFixture(t, c, f.store, "waiting-ci", clock.advance(time.Minute), scheduleWaitingOnCI)
+	waitingLane := queueItem(t, c, f.store, "waiting-lane", clock.advance(time.Minute))
+
+	status := c.Queue()
+	if status.Lanes != 1 || status.Held != 1 {
+		t.Fatalf("lanes = %d, held = %d, want the host's one lane held by the running item", status.Lanes, status.Held)
+	}
+	want := []FactoryQueueEntry{
+		{ItemID: runner.ID, Rank: runner.Rank, Lane: true},
+		{ItemID: waitingNeed.ID, Rank: waitingNeed.Rank, Waiting: "need", On: []string{need.ID}},
+		{ItemID: notAlone.ID, Rank: notAlone.Rank, Waiting: "not_alongside", On: []string{runner.ID}},
+		{ItemID: waitingCI.ID, Rank: waitingCI.Rank, Waiting: "ci"},
+		{ItemID: waitingLane.ID, Rank: waitingLane.Rank, Waiting: "lane"},
+	}
+	if got := mustJSON(t, status.Items); !bytes.Equal(got, mustJSON(t, want)) {
+		t.Fatalf("queue items = %s, want %s", got, mustJSON(t, want))
+	}
+
+	served := doReq(t, f.srv, http.MethodGet, "/api/factory/queue", nil, f.headers())
+	if served.Code != http.StatusOK {
+		t.Fatalf("get queue: status %d, body %s", served.Code, served.Body.String())
+	}
+	var routed FactoryQueueStatus
+	if err := json.Unmarshal(served.Body.Bytes(), &routed); err != nil {
+		t.Fatalf("decode queue: %v", err)
+	}
+	if got, served := mustJSON(t, routed), mustJSON(t, status); !bytes.Equal(got, served) {
+		t.Fatalf("served queue = %s, want the controller's %s", got, served)
 	}
 }

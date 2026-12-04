@@ -250,6 +250,30 @@ void main() {
     await tester.pump();
   }
 
+  test('a queue a live host does not serve is unavailable, not an error', () {
+    // A live bridge with no queue route answers 404: the host is here, the
+    // queue is not offered, which is what unavailable says.
+    expect(
+      queueFailureState(reach: 'live', unavailable: true),
+      StateKind.unavailable,
+    );
+    expect(
+      queueFailureState(reach: 'live', unavailable: false),
+      StateKind.error,
+      reason: 'a live host that answered something else is an error',
+    );
+    // The causes the mapping already knew are unchanged.
+    expect(
+      queueFailureState(reach: 'unreachable', unavailable: false),
+      StateKind.unavailable,
+    );
+    expect(
+      queueFailureState(reach: 'unauthorized', unavailable: false),
+      StateKind.unauthorized,
+      reason: 'signing in is the answer to a refusal, not reachability',
+    );
+  });
+
   testWidgets('the settings builder receives the switcher\'s host', (
     tester,
   ) async {
@@ -378,8 +402,9 @@ void main() {
       EmberApp(brightness: Brightness.light, home: shell),
     );
 
-    // Settings' sidebar is its ten sections in the design's order (F7
-    // decision 7), under the row that leaves the place.
+    // Settings' sidebar is its sections in the design's order (F7 decision 7),
+    // under the row that leaves the place. Factory is the queue's own section
+    // (queue spec §8), and it sits after the design's ten.
     final labels = [
       for (final row in tester.widgetList<NavRow>(
         find.descendant(
@@ -401,6 +426,7 @@ void main() {
       'Notifications',
       'Access',
       'General',
+      'Factory',
     ]);
   });
 

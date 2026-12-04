@@ -842,4 +842,265 @@ void main() {
     expect(request.uri, '/api/sessions/s-1/load');
     expect(request.body, isEmpty);
   });
+
+  // The queue's routes (queue spec §7.1): the host's settings, the queue and
+  // the backlog. Each path, method and decoded answer is pinned here, so a
+  // model that joins them reads a route that cannot drift behind it.
+
+  test('factoryHostSettings reads the settings and their ETag', () async {
+    fake.reply(
+      'GET',
+      '/api/factory/host-settings',
+      const FakeReply(
+        200,
+        headers: {'etag': '"settings-7"'},
+        body:
+            '{"settings":{"lanes":3},"slotLimit":8,"effective":3,'
+            '"etag":"settings-7"}',
+      ),
+    );
+
+    final state = await client.factoryHostSettings();
+
+    expect(state.settings.lanes, 3);
+    expect(state.slotLimit, 8);
+    expect(state.effective, 3);
+    expect(state.eTag, 'settings-7');
+    expect(fake.requests.single.method, 'GET');
+    expect(fake.requests.single.uri, '/api/factory/host-settings');
+  });
+
+  test('putFactoryHostSettings names the ETag it read', () async {
+    fake.reply(
+      'PUT',
+      '/api/factory/host-settings',
+      const FakeReply(
+        200,
+        body:
+            '{"settings":{"lanes":5},"slotLimit":8,"effective":5,'
+            '"etag":"settings-8"}',
+      ),
+    );
+
+    final state = await client.putFactoryHostSettings(
+      const FactoryHostSettings(lanes: 5),
+      '"settings-7"',
+    );
+
+    expect(state.settings.lanes, 5);
+    expect(state.eTag, 'settings-8');
+    final request = fake.requests.single;
+    expect(request.method, 'PUT');
+    expect(request.uri, '/api/factory/host-settings');
+    expect(request.headers['if-match'], '"settings-7"');
+    expect(jsonDecode(request.body), {'lanes': 5});
+  });
+
+  test('factoryQueue decodes the lanes and each entry', () async {
+    fake.reply(
+      'GET',
+      '/api/factory/queue',
+      const FakeReply(
+        200,
+        body:
+            '{"lanes":2,"held":1,"items":['
+            '{"itemId":"item-1","rank":"a0","lane":true},'
+            '{"itemId":"item-2","rank":"a1","lane":false,"waiting":"need",'
+            '"on":["item-1"]}]}',
+      ),
+    );
+
+    final queue = await client.factoryQueue();
+
+    expect(queue.lanes, 2);
+    expect(queue.held, 1);
+    expect(queue.items, hasLength(2));
+    final running = queue.items.first;
+    expect(running.itemID, 'item-1');
+    expect(running.rank, 'a0');
+    expect(running.lane, isTrue);
+    expect(running.waiting, isNull);
+    final waiting = queue.items.last;
+    expect(waiting.itemID, 'item-2');
+    expect(waiting.lane, isFalse);
+    expect(waiting.waiting, 'need');
+    expect(waiting.on, ['item-1']);
+    expect(fake.requests.single.method, 'GET');
+    expect(fake.requests.single.uri, '/api/factory/queue');
+  });
+
+  test('backlog reads one project\u2019s entries', () async {
+    fake.reply(
+      'GET',
+      '/api/factory/backlog',
+      FakeReply(
+        200,
+        body: jsonEncode({
+          'entries': [_backlogJson(id: 'entry-1'), _backlogJson(id: 'entry-2')],
+        }),
+      ),
+    );
+
+    final entries = await client.backlog('/home/u/alpha');
+
+    expect(entries.map((entry) => entry.id), ['entry-1', 'entry-2']);
+    expect(entries.first.projectRoot, '/home/u/alpha');
+    expect(entries.first.rank, 'a0');
+    expect(entries.first.state, 'open');
+    expect(entries.first.source.kind, 'person');
+    final request = fake.requests.single;
+    expect(request.method, 'GET');
+    expect(request.uri, '/api/factory/backlog?project=%2Fhome%2Fu%2Falpha');
+  });
+
+  test('createBacklogEntry posts the entry and reads it', () async {
+    fake.reply(
+      'POST',
+      '/api/factory/backlog',
+      FakeReply(201, body: jsonEncode({'entry': _backlogJson(id: 'entry-3')})),
+    );
+
+    final entry = await client.createBacklogEntry(
+      const BacklogEntryCreate(
+        requestID: 'req-1',
+        projectRoot: '/home/u/alpha',
+        title: 'Tidy the docs',
+      ),
+    );
+
+    expect(entry.id, 'entry-3');
+    final request = fake.requests.single;
+    expect(request.method, 'POST');
+    expect(request.uri, '/api/factory/backlog');
+    final body = jsonDecode(request.body) as Map<String, dynamic>;
+    expect(body['requestId'], 'req-1');
+    expect(body['projectRoot'], '/home/u/alpha');
+    expect(body['title'], 'Tidy the docs');
+  });
+
+  test('updateBacklogEntry puts one conditional edit', () async {
+    fake.reply(
+      'PUT',
+      '/api/factory/backlog/entry-1',
+      FakeReply(200, body: jsonEncode({'entry': _backlogJson(id: 'entry-1')})),
+    );
+
+    final entry = await client.updateBacklogEntry(
+      'entry-1',
+      const BacklogEntryUpdate(
+        requestID: 'req-2',
+        expectedVersion: 3,
+        title: 'Tidy the docs, carefully',
+      ),
+    );
+
+    expect(entry.id, 'entry-1');
+    final request = fake.requests.single;
+    expect(request.method, 'PUT');
+    expect(request.uri, '/api/factory/backlog/entry-1');
+    final body = jsonDecode(request.body) as Map<String, dynamic>;
+    expect(body['requestId'], 'req-2');
+    expect(body['expectedVersion'], 3);
+    expect(body['title'], 'Tidy the docs, carefully');
+    // A field the edit does not name is left out, so the bridge reads it as
+    // unchanged rather than as a clear.
+    expect(body.containsKey('notes'), isFalse);
+  });
+
+  test('deleteBacklogEntry names the request and the version', () async {
+    fake.reply(
+      'DELETE',
+      '/api/factory/backlog/entry-1',
+      FakeReply(200, body: jsonEncode({'entry': _backlogJson(id: 'entry-1')})),
+    );
+
+    await client.deleteBacklogEntry('entry-1', 'req-3', 4);
+
+    final request = fake.requests.single;
+    expect(request.method, 'DELETE');
+    expect(request.uri, '/api/factory/backlog/entry-1');
+    expect(jsonDecode(request.body), {
+      'requestId': 'req-3',
+      'expectedVersion': 4,
+    });
+  });
+
+  test('startBacklogEntry answers the entry and its draft', () async {
+    fake.reply(
+      'POST',
+      '/api/factory/backlog/entry-1/start',
+      FakeReply(
+        200,
+        body: jsonEncode({
+          'entry': _backlogJson(id: 'entry-1', state: 'started'),
+          'draft': _draftJson(),
+        }),
+      ),
+    );
+
+    final started = await client.startBacklogEntry('entry-1', 'req-4', 2);
+
+    expect(started.entry.state, 'started');
+    expect(started.draft.id, 'draft-1');
+    expect(started.draft.content.title, 'Tidy the docs');
+    final request = fake.requests.single;
+    expect(request.method, 'POST');
+    expect(request.uri, '/api/factory/backlog/entry-1/start');
+    expect(jsonDecode(request.body), {
+      'requestId': 'req-4',
+      'expectedVersion': 2,
+    });
+  });
 }
+
+/// One backlog entry as the bridge answers it: every field a screen reads, so
+/// the decoder is exercised rather than a stub of it.
+Map<String, dynamic> _backlogJson({
+  required String id,
+  String state = 'open',
+}) => {
+  'id': id,
+  'projectRoot': '/home/u/alpha',
+  'title': 'Tidy the docs',
+  'notes': 'The readme first.',
+  'tags': ['docs'],
+  'links': [
+    {'kind': 'url', 'ref': 'https://example.test/docs', 'title': 'Docs'},
+  ],
+  'rank': 'a0',
+  'state': state,
+  'source': {'kind': 'person'},
+  'version': 1,
+  'createdAt': '2026-11-17T04:00:00Z',
+  'updatedAt': '2026-11-17T04:00:00Z',
+};
+
+/// One working draft as a start answers it.
+Map<String, dynamic> _draftJson() => {
+  'id': 'draft-1',
+  'projectRoot': '/home/u/alpha',
+  'version': 1,
+  'state': 'editing',
+  'content': {
+    'title': 'Tidy the docs',
+    'plan': 'The readme first.',
+    'spec': '',
+    'repoId': 'repo-1',
+    'targetBranchOverride': '',
+    'workspaceOverride': '',
+    'implementerOverride': '',
+    'reviewerOverride': '',
+    'reviewerInstructions': '',
+    'maxRoundsOverride': '',
+    'ciPollOverride': '',
+    'ciWaitOverride': '',
+    'checksMode': '',
+    'expectedChecksText': '',
+    'native': true,
+    'nativeChosen': true,
+    'implementerAuto': true,
+    'noRequiredCiAcknowledged': true,
+    'backlogEntryId': 'entry-1',
+  },
+  'updatedAt': '2026-11-17T04:00:00Z',
+};

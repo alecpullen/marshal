@@ -37,6 +37,12 @@ type WorkingDraftContent struct {
 	NativeChosen             bool   `json:"nativeChosen"`
 	ImplementerAuto          bool   `json:"implementerAuto"`
 	NoRequiredCIAcknowledged bool   `json:"noRequiredCiAcknowledged"`
+	// BacklogEntryID names the backlog entry this draft was started from, so
+	// the conversion can put the entry's id on the item it creates and the
+	// entry can follow its work (backlog_reconcile.go). A draft saved by a
+	// client that does not know the backlog has none, and converts as it
+	// always did.
+	BacklogEntryID string `json:"backlogEntryId,omitempty"`
 }
 
 // WorkingDraft is one durable draft. ProjectRoot is the store's identity for

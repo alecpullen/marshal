@@ -44,7 +44,7 @@ func parkedResumeItem(t *testing.T, signalErr error) (*Fleet, *FactoryStore, Fac
 		dst.BaseSHA = "base"
 		dst.Workers = []FactoryWorker{parked}
 		dst.Effects = []FactoryEffect{
-			{ID: "park-1", Kind: "park", Status: "completed", WorkerRole: "implementer", Worker: &w, Outcome: &FactoryOutcome{EffectID: "park-1", Confirmed: true}},
+			{ID: "park-1", Kind: "park", Status: "completed", WorkerRole: "implementer", Worker: &w, ResumeTo: "implement", Outcome: &FactoryOutcome{EffectID: "park-1", Confirmed: true}},
 			{ID: "resume-1", Kind: "resume", Status: "prepared", WorkerRole: "implementer", Worker: &parked},
 		}
 		return nil
@@ -129,6 +129,17 @@ func TestFactoryAttestationReleasesAParkedWorkerWhoseResumeFailed(t *testing.T) 
 	resume := got.Effects[len(got.Effects)-1]
 	if resume.Kind != "resume" || resume.Status != "prepared" || !factoryFreshResume(got, resume) {
 		t.Fatalf("retry did not prepare a fresh resume: %+v", got.Effects)
+	}
+	// The resume a retry derives ends the wait its park began, and journals it
+	// exactly as the resume a tick derives does (spec §3.3).
+	resumed := false
+	for _, ev := range got.History {
+		if ev.Kind == "resumed_after_waiting" && ev.EffectID == resume.ID && ev.Message == "implement" {
+			resumed = true
+		}
+	}
+	if !resumed {
+		t.Fatalf("the retry's resume was not journalled as resumed_after_waiting: %+v", got.History)
 	}
 
 	// Only ResumeFactoryWorkerFresh opens a new session: Fleet.Resume would load

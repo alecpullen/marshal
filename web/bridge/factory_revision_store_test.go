@@ -540,7 +540,7 @@ func TestFactoryRevisionPendingDoesNotBlockWorkOrReady(t *testing.T) {
 	if len(next.Proposals) != 1 || next.Proposals[0].AssessmentState != "pending" {
 		t.Fatalf("advance dropped the proposal: %+v", next.Proposals)
 	}
-	if factoryPick([]FactoryItem{withProposal}, func(FactoryItem) bool { return true }) == nil {
+	if len(factoryScheduleOrder([]FactoryItem{withProposal})) != 1 {
 		t.Fatal("a pending proposal hid the item from the scheduler")
 	}
 

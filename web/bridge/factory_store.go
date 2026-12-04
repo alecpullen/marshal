@@ -48,6 +48,7 @@ type factoryRecord struct {
 }
 type FactoryStore struct {
 	mu          sync.Mutex
+	dir         string
 	file        *os.File
 	lock        *os.File
 	lockPath    string
@@ -252,7 +253,7 @@ func OpenFactoryStore(dir string) (*FactoryStore, error) {
 	if e != nil {
 		return nil, e
 	}
-	s := &FactoryStore{lock: l, lockPath: p, items: map[string]FactoryItem{}, requests: map[string]factoryPayload{}}
+	s := &FactoryStore{dir: dir, lock: l, lockPath: p, items: map[string]FactoryItem{}, requests: map[string]factoryPayload{}}
 	fail := func(e error) (*FactoryStore, error) { s.Close(); return nil, e }
 	token := make([]byte, 32)
 	if _, e = rand.Read(token); e != nil {
@@ -393,6 +394,131 @@ func (s *FactoryStore) List() []FactoryItem {
 	sort.Slice(out, func(a, b int) bool { return out[a].ID < out[b].ID })
 	return out
 }
+
+// factoryHostSettingsFile holds a host's factory settings beside the journal.
+// They are the host's, not a work item's history, so they are not journalled:
+// the file is the record, replaced whole and read with an ETag.
+const factoryHostSettingsFile = "host-settings.json"
+
+// factoryDefaultHostSettings is what a host that never wrote its settings runs:
+// one lane, which is what the factory did before lanes existed.
+var factoryDefaultHostSettings = FactoryHostSettings{Lanes: 1}
+
+// factoryHostSettingsPath is the settings file's path in this store's
+// directory.
+func (s *FactoryStore) factoryHostSettingsPath() string {
+	return filepath.Join(s.dir, factoryHostSettingsFile)
+}
+
+// HostSettings reads the host's factory settings and the ETag naming exactly
+// the bytes it read. A missing file is the default, and its ETag is the digest
+// of the default's own bytes, so a client that has never written a setting
+// holds a tag it can condition a first write on.
+func (s *FactoryStore) HostSettings() (FactoryHostSettings, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hostSettings()
+}
+
+// hostSettings is HostSettings under the store's lock.
+func (s *FactoryStore) hostSettings() (FactoryHostSettings, string, error) {
+	raw, e := os.ReadFile(s.factoryHostSettingsPath())
+	if os.IsNotExist(e) {
+		// The default is marshalled once, so the tag a reader gets before the
+		// first write is the tag the default's own bytes hash to.
+		b, me := json.Marshal(factoryDefaultHostSettings)
+		if me != nil {
+			return FactoryHostSettings{}, "", me
+		}
+		return factoryDefaultHostSettings, factoryDigest(b), nil
+	}
+	if e != nil {
+		return FactoryHostSettings{}, "", e
+	}
+	var v FactoryHostSettings
+	if e := json.Unmarshal(raw, &v); e != nil {
+		return FactoryHostSettings{}, "", fmt.Errorf("%w: host settings: %v", ErrFactoryCorrupt, e)
+	}
+	if v.Lanes < 1 {
+		// The store never writes one of these, so a file that holds one was
+		// edited by hand into a value the factory cannot run.
+		return FactoryHostSettings{}, "", fmt.Errorf("%w: host settings lanes %d", ErrFactoryCorrupt, v.Lanes)
+	}
+	return v, factoryDigest(raw), nil
+}
+
+// PutHostSettings stores the host's factory settings, refusing a stale ifMatch
+// and a lane count below one. An empty ifMatch is the unconditional write the
+// bridge's other settings writes allow, and it is the only way to write a host
+// that has never had a setting.
+//
+// The new file is written beside the old one and renamed onto it, so a reader
+// sees one complete value or the other and never a half-written file. The
+// returned tag names the bytes just written, never a later read.
+func (s *FactoryStore) PutHostSettings(v FactoryHostSettings, ifMatch string) (FactoryHostSettings, string, error) {
+	if v.Lanes < 1 {
+		return FactoryHostSettings{}, "", fmt.Errorf("%w: host settings need at least one lane", errFactoryInput)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.unavailable {
+		return FactoryHostSettings{}, "", ErrFactoryUnavailable
+	}
+	_, current, e := s.hostSettings()
+	if e != nil {
+		return FactoryHostSettings{}, "", e
+	}
+	if ifMatch != "" && ifMatch != current {
+		return FactoryHostSettings{}, current, ErrFactoryConflict
+	}
+	raw, e := json.Marshal(v)
+	if e != nil {
+		return FactoryHostSettings{}, "", e
+	}
+	if e := factoryWriteFileAtomic(s.factoryHostSettingsPath(), raw); e != nil {
+		return FactoryHostSettings{}, "", e
+	}
+	return v, factoryDigest(raw), nil
+}
+
+// factoryWriteFileAtomic replaces path with raw by writing a temporary file in
+// the same directory, syncing it, and renaming it into place, so a reader or a
+// crash sees the old content or the new and never a partial file.
+func factoryWriteFileAtomic(path string, raw []byte) error {
+	dir, name := filepath.Split(path)
+	tmp, e := os.CreateTemp(dir, name+".tmp*")
+	if e != nil {
+		return e
+	}
+	tmpName := tmp.Name()
+	fail := func(e error) error { tmp.Close(); os.Remove(tmpName); return e }
+	if _, e := tmp.Write(raw); e != nil {
+		return fail(e)
+	}
+	if e := tmp.Sync(); e != nil {
+		return fail(e)
+	}
+	if e := tmp.Close(); e != nil {
+		os.Remove(tmpName)
+		return e
+	}
+	if e := os.Rename(tmpName, path); e != nil {
+		os.Remove(tmpName)
+		return e
+	}
+	// Persist the directory entry before acknowledging the write, as the
+	// journal's own append does.
+	d, e := os.Open(dir)
+	if e != nil {
+		return e
+	}
+	err := d.Sync()
+	if closeErr := d.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}
+
 func factoryNormalize(r *FactoryCreate) error {
 	if strings.TrimSpace(r.RequestID) == "" || strings.TrimSpace(r.Title) == "" || strings.TrimSpace(r.Plan) == "" || strings.TrimSpace(r.Config.RepoID) == "" {
 		return fmt.Errorf("requestId, title, plan and repository required")
@@ -433,6 +559,12 @@ func factoryNormalize(r *FactoryCreate) error {
 			return fmt.Errorf("invalid check identity")
 		}
 	}
+	// The edges are normalized here, where a draft is made, so a sorted and
+	// de-duplicated list is what the journal stores. Whether an edge may exist
+	// at all is a question about the journal's other items, which only the
+	// store can answer under its own lock: factoryCheckEdges does that.
+	r.Needs = factoryEdges(r.Needs)
+	r.NotAlongside = factoryEdges(r.NotAlongside)
 	return nil
 }
 func validateFactoryItem(i FactoryItem) error {
@@ -834,6 +966,19 @@ func (s *FactoryStore) createResolved(req, resolved FactoryCreate, p *factoryPri
 	id := hex.EncodeToString(idBytes)
 	now = now.UTC()
 	i := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: resolved, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: resolved.Config.HostID, Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now}
+	// A draft's edges are checked against the journal under the lock that
+	// admits it, so a create cannot name an item that does not exist, one in
+	// another repository, or one that would close a cycle — and it copies them
+	// onto the item, which is what the scheduler reads.
+	view, _ := s.factoryViews()
+	if e = factoryCheckEdges(view, i, resolved.Needs, resolved.NotAlongside); e != nil {
+		return FactoryItem{}, e
+	}
+	i.Needs, i.NotAlongside = factoryEdges(resolved.Needs), factoryEdges(resolved.NotAlongside)
+	// The backlog entry that started this work is copied onto the item, as the
+	// edges are: the field is what a client reads the link from, and an item
+	// journalled before it existed replays with none (queue spec §2.1).
+	i.BacklogEntryID = resolved.BacklogEntryID
 	if p != nil {
 		// The attribution rides the append that creates the item, so a create
 		// that committed is never missing its provenance and a create that
@@ -845,6 +990,58 @@ func (s *FactoryStore) createResolved(req, resolved FactoryCreate, p *factoryPri
 
 // Update runs mutate under the store mutex. The callback must not perform I/O or reenter the store.
 func (s *FactoryStore) Update(id, requestID string, expectedVersion uint64, command json.RawMessage, mutate func(*FactoryItem) error, now time.Time) (FactoryItem, error) {
+	return s.update(id, requestID, expectedVersion, command, func(i *FactoryItem, _ factoryItemView, _ factoryItems) error {
+		if mutate == nil {
+			return fmt.Errorf("mutation required")
+		}
+		return mutate(i)
+	}, now)
+}
+
+// UpdateWithView is Update for a mutation that must see the journal's other
+// items: a rule that spans two items — an edge, a need, where the queue ends —
+// cannot be checked against the item alone, and checking it outside this lock
+// would race the write it is about.
+//
+// The view answers one item by id and the items answer every one of them, both
+// read from the map this store already holds the lock over and both copies, so
+// a mutation can neither reach the store's own values nor the journal's. The
+// items are read when the mutation asks for them, so an update that asks
+// nothing pays nothing.
+//
+// The callback must not perform I/O or reenter the store.
+func (s *FactoryStore) UpdateWithView(id, requestID string, expectedVersion uint64, command json.RawMessage, mutate func(*FactoryItem, factoryItemView, factoryItems) error, now time.Time) (FactoryItem, error) {
+	return s.update(id, requestID, expectedVersion, command, mutate, now)
+}
+
+// factoryViews answers the journal's items as one locked mutation sees them: the
+// view answers one item by id and the items answer every one, both copies, both
+// read from the map this store already holds the lock over. It is called with
+// s.mu held — by update, and by a create that checks a draft's edges before it
+// appends. The items are read when the mutation asks for them, so an update that
+// asks nothing pays nothing.
+func (s *FactoryStore) factoryViews() (factoryItemView, factoryItems) {
+	view := func(id string) (FactoryItem, bool) {
+		found, ok := s.items[id]
+		if !ok {
+			return FactoryItem{}, false
+		}
+		return factoryCopy(found), true
+	}
+	items := func() []FactoryItem {
+		all := make([]FactoryItem, 0, len(s.items))
+		for _, found := range s.items {
+			all = append(all, factoryCopy(found))
+		}
+		return all
+	}
+	return view, items
+}
+
+// update is the body Update and UpdateWithView share. Its mutate is never nil
+// and sees the journal as it stands under the lock, before this item's own
+// mutation is applied.
+func (s *FactoryStore) update(id, requestID string, expectedVersion uint64, command json.RawMessage, mutate func(*FactoryItem, factoryItemView, factoryItems) error, now time.Time) (FactoryItem, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.unavailable {
@@ -877,7 +1074,10 @@ func (s *FactoryStore) Update(id, requestID string, expectedVersion uint64, comm
 	if mutate == nil {
 		return FactoryItem{}, fmt.Errorf("mutation required")
 	}
-	if e = mutate(&i); e != nil {
+	// The view and the items read the map under the lock already held, so the
+	// mutation sees one journal: the same state its own item was copied from.
+	view, items := s.factoryViews()
+	if e = mutate(&i, view, items); e != nil {
 		return FactoryItem{}, e
 	}
 	if i.ID != old.ID || i.Version != old.Version {
@@ -957,7 +1157,7 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 	if e != nil {
 		return FactoryItem{}, e
 	}
-	return s.Update(id, requestID, expectedVersion, command, func(i *FactoryItem) error {
+	return s.UpdateWithView(id, requestID, expectedVersion, command, func(i *FactoryItem, view factoryItemView, _ factoryItems) error {
 		if i.State != "draft" {
 			return ErrFactoryConflict
 		}
@@ -965,6 +1165,12 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		// belongs to, cannot move: an edit replaces the content of one draft.
 		if c.Config.RepoID != i.RepoID || c.Config.ProjectRoot != i.ProjectRoot || c.Config.HostID != i.HostID {
 			return ErrFactoryConflict
+		}
+		// The replacement states the draft's edges, so they are checked against
+		// the journal in the same append that writes them, and copied onto the
+		// item: the item's fields are what the scheduler reads.
+		if e := factoryCheckEdges(view, *i, c.Needs, c.NotAlongside); e != nil {
+			return e
 		}
 		// The item's title and its draft's title are one field reported
 		// twice, so a replacement moves both: a stale Draft.Title would be
@@ -974,6 +1180,9 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		i.Draft.Plan = c.Plan
 		i.Draft.Spec = c.Spec
 		i.Draft.Config = c.Config
+		i.Draft.Needs = factoryEdges(c.Needs)
+		i.Draft.NotAlongside = factoryEdges(c.NotAlongside)
+		i.Needs, i.NotAlongside = factoryEdges(c.Needs), factoryEdges(c.NotAlongside)
 		i.History = append(i.History, p.event("replace", "draft replaced", "", now))
 		return nil
 	}, now)

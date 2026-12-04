@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import '../../model/age.dart';
+import '../../model/backlog_model.dart';
+import '../../model/drafts_model.dart' show DraftVersion;
 import '../../model/expected_checks.dart';
 import '../../model/place.dart' show automationsSections;
 import '../../model/project_model.dart';
@@ -9,18 +11,21 @@ import '../../model/thread_ref.dart' as threads;
 import '../../model/work_item_model.dart' show WorkItemView;
 import '../sections/unsaved_guard.dart';
 import '../kit/kit.dart';
+import 'backlog_tab.dart';
 import 'board.dart';
 import 'defaults_tab.dart';
 import 'health_tab.dart';
 import 'status.dart';
 
-/// One project's page (F6 decision 12): its work, its automations, its
-/// defaults and its health.
+/// One project's page (F6 decision 12): its work, its backlog, its
+/// automations, its defaults and its health.
 ///
 /// Work is the factory's board of the project's items, then its agents and its
-/// plan runs. Defaults edits the project's settings and saves them with the
-/// conditional write the bridge requires, asking before leaving an unsaved
-/// edit. Health reports what the bridge can see and offers discovery.
+/// plan runs. The backlog is the ranked work that is not a plan yet, which a
+/// person adds to, opens and starts. Defaults edits the project's settings and
+/// saves them with the conditional write the bridge requires, asking before
+/// leaving an unsaved edit. Health reports what the bridge can see and offers
+/// discovery.
 ///
 /// The line above the sections names what the section is for, and the page's
 /// own header carries the project's name with its root, so two same-named
@@ -49,6 +54,8 @@ class ProjectPage extends StatefulWidget {
     this.onOpenAutomations,
     this.onRetrySessions,
     this.onNewWork,
+    this.backlog,
+    this.onOpenDraft,
     this.observedChecks = const <ObservedCheck>[],
   });
 
@@ -100,6 +107,16 @@ class ProjectPage extends StatefulWidget {
   /// without one rather than drawing a button that opens nothing.
   final VoidCallback? onNewWork;
 
+  /// The project's backlog, from the shell. Null leaves the Backlog tab
+  /// saying the bridge holds none rather than drawing a list that could only
+  /// be empty.
+  final BacklogModel? backlog;
+
+  /// Opens the working draft a backlog entry was started as, the way the
+  /// composer's Drafts menu opens one (plan 22). Null leaves the entry's
+  /// sheet saying where the draft went.
+  final void Function(DraftVersion draft)? onOpenDraft;
+
   /// The checks this project's recorded work has observed: the evidence the
   /// Defaults tab may offer beside the editor, never a requirement.
   final List<ObservedCheck> observedChecks;
@@ -109,18 +126,28 @@ class ProjectPage extends StatefulWidget {
 }
 
 class _ProjectPageState extends State<ProjectPage> {
-  static const _labels = ['Work', 'Automations', 'Defaults', 'Health'];
+  static const _labels = [
+    'Work',
+    'Backlog',
+    'Automations',
+    'Defaults',
+    'Health',
+  ];
 
   /// What the line under the tab bar says about the section shown: one
   /// short line per label, in the design's own words (§8).
   static const _descriptions = [
     'The project\'s work items, its agents and its plan runs',
+    'The ranked work that is not a plan yet',
     'The forge automations configured for this project',
     'What new agents of this project run as, and what a handoff inherits',
     'What the bridge can see about this project, and the discovery it offers',
   ];
 
   late int _tab = _clamped(widget.initialTab);
+
+  /// The tab that holds the project's settings, whose edit the header saves.
+  static int get _defaultsTab => _labels.indexOf('Defaults');
 
   static int _clamped(int tab) =>
       tab < 0 ? 0 : (tab >= _labels.length ? _labels.length - 1 : tab);
@@ -166,6 +193,7 @@ class _ProjectPageState extends State<ProjectPage> {
         Tabs(
           tabs: [
             TabItem('Work', count: widget.items.length),
+            TabItem('Backlog', count: _openBacklogCount),
             const TabItem('Automations'),
             const TabItem('Defaults'),
             const TabItem('Health'),
@@ -186,8 +214,9 @@ class _ProjectPageState extends State<ProjectPage> {
               ? const SizedBox.shrink()
               : switch (_tab) {
                   0 => _work(context),
-                  1 => _automations(context),
-                  2 => DefaultsTab(
+                  1 => _backlog(context),
+                  2 => _automations(context),
+                  3 => DefaultsTab(
                     model: model,
                     state: widget.state,
                     now: widget.now,
@@ -204,6 +233,15 @@ class _ProjectPageState extends State<ProjectPage> {
     );
   }
 
+  /// The entries the Backlog tab's count names: what is not finished yet.
+  int? get _openBacklogCount {
+    final backlog = widget.backlog;
+    if (backlog == null) return null;
+    return backlog.entries
+        .where((entry) => entry.state == 'open' || entry.state == 'started')
+        .length;
+  }
+
   /// The page's actions: New, which starts work in this project, and — while
   /// the Defaults tab holds an edit — Save.
   ///
@@ -217,12 +255,49 @@ class _ProjectPageState extends State<ProjectPage> {
     return [
       if (newWork != null)
         Btn.primary('New', icon: Glyphs.plus, onTap: newWork),
-      if (_tab == 2)
+      if (_tab == _defaultsTab)
         Btn(
           saving ? 'Saving…' : 'Save',
           onTap: model.dirty && !saving ? () => unawaited(model.save()) : null,
         ),
     ];
+  }
+
+  /// The backlog: the ranked work that is not a plan yet, or — when the shell
+  /// wired none — the one line saying so.
+  Widget _backlog(BuildContext context) {
+    final state = widget.state;
+    // Unavailable is the page's one call-out above the tabs; the tab draws
+    // its content, never a second copy.
+    if (state != null &&
+        state != StateKind.stale &&
+        state != StateKind.unavailable) {
+      return _stateMessage(state);
+    }
+    final backlog = widget.backlog;
+    if (backlog == null) {
+      return StateMessage.unavailable(
+        host: widget.model.name,
+        lastSeen: relativeAge(widget.model.lastRead, _now),
+      );
+    }
+    return BacklogTab(
+      backlog: backlog,
+      state: state,
+      now: widget.now,
+      readAt: widget.model.lastRead,
+      onOpenDraft: widget.onOpenDraft,
+      onOpenItem: widget.onOpenItem == null
+          ? null
+          : (id) {
+              for (final item in widget.items) {
+                if (item.id == id) {
+                  widget.onOpenItem!(item);
+                  return;
+                }
+              }
+            },
+    );
   }
 
   /// Work: the factory's board, then the project's agents and its plan runs.

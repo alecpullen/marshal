@@ -128,6 +128,13 @@ type FactoryCreate struct {
 	// so those journals keep their bytes. The field is a pointer because
 	// "no selection" and "an empty selection" are different approvals.
 	EditSnapshot *EditSnapshot `json:"editSnapshot,omitempty"`
+	// Needs, NotAlongside and BacklogEntryID are the queue's edges and the
+	// backlog entry a submission came from, carried on the draft so a create or
+	// replace states them in one record. They are optional, so a draft written
+	// before they existed keeps its bytes.
+	Needs          []string `json:"needs,omitempty"`
+	NotAlongside   []string `json:"notAlongside,omitempty"`
+	BacklogEntryID string   `json:"backlogEntryId,omitempty"`
 }
 
 type FactoryApproval struct {
@@ -332,6 +339,12 @@ type FactoryRound struct {
 	Review            *FactoryReport `json:"review"`
 	StartedAt         time.Time      `json:"startedAt"`
 	FinishedAt        time.Time      `json:"finishedAt"`
+	// CarriedReviewFrom is the head whose review this round carries: a restack
+	// that rebased the same patch ids onto a new base keeps the review it
+	// already had, and this names the head that review saw (queue spec §4.3).
+	// It is empty for every round that was reviewed on its own head, so a
+	// round journalled before carrying existed replays unchanged.
+	CarriedReviewFrom string `json:"carriedReviewFrom,omitempty"`
 }
 
 // FactoryDelegatedTurn is one worker turn's delegated child work: the children
@@ -368,6 +381,11 @@ type FactoryEffect struct {
 	// It is omitted when nil, so a record journalled before delegated turns
 	// existed keeps its bytes.
 	Delegated *FactoryDelegatedTurn `json:"delegated,omitempty"`
+	// ResumeTo is the step a parked worker resumes into: the effect kind the
+	// item's next step would have been had the decision it waited on been
+	// resolved. It is empty on every other effect, and omitted then, so a
+	// record journalled before it existed keeps its bytes.
+	ResumeTo string `json:"resumeTo,omitempty"`
 }
 
 type FactoryOutcome struct {
@@ -394,11 +412,17 @@ type FactoryOutcome struct {
 }
 
 type FactoryDecision struct {
-	ID        string    `json:"id"`
-	Kind      string    `json:"kind"`
-	Question  string    `json:"question"`
-	Reason    string    `json:"reason"`
-	EffectID  string    `json:"effectId"`
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Question string `json:"question"`
+	Reason   string `json:"reason"`
+	EffectID string `json:"effectId"`
+	// NeedID names the need a `need_failed` decision is about: the item a
+	// `drop_need` command takes. It is structured rather than read out of
+	// Reason, so a client does not parse prose to find it. It is optional and
+	// empty for every other kind, so a decision journalled before it existed
+	// replays unchanged, and a reader that meets one falls back to Reason.
+	NeedID    string    `json:"needId,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 
@@ -443,6 +467,45 @@ type FactoryEvent struct {
 	Provenance *FactoryProvenance `json:"provenance,omitempty"`
 }
 
+// FactorySubmissionRef is the submission a work item came from: the identity a
+// client's call names, and the item's place in that call's list. It is what
+// groups a feature's plans so a surface can show, order and approve them
+// together, and Position — from 1 — is what that order is read from.
+//
+// It is optional on the item: a draft created one at a time, and an item
+// journalled before submissions existed, carries none.
+type FactorySubmissionRef struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Position int    `json:"position"` // from 1
+	Size     int    `json:"size"`
+}
+
+// FactoryStack is the base a work item starts on and the branch its delivery
+// pull request is based on (queue spec §4.2), for an item that needs other
+// work. It is fixed once, before the item's first spawn, and every later
+// decision — which need's branch the pull request merges into, and what a
+// restack is measured against — reads it instead of re-deriving it.
+//
+// Kind is one of need, integration or target: one unmerged need's ready head,
+// a merge commit of several needs' heads, or the target branch itself when
+// every need has merged. HeadSHA on each need is the head the base was made
+// from, which is what a moved need is compared against.
+type FactoryStack struct {
+	BaseBranch string             `json:"baseBranch"`
+	Kind       string             `json:"kind"` // need | integration | target
+	Needs      []FactoryStackNeed `json:"needs"`
+	State      string             `json:"state"` // stacked | restacking | waiting
+}
+
+// FactoryStackNeed is one need's contribution to the base: the item, the head
+// it contributed, and whether it was already merged when the base was made.
+type FactoryStackNeed struct {
+	ItemID  string `json:"itemId"`
+	HeadSHA string `json:"headSha"` // the need's head the base was made from
+	Merged  bool   `json:"merged,omitempty"`
+}
+
 type FactoryItem struct {
 	ID          string            `json:"id"`
 	Title       string            `json:"title"`
@@ -476,6 +539,28 @@ type FactoryItem struct {
 	CreatedAt  time.Time          `json:"createdAt"`
 	ApprovedAt time.Time          `json:"approvedAt"`
 	UpdatedAt  time.Time          `json:"updatedAt"`
+	// Rank places the item in its host's queue: a fractional-index string that
+	// sorts bytewise, so a move rewrites the one item that moved. An item
+	// without one sorts after every ranked item by ApprovedAt and id, which is
+	// the order a journal written before ranks existed replays in.
+	Rank string `json:"rank,omitempty"`
+	// Needs and NotAlongside are the queue's edges, kept on the item because it
+	// is the item the scheduler reads; BacklogEntryID names the backlog entry a
+	// submission came from. All three are optional, so an item journalled
+	// before they existed replays unchanged.
+	Needs          []string `json:"needs,omitempty"`
+	NotAlongside   []string `json:"notAlongside,omitempty"`
+	BacklogEntryID string   `json:"backlogEntryId,omitempty"`
+	// Submission names the submission this item was created by and its place
+	// in it. It is optional, so an item created one at a time — and one
+	// journalled before submissions existed — replays unchanged.
+	Submission *FactorySubmissionRef `json:"submission,omitempty"`
+	// Stack is the base this item started on, when it needs other work: the
+	// branch its delivery pull request is based on and the heads the base was
+	// made from (queue spec §4.2). It is optional, so an item journalled before
+	// stacks existed replays unchanged, and an item with no needs never
+	// carries one.
+	Stack *FactoryStack `json:"stack,omitempty"`
 }
 
 type FactoryCommand struct {
@@ -504,6 +589,11 @@ type FactoryCommand struct {
 	// leaves it nil, so a command those kinds do not carry marshals as it
 	// always did.
 	Completion *FactoryCompletionCommand `json:"completion,omitempty"`
+	// Queue is the structured payload of the `rank` command: the neighbour the
+	// item is placed beside, or neither for the bottom of the queue. Every
+	// other kind leaves it nil, so a command those kinds do not carry marshals
+	// as it always did.
+	Queue *FactoryQueueCommand `json:"queue,omitempty"`
 	// SettingsVersion is the settings version the review surface displayed:
 	// the project's settings ETag and the session's reported defaults digest,
 	// as one string. An approval that carries it is refused when either side
@@ -519,6 +609,19 @@ type FactoryCommand struct {
 	ReviewerFreeze    *FactorySubagentSettings `json:"-"`
 }
 
+// FactoryQueueCommand is one queue movement's structured payload. Before or
+// After names the neighbour the item is placed immediately before or
+// immediately after, and neither means the bottom of the queue; naming both is
+// refused. ItemID and the two edge lists belong to the commands that create,
+// drop or set edges, and the rank command reads none of them.
+type FactoryQueueCommand struct {
+	Before       string   `json:"before,omitempty"`
+	After        string   `json:"after,omitempty"`
+	Needs        []string `json:"needs,omitempty"`
+	NotAlongside []string `json:"notAlongside,omitempty"`
+	ItemID       string   `json:"itemId,omitempty"`
+}
+
 // FactorySettingsVersion is GET /api/factory/settings-version's answer: the
 // combined version a factory approval checks against, composed from the
 // project's settings and the control session's reported defaults. It is
@@ -526,6 +629,50 @@ type FactoryCommand struct {
 // version the bridge would compare differently.
 type FactorySettingsVersion struct {
 	SettingsVersion string `json:"settingsVersion"`
+}
+
+// FactoryHostSettings is a host's factory settings: how many work items the
+// host runs at once. It is kept by the factory store beside its journal, not
+// in it, because it is not any one item's history.
+//
+// Lanes may name more than the host has agent slots. A stored value above the
+// slot limit is honoured as the slot limit and reported as such: the stored
+// value is preserved, so lowering the slot limit and raising it again restores
+// what the person asked for.
+type FactoryHostSettings struct {
+	Lanes int `json:"lanes"`
+}
+
+// FactoryHostSettingsState is GET /api/factory/host-settings's answer: the
+// stored settings, the host's agent-slot limit, the lanes actually in use —
+// min(lanes, slotLimit) — and the ETag naming the exact stored bytes.
+type FactoryHostSettingsState struct {
+	Settings  FactoryHostSettings `json:"settings"`
+	SlotLimit int                 `json:"slotLimit"`
+	Effective int                 `json:"effective"` // min(lanes, slotLimit)
+	ETag      string              `json:"etag"`
+}
+
+// FactoryQueueStatus is the host's factory queue: how many lanes it runs, how
+// many of them an item holds now, and one entry per item the controller owns.
+type FactoryQueueStatus struct {
+	Lanes int                 `json:"lanes"`
+	Held  int                 `json:"held"`
+	Items []FactoryQueueEntry `json:"items"`
+}
+
+// FactoryQueueEntry is one item's place in the queue: the rank it is ordered
+// by, whether it holds a lane, and why it is waiting when it is not running.
+//
+// Waiting is one of lane, need, not_alongside, ci or person, and empty when
+// the item is not waiting. On names the items a need or a not_alongside wait
+// refers to; every other reason names none.
+type FactoryQueueEntry struct {
+	ItemID  string   `json:"itemId"`
+	Rank    string   `json:"rank,omitempty"`
+	Lane    bool     `json:"lane"`
+	Waiting string   `json:"waiting,omitempty"` // lane | need | not_alongside | ci | person
+	On      []string `json:"on,omitempty"`      // the items a need or not_alongside wait names
 }
 
 // FactoryRevisionAssessment is a planner's recorded judgement about one

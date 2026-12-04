@@ -19,6 +19,11 @@ type slots struct {
 	// free is signalled once per release. It is buffered to the limit so
 	// a release never blocks on an absent waiter.
 	free chan struct{}
+	// onRelease runs after a slot is returned, outside every lock. The
+	// fleet uses it to admit the next record a start-up recovery has queued,
+	// so a released slot wakes the next eligible record instead of leaving it
+	// waiting for the next daemon restart. It must not block.
+	onRelease func()
 }
 
 func newSlots(limit int) *slots {
@@ -65,13 +70,66 @@ func (s *slots) acquire(ctx context.Context) error {
 	}
 }
 
+// tryAcquire takes a slot if one is free and reports whether it did, without
+// waiting. Start-up recovery uses it so records beyond capacity are reported
+// as waiting rather than blocking the daemon before it can serve.
+func (s *slots) tryAcquire() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.limit > 0 && s.running >= s.limit {
+		return false
+	}
+	s.running++
+	return true
+}
+
+// setOnRelease installs the callback release runs once it has returned a slot.
+// It is installed once, before recovery queues anything.
+func (s *slots) setOnRelease(fn func()) {
+	s.mu.Lock()
+	s.onRelease = fn
+	s.mu.Unlock()
+}
+
+// adoptRunning raises the running count to cover workers that are already
+// running, so capacity is reconciled against them before a new start is
+// admitted. It never lowers the count: a release that happened while the
+// caller was counting must not be forgotten.
+func (s *slots) adoptRunning(n int) {
+	if n <= 0 {
+		return
+	}
+	s.mu.Lock()
+	if s.running < n {
+		s.running = n
+	}
+	s.mu.Unlock()
+}
+
+// available reports how many slots could be taken right now. An unbounded pool
+// reports one: it always has room, and a caller only needs "more than none".
+func (s *slots) available() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.limit <= 0 {
+		return 1
+	}
+	if free := s.limit - s.running; free > 0 {
+		return free
+	}
+	return 0
+}
+
 // release returns a slot and wakes one waiter.
 func (s *slots) release() {
 	s.mu.Lock()
+	released := false
 	if s.running > 0 {
 		s.running--
+		released = true
 	}
 	waiting := s.waiting
+	notify := s.onRelease
 	s.mu.Unlock()
 
 	if s.free != nil && waiting > 0 {
@@ -79,6 +137,11 @@ func (s *slots) release() {
 		case s.free <- struct{}{}:
 		default:
 		}
+	}
+	// A release that freed nothing is not capacity: a double release must not
+	// wake a queued recovery into a slot that was never taken.
+	if released && notify != nil {
+		notify()
 	}
 }
 

@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1058,5 +1059,134 @@ func TestMCPFactoryDelegationDefaultsOff(t *testing.T) {
 	if !strings.Contains(string(raw), `"plannerDelegationEnabled": true`) ||
 		!strings.Contains(string(raw), `"designatedMCPClientId": "c1"`) {
 		t.Fatalf("the delegation fields are not on disk: %s", raw)
+	}
+}
+
+// TestSetDesiredLifecyclePersists: the operator's intent is written to disk
+// before the caller acknowledges it, so a restart reads the same intent back.
+func TestSetDesiredLifecyclePersists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fleet.json")
+	w := NewWorkspace(path)
+	if _, err := w.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.PutAgent(Agent{ID: "a1", Project: "/p", OwnerID: DefaultOwnerID, Origin: OriginUI}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.SetDesiredLifecycle("a1", DesiredPaused); err != nil {
+		t.Fatalf("SetDesiredLifecycle: %v", err)
+	}
+
+	reloaded := NewWorkspace(path)
+	if _, err := reloaded.Load(); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := reloaded.Agent("a1")
+	if !ok {
+		t.Fatal("the agent did not survive the reload")
+	}
+	if got.DesiredLifecycle != DesiredPaused {
+		t.Fatalf("DesiredLifecycle = %q after reload, want %q", got.DesiredLifecycle, DesiredPaused)
+	}
+	// It is on the wire, so an older binary reading the file still sees a record
+	// it can load, and a newer one sees the intent.
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(`"desiredLifecycle": "paused"`)) {
+		t.Fatalf("the intent is not on disk: %s", data)
+	}
+}
+
+// TestSetDesiredLifecycleUnknownAgent: an id the workspace does not hold is a
+// 404 for the route that names it, not a silent write.
+func TestSetDesiredLifecycleUnknownAgent(t *testing.T) {
+	w := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
+	if _, err := w.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.SetDesiredLifecycle("nope", DesiredPaused); !errors.Is(err, ErrUnknownAgent) {
+		t.Fatalf("SetDesiredLifecycle on an unknown agent = %v, want ErrUnknownAgent", err)
+	}
+}
+
+// TestSetDesiredLifecycleRejectsUnknownValue: the field carries one of the two
+// intents or nothing at all. A typo must not become a third state the recovery
+// has to guess about.
+func TestSetDesiredLifecycleRejectsUnknownValue(t *testing.T) {
+	w := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
+	if _, err := w.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.PutAgent(Agent{ID: "a1", Project: "/p", OwnerID: DefaultOwnerID, Origin: OriginUI}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.SetDesiredLifecycle("a1", "stopped"); err == nil {
+		t.Fatal("SetDesiredLifecycle accepted an unknown intent")
+	}
+	got, _ := w.Agent("a1")
+	if got.DesiredLifecycle != "" {
+		t.Fatalf("a refused write changed the intent to %q", got.DesiredLifecycle)
+	}
+}
+
+// TestSetDesiredLifecycleFailedWriteKeepsRecord: a write that cannot land
+// leaves the record exactly as it was, so intent and runtime never disagree.
+func TestSetDesiredLifecycleFailedWriteKeepsRecord(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "fleet.json")
+	w := NewWorkspace(path)
+	if _, err := w.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.PutAgent(Agent{ID: "a1", Project: "/p", OwnerID: DefaultOwnerID, Origin: OriginUI}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Make the workspace directory unwritable so the save fails. Root can write
+	// through a mode bit, so the test is skipped there rather than asserting a
+	// failure it cannot produce.
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Skipf("cannot make the workspace directory read-only: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if err := os.WriteFile(filepath.Join(dir, "probe"), nil, 0o600); err == nil {
+		_ = os.Remove(filepath.Join(dir, "probe"))
+		t.Skip("the test runs as a user that ignores the directory mode")
+	}
+
+	if err := w.SetDesiredLifecycle("a1", DesiredPaused); err == nil {
+		t.Fatal("SetDesiredLifecycle reported success for a write that could not land")
+	}
+	got, ok := w.Agent("a1")
+	if !ok {
+		t.Fatal("the agent record was lost by a failed write")
+	}
+	if got.DesiredLifecycle != "" {
+		t.Fatalf("a failed write left the intent at %q, want it unchanged", got.DesiredLifecycle)
+	}
+}
+
+// TestSetDesiredLifecycleClearRestoresUnknownIntent: a resume that fails puts
+// back the intent the record had before it, which for a record written before
+// the field existed is "no marker at all".
+func TestSetDesiredLifecycleClearRestoresUnknownIntent(t *testing.T) {
+	w := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
+	if _, err := w.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.PutAgent(Agent{ID: "a1", Project: "/p", OwnerID: DefaultOwnerID, Origin: OriginUI}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.SetDesiredLifecycle("a1", DesiredRunning); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.SetDesiredLifecycle("a1", ""); err != nil {
+		t.Fatalf("clearing the intent: %v", err)
+	}
+	got, _ := w.Agent("a1")
+	if got.DesiredLifecycle != "" {
+		t.Fatalf("DesiredLifecycle = %q after clearing, want empty", got.DesiredLifecycle)
 	}
 }

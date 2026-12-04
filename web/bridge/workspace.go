@@ -51,6 +51,19 @@ const (
 	OriginCoordinator = "coordinator"
 )
 
+// The desired lifecycle an ordinary agent can carry. It is the operator's
+// persisted intent, written before the runtime follows it, so an explicit
+// Pause or Resume survives a restart instead of being re-derived from whatever
+// the last run happened to leave behind.
+const (
+	// DesiredRunning is an operator's "this should be running". A restart
+	// reattaches it.
+	DesiredRunning = "running"
+	// DesiredPaused is an operator's "this should stay parked". A restart
+	// leaves it alone until an explicit Resume.
+	DesiredPaused = "paused"
+)
+
 type Agent struct {
 	ID                   string `json:"id"`
 	FactoryItemID        string `json:"factoryItemId,omitempty"`
@@ -77,6 +90,13 @@ type Agent struct {
 	// surviving container is useless without it: the transport
 	// reconnects, but nothing can be addressed.
 	SessionID string `json:"sessionId,omitempty"`
+	// DesiredLifecycle is the operator's persisted intent for this agent:
+	// DesiredRunning or DesiredPaused. Empty means unknown — a record written
+	// before this field existed — and recovery reads that conservatively: it
+	// attempts the record once, and never infers "paused" from a stale runtime
+	// observation. It is written before the runtime follows it, so an explicit
+	// Pause or Resume survives a restart.
+	DesiredLifecycle string `json:"desiredLifecycle,omitempty"`
 	// OwnerID is the human this agent belongs to. Always populated.
 	OwnerID string `json:"ownerId"`
 	// Origin records how the agent was created (OriginUI, OriginCLI, …).
@@ -1117,6 +1137,41 @@ func (w *Workspace) PutAgent(a Agent) error {
 	defer w.mu.Unlock()
 	w.agents[a.ID] = a
 	return w.save()
+}
+
+// SetDesiredLifecycle persists one agent's lifecycle intent: DesiredRunning or
+// DesiredPaused. The write is the acknowledgement — a caller writes this before
+// the runtime follows it, so a failed write leaves the record exactly as it was
+// and intent and runtime never disagree. An empty desired clears the marker,
+// which is what a record written before the field existed carries; a caller
+// that must undo an intent it could not act on restores that exact state.
+//
+// It reads and rewrites the record under the workspace lock, so it cannot be
+// clobbered by a concurrent save of another field.
+func (w *Workspace) SetDesiredLifecycle(id, desired string) error {
+	switch desired {
+	case "", DesiredRunning, DesiredPaused:
+	default:
+		return fmt.Errorf("desired lifecycle %q: expected %q, %q or empty", desired, DesiredRunning, DesiredPaused)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	a, ok := w.agents[id]
+	if !ok {
+		return fmt.Errorf("%w: agent %s", ErrUnknownAgent, id)
+	}
+	if a.DesiredLifecycle == desired {
+		return nil
+	}
+	previous := a.DesiredLifecycle
+	a.DesiredLifecycle = desired
+	w.agents[id] = a
+	if err := w.save(); err != nil {
+		a.DesiredLifecycle = previous
+		w.agents[id] = a
+		return err
+	}
+	return nil
 }
 func (w *Workspace) Agent(id string) (Agent, bool) {
 	w.mu.Lock()

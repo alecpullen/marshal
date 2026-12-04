@@ -415,9 +415,7 @@ Future<void> main() async {
             return PlanHandoffModel(
               agentID: thread.id,
               lastAnswer: lastAnswer,
-              changed: isolated
-                  ? () async => (await client.diff(thread.id)).files
-                  : null,
+              changed: isolated ? () => client.diff(thread.id) : null,
               capture: (request) => client.freezePlan(thread.id, request),
             );
           },

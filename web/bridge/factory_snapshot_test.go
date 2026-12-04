@@ -790,6 +790,42 @@ func TestAFilesHandoffOnAMovedBranchIsRefused(t *testing.T) {
 	}
 }
 
+// TestAFilesHandoffOnAMissingBranchIsRefused: a target branch the remote does
+// not have has no head to compare. The refusal names that, and still names the
+// way out, rather than saying the branch "moved" to an empty commit.
+func TestAFilesHandoffOnAMissingBranchIsRefused(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+	journal := env.withJournal()
+	snapshotWriteFile(t, env.dir, "a.txt", "one\nTWO\n", 0o644)
+	reply := env.mustCapture(PlannerSnapshotRequest{Plan: "the plan", Paths: []string{"a.txt"}})
+
+	const branch = "release/never-pushed"
+	request := planHandoffBody(env, "handoff-missing-branch")
+	request["config"].(map[string]any)["targetBranch"] = branch
+
+	w := env.handoff(env.agent.ID, reply.ID, request)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409 (body %s)", w.Code, w.Body.String())
+	}
+	var body struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode refusal: %v (body %s)", err, w.Body.String())
+	}
+	if body.Code != contract.PlanBaseMoved {
+		t.Fatalf("refusal code = %q, want %q", body.Code, contract.PlanBaseMoved)
+	}
+	want := fmt.Sprintf("These files were changed against %s, and %s is not on the remote. Push it, or hand off the plan without files.", env.base[:12], branch)
+	if !strings.Contains(body.Error, want) {
+		t.Fatalf("refusal = %q, want it to say %q", body.Error, want)
+	}
+	if got := journal.List(); len(got) != 0 {
+		t.Fatalf("journal = %v, want nothing created", got)
+	}
+}
+
 // TestARefusedHandoffCreatesNothing: a refusal the branch or the request
 // earned leaves the journal as it was.
 func TestARefusedHandoffCreatesNothing(t *testing.T) {

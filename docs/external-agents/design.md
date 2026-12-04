@@ -24,15 +24,16 @@ Plans 3 to 7 do not depend on each other.
 A user cannot add an ACP agent to Marshal, or run one, from the Studio.
 
 - **No registry.** The one hook is `MARSHAL_CLAUDE_ACP_ADAPTER`
-  (`web/bridge/planner_service.go:37`): one absolute path per daemon, with no
-  arguments. `daemonEnv` (`cmd/marshal/daemon.go:698`) does not carry it into
-  the installed service.
+  (`web/bridge/planner_service.go:37`, deleted by plan 5): one absolute path per
+  daemon, with no arguments. `daemonEnv` (`cmd/marshal/daemon.go:698`) does not
+  carry it into the installed service.
 - **No sessions.** A spawn (`contract.SpawnRequest`) names no agent, and every
   session is a `marshal acp` child.
 - **No factory workers.** `SpawnFactoryWorker` (`web/bridge/factory_workers.go:52`)
   starts a Marshal agent.
 - **A planner nobody can return to.** There is no list route, the Studio holds
-  planners in memory (`shell.dart`, `_planners`), and resume is not built.
+  planners in memory (`shell.dart`, `_planners`, deleted by plan 5), and resume
+  is not built.
 
 ## Decided by the user
 
@@ -97,7 +98,8 @@ Gathered on 2026-12-01. What was read and what was run are kept apart.
   `allow_once`, `allow_always` or `reject_once`.
 - **It asks its questions only of a client that declares form elicitation.** The
   bridge's planner sends empty `clientCapabilities`
-  (`worker_acp.go`, `handshake`), so it would never be asked one.
+  (`worker_acp.go`, `handshake`, deleted by plan 5), so it would never be asked
+  one.
 - Mid-turn steering is an extension, `_session/steering`.
 - Without a client terminal capability, it advertises no login method.
 - It runs the program `CLAUDE_CODE_EXECUTABLE` names before any other

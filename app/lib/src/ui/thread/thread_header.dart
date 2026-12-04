@@ -170,7 +170,13 @@ class ThreadHeader extends StatelessWidget {
                   MenuChoice(
                     'Hand to the factory',
                     handToFactoryWhy ?? 'Freeze the plan and review it',
-                    onSelect: onHandToFactory ?? () {},
+                    // The item carries the reason and, while one stands, does
+                    // what the wide button's null `onTap` does: nothing. The
+                    // kit's menu has no disabled state (§7), so the gate is
+                    // here, where the wide layout gates it too.
+                    onSelect: handToFactoryWhy == null
+                        ? (onHandToFactory ?? () {})
+                        : () {},
                   ),
                 if (onStop != null)
                   MenuChoice('Stop', 'End the turn now', onSelect: onStop!),

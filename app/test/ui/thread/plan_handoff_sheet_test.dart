@@ -173,7 +173,9 @@ class _HostState extends State<_Host> {
       ? PlanHandoffModel(
           agentID: widget.thread.id,
           lastAnswer: () => finalAnswerOf(widget.store),
-          changed: widget.files == null ? null : () async => widget.files!,
+          changed: widget.files == null
+              ? null
+              : () async => DiffResult(files: widget.files!),
           capture: (request) {
             widget.captures.add(request);
             return widget.capture?.call(request) ??
@@ -245,7 +247,7 @@ PlanHandoffModel _model({
   final model = PlanHandoffModel(
     agentID: 'a-1',
     lastAnswer: () => answer,
-    changed: files == null ? null : () async => files,
+    changed: files == null ? null : () async => DiffResult(files: files),
     capture: (request) async {
       captures?.add(request);
       return _reply(request);
@@ -425,7 +427,9 @@ void main() {
 
       // One is chosen, and only that one is sent.
       await tester.tap(find.text('internal/repo/fixtures.go'));
-      await tester.pump();
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(Btn, 'Include this file'));
+      await tester.pumpAndSettle();
       expect(find.text('Included'), findsOneWidget);
 
       await tester.tap(find.widgetWithText(Btn, 'Freeze and review'));
@@ -453,7 +457,9 @@ void main() {
     await tester.tap(_handoffControl);
     await tester.pumpAndSettle();
     await tester.tap(find.text('internal/repo/fixtures.go'));
-    await tester.pump();
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(Btn, 'Include this file'));
+    await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(Btn, 'Freeze and review'));
     await tester.pumpAndSettle();
 
@@ -505,7 +511,9 @@ void main() {
     await tester.tap(_handoffControl);
     await tester.pumpAndSettle();
     await tester.tap(find.text('internal/repo/fixtures.go'));
-    await tester.pump();
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(Btn, 'Include this file'));
+    await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(Btn, 'Freeze and review'));
     await tester.pumpAndSettle();
 

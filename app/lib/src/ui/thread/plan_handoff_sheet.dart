@@ -164,6 +164,57 @@ Sheet planRefusalsSheet(PlanSnapshot snapshot) {
   );
 }
 
+/// One changed file's hunks, and the choice the row's tap leads to: include it
+/// in the freeze, or leave it out (plan 5, task 7 step 2).
+///
+/// The diff is the thread's own, read once when the sheet opened. A file the
+/// bridge counted but did not draw says so rather than showing nothing.
+Sheet planFileDiffSheet(
+  PlanHandoffModel model,
+  String path, {
+  required bool included,
+}) {
+  return Sheet(
+    title: path,
+    actions: [
+      Builder(
+        builder: (context) => Btn.primary(
+          included ? 'Remove from the selection' : 'Include this file',
+          onTap: () {
+            model.toggle(path);
+            Navigator.of(context).maybePop();
+          },
+        ),
+      ),
+      Builder(
+        builder: (context) =>
+            Btn('Close', onTap: () => Navigator.of(context).maybePop()),
+      ),
+    ],
+    child: Builder(
+      builder: (context) {
+        final e = Ember.of(context);
+        final diff = model.diffFor(path);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Label('Diff'),
+            const SizedBox(height: Space.s8),
+            if (diff.isEmpty)
+              Text(
+                'The thread reported this file without its diff.',
+                style: e.small.tint(e.muted),
+              )
+            else
+              OutputBlock(text: diff),
+          ],
+        );
+      },
+    ),
+  );
+}
+
 /// The sheet's one action: freezing exactly what the fields hold and opening
 /// the review of it, disabled while the model says what stops it.
 class _FreezeAction extends StatelessWidget {
@@ -271,7 +322,7 @@ class _PlanHandoffFormState extends State<PlanHandoffForm> {
           label: 'Plan',
           controller: _plan,
           hint: 'What the agent should build',
-          onChanged: (text) => model.plan = text,
+          onChanged: (text) => model.setPlan(text),
         ),
         const SizedBox(height: Space.s4),
         // What the plan is, in one line, read from the text as it stands.
@@ -309,7 +360,7 @@ class _PlanHandoffFormState extends State<PlanHandoffForm> {
           label: null,
           controller: _spec,
           hint: 'What must be true when the work is done',
-          onChanged: (text) => model.spec = text,
+          onChanged: (text) => model.setSpec(text),
         ),
         if (files.isNotEmpty) ...[
           const SizedBox(height: Space.s16),
@@ -329,7 +380,10 @@ class _PlanHandoffFormState extends State<PlanHandoffForm> {
                     ? 'Included'
                     : 'Not included',
                 selected: model.selected.contains(file.path),
-                onTap: () => model.toggle(file.path),
+                // A row opens its own hunks, so the person selects what they
+                // have read rather than a name (plan 5, task 7 step 2): the
+                // diff sheet is where it is included or left out.
+                onTap: () => _showDiff(file.path),
               ),
           ]),
           const SizedBox(height: Space.s8),
@@ -345,6 +399,17 @@ class _PlanHandoffFormState extends State<PlanHandoffForm> {
           Text(model.failure!, style: e.small.tint(e.err)),
         ],
       ],
+    );
+  }
+
+  /// Opens one changed file's hunks, where the person includes it or leaves it
+  /// out: a selection is made on what was read, not on a name alone (plan 5,
+  /// task 7 step 2).
+  Future<void> _showDiff(String path) async {
+    final model = widget.model;
+    await Sheet.show<void>(
+      context,
+      planFileDiffSheet(model, path, included: model.selected.contains(path)),
     );
   }
 

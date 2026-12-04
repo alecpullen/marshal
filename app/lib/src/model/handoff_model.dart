@@ -188,12 +188,14 @@ class HandoffModel extends ChangeNotifier {
       FactoryCreate request,
     )?
     handoffSnapshot,
+    String? failure,
   }) : _create = create,
        _handoffSnapshot = handoffSnapshot,
        drafts = drafts,
        _reviewed = settingsVersion,
        _readVersion = readSettingsVersion,
-       _overrides = {};
+       _overrides = {},
+       _failure = failure;
 
   /// The project's factory defaults: what every unset field inherits.
   final ProjectDefaults defaults;

@@ -9,6 +9,7 @@ import 'package:marshal_app/src/client/contract.g.dart'
         Credential,
         DaemonInfo,
         DiffFile,
+        DiffResult,
         EnvDoc,
         EnvListItem,
         EnvLoaded,
@@ -2623,6 +2624,24 @@ const _planFiles = [
   DiffFile(path: 'internal/repo/fixtures_test.go', added: 40, removed: 0),
 ];
 
+/// The unified diff the same route reports, which a file's row opens.
+const _planDiff =
+    'diff --git a/internal/repo/fixtures.go b/internal/repo/fixtures.go\n'
+    '--- a/internal/repo/fixtures.go\n'
+    '+++ b/internal/repo/fixtures.go\n'
+    '@@ -1,3 +1,4 @@\n'
+    ' package repo\n'
+    ' \n'
+    '+// Fixtures are read by the scanner.\n'
+    ' func Load() {}\n'
+    'diff --git a/internal/repo/fixtures_test.go '
+    'b/internal/repo/fixtures_test.go\n'
+    '--- a/internal/repo/fixtures_test.go\n'
+    '+++ b/internal/repo/fixtures_test.go\n'
+    '@@ -0,0 +1,2 @@\n'
+    '+package repo\n'
+    '+// TestLoad covers the fixture reader.\n';
+
 /// A planning thread's handoff (external agents plan 5, task 7), or one of its
 /// §7 states: the plan the agent wrote, the specification the person may add,
 /// the files it may carry ([files]) and a newer answer ([newer]).
@@ -2637,7 +2656,9 @@ Widget _planHandoffSheet({
   final plan = PlanHandoffModel(
     agentID: 'a-1',
     lastAnswer: () => answer,
-    changed: files ? () async => _planFiles : null,
+    changed: files
+        ? () async => const DiffResult(files: _planFiles, diff: _planDiff)
+        : null,
     capture: (request) async => contract.PlannerSnapshotReply(
       id: 'snap-9',
       sha256: 'a1b2c3d4e5f6',
@@ -2737,6 +2758,12 @@ HandoffModel _movedBranchReview() {
       ],
     ),
     agentID: 'a-1',
+    // The refusal the bridge sends when the target branch moved, so the
+    // registered screen shows the way out it names, not just a plain review.
+    failure:
+        'These files were changed against c0ffee1, and main is now at '
+        'deadbee. Bring the thread up to date and freeze it again, or '
+        'hand off the plan without files.',
     create: (draft) async => throw StateError('the fixture creates nothing'),
     handoffSnapshot: (agent, snapshotID, request) async => throw BridgeFailure(
       409,

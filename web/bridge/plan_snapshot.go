@@ -448,6 +448,14 @@ func (s *PlanSnapshots) requireTargetHead(ctx context.Context, snapshot plannerS
 	if err != nil {
 		return err
 	}
+	// A branch the remote does not have has no head to compare: it was not
+	// pushed, or it was deleted. Refusing is right — the seed would fail too —
+	// but saying it "moved" would name a commit that does not exist and
+	// describe a branch that never changed.
+	if head == "" {
+		return fmt.Errorf("%w: These files were changed against %s, and %s is not on the remote. Push it, or hand off the plan without files.",
+			errPlanBaseMoved, planShortCommit(snapshot.BaseCommit), branch)
+	}
 	if head != snapshot.BaseCommit {
 		return fmt.Errorf("%w: These files were changed against %s, and %s is now at %s. Bring the thread up to date and freeze it again, or hand off the plan without files.",
 			errPlanBaseMoved, planShortCommit(snapshot.BaseCommit), branch, planShortCommit(head))

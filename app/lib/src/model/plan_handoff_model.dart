@@ -23,7 +23,7 @@ class PlanHandoffModel extends ChangeNotifier {
   PlanHandoffModel({
     required this.agentID,
     required String? Function() lastAnswer,
-    Future<List<DiffFile>> Function()? changed,
+    Future<DiffResult> Function()? changed,
     required Future<PlannerSnapshotReply> Function(
       PlannerSnapshotRequest request,
     )
@@ -46,8 +46,9 @@ class PlanHandoffModel extends ChangeNotifier {
   /// while it has answered nothing.
   final String? Function() _lastAnswer;
 
-  /// The thread's changed files, or null for a thread with no worktree.
-  final Future<List<DiffFile>> Function()? _changed;
+  /// The thread's changed files and its unified diff, or null for a thread
+  /// with no worktree.
+  final Future<DiffResult> Function()? _changed;
 
   final Future<PlannerSnapshotReply> Function(PlannerSnapshotRequest request)
   _capture;
@@ -63,6 +64,7 @@ class PlanHandoffModel extends ChangeNotifier {
   String _taken = '';
 
   List<DiffFile> _files = const [];
+  String _diff = '';
   final _selected = <String>{};
   String? _failure;
   bool _disposed = false;
@@ -104,6 +106,25 @@ class PlanHandoffModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Replaces the plan text as the person types.
+  ///
+  /// It notifies because the screen reads two things straight from the text —
+  /// the one-line summary under the field and the reason [problem] gives —
+  /// and both must follow the keys rather than the next read to land.
+  void setPlan(String text) {
+    if (text == plan) return;
+    plan = text;
+    notifyListeners();
+  }
+
+  /// Replaces the specification text as the person types, for the same reason
+  /// [setPlan] notifies.
+  void setSpec(String text) {
+    if (text == spec) return;
+    spec = text;
+    notifyListeners();
+  }
+
   /// Why the plan cannot be frozen, in plain words, or null. A screen disables
   /// its one action on this rather than letting the bridge refuse it.
   ///
@@ -120,6 +141,10 @@ class PlanHandoffModel extends ChangeNotifier {
     if (specBytes > _textLimit) {
       return 'The specification is over 512 KiB. Shorten it before freezing.';
     }
+    // The plan states this bound, so it is kept and enforced — but it cannot
+    // fire while each document is capped at half of it above: the two largest
+    // documents that pass those two rules sum to exactly this bound, never
+    // past it. A capture that widens `_textLimit` alone makes it live again.
     if (planBytes + specBytes > _bothLimit) {
       return 'The plan and the specification together are over 1 MiB. '
           'Shorten them before freezing.';
@@ -182,13 +207,34 @@ class PlanHandoffModel extends ChangeNotifier {
     final changed = _changed;
     if (changed == null) return;
     try {
-      final files = await changed();
-      _files = List.unmodifiable(files);
+      final result = await changed();
+      _files = List.unmodifiable(result.files);
+      _diff = result.diff ?? '';
     } catch (error) {
       _files = const [];
+      _diff = '';
       _failure = describeFailure(error);
     }
     notifyListeners();
+  }
+
+  /// The hunks of [path] in the diff the thread reported: what the file's row
+  /// opens, so the person selects what they have read rather than a name
+  /// (plan 5, task 7 step 2).
+  ///
+  /// Empty when the diff did not name the file, which is what a rename or a
+  /// binary the bridge counted but did not draw looks like.
+  String diffFor(String path) {
+    final diff = _diff;
+    if (diff.isEmpty) return '';
+    final marker = 'diff --git a/$path b/$path';
+    final start = diff.indexOf(marker);
+    if (start < 0) return '';
+    final next = diff.indexOf('diff --git ', start + marker.length);
+    final section = next < 0
+        ? diff.substring(start)
+        : diff.substring(start, next);
+    return section.trimRight();
   }
 
   @override

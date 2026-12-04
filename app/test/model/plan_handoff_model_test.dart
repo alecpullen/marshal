@@ -15,6 +15,9 @@ class _Thread {
   /// The files the diff route reports.
   List<DiffFile> files = const [];
 
+  /// The unified diff the same route reports, which a file's row opens.
+  String diff = '';
+
   /// What the diff route throws instead of answering, when it throws.
   Object? diffFailure;
 
@@ -24,11 +27,11 @@ class _Thread {
   /// What the capture answers.
   PlannerSnapshotReply reply = _reply();
 
-  Future<List<DiffFile>> read() async {
+  Future<DiffResult> read() async {
     reads++;
     final failure = diffFailure;
     if (failure != null) throw failure;
-    return files;
+    return DiffResult(files: files, diff: diff);
   }
 
   Future<PlannerSnapshotReply> capture(PlannerSnapshotRequest request) async {
@@ -201,6 +204,37 @@ void main() {
     expect(model.problem, contains('specification is over 512 KiB'));
     expect(await model.freeze(), isNull);
     expect(thread.captures, isEmpty);
+  });
+
+  test('the bounds are bytes, not characters', () async {
+    // A two-byte character is what tells the two counts apart: this text is
+    // over 512 KiB and less than 512 KiB characters, so a bound read in
+    // characters would let it through.
+    final thread = _Thread()..answer = 'é' * (_textLimit ~/ 2 + 1);
+    final model = thread.model();
+
+    expect(model.problem, contains('plan is over 512 KiB'));
+    expect(await model.freeze(), isNull);
+    expect(thread.captures, isEmpty);
+  });
+
+  test('a file row opens its own hunks', () async {
+    final thread = _Thread()
+      ..answer = '## Task 1\nDo the work.\n'
+      ..files = _files(['a.go', 'b.go'])
+      ..diff =
+          'diff --git a/a.go b/a.go\n'
+          '--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-one\n+two\n'
+          'diff --git a/b.go b/b.go\n'
+          '--- a/b.go\n+++ b/b.go\n@@ -1 +1 @@\n-x\n+y\n';
+    final model = thread.model();
+    await pumpEventQueue();
+
+    expect(model.diffFor('a.go'), contains('-one\n+two'));
+    expect(model.diffFor('a.go'), isNot(contains('b.go')));
+    expect(model.diffFor('b.go'), contains('-x\n+y'));
+    // A path the diff did not name draws nothing rather than the wrong file.
+    expect(model.diffFor('c.go'), isEmpty);
   });
 
   test('a plan and a specification that reach 1 MiB are the bound', () async {

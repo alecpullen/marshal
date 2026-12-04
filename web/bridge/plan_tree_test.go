@@ -17,6 +17,13 @@ const testTreeBase = "0123456789abcdef0123456789abcdef01234567"
 func planProjectTree(t *testing.T) (project, tree string) {
 	t.Helper()
 	project = t.TempDir()
+	// A temporary directory can itself sit under a link — macOS hands out
+	// /var/..., which is a link to /private/var — so it is resolved once here.
+	// Otherwise the refusal test below would pass for the temporary
+	// directory's own link rather than the one it planted.
+	if resolved, err := filepath.EvalSymlinks(project); err == nil {
+		project = resolved
+	}
 	tree = filepath.Join(project, planWorktreesDir, "wt-1")
 	if err := os.MkdirAll(tree, 0o755); err != nil {
 		t.Fatalf("mkdir worktree: %v", err)

@@ -120,6 +120,7 @@ issues, and so does a route the client issues that has no row.
 | GET | `/api/notifications` | notifications |  |
 | PUT | `/api/notifications` | saveNotifications |  |
 | POST | `/api/notifications/test` | testNotifications |  |
+| GET | `/api/notifications/tests/X` | notificationTest |  |
 | GET | `/api/pending` | pending |  |
 | POST | `/api/pending/X/approve` | approveIntake |  |
 | POST | `/api/pending/X/deny` | denyIntake |  |

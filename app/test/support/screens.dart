@@ -33,6 +33,9 @@ import 'package:marshal_app/src/client/contract.g.dart'
         StackSnapshot,
         StepDiff,
         NotifyWebhook,
+        NotifyTestResult,
+        NotifyTestState,
+        NotifyTestTarget,
         StatusLink,
         UsagePoint,
         UsageReport,
@@ -1153,7 +1156,29 @@ Widget _settings({int section = 0, StateKind? state}) {
         secretRef: 'vault:notify/signing',
         events: ['needs_you', 'run_finished'],
       ),
+      NotifyWebhook(
+        id: 'wh-2',
+        url: 'https://hooks.example.com/second',
+        events: ['budget'],
+      ),
     ],
+    secretRefs: const ['vault:notify/signing'],
+    test: const NotifyTestResult(
+      sent: 2,
+      id: 'test-1',
+      at: 1763352800000,
+      targets: [
+        NotifyTestTarget(
+          webhookID: 'wh-1',
+          state: NotifyTestState.notifyTestAccepted,
+        ),
+        NotifyTestTarget(
+          webhookID: 'wh-2',
+          state: NotifyTestState.notifyTestFailed,
+          detail: 'the receiver answered 502',
+        ),
+      ],
+    ),
   );
   final access = AccessModel.fixture(
     links: const [

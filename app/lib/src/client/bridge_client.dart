@@ -152,12 +152,27 @@ class BridgeClient {
     body: config,
   );
 
-  /// POST /api/notifications/test: queues a test for every webhook and answers
-  /// how many it was queued for.
-  Future<NotifyTestResult> testNotifications() => _objectOf(
+  /// POST /api/notifications/test: queues a test — for every webhook, or for
+  /// the one [webhookId] names — and answers the run: what it queued, and the
+  /// targets that have already settled.
+  ///
+  /// A target that has not answered yet reads `queued`; [notificationTest]
+  /// reads the run again for the rest. Nothing here means "delivered": a
+  /// receiver that took the test is `accepted`, and one that failed is
+  /// `failed` with the bridge's own bounded words for why.
+  Future<NotifyTestResult> testNotifications({String? webhookId}) => _objectOf(
     '/api/notifications/test',
     NotifyTestResult.fromJson,
     method: 'POST',
+    body: webhookId == null ? null : {'webhookId': webhookId},
+  );
+
+  /// GET /api/notifications/tests/{id}: one test run as it stands now. A run
+  /// the bridge no longer holds is 404, which the caller reports as the answer
+  /// being gone rather than as still queued.
+  Future<NotifyTestResult> notificationTest(String id) => _objectOf(
+    '/api/notifications/tests/${Uri.encodeComponent(id)}',
+    NotifyTestResult.fromJson,
   );
 
   /// GET /api/status-links: every link, revoked ones included. The token is

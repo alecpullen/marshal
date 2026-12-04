@@ -16,8 +16,8 @@ Cover two devices, an expired or denied subscription, a remote daemon with no pu
 
 ## Task 1: Configure and test a webhook from Studio
 
-- [ ] In `notifications_model.dart` and `notifications_section.dart`, use the existing bridge client's GET, PUT and test methods to add, edit or remove destinations and their event filters. Select an existing signing-secret reference and show only whether it is configured. Add conditional updates for concurrent list edits to `web/bridge/notify.go` and the contract. Keep older API callers compatible.
-- [ ] Distinguish queued, accepted by receiver and failed outcomes for a test delivery. Record a bounded, sanitized result by test ID and target. Add transport-failure and stale-save tests in `web/bridge/notify_test.go` and model/widget tests. A failed target must never get a “delivered” label. Verify with `scripts/test.sh full ./web/bridge -run Notif` and the new Flutter tests. Commit this independently usable channel.
+- [x] In `notifications_model.dart` and `notifications_section.dart`, use the existing bridge client's GET, PUT and test methods to add, edit or remove destinations and their event filters. Select an existing signing-secret reference and show only whether it is configured. Add conditional updates for concurrent list edits to `web/bridge/notify.go` and the contract. Keep older API callers compatible.
+- [x] Distinguish queued, accepted by receiver and failed outcomes for a test delivery. Record a bounded, sanitized result by test ID and target. Add transport-failure and stale-save tests in `web/bridge/notify_test.go` and model/widget tests. A failed target must never get a “delivered” label. Verify with `scripts/test.sh full ./web/bridge -run Notif` and the new Flutter tests. Commit this independently usable channel.
 
 ## Task 2: Subscribe the device from which Studio is open
 

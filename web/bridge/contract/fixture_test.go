@@ -316,7 +316,10 @@ var fixtureTypes = map[string]reflect.Type{
 	"UsageTotals": reflect.TypeOf(UsageTotals{}),
 	// notifications.go — where Marshal reaches the user.
 	"NotifyConfig":     reflect.TypeOf(NotifyConfig{}),
+	"NotifyEvent":      reflect.TypeOf(NotifyEvent("")),
 	"NotifyTestResult": reflect.TypeOf(NotifyTestResult{}),
+	"NotifyTestState":  reflect.TypeOf(NotifyTestState("")),
+	"NotifyTestTarget": reflect.TypeOf(NotifyTestTarget{}),
 	"NotifyWebhook":    reflect.TypeOf(NotifyWebhook{}),
 	// statuslinks.go — one agent's revocable public link.
 	"StatusLink":        reflect.TypeOf(StatusLink{}),

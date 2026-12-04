@@ -442,6 +442,52 @@ func TestAResumeOpensWhenTheAgentIsGone(t *testing.T) {
 	}
 }
 
+func TestAnEmptyAgentBindingFailsTheResume(t *testing.T) {
+	home := externalHome(t, false)
+	work := t.TempDir()
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	first := startExternal(t, home, work, dial, trustedProject(t, work), WithExternalAgent("scripted"))
+	if err := runTurn(t, first, "before the binding was lost"); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	sessionID := first.SessionID
+	if err := first.Close(context.Background()); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	// The binding survives, but names no agent: the agent was lost. Resuming
+	// the session must refuse rather than run it on Marshal's own runner,
+	// which is the quiet substitution the binding exists to prevent.
+	database, err := db.Open(db.Path(work))
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	if err := database.SaveExternalAgentSession(sessionID, db.ExternalAgentSession{Agent: "", Title: "Scripted Agent"}); err != nil {
+		_ = database.Close()
+		t.Fatalf("overwrite binding: %v", err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatalf("close database: %v", err)
+	}
+
+	resumed, err := StartRuntime(context.Background(),
+		WithWorkingDir(work),
+		WithHomeDir(home),
+		WithExistingSession(sessionID),
+		WithExternalAgentDial(dial.Dial),
+		WithTrustResolver(&fakeTrustResolver{decision: trust.DecisionTrustPermanent}),
+	)
+	if err == nil {
+		_ = resumed.Close(context.Background())
+		t.Fatal("a resume of a session that names no agent opened")
+	}
+	if !strings.Contains(err.Error(), "the session names no agent") {
+		t.Fatalf("resume error = %q, want it to name the missing agent", err)
+	}
+}
+
 func TestANewSessionKeepsTheAgent(t *testing.T) {
 	home := externalHome(t, true)
 	work := t.TempDir()

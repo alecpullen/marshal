@@ -26,14 +26,19 @@ import (
 // sessions run on a scripted external agent (extagenttest) and on no provider
 // at all: an external session's turns are the agent's own.
 
-// externalAgentName is the agent every test's user config declares.
+// externalAgentName is the agent every test's user config declares, as the
+// [external_agents.<name>] key and the session/new param name it.
 const externalAgentName = "scripted"
+
+// externalAgentLabel is the name the same agent is shown as: the status names
+// the label, not the key, so a Studio lists it as a person sees it.
+const externalAgentLabel = "Scripted Agent"
 
 // externalUserConfig declares the scripted agent and nothing else: an external
 // session must need no provider.
 const externalUserConfig = `
 [external_agents.` + externalAgentName + `]
-label = "Scripted Agent"
+label = "` + externalAgentLabel + `"
 command = "scripted-agent"
 `
 
@@ -402,8 +407,8 @@ func TestSessionNewStartsAnExternalAgent(t *testing.T) {
 	if !status.AgentReady {
 		t.Fatal("the session reports no agent, though its turns run on one")
 	}
-	if status.ExternalAgent != externalAgentName {
-		t.Fatalf("status.ExternalAgent = %q, want %q", status.ExternalAgent, externalAgentName)
+	if status.ExternalAgent != externalAgentLabel {
+		t.Fatalf("status.ExternalAgent = %q, want the agent's label %q", status.ExternalAgent, externalAgentLabel)
 	}
 
 	// A turn actually runs on the agent: this exercises the turn manager's
@@ -742,14 +747,32 @@ func TestStatusNamesTheExternalAgent(t *testing.T) {
 	h := p.serve(t, true)
 
 	external := h.newSession(t, externalSession())
-	if got := h.status(t, external.SessionID).ExternalAgent; got != externalAgentName {
-		t.Fatalf("the external session's status names %q, want %q", got, externalAgentName)
+	if got := h.status(t, external.SessionID).ExternalAgent; got != externalAgentLabel {
+		t.Fatalf("the external session's status names %q, want the agent's label %q", got, externalAgentLabel)
 	}
 
 	// Another session, on Marshal's own agent, names none.
 	own := h.newSession(t, nil)
 	if got := h.status(t, own.SessionID).ExternalAgent; got != "" {
 		t.Fatalf("the ordinary session's status names %q, want none", got)
+	}
+}
+
+// TestTheStatusNamesTheAgentsLabel: the status names the agent as a person
+// sees it — its configured label — and not the [external_agents.<name>] key a
+// config is keyed by, so a Studio lists "Scripted Agent" rather than
+// "scripted".
+func TestTheStatusNamesTheAgentsLabel(t *testing.T) {
+	p := newExternalProject(t)
+	h := p.serve(t, true)
+
+	res := h.newSession(t, externalSession())
+	status := h.status(t, res.SessionID)
+	if status.ExternalAgent != externalAgentLabel {
+		t.Fatalf("status.ExternalAgent = %q, want the agent's label %q", status.ExternalAgent, externalAgentLabel)
+	}
+	if status.ExternalAgent == externalAgentName {
+		t.Fatalf("the status names the config key %q, not the agent's label", status.ExternalAgent)
 	}
 }
 

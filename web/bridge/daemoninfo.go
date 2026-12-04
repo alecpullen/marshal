@@ -1,8 +1,17 @@
 package bridge
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 
 	"marshal/web/bridge/contract"
 )
@@ -25,6 +34,16 @@ type DaemonRestartRequest = contract.DaemonRestartRequest
 // DaemonRestartProgress is contract.DaemonRestartProgress; see that declaration.
 type DaemonRestartProgress = contract.DaemonRestartProgress
 
+// instanceIDSubpath is where a daemon keeps its instance identity, under its
+// private state directory.
+const instanceIDSubpath = "instance-id"
+
+// instanceIDBytes is the entropy in an instance ID: 128 bits, hex encoded, so
+// one instance's ID cannot be guessed from another's. It is the same width as
+// a project ID, and opaque for the same reason: it names an owner, it does not
+// describe one.
+const instanceIDBytes = 16
+
 // SetDaemonInfo makes GET /api/daemon answer info; without it the route
 // answers 404 (decision 8).
 func (s *Server) SetDaemonInfo(info DaemonInfo) {
@@ -34,6 +53,129 @@ func (s *Server) SetDaemonInfo(info DaemonInfo) {
 // SetRefreshHelper makes GET /api/daemon report h.
 func (s *Server) SetRefreshHelper(h *Helper) {
 	s.refresh = h
+}
+
+// instanceIdentity is this daemon's stable instance identity: minted once in
+// its private state directory and read back on every later start. A relabeled
+// host alias, a new public URL and a moved socket all keep pointing at the
+// same daemon, because none of them is part of it; a replacement daemon at the
+// same alias is a different identity.
+//
+// It is empty for a bridge with no private state to keep it in, and for one
+// that could not mint it. Both are reported as "no identity to name" rather
+// than as an identity, so a caller never binds to something this daemon cannot
+// keep.
+func (s *Server) instanceIdentity() string {
+	s.instanceOnce.Do(func() {
+		if s.instanceID != "" {
+			return
+		}
+		dir := ""
+		if s.fleet != nil {
+			dir = s.fleet.stateDir
+		}
+		s.instanceID, s.instanceErr = loadOrCreateInstanceID(dir)
+		if s.instanceErr != nil {
+			// A daemon that cannot name itself still serves everything it
+			// served before: it omits the identity and advertises no
+			// capability that depends on one, so no caller binds to something
+			// this daemon cannot keep.
+			slog.Default().Error("webbridge: instance identity unavailable", "err", s.instanceErr)
+		}
+	})
+	return s.instanceID
+}
+
+// capabilities are the additive operations this daemon serves right now. A
+// client uses one only where it is listed, so an absent capability means the
+// behaviour that predates it.
+//
+// A daemon that cannot name itself cannot resolve a work reference either: a
+// reference names an instance, and "local" is an instance too. Such a daemon
+// therefore advertises neither, and every caller keeps its scoped local
+// operations.
+func (s *Server) capabilities() []string {
+	if s.instanceIdentity() == "" {
+		return nil
+	}
+	return []string{contract.CapabilityInstanceIdentity, contract.CapabilityWorkRefs}
+}
+
+// loadOrCreateInstanceID loads the instance ID at dir/instance-id, minting it
+// on first use. The create is atomic: the fresh ID is written to a private
+// temporary file and linked into place, and link fails if another process got
+// there first. Two daemons starting at once therefore agree on one identity
+// instead of overwriting each other's, and a reader never sees a half-written
+// ID.
+func loadOrCreateInstanceID(dir string) (string, error) {
+	if dir == "" {
+		return "", nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("bridge: instance state directory: %w", err)
+	}
+	path := filepath.Join(dir, instanceIDSubpath)
+	id, err := readInstanceID(path)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+
+	fresh, err := newInstanceID()
+	if err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(dir, ".instance-id-")
+	if err != nil {
+		return "", fmt.Errorf("bridge: instance identity: %w", err)
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.WriteString(fresh + "\n"); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("bridge: instance identity: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("bridge: instance identity: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", fmt.Errorf("bridge: instance identity: %w", err)
+	}
+	if err := os.Link(tmp.Name(), path); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			// Another process minted it first; its ID is the daemon's.
+			return readInstanceID(path)
+		}
+		return "", fmt.Errorf("bridge: instance identity: %w", err)
+	}
+	return fresh, nil
+}
+
+// readInstanceID reads the instance ID at path. A missing file is
+// fs.ErrNotExist; an empty or malformed one is a fault, not a missing
+// identity, because minting a second ID over it would silently orphan
+// everything the first one named.
+func readInstanceID(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(data))
+	if len(id) != 2*instanceIDBytes {
+		return "", fmt.Errorf("bridge: %s does not hold an instance id", path)
+	}
+	return id, nil
+}
+
+// newInstanceID mints a fresh instance ID.
+func newInstanceID() (string, error) {
+	var b [instanceIDBytes]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("bridge: generate instance id: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
 }
 
 // daemon answers what this daemon is. The info is copied and its projects
@@ -47,6 +189,14 @@ func (s *Server) daemon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := *s.daemonInfo
+	// The instance identity and the capabilities that follow from it are the
+	// server's own, read from its private state: a caller cannot set them by
+	// describing this daemon, and a daemon that cannot keep one says so by
+	// omitting it.
+	if id := s.instanceIdentity(); id != "" {
+		out.InstanceID = id
+		out.Capabilities = s.capabilities()
+	}
 	out.Projects = s.projectRoots()
 	out.Pinned = s.pinnedRoots()
 	out.Children = s.projectChildren()

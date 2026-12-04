@@ -6,6 +6,87 @@
         "ssh": "me@box",
         "state": "live",
         "socket": "/home/u/.local/share/marshal/daemon/hosts/box.sock",
+        "since": 1763300000000,
+        "instanceId": "5f1c9a4e0b7d43c2a1e6f8b90d3c7a51",
+        "identity": "pinned"
+      }
+    ],
+    "instances": [
+      {
+        "instanceId": "5f1c9a4e0b7d43c2a1e6f8b90d3c7a51",
+        "aliases": [
+          "box"
+        ],
+        "state": "live"
+      }
+    ]
+  },
+  "HostInstance": {
+    "instanceId": "5f1c9a4e0b7d43c2a1e6f8b90d3c7a51",
+    "aliases": [
+      "box",
+      "workshop"
+    ],
+    "state": "live"
+  },
+  "HostIdentity": "pinned",
+  "HostRebind": {
+    "instanceId": "5f1c9a4e0b7d43c2a1e6f8b90d3c7a51"
+  },
+  "WorkRef": {
+    "instanceId": "5f1c9a4e0b7d43c2a1e6f8b90d3c7a51",
+    "projectId": "9c2e1f7a4b6d4083a5e9c1b2d3f4a6e8",
+    "kind": "agent",
+    "id": "a1"
+  },
+  "WorkKind": "agent",
+  "WorkTarget": {
+    "instanceId": "5f1c9a4e0b7d43c2a1e6f8b90d3c7a51",
+    "projectId": "9c2e1f7a4b6d4083a5e9c1b2d3f4a6e8",
+    "kind": "agent",
+    "id": "a1",
+    "state": "enrolled",
+    "host": "box",
+    "path": "/api/agents"
+  },
+  "WorkTargetState": "enrolled",
+  "DaemonInfo": {
+    "version": "0.9.1",
+    "profile": "local",
+    "pid": 4321,
+    "startedAt": 1763300000000,
+    "socket": "/home/u/.local/share/marshal/daemon/daemon.sock",
+    "instanceId": "5f1c9a4e0b7d43c2a1e6f8b90d3c7a51",
+    "capabilities": [
+      "instanceIdentity",
+      "workRefs"
+    ],
+    "projects": [
+      "/home/u/src/marshal"
+    ],
+    "pinned": [
+      "/home/u/src/marshal"
+    ],
+    "children": [
+      {
+        "root": "/home/u/src/marshal",
+        "version": "0.9.1",
+        "pinned": true,
+        "sessions": [
+          {
+            "id": "s1",
+            "viewers": 1,
+            "lastActive": 1763300000000
+          }
+        ]
+      }
+    ],
+    "hosts": [
+      {
+        "name": "box",
+        "ssh": "me@box",
+        "state": "live",
+        "socket": "/home/u/.local/share/marshal/daemon/hosts/box.sock",
         "since": 1763300000000
       }
     ]

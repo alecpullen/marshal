@@ -447,6 +447,50 @@ func TestStatusLineDropsLocalBeforeCtx(t *testing.T) {
 	}
 }
 
+// externalAgentStub is a session that runs on an external agent, so the status
+// line can be asked what it says about the route.
+func externalAgentStub(name string) *stubSession {
+	return &stubSession{patch: func(st *acpwire.SessionStatus) { st.ExternalAgent = name }}
+}
+
+// TestTheStatusLineNamesTheExternalAgent: the agent's own title takes the
+// route segment's place, so the screen says what is running the session.
+func TestTheStatusLineNamesTheExternalAgent(t *testing.T) {
+	m := newStatusTestModelStub(t, externalAgentStub("Scripted Agent"))
+
+	line := stripANSI(m.renderStatusLine(100))
+	if !strings.Contains(line, "Scripted Agent") {
+		t.Fatalf("status line = %q, want the external agent named", line)
+	}
+}
+
+// TestTheStatusLineHidesTheRouteOfAnExternalSession: the model, locality,
+// next-turn and thinking segments describe a Marshal model the session does
+// not use, so an external session draws none of them.
+func TestTheStatusLineHidesTheRouteOfAnExternalSession(t *testing.T) {
+	m := newStatusTestModelStub(t, externalAgentStub("Scripted Agent"))
+	stateOf(m).SetActiveRoute(session.RouteInfo{
+		Active: true, Preset: "coder", Model: "qwen2.5-coder:14b", Provider: "ollama",
+		LocalOnly: true, Thinking: "high", ReasoningCapable: true,
+	})
+	// A running turn whose route differs from the active one would otherwise
+	// draw the next-turn segment.
+	stateOf(m).SetTurnRoute(session.RouteInfo{
+		Active: true, Preset: "other", Model: "qwen2.5-coder-7b", Provider: "ollama",
+		LocalOnly: true, Thinking: "high", ReasoningCapable: true,
+	})
+
+	line := stripANSI(m.renderStatusLine(120))
+	if !strings.Contains(line, "Scripted Agent") {
+		t.Fatalf("status line = %q, want the external agent named", line)
+	}
+	for _, hidden := range []string{"qwen", "ollama", "local", "think", "next turn"} {
+		if strings.Contains(line, hidden) {
+			t.Fatalf("status line = %q, want no %q for an external session", line, hidden)
+		}
+	}
+}
+
 // The border form closes the console at exactly the row's width in every
 // state: ╰─ <clusters> ─╯. Narrow widths are included because the border is
 // the one status form with no ansi.Cut net of its own: the width guarantee

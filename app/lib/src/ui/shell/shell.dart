@@ -25,7 +25,7 @@ import '../../model/place_host.dart'
 import '../../model/planning_model.dart';
 import '../../model/project_model.dart';
 import '../../model/route_translation.dart';
-import '../../model/selection.dart' show ProjectMemory;
+import '../../model/selection.dart' show ProjectMemory, SharedPlace;
 import '../../model/signals_store.dart';
 import '../../model/source_state.dart';
 import '../../model/pulls_model.dart';
@@ -972,6 +972,15 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   bool _read = false;
   String? _failure;
 
+  /// The place the daemon remembers the person was in, offered as Continue to a
+  /// device that has never opened that project (remote Studio plan 3, task 2).
+  ///
+  /// Null until the read answers, and when it answers nothing — no daemon, no
+  /// operator record, or an older daemon without the routes. Nothing is then
+  /// drawn, so the entry is exactly what it was before the record existed.
+  SharedPlace? _continueAt;
+  bool _continueRead = false;
+
   /// The place Settings was entered from, so its Back row returns there
   /// (F2: Settings is a place, and Back leaves it the way it was entered).
   Place? _beforeSettings;
@@ -1069,6 +1078,22 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  /// Reads the place the daemon remembers the person was in (remote Studio plan
+  /// 3, task 2), once per window.
+  ///
+  /// It is read after the fleet, because the daemon it is asked of is one the
+  /// fleet names. A failure is not the screen's: the memory swallows it and
+  /// answers nothing, so a daemon that keeps no operator record, an older
+  /// daemon without the route, and an unreachable one all leave the entry
+  /// exactly as it was.
+  Future<void> _readContinue() async {
+    if (_continueRead) return;
+    _continueRead = true;
+    final place = await _memory.continueTo();
+    if (!mounted || place == null) return;
+    setState(() => _continueAt = place);
+  }
+
   Future<void> _reread() async {
     final read = widget.read;
     if (read != null) {
@@ -1078,6 +1103,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         _failure = describeFailure(error);
       }
     }
+    await _readContinue();
     // The reads are scoped to the hosts this screen is showing (remote-studio
     // F06): the switcher's scope when it names one, and every host the fleet
     // lists otherwise. A scope naming a host discovery no longer finds reads as
@@ -1309,6 +1335,38 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     _memory
       ..rememberProject(thread.host, thread.project)
       ..rememberThread(thread.host, thread.project, thread.id);
+    _rememberForOperator(
+      host: thread.host,
+      project: thread.project,
+      thread: thread.id,
+      title: thread.title,
+    );
+  }
+
+  /// Records the place on the daemon as well as this device (remote Studio plan
+  /// 3, task 2), so a second device is offered it as Continue.
+  ///
+  /// It is best-effort on purpose: the device's own memory is what opens the
+  /// place on a reload, and a daemon that keeps no operator record — or cannot
+  /// answer — costs the second device a suggestion rather than this one its
+  /// history. `rememberDestination` already swallows the failure; the unawaited
+  /// call says the screen does not wait for it.
+  void _rememberForOperator({
+    required String host,
+    required String project,
+    required String thread,
+    String kind = 'session',
+    String title = '',
+  }) {
+    unawaited(
+      _memory.rememberDestination(
+        host: host,
+        project: project,
+        thread: thread,
+        kind: kind,
+        title: title,
+      ),
+    );
   }
 
   /// Opens a project selected in the sidebar (agent-first Studio, task 2).
@@ -2062,6 +2120,25 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         }
       }
     }
+    // A device that has never opened this project is offered the place the
+    // daemon remembers the person was in (remote Studio plan 3, task 2), above
+    // the projects it would otherwise have to choose between. It is offered
+    // even when one project could be opened directly: resuming the thread the
+    // person was reading is not the same as starting a new one in its project.
+    final resume = _continueAt;
+    if (resume != null && last == null) {
+      return _ConversationEntry(
+        candidates: candidates,
+        continueTo: resume,
+        onContinue: () => _openContinue(resume),
+        onOpen: (host, root) =>
+            navigation.go(Place.conversation(host: host, id: root)),
+        onAddProject: widget.newProjectFor == null
+            ? null
+            : () => unawaited(_openNewProject(context)),
+        onRetry: _reread,
+      );
+    }
     if (candidates.length == 1) {
       return _composer(
         candidates.single.host,
@@ -2079,6 +2156,23 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           : () => unawaited(_openNewProject(context)),
       onRetry: _reread,
     );
+  }
+
+  /// Opens the place the daemon remembers the person was in (remote Studio plan
+  /// 3, task 2): a session or an agent is the thread its id names, a planner and
+  /// a run are the typed places their ids name, and a destination that names a
+  /// project but no work in it opens that project's conversation.
+  void _openContinue(SharedPlace place) {
+    final host = place.host.isEmpty ? null : place.host;
+    if (place.id.isEmpty) {
+      _go(Place.conversation(host: host, id: place.project));
+      return;
+    }
+    _go(switch (place.kind) {
+      'planner' => Place.planner(host: host, id: place.id),
+      'run' => Place.run(host: host, id: place.id),
+      _ => Place(PlaceKind.thread, host: host, id: place.id),
+    });
   }
 
   /// One project's composer, and the place each answer opens.
@@ -2100,6 +2194,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       _memory
         ..rememberProject(host, root)
         ..rememberThread(host, root, agentId);
+      // The daemon keeps the same place, so a device that has never opened
+      // this project is offered the thread the person just started (plan 3,
+      // task 2). A thread the fleet does not list yet cannot be remembered by
+      // navigation, so it is recorded here, where it is known.
+      _rememberForOperator(host: host, project: root, thread: agentId);
       navigation.go(Place(PlaceKind.thread, host: host, id: agentId));
     },
     onPlanned: (host, root, planner) {
@@ -2463,6 +2562,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               _memory
                 ..rememberProject(targetHost, targetProject)
                 ..rememberThread(targetHost, targetProject, agentId);
+              // The same place, kept on the daemon for a second device (plan
+              // 3, task 2): a work order started here is what a phone is
+              // offered as Continue.
+              _rememberForOperator(
+                host: targetHost,
+                project: targetProject,
+                thread: agentId,
+              );
               navigation.go(
                 Place(PlaceKind.thread, host: targetHost, id: agentId),
               );
@@ -2615,6 +2722,8 @@ class _ConversationEntry extends StatelessWidget {
     required this.onOpen,
     this.onAddProject,
     this.onRetry,
+    this.continueTo,
+    this.onContinue,
   });
 
   /// Each project to choose from, with the host that serves it: a name is not
@@ -2625,14 +2734,57 @@ class _ConversationEntry extends StatelessWidget {
   final VoidCallback? onAddProject;
   final VoidCallback? onRetry;
 
+  /// The place the daemon remembers the person was in, when this device has
+  /// never opened that project (remote Studio plan 3, task 2). Null draws no
+  /// Continue row at all, so a fresh daemon and an old one look the same.
+  final SharedPlace? continueTo;
+
+  /// Opens [continueTo]. Null leaves the row out.
+  final VoidCallback? onContinue;
+
+  /// What the Continue row is called: the work by its own title, and the host
+  /// that holds it — a destination is a place on one daemon.
+  String get _continueLabel {
+    final place = continueTo!;
+    final title = place.title.trim();
+    final name = title.isNotEmpty
+        ? title
+        : place.project.isEmpty
+        ? place.id
+        : projectName(place.project);
+    final host = place.host.trim();
+    return host.isEmpty ? 'Continue: $name' : 'Continue: $name on $host';
+  }
+
   @override
   Widget build(BuildContext context) {
     final retry = StateAction('Read the fleet again', onTap: onRetry ?? () {});
+    final resume = continueTo;
+    final open = onContinue;
+    final continueRow = resume == null || open == null
+        ? const <Widget>[]
+        : <Widget>[
+            const Label('Continue'),
+            const SizedBox(height: Space.s8),
+            Wrap(
+              spacing: Space.s8,
+              runSpacing: Space.s8,
+              children: [
+                Btn.primary(
+                  _continueLabel,
+                  icon: Glyphs.arrow_right,
+                  onTap: open,
+                ),
+              ],
+            ),
+            const SizedBox(height: Space.s16),
+          ];
     if (candidates.isEmpty) {
       final add = onAddProject;
       return PageBody(
         title: 'Start a new agent',
         children: [
+          ...continueRow,
           add == null
               ? StateMessage.empty(
                   message:
@@ -2653,6 +2805,7 @@ class _ConversationEntry extends StatelessWidget {
       title: 'Start a new agent',
       subtitle: 'Choose the project this conversation belongs to.',
       children: [
+        ...continueRow,
         const Label('Projects'),
         const SizedBox(height: Space.s8),
         Wrap(

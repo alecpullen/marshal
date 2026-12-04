@@ -139,47 +139,6 @@ func (s *plannerStore) write(rec PlannerRecord) error {
 	return plannerWriteAtomic(path, data)
 }
 
-// plannerWriteAtomic writes data to path through a fsynced temp file in the
-// same directory, then renames it and fsyncs the directory. A failure removes
-// the temp file and leaves whatever was there before untouched.
-func plannerWriteAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".planner-*")
-	if err != nil {
-		return fmt.Errorf("%w: create temp file: %v", errPlannerUnavailable, err)
-	}
-	name := tmp.Name()
-	fail := func(err error) error {
-		_ = tmp.Close()
-		_ = os.Remove(name)
-		return fmt.Errorf("%w: %v", errPlannerUnavailable, err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		return fail(err)
-	}
-	if err := tmp.Chmod(plannerFileMode); err != nil {
-		return fail(err)
-	}
-	if err := tmp.Sync(); err != nil {
-		return fail(err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(name)
-		return fmt.Errorf("%w: %v", errPlannerUnavailable, err)
-	}
-	if err := os.Rename(name, path); err != nil {
-		_ = os.Remove(name)
-		return fmt.Errorf("%w: replace %s: %v", errPlannerUnavailable, filepath.Base(path), err)
-	}
-	// The rename is the visible step; syncing the directory is what makes it
-	// survive a power loss.
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return nil
-}
-
 // list loads every readable record, ordered by ID. An unreadable record is
 // skipped: it cannot claim a workspace it cannot be read from.
 func (s *plannerStore) list() ([]PlannerRecord, error) {

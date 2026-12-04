@@ -1216,7 +1216,6 @@ func (svc *PlannerService) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/planners/{id}/snapshots", svc.handleCreateSnapshot)
 	mux.HandleFunc("GET /api/planners/{id}/snapshots/{snapshotId}", svc.handleSnapshot)
 	mux.HandleFunc("POST /api/planners/{id}/snapshots/{snapshotId}/handoff", svc.handleHandoff)
-	mux.HandleFunc("GET /api/planners/{id}/context", svc.handleContext)
 }
 
 // setFactory binds the factory service a snapshot handoff drafts through. A

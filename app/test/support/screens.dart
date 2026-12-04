@@ -53,6 +53,7 @@ import 'package:marshal_app/src/model/clients_model.dart';
 import 'package:marshal_app/src/model/connections_model.dart';
 import 'package:marshal_app/src/model/environment_model.dart';
 import 'package:marshal_app/src/model/environments_model.dart';
+import 'package:marshal_app/src/model/factory_settings_model.dart';
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_model.dart';
@@ -103,6 +104,7 @@ import 'package:marshal_app/src/ui/library/skills_tab.dart';
 import 'package:marshal_app/src/ui/settings/connections_section.dart';
 import 'package:marshal_app/src/ui/settings/environment_designer.dart';
 import 'package:marshal_app/src/ui/settings/environments_section.dart';
+import 'package:marshal_app/src/ui/settings/factory_section.dart';
 import 'package:marshal_app/src/ui/settings/general_section.dart';
 import 'package:marshal_app/src/ui/settings/hosts_section.dart';
 import 'package:marshal_app/src/ui/settings/models_section.dart';
@@ -1015,6 +1017,8 @@ Widget _settings({int section = 0, StateKind? state}) {
     daemon: _daemonInfo,
     now: () => shellNow,
   );
+  // The lanes this host runs, against the eight agent slots it has.
+  final factoryLanes = FactorySettingsModel.fixture(lanes: 3, slotLimit: 8);
   final connections = ConnectionsModel.fixture(
     repos: const [
       Repo(
@@ -1193,6 +1197,8 @@ Widget _settings({int section = 0, StateKind? state}) {
           NotificationsSection(model: notifications, state: state),
       SettingsSectionKind.access: (state) =>
           AccessSection(model: access, state: state),
+      SettingsSectionKind.factory: (state) =>
+          FactorySection(model: factoryLanes, state: state),
       SettingsSectionKind.general: (state) =>
           GeneralSection(model: general, state: state),
     },
@@ -1576,6 +1582,14 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 9, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · factory',
+    ready: () => _settings(section: 10),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 10, state: kind),
     },
   ),
   ScreenCase(

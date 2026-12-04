@@ -3,6 +3,8 @@ package tunnels
 import (
 	"net"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,12 +19,12 @@ func TestStatusArgvAsksForTheJSONStatus(t *testing.T) {
 		"-T",
 		"-o", "BatchMode=yes",
 		"-o", "ConnectTimeout=15",
-		"-o", "ControlMaster=no",
-		"-o", "ControlPath=none",
 		"-o", "ForwardAgent=no",
 		"-o", "ForwardX11=no",
 		"-o", "PermitLocalCommand=no",
 		"-o", "RemoteCommand=none",
+		"-o", "ControlMaster=no",
+		"-o", "ControlPath=none",
 		"-o", "ClearAllForwardings=yes",
 		"me@box",
 		"'marshal' daemon status --json",
@@ -43,28 +45,53 @@ func TestRemoteCommandQuotesTheBinary(t *testing.T) {
 	}
 }
 
-func TestForwardArgvWithoutPreviews(t *testing.T) {
-	const (
-		local  = "/run/u/.local/share/marshal/daemon/hosts/box.sock"
-		remote = "/home/u/.local/share/marshal/daemon/daemon.sock"
-	)
-	argv := forwardArgv("", fleetprofile.Host{Name: "box", SSH: "me@box"}, local, remote, 0, "")
+// TestTheMasterIsOneClearConnection covers the process the attempt supervises:
+// the host's own destination, a control socket of its own, and every forward
+// cleared so none of the owner's is opened on it.
+func TestTheMasterIsOneClearConnection(t *testing.T) {
+	const control = "/run/u/.local/share/marshal/daemon/hosts/box.ctl"
+	argv := masterArgv("", fleetprofile.Host{Name: "box", SSH: "me@box"}, control)
 	want := []string{
 		"ssh", "-N",
 		"-T",
 		"-o", "BatchMode=yes",
 		"-o", "ConnectTimeout=15",
-		"-o", "ControlMaster=no",
-		"-o", "ControlPath=none",
 		"-o", "ForwardAgent=no",
 		"-o", "ForwardX11=no",
 		"-o", "PermitLocalCommand=no",
 		"-o", "RemoteCommand=none",
+		"-o", "ControlMaster=yes",
+		"-o", "ControlPath=" + control,
+		"-o", "ControlPersist=no",
 		"-o", "ClearAllForwardings=yes",
-		"-o", "ExitOnForwardFailure=yes",
 		"-o", "StreamLocalBindUnlink=yes",
 		"-o", "ServerAliveInterval=15",
 		"-o", "ServerAliveCountMax=3",
+		"me@box",
+	}
+	assertArgv(t, argv, want)
+	if got := forwards(argv); len(got) != 0 {
+		t.Fatalf("the master carries %q as -L, want no forward: the forward is requested over its control socket", got)
+	}
+}
+
+// TestTheForwardRequestCarriesOnlyItsOwnForwards covers the multiplex request:
+// a clean client configuration, the attempt's control socket, and no
+// connection of its own.
+func TestTheForwardRequestCarriesOnlyItsOwnForwards(t *testing.T) {
+	const (
+		control = "/run/u/.local/share/marshal/daemon/hosts/box.ctl"
+		local   = "/run/u/.local/share/marshal/daemon/hosts/box.sock"
+		remote  = "/home/u/.local/share/marshal/daemon/daemon.sock"
+	)
+	host := fleetprofile.Host{Name: "box", SSH: "me@box"}
+	argv := forwardArgv("", host, control, local, remote, 0, "")
+	want := []string{
+		"ssh",
+		"-F", os.DevNull,
+		"-o", "ControlMaster=no",
+		"-o", "ControlPath=" + control,
+		"-O", "forward",
 		"-L", local + ":" + remote,
 		"me@box",
 	}
@@ -72,36 +99,29 @@ func TestForwardArgvWithoutPreviews(t *testing.T) {
 
 	// An address without the port it is forwarded to is no forward: the
 	// listener would be 127.0.0.1:0, which carries nothing.
-	argv = forwardArgv("", fleetprofile.Host{Name: "box", SSH: "me@box"}, local, remote, 0, "127.0.0.1:54321")
+	argv = forwardArgv("", host, control, local, remote, 0, "127.0.0.1:54321")
 	assertArgv(t, argv, want)
 	if forwarded := forwards(argv); len(forwarded) != 1 {
-		t.Fatalf("the forward's -L arguments = %q, want only the socket's", forwarded)
+		t.Fatalf("the request's -L arguments = %q, want only the socket's", forwarded)
 	}
 }
 
-func TestForwardArgvForwardsThePreviewPort(t *testing.T) {
+// TestTheForwardRequestForwardsThePreviewPort covers the request with a
+// preview listener: a second -L to a loopback port of this machine's.
+func TestTheForwardRequestForwardsThePreviewPort(t *testing.T) {
 	const (
-		local  = "/run/u/.local/share/marshal/daemon/hosts/box.sock"
-		remote = "/home/u/.local/share/marshal/daemon/daemon.sock"
+		control = "/run/u/.local/share/marshal/daemon/hosts/box.ctl"
+		local   = "/run/u/.local/share/marshal/daemon/hosts/box.sock"
+		remote  = "/home/u/.local/share/marshal/daemon/daemon.sock"
 	)
 	host := fleetprofile.Host{Name: "box", SSH: "me@box"}
-	argv := forwardArgv("", host, local, remote, 54400, "127.0.0.1:54321")
+	argv := forwardArgv("", host, control, local, remote, 54400, "127.0.0.1:54321")
 	want := []string{
-		"ssh", "-N",
-		"-T",
-		"-o", "BatchMode=yes",
-		"-o", "ConnectTimeout=15",
+		"ssh",
+		"-F", os.DevNull,
 		"-o", "ControlMaster=no",
-		"-o", "ControlPath=none",
-		"-o", "ForwardAgent=no",
-		"-o", "ForwardX11=no",
-		"-o", "PermitLocalCommand=no",
-		"-o", "RemoteCommand=none",
-		"-o", "ClearAllForwardings=yes",
-		"-o", "ExitOnForwardFailure=yes",
-		"-o", "StreamLocalBindUnlink=yes",
-		"-o", "ServerAliveInterval=15",
-		"-o", "ServerAliveCountMax=3",
+		"-o", "ControlPath=" + control,
+		"-O", "forward",
 		"-L", local + ":" + remote,
 		"-L", "127.0.0.1:54400:127.0.0.1:54321",
 		"me@box",
@@ -109,9 +129,105 @@ func TestForwardArgvForwardsThePreviewPort(t *testing.T) {
 	assertArgv(t, argv, want)
 
 	// An IPv6 listener is bracketed, as net.JoinHostPort writes it.
-	argv = forwardArgv("", host, local, remote, 54400, "[::1]:54321")
+	argv = forwardArgv("", host, control, local, remote, 54400, "[::1]:54321")
 	if got, want := argv[len(argv)-2], "127.0.0.1:54400:[::1]:54321"; got != want {
 		t.Fatalf("the preview forward = %q, want %q (argv %q)", got, want, argv)
+	}
+}
+
+// TestEffectiveConfigurationOpensOnlyTheRequestedForwards is the F03 check:
+// what the installed ssh settles on, with an isolated configuration, rather
+// than what the argument list looks like.
+//
+// Three shapes are read:
+//
+//   - the master (ClearAllForwardings=yes): no local forward at all, so a
+//     LocalForward in the owner's config is never opened on the tunnel;
+//   - the multiplex request, under a hostile config of its own: exactly the
+//     socket's and the preview's forwards;
+//   - the single command this package used to run, with the same clearing
+//     option and its own -L: no forward — the failure this design exists for,
+//     since ClearAllForwardings clears the -L arguments on the command line
+//     too.
+func TestEffectiveConfigurationOpensOnlyTheRequestedForwards(t *testing.T) {
+	ssh := lookSSH(t)
+	const (
+		control = "/run/u/.local/share/marshal/daemon/hosts/box.ctl"
+		local   = "/run/u/.local/share/marshal/daemon/hosts/box.sock"
+		remote  = "/home/u/.local/share/marshal/daemon/daemon.sock"
+	)
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
+		t.Fatalf("make the isolated home: %v", err)
+	}
+	// The owner's configuration: an alias with nondefault connection settings
+	// and a forward of their own, which is not one this tunnel may open.
+	config := filepath.Join(root, "config")
+	writeFile(t, config, `Host box
+  HostName 203.0.113.9
+  User remote
+  Port 2222
+  IdentityFile /run/u/.ssh/id_box
+  ProxyJump bastion.example
+  LocalForward 127.0.0.1:61000 127.0.0.1:61001
+`)
+	host := fleetprofile.Host{Name: "box", SSH: "box", Marshal: "/opt/marshal"}
+
+	// The master resolves the alias, the identity and the route, and opens
+	// nothing.
+	master := effectiveConfig(t, ssh, config, home, masterArgv(ssh, host, control))
+	if got := directives(master, "localforward"); len(got) != 0 {
+		t.Fatalf("the master would open %q, want no forward at all", got)
+	}
+	for directive, want := range map[string]string{
+		"hostname":     "203.0.113.9",
+		"user":         "remote",
+		"port":         "2222",
+		"identityfile": "/run/u/.ssh/id_box",
+	} {
+		got := directives(master, directive)
+		if len(got) == 0 || !strings.Contains(strings.Join(got, " "), want) {
+			t.Errorf("the master's %s = %q, want %q: the alias, identity and route stay the owner's",
+				directive, got, want)
+		}
+	}
+	if got := strings.Join(append(directives(master, "proxyjump"), directives(master, "proxycommand")...), " "); !strings.Contains(got, "bastion.example") {
+		t.Errorf("the master's jump = %q, want the configured bastion", got)
+	}
+
+	// The request carries the two forwards and nothing the owner configured,
+	// even with a user config that names one under `Host *`.
+	writeFile(t, filepath.Join(home, ".ssh", "config"), `Host *
+  LocalForward 127.0.0.1:61002 127.0.0.1:61003
+`)
+	request := effectiveConfig(t, ssh, "", home,
+		forwardArgv(ssh, host, control, local, remote, 54400, "127.0.0.1:54321"))
+	got := directives(request, "localforward")
+	want := []string{
+		local + " " + remote,
+		// ssh -G prints a TCP forward's addresses bracketed, as it parses them.
+		"[127.0.0.1]:54400 [127.0.0.1]:54321",
+	}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("the request would open %q, want exactly %q", got, want)
+	}
+	if clear := directives(request, "clearallforwardings"); len(clear) > 0 && clear[0] != "no" {
+		t.Errorf("the request clears forwards (%q), which cancels its own -L", clear)
+	}
+
+	// The shape this package used to run, kept as the recorded failure.
+	single := []string{
+		ssh, "-N",
+		"-o", "ClearAllForwardings=yes",
+		"-L", local + ":" + remote,
+		"-L", "127.0.0.1:54400:127.0.0.1:54321",
+		"box",
+	}
+	if got := directives(effectiveConfig(t, ssh, config, home, single), "localforward"); len(got) != 0 {
+		t.Fatalf("a single ssh with ClearAllForwardings=yes and its own -L reports the forwards %q; "+
+			"this test records OpenSSH clearing them (F03). If OpenSSH changed, re-check whether the "+
+			"master's forwards still need a separate request, then update this test and ssh.go", got)
 	}
 }
 
@@ -227,4 +343,57 @@ func assertArgv(t *testing.T, got, want []string) {
 			t.Fatalf("argv[%d] = %q, want %q (whole argv %q)", i, got[i], want[i], got)
 		}
 	}
+}
+
+// lookSSH is the ssh on PATH, or a skip: a test that reads the installed ssh's
+// effective configuration needs one.
+func lookSSH(t *testing.T) string {
+	t.Helper()
+	path, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skipf("the installed ssh is not on PATH, so its effective configuration cannot be read: %v", err)
+	}
+	return path
+}
+
+// writeFile writes a private file a test owns.
+func writeFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+// effectiveConfig runs `ssh -G` for argv and answers the directives ssh
+// settled on, by lowercase keyword. argv[0] is the ssh program; config, when
+// not empty, is the -F handed to this probe (never to argv itself). The probe
+// runs with HOME set to home, so no developer's ~/.ssh is read.
+func effectiveConfig(t *testing.T, ssh, config, home string, argv []string) map[string][]string {
+	t.Helper()
+	args := []string{"-G"}
+	if config != "" {
+		args = append(args, "-F", config)
+	}
+	args = append(args, argv[1:]...)
+	cmd := exec.Command(ssh, args...)
+	cmd.Env = append(os.Environ(), "HOME="+home)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("ssh -G %q: %v", argv, err)
+	}
+	settled := map[string][]string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		keyword, value, found := strings.Cut(line, " ")
+		if !found {
+			continue
+		}
+		keyword = strings.ToLower(keyword)
+		settled[keyword] = append(settled[keyword], value)
+	}
+	return settled
+}
+
+// directives is every value ssh settled on for keyword.
+func directives(settled map[string][]string, keyword string) []string {
+	return settled[keyword]
 }

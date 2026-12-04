@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -62,8 +63,11 @@ func newFixture(t *testing.T) *fixture {
 		stderr: &syncBuffer{},
 	}
 	f.script.outputFn = func([]string) ([]byte, error) { return statusDocument(), nil }
-	f.script.startFn = func([]string) (Process, error) {
-		return f.script.addLive(), nil
+	f.script.startFn = func(argv []string) (Process, error) {
+		// ssh binds and listens on its control socket once it has
+		// authenticated; this stands in for that, so the attempt's wait for the
+		// master and its removal of the socket are both real.
+		return f.script.addControl(argv), nil
 	}
 	f.probe.fn = func(string) (string, error) { return "", nil }
 	f.cfg = Config{
@@ -201,20 +205,27 @@ func TestALiveTunnelIsReported(t *testing.T) {
 	if len(starts) != 1 {
 		t.Fatalf("Start was called %d times, want 1", len(starts))
 	}
-	assertArgv(t, starts[0],
-		forwardArgv("", fleetprofile.Host{Name: "box", SSH: "me@box"}, wantSocket, remoteSocketPath, 0, ""))
+	control := filepath.Join(f.dir, "box.ctl")
+	assertArgv(t, starts[0], masterArgv("", fleetprofile.Host{Name: "box", SSH: "me@box"}, control))
+
+	requests := f.script.requestArgvs()
+	if len(requests) != 1 {
+		t.Fatalf("the forward was requested %d times, want 1", len(requests))
+	}
+	assertArgv(t, requests[0],
+		forwardArgv("", fleetprofile.Host{Name: "box", SSH: "me@box"}, control, wantSocket, remoteSocketPath, 0, ""))
 
 	if h.PreviewPort != 0 {
 		t.Errorf("PreviewPort = %d, want 0 on a host that serves no previews", h.PreviewPort)
 	}
-	forwarded := forwards(starts[0])
+	forwarded := forwards(requests[0])
 	if len(forwarded) != 1 {
-		t.Fatalf("the forward has %d -L arguments (%q), want only the socket's", len(forwarded), forwarded)
+		t.Fatalf("the request has %d -L arguments (%q), want only the socket's", len(forwarded), forwarded)
 	}
 }
 
 // TestALiveTunnelReportsItsPreviewPort covers a remote that serves previews:
-// the forward carries a second -L to a loopback port of this machine's, and
+// the request carries a second -L to a loopback port of this machine's, and
 // the host is reported on that port.
 func TestALiveTunnelReportsItsPreviewPort(t *testing.T) {
 	const previewAddr = "127.0.0.1:54321"
@@ -231,13 +242,13 @@ func TestALiveTunnelReportsItsPreviewPort(t *testing.T) {
 		t.Fatalf("PreviewPort = %d, want the port the preview listener is forwarded to", h.PreviewPort)
 	}
 
-	starts := f.script.startArgvs()
-	if len(starts) == 0 {
-		t.Fatal("Start was never called")
+	requests := f.script.requestArgvs()
+	if len(requests) == 0 {
+		t.Fatal("the forward was never requested")
 	}
-	forwarded := forwards(starts[0])
+	forwarded := forwards(requests[0])
 	if len(forwarded) != 2 {
-		t.Fatalf("the forward's -L arguments = %q, want the socket's and the preview's", forwarded)
+		t.Fatalf("the request's -L arguments = %q, want the socket's and the preview's", forwarded)
 	}
 	want := "127.0.0.1:" + strconv.Itoa(h.PreviewPort) + ":" + previewAddr
 	if forwarded[1] != want {
@@ -258,9 +269,9 @@ func TestAHostWithoutPreviewsReportsNoPort(t *testing.T) {
 	if h.PreviewPort != 0 {
 		t.Fatalf("PreviewPort = %d, want 0 when the remote serves no previews", h.PreviewPort)
 	}
-	for i, argv := range f.script.startArgvs() {
+	for i, argv := range f.script.requestArgvs() {
 		if got := forwards(argv); len(got) != 1 {
-			t.Fatalf("forward %d's -L arguments = %q, want only the socket's", i, got)
+			t.Fatalf("request %d's -L arguments = %q, want only the socket's", i, got)
 		}
 	}
 }
@@ -333,7 +344,7 @@ func TestAMovedPreviewListenerRestartsTheTunnel(t *testing.T) {
 	if p := f.script.process(1); p == nil || p.stopped() {
 		t.Fatal("the process forwarding the new preview address was stopped")
 	}
-	starts := f.script.startArgvs()
+	starts := f.script.requestArgvs()
 	last := forwards(starts[len(starts)-1])
 	if len(last) != 2 || !strings.HasSuffix(last[1], ":"+second) {
 		t.Fatalf("the new forward's -L arguments = %q, want the preview forward to %s", last, second)
@@ -517,6 +528,76 @@ func TestAForwardThatNeverAnswersIsStopped(t *testing.T) {
 	if p := f.script.process(0); p == nil || !p.stopped() {
 		t.Fatal("the process was not stopped after LiveWithin passed")
 	}
+	if control := filepath.Join(f.dir, "box.ctl"); !errors.Is(statErr(control), os.ErrNotExist) {
+		t.Fatalf("the timed-out attempt left its control socket %s behind: %v", control, statErr(control))
+	}
+}
+
+// TestAPartialForwardSetupEndsTheWholeAttempt covers a master that refused the
+// request: one forward may already be installed and the other refused, so the
+// attempt is torn down whole — the master stopped and its control socket
+// removed — rather than left half-forwarding.
+func TestAPartialForwardSetupEndsTheWholeAttempt(t *testing.T) {
+	f := newFixture(t)
+	f.writeFleet("box", "me@box")
+	f.cfg.Backoff = time.Second
+	f.cfg.MaxBackoff = time.Second
+	f.script.requestFn = func([]string) error {
+		return &CommandError{Code: 255, Line: "remote port forwarding failed for listen path /run/u/box.sock"}
+	}
+	f.start()
+
+	f.rec.wait(t, 0, hasState("box", contract.HostDown, "forwarding failed for listen path"))
+	if p := f.script.process(0); p == nil || !p.stopped() {
+		t.Fatal("the master of a refused request was left running")
+	}
+	control := filepath.Join(f.dir, "box.ctl")
+	if err := statErr(control); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refused attempt left its control socket %s behind: %v", control, err)
+	}
+	if n := f.script.startCount(); n != 1 {
+		t.Fatalf("Start was called %d times, want the one attempt", n)
+	}
+}
+
+// TestAMasterThatExitsEndsTheAttemptAndIsMadeAgain covers a master that dies
+// under a live tunnel: the attempt ends with its own error, and the next
+// attempt starts a master and a control socket of its own.
+func TestAMasterThatExitsEndsTheAttemptAndIsMadeAgain(t *testing.T) {
+	f := newFixture(t)
+	f.writeFleet("box", "me@box")
+	f.cfg.Backoff = 20 * time.Millisecond
+	f.cfg.MaxBackoff = 20 * time.Millisecond
+	f.start()
+
+	liveIdx := f.rec.wait(t, 0, hasState("box", contract.HostLive, ""))
+	if p := f.script.process(0); p != nil {
+		p.exit(&CommandError{Code: 255, Line: "Connection closed by remote host"})
+	}
+	down := f.rec.wait(t, liveIdx+1, hasState("box", contract.HostDown, "Connection closed by remote host"))
+	back := f.rec.wait(t, down+1, hasState("box", contract.HostLive, ""))
+	if back <= down {
+		t.Fatalf("the live report after the master's exit is %d, at or before the down one %d", back, down)
+	}
+	if p := f.script.process(0); p == nil || !p.stopped() {
+		t.Fatal("the master that exited was not stopped")
+	}
+	control := filepath.Join(f.dir, "box.ctl")
+	if err := statErr(control); err != nil {
+		t.Fatalf("the new attempt has no control socket at %s: %v", control, err)
+	}
+	if got := len(f.script.requestArgvs()); got < 2 {
+		t.Fatalf("the forward was requested %d times, want the restarted attempt's request too", got)
+	}
+	if n := f.script.startCount(); n < 2 {
+		t.Fatalf("Start was called %d times, want a master for the new attempt", n)
+	}
+}
+
+// statErr is os.Stat's error, and nil when the path is there.
+func statErr(path string) error {
+	_, err := os.Stat(path)
+	return err
 }
 
 // TestALiveTunnelWhoseDaemonStopsIsDown covers a remote daemon that stops
@@ -697,18 +778,50 @@ func TestRunStopsEverySSHWhenTheContextEnds(t *testing.T) {
 
 // script is Commands that answers what the test says, and remembers the calls.
 type script struct {
-	mu       sync.Mutex
-	outputFn func(argv []string) ([]byte, error)
-	startFn  func(argv []string) (Process, error)
-	outputs  [][]string
-	starts   [][]string
-	times    []time.Time
-	procs    []*fakeProcess
+	mu        sync.Mutex
+	outputFn  func(argv []string) ([]byte, error)
+	requestFn func(argv []string) error
+	startFn   func(argv []string) (Process, error)
+	outputs   [][]string
+	requests  [][]string
+	starts    [][]string
+	times     []time.Time
+	procs     []*fakeProcess
 }
 
-// Output is the remote status command.
+// isForwardRequest is whether argv asks a master for its forwards rather than
+// running a command on the host.
+func isForwardRequest(argv []string) bool {
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == "-O" && argv[i+1] == "forward" {
+			return true
+		}
+	}
+	return false
+}
+
+// controlOf is the control socket argv names, if it names one.
+func controlOf(argv []string) string {
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == "-o" && strings.HasPrefix(argv[i+1], "ControlPath=") {
+			return strings.TrimPrefix(argv[i+1], "ControlPath=")
+		}
+	}
+	return ""
+}
+
+// Output is the remote status command, and the multiplex request for forwards.
 func (s *script) Output(_ context.Context, argv []string) ([]byte, error) {
 	s.mu.Lock()
+	if isForwardRequest(argv) {
+		s.requests = append(s.requests, append([]string(nil), argv...))
+		fn := s.requestFn
+		s.mu.Unlock()
+		if fn == nil {
+			return nil, nil
+		}
+		return nil, fn(argv)
+	}
 	s.outputs = append(s.outputs, append([]string(nil), argv...))
 	fn := s.outputFn
 	s.mu.Unlock()
@@ -718,7 +831,7 @@ func (s *script) Output(_ context.Context, argv []string) ([]byte, error) {
 	return fn(argv)
 }
 
-// Start is the forward, and remembers every process it made.
+// Start is the master, and remembers every process it made.
 func (s *script) Start(argv []string) (Process, error) {
 	s.mu.Lock()
 	s.starts = append(s.starts, append([]string(nil), argv...))
@@ -740,19 +853,43 @@ func (s *script) addLive() *fakeProcess {
 	return p
 }
 
-// startCount is how many forwards were started.
+// addControl is addLive with a listener bound on the control socket argv names,
+// as a master that has authenticated has.
+func (s *script) addControl(argv []string) *fakeProcess {
+	p := newLiveProcess()
+	if control := controlOf(argv); control != "" {
+		if listener, err := net.Listen("unix", control); err == nil {
+			p.listener = listener
+		}
+	}
+	s.mu.Lock()
+	s.procs = append(s.procs, p)
+	s.mu.Unlock()
+	return p
+}
+
+// startCount is how many masters were started.
 func (s *script) startCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.starts)
 }
 
-// startArgvs is every forward's argv, oldest first.
+// startArgvs is every master's argv, oldest first.
 func (s *script) startArgvs() [][]string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([][]string, len(s.starts))
 	copy(out, s.starts)
+	return out
+}
+
+// requestArgvs is every multiplex request's argv, oldest first.
+func (s *script) requestArgvs() [][]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([][]string, len(s.requests))
+	copy(out, s.requests)
 	return out
 }
 
@@ -775,12 +912,15 @@ func (s *script) process(i int) *fakeProcess {
 	return s.procs[i]
 }
 
-// fakeProcess is one started ssh -N.
+// fakeProcess is one started ssh.
 type fakeProcess struct {
-	done  chan struct{}
-	err   error
-	once  sync.Once
-	stops atomic.Int32
+	done     chan struct{}
+	err      error
+	stops    atomic.Int32
+	listener net.Listener // the control socket, when it has one
+
+	mu     sync.Mutex // guards err above and closed
+	closed bool
 }
 
 // newLiveProcess is a process that runs until it is stopped.
@@ -790,7 +930,7 @@ func newLiveProcess() *fakeProcess {
 
 // newExitedProcess is a process that has already exited with err.
 func newExitedProcess(err error) *fakeProcess {
-	p := &fakeProcess{done: make(chan struct{}), err: err}
+	p := &fakeProcess{done: make(chan struct{}), err: err, closed: true}
 	close(p.done)
 	return p
 }
@@ -808,14 +948,38 @@ func (p *fakeProcess) Err() error {
 	}
 }
 
-// Stop ends the process and counts how often it was asked to.
+// Stop ends the process and counts how often it was asked to. It is safe to
+// call twice, and after the process has exited.
 func (p *fakeProcess) Stop() {
 	p.stops.Add(1)
-	p.once.Do(func() { close(p.done) })
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.close()
 }
 
 // stopped is whether Stop was called.
 func (p *fakeProcess) stopped() bool { return p.stops.Load() > 0 }
+
+// exit ends the process with err, as an ssh that was cut off does.
+func (p *fakeProcess) exit(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.err = err
+	p.close()
+}
+
+// close ends the process and the control socket it listened on. The caller
+// holds p.mu.
+func (p *fakeProcess) close() {
+	if p.listener != nil {
+		_ = p.listener.Close()
+		p.listener = nil
+	}
+	if !p.closed {
+		p.closed = true
+		close(p.done)
+	}
+}
 
 // recorder is Report that keeps every set it was given.
 type recorder struct {

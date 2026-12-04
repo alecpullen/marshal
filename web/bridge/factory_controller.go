@@ -1257,6 +1257,79 @@ func (c *FactoryController) factoryLaneFree(itemID string) bool {
 	return held < c.factoryLanesNow()
 }
 
+// Queue is the host's factory queue as a client reads it (spec §7.1): how many
+// lanes it runs, how many an item holds now, and one entry per item the
+// controller owns, in the order the queue is read in. Each entry says whether
+// the item holds a lane and the first reason it waits.
+//
+// Nothing about the queue is journalled: it is derived from the items on every
+// call, exactly as the scheduler derives it, so the answer can never drift from
+// the work the controller would dispatch next.
+func (c *FactoryController) Queue() FactoryQueueStatus {
+	status := FactoryQueueStatus{Lanes: c.factoryLanesNow(), Items: []FactoryQueueEntry{}}
+	if c == nil || c.store == nil {
+		return status
+	}
+	items := c.store.List()
+	owned := make([]FactoryItem, 0, len(items))
+	for _, i := range items {
+		if !factoryOwnsState(i.State) {
+			continue
+		}
+		owned = append(owned, i)
+	}
+	sort.SliceStable(owned, func(a, b int) bool { return factoryRankLess(owned[a], owned[b]) })
+	for _, i := range owned {
+		entry := FactoryQueueEntry{ItemID: i.ID, Rank: i.Rank, Lane: factoryHoldsLane(i)}
+		if entry.Lane {
+			status.Held++
+		}
+		entry.Waiting = c.factoryQueueWaiting(i)
+		status.Items = append(status.Items, entry)
+	}
+	return status
+}
+
+// factoryQueueWaiting names the first reason an owned item waits, in the order
+// spec §7.1 reads them: a decision for the person, then CI, then a lane. Plans 2
+// and 3 put not_alongside and need ahead of these.
+//
+// An item that waits for none of them answers nothing: it is running, or it is
+// ready for the person to merge without a decision of its own, which is not a
+// wait the factory controls.
+func (c *FactoryController) factoryQueueWaiting(i FactoryItem) string {
+	if i.Decision != nil {
+		return "person"
+	}
+	// A item that holds a lane is running, so it is not waiting for CI even
+	// while it is checking: spec §3.1 has a waiting item hold no lane.
+	if i.State == "checking" && !factoryHoldsLane(i) {
+		return "ci"
+	}
+	if c.factoryQueueLaneBlocked(i) {
+		return "lane"
+	}
+	return ""
+}
+
+// factoryQueueLaneBlocked reports whether the item's next step is a spawn or a
+// resume that stays prepared because every lane is held: exactly the condition
+// dispatchIfLaneFree refuses on (spec §3.1).
+//
+// An item that has derived no effect yet waits the same way, because
+// AdvanceFactory derives a spawn for a queued item: that is why a newly
+// approved item at a full queue says what it is waiting for before its first
+// tick has run.
+func (c *FactoryController) factoryQueueLaneBlocked(i FactoryItem) bool {
+	if e := factoryLastEffect(i); e != nil {
+		return e.Status == "prepared" && factoryLaneEffects[e.Kind] && !c.factoryLaneFree(i.ID)
+	}
+	if i.State != "queued" {
+		return false
+	}
+	return !c.factoryLaneFree(i.ID)
+}
+
 // factoryNeedView reads the journal's items the way the need rules do: one item
 // by id, as the store holds it. A need's state is derived from the item it
 // names (spec §4.1), so it is read fresh rather than from the tick's snapshot.

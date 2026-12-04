@@ -62,15 +62,20 @@ var fixtureTypes = map[string]reflect.Type{
 	// hostlist.json — the hosts this daemon keeps a tunnel to (one-daemon D10),
 	// the instances behind them, and the work references that name one
 	// (federation plan 4, task 1).
-	"HostList":        reflect.TypeOf(HostList{}),
-	"DaemonInfo":      reflect.TypeOf(DaemonInfo{}),
-	"HostInstance":    reflect.TypeOf(HostInstance{}),
-	"HostIdentity":    reflect.TypeOf(HostIdentity("")),
-	"HostRebind":      reflect.TypeOf(HostRebind{}),
-	"WorkRef":         reflect.TypeOf(WorkRef{}),
-	"WorkKind":        reflect.TypeOf(WorkKind("")),
-	"WorkTarget":      reflect.TypeOf(WorkTarget{}),
-	"WorkTargetState": reflect.TypeOf(WorkTargetState("")),
+	"HostList":     reflect.TypeOf(HostList{}),
+	"DaemonInfo":   reflect.TypeOf(DaemonInfo{}),
+	"HostInstance": reflect.TypeOf(HostInstance{}),
+	"HostIdentity": reflect.TypeOf(HostIdentity("")),
+	"HostRebind":   reflect.TypeOf(HostRebind{}),
+	// A host's failure, in the operator's terms (plan 2.2), and what preview
+	// links this daemon can issue for the caller that asked.
+	"HostProblem":       reflect.TypeOf(HostProblem{}),
+	"HostProblemKind":   reflect.TypeOf(HostProblemKind("")),
+	"PreviewCapability": reflect.TypeOf(PreviewCapability{}),
+	"WorkRef":           reflect.TypeOf(WorkRef{}),
+	"WorkKind":          reflect.TypeOf(WorkKind("")),
+	"WorkTarget":        reflect.TypeOf(WorkTarget{}),
+	"WorkTargetState":   reflect.TypeOf(WorkTargetState("")),
 	// files.go — the read-only file browser.
 	"FileContent": reflect.TypeOf(FileContent{}),
 	"FileEntry":   reflect.TypeOf(FileEntry{}),

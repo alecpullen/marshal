@@ -23,9 +23,9 @@ Test inherited forwards, an alias with nondefault connection settings, one host 
 
 ## Task 2: Make enrollment and preview failures actionable
 
-- [ ] Extend `web/bridge/daemonhosts.go`, `web/bridge/hostforward.go`, `web/bridge/preview.go`, the host contract and Settings › Hosts. Show the result of adding a profile separately from verified transport readiness. Surface status probe, binary path, host-key/authentication, daemon-down and forwarding failures. Let the form supply the existing optional remote Marshal path. Host setup instructions refer to the service account on the home daemon.
-- [ ] Add a preview capability for callers using the published Studio. When a public preview origin is missing, return an unavailable reason and setup action before emitting a link. A local user can still use a loopback preview. Preserve the separate origin, expiring tokens and relays for a configured forwarded host. Cover expired tokens, changed tunnel ports and two hosts with the same internal preview address.
-- [ ] Run `scripts/test.sh full ./web/bridge ./cmd/webbridge -run 'Host|Forward|Preview'` and `cd app && flutter test test/model/hosts_model_test.dart test/client/relayed_transport_test.dart`. Plan 7 follows the returned link from the second device. Commit.
+- [x] Extend `web/bridge/daemonhosts.go`, `web/bridge/hostforward.go`, `web/bridge/preview.go`, the host contract and Settings › Hosts. Show the result of adding a profile separately from verified transport readiness. Surface status probe, binary path, host-key/authentication, daemon-down and forwarding failures. Let the form supply the existing optional remote Marshal path. Host setup instructions refer to the service account on the home daemon.
+- [x] Add a preview capability for callers using the published Studio. When a public preview origin is missing, return an unavailable reason and setup action before emitting a link. A local user can still use a loopback preview. Preserve the separate origin, expiring tokens and relays for a configured forwarded host. Cover expired tokens, changed tunnel ports and two hosts with the same internal preview address.
+- [x] Run `scripts/test.sh full ./web/bridge ./cmd/webbridge -run 'Host|Forward|Preview'` and `cd app && flutter test test/model/hosts_model_test.dart test/client/relayed_transport_test.dart`. Plan 7 follows the returned link from the second device. Commit.
 
 ## Task 3: Align the optional terminal handoff with the CLI
 

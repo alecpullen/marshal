@@ -44,6 +44,33 @@ type DaemonInfo struct {
 // daemon's own preview port (one-daemon open question 1).
 const PreviewOriginHeader = "X-Marshal-Preview-Origin"
 
+// PreviewCapability is what preview links this daemon can issue for the caller
+// that asked, and when it can issue none the caller can open, why and what sets
+// it up.
+//
+// It answers before a link is issued: a published Studio that has no public
+// preview origin must say so, with the setup step, rather than hand out a link
+// that names a port only this machine can reach.
+type PreviewCapability struct {
+	// Available is true when a link issued to this caller opens from the
+	// device it asked on.
+	Available bool `json:"available"`
+	// Local is true when the preview listener is bound, so a caller on this
+	// machine still opens a loopback preview whatever Available says. A
+	// daemon with no listener serves none at all.
+	Local bool `json:"local,omitempty"`
+	// Origin is the origin issued links name: the configured public
+	// preview_url, or "" when a link takes the caller's own loopback way in.
+	Origin string `json:"origin,omitempty"`
+	// Templated is true when Origin carries {token}, so each preview gets an
+	// origin of its own from it.
+	Templated bool `json:"templated,omitempty"`
+	// Reason is why this caller cannot open a preview, and Action is the setup
+	// step that provides one. Both are empty when Available is true.
+	Reason string `json:"reason,omitempty"`
+	Action string `json:"action,omitempty"`
+}
+
 // DaemonRestartRequest is POST /api/daemon/restart's body (P6 B5).
 type DaemonRestartRequest struct {
 	Now bool `json:"now,omitempty"`
@@ -199,6 +226,49 @@ const (
 	HostDown       HostState = "down"       // the last attempt failed; LastError says why
 )
 
+// HostProblemKind is one distinct reason a host is not carrying traffic. It is
+// one of a closed set so a surface names the operator's next step, rather than
+// quoting ssh.
+type HostProblemKind string
+
+const (
+	// HostProblemStatusProbe is the host's daemon not answering the status
+	// probe the tunnel reads before it forwards anything.
+	HostProblemStatusProbe HostProblemKind = "statusProbe"
+	// HostProblemMarshalPath is no marshal binary on the host, or one the
+	// account the tunnel runs as cannot execute.
+	HostProblemMarshalPath HostProblemKind = "marshalPath"
+	// HostProblemAuthentication is a refused host key or login.
+	HostProblemAuthentication HostProblemKind = "authentication"
+	// HostProblemDaemonDown is a host that answers but whose daemon is not
+	// running: there is no socket to forward.
+	HostProblemDaemonDown HostProblemKind = "daemonDown"
+	// HostProblemForwarding is a tunnel that came up but whose forwarded
+	// socket or listener does not answer.
+	HostProblemForwarding HostProblemKind = "forwarding"
+	// HostProblemOther is a failure none of the kinds above names: the
+	// tunnel's own words are all there is to show.
+	HostProblemOther HostProblemKind = "other"
+)
+
+// HostProblem is why a host is not carrying traffic, in the terms the operator
+// can act on: one of a few kinds, the tunnel's own words, and the remedy.
+//
+// It is a separate fact from HostEnrollment: an enrolled profile can have a
+// problem, and a problem is about the transport, not the file.
+//
+// It is additive: a daemon that predates it reports a host with no problem, and
+// a client falls back to the tunnel's last error, which is what it showed
+// before.
+type HostProblem struct {
+	Kind HostProblemKind `json:"kind"`
+	// Detail is the tunnel's own words, kept whole so nothing is lost.
+	Detail string `json:"detail,omitempty"`
+	// Remedy is the one thing the operator does next, naming the account the
+	// home daemon runs as where that is what matters.
+	Remedy string `json:"remedy"`
+}
+
 // DaemonHost is one remote host's tunnel as GET /api/daemon reports it
 // (one-daemon D7, D9).
 type DaemonHost struct {
@@ -219,6 +289,18 @@ type DaemonHost struct {
 	// alias. It is unknown for a daemon that answers no ID, and for a host
 	// this daemon has not confirmed yet.
 	Identity HostIdentity `json:"identity,omitempty"`
+	// Problem is why the host is not carrying traffic, when it is not: the
+	// operator's next step, rather than the tunnel's raw words. It is empty
+	// while the host is live or still making its first attempt, and on a
+	// daemon that predates the field.
+	Problem *HostProblem `json:"problem,omitempty"`
+	// EnrolledAt is when this daemon's fleet file first named the host, Unix
+	// milliseconds: the enrollment result. It is a separate fact from State,
+	// which is the transport's: a profile can be enrolled while the tunnel to
+	// it has never carried a request, and a tunnel can be live for a profile
+	// written long before. It is 0 on a daemon that predates the field, and
+	// for a daemon that has not yet seen a report naming the host.
+	EnrolledAt int64 `json:"enrolledAt,omitempty"`
 }
 
 // DaemonHostsReport is PUT /api/daemon/hosts's body: every host the tunnel
@@ -236,7 +318,34 @@ type HostList struct {
 	// it. A total over hosts counts aliases; a total over instances counts a
 	// daemon reached twice once.
 	Instances []HostInstance `json:"instances,omitempty"`
+	// Preview is what preview links this daemon can issue for the caller that
+	// asked, so a published Studio knows before it offers one whether the
+	// link would open on the device it is running on. It is absent on a
+	// daemon older than the field, and such a caller keeps the behaviour it
+	// had.
+	Preview *PreviewCapability `json:"preview,omitempty"`
+	// Capabilities are the additive host operations this daemon serves, so a
+	// client uses one only where it is listed. A daemon older than a
+	// capability does not list it, and the client keeps the behaviour it had
+	// before it existed.
+	Capabilities []string `json:"capabilities,omitempty"`
 }
+
+// The host operations a daemon advertises in HostList.Capabilities.
+const (
+	// CapabilityHostProblem is advertised by a daemon that names each host's
+	// failure as a HostProblem with a remedy, rather than leaving the raw
+	// transport error to be read.
+	CapabilityHostProblem = "hostProblem"
+	// CapabilityHostEnrollment is advertised by a daemon that reports when
+	// each host's profile was enrolled (EnrolledAt), so a client can show the
+	// profile's result apart from whether the tunnel carries anything.
+	CapabilityHostEnrollment = "hostEnrollment"
+	// CapabilityPreviewCapability is advertised by a daemon that answers
+	// HostList.Preview, so a caller knows before it asks for a link whether
+	// one can open where it is.
+	CapabilityPreviewCapability = "previewCapability"
+)
 
 // HostAdd is POST /api/hosts's body: a host to add to fleet.toml on this
 // daemon's machine (one-daemon D15, plan 7).

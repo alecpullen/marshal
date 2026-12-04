@@ -3290,6 +3290,74 @@ class DaemonInfo {
   }
 }
 
+/// PreviewCapability is what preview links this daemon can issue for the caller
+/// that asked, and when it can issue none the caller can open, why and what sets
+/// it up.
+///
+/// It answers before a link is issued: a published Studio that has no public
+/// preview origin must say so, with the setup step, rather than hand out a link
+/// that names a port only this machine can reach.
+class PreviewCapability {
+  const PreviewCapability({
+    required this.available,
+    this.local,
+    this.origin,
+    this.templated,
+    this.reason,
+    this.action,
+  });
+
+  /// Available is true when a link issued to this caller opens from the
+  /// device it asked on.
+  final bool available;
+  /// Local is true when the preview listener is bound, so a caller on this
+  /// machine still opens a loopback preview whatever Available says. A
+  /// daemon with no listener serves none at all.
+  final bool? local;
+  /// Origin is the origin issued links name: the configured public
+  /// preview_url, or "" when a link takes the caller's own loopback way in.
+  final String? origin;
+  /// Templated is true when Origin carries {token}, so each preview gets an
+  /// origin of its own from it.
+  final bool? templated;
+  /// Reason is why this caller cannot open a preview, and Action is the setup
+  /// step that provides one. Both are empty when Available is true.
+  final String? reason;
+  final String? action;
+
+  factory PreviewCapability.fromJson(Map<String, dynamic> json) {
+    return PreviewCapability(
+      available: json['available'] as bool,
+      local: json['local'] as bool?,
+      origin: json['origin'] as String?,
+      templated: json['templated'] as bool?,
+      reason: json['reason'] as String?,
+      action: json['action'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['available'] = available;
+    if (local != null) {
+      json['local'] = local;
+    }
+    if (origin != null) {
+      json['origin'] = origin;
+    }
+    if (templated != null) {
+      json['templated'] = templated;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    if (action != null) {
+      json['action'] = action;
+    }
+    return json;
+  }
+}
+
 /// DaemonRestartRequest is POST /api/daemon/restart's body (P6 B5).
 class DaemonRestartRequest {
   const DaemonRestartRequest({
@@ -3679,6 +3747,89 @@ enum HostState {
   }
 }
 
+/// HostProblemKind is one distinct reason a host is not carrying traffic. It is
+/// one of a closed set so a surface names the operator's next step, rather than
+/// quoting ssh.
+enum HostProblemKind {
+  hostProblemStatusProbe('statusProbe'),
+  hostProblemMarshalPath('marshalPath'),
+  hostProblemAuthentication('authentication'),
+  hostProblemDaemonDown('daemonDown'),
+  hostProblemForwarding('forwarding'),
+  hostProblemOther('other'),
+  unknown('unknown');
+
+  const HostProblemKind(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static HostProblemKind fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// HostProblem is why a host is not carrying traffic, in the terms the operator
+/// can act on: one of a few kinds, the tunnel's own words, and the remedy.
+///
+/// It is a separate fact from HostEnrollment: an enrolled profile can have a
+/// problem, and a problem is about the transport, not the file.
+///
+/// It is additive: a daemon that predates it reports a host with no problem, and
+/// a client falls back to the tunnel's last error, which is what it showed
+/// before.
+class HostProblem {
+  const HostProblem({
+    required this.kind,
+    this.detail,
+    required this.remedy,
+    this.rawEnums = const {},
+  });
+
+  final HostProblemKind kind;
+  /// Detail is the tunnel's own words, kept whole so nothing is lost.
+  final String? detail;
+  /// Remedy is the one thing the operator does next, naming the account the
+  /// home daemon runs as where that is what matters.
+  final String remedy;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory HostProblem.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final kindWire = json['kind'] as String;
+    final kind = HostProblemKind.fromWire(kindWire);
+    if (kind == HostProblemKind.unknown) {
+      rawEnums['kind'] = kindWire;
+    }
+    return HostProblem(
+      kind: kind,
+      detail: json['detail'] as String?,
+      remedy: json['remedy'] as String,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = rawEnums['kind'] ?? kind.wire;
+    if (detail != null) {
+      json['detail'] = detail;
+    }
+    json['remedy'] = remedy;
+    return json;
+  }
+}
+
 /// DaemonHost is one remote host's tunnel as GET /api/daemon reports it
 /// (one-daemon D7, D9).
 class DaemonHost {
@@ -3692,6 +3843,8 @@ class DaemonHost {
     required this.since,
     this.instanceID,
     this.identity,
+    this.problem,
+    this.enrolledAt,
     this.rawEnums = const {},
   });
 
@@ -3715,6 +3868,18 @@ class DaemonHost {
   /// alias. It is unknown for a daemon that answers no ID, and for a host
   /// this daemon has not confirmed yet.
   final HostIdentity? identity;
+  /// Problem is why the host is not carrying traffic, when it is not: the
+  /// operator's next step, rather than the tunnel's raw words. It is empty
+  /// while the host is live or still making its first attempt, and on a
+  /// daemon that predates the field.
+  final HostProblem? problem;
+  /// EnrolledAt is when this daemon's fleet file first named the host, Unix
+  /// milliseconds: the enrollment result. It is a separate fact from State,
+  /// which is the transport's: a profile can be enrolled while the tunnel to
+  /// it has never carried a request, and a tunnel can be live for a profile
+  /// written long before. It is 0 on a daemon that predates the field, and
+  /// for a daemon that has not yet seen a report naming the host.
+  final int? enrolledAt;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -3742,6 +3907,11 @@ class DaemonHost {
       since: (json['since'] as num).toInt(),
       instanceID: json['instanceId'] as String?,
       identity: identity,
+      problem: _objectOrNull(
+        json['problem'],
+        HostProblem.fromJson,
+      ),
+      enrolledAt: (json['enrolledAt'] as num?)?.toInt(),
       rawEnums: rawEnums,
     );
   }
@@ -3764,6 +3934,12 @@ class DaemonHost {
     }
     if (identity != null) {
       json['identity'] = rawEnums['identity'] ?? identity!.wire;
+    }
+    if (problem != null) {
+      json['problem'] = problem!.toJson();
+    }
+    if (enrolledAt != null) {
+      json['enrolledAt'] = enrolledAt;
     }
     return json;
   }
@@ -3803,6 +3979,8 @@ class HostList {
   const HostList({
     required this.hosts,
     this.instances,
+    this.preview,
+    this.capabilities,
   });
 
   final List<DaemonHost> hosts;
@@ -3810,6 +3988,17 @@ class HostList {
   /// it. A total over hosts counts aliases; a total over instances counts a
   /// daemon reached twice once.
   final List<HostInstance>? instances;
+  /// Preview is what preview links this daemon can issue for the caller that
+  /// asked, so a published Studio knows before it offers one whether the
+  /// link would open on the device it is running on. It is absent on a
+  /// daemon older than the field, and such a caller keeps the behaviour it
+  /// had.
+  final PreviewCapability? preview;
+  /// Capabilities are the additive host operations this daemon serves, so a
+  /// client uses one only where it is listed. A daemon older than a
+  /// capability does not list it, and the client keeps the behaviour it had
+  /// before it existed.
+  final List<String>? capabilities;
 
   factory HostList.fromJson(Map<String, dynamic> json) {
     return HostList(
@@ -3820,6 +4009,14 @@ class HostList {
       instances: _listOrNull(
         json['instances'],
         (value) => _object(value, HostInstance.fromJson),
+      ),
+      preview: _objectOrNull(
+        json['preview'],
+        PreviewCapability.fromJson,
+      ),
+      capabilities: _listOrNull(
+        json['capabilities'],
+        (value) => value as String,
       ),
     );
   }
@@ -3833,6 +4030,12 @@ class HostList {
       json['instances'] = [
         for (final value in instances!) value.toJson(),
       ];
+    }
+    if (preview != null) {
+      json['preview'] = preview!.toJson();
+    }
+    if (capabilities != null) {
+      json['capabilities'] = capabilities!;
     }
     return json;
   }

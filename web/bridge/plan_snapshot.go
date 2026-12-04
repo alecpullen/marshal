@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"marshal/web/bridge/contract"
 )
 
 // PlanSnapshots freezes what a planning thread produced: the user's handoff. A
@@ -63,6 +65,12 @@ type PlanSnapshots struct {
 	// beforeBlobWrite runs before each blob write, so a test can cancel a
 	// capture at an observable point instead of racing a sleep.
 	beforeBlobWrite func()
+	// factorySource resolves the factory service a handoff drafts through. The
+	// server installs its factory after the route table is built, so the field
+	// is a source rather than a value captured when the routes were registered.
+	// A nil source answers that a handoff is unavailable rather than taking a
+	// path this bridge does not own.
+	factorySource func() FactoryAPI
 	// now is the clock a record's creation time is read from.
 	now func() time.Time
 }
@@ -191,6 +199,11 @@ const (
 var (
 	errPlannerFileChanged     = errors.New("file changed during capture; retry")
 	errPlannerSnapshotCorrupt = errors.New("snapshot corrupt")
+	// errPlanBaseMoved marks a handoff whose files were changed against a
+	// commit the target branch is no longer at. The factory's seed would refuse
+	// it later; refusing it at handoff is what lets the person freeze the
+	// thread again, or hand off the plan without files, instead.
+	errPlanBaseMoved = errors.New("the target branch has moved")
 	// errPlannerBaseTooLarge marks a base-commit object bigger than a capture
 	// may hold: it is refused before it is read, and reported as a rejection
 	// rather than failing the whole capture.
@@ -342,6 +355,128 @@ func (s *PlanSnapshots) Get(agentID, snapshotID string) (PlannerSnapshotView, er
 		return PlannerSnapshotView{}, err
 	}
 	return plannerSnapshotView(snapshot), nil
+}
+
+// Handoff binds one reviewed snapshot to a new factory draft.
+//
+// The draft is built from the bytes the snapshot froze, never from the
+// thread's worktree: the person approved a capture, and the worktree may have
+// moved on — or be gone — by the time the handoff runs. The plan and the
+// specification come from the record, never from the body, so a draft that
+// carried its own text cannot hand the factory something nobody reviewed.
+//
+// A handoff with no files carries no snapshot, so it survives the target
+// branch moving: the text is bound by the approval's own hash. A handoff with
+// files is refused at once when the target branch is no longer at the commit
+// the files were changed against, because the factory's seed would refuse it
+// later and leave the person with nothing to do about it.
+//
+// A replayed request answers the item it made, before any check that could
+// have changed since.
+func (s *PlanSnapshots) Handoff(ctx context.Context, agentID, snapshotID string, draft FactoryCreate) (FactoryItem, error) {
+	factory := s.factoryAPI()
+	if factory == nil {
+		return FactoryItem{}, fmt.Errorf("%w: no factory service is available in this bridge", errPlannerUnavailable)
+	}
+	a, ok := s.agent(agentID)
+	if !ok {
+		return FactoryItem{}, fmt.Errorf("%w: agent %s", errPlannerNotFound, agentID)
+	}
+	snapshot, err := s.readSnapshot(agentID, snapshotID)
+	if err != nil {
+		return FactoryItem{}, err
+	}
+	// The snapshot belongs to this thread by record identity; its project must
+	// be the thread's too, or the selection was captured somewhere else.
+	if snapshot.ProjectRoot != a.Project {
+		return FactoryItem{}, fmt.Errorf("%w: snapshot %s was captured in another project", errPlannerHandoffMismatch, snapshotID)
+	}
+	// The approved text is the artifact the snapshot froze. The body's own
+	// plan and specification are not a source here: the capture is.
+	draft.Plan, draft.Spec = "", ""
+	for _, artifact := range snapshot.Artifacts {
+		switch artifact.Kind {
+		case plannerArtifactPlan:
+			draft.Plan = artifact.Content
+		case plannerArtifactSpec:
+			draft.Spec = artifact.Content
+		}
+	}
+	// Without files the plan is text alone, and the draft names no snapshot:
+	// there is no base commit for a merge to overtake.
+	draft.EditSnapshot = nil
+	if len(snapshot.Files) > 0 {
+		// The selection is copied into the draft, so the request body, the
+		// snapshot record and the stored draft never share one.
+		draft.EditSnapshot = factoryCloneSnapshot(&snapshot.EditSnapshot)
+	}
+	// A replay answers the item its first request made, before the checks a
+	// merge can invalidate: the person is owed that item, not a refusal.
+	if reporter, ok := factory.(interface{ priorRequest(string) bool }); ok && reporter.priorRequest(draft.RequestID) {
+		return factory.Create(draft)
+	}
+	// Every byte the draft names is verified before the factory sees it, so a
+	// snapshot whose store is missing or changed creates nothing at all.
+	if err := s.verifySnapshot(snapshot); err != nil {
+		return FactoryItem{}, err
+	}
+	// The draft's repository must be the one registered for the thread's
+	// project, and the draft must be the thread's project: a handoff names the
+	// work it came from.
+	repoID := s.fleet.projectRepoID(a.Project)
+	if draft.Config.RepoID != repoID || draft.Config.ProjectRoot != a.Project {
+		return FactoryItem{}, fmt.Errorf("%w: snapshot %s belongs to %s in %s", errPlannerHandoffMismatch, snapshotID, repoID, a.Project)
+	}
+	if len(snapshot.Files) > 0 {
+		if err := s.requireTargetHead(ctx, snapshot, draft, repoID, snapshotID); err != nil {
+			return FactoryItem{}, err
+		}
+	}
+	return factory.Create(draft)
+}
+
+// requireTargetHead refuses a handoff with files whose target branch has moved
+// past the commit the snapshot was taken against. A head that cannot be read
+// is an error in git's words, and creates nothing.
+func (s *PlanSnapshots) requireTargetHead(ctx context.Context, snapshot plannerSnapshotRecord, draft FactoryCreate, repoID, snapshotID string) error {
+	repo, ok := s.fleet.ws.Repo(repoID)
+	if !ok {
+		return fmt.Errorf("%w: snapshot %s belongs to a repository this bridge does not know", errPlannerHandoffMismatch, snapshotID)
+	}
+	branch := draft.Config.TargetBranch
+	if branch == "" {
+		branch = repo.Branch
+	}
+	cred, err := s.fleet.creds.Resolve(ctx, repo.OwnerID, repo.CredRef)
+	if err != nil {
+		return err
+	}
+	head, err := s.fleet.targetHead(ctx, repo, branch, cred)
+	if err != nil {
+		return err
+	}
+	if head != snapshot.BaseCommit {
+		return fmt.Errorf("%w: These files were changed against %s, and %s is now at %s. Bring the thread up to date and freeze it again, or hand off the plan without files.",
+			errPlanBaseMoved, planShortCommit(snapshot.BaseCommit), branch, planShortCommit(head))
+	}
+	return nil
+}
+
+// planShortCommit is how a handoff names a commit to the person: the first 12
+// characters, which is enough to tell two apart and short enough to read.
+func planShortCommit(commit string) string {
+	if len(commit) <= 12 {
+		return commit
+	}
+	return commit[:12]
+}
+
+// factoryAPI resolves the factory service a handoff drafts through.
+func (s *PlanSnapshots) factoryAPI() FactoryAPI {
+	if s.factorySource == nil {
+		return nil
+	}
+	return s.factorySource()
 }
 
 // agent answers the agent a capture or a read is for. The fleet's workspace is
@@ -1117,10 +1252,11 @@ func plannerCapDiff(diff string) string {
 }
 
 // routes registers the capture's routes: a plan is frozen from the thread that
-// wrote it, and read back for review.
+// wrote it, read back for review, and handed to the factory.
 func (s *PlanSnapshots) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/agents/{id}/plan/snapshots", s.handleCreateSnapshot)
 	mux.HandleFunc("GET /api/agents/{id}/plan/snapshots/{snapshotId}", s.handleSnapshot)
+	mux.HandleFunc("POST /api/agents/{id}/plan/snapshots/{snapshotId}/handoff", s.handleHandoff)
 }
 
 // handleCreateSnapshot freezes one handoff. The request context is passed on:
@@ -1145,6 +1281,49 @@ func (s *PlanSnapshots) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+// handleHandoff creates the draft a reviewed snapshot approves. A replayed
+// request answers its item with 200, so a client can tell a retry from a
+// creation without comparing items.
+func (s *PlanSnapshots) handleHandoff(w http.ResponseWriter, r *http.Request) {
+	var body FactoryCreate
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	replay := false
+	// A factory that can say whether it already recorded this request reports
+	// the replay; the handoff does not depend on the concrete implementation.
+	if reporter, ok := s.factoryAPI().(interface{ priorRequest(string) bool }); ok {
+		replay = reporter.priorRequest(body.RequestID)
+	}
+	item, err := s.Handoff(r.Context(), r.PathValue("id"), r.PathValue("snapshotId"), body)
+	if err != nil {
+		writePlanHandoffError(w, err)
+		return
+	}
+	status := http.StatusCreated
+	if replay {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, map[string]any{"item": item})
+}
+
+// writePlanHandoffError reports a handoff failure. writeHandoffError's mapping
+// is kept and one refusal is added to it: the files were changed against a
+// commit the target branch has moved past, which is a conflict the caller
+// resolves by freezing the thread again or by handing off the plan without
+// files. The code is what lets the sheet offer the second without parsing the
+// words.
+func writePlanHandoffError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errPlanBaseMoved) {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": err.Error(),
+			"code":  contract.PlanBaseMoved,
+		})
+		return
+	}
+	writeHandoffError(w, err)
 }
 
 // The planner's own capture, until the planner is removed (plan 5, task 8).

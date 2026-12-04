@@ -379,11 +379,16 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/agents/{id}/exit", s.agentExit)
 	s.mux.HandleFunc("GET /api/agents/{id}/patch", s.agentPatch)
 	// A planning thread's plan, frozen for the factory's review
-	// (external-agents plan 5): the capture reads the thread's own worktree.
+	// (external-agents plan 5): the capture reads the thread's own worktree,
+	// and a handoff drafts through the factory service this server serves. The
+	// factory is installed after the route table is built, so the service reads
+	// it from a source when a handoff runs.
 	// A server with no fleet has no agents and no state directory to keep a
 	// snapshot in, so it keeps answering 404 for these paths.
 	if s.fleet != nil {
-		newPlanSnapshots(s.fleet, s.fleet.stateDir).routes(s.mux)
+		plans := newPlanSnapshots(s.fleet, s.fleet.stateDir)
+		plans.factorySource = func() FactoryAPI { return s.factory }
+		plans.routes(s.mux)
 	}
 	s.mux.HandleFunc("GET /api/sessions", s.listSessions)
 	// The index is a literal segment, so it is more specific than

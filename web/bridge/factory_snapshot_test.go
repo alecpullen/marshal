@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // The snapshot-handoff tests drive the real store, the real git seed and the
@@ -641,6 +643,13 @@ func (f *recordingFactory) Create(req FactoryCreate) (FactoryItem, error) {
 }
 func (f *recordingFactory) Get(id string) (FactoryItem, error) { return f.store.Get(id) }
 func (f *recordingFactory) List() []FactoryItem                { return f.store.List() }
+
+// priorRequest is the real service's replay check, so a handoff test that
+// retries a request exercises the answer a running bridge gives.
+func (f *recordingFactory) priorRequest(id string) bool {
+	_, ok := f.store.ItemForRequest(id)
+	return ok
+}
 func (f *recordingFactory) Command(_ context.Context, id string, cmd FactoryCommand) (FactoryItem, error) {
 	return FactoryItem{}, ErrFactoryUnavailable
 }
@@ -843,5 +852,238 @@ func TestFactorySnapshotNoPlannerWorkspaceNeeded(t *testing.T) {
 	}
 	if paths := seedCommittedPaths(t, f.work, head); len(paths) != 3 {
 		t.Fatalf("seeded commit paths = %v, want the selection and the two documents", paths)
+	}
+}
+
+// The handoff tests below are the agent's: a planning thread freezes a plan and
+// hands it to the factory through its own routes. The environment is the real
+// capture (a real git worktree), the real journal behind a fake factory
+// adapter, and a local repository whose remote is the project's own path, so
+// nothing here reaches the network.
+
+// TestADocumentsHandoffCarriesNoSnapshot: a plan of text alone hands off
+// without a snapshot, so nothing binds it to a commit that can move.
+func TestADocumentsHandoffCarriesNoSnapshot(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+	journal := env.withJournal()
+	reply := env.mustCapture(PlannerSnapshotRequest{Plan: "the approved plan\n"})
+
+	w := env.handoff(env.agent.ID, reply.ID, planHandoffBody(env, "handoff-documents"))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("handoff: status %d, body %s", w.Code, w.Body.String())
+	}
+	item := decodeHandoffItem(t, w)
+	if item.Draft.EditSnapshot != nil {
+		t.Fatalf("a handoff with no files carries snapshot %+v, want none", item.Draft.EditSnapshot)
+	}
+	plan := snapshotArtifactOfKind(t, reply, plannerArtifactPlan)
+	if item.Draft.Plan != plan.Content {
+		t.Fatalf("draft plan = %q, want the frozen text %q", item.Draft.Plan, plan.Content)
+	}
+	if item.Draft.Spec != "" {
+		t.Fatalf("draft spec = %q, want none", item.Draft.Spec)
+	}
+	if got := journal.List(); len(got) != 1 {
+		t.Fatalf("the journal holds %d items, want 1", len(got))
+	}
+}
+
+// TestADocumentsHandoffSurvivesAMovedBranch: the target branch moving after the
+// plan was frozen is not a reason to refuse a handoff of text alone.
+func TestADocumentsHandoffSurvivesAMovedBranch(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+	journal := env.withJournal()
+	reply := env.mustCapture(PlannerSnapshotRequest{Plan: "the approved plan\n"})
+
+	moveTargetBranch(t, env)
+
+	w := env.handoff(env.agent.ID, reply.ID, planHandoffBody(env, "handoff-moved"))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("a documents handoff after a merge: status %d, body %s", w.Code, w.Body.String())
+	}
+	item := decodeHandoffItem(t, w)
+	if item.Draft.EditSnapshot != nil {
+		t.Fatalf("draft carries snapshot %+v, want none", item.Draft.EditSnapshot)
+	}
+	if got := journal.List(); len(got) != 1 {
+		t.Fatalf("the journal holds %d items, want 1", len(got))
+	}
+}
+
+// TestAFilesHandoffCarriesTheSelection: a handoff with files carries the
+// snapshot the review was held to, unchanged.
+func TestAFilesHandoffCarriesTheSelection(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+	env.withJournal()
+	snapshotWriteFile(t, env.dir, "a.txt", "one\nTWO\n", 0o644)
+	reply := env.mustCapture(PlannerSnapshotRequest{Plan: "the plan", Paths: []string{"a.txt"}})
+
+	w := env.handoff(env.agent.ID, reply.ID, planHandoffBody(env, "handoff-files"))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("handoff: status %d, body %s", w.Code, w.Body.String())
+	}
+	item := decodeHandoffItem(t, w)
+	if item.Draft.EditSnapshot == nil {
+		t.Fatal("a handoff with files carries no snapshot")
+	}
+	if item.Draft.EditSnapshot.SHA256 != reply.SHA256 {
+		t.Fatalf("draft snapshot = %q, want the record's %q", item.Draft.EditSnapshot.SHA256, reply.SHA256)
+	}
+	if item.Draft.EditSnapshot.BaseCommit != env.base {
+		t.Fatalf("draft base = %q, want the worktree's base %q", item.Draft.EditSnapshot.BaseCommit, env.base)
+	}
+	if len(item.Draft.EditSnapshot.Files) != 1 || item.Draft.EditSnapshot.Files[0].Path != "a.txt" {
+		t.Fatalf("draft selection files = %+v, want a.txt", item.Draft.EditSnapshot.Files)
+	}
+}
+
+// TestAFilesHandoffOnAMovedBranchIsRefused: a selection changed against a
+// commit the target branch has moved past is refused now, with the code and
+// the words that let the person resolve it, rather than failing later in Seed.
+func TestAFilesHandoffOnAMovedBranchIsRefused(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+	env.withJournal()
+	snapshotWriteFile(t, env.dir, "a.txt", "one\nTWO\n", 0o644)
+	reply := env.mustCapture(PlannerSnapshotRequest{Plan: "the plan", Paths: []string{"a.txt"}})
+
+	moved := moveTargetBranch(t, env)
+
+	w := env.handoff(env.agent.ID, reply.ID, planHandoffBody(env, "handoff-moved-files"))
+	if w.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409 (body %s)", w.Code, w.Body.String())
+	}
+	var body struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode refusal: %v (body %s)", err, w.Body.String())
+	}
+	if body.Code != contract.PlanBaseMoved {
+		t.Fatalf("refusal code = %q, want %q", body.Code, contract.PlanBaseMoved)
+	}
+	want := fmt.Sprintf("These files were changed against %s, and main is now at %s. Bring the thread up to date and freeze it again, or hand off the plan without files.", env.base[:12], moved[:12])
+	if !strings.Contains(body.Error, want) {
+		t.Fatalf("refusal = %q, want it to say %q", body.Error, want)
+	}
+}
+
+// TestARefusedHandoffCreatesNothing: a refusal the branch or the request
+// earned leaves the journal as it was.
+func TestARefusedHandoffCreatesNothing(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+	journal := env.withJournal()
+	snapshotWriteFile(t, env.dir, "a.txt", "one\nTWO\n", 0o644)
+	reply := env.mustCapture(PlannerSnapshotRequest{Plan: "the plan", Paths: []string{"a.txt"}})
+
+	moveTargetBranch(t, env)
+	if w := env.handoff(env.agent.ID, reply.ID, planHandoffBody(env, "handoff-refused-moved")); w.Code != http.StatusConflict {
+		t.Fatalf("moved branch: status %d, want 409 (body %s)", w.Code, w.Body.String())
+	}
+	// A snapshot this thread never took is not found, and creates nothing
+	// either.
+	if w := env.handoff(env.agent.ID, "0123456789abcdef0123456789abcdef", planHandoffBody(env, "handoff-refused-unknown")); w.Code != http.StatusNotFound {
+		t.Fatalf("unknown snapshot: status %d, want 404 (body %s)", w.Code, w.Body.String())
+	}
+	if got := journal.List(); len(got) != 0 {
+		t.Fatalf("a refused handoff created %d items", len(got))
+	}
+}
+
+// TestAReplayedHandoffAnswersItsItem: a retry answers the item its first
+// request made, even after the branch has moved, because the replay is
+// recognised before any check a merge can invalidate.
+func TestAReplayedHandoffAnswersItsItem(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+	journal := env.withJournal()
+	snapshotWriteFile(t, env.dir, "a.txt", "one\nTWO\n", 0o644)
+	reply := env.mustCapture(PlannerSnapshotRequest{Plan: "the plan", Paths: []string{"a.txt"}})
+
+	first := env.handoff(env.agent.ID, reply.ID, planHandoffBody(env, "handoff-replay"))
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first handoff: status %d, body %s", first.Code, first.Body.String())
+	}
+	item := decodeHandoffItem(t, first)
+
+	// The branch moves while the client's retry is in flight.
+	moveTargetBranch(t, env)
+
+	again := env.handoff(env.agent.ID, reply.ID, planHandoffBody(env, "handoff-replay"))
+	if again.Code != http.StatusOK {
+		t.Fatalf("a replayed handoff: status %d, want 200 (body %s)", again.Code, again.Body.String())
+	}
+	if got := decodeHandoffItem(t, again).ID; got != item.ID {
+		t.Fatalf("a replay answered item %q, want the first request's %q", got, item.ID)
+	}
+	if got := journal.List(); len(got) != 1 {
+		t.Fatalf("the journal holds %d items, want 1", len(got))
+	}
+}
+
+// TestAHandoffUsesTheFrozenText: the plan and specification come from the
+// record, never from a body that names its own.
+func TestAHandoffUsesTheFrozenText(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+	env.withJournal()
+	reply := env.mustCapture(PlannerSnapshotRequest{Plan: "the approved plan\n", Spec: "the approved spec\n"})
+
+	body := planHandoffBody(env, "handoff-text")
+	body["plan"] = "a plan nobody reviewed"
+	body["spec"] = "a spec nobody reviewed"
+
+	w := env.handoff(env.agent.ID, reply.ID, body)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("handoff: status %d, body %s", w.Code, w.Body.String())
+	}
+	item := decodeHandoffItem(t, w)
+	plan := snapshotArtifactOfKind(t, reply, plannerArtifactPlan)
+	spec := snapshotArtifactOfKind(t, reply, plannerArtifactSpec)
+	if item.Draft.Plan != plan.Content || item.Draft.Spec != spec.Content {
+		t.Fatalf("draft text = %q/%q, want the frozen %q/%q", item.Draft.Plan, item.Draft.Spec, plan.Content, spec.Content)
+	}
+}
+
+// TestAHandoffForAnotherRepositoryIsRefused: a draft naming a repository, or a
+// project, the thread did not come from is a conflict, and creates nothing.
+func TestAHandoffForAnotherRepositoryIsRefused(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+	journal := env.withJournal()
+	reply := env.mustCapture(PlannerSnapshotRequest{Plan: "the plan"})
+
+	foreign := planHandoffBody(env, "handoff-foreign-repo")
+	foreign["config"].(map[string]any)["repoId"] = "another-repo"
+	if w := env.handoff(env.agent.ID, reply.ID, foreign); w.Code != http.StatusConflict {
+		t.Fatalf("foreign repository: status %d, want 409 (body %s)", w.Code, w.Body.String())
+	}
+	foreignRoot := planHandoffBody(env, "handoff-foreign-root")
+	foreignRoot["config"].(map[string]any)["projectRoot"] = t.TempDir()
+	if w := env.handoff(env.agent.ID, reply.ID, foreignRoot); w.Code != http.StatusConflict {
+		t.Fatalf("foreign project: status %d, want 409 (body %s)", w.Code, w.Body.String())
+	}
+	if got := journal.List(); len(got) != 0 {
+		t.Fatalf("a refused handoff created %d items", len(got))
+	}
+}
+
+// TestACorruptSnapshotCreatesNothing: a snapshot whose stored bytes no longer
+// hash to what it recorded is reported, and creates nothing at all.
+func TestACorruptSnapshotCreatesNothing(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+	journal := env.withJournal()
+	snapshotWriteFile(t, env.dir, "a.txt", "one\nTWO\n", 0o644)
+	reply := env.mustCapture(PlannerSnapshotRequest{Plan: "the plan", Paths: []string{"a.txt"}})
+
+	file := reply.Files[0]
+	blob := filepath.Join(env.stateDir, plannerDirName, plannerBlobDirName, file.ContentSHA256)
+	if err := os.WriteFile(blob, []byte("tampered\n"), plannerFileMode); err != nil {
+		t.Fatal(err)
+	}
+
+	w := env.handoff(env.agent.ID, reply.ID, planHandoffBody(env, "handoff-corrupt"))
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("corrupt snapshot: status %d, want 500 (body %s)", w.Code, w.Body.String())
+	}
+	if got := journal.List(); len(got) != 0 {
+		t.Fatalf("a corrupt handoff created %d items", len(got))
 	}
 }

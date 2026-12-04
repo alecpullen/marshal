@@ -291,6 +291,10 @@ func (m Model) transientStatusSegment() string {
 // is the number a user acts on while "local" only restates the route already
 // shown beside it.
 //
+// A session that runs on an external agent draws that agent's title where the
+// route goes (priority 1) and draws no model, locality, next-turn or thinking
+// segment: those describe a Marshal model the session does not use.
+//
 // The send-now receipt outranks the identity and metric segments: it reports
 // an action the user just took against the running turn, so it must survive
 // the collapse that a long route or a narrow terminal forces.
@@ -317,66 +321,74 @@ func (m Model) statusLeftSegments() []statusSeg {
 		segs = append(segs, statusSeg{text: seg, priority: 0, pinned: true})
 	}
 
-	active := st.ActiveRoute
-	route := active
-	running := st.TurnRoute != nil
-	turn := acpwire.Route{}
-	if running {
-		turn = *st.TurnRoute
-		route = turn
-	}
-	// The runner only applies an override whose provider and model match the
-	// running turn's route (agent/effort.go sessionEffortTarget); anything
-	// else is dropped at the next turn's start. Rendering such an override as
-	// pending would advertise a change this turn will not make.
-	override := st.Effort
-	overrideApplies := override.Level != "" &&
-		override.Provider == route.Provider && override.Model == route.Model
-	if route.Active {
-		segs = append(segs, statusSeg{text: identityStyle().Render(fmt.Sprintf("%s @ %s", route.Model, route.Provider)), priority: 1})
-		if route.LocalOnly {
-			segs = append(segs, statusSeg{text: dimStyle().Render("local"), priority: 3})
-		}
-		// The active route has moved on while a turn still runs: show where
-		// it will land next, without hiding the turn's own model above.
-		if running && (active.Preset != turn.Preset || active.Model != turn.Model) {
-			segs = append(segs, statusSeg{text: dimStyle().Render(fmt.Sprintf("→ %s (next turn)", active.Model)), priority: 4})
-		}
-		// The thinking-effort flag rides next to the model identity: it is
-		// route-shaped config (like local/remote), not a consumable counter,
-		// so it collapses before branch/dir (priority 4) rather than after.
-		// It renders for every effort-capable route — "think default" when
-		// the preset leaves the effort unset — so the footer always answers
-		// whether thinking is configured and at what level. When the provider
-		// cannot accept an effort control (e.g. native Ollama, whose think
-		// toggle is a separate wire mechanism), the chat path drops the field
-		// (chat.go gates on Capabilities().Reasoning) and the segment is
-		// omitted rather than advertising a value that is never sent. While a
-		// turn runs it shows the turn's level and, when the override retargets
-		// it, the pending level and when it takes effect.
-		if route.ReasoningCapable {
-			effort := route.Thinking
-			if effort == "" {
-				effort = "default"
-			}
-			text := "think " + effort
-			switch {
-			case running && overrideApplies && override.Level != turn.Thinking:
-				text = fmt.Sprintf("think %s → %s", effort, override.Level)
-				if (turn.Thinking == "off") != (override.Level == "off") {
-					text += " (next turn)"
-				} else {
-					text += " (next step)"
-				}
-			case !running && overrideApplies:
-				text = "think " + override.Level
-			}
-			segs = append(segs, statusSeg{text: dimStyle().Render(text), priority: 4})
-		}
+	if agent := st.ExternalAgent; agent != "" {
+		// An external agent runs this session, so the agent's own title is the
+		// route segment. The model, locality, next-turn and thinking segments
+		// are not drawn beside it: they describe a Marshal model this session
+		// does not use.
+		segs = append(segs, statusSeg{text: identityStyle().Render(agent), priority: 1})
 	} else {
-		segs = append(segs, statusSeg{text: identityStyle().Render("no model"), priority: 1})
-		if !m.sess.Config().Privacy.RemoteProvidersAllowed {
-			segs = append(segs, statusSeg{text: dimStyle().Render("local"), priority: 3})
+		active := st.ActiveRoute
+		route := active
+		running := st.TurnRoute != nil
+		turn := acpwire.Route{}
+		if running {
+			turn = *st.TurnRoute
+			route = turn
+		}
+		// The runner only applies an override whose provider and model match the
+		// running turn's route (agent/effort.go sessionEffortTarget); anything
+		// else is dropped at the next turn's start. Rendering such an override as
+		// pending would advertise a change this turn will not make.
+		override := st.Effort
+		overrideApplies := override.Level != "" &&
+			override.Provider == route.Provider && override.Model == route.Model
+		if route.Active {
+			segs = append(segs, statusSeg{text: identityStyle().Render(fmt.Sprintf("%s @ %s", route.Model, route.Provider)), priority: 1})
+			if route.LocalOnly {
+				segs = append(segs, statusSeg{text: dimStyle().Render("local"), priority: 3})
+			}
+			// The active route has moved on while a turn still runs: show where
+			// it will land next, without hiding the turn's own model above.
+			if running && (active.Preset != turn.Preset || active.Model != turn.Model) {
+				segs = append(segs, statusSeg{text: dimStyle().Render(fmt.Sprintf("→ %s (next turn)", active.Model)), priority: 4})
+			}
+			// The thinking-effort flag rides next to the model identity: it is
+			// route-shaped config (like local/remote), not a consumable counter,
+			// so it collapses before branch/dir (priority 4) rather than after.
+			// It renders for every effort-capable route — "think default" when
+			// the preset leaves the effort unset — so the footer always answers
+			// whether thinking is configured and at what level. When the provider
+			// cannot accept an effort control (e.g. native Ollama, whose think
+			// toggle is a separate wire mechanism), the chat path drops the field
+			// (chat.go gates on Capabilities().Reasoning) and the segment is
+			// omitted rather than advertising a value that is never sent. While a
+			// turn runs it shows the turn's level and, when the override retargets
+			// it, the pending level and when it takes effect.
+			if route.ReasoningCapable {
+				effort := route.Thinking
+				if effort == "" {
+					effort = "default"
+				}
+				text := "think " + effort
+				switch {
+				case running && overrideApplies && override.Level != turn.Thinking:
+					text = fmt.Sprintf("think %s → %s", effort, override.Level)
+					if (turn.Thinking == "off") != (override.Level == "off") {
+						text += " (next turn)"
+					} else {
+						text += " (next step)"
+					}
+				case !running && overrideApplies:
+					text = "think " + override.Level
+				}
+				segs = append(segs, statusSeg{text: dimStyle().Render(text), priority: 4})
+			}
+		} else {
+			segs = append(segs, statusSeg{text: identityStyle().Render("no model"), priority: 1})
+			if !m.sess.Config().Privacy.RemoteProvidersAllowed {
+				segs = append(segs, statusSeg{text: dimStyle().Render("local"), priority: 3})
+			}
 		}
 	}
 

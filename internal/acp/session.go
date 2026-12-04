@@ -777,10 +777,14 @@ func (m *SessionManager) List(ctx context.Context, params json.RawMessage) (any,
 
 	items := make([]map[string]any, 0, len(entries))
 	for _, e := range entries {
+		meta := map[string]any{"messageCount": float64(e.MessageCount)}
+		if e.ExternalAgent != "" {
+			meta["externalAgent"] = e.ExternalAgent
+		}
 		item := map[string]any{
 			"sessionId": e.SessionID,
 			"cwd":       e.Cwd,
-			"_meta":     map[string]any{"messageCount": float64(e.MessageCount)},
+			"_meta":     meta,
 		}
 		if e.Title != "" {
 			item["title"] = e.Title

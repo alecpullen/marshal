@@ -651,6 +651,22 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		w.Header().Set("ETag", `"`+etag+`"`)
 		writeJSON(w, 200, controller.factoryHostSettingsState(settings, etag))
 	})
+	// The queue is the journal read through the scheduler: the lanes the host
+	// runs, the lanes an item holds now, and one entry per owned item saying
+	// whether it holds a lane and why it waits (spec §7.1). It is derived on
+	// every read, so it never reports a lane the scheduler would not count.
+	s.mux.HandleFunc("GET /api/factory/queue", func(w http.ResponseWriter, r *http.Request) {
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), "", 0)
+			return
+		}
+		var controller *FactoryController
+		if concrete.controller != nil {
+			controller = concrete.controller
+		}
+		writeJSON(w, 200, controller.Queue())
+	})
 	s.mux.HandleFunc("PUT /api/factory/host-settings", func(w http.ResponseWriter, r *http.Request) {
 		concrete, ok := api.(*factoryAPI)
 		if !ok || concrete.store == nil {

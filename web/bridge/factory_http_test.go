@@ -1514,3 +1514,99 @@ func TestFactoryHTTPCompletionMergeAmbiguousOutcome(t *testing.T) {
 		t.Fatalf("an unproven merge completed the item: %+v", after.Completion)
 	}
 }
+
+// TestFactoryQueueReportsLanesAndReasons pins GET /api/factory/queue to what
+// the scheduler itself does (spec §7.1): the host's lanes, the items holding
+// one, and each owned item's first reason for waiting — a decision for the
+// person, then CI, then a lane. Both the controller and the route are read,
+// because the route is only ever the controller's answer.
+func TestFactoryQueueReportsLanesAndReasons(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	concrete, ok := f.api.(*factoryAPI)
+	if !ok || concrete.controller == nil {
+		t.Fatal("the fixture's factory API has no controller")
+	}
+	c := concrete.controller
+	// The host's default is one lane, so a queued item behind a running one
+	// has nowhere to start.
+	clock := &scheduleClock{at: time.Date(2026, 12, 4, 18, 0, 0, 0, time.UTC)}
+	running := scheduleFixture(t, c, f.store, "running", clock.at, scheduleLiveImplementer)
+	waitingCI := scheduleFixture(t, c, f.store, "waiting-ci", clock.advance(time.Minute), scheduleWaitingOnCI)
+	// A decision is the person's, and it comes before the CI wait it also has:
+	// this item is checking with a parked worker and a question outstanding.
+	waitingPerson := scheduleFixture(t, c, f.store, "waiting-person", clock.advance(time.Minute), func(dst *FactoryItem) {
+		scheduleWaitingOnCI(dst)
+		dst.State = "needs_input"
+		dst.Decision = &FactoryDecision{ID: "decision-" + dst.ID, Kind: "question", Reason: "which branch?", CreatedAt: clock.at}
+	})
+	// An item no tick has derived an effect for yet: its next step is the
+	// spawn AdvanceFactory derives for a queued item, and no lane is free.
+	waitingLane := queueItem(t, c, f.store, "waiting-lane", clock.advance(time.Minute))
+	// Ready for the person to merge, without a decision of its own: the
+	// factory controls nothing about the wait, so the queue names no reason.
+	ready := scheduleFixture(t, c, f.store, "ready", clock.advance(time.Minute), func(dst *FactoryItem) {
+		dst.State = "ready"
+		dst.Workers = []FactoryWorker{{AgentID: "implementer-" + dst.ID, Role: "implementer", Parked: true}}
+		dst.Effects = []FactoryEffect{{ID: "set-ready-" + dst.ID, Kind: "set_ready", Status: "completed"}}
+	})
+	// A draft is not work the controller owns, so the queue never shows it.
+	draft := queueDraft(t, f.store, "draft", clock.at)
+
+	status := c.Queue()
+	if status.Lanes != 1 {
+		t.Fatalf("lanes = %d, want the host's one lane", status.Lanes)
+	}
+	if status.Held != 1 {
+		t.Fatalf("held = %d, want only the running item holding a lane", status.Held)
+	}
+	want := []FactoryQueueEntry{
+		{ItemID: running.ID, Rank: running.Rank, Lane: true},
+		{ItemID: waitingCI.ID, Rank: waitingCI.Rank, Waiting: "ci"},
+		{ItemID: waitingPerson.ID, Rank: waitingPerson.Rank, Waiting: "person"},
+		{ItemID: waitingLane.ID, Rank: waitingLane.Rank, Waiting: "lane"},
+		{ItemID: ready.ID, Rank: ready.Rank},
+	}
+	if got := mustJSON(t, status.Items); !bytes.Equal(got, mustJSON(t, want)) {
+		t.Fatalf("queue items = %s, want %s", got, mustJSON(t, want))
+	}
+	for _, entry := range status.Items {
+		if entry.ItemID == draft.ID {
+			t.Fatalf("the queue lists the draft %s", draft.ID)
+		}
+	}
+
+	served := doReq(t, f.srv, http.MethodGet, "/api/factory/queue", nil, f.headers())
+	if served.Code != http.StatusOK {
+		t.Fatalf("get queue: status %d, body %s", served.Code, served.Body.String())
+	}
+	var routed FactoryQueueStatus
+	if err := json.Unmarshal(served.Body.Bytes(), &routed); err != nil {
+		t.Fatalf("decode queue: %v", err)
+	}
+	if got, want := mustJSON(t, routed), mustJSON(t, status); !bytes.Equal(got, want) {
+		t.Fatalf("served queue = %s, want the controller's %s", got, want)
+	}
+
+	// An item whose spawn stays prepared because the lane is taken waits for
+	// that lane. Spec §3.1 counts a prepared spawn as holding its lane from the
+	// moment it is prepared, so it is reported held and waiting at once: the
+	// lane it wants is the one it counts against.
+	blocked := scheduleFixture(t, c, f.store, "blocked-spawn", clock.advance(time.Minute), func(dst *FactoryItem) {
+		dst.State = "preparing"
+		dst.Effects = []FactoryEffect{{ID: "spawn-" + dst.ID, Kind: "spawn", Status: "prepared", WorkerRole: "implementer", CreatedAt: clock.at}}
+	})
+	status = c.Queue()
+	if status.Held != 2 {
+		t.Fatalf("held = %d, want the live worker and the prepared spawn", status.Held)
+	}
+	for _, entry := range status.Items {
+		if entry.ItemID != blocked.ID {
+			continue
+		}
+		if !entry.Lane || entry.Waiting != "lane" {
+			t.Fatalf("blocked spawn = lane %v, waiting %q, want both", entry.Lane, entry.Waiting)
+		}
+		return
+	}
+	t.Fatalf("the queue does not list %s", blocked.ID)
+}

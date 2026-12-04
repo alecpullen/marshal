@@ -70,6 +70,45 @@ type rpcError struct {
 
 func (e *rpcError) Error() string { return fmt.Sprintf("jsonrpc error %d: %s", e.Code, e.Message) }
 
+// childError is the child's error object with the data it carried. A config
+// method names a refusal in that data — an acpwire.Error, written
+// {"code": …, "message": …} — so a bridge route branches on the code and never
+// on the sentence. It unwraps to the *rpcError every existing reader asks for.
+type childError struct {
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
+}
+
+func (e *childError) Error() string {
+	return (&rpcError{Code: e.Code, Message: e.Message}).Error()
+}
+
+// Unwrap is the rpcError this frame was, so errors.As still reaches one.
+func (e *childError) Unwrap() error {
+	return &rpcError{Code: e.Code, Message: e.Message}
+}
+
+// refusal answers the code and the words a method put in its error's data, and
+// whether it named one. The coded words win over the error's, because they are
+// the refusal's.
+func (e *childError) refusal() (code, message string, ok bool) {
+	if len(e.Data) == 0 {
+		return "", "", false
+	}
+	var data struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(e.Data, &data) != nil || data.Code == "" {
+		return "", "", false
+	}
+	if data.Message == "" {
+		data.Message = e.Message
+	}
+	return data.Code, data.Message, true
+}
+
 // requestResult carries one inbound response frame to the Request
 // caller waiting on it.
 type requestResult struct {
@@ -680,7 +719,7 @@ func (c *Child) readLoop(r io.Reader) {
 
 		var resp struct {
 			Result json.RawMessage `json:"result"`
-			Error  *rpcError       `json:"error"`
+			Error  *childError     `json:"error"`
 		}
 		res := requestResult{}
 		if err := json.Unmarshal(line, &resp); err != nil {

@@ -30,6 +30,155 @@ func (s *Server) externalAgentRoutes() {
 	s.mux.HandleFunc("PUT /api/external-agents/projects", s.externalAgentsAllow)
 	s.mux.HandleFunc("PUT /api/external-agents/{name}/secrets/{variable}", s.externalAgentSecretSet)
 	s.mux.HandleFunc("DELETE /api/external-agents/{name}/secrets/{variable}", s.externalAgentSecretDelete)
+	s.externalAgentRegistryRoutes()
+}
+
+// externalAgentRegistryFetchTimeout bounds a fetch of the ACP registry. It is
+// the one route here that waits on the network: the child downloads the
+// protocol's list, and a slow machine still answers inside this.
+const externalAgentRegistryFetchTimeout = 90 * time.Second
+
+// The codes of the child's two registry refusals (internal/acp/agent_registry.go):
+// the registry moved on since the person was shown it, and another install is
+// running on this machine. The bridge reads them from the error's data — never
+// from its prose — and answers 409, so a client acts on the code.
+const (
+	codeRegistryChanged = "registry_changed"
+	codeInstallRunning  = "install_running"
+)
+
+// externalAgentRegistryRoutes registers the ACP registry's surface: the list as
+// this machine has it, a fetch when a person asks for one, the one install that
+// may run, and the way back to the version it replaced. They hang off /api/, so
+// /mcp can never reach one.
+func (s *Server) externalAgentRegistryRoutes() {
+	s.mux.HandleFunc("GET /api/external-agents/registry", s.externalAgentRegistry)
+	s.mux.HandleFunc("POST /api/external-agents/registry/fetch", s.externalAgentRegistryFetch)
+	s.mux.HandleFunc("POST /api/external-agents/registry/install", s.externalAgentRegistryInstall)
+	s.mux.HandleFunc("GET /api/external-agents/registry/install", s.externalAgentInstallStatus)
+	s.mux.HandleFunc("DELETE /api/external-agents/registry/install", s.externalAgentInstallCancel)
+	s.mux.HandleFunc("POST /api/external-agents/registry/rollback", s.externalAgentRollback)
+}
+
+// externalAgentRegistry answers GET /api/external-agents/registry: the registry
+// as it was last fetched, and what can be installed here. It fetches nothing —
+// browsing is an act, and opening a screen is not one.
+func (s *Server) externalAgentRegistry(w http.ResponseWriter, r *http.Request) {
+	raw, err := s.fleet.controlCall(r.Context(), "config/agent_registry", map[string]any{}, false)
+	if err != nil {
+		s.writeRegistryErr(w, err)
+		return
+	}
+	writeRaw(w, raw)
+}
+
+// externalAgentRegistryFetch answers POST /api/external-agents/registry/fetch:
+// the registry, fetched afresh. It is a state-changing request — it writes the
+// cache — so the web guard covers it, and it is bounded because it waits on the
+// network.
+func (s *Server) externalAgentRegistryFetch(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), externalAgentRegistryFetchTimeout)
+	defer cancel()
+	raw, err := s.fleet.controlCall(ctx, "config/agent_registry",
+		map[string]any{"fetch": true}, false)
+	if err != nil {
+		s.writeRegistryErr(w, err)
+		return
+	}
+	writeRaw(w, raw)
+}
+
+// externalAgentRegistryInstall answers POST /api/external-agents/registry/install:
+// the one entry a person confirmed, forwarded as it was sent, answered at once
+// with the install's first progress. The install itself runs on the child, so a
+// lost answer is followed by reading the progress, never by sending this again.
+func (s *Server) externalAgentRegistryInstall(w http.ResponseWriter, r *http.Request) {
+	var body contract.AgentInstallRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	raw, err := s.fleet.controlCall(r.Context(), "config/install_external_agent",
+		map[string]any{"id": body.ID, "version": body.Version,
+			"archive": body.Archive, "sha256": body.SHA256}, false)
+	if err != nil {
+		s.writeRegistryErr(w, err)
+		return
+	}
+	// The audit names the entry, its version and the start of the checksum
+	// that was confirmed: no full checksum, and no archive address to hold on
+	// to.
+	s.fleet.auditf(AuditEvent{Event: AuditExternalAgentInstalled,
+		OwnerID: DefaultOwnerID, Detail: installDetail(body)})
+	writeRaw(w, raw)
+}
+
+// externalAgentInstallStatus answers GET /api/external-agents/registry/install:
+// the running install, or the last one this process ran, or null.
+func (s *Server) externalAgentInstallStatus(w http.ResponseWriter, r *http.Request) {
+	raw, err := s.fleet.controlCall(r.Context(), "config/agent_install", map[string]any{}, false)
+	if err != nil {
+		s.writeRegistryErr(w, err)
+		return
+	}
+	writeRaw(w, raw)
+}
+
+// externalAgentInstallCancel answers DELETE /api/external-agents/registry/install:
+// it ends the install that is running, and answers nothing.
+func (s *Server) externalAgentInstallCancel(w http.ResponseWriter, r *http.Request) {
+	raw, err := s.fleet.controlCall(r.Context(), "config/cancel_agent_install", map[string]any{}, false)
+	if err != nil {
+		s.writeRegistryErr(w, err)
+		return
+	}
+	writeRaw(w, raw)
+}
+
+// externalAgentRollback answers POST /api/external-agents/registry/rollback:
+// the agent to point back at the version it replaced.
+func (s *Server) externalAgentRollback(w http.ResponseWriter, r *http.Request) {
+	var body contract.AgentRollback
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	raw, err := s.fleet.controlCall(r.Context(), "config/rollback_external_agent",
+		map[string]any{"agent": body.Agent}, false)
+	if err != nil {
+		s.writeRegistryErr(w, err)
+		return
+	}
+	s.fleet.auditf(AuditEvent{Event: AuditExternalAgentRolledBack,
+		OwnerID: DefaultOwnerID, Detail: body.Agent})
+	writeRaw(w, raw)
+}
+
+// writeRegistryErr writes a refusal a registry method names by code as 409, and
+// leaves every other error to writeErr as the rest of the routes do.
+func (s *Server) writeRegistryErr(w http.ResponseWriter, err error) {
+	var coded *childError
+	if errors.As(err, &coded) {
+		code, message, ok := coded.refusal()
+		switch {
+		case ok && code == codeRegistryChanged, ok && code == codeInstallRunning:
+			writeJSON(w, http.StatusConflict, map[string]string{"error": message, "code": code})
+			return
+		}
+	}
+	writeErr(w, err)
+}
+
+// installDetail is the audit's one line about a confirmed install: the entry,
+// its version, and the first twelve characters of the checksum — enough to tell
+// two releases apart, and deliberately not the whole one.
+func installDetail(req contract.AgentInstallRequest) string {
+	detail := req.ID + " " + req.Version
+	if sum := req.SHA256; sum != "" {
+		if len(sum) > 12 {
+			sum = sum[:12]
+		}
+		detail += " " + sum
+	}
+	return detail
 }
 
 // externalAgentsGet answers GET /api/external-agents[?root=]: the entries, what

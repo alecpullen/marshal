@@ -79,6 +79,12 @@ issues, and so does a route the client issues that has no row.
 | PUT | `/api/external-agents/projects` | allowExternalAgents |  |
 | PUT | `/api/external-agents/X/secrets/X` | setExternalAgentSecret |  |
 | DELETE | `/api/external-agents/X/secrets/X` | deleteExternalAgentSecret |  |
+| GET | `/api/external-agents/registry` | agentRegistry |  |
+| POST | `/api/external-agents/registry/fetch` | fetchAgentRegistry |  |
+| POST | `/api/external-agents/registry/install` | installExternalAgent |  |
+| GET | `/api/external-agents/registry/install` | agentInstall |  |
+| DELETE | `/api/external-agents/registry/install` | cancelAgentInstall |  |
+| POST | `/api/external-agents/registry/rollback` | rollbackExternalAgent |  |
 | GET | `/api/factory/items` | factoryItems |  |
 | POST | `/api/factory/items` | createFactoryItem |  |
 | GET | `/api/factory/items/X` | factoryItem |  |

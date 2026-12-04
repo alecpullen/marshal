@@ -12,6 +12,19 @@ import (
 	"time"
 )
 
+// TestFactoryIntegrationBranchDoesNotNestUnderTheItemBranch is git's ref
+// namespace rule: refs/heads/marshal/factory/<id> and a branch beneath it cannot
+// both exist, so a base named marshal/factory/<id>/base would stop a dependent
+// item from ever pushing its own branch.
+func TestFactoryIntegrationBranchDoesNotNestUnderTheItemBranch(t *testing.T) {
+	id := "4af773a3289804fb40a970969e68001d"
+	item := "marshal/factory/" + id
+	base := factoryIntegrationBranch(id)
+	if base == item || strings.HasPrefix(base, item+"/") || strings.HasPrefix(item, base+"/") {
+		t.Fatalf("integration branch %q and item branch %q nest in git's ref namespace", base, item)
+	}
+}
+
 // stackEffects is the controller's effect seam in the stack tests: the `stack`
 // effect is the real adapter, so the base a test asserts is the base the factory
 // makes, and every other effect is answered without a worker.

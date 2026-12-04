@@ -66,7 +66,12 @@ func factoryPRBase(i FactoryItem) string {
 // factoryIntegrationBranch is the branch several needs are merged on for one
 // item. It is a branch of the item's own rather than a need's, because the base
 // must not move when a need does: a restack makes a new one (spec §4.3).
-func factoryIntegrationBranch(itemID string) string { return "marshal/factory/" + itemID + "/base" }
+//
+// It sits beside the item's branch, never beneath it: refs/heads/marshal/
+// factory/<id> cannot coexist with a branch under that name, so a base named
+// marshal/factory/<id>/base would stop the item from ever pushing its own
+// branch. The base's own namespace keeps the two independent.
+func factoryIntegrationBranch(itemID string) string { return "marshal/factory-base/" + itemID }
 
 // factoryNeedMerged reports whether a need is satisfied by a merge: its
 // delivery pull request has merged. The rule is the one factoryNeedStateOf

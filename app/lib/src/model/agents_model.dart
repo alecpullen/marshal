@@ -409,6 +409,22 @@ class AgentsModel extends SectionModel<AgentRow> {
     notifyListeners();
   }
 
+  /// Reads the section again and opens [name]'s row, whose detail is where
+  /// Test is. It is what a finished registry install does, so the agent it
+  /// made or updated is the one in front of the person (plan 3 Task 8).
+  ///
+  /// A name the read does not hold opens nothing: a save that did not take
+  /// leaves the section as it was rather than opening a row that is not there.
+  Future<void> reveal(String name) async {
+    await load();
+    for (final row in items) {
+      if (row.kind == AgentRowKind.configured && row.id == name) {
+        edit(row);
+        return;
+      }
+    }
+  }
+
   /// PUT /api/external-agents with a null: removes the entry, and the row
   /// with it.
   Future<void> remove(AgentRow row) async {

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"marshal/web/bridge/contract"
 )
 
 // The factory tools. Their names are prefixed because the fleet tools already
@@ -42,6 +44,13 @@ const (
 	factoryToolBacklogList   = "factory_backlog_list"
 	factoryToolBacklogAdd    = "factory_backlog_add"
 	factoryToolBacklogUpdate = "factory_backlog_update"
+	// The queue tools. A client reads the queue with read and moves one item,
+	// or rewrites its edges, with editDraft. Nothing here approves: approving
+	// is factory_approve_and_queue's, and a queue tool acts on work that is
+	// already approved.
+	factoryToolQueue    = "factory_queue"
+	factoryToolRank     = "factory_rank"
+	factoryToolSetEdges = "factory_set_edges"
 )
 
 // factoryAuthorityDelegated is the one answer authority that is not a stored
@@ -142,7 +151,7 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		factoryToolSubmitPlans, factoryToolUpdateDraft, factoryToolApproveAndQueue,
 		factoryToolAnswerQuestion, factoryToolRevisionPending, factoryToolRevisionClaim,
 		factoryToolRevisionAssess, factoryToolBacklogList, factoryToolBacklogAdd,
-		factoryToolBacklogUpdate:
+		factoryToolBacklogUpdate, factoryToolQueue, factoryToolRank, factoryToolSetEdges:
 	default:
 		return false
 	}
@@ -181,6 +190,12 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		s.factoryToolBacklogAdd(w, c, id, args)
 	case factoryToolBacklogUpdate:
 		s.factoryToolBacklogUpdate(w, c, id, args)
+	case factoryToolQueue:
+		s.factoryToolQueue(w, c, id, args)
+	case factoryToolRank:
+		s.factoryToolRank(w, r, c, id, args)
+	case factoryToolSetEdges:
+		s.factoryToolSetEdges(w, r, c, id, args)
 	}
 	return true
 }
@@ -1323,6 +1338,222 @@ func backlogItemStartRequestID(requestID string) string {
 	return "factory-draft:" + requestID
 }
 
+// factoryToolQueue reads one project's queue: the lanes the host runs, the
+// lanes this project's items hold, and one entry per item in the order the
+// queue runs in. An entry says the rank it is ordered by, whether it holds a
+// lane, the first reason it waits — and the items that reason names — the needs
+// it was approved against with the state each derives, and the submission it
+// came from.
+//
+// The answer is plan 1's Queue(), the journal read through the scheduler,
+// filtered to what this client may see: nothing about it is journalled, so a
+// client that reads it twice reads the work the controller would dispatch next
+// both times.
+func (s *Server) factoryToolQueue(w http.ResponseWriter, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolProjectArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	root, err := s.authorizeToolRoot(c.ID, a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	// The queue is the controller's own derivation, so it is read from the
+	// controller the Studio's queue route reads rather than re-derived here:
+	// two derivations of one queue would eventually disagree.
+	concrete, ok := s.factory.(*factoryAPI)
+	if !ok || concrete.store == nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
+		return
+	}
+	status := concrete.controller.Queue()
+	entries := make([]factoryToolQueueItem, 0, len(status.Items))
+	held := 0
+	for _, entry := range status.Items {
+		item, err := s.factory.Get(entry.ItemID)
+		if err != nil || item.ProjectRoot != root {
+			// The grant scopes the project: another project's item is not this
+			// client's queue at all.
+			continue
+		}
+		// The grant scopes the project; the client's repository allowlist
+		// scopes the items inside it, exactly as every other factory read does.
+		if err := s.authorizeToolRead(c.ID, a.ProjectID, item.RepoID); err != nil {
+			continue
+		}
+		if entry.Lane {
+			held++
+		}
+		entries = append(entries, s.factoryToolQueueItem(entry, item))
+	}
+	result := map[string]any{
+		"projectId": a.ProjectID, "lanes": status.Lanes, "held": held,
+		"items": entries, "total": len(entries),
+	}
+	if len(entries) > factoryToolListLimit {
+		// The queue runs in order, so the cut is taken from its front and
+		// named: without the total and the marker a client cannot tell the
+		// work still waiting from the work that is not there.
+		result["items"] = entries[:factoryToolListLimit]
+		result["truncated"] = true
+	}
+	writeFactoryToolResult(w, id, result)
+}
+
+// factoryToolRank moves one item of the client's project in its queue: before
+// or after the neighbour it names, or to the bottom of the queue when it names
+// neither.
+func (s *Server) factoryToolRank(w http.ResponseWriter, r *http.Request, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolRankArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	switch {
+	case strings.TrimSpace(a.ItemID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "itemId is required"})
+		return
+	case strings.TrimSpace(a.RequestID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
+		return
+	case a.ExpectedVersion == 0:
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "expectedVersion is required"})
+		return
+	}
+	cmd := FactoryCommand{
+		RequestID: a.RequestID, Kind: "rank", ExpectedVersion: a.ExpectedVersion,
+		Queue: &FactoryQueueCommand{Before: a.Before, After: a.After},
+	}
+	saved, err := s.factoryToolQueueCommand(r, c, a.ItemID, a.ProjectID, cmd, a.Before, a.After)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryToolRuleFailure(err))
+		return
+	}
+	writeFactoryToolResult(w, id, s.factoryToolQueueStored(a.ProjectID, s.factoryToolLink(saved.ID), saved))
+}
+
+// factoryToolSetEdges replaces one item's needs and not-alongside edges. It is
+// the command's own rules that decide what an item may carry — a need that
+// would make a cycle, or a started item whose needs no longer move — and a
+// refusal of theirs is reported with the reason it states.
+func (s *Server) factoryToolSetEdges(w http.ResponseWriter, r *http.Request, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolSetEdgesArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	switch {
+	case strings.TrimSpace(a.ItemID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "itemId is required"})
+		return
+	case strings.TrimSpace(a.RequestID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
+		return
+	case a.ExpectedVersion == 0:
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "expectedVersion is required"})
+		return
+	}
+	cmd := FactoryCommand{
+		RequestID: a.RequestID, Kind: "set_edges", ExpectedVersion: a.ExpectedVersion,
+		Queue: &FactoryQueueCommand{Needs: a.Needs, NotAlongside: a.NotAlongside},
+	}
+	var named []string
+	named = append(append(named, a.Needs...), a.NotAlongside...)
+	saved, err := s.factoryToolQueueCommand(r, c, a.ItemID, a.ProjectID, cmd, named...)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryToolRuleFailure(err))
+		return
+	}
+	writeFactoryToolResult(w, id, s.factoryToolQueueStored(a.ProjectID, s.factoryToolLink(saved.ID), saved))
+}
+
+// factoryToolQueueCommand runs one queue command for an item of the client's
+// project. Every item the command names — the item itself and the neighbour or
+// edges beside it — has to be one this project holds: the command's own queue
+// ordering spans the whole journal, so the project's scope is checked here,
+// where it can be answered without naming anything the client may not see.
+//
+// The command is authorized and committed under the same policy lock every
+// other mutation takes, so a grant that is revoked between the check and the
+// append lands entirely before or entirely after it.
+func (s *Server) factoryToolQueueCommand(r *http.Request, c MCPClient, itemID, projectID string, cmd FactoryCommand, named ...string) (FactoryItem, error) {
+	root, err := s.factoryToolMutationRoot(projectID)
+	if err != nil {
+		return FactoryItem{}, err
+	}
+	item, err := s.factoryToolActionable(itemID, root)
+	if err != nil {
+		return FactoryItem{}, err
+	}
+	for _, other := range named {
+		if err := s.factoryToolProjectItem(other, root); err != nil {
+			return FactoryItem{}, err
+		}
+	}
+	return s.withAuthorizedToolMutation(c, projectID, item.RepoID, factoryCapabilityEditDraft, cmd.RequestID, "",
+		func(p factoryPrincipal) (FactoryItem, error) {
+			// Only this project's items are reachable, and the journal is read
+			// under the same lock the command commits under.
+			if err := s.factoryToolOwned(itemID, root); err != nil {
+				return FactoryItem{}, err
+			}
+			p.RequestID = cmd.RequestID
+			return s.factory.CommandAuthorized(r.Context(), itemID, cmd, p)
+		})
+}
+
+// factoryToolProjectItem refuses one item a queue command names when this
+// journal holds it in another project. An id the journal does not hold at all
+// is left to the command's own rules, which answer it with the reason a client
+// can act on; an id that exists elsewhere is not found, because this project is
+// the whole of what the client may see.
+func (s *Server) factoryToolProjectItem(itemID, root string) error {
+	if strings.TrimSpace(itemID) == "" {
+		return nil
+	}
+	item, err := s.factory.Get(itemID)
+	if err != nil {
+		return nil
+	}
+	if item.ProjectRoot != root {
+		return ErrFactoryNotFound
+	}
+	return nil
+}
+
+// factoryToolRuleFailure answers a queue command's refusal. The queue commands
+// state why they refused — the item has started, the need would make a cycle,
+// the neighbour is not in the queue — and that reason is composed from what the
+// caller sent, so it is the answer a client can act on: a rejected argument
+// rather than the fixed conflict an unstated refusal gets. A refusal with no
+// reason of its own, such as a stale version, keeps the answer every other tool
+// gives it.
+func factoryToolRuleFailure(err error) factoryToolFailure {
+	for _, stated := range []error{ErrFactoryConflict, errFactoryInput} {
+		if !errors.Is(err, stated) {
+			continue
+		}
+		if reason := strings.TrimPrefix(err.Error(), stated.Error()+": "); reason != err.Error() {
+			return factoryToolFailure{Code: factoryCodeInvalidInput, Message: reason}
+		}
+	}
+	return factoryFailureOf(err)
+}
+
+// factoryToolQueueItem renders one item's place in the queue.
+func (s *Server) factoryToolQueueItem(entry FactoryQueueEntry, item FactoryItem) factoryToolQueueItem {
+	return factoryToolQueueItem{
+		ItemID: item.ID, Title: item.Title, State: item.State, Stage: item.Stage,
+		Version: item.Version, Rank: entry.Rank, Lane: entry.Lane,
+		Waiting: entry.Waiting, On: entry.On,
+		Needs:      s.factoryToolNeeds(item),
+		Submission: item.Submission,
+		Link:       s.factoryToolLink(item.ID),
+	}
+}
+
 // factoryToolRevisionRoot resolves the project a plan-revision read names and
 // requires both the read and the assessment capability. A client holding one
 // but not the other is told nothing about the project rather than shown an
@@ -1557,7 +1788,13 @@ type factoryToolItemSummary struct {
 	RepoID    string    `json:"repoId"`
 	Branch    string    `json:"branch,omitempty"`
 	UpdatedAt time.Time `json:"updatedAt"`
-	Link      string    `json:"link"`
+	// Rank is where the item sits in its project's queue, and Submission is the
+	// submission it was created by. Both are absent where they do not apply — a
+	// draft holds no rank yet, and an item created one at a time carries no
+	// submission — so an item that has neither reads as it always did.
+	Rank       string                         `json:"rank,omitempty"`
+	Submission *contract.FactorySubmissionRef `json:"submission,omitempty"`
+	Link       string                         `json:"link"`
 }
 
 // factoryToolDecisionView is the get view of the open decision. The question
@@ -1618,6 +1855,11 @@ type factoryToolDetail struct {
 	CreatedAt time.Time            `json:"createdAt"`
 	UpdatedAt time.Time            `json:"updatedAt"`
 	Draft     factoryToolDraftView `json:"draft"`
+	// Rank is where the item sits in its project's queue, and Submission is the
+	// submission it came from. Both are absent where they do not apply, so an
+	// item that has neither reads exactly as it always did.
+	Rank       string                         `json:"rank,omitempty"`
+	Submission *contract.FactorySubmissionRef `json:"submission,omitempty"`
 	// Needs carries each need's id with the state derived from the item it
 	// names, and NotAlongside the ids this item never runs beside. Both are
 	// absent on an item with none, so a draft with no edges reads exactly as
@@ -1635,6 +1877,44 @@ type factoryToolDetail struct {
 type factoryToolNeedView struct {
 	ItemID string `json:"itemId"`
 	State  string `json:"state"`
+}
+
+// factoryToolQueueItem is one item's place in a project's queue as a client
+// reads it: the rank the queue orders it by, whether it holds a lane, the first
+// reason it waits — with the items that reason names — the needs it was
+// approved against with their derived states, and the submission it came from.
+// It repeats the item's identity and state because a queue is read on its own,
+// without a factory_list beside it.
+type factoryToolQueueItem struct {
+	ItemID     string                         `json:"itemId"`
+	Title      string                         `json:"title"`
+	State      string                         `json:"state"`
+	Stage      string                         `json:"stage,omitempty"`
+	Version    uint64                         `json:"version"`
+	Rank       string                         `json:"rank,omitempty"`
+	Lane       bool                           `json:"lane"`
+	Waiting    string                         `json:"waiting,omitempty"`
+	On         []string                       `json:"on,omitempty"`
+	Needs      []factoryToolNeedView          `json:"needs,omitempty"`
+	Submission *contract.FactorySubmissionRef `json:"submission,omitempty"`
+	Link       string                         `json:"link"`
+}
+
+// factoryToolQueueStoredView is the result of a queue edit: the item as stored,
+// the rank the queue now orders it by, and the edges it carries — what the
+// caller needs to read to know where its move landed and what it now holds.
+type factoryToolQueueStoredView struct {
+	ProjectID    string                         `json:"projectId"`
+	ItemID       string                         `json:"itemId"`
+	Title        string                         `json:"title"`
+	State        string                         `json:"state"`
+	Stage        string                         `json:"stage,omitempty"`
+	Version      uint64                         `json:"version"`
+	Rank         string                         `json:"rank,omitempty"`
+	Needs        []factoryToolNeedView          `json:"needs,omitempty"`
+	NotAlongside []string                       `json:"notAlongside,omitempty"`
+	Submission   *contract.FactorySubmissionRef `json:"submission,omitempty"`
+	Link         string                         `json:"link"`
 }
 
 // factoryToolStoredItem is the result of a mutation: what was stored, its id
@@ -1655,7 +1935,8 @@ func (s *Server) factoryToolSummary(item FactoryItem) factoryToolItemSummary {
 	return factoryToolItemSummary{
 		ItemID: item.ID, Title: item.Title, State: item.State, Stage: item.Stage,
 		Version: item.Version, RepoID: item.RepoID, Branch: item.Branch,
-		UpdatedAt: item.UpdatedAt, Link: s.factoryToolLink(item.ID),
+		UpdatedAt: item.UpdatedAt, Rank: item.Rank, Submission: item.Submission,
+		Link: s.factoryToolLink(item.ID),
 	}
 }
 
@@ -1666,6 +1947,8 @@ func (s *Server) factoryToolDetail(projectID string, item FactoryItem) factoryTo
 		Stage: item.Stage, Version: item.Version, RepoID: item.RepoID, Branch: item.Branch,
 		Approvals: len(item.Approvals), CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt,
 		Draft:        factoryToolDraftView{Title: item.Draft.Title, Plan: item.Draft.Plan, Spec: item.Draft.Spec, Config: factoryToolConfigView(item.Draft.Config)},
+		Rank:         item.Rank,
+		Submission:   item.Submission,
 		Needs:        s.factoryToolNeeds(item),
 		NotAlongside: factoryEdges(item.NotAlongside),
 		Decision:     factoryToolDecision(item.Decision),
@@ -1723,6 +2006,21 @@ func factoryToolStored(projectID, link string, item FactoryItem) factoryToolStor
 		Stage: item.Stage, Version: item.Version,
 		Draft: factoryToolDraftView{Title: item.Draft.Title, Plan: item.Draft.Plan, Spec: item.Draft.Spec, Config: factoryToolConfigView(item.Draft.Config)},
 		Link:  link,
+	}
+}
+
+// factoryToolQueueStored renders the result of a queue edit: what the command
+// stored, the rank the queue now orders it by, and the edges it carries. Each
+// need keeps the state the item it names gives it, exactly as factory_get
+// reports it.
+func (s *Server) factoryToolQueueStored(projectID, link string, item FactoryItem) factoryToolQueueStoredView {
+	return factoryToolQueueStoredView{
+		ProjectID: projectID, ItemID: item.ID, Title: item.Title, State: item.State,
+		Stage: item.Stage, Version: item.Version, Rank: item.Rank,
+		Needs:        s.factoryToolNeeds(item),
+		NotAlongside: factoryEdges(item.NotAlongside),
+		Submission:   item.Submission,
+		Link:         link,
 	}
 }
 
@@ -1953,6 +2251,26 @@ type factoryToolUpdateArgs struct {
 	Config          json.RawMessage `json:"config"`
 	Needs           []string        `json:"needs"`
 	NotAlongside    []string        `json:"notAlongside"`
+}
+
+type factoryToolRankArgs struct {
+	ProjectID       string `json:"projectId"`
+	ItemID          string `json:"itemId"`
+	RequestID       string `json:"requestId"`
+	ExpectedVersion uint64 `json:"expectedVersion"`
+	Before          string `json:"before"`
+	After           string `json:"after"`
+}
+
+// factoryToolSetEdgesArgs is the argument shape factory_set_edges takes: the
+// whole edge set the item should carry, because the command replaces it.
+type factoryToolSetEdgesArgs struct {
+	ProjectID       string   `json:"projectId"`
+	ItemID          string   `json:"itemId"`
+	RequestID       string   `json:"requestId"`
+	ExpectedVersion uint64   `json:"expectedVersion"`
+	Needs           []string `json:"needs"`
+	NotAlongside    []string `json:"notAlongside"`
 }
 
 type factoryToolApproveArgs struct {
@@ -2482,6 +2800,46 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"after":           map[string]any{"type": "string", "description": "Move below this entry id"},
 				},
 				"required":             []string{"projectId", "entryId", "requestId", "expectedVersion"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        factoryToolQueue,
+			"description": "Read one project's queue in the order it runs: the lanes the host runs, how many this project's items hold, and per item its rank, whether it holds a lane, why it waits, the needs it was approved against with their states, and the submission it came from. Requires the read capability.",
+			"inputSchema": map[string]any{
+				"type":                 "object",
+				"properties":           map[string]any{"projectId": projectID},
+				"required":             []string{"projectId"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        factoryToolRank,
+			"description": "Move one item in its project's queue: immediately before or after the neighbour it names, or to the bottom of the queue when it names neither. A neighbour must be an item of the same project. Requires the editDraft capability.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"projectId": projectID, "itemId": itemID, "requestId": requestID,
+					"expectedVersion": expectedVersion,
+					"before":          map[string]any{"type": "string", "description": "Item id from factory_queue to place this item immediately before"},
+					"after":           map[string]any{"type": "string", "description": "Item id from factory_queue to place this item immediately after"},
+				},
+				"required":             []string{"projectId", "itemId", "requestId", "expectedVersion"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        factoryToolSetEdges,
+			"description": "Replace one item's needs and not-alongside edges. A need may only change while the item has not started, edges stay inside one project and repository, and a need may not make a cycle. Requires the editDraft capability.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"projectId": projectID, "itemId": itemID, "requestId": requestID,
+					"expectedVersion": expectedVersion,
+					"needs":           draftArgs["needs"],
+					"notAlongside":    draftArgs["notAlongside"],
+				},
+				"required":             []string{"projectId", "itemId", "requestId", "expectedVersion"},
 				"additionalProperties": false,
 			},
 		},

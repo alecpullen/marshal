@@ -2264,3 +2264,520 @@ func TestMCPFactorySubmitPlansBuiltinApprovesOnlyUnderStanding(t *testing.T) {
 		t.Fatalf("the refused call minted %d receipts, want none", n)
 	}
 }
+
+// queuedItem creates one draft through the tool and approves it, so the item is
+// in the queue at the rank approval gave it.
+func (f *mcpFactoryToolFixture) queuedItem(t *testing.T, requestID string) (string, uint64) {
+	t.Helper()
+	created := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal(requestID))
+	id, _ := created["itemId"].(string)
+	if id == "" {
+		t.Fatalf("factory_create_draft answered %v", created)
+	}
+	approved := factoryToolOK(t, f.srv, f.token, factoryToolApproveAndQueue,
+		f.approve(id, requestID+"-approve", 1, factoryAuthorityUserDirected))
+	version, _ := approved["version"].(float64)
+	return id, uint64(version)
+}
+
+// seedLiveWorker gives an item a worker that is not parked, so it holds a lane:
+// the fixture's controller never ticks, and nothing else would.
+func (f *mcpFactoryToolFixture) seedLiveWorker(t *testing.T, itemID string) {
+	t.Helper()
+	item, err := f.store.Get(itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Update(itemID, "seed-live-worker-"+itemID, item.Version,
+		json.RawMessage(`{"seed":"live-worker"}`), func(dst *FactoryItem) error {
+			dst.State = "implementing"
+			dst.Workers = []FactoryWorker{{AgentID: "agent-" + dst.ID, SessionID: "session-" + dst.ID, Role: "implementer"}}
+			return nil
+		}, time.Now().UTC()); err != nil {
+		t.Fatalf("seed a live worker on %s: %v", itemID, err)
+	}
+}
+
+// queueItems reads factory_queue's entries in the order the queue runs in.
+func queueItems(t *testing.T, value map[string]any) []map[string]any {
+	t.Helper()
+	raw, ok := value["items"].([]any)
+	if !ok {
+		t.Fatalf("factory_queue returned no items: %v", value)
+	}
+	items := make([]map[string]any, 0, len(raw))
+	for _, entry := range raw {
+		item, ok := entry.(map[string]any)
+		if !ok {
+			t.Fatalf("a queue entry is not an object: %v", entry)
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+// queueToolIDs names the items factory_queue listed, in the order it listed
+// them.
+func queueToolIDs(t *testing.T, value map[string]any) []string {
+	t.Helper()
+	ids := []string{}
+	for _, item := range queueItems(t, value) {
+		id, _ := item["itemId"].(string)
+		if id == "" {
+			t.Fatalf("a queue entry carries no itemId: %v", item)
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// queueEntry reads one item's queue entry back by its id.
+func queueEntry(t *testing.T, value map[string]any, itemID string) map[string]any {
+	t.Helper()
+	for _, item := range queueItems(t, value) {
+		if item["itemId"] == itemID {
+			return item
+		}
+	}
+	t.Fatalf("factory_queue does not list %s: %v", itemID, value)
+	return nil
+}
+
+// queueOn reads one entry's "on" list.
+func queueOn(t *testing.T, entry map[string]any) []string {
+	t.Helper()
+	raw, ok := entry["on"].([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, id := range raw {
+		out = append(out, id.(string))
+	}
+	return out
+}
+
+// readQueue reads the project's queue through the tool.
+func (f *mcpFactoryToolFixture) readQueue(t *testing.T) map[string]any {
+	t.Helper()
+	return factoryToolOK(t, f.srv, f.token, factoryToolQueue, map[string]any{"projectId": f.projectID})
+}
+
+// TestMCPFactoryQueueShowsWhyItemsWait proves factory_queue answers plan 1's
+// queue for this project: the lanes the host runs, the lane an item holds, the
+// rank, the reason each waiting item waits — with the items that reason names —
+// the needs it was approved against with their states, and the submission it
+// came from.
+func TestMCPFactoryQueueShowsWhyItemsWait(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	config := f.submitConfig()
+	args := f.submitArgs("queue-waits",
+		f.submittedPlan("api", map[string]any{"config": config}),
+		f.submittedPlan("ui", map[string]any{"config": config, "needs": []string{"key:api"}}),
+		f.submittedPlan("docs", map[string]any{"config": config, "notAlongside": []string{"key:api"}}),
+		f.submittedPlan("cli", map[string]any{"config": config}),
+	)
+	args["approve"] = map[string]any{"authority": factoryAuthorityUserDirected}
+	result := factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args)
+	plans := submittedPlans(t, result)
+	keys := []string{"api", "ui", "docs", "cli"}
+	ids := map[string]string{}
+	for at, plan := range plans {
+		ids[keys[at]] = plan["itemId"].(string)
+	}
+	submissionID, _ := result["submissionId"].(string)
+	if submissionID == "" {
+		t.Fatalf("the submission carries no id: %v", result)
+	}
+
+	// api holds the host's one lane, which is what the other items wait on.
+	f.seedLiveWorker(t, ids["api"])
+
+	// A draft is not work the controller owns, so the queue never lists it.
+	draft := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("queue-draft"))
+	draftID := draft["itemId"].(string)
+
+	queue := f.readQueue(t)
+	if lanes, _ := queue["lanes"].(float64); int(lanes) != 1 {
+		t.Fatalf("the queue runs %v lanes, want the host's one", queue["lanes"])
+	}
+	if held, _ := queue["held"].(float64); int(held) != 1 {
+		t.Fatalf("the queue reports %v lanes held, want the one api holds", queue["held"])
+	}
+	if total, _ := queue["total"].(float64); int(total) != 4 {
+		t.Fatalf("the queue holds %v items, want the four approved plans: %v", queue["total"], queue)
+	}
+	if _, ok := queue["truncated"]; ok {
+		t.Fatalf("an untruncated queue reported truncation: %v", queue)
+	}
+
+	// The queue runs in the order the approval gave the plans their ranks.
+	want := []string{ids["api"], ids["ui"], ids["docs"], ids["cli"]}
+	if got := queueToolIDs(t, queue); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("the queue runs %v, want the approval order %v", got, want)
+	}
+	if got := queueToolIDs(t, queue); strings.Contains(strings.Join(got, ","), draftID) {
+		t.Fatalf("the queue lists the draft %s: %v", draftID, got)
+	}
+
+	previous := ""
+	for at, key := range keys {
+		entry := queueEntry(t, queue, ids[key])
+		rank, _ := entry["rank"].(string)
+		if rank == "" {
+			t.Fatalf("%q holds no rank: %v", key, entry)
+		}
+		if previous != "" && !(previous < rank) {
+			t.Fatalf("%q holds rank %q, which does not follow %q", key, rank, previous)
+		}
+		previous = rank
+		submission, _ := entry["submission"].(map[string]any)
+		if submission["id"] != submissionID {
+			t.Fatalf("%q carries submission %v, want %s", key, submission, submissionID)
+		}
+		if position, _ := submission["position"].(float64); int(position) != at+1 {
+			t.Fatalf("%q sits at position %v of its submission, want %d", key, submission["position"], at+1)
+		}
+		if size, _ := submission["size"].(float64); int(size) != len(keys) {
+			t.Fatalf("%q is one of %v plans, want %d", key, submission["size"], len(keys))
+		}
+	}
+
+	// api holds the lane and waits for nothing.
+	api := queueEntry(t, queue, ids["api"])
+	if held, _ := api["lane"].(bool); !held {
+		t.Fatalf("the item holding a worker reports no lane: %v", api)
+	}
+	if waiting, ok := api["waiting"]; ok {
+		t.Fatalf("the item holding the lane waits for %v: %v", waiting, api)
+	}
+
+	// ui waits on the need it was approved against, and the need's state is
+	// the one the item it names gives it.
+	ui := queueEntry(t, queue, ids["ui"])
+	if ui["waiting"] != "need" {
+		t.Fatalf("ui waits for %v, want its need on api: %v", ui["waiting"], ui)
+	}
+	if on := queueOn(t, ui); len(on) != 1 || on[0] != ids["api"] {
+		t.Fatalf("ui's need names %v, want [%s]", on, ids["api"])
+	}
+	states := edgeNeedStates(t, ui)
+	if len(states) != 1 || states[ids["api"]] != "waiting" {
+		t.Fatalf("ui's needs read %v, want %s waiting", states, ids["api"])
+	}
+
+	// docs is not alongside api, which holds the lane it may not share.
+	docs := queueEntry(t, queue, ids["docs"])
+	if docs["waiting"] != "not_alongside" {
+		t.Fatalf("docs waits for %v, want its not-alongside edge on api: %v", docs["waiting"], docs)
+	}
+	if on := queueOn(t, docs); len(on) != 1 || on[0] != ids["api"] {
+		t.Fatalf("docs' not-alongside wait names %v, want [%s]", on, ids["api"])
+	}
+
+	// cli needs nothing and is not alongside anything: the one lane api holds
+	// is the whole of what it waits for.
+	cli := queueEntry(t, queue, ids["cli"])
+	if cli["waiting"] != "lane" {
+		t.Fatalf("cli waits for %v, want the lane api holds: %v", cli["waiting"], cli)
+	}
+	if on := queueOn(t, cli); len(on) != 0 {
+		t.Fatalf("a lane wait names %v, want nothing", on)
+	}
+
+	// factory_get and factory_list carry the same rank and submission, so a
+	// client can navigate from either to the queue's order.
+	got := factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": ids["ui"]})
+	if got["rank"] != ui["rank"] {
+		t.Fatalf("factory_get reports rank %v, want the queue's %v", got["rank"], ui["rank"])
+	}
+	if submission, _ := got["submission"].(map[string]any); submission["id"] != submissionID {
+		t.Fatalf("factory_get reports submission %v, want %s", got["submission"], submissionID)
+	}
+	list := factoryToolOK(t, f.srv, f.token, factoryToolList, map[string]any{"projectId": f.projectID})
+	listed := ""
+	for _, entry := range list["items"].([]any) {
+		item := entry.(map[string]any)
+		if item["itemId"] == ids["ui"] {
+			listed = item["rank"].(string)
+			if submission, _ := item["submission"].(map[string]any); submission["id"] != submissionID {
+				t.Fatalf("factory_list reports submission %v, want %s", item["submission"], submissionID)
+			}
+		}
+	}
+	if listed != ui["rank"] {
+		t.Fatalf("factory_list reports rank %q, want the queue's %v", listed, ui["rank"])
+	}
+}
+
+// TestMCPFactoryRankMovesAnItem proves factory_rank moves one item of the
+// project's queue beside the neighbour it names, to the bottom when it names
+// none, and that the move is what the queue then reads.
+func TestMCPFactoryRankMovesAnItem(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+
+	first, firstVersion := f.queuedItem(t, "rank-first")
+	second, _ := f.queuedItem(t, "rank-second")
+	third, thirdVersion := f.queuedItem(t, "rank-third")
+	if got := queueToolIDs(t, f.readQueue(t)); strings.Join(got, ",") != strings.Join([]string{first, second, third}, ",") {
+		t.Fatalf("the queue runs %v, want the approval order", got)
+	}
+
+	// third goes before first, which is the top of the queue.
+	moved := factoryToolOK(t, f.srv, f.token, factoryToolRank, map[string]any{
+		"projectId": f.projectID, "itemId": third, "requestId": "rank-third-before-first",
+		"expectedVersion": thirdVersion, "before": first,
+	})
+	rank, _ := moved["rank"].(string)
+	if rank == "" {
+		t.Fatalf("the move answered no rank: %v", moved)
+	}
+	if version, _ := moved["version"].(float64); uint64(version) != thirdVersion+1 {
+		t.Fatalf("the move answered version %v, want %d", moved["version"], thirdVersion+1)
+	}
+	stored, err := f.store.Get(third)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Rank != rank || stored.Version != thirdVersion+1 {
+		t.Fatalf("the journal holds rank %q at version %d, want %q at %d", stored.Rank, stored.Version, rank, thirdVersion+1)
+	}
+	if got := queueToolIDs(t, f.readQueue(t)); strings.Join(got, ",") != strings.Join([]string{third, first, second}, ",") {
+		t.Fatalf("the queue runs %v, want third, first, second", got)
+	}
+
+	// first goes after second, which is the bottom of the queue now.
+	moved = factoryToolOK(t, f.srv, f.token, factoryToolRank, map[string]any{
+		"projectId": f.projectID, "itemId": first, "requestId": "rank-first-after-second",
+		"expectedVersion": firstVersion, "after": second,
+	})
+	if got := queueToolIDs(t, f.readQueue(t)); strings.Join(got, ",") != strings.Join([]string{third, second, first}, ",") {
+		t.Fatalf("the queue runs %v, want third, second, first", got)
+	}
+
+	// Naming neither neighbour puts the item at the bottom of the queue.
+	lastVersion := uint64(moved["version"].(float64))
+	moved = factoryToolOK(t, f.srv, f.token, factoryToolRank, map[string]any{
+		"projectId": f.projectID, "itemId": third, "requestId": "rank-third-bottom",
+		"expectedVersion": lastVersion,
+	})
+	if got := queueToolIDs(t, f.readQueue(t)); strings.Join(got, ",") != strings.Join([]string{second, first, third}, ",") {
+		t.Fatalf("the queue runs %v, want the moved item at the bottom", got)
+	}
+	if rank, _ := moved["rank"].(string); rank == "" {
+		t.Fatalf("a move to the bottom answered no rank: %v", moved)
+	}
+
+	// A move of a version the item never had is a conflict, not a move.
+	if code := factoryToolErrorCode(t, f.srv, f.token, factoryToolRank, map[string]any{
+		"projectId": f.projectID, "itemId": third, "requestId": "rank-stale",
+		"expectedVersion": 1, "before": second,
+	}); code != factoryCodeConflict {
+		t.Fatalf("a stale move = %q, want %q", code, factoryCodeConflict)
+	}
+}
+
+// TestMCPFactoryRankRefusesAnotherProject: a neighbour of another project is
+// not found, and another project's item cannot be moved through this project at
+// all — the project a client holds is the whole of its queue.
+func TestMCPFactoryRankRefusesAnotherProject(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+
+	otherRoot := t.TempDir()
+	if err := f.fleet.ws.AddProject(otherRoot); err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := f.store.Create(FactoryCreate{
+		RequestID: "rank-other-project", Title: "other project work", Plan: "plan", Spec: "spec",
+		Config: FactoryConfig{RepoID: "repo-1", ProjectRoot: otherRoot, TargetBranch: "main", Native: true},
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine, version := f.queuedItem(t, "rank-mine")
+	before, err := f.store.Get(mine)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A neighbour in another project is refused, and nothing is written.
+	for _, args := range []map[string]any{
+		{"projectId": f.projectID, "itemId": mine, "requestId": "rank-foreign-before",
+			"expectedVersion": version, "before": foreign.ID},
+		{"projectId": f.projectID, "itemId": mine, "requestId": "rank-foreign-after",
+			"expectedVersion": version, "after": foreign.ID},
+	} {
+		if code := factoryToolErrorCode(t, f.srv, f.token, factoryToolRank, args); code != factoryCodeNotFound {
+			t.Fatalf("a rank beside another project's item = %q, want %q", code, factoryCodeNotFound)
+		}
+	}
+	after, err := f.store.Get(mine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Rank != before.Rank || after.Version != before.Version {
+		t.Fatalf("a refused move changed the item: rank %q (was %q) at version %d (was %d)",
+			after.Rank, before.Rank, after.Version, before.Version)
+	}
+
+	// Another project's item cannot be ranked through this project.
+	if code := factoryToolErrorCode(t, f.srv, f.token, factoryToolRank, map[string]any{
+		"projectId": f.projectID, "itemId": foreign.ID, "requestId": "rank-foreign-item",
+		"expectedVersion": foreign.Version,
+	}); code != factoryCodeNotFound {
+		t.Fatalf("moving another project's item = %q, want %q", code, factoryCodeNotFound)
+	}
+	untouched, err := f.store.Get(foreign.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if untouched.Rank != "" || untouched.Version != foreign.Version {
+		t.Fatalf("a refused move wrote to another project's item: rank %q at version %d", untouched.Rank, untouched.Version)
+	}
+}
+
+// TestMCPFactorySetEdgesRefusesANeedOnAStartedItem: a started item's needs no
+// longer move, and the refusal answers the command's own reason as invalid
+// input. Its not-alongside edges may still move, and nothing is written by the
+// refusal.
+func TestMCPFactorySetEdgesRefusesANeedOnAStartedItem(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+
+	started := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("edges-started"))
+	startedID := started["itemId"].(string)
+	needed := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("edges-needed"))
+	neededID := needed["itemId"].(string)
+
+	// The item has started: it carries an effect, so the base its needs decided
+	// is running work.
+	item, err := f.store.Get(startedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Update(startedID, "seed-started-"+startedID, item.Version,
+		json.RawMessage(`{"seed":"started"}`), func(dst *FactoryItem) error {
+			dst.State = "implementing"
+			dst.Effects = []FactoryEffect{{ID: "op-" + dst.ID, Kind: "implement", Status: "prepared", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1}}
+			return nil
+		}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	seeded, err := f.store.Get(startedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reply, value := runFactoryTool(t, f.srv, f.token, factoryToolSetEdges, map[string]any{
+		"projectId": f.projectID, "itemId": startedID, "requestId": "edges-started-needs",
+		"expectedVersion": seeded.Version, "needs": []string{neededID},
+	})
+	if !reply.IsError {
+		t.Fatalf("a started item's needs were changed: %v", value)
+	}
+	if code, _ := value["code"].(string); code != factoryCodeInvalidInput {
+		t.Fatalf("a refused need change = %q, want %q", code, factoryCodeInvalidInput)
+	}
+	message, _ := value["message"].(string)
+	if !strings.Contains(message, "has started") {
+		t.Fatalf("a refused need change answered %q, want the command's reason", message)
+	}
+	refused, err := f.store.Get(startedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refused.Needs) != 0 || refused.Version != seeded.Version {
+		t.Fatalf("the refused edge set was written anyway: needs %v at version %d", refused.Needs, refused.Version)
+	}
+
+	// Not-alongside says only which items never share a lane, so it moves on a
+	// started item — the refusal above is about the needs, not the edges.
+	moved := factoryToolOK(t, f.srv, f.token, factoryToolSetEdges, map[string]any{
+		"projectId": f.projectID, "itemId": startedID, "requestId": "edges-started-alongside",
+		"expectedVersion": seeded.Version, "notAlongside": []string{neededID},
+	})
+	if version, _ := moved["version"].(float64); uint64(version) != seeded.Version+1 {
+		t.Fatalf("the not-alongside move answered version %v, want %d", moved["version"], seeded.Version+1)
+	}
+	stored, err := f.store.Get(startedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Needs) != 0 || len(stored.NotAlongside) != 1 || stored.NotAlongside[0] != neededID {
+		t.Fatalf("the moved edges are needs %v and notAlongside %v, want the one not-alongside edge", stored.Needs, stored.NotAlongside)
+	}
+	if notAlongside, _ := moved["notAlongside"].([]any); len(notAlongside) != 1 || notAlongside[0] != neededID {
+		t.Fatalf("the move answered notAlongside %v, want [%s]", moved["notAlongside"], neededID)
+	}
+}
+
+// TestMCPFactoryQueueToolsNeedTheirCapabilities: the queue is a read and the
+// two edits are drafts', and neither answers an item to a client whose grant
+// does not carry the capability the tool names.
+func TestMCPFactoryQueueToolsNeedTheirCapabilities(t *testing.T) {
+	t.Run("read only", func(t *testing.T) {
+		f := newMCPFactoryToolFixture(t, MCPFactoryProjectGrant{Read: true})
+		if queue := f.readQueue(t); len(queueItems(t, queue)) != 0 {
+			t.Fatalf("an empty project listed %v", queue)
+		}
+		if code := factoryToolErrorCode(t, f.srv, f.token, factoryToolRank, map[string]any{
+			"projectId": f.projectID, "itemId": "an-item", "requestId": "rank-denied", "expectedVersion": 1,
+		}); code != factoryCodeNotFound {
+			t.Fatalf("factory_rank without editDraft = %q, want %q", code, factoryCodeNotFound)
+		}
+		if code := factoryToolErrorCode(t, f.srv, f.token, factoryToolSetEdges, map[string]any{
+			"projectId": f.projectID, "itemId": "an-item", "requestId": "edges-denied", "expectedVersion": 1,
+		}); code != factoryCodeNotFound {
+			t.Fatalf("factory_set_edges without editDraft = %q, want %q", code, factoryCodeNotFound)
+		}
+	})
+
+	t.Run("editDraft only", func(t *testing.T) {
+		f := newMCPFactoryToolFixture(t, MCPFactoryProjectGrant{EditDraft: true})
+		// The item is written straight to the journal: this grant may not
+		// create one, and what is under test is which tool answers.
+		item, err := f.store.Create(f.handoff("queue-capability-item"), time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code := factoryToolErrorCode(t, f.srv, f.token, factoryToolQueue,
+			map[string]any{"projectId": f.projectID}); code != factoryCodeNotFound {
+			t.Fatalf("factory_queue without read = %q, want %q", code, factoryCodeNotFound)
+		}
+		moved := factoryToolOK(t, f.srv, f.token, factoryToolRank, map[string]any{
+			"projectId": f.projectID, "itemId": item.ID, "requestId": "rank-edit-only",
+			"expectedVersion": item.Version,
+		})
+		if rank, _ := moved["rank"].(string); rank == "" {
+			t.Fatalf("a move under editDraft answered no rank: %v", moved)
+		}
+	})
+
+	t.Run("no capability", func(t *testing.T) {
+		f := newMCPFactoryToolFixture(t, MCPFactoryProjectGrant{})
+		item, err := f.store.Create(f.handoff("queue-ungranted-item"), time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, call := range []struct {
+			tool string
+			args map[string]any
+		}{
+			{factoryToolQueue, map[string]any{"projectId": f.projectID}},
+			{factoryToolRank, map[string]any{"projectId": f.projectID, "itemId": item.ID,
+				"requestId": "rank-ungranted", "expectedVersion": item.Version}},
+			{factoryToolSetEdges, map[string]any{"projectId": f.projectID, "itemId": item.ID,
+				"requestId": "edges-ungranted", "expectedVersion": item.Version}},
+		} {
+			if code := factoryToolErrorCode(t, f.srv, f.token, call.tool, call.args); code != factoryCodeNotFound {
+				t.Fatalf("%s without a grant = %q, want %q", call.tool, code, factoryCodeNotFound)
+			}
+		}
+		untouched, err := f.store.Get(item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if untouched.Rank != "" || untouched.Version != item.Version {
+			t.Fatalf("a denied call wrote to the item: rank %q at version %d", untouched.Rank, untouched.Version)
+		}
+	})
+}

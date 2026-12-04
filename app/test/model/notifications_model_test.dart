@@ -8,6 +8,8 @@ import 'package:marshal_app/src/model/fleet_store.dart' show describeFailure;
 import 'package:marshal_app/src/model/notifications_model.dart';
 import 'package:marshal_app/src/model/section_model.dart';
 
+import '../support/fake_push.dart';
+
 /// A transport that answers canned routes and records what was asked, so a
 /// test can read the exact request a save made.
 class Scripted implements Transport {
@@ -545,5 +547,166 @@ void main() {
     final run = await model.sendTest();
     expect(run.sent, 1);
     expect(model.items.single.test?.state, NotifyTestState.notifyTestQueued);
+  });
+
+  group('this device', () {
+    Response pushConfigReply({
+      bool available = true,
+      String? key = 'application-key',
+      String? reason,
+      List<Map<String, Object?>> devices = const [],
+    }) => Response(
+      status: 200,
+      body: jsonEncode({
+        'available': available,
+        'reason': ?reason,
+        'applicationServerKey': ?key,
+        'devices': devices,
+        'revision': 1,
+      }),
+    );
+
+    Map<String, Object?> pushDevice(
+      String id,
+      String name, {
+      bool needsRenewal = false,
+    }) => {
+      'id': id,
+      'name': name,
+      'events': ['needs_you'],
+      'needsRenewal': ?(needsRenewal ? true : null),
+    };
+
+    test('enabling this device registers it and remembers the id', () async {
+      final push = FakePush();
+      final transport = Scripted({
+        'GET /api/notifications': configReply([]),
+        'GET /api/push': pushConfigReply(devices: [pushDevice('d1', 'phone')]),
+        'POST /api/push/subscriptions': Response(
+          status: 200,
+          body: jsonEncode(pushDevice('d1', 'phone')),
+        ),
+      });
+      final model = NotificationsModel(BridgeClient(transport), push: push);
+      addTearDown(model.dispose);
+      await model.load();
+      expect(model.deviceState, DeviceNotificationsState.ready);
+
+      await model.enableThisDevice('phone');
+
+      expect(model.pushFailure, isNull);
+      final written =
+          bodyOf(transport, 'POST', '/api/push/subscriptions')
+              as Map<String, dynamic>;
+      expect(written['name'], 'phone');
+      final subscription = written['subscription'] as Map<String, dynamic>;
+      expect(
+        subscription['endpoint'],
+        'https://push.example.net/send/this-device',
+      );
+      // The keys travel to the daemon in the body and nowhere else.
+      expect(subscription['keys']['auth'], 'auth-secret');
+      expect(push.lastKey, 'application-key');
+      expect(push.deviceId(), 'd1');
+      expect(model.deviceState, DeviceNotificationsState.enabled);
+    });
+
+    test('a refused permission registers nothing', () async {
+      final push = FakePush(answer: PushPermission.denied);
+      final transport = Scripted({
+        'GET /api/notifications': configReply([]),
+        'GET /api/push': pushConfigReply(devices: [pushDevice('d1', 'phone')]),
+      });
+      final model = NotificationsModel(BridgeClient(transport), push: push);
+      addTearDown(model.dispose);
+      await model.load();
+
+      await model.enableThisDevice('phone');
+
+      expect(push.permissionRequests, 1);
+      expect(
+        transport.requests.where((request) => request.method == 'POST'),
+        isEmpty,
+        reason: 'nothing is registered when the person said no',
+      );
+      expect(model.pushFailure, contains('refused'));
+      expect(model.deviceState, DeviceNotificationsState.permissionDenied);
+    });
+
+    test('an iOS tab is told to install, and is offered no action', () async {
+      final push = FakePush(support: PushSupport.needsInstall);
+      final transport = Scripted({
+        'GET /api/notifications': configReply([]),
+        'GET /api/push': pushConfigReply(),
+      });
+      final model = NotificationsModel(BridgeClient(transport), push: push);
+      addTearDown(model.dispose);
+      await model.load();
+      expect(model.deviceState, DeviceNotificationsState.needsInstall);
+
+      await model.enableThisDevice('phone');
+      expect(push.permissionRequests, 0);
+    });
+
+    test('a daemon that cannot deliver says why', () async {
+      final push = FakePush();
+      final transport = Scripted({
+        'GET /api/notifications': configReply([]),
+        'GET /api/push': pushConfigReply(
+          available: false,
+          key: null,
+          reason: 'this daemon has no Web Push sender.',
+        ),
+      });
+      final model = NotificationsModel(BridgeClient(transport), push: push);
+      addTearDown(model.dispose);
+      await model.load();
+      expect(model.deviceState, DeviceNotificationsState.daemonUnavailable);
+      expect(model.pushUnavailableReason, contains('no Web Push sender'));
+    });
+
+    test('disabling this device drops the browser subscription too', () async {
+      final push = FakePush()..rememberDeviceId('d1');
+      final transport = Scripted({
+        'GET /api/notifications': configReply([]),
+        'GET /api/push': pushConfigReply(devices: [pushDevice('d1', 'phone')]),
+        'DELETE /api/push/subscriptions/d1': const Response(status: 204),
+      });
+      final model = NotificationsModel(BridgeClient(transport), push: push);
+      addTearDown(model.dispose);
+      await model.load();
+      expect(model.deviceState, DeviceNotificationsState.enabled);
+
+      await model.disableDevice('d1');
+
+      expect(model.pushFailure, isNull);
+      expect(push.unsubscribed, isTrue);
+      expect(push.deviceId(), isNull);
+    });
+
+    test('rotating the key marks the devices for renewal', () async {
+      final push = FakePush()..rememberDeviceId('d1');
+      final transport = Scripted({
+        'GET /api/notifications': configReply([]),
+        'GET /api/push': pushConfigReply(devices: [pushDevice('d1', 'phone')]),
+        'POST /api/push/key/rotate': pushConfigReply(
+          devices: [pushDevice('d1', 'phone', needsRenewal: true)],
+        ),
+      });
+      final model = NotificationsModel(BridgeClient(transport), push: push);
+      addTearDown(model.dispose);
+      await model.load();
+
+      await model.rotateApplicationKey();
+
+      expect(model.pushDevices.single.needsRenewal, isTrue);
+      expect(model.thisDeviceNeedsRenewal, isTrue);
+    });
+
+    test('a fixture with no adapter cannot enable anything', () {
+      final model = NotificationsModel.fixture();
+      addTearDown(model.dispose);
+      expect(model.deviceState, DeviceNotificationsState.unavailable);
+    });
   });
 }

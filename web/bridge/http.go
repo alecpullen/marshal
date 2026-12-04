@@ -484,6 +484,9 @@ func (s *Server) routes() {
 	s.recipeRoutes()
 	s.scheduleRoutes()
 	s.notificationRoutes()
+	// Web Push device subscriptions (webpush.go): the same notifications
+	// section's other channel, registered beside it.
+	s.pushRoutes()
 	s.statusLinkRoutes()
 	s.automationRoutes()
 	s.modelsRoutes()

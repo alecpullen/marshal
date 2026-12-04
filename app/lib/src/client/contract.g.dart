@@ -12781,18 +12781,20 @@ enum NotifyTestState {
   }
 }
 
-/// NotifyTestTarget is one target's outcome in a test delivery: which webhook,
-/// where it got to, and — when it failed — the bridge's own bounded words. It
-/// carries no address, header, response body or secret.
+/// NotifyTestTarget is one target's outcome in a test delivery: which webhook
+/// or device, where it got to, and — when it failed — the bridge's own bounded
+/// words. It carries no address, header, response body or secret.
 class NotifyTestTarget {
   const NotifyTestTarget({
-    required this.webhookID,
+    this.webhookID,
+    this.deviceID,
     required this.state,
     this.detail,
     this.rawEnums = const {},
   });
 
-  final String webhookID;
+  final String? webhookID;
+  final String? deviceID;
   final NotifyTestState state;
   final String? detail;
 
@@ -12808,7 +12810,8 @@ class NotifyTestTarget {
       rawEnums['state'] = stateWire;
     }
     return NotifyTestTarget(
-      webhookID: json['webhookId'] as String,
+      webhookID: json['webhookId'] as String?,
+      deviceID: json['deviceId'] as String?,
       state: state,
       detail: json['detail'] as String?,
       rawEnums: rawEnums,
@@ -12817,7 +12820,12 @@ class NotifyTestTarget {
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
-    json['webhookId'] = webhookID;
+    if (webhookID != null) {
+      json['webhookId'] = webhookID;
+    }
+    if (deviceID != null) {
+      json['deviceId'] = deviceID;
+    }
     json['state'] = rawEnums['state'] ?? state.wire;
     if (detail != null) {
       json['detail'] = detail;
@@ -15946,6 +15954,261 @@ class PullAsk {
     if (at != null) {
       json['at'] = at;
     }
+    return json;
+  }
+}
+
+/// PushConfig is GET /api/push: whether this daemon can deliver Web Push, the
+/// key a browser subscribes with, and the devices it holds.
+class PushConfig {
+  const PushConfig({
+    required this.available,
+    this.reason,
+    this.applicationServerKey,
+    required this.devices,
+    this.revision,
+  });
+
+  /// Available is false when this daemon cannot deliver at all: it has no
+  /// Web Push sender, or its secret store cannot keep the application key.
+  /// The Studio then offers no enable action, and says why.
+  final bool available;
+  /// Reason says why not, in the bridge's own words, when Available is false.
+  final String? reason;
+  /// ApplicationServerKey is the base64url, uncompressed P-256 public key a
+  /// browser passes to pushManager.subscribe. It is public by definition;
+  /// its private half never leaves the daemon. Empty when unavailable.
+  final String? applicationServerKey;
+  /// Devices are the subscriptions this daemon holds.
+  final List<PushDevice> devices;
+  /// Revision moves on with every change, so a save can be conditional and
+  /// two people editing the list cannot silently overwrite one another.
+  final int? revision;
+
+  factory PushConfig.fromJson(Map<String, dynamic> json) {
+    return PushConfig(
+      available: json['available'] as bool,
+      reason: json['reason'] as String?,
+      applicationServerKey: json['applicationServerKey'] as String?,
+      devices: _list(
+        json['devices'],
+        (value) => _object(value, PushDevice.fromJson),
+      ),
+      revision: (json['revision'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['available'] = available;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    if (applicationServerKey != null) {
+      json['applicationServerKey'] = applicationServerKey;
+    }
+    json['devices'] = [
+      for (final value in devices) value.toJson(),
+    ];
+    if (revision != null) {
+      json['revision'] = revision;
+    }
+    return json;
+  }
+}
+
+/// PushDevice is one browser's subscription as this daemon holds it: an opaque
+/// destination ID, the name the person gave it, and the events it hears.
+class PushDevice {
+  const PushDevice({
+    required this.id,
+    required this.name,
+    required this.events,
+    this.needsRenewal,
+    this.createdAt,
+  });
+
+  /// ID is opaque and stable: it names the destination and nothing about the
+  /// endpoint. Disabling one removes only that subscription.
+  final String id;
+  /// Name is what the person called this device ("phone", "office laptop").
+  final String name;
+  /// Events are the notification kinds this device hears, in the same
+  /// vocabulary a webhook uses. Empty subscribes to none.
+  final List<String> events;
+  /// NeedsRenewal is true when the application server key rotated after this
+  /// subscription was made: RFC 8292 §4.2 restricts a subscription to the key
+  /// it was created with, so the device must subscribe again before it can
+  /// receive anything.
+  final bool? needsRenewal;
+  /// CreatedAt is when the subscription was registered, in milliseconds.
+  final int? createdAt;
+
+  factory PushDevice.fromJson(Map<String, dynamic> json) {
+    return PushDevice(
+      id: json['id'] as String,
+      name: json['name'] as String,
+      events: _list(
+        json['events'],
+        (value) => value as String,
+      ),
+      needsRenewal: json['needsRenewal'] as bool?,
+      createdAt: (json['createdAt'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['name'] = name;
+    json['events'] = events;
+    if (needsRenewal != null) {
+      json['needsRenewal'] = needsRenewal;
+    }
+    if (createdAt != null) {
+      json['createdAt'] = createdAt;
+    }
+    return json;
+  }
+}
+
+/// PushSubscription is a browser's PushSubscription.toJSON(): the push resource
+/// whose URL is the subscription's credential, and the two keys a sender needs.
+class PushSubscription {
+  const PushSubscription({
+    required this.endpoint,
+    this.expirationTime,
+    required this.keys,
+  });
+
+  final String endpoint;
+  /// ExpirationTime is the browser's own expiry for the subscription, in
+  /// milliseconds, or null when it has none.
+  final int? expirationTime;
+  final PushKey keys;
+
+  factory PushSubscription.fromJson(Map<String, dynamic> json) {
+    return PushSubscription(
+      endpoint: json['endpoint'] as String,
+      expirationTime: (json['expirationTime'] as num?)?.toInt(),
+      keys: _object(
+        json['keys'],
+        PushKey.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['endpoint'] = endpoint;
+    if (expirationTime != null) {
+      json['expirationTime'] = expirationTime;
+    }
+    json['keys'] = keys.toJson();
+    return json;
+  }
+}
+
+/// PushKey is a subscription's key material.
+class PushKey {
+  const PushKey({
+    required this.p256DH,
+    required this.auth,
+  });
+
+  /// P256DH is the subscription's public key: base64url, uncompressed P-256.
+  final String p256DH;
+  /// Auth is the 16-octet authentication secret, base64url.
+  final String auth;
+
+  factory PushKey.fromJson(Map<String, dynamic> json) {
+    return PushKey(
+      p256DH: json['p256dh'] as String,
+      auth: json['auth'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['p256dh'] = p256DH;
+    json['auth'] = auth;
+    return json;
+  }
+}
+
+/// PushRegistration is POST /api/push/subscriptions' body: the subscription a
+/// browser just made, and what to call this device.
+class PushRegistration {
+  const PushRegistration({
+    this.id,
+    required this.subscription,
+    required this.name,
+    required this.events,
+  });
+
+  /// ID is the opaque destination the browser is renewing, when it holds one.
+  /// Empty registers a new device. A renewal updates that device in place, so
+  /// re-subscribing after a key rotation does not leave a second row behind.
+  final String? id;
+  final PushSubscription subscription;
+  /// Name is the person's name for this device. Empty answers a default.
+  final String name;
+  /// Events are the filters the device starts with. Empty subscribes none.
+  final List<String> events;
+
+  factory PushRegistration.fromJson(Map<String, dynamic> json) {
+    return PushRegistration(
+      id: json['id'] as String?,
+      subscription: _object(
+        json['subscription'],
+        PushSubscription.fromJson,
+      ),
+      name: json['name'] as String,
+      events: _list(
+        json['events'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (id != null) {
+      json['id'] = id;
+    }
+    json['subscription'] = subscription.toJson();
+    json['name'] = name;
+    json['events'] = events;
+    return json;
+  }
+}
+
+/// PushDeviceEdit is PUT /api/push/subscriptions/{id}'s body: the fields a
+/// person may change. The endpoint and its keys are not among them: those only
+/// ever arrive from a browser's subscribe.
+class PushDeviceEdit {
+  const PushDeviceEdit({
+    required this.name,
+    required this.events,
+  });
+
+  final String name;
+  final List<String> events;
+
+  factory PushDeviceEdit.fromJson(Map<String, dynamic> json) {
+    return PushDeviceEdit(
+      name: json['name'] as String,
+      events: _list(
+        json['events'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    json['events'] = events;
     return json;
   }
 }

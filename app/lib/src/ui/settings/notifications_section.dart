@@ -83,6 +83,7 @@ class _NotificationsSectionState extends State<NotificationsSection> {
             ),
           ],
           header: [
+            _ThisDevice(model: model),
             if (model.test != null)
               _TestReport(model: model, onAgain: _refreshTest),
             if (_failure case final failure?) _Refusal(failure),
@@ -121,6 +122,206 @@ class _NotificationsSectionState extends State<NotificationsSection> {
         );
       },
     );
+  }
+}
+
+/// This device: the capability check, the one enable/disable action, and the
+/// subscriptions this daemon holds (docs/remote-studio/plans/05-notifications.md,
+/// task 2).
+///
+/// It is not a destination row: what a person can do here depends on the
+/// browser they are reading it in, and on whether the daemon can deliver Web
+/// Push at all. Every state the check can reach is worded, and only the states
+/// that can act offer a button.
+class _ThisDevice extends StatefulWidget {
+  const _ThisDevice({required this.model});
+
+  final NotificationsModel model;
+
+  @override
+  State<_ThisDevice> createState() => _ThisDeviceState();
+}
+
+class _ThisDeviceState extends State<_ThisDevice> {
+  /// What the person called this device when they enabled it.
+  final _name = TextEditingController(text: 'This device');
+
+  /// Rotating the key asks first: every device has to be enabled again.
+  bool _confirmingRotate = false;
+
+  NotificationsModel get model => widget.model;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _enable() async {
+    await model.enableThisDevice(_name.text.trim());
+  }
+
+  Future<void> _disable() async {
+    final device = model.thisDevice;
+    if (device == null) return;
+    await model.disableDevice(device.id);
+  }
+
+  Future<void> _test() async {
+    final device = model.thisDevice;
+    if (device == null) return;
+    await model.testDevice(device.id);
+  }
+
+  Future<void> _rotate() async {
+    setState(() => _confirmingRotate = false);
+    await model.rotateApplicationKey();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final state = model.deviceState;
+    final device = model.thisDevice;
+    final canEnable =
+        state == DeviceNotificationsState.ready ||
+        state == DeviceNotificationsState.permissionDenied ||
+        (state == DeviceNotificationsState.enabled &&
+            model.thisDeviceNeedsRenewal);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: Space.s20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Label('This device'),
+          const SizedBox(height: Space.s8),
+          Text(_stateNote(model, state), style: e.small.tint(e.muted)),
+          if (canEnable) ...[
+            const SizedBox(height: Space.s12),
+            Field(
+              label: 'Name for this device',
+              hint: 'phone, office laptop',
+              controller: _name,
+              onChanged: (_) => setState(() {}),
+            ),
+          ],
+          const SizedBox(height: Space.s12),
+          Wrap(
+            spacing: Space.s8,
+            runSpacing: Space.s8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (canEnable)
+                Btn.primary(
+                  model.pushBusy
+                      ? 'Enabling'
+                      : state == DeviceNotificationsState.permissionDenied
+                      ? 'Try again'
+                      : model.thisDeviceNeedsRenewal
+                      ? 'Enable notifications again'
+                      : 'Enable notifications on this device',
+                  onTap: model.pushBusy ? null : _enable,
+                ),
+              if (state == DeviceNotificationsState.enabled &&
+                  !model.thisDeviceNeedsRenewal) ...[
+                Btn(
+                  model.pushBusy ? 'Sending' : 'Send a test to this device',
+                  onTap: model.pushBusy ? null : _test,
+                ),
+                Btn('Turn off on this device', onTap: model.pushBusy ? null : _disable),
+              ],
+              if (model.pushDevices.isNotEmpty)
+                Btn(
+                  'Rotate the application key…',
+                  onTap: model.pushBusy
+                      ? null
+                      : () => setState(() => _confirmingRotate = true),
+                ),
+            ],
+          ),
+          if (model.pushFailure case final failure?) ...[
+            const SizedBox(height: Space.s8),
+            Text(failure, style: e.small.tint(e.err)),
+          ],
+          if (_confirmingRotate) ...[
+            const SizedBox(height: Space.s12),
+            ConfirmAction(
+              question: 'Replace the application key?',
+              loss:
+                  'Every device has to enable notifications again afterwards. '
+                  'Nothing is delivered to a device that has not.',
+              confirmLabel: 'Replace it',
+              onConfirm: () => _rotate(),
+              onCancel: () => setState(() => _confirmingRotate = false),
+            ),
+          ],
+          if (model.pushDevices.isNotEmpty) ...[
+            const SizedBox(height: Space.s12),
+            Rows([
+              for (final held in model.pushDevices)
+                RowItem(
+                  name: held.name,
+                  description: _deviceNote(model, held),
+                  value: held.needsRenewal ?? false ? 'Enable again' : 'Subscribed',
+                ),
+            ]),
+          ],
+          if (device != null) ...[
+            const SizedBox(height: Space.s8),
+            Text(
+              'This browser is subscribed as ${device.name}. Its endpoint and '
+              'keys are kept by the daemon and never shown.',
+              style: e.small.tint(e.muted),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// What one of the check's states means, and what can be done about it.
+  static String _stateNote(
+    NotificationsModel model,
+    DeviceNotificationsState state,
+  ) => switch (state) {
+    DeviceNotificationsState.unavailable =>
+      'This window cannot show notifications: open the Studio in a browser, '
+          'from the daemon\'s own address.',
+    DeviceNotificationsState.daemonUnavailable =>
+      model.pushUnavailableReason ??
+          'This daemon cannot deliver notifications to a device.',
+    DeviceNotificationsState.insecureContext =>
+      'The Studio is not served over HTTPS, so this browser cannot register '
+          'the worker notifications need.',
+    DeviceNotificationsState.unsupported =>
+      'This browser has no Web Push support, so it cannot receive '
+          'notifications.',
+    DeviceNotificationsState.needsInstall =>
+      'On iPhone and iPad, notifications work only when Marshal is added to '
+          'the Home Screen: open it in Safari, choose Share, then Add to Home '
+          'Screen, and open it from there.',
+    DeviceNotificationsState.permissionDenied =>
+      'The browser refused notifications for this site. Allow them in its site '
+          'settings, then try again.',
+    DeviceNotificationsState.ready =>
+      'Notifications are off on this device. Enabling asks the browser for '
+          'permission and registers this browser with the daemon.',
+    DeviceNotificationsState.enabled => model.thisDeviceNeedsRenewal
+        ? 'The application key changed, so this device has to enable '
+              'notifications again before anything is delivered to it.'
+        : 'Notifications are on for this device.',
+  };
+
+  /// One held device's row note: what it hears, and whether it must be enabled
+  /// again.
+  static String _deviceNote(NotificationsModel model, PushDevice device) {
+    final events = device.events.isEmpty
+        ? 'no event'
+        : '${device.events.length} event${device.events.length == 1 ? '' : 's'}';
+    if (device.needsRenewal ?? false) {
+      return '$events · the application key changed, so enable it again';
+    }
+    return events;
   }
 }
 
@@ -432,7 +633,7 @@ class _TestReport extends StatelessWidget {
     for (final row in model.items) {
       if (row.id == target.webhookID) return row.url;
     }
-    return target.webhookID;
+    return target.webhookID ?? target.deviceID ?? 'a target';
   }
 
   static String _detailOf(NotifyTestTarget target) {

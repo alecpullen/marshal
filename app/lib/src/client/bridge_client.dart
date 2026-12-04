@@ -175,6 +175,56 @@ class BridgeClient {
     NotifyTestResult.fromJson,
   );
 
+  /// GET /api/push: whether this daemon can deliver Web Push, the application
+  /// server key a browser subscribes with, and the devices it holds.
+  Future<PushConfig> pushConfig() =>
+      _objectOf('/api/push', PushConfig.fromJson);
+
+  /// POST /api/push/subscriptions: registers this browser, or renews the device
+  /// [PushRegistration.id] names. The endpoint and its keys travel in the body
+  /// and never come back.
+  Future<PushDevice> subscribePush(PushRegistration registration) => _objectOf(
+    '/api/push/subscriptions',
+    PushDevice.fromJson,
+    method: 'POST',
+    body: registration,
+  );
+
+  /// PUT /api/push/subscriptions/{id}: the name and event filters a person may
+  /// change.
+  Future<PushDevice> savePushDevice(String id, PushDeviceEdit edit) =>
+      _objectOf(
+        '/api/push/subscriptions/${Uri.encodeComponent(id)}',
+        PushDevice.fromJson,
+        method: 'PUT',
+        body: edit,
+      );
+
+  /// DELETE /api/push/subscriptions/{id}: disables exactly that subscription.
+  Future<void> removePushDevice(String id) => _send(
+    Request(
+      method: 'DELETE',
+      path: '/api/push/subscriptions/${Uri.encodeComponent(id)}',
+    ),
+  );
+
+  /// POST /api/push/subscriptions/{id}/test: sends a test to this device, and
+  /// answers the run it recorded. A device the push service has forgotten reads
+  /// failed, never delivered.
+  Future<NotifyTestResult> testPushDevice(String id) => _objectOf(
+    '/api/push/subscriptions/${Uri.encodeComponent(id)}/test',
+    NotifyTestResult.fromJson,
+    method: 'POST',
+  );
+
+  /// POST /api/push/key/rotate: replaces the application server key. Every
+  /// device must then subscribe again, so the answer marks them.
+  Future<PushConfig> rotatePushKey() => _objectOf(
+    '/api/push/key/rotate',
+    PushConfig.fromJson,
+    method: 'POST',
+  );
+
   /// GET /api/status-links: every link, revoked ones included. The token is
   /// never listed.
   Future<List<StatusLink>> statusLinks() =>

@@ -121,6 +121,12 @@ issues, and so does a route the client issues that has no row.
 | PUT | `/api/notifications` | saveNotifications |  |
 | POST | `/api/notifications/test` | testNotifications |  |
 | GET | `/api/notifications/tests/X` | notificationTest |  |
+| GET | `/api/push` | pushConfig | the device this Studio is open on, and whether the daemon can deliver to it |
+| POST | `/api/push/subscriptions` | subscribePush | the browser's subscription is a credential: it goes in the body and never comes back |
+| PUT | `/api/push/subscriptions/X` | savePushDevice | a device's name and event filters |
+| DELETE | `/api/push/subscriptions/X` | removePushDevice | disables only that subscription |
+| POST | `/api/push/subscriptions/X/test` | testPushDevice | a test to one device, recorded like a webhook's |
+| POST | `/api/push/key/rotate` | rotatePushKey | every device must enable notifications again afterwards |
 | GET | `/api/operator/state` | operatorState |  |
 | PUT | `/api/operator/destinations` | rememberOperatorDestination |  |
 | PUT | `/api/operator/dismissals` | dismissOperatorAsk |  |

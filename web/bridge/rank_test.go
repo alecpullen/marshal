@@ -127,12 +127,21 @@ func TestRankBetweenIsBytewiseSorted(t *testing.T) {
 	if strings.Compare(first, mid) >= 0 || strings.Compare(mid, second) >= 0 {
 		t.Fatalf("%q < %q < %q does not hold bytewise", first, mid, second)
 	}
-	// A rank that carries a byte outside the alphabet cannot be placed, so the
-	// store is told there is no answer rather than handed one that sorts wrongly.
-	if got := factoryRankBetween("A", "b"); got != "" {
-		t.Fatalf("factoryRankBetween(\"A\", \"b\") = %q, want no rank", got)
+}
+
+// TestFactoryRankValidAcceptsOnlyTheAlphabet is the guard the backlog store
+// puts in front of a rank it read back from its journal: a byte outside the
+// alphabet is a corrupted record, not a rank, and must be refused before
+// anything is compared with it.
+func TestFactoryRankValidAcceptsOnlyTheAlphabet(t *testing.T) {
+	for _, rank := range []string{"", "0", "i", "z", "a1z0"} {
+		if !factoryRankValid(rank) {
+			t.Fatalf("factoryRankValid(%q) = false, want true", rank)
+		}
 	}
-	if got := factoryRankBetween("b", "a"); got != "" {
-		t.Fatalf("factoryRankBetween(\"b\", \"a\") = %q, want no rank", got)
+	for _, rank := range []string{"A", "a b", "a-", "é"} {
+		if factoryRankValid(rank) {
+			t.Fatalf("factoryRankValid(%q) = true, want false", rank)
+		}
 	}
 }

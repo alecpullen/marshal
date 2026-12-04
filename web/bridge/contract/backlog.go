@@ -1,0 +1,79 @@
+package contract
+
+import "time"
+
+// The backlog's wire types (queue specification §6): work a project has not
+// planned yet, ranked by hand, from which a working draft or a factory draft is
+// started.
+//
+// The declarations live here so both clients are generated from one source; the
+// bridge's store (web/bridge/backlog_store.go) aliases each name. An entry is
+// small: a title, markdown notes, tags, links and a rank. It is not a work item
+// and carries none of an item's history.
+
+// BacklogEntry is one ranked item of work that is not yet planned.
+type BacklogEntry struct {
+	ID          string        `json:"id"`
+	ProjectRoot string        `json:"projectRoot"`
+	Title       string        `json:"title"`
+	Notes       string        `json:"notes,omitempty"`
+	Tags        []string      `json:"tags,omitempty"`
+	Links       []BacklogLink `json:"links,omitempty"`
+	Rank        string        `json:"rank"`
+	State       string        `json:"state"` // open | started | done | dropped
+	Source      BacklogSource `json:"source"`
+	Started     *BacklogStart `json:"started,omitempty"`
+	Note        string        `json:"note,omitempty"`
+	Version     uint64        `json:"version"`
+	CreatedAt   time.Time     `json:"createdAt"`
+	UpdatedAt   time.Time     `json:"updatedAt"`
+}
+
+// BacklogLink is one reference an entry carries. A finding's reference is its
+// item id, round number and finding index; a url's reference is an https URL.
+type BacklogLink struct {
+	Kind  string `json:"kind"` // issue | pr | item | finding | entry | url
+	Ref   string `json:"ref"`
+	Title string `json:"title,omitempty"`
+}
+
+// BacklogSource is who asked for an entry: the person, or an MCP client by its
+// id.
+type BacklogSource struct {
+	Kind     string `json:"kind"` // person | client
+	ClientID string `json:"clientId,omitempty"`
+}
+
+// BacklogStart is what a started entry became: a working draft id, a factory
+// item id, or both while a converted draft is being followed.
+type BacklogStart struct {
+	DraftID string `json:"draftId,omitempty"`
+	ItemID  string `json:"itemId,omitempty"`
+}
+
+// BacklogEntryCreate is the body that adds one entry. The project root is the
+// store's identity for the entry's project; the source is the caller's, never
+// the body's.
+type BacklogEntryCreate struct {
+	RequestID   string        `json:"requestId"`
+	ProjectRoot string        `json:"projectRoot"`
+	Title       string        `json:"title"`
+	Notes       string        `json:"notes,omitempty"`
+	Tags        []string      `json:"tags,omitempty"`
+	Links       []BacklogLink `json:"links,omitempty"`
+}
+
+// BacklogEntryUpdate is one conditional edit: the fields that are present are
+// applied, the state changes only between open and dropped, and Before or After
+// names a neighbour the entry moves beside.
+type BacklogEntryUpdate struct {
+	RequestID       string         `json:"requestId"`
+	ExpectedVersion uint64         `json:"expectedVersion"`
+	Title           *string        `json:"title,omitempty"`
+	Notes           *string        `json:"notes,omitempty"`
+	Tags            *[]string      `json:"tags,omitempty"`
+	Links           *[]BacklogLink `json:"links,omitempty"`
+	State           string         `json:"state,omitempty"` // open | dropped
+	Before          string         `json:"before,omitempty"`
+	After           string         `json:"after,omitempty"`
+}

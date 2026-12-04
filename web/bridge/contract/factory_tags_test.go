@@ -24,6 +24,12 @@ import (
 // Adding a field is a deliberate edit to this table as well: the test fails on
 // a field it does not list, and on an entry the type no longer has.
 var factoryJSONTags = map[reflect.Type]map[string]string{
+	reflect.TypeOf(BacklogEntry{}):              {"CreatedAt": "createdAt", "ID": "id", "Links": "links,omitempty", "Note": "note,omitempty", "Notes": "notes,omitempty", "ProjectRoot": "projectRoot", "Rank": "rank", "Source": "source", "Started": "started,omitempty", "State": "state", "Tags": "tags,omitempty", "Title": "title", "UpdatedAt": "updatedAt", "Version": "version"},
+	reflect.TypeOf(BacklogEntryCreate{}):        {"Links": "links,omitempty", "Notes": "notes,omitempty", "ProjectRoot": "projectRoot", "RequestID": "requestId", "Tags": "tags,omitempty", "Title": "title"},
+	reflect.TypeOf(BacklogEntryUpdate{}):        {"After": "after,omitempty", "Before": "before,omitempty", "ExpectedVersion": "expectedVersion", "Links": "links,omitempty", "Notes": "notes,omitempty", "RequestID": "requestId", "State": "state,omitempty", "Tags": "tags,omitempty", "Title": "title,omitempty"},
+	reflect.TypeOf(BacklogLink{}):               {"Kind": "kind", "Ref": "ref", "Title": "title,omitempty"},
+	reflect.TypeOf(BacklogSource{}):             {"ClientID": "clientId,omitempty", "Kind": "kind"},
+	reflect.TypeOf(BacklogStart{}):              {"DraftID": "draftId,omitempty", "ItemID": "itemId,omitempty"},
 	reflect.TypeOf(EditSnapshot{}):              {"BaseCommit": "baseCommit", "Files": "files", "SHA256": "sha256"},
 	reflect.TypeOf(FactoryApproval{}):           {"ApprovedAt": "approvedAt", "Config": "config", "EditSnapshot": "editSnapshot,omitempty", "ImplementerSubagents": "implementerSubagents", "Plan": "plan", "PlanHash": "planHash", "ReviewerSubagents": "reviewerSubagents", "Revision": "revision", "Spec": "spec"},
 	reflect.TypeOf(FactoryAssessment{}):         {"Fresh": "fresh", "InputDigest": "inputDigest", "ObservedAt": "observedAt", "Source": "source,omitempty", "Status": "status", "Summary": "summary,omitempty"},

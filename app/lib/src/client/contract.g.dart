@@ -1151,6 +1151,331 @@ class CIHistory {
   }
 }
 
+/// BacklogEntry is one ranked item of work that is not yet planned.
+class BacklogEntry {
+  const BacklogEntry({
+    required this.id,
+    required this.projectRoot,
+    required this.title,
+    this.notes,
+    this.tags,
+    this.links,
+    required this.rank,
+    required this.state,
+    required this.source,
+    this.started,
+    this.note,
+    required this.version,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  final String id;
+  final String projectRoot;
+  final String title;
+  final String? notes;
+  final List<String>? tags;
+  final List<BacklogLink>? links;
+  final String rank;
+  /// open | started | done | dropped
+  final String state;
+  final BacklogSource source;
+  final BacklogStart? started;
+  final String? note;
+  final int version;
+  final String createdAt;
+  final String updatedAt;
+
+  factory BacklogEntry.fromJson(Map<String, dynamic> json) {
+    return BacklogEntry(
+      id: json['id'] as String,
+      projectRoot: json['projectRoot'] as String,
+      title: json['title'] as String,
+      notes: json['notes'] as String?,
+      tags: _listOrNull(
+        json['tags'],
+        (value) => value as String,
+      ),
+      links: _listOrNull(
+        json['links'],
+        (value) => _object(value, BacklogLink.fromJson),
+      ),
+      rank: json['rank'] as String,
+      state: json['state'] as String,
+      source: _object(
+        json['source'],
+        BacklogSource.fromJson,
+      ),
+      started: _objectOrNull(
+        json['started'],
+        BacklogStart.fromJson,
+      ),
+      note: json['note'] as String?,
+      version: (json['version'] as num).toInt(),
+      createdAt: json['createdAt'] as String,
+      updatedAt: json['updatedAt'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['projectRoot'] = projectRoot;
+    json['title'] = title;
+    if (notes != null) {
+      json['notes'] = notes;
+    }
+    if (tags != null) {
+      json['tags'] = tags!;
+    }
+    if (links != null) {
+      json['links'] = [
+        for (final value in links!) value.toJson(),
+      ];
+    }
+    json['rank'] = rank;
+    json['state'] = state;
+    json['source'] = source.toJson();
+    if (started != null) {
+      json['started'] = started!.toJson();
+    }
+    if (note != null) {
+      json['note'] = note;
+    }
+    json['version'] = version;
+    json['createdAt'] = createdAt;
+    json['updatedAt'] = updatedAt;
+    return json;
+  }
+}
+
+/// BacklogLink is one reference an entry carries. A finding's reference is its
+/// item id, round number and finding index; a url's reference is an https URL.
+class BacklogLink {
+  const BacklogLink({
+    required this.kind,
+    required this.ref,
+    this.title,
+  });
+
+  /// issue | pr | item | finding | entry | url
+  final String kind;
+  final String ref;
+  final String? title;
+
+  factory BacklogLink.fromJson(Map<String, dynamic> json) {
+    return BacklogLink(
+      kind: json['kind'] as String,
+      ref: json['ref'] as String,
+      title: json['title'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = kind;
+    json['ref'] = ref;
+    if (title != null) {
+      json['title'] = title;
+    }
+    return json;
+  }
+}
+
+/// BacklogSource is who asked for an entry: the person, or an MCP client by its
+/// id.
+class BacklogSource {
+  const BacklogSource({
+    required this.kind,
+    this.clientID,
+  });
+
+  /// person | client
+  final String kind;
+  final String? clientID;
+
+  factory BacklogSource.fromJson(Map<String, dynamic> json) {
+    return BacklogSource(
+      kind: json['kind'] as String,
+      clientID: json['clientId'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = kind;
+    if (clientID != null) {
+      json['clientId'] = clientID;
+    }
+    return json;
+  }
+}
+
+/// BacklogStart is what a started entry became: a working draft id, a factory
+/// item id, or both while a converted draft is being followed.
+class BacklogStart {
+  const BacklogStart({
+    this.draftID,
+    this.itemID,
+  });
+
+  final String? draftID;
+  final String? itemID;
+
+  factory BacklogStart.fromJson(Map<String, dynamic> json) {
+    return BacklogStart(
+      draftID: json['draftId'] as String?,
+      itemID: json['itemId'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (draftID != null) {
+      json['draftId'] = draftID;
+    }
+    if (itemID != null) {
+      json['itemId'] = itemID;
+    }
+    return json;
+  }
+}
+
+/// BacklogEntryCreate is the body that adds one entry. The project root is the
+/// store's identity for the entry's project; the source is the caller's, never
+/// the body's.
+class BacklogEntryCreate {
+  const BacklogEntryCreate({
+    required this.requestID,
+    required this.projectRoot,
+    required this.title,
+    this.notes,
+    this.tags,
+    this.links,
+  });
+
+  final String requestID;
+  final String projectRoot;
+  final String title;
+  final String? notes;
+  final List<String>? tags;
+  final List<BacklogLink>? links;
+
+  factory BacklogEntryCreate.fromJson(Map<String, dynamic> json) {
+    return BacklogEntryCreate(
+      requestID: json['requestId'] as String,
+      projectRoot: json['projectRoot'] as String,
+      title: json['title'] as String,
+      notes: json['notes'] as String?,
+      tags: _listOrNull(
+        json['tags'],
+        (value) => value as String,
+      ),
+      links: _listOrNull(
+        json['links'],
+        (value) => _object(value, BacklogLink.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['requestId'] = requestID;
+    json['projectRoot'] = projectRoot;
+    json['title'] = title;
+    if (notes != null) {
+      json['notes'] = notes;
+    }
+    if (tags != null) {
+      json['tags'] = tags!;
+    }
+    if (links != null) {
+      json['links'] = [
+        for (final value in links!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// BacklogEntryUpdate is one conditional edit: the fields that are present are
+/// applied, the state changes only between open and dropped, and Before or After
+/// names a neighbour the entry moves beside.
+class BacklogEntryUpdate {
+  const BacklogEntryUpdate({
+    required this.requestID,
+    required this.expectedVersion,
+    this.title,
+    this.notes,
+    this.tags,
+    this.links,
+    this.state,
+    this.before,
+    this.after,
+  });
+
+  final String requestID;
+  final int expectedVersion;
+  final String? title;
+  final String? notes;
+  final List<String>? tags;
+  final List<BacklogLink>? links;
+  /// open | dropped
+  final String? state;
+  final String? before;
+  final String? after;
+
+  factory BacklogEntryUpdate.fromJson(Map<String, dynamic> json) {
+    return BacklogEntryUpdate(
+      requestID: json['requestId'] as String,
+      expectedVersion: (json['expectedVersion'] as num).toInt(),
+      title: json['title'] as String?,
+      notes: json['notes'] as String?,
+      tags: _listOrNull(
+        json['tags'],
+        (value) => value as String,
+      ),
+      links: _listOrNull(
+        json['links'],
+        (value) => _object(value, BacklogLink.fromJson),
+      ),
+      state: json['state'] as String?,
+      before: json['before'] as String?,
+      after: json['after'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['requestId'] = requestID;
+    json['expectedVersion'] = expectedVersion;
+    if (title != null) {
+      json['title'] = title;
+    }
+    if (notes != null) {
+      json['notes'] = notes;
+    }
+    if (tags != null) {
+      json['tags'] = tags!;
+    }
+    if (links != null) {
+      json['links'] = [
+        for (final value in links!) value.toJson(),
+      ];
+    }
+    if (state != null) {
+      json['state'] = state;
+    }
+    if (before != null) {
+      json['before'] = before;
+    }
+    if (after != null) {
+      json['after'] = after;
+    }
+    return json;
+  }
+}
+
 /// Budgets mirrors the engine's [budgets] section on the wire.
 class Budgets {
   const Budgets({

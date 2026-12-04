@@ -455,6 +455,20 @@ type FactoryEvent struct {
 	Provenance *FactoryProvenance `json:"provenance,omitempty"`
 }
 
+// FactorySubmissionRef is the submission a work item came from: the identity a
+// client's call names, and the item's place in that call's list. It is what
+// groups a feature's plans so a surface can show, order and approve them
+// together, and Position — from 1 — is what that order is read from.
+//
+// It is optional on the item: a draft created one at a time, and an item
+// journalled before submissions existed, carries none.
+type FactorySubmissionRef struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Position int    `json:"position"` // from 1
+	Size     int    `json:"size"`
+}
+
 type FactoryItem struct {
 	ID          string            `json:"id"`
 	Title       string            `json:"title"`
@@ -500,6 +514,10 @@ type FactoryItem struct {
 	Needs          []string `json:"needs,omitempty"`
 	NotAlongside   []string `json:"notAlongside,omitempty"`
 	BacklogEntryID string   `json:"backlogEntryId,omitempty"`
+	// Submission names the submission this item was created by and its place
+	// in it. It is optional, so an item created one at a time — and one
+	// journalled before submissions existed — replays unchanged.
+	Submission *FactorySubmissionRef `json:"submission,omitempty"`
 }
 
 type FactoryCommand struct {

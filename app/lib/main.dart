@@ -446,6 +446,9 @@ Future<void> main() async {
               // already knows which project an agent belongs to.
               readSchedules: client.schedules,
               readWatches: client.watches,
+              // The Defaults tab's Agent row offers this host's configured
+              // agents, read from the same client as the rest of the page.
+              readAgents: () => client.externalAgents(root: root),
               projectOfAgent: (agentID) {
                 for (final agent in store.agents()) {
                   if (agent.id == agentID) return agent.project;

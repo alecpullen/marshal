@@ -1401,3 +1401,249 @@ func TestMCPRevisionRoutineAuthorizationPolicy(t *testing.T) {
 		})
 	}
 }
+
+// withEdges states a draft's queue edges on a create or update argument object.
+// A nil list leaves the argument out, which is how a caller that names no edge
+// of that kind sends it.
+func withEdges(args map[string]any, needs, notAlongside []string) map[string]any {
+	if needs != nil {
+		args["needs"] = needs
+	}
+	if notAlongside != nil {
+		args["notAlongside"] = notAlongside
+	}
+	return args
+}
+
+// edgeNeedStates reads the get view's needs back as id → state.
+func edgeNeedStates(t *testing.T, got map[string]any) map[string]string {
+	t.Helper()
+	raw, ok := got["needs"].([]any)
+	if !ok {
+		return nil
+	}
+	states := make(map[string]string, len(raw))
+	for _, entry := range raw {
+		need, _ := entry.(map[string]any)
+		id, _ := need["itemId"].(string)
+		state, _ := need["state"].(string)
+		if id == "" || state == "" {
+			t.Fatalf("a projected need has no id or no state: %v", entry)
+		}
+		states[id] = state
+	}
+	return states
+}
+
+// seedNeedState stores the state a need's rules read, and the state of its
+// delivery pull request when prState is set. It is the fixture's own write, not
+// a tool call: the states a need can be in are the scheduler's to produce.
+func (f *mcpFactoryToolFixture) seedNeedState(t *testing.T, itemID, state, prState string) {
+	t.Helper()
+	item, err := f.store.Get(itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Update(itemID, "seed-need-"+itemID+"-"+state+"-"+prState, item.Version,
+		json.RawMessage(`{"seed":"need-state"}`), func(dst *FactoryItem) error {
+			dst.State = state
+			dst.PRs = nil
+			if prState != "" {
+				dst.PRs = []FactoryPR{{Number: 1, NodeID: "node-" + dst.ID, HeadRef: dst.Branch, BaseRef: "main", State: prState}}
+			}
+			return nil
+		}, time.Now().UTC()); err != nil {
+		t.Fatalf("seed %s as %s/%s: %v", itemID, state, prState, err)
+	}
+}
+
+// TestMCPFactoryDraftCarriesEdges proves a client that may create and edit
+// drafts can give them needs and not-alongside edges, that the store keeps what
+// it was sent, and that the read view reports each need with its state.
+func TestMCPFactoryDraftCarriesEdges(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+
+	base := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("edges-base"))
+	baseID := base["itemId"].(string)
+	other := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("edges-other"))
+	otherID := other["itemId"].(string)
+
+	created := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft,
+		withEdges(f.proposal("edges-dependent"), []string{baseID}, []string{otherID}))
+	dependentID := created["itemId"].(string)
+
+	// The store holds the edges the draft named, on the item the scheduler
+	// reads and on the draft it was made from.
+	stored, err := f.store.Get(dependentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Needs) != 1 || stored.Needs[0] != baseID {
+		t.Fatalf("journalled needs = %v, want [%s]", stored.Needs, baseID)
+	}
+	if len(stored.NotAlongside) != 1 || stored.NotAlongside[0] != otherID {
+		t.Fatalf("journalled notAlongside = %v, want [%s]", stored.NotAlongside, otherID)
+	}
+	if len(stored.Draft.Needs) != 1 || stored.Draft.Needs[0] != baseID {
+		t.Fatalf("the draft's needs = %v, want [%s]", stored.Draft.Needs, baseID)
+	}
+
+	// A duplicated list is one statement of the edges, and the journal keeps
+	// it as one: sorted and without repetitions.
+	duplicated := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft,
+		withEdges(f.proposal("edges-duplicated"), []string{otherID, baseID, otherID}, nil))
+	normalized, err := f.store.Get(duplicated["itemId"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(normalized.Needs) != 2 || !factorySameEdges(normalized.Needs, []string{baseID, otherID}) {
+		t.Fatalf("duplicated needs were not normalized: %v", normalized.Needs)
+	}
+
+	// The read view shows the edges, with each need's state derived from the
+	// item it names: the need is still a draft, so the dependent waits.
+	got := factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": dependentID})
+	if states := edgeNeedStates(t, got); states[baseID] != "waiting" {
+		t.Fatalf("needs = %v, want %s waiting", states, baseID)
+	}
+	if notAlongside, _ := got["notAlongside"].([]any); len(notAlongside) != 1 || notAlongside[0] != otherID {
+		t.Fatalf("get returned notAlongside %v, want [%s]", got["notAlongside"], otherID)
+	}
+
+	// An edit states the draft's edges too: the need moves to the other item
+	// and the not-alongside edge is dropped with the rest of the old content.
+	updated := factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft,
+		withEdges(f.update(dependentID, "edges-update", 1, "Revised"), []string{otherID}, nil))
+	if updated["version"].(float64) != 2 {
+		t.Fatalf("update returned %v", updated)
+	}
+	edited, err := f.store.Get(dependentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(edited.Needs) != 1 || edited.Needs[0] != otherID {
+		t.Fatalf("edited needs = %v, want [%s]", edited.Needs, otherID)
+	}
+	if len(edited.NotAlongside) != 0 {
+		t.Fatalf("the dropped not-alongside edge survived: %v", edited.NotAlongside)
+	}
+	got = factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": dependentID})
+	if states := edgeNeedStates(t, got); len(states) != 1 || states[otherID] != "waiting" {
+		t.Fatalf("needs after the edit = %v, want only %s waiting", states, otherID)
+	}
+	if _, ok := got["notAlongside"]; ok {
+		t.Fatalf("an item with no not-alongside edges carries the field: %v", got["notAlongside"])
+	}
+}
+
+// TestMCPFactoryDraftRefusesACycle proves an edge set the store cannot carry is
+// refused as a rejected argument — invalid_input, naming no item — and that
+// nothing is written behind the refusal.
+func TestMCPFactoryDraftRefusesACycle(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+
+	first := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("cycle-first"))
+	firstID := first["itemId"].(string)
+	second := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft,
+		withEdges(f.proposal("cycle-second"), []string{firstID}, nil))
+	secondID := second["itemId"].(string)
+
+	// second needs first, so first may not need second: that would close a
+	// cycle among needs.
+	reply, value := runFactoryTool(t, f.srv, f.token, factoryToolUpdateDraft,
+		withEdges(f.update(firstID, "cycle-update", 1, "First"), []string{secondID}, nil))
+	if !reply.IsError {
+		t.Fatalf("a cycle was accepted: %v", value)
+	}
+	if code, _ := value["code"].(string); code != factoryCodeInvalidInput {
+		t.Fatalf("a refused cycle = %q, want %q", code, factoryCodeInvalidInput)
+	}
+	if message, _ := value["message"].(string); message != "invalid request" {
+		t.Fatalf("a refused cycle answered %q, want the fixed rejection text", message)
+	}
+	if text := reply.Content[0].Text; strings.Contains(text, firstID) || strings.Contains(text, secondID) {
+		t.Fatalf("a refused edge names an item: %s", text)
+	}
+	refused, err := f.store.Get(firstID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refused.Needs) != 0 || refused.Version != 1 {
+		t.Fatalf("the refused edit was written anyway: needs %v, version %d", refused.Needs, refused.Version)
+	}
+
+	// An edge naming an item this journal does not hold is refused the same
+	// way, and no item is created.
+	unknown := withEdges(f.proposal("cycle-unknown"), []string{"not-an-item"}, nil)
+	if code := factoryToolErrorCode(t, f.srv, f.token, factoryToolCreateDraft, unknown); code != factoryCodeInvalidInput {
+		t.Fatalf("a create naming an unknown need = %q, want %q", code, factoryCodeInvalidInput)
+	}
+	if n := len(f.api.List()); n != 2 {
+		t.Fatalf("the refused create wrote an item: %d items", n)
+	}
+
+	// A draft that names no edge is unaffected: the same replacement succeeds,
+	// because the refusal above wrote nothing.
+	if plain := factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft, f.update(firstID, "cycle-plain", 1, "First")); plain["version"].(float64) != 2 {
+		t.Fatalf("an edit with no edges returned %v", plain)
+	}
+}
+
+// TestMCPFactoryGetShowsNeeds proves the read view reports each need's id with
+// the state derived from the item it names, and only for items that have
+// edges.
+func TestMCPFactoryGetShowsNeeds(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+
+	ready := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("needs-ready"))
+	readyID := ready["itemId"].(string)
+	stopped := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("needs-stopped"))
+	stoppedID := stopped["itemId"].(string)
+	merged := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal("needs-merged"))
+	mergedID := merged["itemId"].(string)
+
+	// An item with no edges reports neither field: an item created before
+	// edges existed reads exactly as it always did.
+	plain := factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": readyID})
+	if _, ok := plain["needs"]; ok {
+		t.Fatalf("an item with no needs carries the field: %v", plain["needs"])
+	}
+	if _, ok := plain["notAlongside"]; ok {
+		t.Fatalf("an item with no not-alongside edges carries the field: %v", plain["notAlongside"])
+	}
+
+	dependent := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft,
+		withEdges(f.proposal("needs-dependent"), []string{readyID, stoppedID, mergedID}, nil))
+	dependentID := dependent["itemId"].(string)
+
+	// Every need is a draft, so the dependent waits on all of them.
+	got := factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": dependentID})
+	for id, state := range edgeNeedStates(t, got) {
+		if state != "waiting" {
+			t.Fatalf("need %s reported %q while it is a draft", id, state)
+		}
+	}
+	if states := edgeNeedStates(t, got); len(states) != 3 {
+		t.Fatalf("get reported %d needs, want the three it was given", len(states))
+	}
+
+	// Each need's state is derived from the item it names, never copied onto
+	// the dependent: ready starts it, a merge satisfies it, and a stopped item
+	// fails it.
+	f.seedNeedState(t, readyID, "ready", "open")
+	f.seedNeedState(t, stoppedID, "stopped", "")
+	f.seedNeedState(t, mergedID, "closed", "merged")
+	got = factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": dependentID})
+	states := edgeNeedStates(t, got)
+	if states[readyID] != "ready" || states[stoppedID] != "failed" || states[mergedID] != "merged" {
+		t.Fatalf("needs = %v, want %s ready, %s failed and %s merged", states, readyID, stoppedID, mergedID)
+	}
+
+	// A need whose item closed without its delivery pull request merging is
+	// failed too.
+	f.seedNeedState(t, mergedID, "closed", "closed")
+	got = factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": dependentID})
+	if state := edgeNeedStates(t, got)[mergedID]; state != "failed" {
+		t.Fatalf("a need closed without a merged delivery pull request reported %q", state)
+	}
+}

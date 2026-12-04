@@ -412,11 +412,17 @@ type FactoryOutcome struct {
 }
 
 type FactoryDecision struct {
-	ID        string    `json:"id"`
-	Kind      string    `json:"kind"`
-	Question  string    `json:"question"`
-	Reason    string    `json:"reason"`
-	EffectID  string    `json:"effectId"`
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Question string `json:"question"`
+	Reason   string `json:"reason"`
+	EffectID string `json:"effectId"`
+	// NeedID names the need a `need_failed` decision is about: the item a
+	// `drop_need` command takes. It is structured rather than read out of
+	// Reason, so a client does not parse prose to find it. It is optional and
+	// empty for every other kind, so a decision journalled before it existed
+	// replays unchanged, and a reader that meets one falls back to Reason.
+	NeedID    string    `json:"needId,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 

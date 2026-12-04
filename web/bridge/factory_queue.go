@@ -393,10 +393,20 @@ func factoryNeedsMet(view factoryItemView, i FactoryItem) (met bool, failed, wai
 }
 
 // factoryDecisionNamesNeed reports whether d is the question a failed need
-// raised, and names that need. The decision's reason is where it names it,
-// because that is the text the person reads and the id the command takes.
+// raised, and names that need.
+//
+// The need is the decision's own field, so nothing is read out of prose. A
+// decision journalled before that field existed names it only in its reason —
+// which is also the text the person reads — and is read that way, so an item
+// an earlier release parked can still be dropped.
 func factoryDecisionNamesNeed(d *FactoryDecision, id string) bool {
-	return d != nil && d.Kind == "need_failed" && strings.Contains(d.Reason, id)
+	if d == nil || d.Kind != "need_failed" {
+		return false
+	}
+	if d.NeedID != "" {
+		return d.NeedID == id
+	}
+	return strings.Contains(d.Reason, id)
 }
 
 // factoryNeedFailedReason says, in words meant for a person, which need failed

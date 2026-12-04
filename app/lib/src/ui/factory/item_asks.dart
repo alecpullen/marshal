@@ -35,6 +35,8 @@ class ItemAsks extends StatefulWidget {
     this.onMergeAndComplete,
     this.onReopen,
     this.onProposeChange,
+    this.onDropNeed,
+    this.onStop,
   });
 
   final WorkItemView item;
@@ -79,6 +81,15 @@ class ItemAsks extends StatefulWidget {
 
   /// Starts a plan revision (F6 plan 1, task 5).
   final VoidCallback? onProposeChange;
+
+  /// Drops one of the item's needs: how a failed need, a base the needs no
+  /// longer share, or a pull request the forge cannot move is answered
+  /// (factory-queue decision 3). The need is the decision's own, read from the
+  /// item rather than from its prose.
+  final Future<void> Function(String needID)? onDropNeed;
+
+  /// Stops the work, after the confirmation the screen shows.
+  final Future<void> Function()? onStop;
 
   @override
   State<ItemAsks> createState() => _ItemAsksState();
@@ -261,6 +272,10 @@ class _ItemAsksState extends State<ItemAsks> {
         ask.kind == model.AskKind.completion &&
         action.label == _mergeLabel &&
         widget.item.merge == null;
+    // "Drop this need" needs a need to drop: a decision that names none, on an
+    // item that lists no needs, leaves nothing for the command to take.
+    final noNeed =
+        action.label == dropNeedLabel && widget.item.decisionNeedID.isEmpty;
     final unanswered =
         ask.kind == model.AskKind.decision &&
         action.kind == model.AskActionKind.reply &&
@@ -271,11 +286,13 @@ class _ItemAsksState extends State<ItemAsks> {
     return AskAction(
       action.label,
       primary: action.primary,
-      onTap: enabled && !blocked && !unanswered && problem == null
+      onTap: enabled && !blocked && !noNeed && !unanswered && problem == null
           ? () => _act(ask, action)
           : null,
       note: blocked
           ? noMergeTargetNote
+          : noNeed
+          ? 'This decision names no need to drop'
           : unanswered
           ? _emptyAnswerNote
           : problem,
@@ -322,8 +339,9 @@ class _ItemAsksState extends State<ItemAsks> {
             });
         }
       case model.AskKind.recovery:
-        // A failure is retried, an unknown outcome reconciled, and an
-        // attestation confirmed before it is sent (factory decision 7).
+        // A failure is retried, an unknown outcome reconciled, a need that
+        // cannot be met dropped or the item stopped, and an attestation
+        // confirmed before it is sent (factory decisions 3 and 7).
         switch (action.label) {
           case retryLabel:
             _run(ask.id, () async {
@@ -333,6 +351,16 @@ class _ItemAsksState extends State<ItemAsks> {
           case continueLabel:
             _run(ask.id, () async {
               await widget.onReconcile?.call();
+            });
+          case dropNeedLabel:
+            final need = widget.item.decisionNeedID;
+            if (need.isEmpty) return;
+            _run(ask.id, () async {
+              await widget.onDropNeed?.call(need);
+            });
+          case stopLabel:
+            _run(ask.id, () async {
+              await widget.onStop?.call();
             });
           case workerStoppedLabel:
             setState(() => _attesting = ask.id);

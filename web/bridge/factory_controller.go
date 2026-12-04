@@ -1899,6 +1899,10 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 						return ErrFactoryConflict
 					}
 					factoryDecision(dst, "need_failed", reason, c.now())
+					// The need is named structurally as well as in the reason,
+					// so a client offers `drop_need` for it without reading
+					// the prose (contract.FactoryDecision.NeedID).
+					dst.Decision.NeedID = failed[0]
 					return nil
 				}); err != nil && !errors.Is(err, ErrFactoryConflict) {
 					return err

@@ -6397,6 +6397,7 @@ class FactoryDecision {
     required this.question,
     required this.reason,
     required this.effectID,
+    this.needID,
     required this.createdAt,
   });
 
@@ -6405,6 +6406,12 @@ class FactoryDecision {
   final String question;
   final String reason;
   final String effectID;
+  /// NeedID names the need a `need_failed` decision is about: the item a
+  /// `drop_need` command takes. It is structured rather than read out of
+  /// Reason, so a client does not parse prose to find it. It is optional and
+  /// empty for every other kind, so a decision journalled before it existed
+  /// replays unchanged, and a reader that meets one falls back to Reason.
+  final String? needID;
   final String createdAt;
 
   factory FactoryDecision.fromJson(Map<String, dynamic> json) {
@@ -6414,6 +6421,7 @@ class FactoryDecision {
       question: json['question'] as String,
       reason: json['reason'] as String,
       effectID: json['effectId'] as String,
+      needID: json['needId'] as String?,
       createdAt: json['createdAt'] as String,
     );
   }
@@ -6425,6 +6433,9 @@ class FactoryDecision {
     json['question'] = question;
     json['reason'] = reason;
     json['effectId'] = effectID;
+    if (needID != null) {
+      json['needId'] = needID;
+    }
     json['createdAt'] = createdAt;
     return json;
   }

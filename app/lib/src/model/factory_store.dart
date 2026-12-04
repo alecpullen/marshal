@@ -429,6 +429,21 @@ class FactoryStore extends ChangeNotifier {
   Future<FactoryItem> stopItem(String host, String id, {String reason = ''}) =>
       command(host, id, _command({'kind': 'stop', 'reason': reason}));
 
+  /// Drops one of the item's needs (queue spec §4.1): how a `need_failed`
+  /// decision is resolved, so the dependent stops waiting for an item that
+  /// failed. The need is named in the queue payload, which is where the
+  /// bridge's `drop_need` reads it. Nothing else about the item changes: it is
+  /// not started, stopped or re-approved here.
+  Future<FactoryItem> dropNeed(String host, String id, String needID) =>
+      command(
+        host,
+        id,
+        _command({
+          'kind': 'drop_need',
+          'queue': {'itemId': needID},
+        }),
+      );
+
   /// Merges the reviewed pull request and completes the item.
   ///
   /// The reviewed identity is the item's own record of the pull request the

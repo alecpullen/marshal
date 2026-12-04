@@ -49,6 +49,8 @@ class WorkItemScreen extends StatefulWidget {
     this.onMergeAndComplete,
     this.onReopen,
     this.onStop,
+    this.onDropNeed,
+    this.onOpenItem,
     this.onOpenWorker,
     this.onProposeChange,
     this.pullActionsFor,
@@ -111,6 +113,15 @@ class WorkItemScreen extends StatefulWidget {
 
   /// Stops the work, after the confirmation the header's menu opens.
   final Future<void> Function()? onStop;
+
+  /// Drops one of the item's needs: what a failed need, a base the needs no
+  /// longer share, or a pull request the forge cannot move is answered with
+  /// (factory-queue decision 3).
+  final Future<void> Function(String needID)? onDropNeed;
+
+  /// Opens another work item's thread: what a need ("Builds on") and a merge
+  /// that waits for one ("Merge *need* first") do.
+  final void Function(String itemID)? onOpenItem;
 
   /// Opens a worker's own conversation (F6 plan 1, task 5).
   final void Function(WorkItemWorker worker)? onOpenWorker;
@@ -227,6 +238,12 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             onMergeAndComplete: widget.onMergeAndComplete,
             onReopen: widget.onReopen,
             onProposeChange: widget.onProposeChange,
+            onDropNeed: widget.onDropNeed,
+            // Stopping from an ask takes the same confirmation the header's
+            // menu does: it is destructive either way (§9).
+            onStop: widget.onStop == null
+                ? null
+                : () => _confirmStop(context),
           ),
         ],
         if (widget.pulls.isNotEmpty) ...[
@@ -292,7 +309,11 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   }
 
   Widget _tabContent(BuildContext context) => switch (_tab) {
-    0 => PlanTab(item: widget.item, onProposeChange: widget.onProposeChange),
+    0 => PlanTab(
+      item: widget.item,
+      onProposeChange: widget.onProposeChange,
+      onOpenItem: widget.onOpenItem,
+    ),
     1 => AgentsTab(item: widget.item, onOpen: widget.onOpenWorker),
     2 => ChecksTab(item: widget.item),
     3 =>
@@ -312,7 +333,9 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     _ => PullsTab(
       pulls: widget.pulls,
       now: _now,
+      item: widget.item,
       actionsFor: widget.pullActionsFor,
+      onOpenItem: widget.onOpenItem,
     ),
   };
 

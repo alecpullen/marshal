@@ -388,3 +388,42 @@ func TestFactoryPromptsSplitReportFieldsByRole(t *testing.T) {
 		}
 	}
 }
+
+// TestFactoryImplementerPromptPutsNarrationInTheReport pins where the
+// narration goes. A fresh implementer session on plan 22 wrote its narration as
+// markdown above a JSON block that held only operationId, outcome, summary,
+// question and reason, and the report was rejected for a missing narration:
+// the prompt named the fields but never said they form an object inside the
+// block.
+func TestFactoryImplementerPromptPutsNarrationInTheReport(t *testing.T) {
+	i := loopItem()
+	implement, err := BuildFactoryPrompt(i, *factoryNext(&i, "implement", "implementer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	continuation, err := BuildFactoryContinuationPrompt(i, FactoryEffect{ID: "op-1", Kind: "implement"}, FactoryDelegatedTurn{EffectID: "op-1", ContinuationID: "c-1"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, prompt := range map[string]string{"implement": implement, "continuation": continuation} {
+		for _, want := range []string{
+			"and narration.",
+			"JSON object inside that block, never prose outside it",
+			`"narration": {"issue":`,
+			`"approach"`, `"existingBehaviour"`, `"alternatives"`, `"tradeoffs"`,
+			`"choice"`, `"verification"`, `"limitations"`,
+			`"excerpts": [{"path":`, `"lang"`, `"code"`,
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("%s prompt does not say %q: %s", name, want, prompt)
+			}
+		}
+	}
+	// The shape the prompt shows is one the parser accepts.
+	start := strings.Index(implement, `"narration": `) + len(`"narration": `)
+	end := strings.Index(implement[start:], `}]}`) + start + len(`}]}`)
+	report := "```json\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"s\",\"narration\":" + implement[start:end] + "}\n```"
+	if _, err := ParseFactoryReport(report, "op-1", "implementer", "", ""); err != nil {
+		t.Fatalf("the prompt's own narration shape is rejected: %v\n%s", err, report)
+	}
+}

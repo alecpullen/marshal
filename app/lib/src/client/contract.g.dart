@@ -6556,6 +6556,46 @@ class FactoryEvent {
   }
 }
 
+/// FactorySubmissionRef is the submission a work item came from: the identity a
+/// client's call names, and the item's place in that call's list. It is what
+/// groups a feature's plans so a surface can show, order and approve them
+/// together, and Position — from 1 — is what that order is read from.
+///
+/// It is optional on the item: a draft created one at a time, and an item
+/// journalled before submissions existed, carries none.
+class FactorySubmissionRef {
+  const FactorySubmissionRef({
+    required this.id,
+    required this.title,
+    required this.position,
+    required this.size,
+  });
+
+  final String id;
+  final String title;
+  /// from 1
+  final int position;
+  final int size;
+
+  factory FactorySubmissionRef.fromJson(Map<String, dynamic> json) {
+    return FactorySubmissionRef(
+      id: json['id'] as String,
+      title: json['title'] as String,
+      position: (json['position'] as num).toInt(),
+      size: (json['size'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['title'] = title;
+    json['position'] = position;
+    json['size'] = size;
+    return json;
+  }
+}
+
 class FactoryItem {
   const FactoryItem({
     required this.id,
@@ -6586,6 +6626,7 @@ class FactoryItem {
     this.needs,
     this.notAlongside,
     this.backlogEntryID,
+    this.submission,
   });
 
   final String id;
@@ -6632,6 +6673,10 @@ class FactoryItem {
   final List<String>? needs;
   final List<String>? notAlongside;
   final String? backlogEntryID;
+  /// Submission names the submission this item was created by and its place
+  /// in it. It is optional, so an item created one at a time — and one
+  /// journalled before submissions existed — replays unchanged.
+  final FactorySubmissionRef? submission;
 
   factory FactoryItem.fromJson(Map<String, dynamic> json) {
     return FactoryItem(
@@ -6702,6 +6747,10 @@ class FactoryItem {
         (value) => value as String,
       ),
       backlogEntryID: json['backlogEntryId'] as String?,
+      submission: _objectOrNull(
+        json['submission'],
+        FactorySubmissionRef.fromJson,
+      ),
     );
   }
 
@@ -6762,6 +6811,9 @@ class FactoryItem {
     }
     if (backlogEntryID != null) {
       json['backlogEntryId'] = backlogEntryID;
+    }
+    if (submission != null) {
+      json['submission'] = submission!.toJson();
     }
     return json;
   }

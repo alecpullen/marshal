@@ -378,8 +378,9 @@ void main() {
       EmberApp(brightness: Brightness.light, home: shell),
     );
 
-    // Settings' sidebar is its ten sections in the design's order (F7
-    // decision 7), under the row that leaves the place.
+    // Settings' sidebar is its eleven sections in the design's order (F7
+    // decision 7, with Agents added by external-agents plan 2), under the row
+    // that leaves the place.
     final labels = [
       for (final row in tester.widgetList<NavRow>(
         find.descendant(
@@ -395,6 +396,7 @@ void main() {
       'Environments',
       'Connections',
       'Models and routing',
+      'Agents',
       'Secrets',
       'Network',
       'Usage and audit',

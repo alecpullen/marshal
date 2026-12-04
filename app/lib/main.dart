@@ -12,6 +12,7 @@ import 'src/client/preference_store.dart';
 import 'src/menu/desktop_stub.dart'
     if (dart.library.io) 'src/menu/desktop.dart';
 import 'src/model/access_model.dart';
+import 'src/model/agents_model.dart';
 import 'src/model/bots_model.dart';
 import 'src/model/clients_model.dart';
 import 'src/model/connections_model.dart';
@@ -69,6 +70,7 @@ import 'src/ui/library/plugins_tab.dart';
 import 'src/ui/library/placeholder.dart';
 import 'src/ui/library/skills_tab.dart';
 import 'src/ui/settings/access_section.dart';
+import 'src/ui/settings/agents_section.dart';
 import 'src/ui/settings/connections_section.dart';
 import 'src/ui/settings/environment_designer.dart';
 import 'src/ui/settings/environments_section.dart';
@@ -636,6 +638,16 @@ class _Sections {
     return null;
   }
 
+  /// Whether [host] is the daemon on this machine. A host this fleet does not
+  /// list reads as another machine's, which is what the sections' words
+  /// assume when they say where a person signs in.
+  bool _isLocal(String host) {
+    for (final known in hosts.hosts) {
+      if (known.name == host) return known.kind == HostKind.local;
+    }
+    return false;
+  }
+
   /// The project a section that is scoped to one starts at: [host]'s first, in
   /// the order the fleet lists them, and none where it lists none.
   String _projectFor(String host) {
@@ -752,6 +764,13 @@ class _Sections {
             ConnectionsSection(model: models.connections, state: state),
         SettingsSectionKind.models: (state) =>
             ModelsSection(model: models.models, state: state),
+        SettingsSectionKind.agents: (state) => AgentsSection(
+          model: models.agents,
+          state: state,
+          // A person signs in where the daemon runs, so the words name that
+          // machine: this one, or the host the section is open on.
+          machine: _isLocal(host) ? 'this machine' : host,
+        ),
         SettingsSectionKind.secrets: (state) =>
             SecretsSection(model: models.secrets, state: state),
         SettingsSectionKind.network: (state) =>
@@ -882,6 +901,7 @@ class _Settings {
        usage = UsageModel(client),
        notifications = NotificationsModel(client),
        access = AccessModel(client),
+       agents = AgentsModel(client),
        general = GeneralModel(
          preferences: preferences,
          keyboard: [for (final key in threadKeys) (key.key, key.description)],
@@ -897,6 +917,7 @@ class _Settings {
       usage,
       notifications,
       access,
+      agents,
       general,
     ]) {
       unawaited(model.load());
@@ -914,10 +935,11 @@ class _Settings {
   final UsageModel usage;
   final NotificationsModel notifications;
   final AccessModel access;
+  final AgentsModel agents;
   final GeneralModel general;
 
-  /// Disposes the ten models this set built, and nothing that is not its own:
-  /// the store, the preferences and the host registry are the window's.
+  /// Disposes the eleven models this set built, and nothing that is not its
+  /// own: the store, the preferences and the host registry are the window's.
   void dispose() {
     for (final model in <SectionModel<Object>>[
       hosts,
@@ -929,6 +951,7 @@ class _Settings {
       usage,
       notifications,
       access,
+      agents,
       general,
     ]) {
       model.dispose();

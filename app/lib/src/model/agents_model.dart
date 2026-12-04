@@ -232,7 +232,9 @@ class AgentTest {
   final String? error;
 
   @override
-  String toString() => 'AgentTest($name $version${error == null ? '' : ': $error'})';
+  String toString() => error == null
+      ? 'AgentTest($name $version)'
+      : 'AgentTest($name $version, failed)';
 }
 
 /// Settings' Agents section (docs/external-agents/design.md, plan 2 Task 9):
@@ -250,7 +252,11 @@ class AgentsModel extends SectionModel<AgentRow> {
   /// enforcement tests pump. A write on it says so rather than pretending.
   AgentsModel.fixture(List<AgentRow> rows)
     : _bridge = null,
-      _fixture = rows;
+      _fixture = rows {
+    // The rows are there before the first read, as every fixture section's
+    // are: a screen pumped with one draws its rows, not its empty state.
+    replaceItems(rows);
+  }
 
   /// What the section says when this daemon's marshal cannot run external
   /// agents at all (a 501): a build older than the feature, so nothing here

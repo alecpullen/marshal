@@ -97,8 +97,8 @@ value is never shown after it is written.
    streams; the side panel shows size, start times, the warm pool and what
    the gate can run. Importing a `devcontainer.json` starts a draft.
 7. **Settings sections**, in this order: Hosts, Environments, Connections,
-   Models and routing, Secrets, Network, Usage and audit, Notifications,
-   Access, General.
+   Models and routing, Agents, Secrets, Network, Usage and audit,
+   Notifications, Access, General.
    - Connections: forges with the credential's kind and what it permits,
      and model providers with health. An SSH-only forge credential says
      plainly that it can push but cannot open pull requests or read checks.
@@ -112,6 +112,13 @@ value is never shown after it is written.
      them. Tokens and keys go one way: nothing reads them back.
    - Models and routing: role to model, presets, budgets and what happens
      at the cap. A note states these save to the user's global config.
+   - Agents: the other coding agents Marshal can run, added by
+     `docs/external-agents/plans/2026-12-01-ea-2-studio-plan.md`'s task 10.
+     Its rows are the agents Marshal holds, the ones this machine was found
+     to have, and the projects allowed to start one. An agent's detail is its
+     label and command, the two mode menus a test fills, the variables it is
+     passed, its write-only keys and a test of it; a project's permission is
+     taken back in its detail. Nothing here reads a value back.
    - Secrets: references and where each is used; values write-only.
    - Network: hosts with rule, request count and last seen, filterable by
      environment and agent. A pending request (`/api/network/pending`)

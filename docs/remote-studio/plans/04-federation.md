@@ -22,9 +22,9 @@ Cover identical roots and IDs on two daemons, an alias pointing to a replacement
 
 ## Task 2: Make navigation and fleet reporting agree on scope
 
-- [ ] Change `nav_model.dart`, `place.dart`, `place_host.dart` and `shell.dart` under `app/lib/src` to carry the owning host/project key through project selection, new work and bookmarks. Group logically related repos only as a presentation option. If a legacy path matches twice, offer the two host-qualified choices before showing a writable surface.
-- [ ] In `app/lib/main.dart` and `overview_model.dart` read audit and usage for the selected set of hosts. Preserve source and timestamp, apply the per-host reporting window consistently, deduplicate per source, and label partial totals when any host cannot answer. Per-host settings and automation writes show an explicit selected destination. At 390px expose host selection and New work order on a populated Floor and preserve the owner on decision cards.
-- [ ] Extend `app/test/model/nav_model_test.dart`, `overview_model_test.dart`, `app/test/ui/shell_test.dart` and Floor tests. As fixtures, use two hosts with different spend but identical roots, and one offline source. Assert which client receives a mutation and inspect at 390 and 1440 pixels. Commit.
+- [x] Change `nav_model.dart`, `place.dart`, `place_host.dart` and `shell.dart` under `app/lib/src` to carry the owning host/project key through project selection, new work and bookmarks. Group logically related repos only as a presentation option. If a legacy path matches twice, offer the two host-qualified choices before showing a writable surface.
+- [x] In `app/lib/main.dart` and `overview_model.dart` read audit and usage for the selected set of hosts. Preserve source and timestamp, apply the per-host reporting window consistently, deduplicate per source, and label partial totals when any host cannot answer. Per-host settings and automation writes show an explicit selected destination. At 390px expose host selection and New work order on a populated Floor and preserve the owner on decision cards.
+- [x] Extend `app/test/model/nav_model_test.dart`, `overview_model_test.dart`, `app/test/ui/shell_test.dart` and Floor tests. As fixtures, use two hosts with different spend but identical roots, and one offline source. Assert which client receives a mutation and inspect at 390 and 1440 pixels. Commit.
 
 ## Task 3: Give each destination an idempotent assignment operation
 

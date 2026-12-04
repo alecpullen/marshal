@@ -66,10 +66,40 @@ class NavProject {
     required this.current,
     this.earlierThreads = const [],
     this.active = false,
+    this.host,
+    this.hosts = const [],
   });
 
   /// The project's id: its root, as both hosts and places name it.
   final String id;
+
+  /// The host that owns this project, when the row names one (remote-studio
+  /// F06).
+  ///
+  /// A row that groups one root across several hosts names none of them: which
+  /// host a selection means is then the person's choice, never the model's
+  /// guess. [hosts] is every host that lists it, so the caller can offer the
+  /// host-qualified choices before it opens a surface that writes.
+  final String? host;
+
+  /// Every host that lists the project at [id], in the fleet's order.
+  final List<String> hosts;
+
+  /// The host-qualified key a selection, a new-work dialog and a bookmark
+  /// carry: `host` and the project's root together (F06). Null for a row that
+  /// groups several hosts, whose selection is a choice between [hosts].
+  String? get key => host == null ? null : '$host/$id';
+
+  /// The project's board: host-qualified when the row names one, and the board
+  /// the fleet is asked about when it groups several.
+  Place get board => Place.project(host: host, id: id);
+
+  /// The project's conversation, host-qualified when the row names one.
+  Place get conversation => Place.conversation(host: host, id: id);
+
+  /// Whether the row names one repository's key: the host and the root, which
+  /// is what a write and a bookmark have to carry.
+  bool get qualified => host != null;
 
   /// What the row calls it: its directory's name.
   final String name;
@@ -193,11 +223,20 @@ bool isEarlier(ThreadRef thread, DateTime now) =>
 /// [factory] is the work items, when the app holds them: they appear under
 /// their project, and the agents that work them are left out of the agent rows
 /// (F6 decision 13).
+///
+/// [groupProjects] is presentation only (remote-studio F06): a row's identity
+/// is the host that owns it and the project's root, and grouping one root
+/// across hosts into a single row is the sidebar's choice about how to draw
+/// them. With it off — the default — one root listed by two daemons is two
+/// rows, each naming the host that owns it; with it on, they are one row that
+/// names every host and chooses none of them, so a selection is a choice the
+/// person makes.
 NavModel buildNavModel(
   Place place,
   FleetStore store, {
   int pullsReady = 0,
   FactoryStore? factory,
+  bool groupProjects = false,
 }) {
   final now = store.now;
   final inboxCount = store.inbox().length;
@@ -239,44 +278,48 @@ NavModel buildNavModel(
       NavPlace(kind: kind, label: _label(kind), active: place.kind == kind),
   ];
 
-  // A project live on two hosts is one row: the app is one fleet, and each
-  // thread carries the host it belongs to.
-  //
   // A factory worker is not an independent agent (F6 decision 13): every agent
   // that is a worker of any item, current or historical, is left out here and
   // reached through the item's thread instead.
   final workerIds = factory?.workerAgentIds ?? const <String>{};
   final byProject = <String, _ProjectBuilder>{};
+
+  /// The row [host]'s project [root] belongs in: its own when rows carry their
+  /// owner, and the root's when grouping draws several hosts as one.
+  _ProjectBuilder rowFor(String host, String root) => byProject.putIfAbsent(
+    groupProjects ? root : '$host\u0000$root',
+    () => _ProjectBuilder(root, host: groupProjects ? null : host),
+  );
+
   for (final host in store.hosts) {
+    final name = host.name;
     final items = [
-      for (final item
-          in factory?.items(host: host.name) ?? const <FactoryItem>[])
-        threadOfItem(host.name, item),
+      for (final item in factory?.items(host: name) ?? const <FactoryItem>[])
+        threadOfItem(name, item),
     ];
     final sessions = [
-      for (final hosted in store.sessions(host: host.name))
+      for (final hosted in store.sessions(host: name))
         threadOfSession(hosted.host, hosted.root, hosted.row),
     ];
     final threads = [
-      for (final agent in store.agents(host: host.name))
-        if (!workerIds.contains(agent.id)) threadFor(host.name, agent),
+      for (final agent in store.agents(host: name))
+        if (!workerIds.contains(agent.id)) threadFor(name, agent),
       ...items,
       ...sessions,
     ];
     final grouped = <String>{};
-    for (final project in store.projects(host: host.name)) {
+    for (final project in store.projects(host: name)) {
       grouped.add(project.root);
-      byProject
-          .putIfAbsent(project.root, () => _ProjectBuilder(project.root))
-          .add(threads.where((thread) => thread.project == project.root));
+      rowFor(
+        name,
+        project.root,
+      ).add(threads.where((thread) => thread.project == project.root), name);
     }
     // A work item or a session whose project the host has not listed still
     // belongs to it: a thread nothing shows is work nobody can find.
     for (final thread in [...items, ...sessions]) {
       if (grouped.contains(thread.project)) continue;
-      byProject
-          .putIfAbsent(thread.project, () => _ProjectBuilder(thread.project))
-          .add([thread]);
+      rowFor(name, thread.project).add([thread], name);
     }
   }
 
@@ -284,7 +327,11 @@ NavModel buildNavModel(
       [for (final builder in byProject.values) builder.build(place, now)]
         ..sort((a, b) {
           final byName = a.name.toLowerCase().compareTo(b.name.toLowerCase());
-          return byName != 0 ? byName : a.id.compareTo(b.id);
+          if (byName != 0) return byName;
+          // Two hosts listing one root are two rows when they are not grouped,
+          // so the host settles the order as the id does.
+          final byHost = (a.host ?? '').compareTo(b.host ?? '');
+          return byHost != 0 ? byHost : a.id.compareTo(b.id);
         });
 
   return NavModel(fixed: List.unmodifiable(fixed), projects: projects);
@@ -313,14 +360,24 @@ String _label(PlaceKind kind) => switch (kind) {
   PlaceKind.settings => 'Settings',
 };
 
-/// Gathers one project's threads from every host before it is sorted.
+/// Gathers one project's threads from every host it lives on before it is
+/// sorted.
+///
+/// [host] is the one host the row names, or null when the row groups one root
+/// across several hosts (remote-studio F06): grouping is presentation, so the
+/// hosts it merged are kept either way.
 class _ProjectBuilder {
-  _ProjectBuilder(this.root);
+  _ProjectBuilder(this.root, {this.host});
 
   final String root;
+  final String? host;
   final _threads = <ThreadRef>[];
+  final _hosts = <String>[];
 
-  void add(Iterable<ThreadRef> threads) => _threads.addAll(threads);
+  void add(Iterable<ThreadRef> threads, String host) {
+    if (!_hosts.contains(host)) _hosts.add(host);
+    _threads.addAll(threads);
+  }
 
   NavProject build(Place place, DateTime now) {
     final current = [
@@ -331,13 +388,21 @@ class _ProjectBuilder {
       for (final thread in _threads)
         if (isEarlier(thread, now)) thread,
     ]..sort(_mostRecentFirst);
-    final active = place.kind == PlaceKind.project && place.id == root;
+    // The project's own row is lit when the place names it — whichever host
+    // named it, because the place a person is looking at is the project they
+    // chose, not the daemon behind it.
+    final active =
+        place.kind == PlaceKind.project &&
+        place.id == root &&
+        (place.host == null || host == null || place.host == host);
     return NavProject(
       id: root,
       name: projectName(root),
       current: List.unmodifiable(current),
       earlierThreads: List.unmodifiable(earlier),
       active: active,
+      host: host,
+      hosts: List.unmodifiable(_hosts),
     );
   }
 

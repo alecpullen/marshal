@@ -53,6 +53,7 @@ import 'src/model/thread_ref.dart' as threads;
 import 'src/model/usage_model.dart';
 import 'src/model/watches_model.dart';
 import 'src/model/nav_model.dart' show projectName;
+import 'src/model/overview_model.dart' show readFleetAudit, readFleetUsage;
 import 'src/ui/automations/automations_place.dart';
 import 'src/ui/automations/bots_tab.dart';
 import 'src/ui/automations/placeholder.dart';
@@ -160,15 +161,17 @@ Future<void> main() async {
           pulls: pulls,
           factory: factory,
           read: hosts.discover,
-          // The Overview's activity feed: the newest audit events the first
-          // host that answers reports. A read that fails leaves the card
-          // empty without failing the page.
-          readAudit: () => hosts.hosts.first.client.audit(limit: 20),
-          // The spend rail's trend and split, and the projects table's
-          // column: the same usage ledger, read by project, by day and by
-          // role.
-          readUsage: ({String by = 'project'}) =>
-              hosts.hosts.first.client.usage(by: by),
+          // The Overview's activity feed and the spend figures, read from the
+          // selected set of hosts — the switcher's scope, or the whole fleet —
+          // one request per host over that host's own client, which a browser
+          // reaches through the daemon's forwarded `/api/hosts/<name>/…`
+          // route (remote-studio F06). Each figure keeps its source and the
+          // time it was read; two aliases that reach one daemon contribute
+          // once; a host that could not answer leaves the total labelled
+          // partial rather than silently smaller.
+          readAudit: (selected) => readFleetAudit(hosts, selected),
+          readUsage: (selected, {String by = 'project'}) =>
+              readFleetUsage(hosts, selected, by: by),
           // The place the page's own address names: an old hash route from the
           // Svelte Studio, or this build's own path (F8 decision 2). A
           // desktop has no page, so its window opens the Overview.

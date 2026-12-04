@@ -31,6 +31,7 @@ import 'package:marshal_app/src/ui/sections/unsaved_guard.dart';
 import 'package:marshal_app/src/ui/settings/settings_place.dart';
 import 'package:marshal_app/src/ui/shell/host_switcher.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
+import 'package:marshal_app/src/ui/new_work/project_composer.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/shell/sidebar.dart';
 
@@ -112,6 +113,19 @@ class _DeadTransport implements Transport {
   @override
   Stream<String> lines(Request request) =>
       throw StateError('the shell test does not open streams');
+}
+
+/// Lets the Studio's real round trips run: a pump advances the widget-side
+/// futures and the delay gives the in-process bridges their time. The fleet
+/// store follows a live stream and a clock, so nothing ever settles on its own.
+Future<void> settle(WidgetTester tester) async {
+  for (var i = 0; i < 8; i++) {
+    await tester.pump();
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 30)),
+    );
+  }
+  await tester.pump();
 }
 
 /// The session thread's place, pumped through the Studio: the only widget that
@@ -1141,6 +1155,100 @@ void main() {
 
     expect(find.text('Start a new agent'), findsOneWidget);
   });
+
+  testWidgets(
+    'a project on two hosts offers both choices, and the chosen host gets the write',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final started = await tester.runAsync(
+        () => ModelFixture.start([
+          FixtureHost(
+            name: 'local',
+            projects: [project('/srv/alpha')],
+            agents: [agent(id: 'a-1', project: '/srv/alpha')],
+          ),
+          FixtureHost(
+            name: 'studio',
+            kind: HostKind.server,
+            projects: [project('/srv/alpha')],
+            agents: [agent(id: 's-1', project: '/srv/alpha')],
+          ),
+        ], now: DateTime.utc(2026, 11, 17, 12)),
+      );
+      final fixture = started!;
+      for (final bridge in fixture.bridges.values) {
+        bridge
+          ..reply(
+            'GET',
+            '/api/prompts/recent',
+            const FakeReply(200, body: '{"prompts":[]}'),
+          )
+          ..reply('GET', '/api/recipes', const FakeReply(200, body: '[]'))
+          ..reply(
+            'POST',
+            '/api/agents',
+            const FakeReply(200, body: '{"agentId":"a-2"}'),
+          );
+      }
+      await tester.runAsync(() => fixture.refresh());
+      final inboxModel = inbox.InboxModel(
+        fixture.store,
+        client: fixture.clientFor,
+      );
+      addTearDown(inboxModel.dispose);
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: Studio(
+            store: fixture.store,
+            inbox: inboxModel,
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project(root),
+              fixture.clientFor(host),
+              host: host,
+            ),
+            initialPlace: const Place.conversation(id: '/srv/alpha'),
+          ),
+        ),
+      );
+      await settle(tester);
+
+      // Both daemons list one root, so the link — which names no host — offers
+      // the two host-qualified choices, and no composer (which writes) is drawn
+      // before the person chooses (remote-studio F06).
+      expect(find.text('alpha on local'), findsOneWidget);
+      expect(find.text('alpha on studio'), findsOneWidget);
+      expect(find.byType(ProjectComposer), findsNothing);
+
+      await tester.tap(find.text('alpha on studio'));
+      await tester.pump(const Duration(milliseconds: 400));
+      await settle(tester);
+
+      // The composer it opens is the studio daemon's: the write it makes lands
+      // on that host's client and nowhere else.
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(ProjectComposer),
+          matching: find.byType(EditableText),
+        ),
+        'Fix the login redirect',
+      );
+      await tester.pump();
+      await tester.tap(find.text('Send'));
+      await settle(tester);
+
+      List<String> writes(String host) => [
+        for (final request in fixture.bridges[host]!.requests)
+          if (request.method == 'POST') request.uri,
+      ];
+      expect(writes('studio'), contains('/api/agents'));
+      expect(writes('local'), isEmpty);
+    },
+  );
 
   group('the fleet state (§7)', () {
     HostView host(String name, HostReach reach) => HostView(

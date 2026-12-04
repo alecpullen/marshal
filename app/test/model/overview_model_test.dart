@@ -418,7 +418,15 @@ void main() {
           detail: 'event $i',
         ),
     ];
-    final overview = buildOverview(fixture.store, inbox, audit: audit);
+    final overview = buildOverview(
+      fixture.store,
+      inbox,
+      audit: FleetAudit(
+        readings: [
+          HostReading(host: 'local', at: now, value: audit),
+        ],
+      ),
+    );
 
     expect(overview.activity, hasLength(overviewActivity));
     expect(
@@ -467,6 +475,128 @@ void main() {
     expect(overview.moreInProgress, 2);
   });
 
+  test(
+    'two hosts at one root keep their spend, and an offline one is partial',
+    () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/srv/alpha')],
+          agents: [agent(id: 'a-1', project: '/srv/alpha')],
+          budget: report(spent: 2),
+        ),
+        FixtureHost(
+          name: 'studio',
+          projects: [project('/srv/alpha')],
+          agents: [agent(id: 's-1', project: '/srv/alpha')],
+          budget: report(spent: 4),
+        ),
+        // A host the fleet lists that answered none of the reads.
+        const FixtureHost(name: 'build-box'),
+      ], now: now);
+      await fixture.refresh();
+      final inbox = InboxModel(fixture.store, client: fixture.clientFor);
+      addTearDown(inbox.dispose);
+
+      UsageReport usage(String host, double cost) => UsageReport(
+        range: fleetUsageWindow,
+        totals: UsageTotals(
+          costUSD: cost,
+          promptTokens: 100,
+          completionTokens: 50,
+          agentHours: 0.1,
+          pRsShipped: 0,
+        ),
+        series: [UsagePoint(key: '/srv/alpha', costUSD: cost, tokens: 150)],
+      );
+
+      // Two daemons list one root and spent different amounts; a third alias
+      // of the studio daemon answered too, so it must not be counted twice;
+      // and build-box could not answer at all.
+      final byProject = FleetUsage(
+        by: 'project',
+        readings: [
+          HostReading(
+            host: 'local',
+            instanceId: 'i-local',
+            at: now,
+            value: usage('local', 1.50),
+          ),
+          HostReading(
+            host: 'studio',
+            instanceId: 'i-studio',
+            at: now,
+            value: usage('studio', 4.25),
+          ),
+          HostReading(
+            host: 'studio-alias',
+            instanceId: 'i-studio',
+            at: now,
+            value: usage('studio-alias', 4.25),
+          ),
+          HostReading(
+            host: 'build-box',
+            at: now,
+            failure: 'connection refused',
+          ),
+        ],
+      );
+      final byDay = FleetUsage(
+        by: 'day',
+        readings: [
+          HostReading(
+            host: 'local',
+            at: now,
+            value: const UsageReport(
+              range: fleetUsageWindow,
+              totals: UsageTotals(
+                costUSD: 1.5,
+                promptTokens: 0,
+                completionTokens: 0,
+                agentHours: 0,
+                pRsShipped: 0,
+              ),
+              series: [UsagePoint(key: '2026-11-17', costUSD: 1.5, tokens: 0)],
+            ),
+          ),
+          HostReading(host: 'studio', at: now, failure: 'timed out'),
+        ],
+      );
+
+      final overview = buildOverview(
+        fixture.store,
+        inbox,
+        usageByProject: byProject,
+        usageByDay: byDay,
+      );
+
+      // The rows stay the daemon's: one root, two hosts, two spends.
+      final rows = overview.projects
+          .where((row) => row.id == '/srv/alpha')
+          .toList();
+      expect([for (final row in rows) row.host], ['local', 'studio']);
+      expect([for (final row in rows) row.spendUSD], [1.50, 4.25]);
+
+      // Two aliases of one daemon count once in the summed series.
+      expect(
+        byProject.series.single.costUSD,
+        closeTo(5.75, 1e-9),
+        reason: 'the studio alias reaches the same daemon and adds nothing',
+      );
+      expect(byProject.sources, hasLength(3));
+
+      // One host could not answer, so the fleet total is partial and names it
+      // — a total never reads as complete when a source is missing (F06).
+      expect(overview.partial, isTrue);
+      expect(overview.missing, ['build-box', 'studio']);
+      expect(overview.spend?.partial, isTrue);
+      expect(overview.spend?.missing, ['build-box']);
+      // Every figure keeps the time it was read.
+      expect(overview.readAt, now);
+      expect(byProject.readAt, now);
+    },
+  );
+
   test('the project\'s spend comes from its usage point', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(
@@ -485,17 +615,30 @@ void main() {
     final overview = buildOverview(
       fixture.store,
       inbox,
-      usageByProject: const UsageReport(
-        range: '7d',
-        totals: UsageTotals(
-          costUSD: 5.92,
-          promptTokens: 1200,
-          completionTokens: 800,
-          agentHours: 0.4,
-          pRsShipped: 0,
-        ),
-        series: [
-          UsagePoint(key: '/home/u/marshal', costUSD: 5.92, tokens: 2000),
+      usageByProject: FleetUsage(
+        by: 'project',
+        readings: [
+          HostReading(
+            host: 'local',
+            at: now,
+            value: const UsageReport(
+              range: '7d',
+              totals: UsageTotals(
+                costUSD: 5.92,
+                promptTokens: 1200,
+                completionTokens: 800,
+                agentHours: 0.4,
+                pRsShipped: 0,
+              ),
+              series: [
+                UsagePoint(
+                  key: '/home/u/marshal',
+                  costUSD: 5.92,
+                  tokens: 2000,
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );

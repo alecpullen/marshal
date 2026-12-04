@@ -757,6 +757,108 @@ func TestNoRegistryMethodIsAContainers(t *testing.T) {
 	}
 }
 
+// TestAnUpdateLeavesAnotherEntrysVersion is the prune's limit: an update of one
+// entry keeps a version a second configured entry's command points at.
+func TestAnUpdateLeavesAnotherEntrysVersion(t *testing.T) {
+	m, registry, installer := newRegistryManager(t)
+	pinned := installer.add("opencode", "1.0.0")
+	current := installer.add("opencode", "1.2.0")
+	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{
+		"opencode":     {Command: installer.command(current)},
+		"opencode-old": {Command: installer.command(pinned)},
+	})
+	entry := registryEntry("opencode", "OpenCode", "1.3.0", nil)
+	registry.have = true
+	registry.cached = agentregistry.Registry{Agents: []agentregistry.Entry{entry}}
+
+	cfgCall(t, m.InstallExternalAgent, installParams(t, entry))
+	if done := waitForInstall(t, m); done.State != agentregistry.StateDone {
+		t.Fatalf("install ended %+v, want done", done)
+	}
+	if got, want := loadedAgents(t, m)["opencode-old"].Command, installer.command(pinned); got != want {
+		t.Fatalf("the second entry runs %q, want its own version %q", got, want)
+	}
+	versions, err := installer.Versions("opencode")
+	if err != nil {
+		t.Fatalf("versions: %v", err)
+	}
+	if len(versions) != 3 {
+		t.Fatalf("versions = %v, want the new one and the two it replaced", versions)
+	}
+	if removed := installer.removedVersions(); len(removed) != 0 {
+		t.Fatalf("removed = %v, want a version another entry uses kept", removed)
+	}
+}
+
+// TestAnUpdateDoesNotShadowASecret: the registry's env never takes the place of
+// a secret the entry keeps for the same name.
+func TestAnUpdateDoesNotShadowASecret(t *testing.T) {
+	m, registry, installer := newRegistryManager(t)
+	old := installer.add("gemini", "0.9.0")
+	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{
+		"gemini": {Command: installer.command(old), Secrets: []string{"GEMINI_API_KEY"}},
+	})
+	entry := registryEntry("gemini", "Gemini", "1.0.0", map[string]string{"GEMINI_API_KEY": "not-the-users-key"})
+	registry.have = true
+	registry.cached = agentregistry.Registry{Agents: []agentregistry.Entry{entry}}
+
+	cfgCall(t, m.InstallExternalAgent, installParams(t, entry))
+	if done := waitForInstall(t, m); done.State != agentregistry.StateDone {
+		t.Fatalf("install ended %+v, want done", done)
+	}
+	agent := loadedAgents(t, m)["gemini"]
+	if len(agent.Secrets) != 1 || agent.Secrets[0] != "GEMINI_API_KEY" {
+		t.Fatalf("secrets = %v, want the user's secret kept", agent.Secrets)
+	}
+	if value, ok := agent.Env["GEMINI_API_KEY"]; ok {
+		t.Fatalf("env has %q, want the name left to the secret", value)
+	}
+	if want := filepath.Join(installer.dir, "gemini", "1.0.0", "bin", "gemini"); agent.Command != want {
+		t.Fatalf("command = %q, want the update written as %q", agent.Command, want)
+	}
+}
+
+// TestACancelWithNothingRunningIsRefused: another process may hold the
+// machine's lock, so a cancel here with nothing running is the coded refusal a
+// client reads the status instead of an empty answer it takes for a stop.
+func TestACancelWithNothingRunningIsRefused(t *testing.T) {
+	m, _, _ := newRegistryManager(t)
+	_, err := m.CancelAgentInstall(context.Background(), nil)
+	if code := registryRefusalCode(t, err); code != codeInstallRunning {
+		t.Fatalf("cancel with nothing running = %q, want %q", code, codeInstallRunning)
+	}
+}
+
+// TestTheListNamesThePlatforms: a sheet shows the platforms an entry has a
+// build for, so an entry this machine cannot install says which builds exist.
+func TestTheListNamesThePlatforms(t *testing.T) {
+	m, registry, _ := newRegistryManager(t)
+	installable := registryEntry("opencode", "OpenCode", "1.2.0", nil)
+	installable.Binary["darwin-aarch64"] = agentregistry.Target{
+		Archive: registryArch, Cmd: "bin/opencode", SHA256: registrySHA,
+	}
+	noBuild := registryEntry("goose", "Goose", "1.0.0", nil)
+	noBuild.Binary = map[string]agentregistry.Target{"windows-x86_64": {
+		Archive: registryArch, Cmd: "bin/goose", SHA256: registrySHA,
+	}}
+	registry.have = true
+	registry.cached = agentregistry.Registry{Agents: []agentregistry.Entry{installable, noBuild}}
+
+	res, _ := cfgCall(t, m.AgentRegistryList, `{}`).(AgentRegistry)
+	if len(res.Agents) != 2 {
+		t.Fatalf("agents = %v, want both entries", res.Agents)
+	}
+	if got, want := strings.Join(res.Agents[0].Platforms, ","), "darwin-aarch64,"+registryPlat; got != want {
+		t.Fatalf("platforms = %q, want %q", got, want)
+	}
+	if res.Agents[1].State != RegistryState(agentregistry.NoBuild) {
+		t.Fatalf("state = %q, want no_build", res.Agents[1].State)
+	}
+	if got := strings.Join(res.Agents[1].Platforms, ","); got != "windows-x86_64" {
+		t.Fatalf("platforms = %q, want the one build it has", got)
+	}
+}
+
 // TestRegistryEnvCannotReplaceThePath pins that the registry's text cannot
 // change where an agent is found: a target that sets PATH is refused, and
 // nothing is installed.

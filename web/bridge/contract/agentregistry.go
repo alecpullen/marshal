@@ -26,6 +26,7 @@ type RegistryAgent struct {
 	Repository  string        `json:"repository,omitempty"`
 	License     string        `json:"license,omitempty"`
 	LicenseURL  string        `json:"licenseUrl,omitempty"`
+	Platforms   []string      `json:"platforms,omitempty"` // the builds it has
 	State       RegistryState `json:"state"`
 	Archive     string        `json:"archive,omitempty"`
 	SHA256      string        `json:"sha256,omitempty"`

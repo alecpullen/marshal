@@ -64,6 +64,7 @@ type RegistryAgent struct {
 	Repository  string        `json:"repository,omitempty"`
 	License     string        `json:"license,omitempty"`
 	LicenseURL  string        `json:"licenseUrl,omitempty"`
+	Platforms   []string      `json:"platforms,omitempty"` // the builds it has
 	State       RegistryState `json:"state"`
 	Archive     string        `json:"archive,omitempty"`
 	SHA256      string        `json:"sha256,omitempty"`
@@ -205,8 +206,9 @@ func (m *ConfigManager) registryAgent(cfg config.Config, entry agentregistry.Ent
 		ID: entry.ID, Name: entry.Name, Version: entry.Version,
 		Description: entry.Description, Authors: entry.Authors,
 		Repository: entry.Repository, License: entry.License, LicenseURL: entry.LicenseURL,
-		State:   RegistryState(availability),
-		Archive: target.Archive, SHA256: target.SHA256,
+		Platforms: binaryPlatforms(entry),
+		State:     RegistryState(availability),
+		Archive:   target.Archive, SHA256: target.SHA256,
 	}
 	if availability == agentregistry.ByHand {
 		agent.Command = agentregistry.ByHandCommand(entry)
@@ -435,7 +437,17 @@ func (m *ConfigManager) committed(rec agentregistry.Record, root string, entry a
 		for variable, value := range agent.Env {
 			env[variable] = value
 		}
+		// A name the entry keeps a secret for is the user's: the registry's
+		// literal must not take its place, and a name set twice is a config
+		// Marshal refuses rather than one it silently resolves.
+		secrets := make(map[string]bool, len(agent.Secrets))
+		for _, variable := range agent.Secrets {
+			secrets[variable] = true
+		}
 		for variable, value := range target.Env {
+			if secrets[variable] {
+				continue
+			}
 			env[variable] = value
 		}
 		if len(env) == 0 {
@@ -465,13 +477,31 @@ func (m *ConfigManager) committed(rec agentregistry.Record, root string, entry a
 		return "", fmt.Errorf("save external agents: %w", err)
 	}
 	m.reportWrite()
-	if updating {
+	// Pruning is only safe when no other entry's command is in a version it
+	// would remove: two entries may share one install, and an older version a
+	// second entry is pinned to is not this update's to delete.
+	if updating && m.pruneLeavesOthers(next, rec.ID, rec.Version) {
 		if err := m.installer.Prune(rec.ID, rec.Version); err != nil {
 			slog.Warn("acp: an installed agent's older versions were not pruned",
 				"id", rec.ID, "version", rec.Version, "error", err)
 		}
 	}
 	return name, nil
+}
+
+// pruneLeavesOthers reports whether an update may prune id: it may when no
+// configured entry's command is in another version of the same agent. Which
+// versions a prune keeps is the installer's own rule, so a second entry on
+// this id means nothing is pruned rather than a guess at what would survive.
+func (m *ConfigManager) pruneLeavesOthers(agents map[string]config.ExternalAgentConfig, id, keep string) bool {
+	for _, agent := range agents {
+		rec, _, ok := m.installer.Installed(agent.Command)
+		if !ok || rec.ID != id || rec.Version == keep {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // AgentInstallStatus handles config/agent_install: the running install, or the
@@ -487,11 +517,18 @@ func (m *ConfigManager) AgentInstallStatus(ctx context.Context, params json.RawM
 
 // CancelAgentInstall handles config/cancel_agent_install: the running install
 // ends where it is, reporting cancelled, and its download is deleted.
+//
+// With nothing running here there is nothing to cancel — the lock another
+// process holds is the machine's, not this one's — and that is the coded
+// refusal, so a client reads the status instead of taking an empty answer as
+// a stop that happened.
 func (m *ConfigManager) CancelAgentInstall(ctx context.Context, params json.RawMessage) (any, error) {
 	if err := decodeParams(params, &struct{}{}, "config/cancel_agent_install"); err != nil {
 		return nil, invalidParamsError("%v", err)
 	}
-	m.installs.stop()
+	if !m.installs.stop() {
+		return nil, installRunning()
+	}
 	return map[string]any{}, nil
 }
 
@@ -681,6 +718,21 @@ func copyEnv(env map[string]string) map[string]string {
 	return out
 }
 
+// binaryPlatforms is the platforms an entry publishes a build for, sorted. A
+// sheet shows them for an entry this machine has no build of, so "none for
+// your machine" is not the same question as "none at all".
+func binaryPlatforms(entry agentregistry.Entry) []string {
+	if len(entry.Binary) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(entry.Binary))
+	for name := range entry.Binary {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // catalogForRegistryID answers the catalog entry that is a registry entry, if
 // one is: an installed agent takes its modes from what Marshal already knows
 // about it.
@@ -839,12 +891,15 @@ func (s *agentInstalls) terminal() error {
 	return s.err
 }
 
-// stop ends the running install, if there is one.
-func (s *agentInstalls) stop() {
+// stop ends the running install, and reports whether there was one here to
+// end: another process's install holds the machine's lock, not this one's.
+func (s *agentInstalls) stop() bool {
 	s.mu.Lock()
 	cancel := s.cancel
 	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if cancel == nil {
+		return false
 	}
+	cancel()
+	return true
 }

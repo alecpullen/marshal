@@ -951,9 +951,10 @@ func TestACrossSiteFetchIsRefused(t *testing.T) {
 	}
 }
 
-// TestAnInstallIsAudited: an install records the entry, its version and the
-// start of the checksum that was confirmed — and not the whole checksum, and
-// not where the file came from.
+// TestAnInstallIsAudited: an install is audited when the status route first
+// sees it done — the entry, its version and the start of the checksum that was
+// confirmed — and not when the child merely accepted it. The audit carries no
+// whole checksum and no archive address.
 func TestAnInstallIsAudited(t *testing.T) {
 	s, f, agent := libraryServer(t)
 	sum := strings.Repeat("ab", 32)
@@ -967,13 +968,37 @@ func TestAnInstallIsAudited(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("install: %d %s", rec.Code, rec.Body.String())
 	}
+	if e := findEvent(auditTail(t, f), AuditExternalAgentInstalled); e != nil {
+		t.Fatalf("an install still running was audited: %+v", e)
+	}
+
+	// The status route is what sees it done, and the audit is written then.
+	agent.results["config/agent_install"] = map[string]any{
+		"id": "goose", "version": "1.2.3", "state": "done",
+		"received": 4096, "total": 4096, "agent": "goose",
+	}
+	rec = doReq(t, s, http.MethodGet, "/api/external-agents/registry/install", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("install status: %d %s", rec.Code, rec.Body.String())
+	}
 	events := auditTail(t, f)
 	e := findEvent(events, AuditExternalAgentInstalled)
 	if e == nil {
-		t.Fatal("the install was not audited")
+		t.Fatal("the finished install was not audited")
 	}
 	if want := "goose 1.2.3 " + sum[:12]; e.Detail != want {
 		t.Fatalf("install audit = %q, want %q", e.Detail, want)
+	}
+	// It is audited once, not on every later read of the status.
+	doReq(t, s, http.MethodGet, "/api/external-agents/registry/install", nil, nil)
+	audits := 0
+	for _, event := range auditTail(t, f) {
+		if event.Event == AuditExternalAgentInstalled {
+			audits++
+		}
+	}
+	if audits != 1 {
+		t.Fatalf("the install was audited %d times, want once", audits)
 	}
 
 	rec = doReq(t, s, http.MethodPost, "/api/external-agents/registry/rollback",
@@ -997,5 +1022,41 @@ func TestAnInstallIsAudited(t *testing.T) {
 		if strings.Contains(string(raw), forbidden) {
 			t.Fatalf("%q reached the audit log: %s", forbidden, raw)
 		}
+	}
+}
+
+// TestAFailedInstallIsNotAudited: an install that fails, or is cancelled, never
+// becomes the installed agent the audit names — and a later done report for the
+// same entry is not it either, because the record went with the failure.
+func TestAFailedInstallIsNotAudited(t *testing.T) {
+	s, f, agent := libraryServer(t)
+	agent.results["config/install_external_agent"] = map[string]any{
+		"id": "goose", "version": "1.2.3", "state": "downloading",
+		"received": 1024, "total": 4096,
+	}
+	agent.results["config/agent_install"] = map[string]any{
+		"id": "goose", "version": "1.2.3", "state": "failed",
+		"received": 1024, "total": 4096, "error": "the download was cut off",
+	}
+
+	rec := doReq(t, s, http.MethodPost, "/api/external-agents/registry/install", installBody(), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("install: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, s, http.MethodGet, "/api/external-agents/registry/install", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("install status: %d %s", rec.Code, rec.Body.String())
+	}
+	if e := findEvent(auditTail(t, f), AuditExternalAgentInstalled); e != nil {
+		t.Fatalf("a failed install was audited as installed: %+v", e)
+	}
+
+	agent.results["config/agent_install"] = map[string]any{
+		"id": "goose", "version": "1.2.3", "state": "done",
+		"received": 4096, "total": 4096, "agent": "goose",
+	}
+	doReq(t, s, http.MethodGet, "/api/external-agents/registry/install", nil, nil)
+	if e := findEvent(auditTail(t, f), AuditExternalAgentInstalled); e != nil {
+		t.Fatalf("the failed install's record survived and was audited: %+v", e)
 	}
 }

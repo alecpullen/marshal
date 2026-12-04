@@ -230,5 +230,125 @@ void main() {
       expect(memory.threadFor('local', '/home/u/alpha'), isNull);
       expect(memory.threadFor('local', '/home/u/beta'), isNull);
     });
+
+    group('the daemon’s own record of where the operator was', () {
+      /// One daemon's recent places, as the operator's devices write them.
+      ({
+        List<SharedPlace> places,
+        SharedPlaces routes,
+      })
+      daemon() {
+        final places = <SharedPlace>[];
+        return (
+          places: places,
+          routes: SharedPlaces(
+            read: () async => List.of(places),
+            remember: (place) async => places
+              ..removeWhere((p) => p.host == place.host && p.id == place.id)
+              ..add(place),
+          ),
+        );
+      }
+
+      test('a fresh device continues where the other one was', () async {
+        final store = <String, String>{};
+        final shared = daemon();
+        final laptop = ProjectMemory(
+          read: (key) => store[key],
+          save: (key, value) => store[key] = value,
+          shared: shared.routes,
+        );
+        laptop.rememberProject('central', '/home/u/marshal');
+        laptop.rememberThread('central', '/home/u/marshal', 'a-7');
+        await laptop.rememberDestination(
+          host: 'central',
+          project: '/home/u/marshal',
+          thread: 'a-7',
+          title: 'Clean up the fixtures',
+        );
+        expect(shared.places, hasLength(1));
+
+        // A phone that has never opened this Studio reads the daemon's answer
+        // rather than its own empty preferences.
+        final phone = ProjectMemory(shared: shared.routes);
+        final continueTo = await phone.continueTo();
+        expect(continueTo!.id, 'a-7');
+        expect(continueTo.host, 'central');
+        expect(continueTo.project, '/home/u/marshal');
+        expect(continueTo.title, 'Clean up the fixtures');
+      });
+
+      test('Continue offers the most recent place, not the first written',
+          () async {
+        final shared = daemon();
+        final memory = ProjectMemory(shared: shared.routes);
+        shared.places.addAll([
+          SharedPlace(
+            host: 'central',
+            kind: 'session',
+            id: 'older',
+            at: DateTime.utc(2026, 12, 4, 8),
+          ),
+          SharedPlace(
+            host: 'central',
+            kind: 'session',
+            id: 'newer',
+            at: DateTime.utc(2026, 12, 4, 11),
+          ),
+        ]);
+
+        expect((await memory.continueTo())!.id, 'newer');
+      });
+
+      test('a local last place is imported only when the daemon holds none',
+          () async {
+        final store = <String, String>{};
+        final shared = daemon();
+        final memory = ProjectMemory(
+          read: (key) => store[key],
+          save: (key, value) => store[key] = value,
+          shared: shared.routes,
+        );
+        memory.rememberProject('laptop', '/home/u/alpha');
+        memory.rememberThread('laptop', '/home/u/alpha', 'a-2');
+
+        // Nothing shared yet: this device's own last place is the import.
+        expect(await memory.importLastPlace(), isTrue);
+        expect(shared.places.single.id, 'a-2');
+        expect(shared.places.single.host, 'laptop');
+
+        // A daemon that already holds a place is not overwritten by a stale
+        // local value: the shared record wins.
+        shared.places
+          ..clear()
+          ..add(const SharedPlace(
+            host: 'central',
+            kind: 'session',
+            id: 'newer-than-this-device',
+            at: null,
+          ));
+        expect(await memory.importLastPlace(), isFalse);
+        expect(shared.places.single.id, 'newer-than-this-device');
+      });
+
+      test('a daemon that cannot answer offers no Continue and throws nothing',
+          () async {
+        final memory = ProjectMemory(
+          shared: SharedPlaces(
+            read: () async => throw StateError('unreachable'),
+            remember: (place) async => throw StateError('unreachable'),
+          ),
+        );
+        expect(await memory.continueTo(), isNull);
+        expect(await memory.importLastPlace(), isFalse);
+        // Recording a destination is best-effort: the local memory above still
+        // answers the reload.
+        await memory.rememberDestination(
+          host: 'central',
+          project: '/home/u/alpha',
+          thread: 'a-1',
+        );
+      });
+    });
   });
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
@@ -338,6 +340,7 @@ class InboxModel extends ChangeNotifier {
     required this.client,
     this.factory,
     this.onAnswered,
+    this.dismissForOperator,
   }) {
     _store.addListener(_rebuild);
     factory?.addListener(_rebuild);
@@ -369,10 +372,23 @@ class InboxModel extends ChangeNotifier {
   final _blocks = <String, List<NetPending>>{};
 
   /// The pull request asks this app closed, by host, pull and the ask's own
-  /// time. The bridge has no dismissal route (F5 plan 1), so a dismissal is
-  /// the app's: the ask stays gone until the bridge reports a new one, which
-  /// carries a new time.
+  /// time. The bridge has no dismissal route of its own (F5 plan 1), so a
+  /// dismissal is the Studio's: the ask stays gone until the bridge reports a
+  /// new one, which carries a new time.
+  ///
+  /// Since plan 3 task 2 it is also the *operator's*, when the daemon keeps an
+  /// operator record: a dismissal made on a phone is adopted here on the
+  /// laptop, and a locally made one is posted there. The key names one
+  /// occurrence — the host, the pull request and the time the ask was written
+  /// at — so a later ask about the same pull request is a different key and
+  /// stays visible.
   final _dismissals = <String>{};
+
+  /// Records one occurrence's dismissal on the daemon, so it follows the
+  /// operator to every device (plan 3 task 2). Null keeps dismissals on this
+  /// device alone, which is what a daemon without an operator store does.
+  final Future<void> Function(String occurrence, {required bool dismissed})?
+  dismissForOperator;
   List<Ask> _asks = const [];
 
   /// Every ask, oldest first.
@@ -438,8 +454,19 @@ class InboxModel extends ChangeNotifier {
           return;
         case AskActionKind.dismiss:
           final pull = ask.pull!;
-          _dismissals.add(_pullKey(ask.host, pull));
+          final occurrence = _pullKey(ask.host, pull);
+          _dismissals.add(occurrence);
           _rebuild();
+          // The dismissal follows the operator: it is recorded on the daemon
+          // too, so the ask is already gone when another device opens. The
+          // local dismissal stands either way — a failed write leaves this
+          // screen as it was rather than bringing the card back — so the write
+          // is awaited for its own sake, not to decide what the card shows.
+          try {
+            await _recordDismissal(ask.host, occurrence);
+          } catch (_) {
+            // Unreachable is not undone: the card stays closed here.
+          }
           return;
         case AskActionKind.retry:
           break;
@@ -636,6 +663,68 @@ class InboxModel extends ChangeNotifier {
   }
 
   String _key(Ask ask) => '${ask.host}|${ask.id}';
+
+  /// Records one occurrence's dismissal on the daemon that reported the ask.
+  ///
+  /// An injected recorder wins, which is what a test drives; otherwise the
+  /// host's own client is used, so dismissing a pull request on one device is
+  /// what makes it gone on the next. The request ID is minted here because a
+  /// dismissal is one operation: a retry of the same card re-uses the key's
+  /// revision rather than adding a second dismissal.
+  Future<void> _recordDismissal(String host, String occurrence) async {
+    final record = dismissForOperator;
+    if (record != null) {
+      await record(occurrence, dismissed: true);
+      return;
+    }
+    await client(host).dismissOperatorAsk(
+      OperatorDismissalSaveRequest(
+        daemon: '',
+        occurrence: occurrence,
+        requestID: 'dismiss-${occurrence.hashCode}-${_dismissSeq++}',
+        expectedRevision: 0,
+        dismissed: true,
+      ),
+    );
+  }
+
+  int _dismissSeq = 0;
+
+  /// Adopts the dismissals the daemon already holds for this operator, which is
+  /// what a device that has never dismissed anything reads on open.
+  ///
+  /// A dismissal the operator made on another device therefore hides the same
+  /// ask here, while a *later* ask about the same pull request carries a new
+  /// occurrence and stays visible — the dismissal follows the person without
+  /// silencing what came after it.
+  void adoptDismissals(Iterable<String> occurrences) {
+    var changed = false;
+    for (final occurrence in occurrences) {
+      if (occurrence.isEmpty) continue;
+      if (_dismissals.add(occurrence)) changed = true;
+    }
+    if (changed) _rebuild();
+  }
+
+  /// Reads each host's operator state once and adopts the dismissals it holds.
+  ///
+  /// It is the open-time read a screen makes when the Studio starts, and it is
+  /// best-effort: a host that cannot answer contributes nothing rather than
+  /// emptying what this device already knows.
+  Future<void> adoptSharedDismissals() async {
+    for (final host in _store.hosts) {
+      try {
+        final state = await client(host.name).operatorState('');
+        if (_disposed) return;
+        adoptDismissals([
+          for (final dismissal in state.dismissals)
+            if (dismissal.dismissed != false) dismissal.occurrence,
+        ]);
+      } catch (_) {
+        // Unreachable is not empty: this device keeps what it already knows.
+      }
+    }
+  }
 
   void _reflow() {
     _asks = List.unmodifiable([for (final ask in _asks) _withOverlay(ask)]);

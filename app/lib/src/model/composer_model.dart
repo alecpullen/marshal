@@ -77,24 +77,39 @@ class ComposerModel extends ChangeNotifier {
     String sessionId, {
     required ThreadViewState view,
     bool running = false,
-  }) => ComposerModel(
-    prompt: (text) => client.prompt(sessionId, PromptRequest(text: text)),
-    steer: (text) => client.steer(sessionId, SteerRequest(text: text)),
-    cancel: () => client.cancel(sessionId),
-    setMode: (mode) => client.setMode(sessionId, ModeRequest(mode: mode)),
-    access: () => client.access(sessionId),
-    recordPrompt: (text, requestID) => client.recordPrompt(
-      sessionId,
-      PromptRequest(text: text, requestID: requestID),
-    ),
-    recordSteer: (text, requestID) =>
-        client.recordSteer(sessionId, SteerRequest(text: text, requestID: requestID)),
-    receipt: (operation, requestID) =>
-        client.sendReceipt(sessionId, operation, requestID),
-    recordsSends: client.recordsSends,
-    view: view,
-    running: running,
-  );
+  }) {
+    // The thread's draft is kept on the daemon too, so the same reply can be
+    // finished on another device (remote Studio plan 3 task 2). A daemon
+    // without the store answers nothing and the text stays local; the read is
+    // started here, unawaited, so opening a thread is never blocked by it.
+    unawaited(
+      view.shareDraft(
+        SharedDraftRoutes.forThread(
+          client,
+          workKind: 'session',
+          workID: sessionId,
+        ),
+      ),
+    );
+    return ComposerModel(
+      prompt: (text) => client.prompt(sessionId, PromptRequest(text: text)),
+      steer: (text) => client.steer(sessionId, SteerRequest(text: text)),
+      cancel: () => client.cancel(sessionId),
+      setMode: (mode) => client.setMode(sessionId, ModeRequest(mode: mode)),
+      access: () => client.access(sessionId),
+      recordPrompt: (text, requestID) => client.recordPrompt(
+        sessionId,
+        PromptRequest(text: text, requestID: requestID),
+      ),
+      recordSteer: (text, requestID) =>
+          client.recordSteer(sessionId, SteerRequest(text: text, requestID: requestID)),
+      receipt: (operation, requestID) =>
+          client.sendReceipt(sessionId, operation, requestID),
+      recordsSends: client.recordsSends,
+      view: view,
+      running: running,
+    );
+  }
 
   /// The thread whose draft this composer keeps.
   final ThreadViewState view;
@@ -214,11 +229,22 @@ class ComposerModel extends ChangeNotifier {
         // A new turn is not the cancelled one: no request is pending on it.
         _cancellationRequested = false;
       }
-      view.draft = '';
+      _clearDraft();
     } catch (error) {
       _failure = _words(error);
     }
     notifyListeners();
+  }
+
+  /// Clears the draft once the bridge holds the send.
+  ///
+  /// The daemon's copy is cleared too, and only at the revision this device
+  /// actually read: a draft another device typed since is newer than the send,
+  /// so it becomes this thread's text instead of being deleted. A send made
+  /// while the draft was never shared clears nothing.
+  void _clearDraft() {
+    view.draft = '';
+    unawaited(view.clearSharedDraft());
   }
 
   /// Sends the draft under a request ID the bridge admits it under.

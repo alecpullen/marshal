@@ -12740,6 +12740,379 @@ class NotifyTestResult {
   }
 }
 
+/// OperatorDraft is one ordinary composer draft. It belongs to the daemon that
+/// serves the work and to the work itself, so two devices on the same daemon
+/// share it and a draft never lands on another host's work by a matching id.
+///
+/// Revision is the version a save is conditional on. Deleted is a tombstone: a
+/// draft that was sent or thrown away keeps its revision, so a device that still
+/// shows the text learns what happened instead of saving it back.
+class OperatorDraft {
+  const OperatorDraft({
+    required this.daemon,
+    required this.workKind,
+    required this.workID,
+    required this.text,
+    required this.revision,
+    this.deleted,
+    required this.updatedAt,
+  });
+
+  final String daemon;
+  final String workKind;
+  final String workID;
+  /// Text is the operator's own typing. It is empty on a tombstone.
+  final String text;
+  final int revision;
+  final bool? deleted;
+  final String updatedAt;
+
+  factory OperatorDraft.fromJson(Map<String, dynamic> json) {
+    return OperatorDraft(
+      daemon: json['daemon'] as String,
+      workKind: json['workKind'] as String,
+      workID: json['workId'] as String,
+      text: json['text'] as String,
+      revision: (json['revision'] as num).toInt(),
+      deleted: json['deleted'] as bool?,
+      updatedAt: json['updatedAt'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['daemon'] = daemon;
+    json['workKind'] = workKind;
+    json['workId'] = workID;
+    json['text'] = text;
+    json['revision'] = revision;
+    if (deleted != null) {
+      json['deleted'] = deleted;
+    }
+    json['updatedAt'] = updatedAt;
+    return json;
+  }
+}
+
+/// OperatorDraftSaveRequest is the PUT /api/operator/drafts body: one draft's
+/// text, saved only if the stored copy is still the revision the editor read.
+///
+/// ExpectedRevision 0 is "the daemon holds no draft for this work yet".
+class OperatorDraftSaveRequest {
+  const OperatorDraftSaveRequest({
+    required this.daemon,
+    required this.workKind,
+    required this.workID,
+    required this.requestID,
+    required this.expectedRevision,
+    required this.text,
+    this.secret,
+    this.sentRequestID,
+  });
+
+  final String daemon;
+  final String workKind;
+  final String workID;
+  final String requestID;
+  final int expectedRevision;
+  final String text;
+  /// Secret marks a field whose value must never be kept anywhere: the daemon
+  /// refuses it instead of storing it, so a password box wired here by mistake
+  /// cannot start a copy of the operator's secret.
+  final bool? secret;
+  /// SentRequestID names the send this text was already posted under. When the
+  /// daemon holds a receipt for it, the text is not stored at all: it is the
+  /// agent's now, and a second durable copy of a sent prompt is exactly what
+  /// this store must not keep.
+  final String? sentRequestID;
+
+  factory OperatorDraftSaveRequest.fromJson(Map<String, dynamic> json) {
+    return OperatorDraftSaveRequest(
+      daemon: json['daemon'] as String,
+      workKind: json['workKind'] as String,
+      workID: json['workId'] as String,
+      requestID: json['requestId'] as String,
+      expectedRevision: (json['expectedRevision'] as num).toInt(),
+      text: json['text'] as String,
+      secret: json['secret'] as bool?,
+      sentRequestID: json['sentRequestId'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['daemon'] = daemon;
+    json['workKind'] = workKind;
+    json['workId'] = workID;
+    json['requestId'] = requestID;
+    json['expectedRevision'] = expectedRevision;
+    json['text'] = text;
+    if (secret != null) {
+      json['secret'] = secret;
+    }
+    if (sentRequestID != null) {
+      json['sentRequestId'] = sentRequestID;
+    }
+    return json;
+  }
+}
+
+/// OperatorDraftDeleteRequest is the DELETE /api/operator/drafts body: a
+/// tombstone is a versioned write like any other, so a clear made against a
+/// draft that moved is refused rather than dropping a newer text.
+class OperatorDraftDeleteRequest {
+  const OperatorDraftDeleteRequest({
+    required this.daemon,
+    required this.workKind,
+    required this.workID,
+    required this.requestID,
+    required this.expectedRevision,
+  });
+
+  final String daemon;
+  final String workKind;
+  final String workID;
+  final String requestID;
+  final int expectedRevision;
+
+  factory OperatorDraftDeleteRequest.fromJson(Map<String, dynamic> json) {
+    return OperatorDraftDeleteRequest(
+      daemon: json['daemon'] as String,
+      workKind: json['workKind'] as String,
+      workID: json['workId'] as String,
+      requestID: json['requestId'] as String,
+      expectedRevision: (json['expectedRevision'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['daemon'] = daemon;
+    json['workKind'] = workKind;
+    json['workId'] = workID;
+    json['requestId'] = requestID;
+    json['expectedRevision'] = expectedRevision;
+    return json;
+  }
+}
+
+/// OperatorDismissal is one ask a person closed here, by the occurrence the
+/// person was shown: the same pull request raising a new ask writes a new
+/// occurrence, so a dismissal follows the operator without hiding what came
+/// after it.
+class OperatorDismissal {
+  const OperatorDismissal({
+    required this.daemon,
+    required this.occurrence,
+    required this.dismissed,
+    required this.revision,
+    required this.updatedAt,
+  });
+
+  final String daemon;
+  /// Occurrence identifies what was dismissed — the host, the pull request and
+  /// the time the bridge wrote the ask at (InboxModel's own key).
+  final String occurrence;
+  final bool dismissed;
+  final int revision;
+  final String updatedAt;
+
+  factory OperatorDismissal.fromJson(Map<String, dynamic> json) {
+    return OperatorDismissal(
+      daemon: json['daemon'] as String,
+      occurrence: json['occurrence'] as String,
+      dismissed: json['dismissed'] as bool,
+      revision: (json['revision'] as num).toInt(),
+      updatedAt: json['updatedAt'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['daemon'] = daemon;
+    json['occurrence'] = occurrence;
+    json['dismissed'] = dismissed;
+    json['revision'] = revision;
+    json['updatedAt'] = updatedAt;
+    return json;
+  }
+}
+
+/// OperatorDismissalSaveRequest is the PUT /api/operator/dismissals body.
+/// Dismissed false clears the record, which is what undoing a dismissal does.
+class OperatorDismissalSaveRequest {
+  const OperatorDismissalSaveRequest({
+    required this.daemon,
+    required this.occurrence,
+    required this.requestID,
+    required this.expectedRevision,
+    required this.dismissed,
+  });
+
+  final String daemon;
+  final String occurrence;
+  final String requestID;
+  final int expectedRevision;
+  final bool dismissed;
+
+  factory OperatorDismissalSaveRequest.fromJson(Map<String, dynamic> json) {
+    return OperatorDismissalSaveRequest(
+      daemon: json['daemon'] as String,
+      occurrence: json['occurrence'] as String,
+      requestID: json['requestId'] as String,
+      expectedRevision: (json['expectedRevision'] as num).toInt(),
+      dismissed: json['dismissed'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['daemon'] = daemon;
+    json['occurrence'] = occurrence;
+    json['requestId'] = requestID;
+    json['expectedRevision'] = expectedRevision;
+    json['dismissed'] = dismissed;
+    return json;
+  }
+}
+
+/// OperatorDestination is one place the operator was working, kept on the
+/// daemon so a device that has never opened this Studio can offer it. It names
+/// a place, never its content: opening it re-reads the work.
+class OperatorDestination {
+  const OperatorDestination({
+    required this.daemon,
+    required this.kind,
+    required this.id,
+    required this.project,
+    required this.title,
+    required this.at,
+  });
+
+  final String daemon;
+  final String kind;
+  final String id;
+  final String project;
+  final String title;
+  final String at;
+
+  factory OperatorDestination.fromJson(Map<String, dynamic> json) {
+    return OperatorDestination(
+      daemon: json['daemon'] as String,
+      kind: json['kind'] as String,
+      id: json['id'] as String,
+      project: json['project'] as String,
+      title: json['title'] as String,
+      at: json['at'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['daemon'] = daemon;
+    json['kind'] = kind;
+    json['id'] = id;
+    json['project'] = project;
+    json['title'] = title;
+    json['at'] = at;
+    return json;
+  }
+}
+
+/// OperatorDestinationSaveRequest is the PUT /api/operator/destinations body:
+/// the place the operator just opened, which the daemon keeps as the most
+/// recent one and answers with the bounded list it now holds.
+class OperatorDestinationSaveRequest {
+  const OperatorDestinationSaveRequest({
+    required this.daemon,
+    required this.kind,
+    required this.id,
+    required this.project,
+    required this.title,
+  });
+
+  final String daemon;
+  final String kind;
+  final String id;
+  final String project;
+  final String title;
+
+  factory OperatorDestinationSaveRequest.fromJson(Map<String, dynamic> json) {
+    return OperatorDestinationSaveRequest(
+      daemon: json['daemon'] as String,
+      kind: json['kind'] as String,
+      id: json['id'] as String,
+      project: json['project'] as String,
+      title: json['title'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['daemon'] = daemon;
+    json['kind'] = kind;
+    json['id'] = id;
+    json['project'] = project;
+    json['title'] = title;
+    return json;
+  }
+}
+
+/// OperatorState is what GET /api/operator/state answers: everything the daemon
+/// keeps for this operator, so a fresh device opens with the text, the
+/// dismissals and the last place the person had on another device.
+///
+/// Appearance and transcript density are absent on purpose: those are a
+/// device's own (GeneralPreferences' store), and syncing them would make one
+/// machine's screen choice follow the person onto a phone.
+class OperatorState {
+  const OperatorState({
+    required this.daemon,
+    required this.drafts,
+    required this.dismissals,
+    required this.destinations,
+  });
+
+  /// Daemon is the daemon whose state this is.
+  final String daemon;
+  final List<OperatorDraft> drafts;
+  final List<OperatorDismissal> dismissals;
+  final List<OperatorDestination> destinations;
+
+  factory OperatorState.fromJson(Map<String, dynamic> json) {
+    return OperatorState(
+      daemon: json['daemon'] as String,
+      drafts: _list(
+        json['drafts'],
+        (value) => _object(value, OperatorDraft.fromJson),
+      ),
+      dismissals: _list(
+        json['dismissals'],
+        (value) => _object(value, OperatorDismissal.fromJson),
+      ),
+      destinations: _list(
+        json['destinations'],
+        (value) => _object(value, OperatorDestination.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['daemon'] = daemon;
+    json['drafts'] = [
+      for (final value in drafts) value.toJson(),
+    ];
+    json['dismissals'] = [
+      for (final value in dismissals) value.toJson(),
+    ];
+    json['destinations'] = [
+      for (final value in destinations) value.toJson(),
+    ];
+    return json;
+  }
+}
+
 /// PlannerOccupancy is how a workspace looks to a new planner. Ownership is
 /// never inferred from a missing record.
 enum PlannerOccupancy {

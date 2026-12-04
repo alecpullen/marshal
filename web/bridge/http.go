@@ -146,6 +146,12 @@ type Server struct {
 	// server with no fleet state directory, and such a server advertises no
 	// receipt capability.
 	receipts *sendReceipts
+	// operatorState is the operator's own state on this daemon — the ordinary
+	// composer drafts they were typing, the asks they dismissed and where they
+	// were working last (operator_state.go) — so a second device reaching this
+	// daemon sees the same text. Nil on a server with no fleet state
+	// directory, whose routes then answer unavailable.
+	operatorState *operatorStateStore
 	// receiptsOnce guards the one creation of receipts on a server NewServer
 	// did not build — a hand-built one in a test seam (receiptStore).
 	receiptsOnce sync.Once
@@ -200,6 +206,11 @@ func NewServer(target any, args ...any) *Server {
 		s.identities = newHostIdentities(filepath.Join(fleet.stateDir, hostIdentitySubpath))
 	}
 	s.routes()
+	// The operator's own state — ordinary composer drafts, dismissals and recent
+	// destinations — is private state beside the coordinator's, and exists when
+	// this server has the fleet's state directory to keep it in
+	// (operator_state.go, plan 3 task 2).
+	s.operatorStateSetup(fleet)
 	// The planner API owns live backend sessions, so it exists only when this
 	// server has a fleet to hold them.
 	if fleet != nil {

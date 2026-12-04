@@ -1993,6 +1993,304 @@ func TestFactoryUncertainItemHoldsOnlyItself(t *testing.T) {
 	}
 }
 
+// waitingParkEffects answers the effects a waiting item's park, the resume the
+// person's answer takes, and the step it resumes into. An implement waits at
+// the gate, so a test can see the step dispatched before it settles.
+type waitingParkEffects struct {
+	store       *FactoryStore
+	observation FactoryObservation
+	gates       map[string]*effectGate
+	mu          sync.Mutex
+	seen        []string
+}
+
+func (f *waitingParkEffects) Observe(context.Context, FactoryItem) (FactoryObservation, error) {
+	return f.observation, nil
+}
+
+func (f *waitingParkEffects) Execute(_ context.Context, _ FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
+	f.mu.Lock()
+	f.seen = append(f.seen, e.Kind)
+	gate := f.gates[e.Kind]
+	f.mu.Unlock()
+	out := FactoryOutcome{EffectID: e.ID, Confirmed: true}
+	switch e.Kind {
+	case "seed", "publish":
+		out.HeadSHA, out.TreeSHA = "head", "tree"
+	case "implement":
+		out.Report = &FactoryReport{OperationID: e.ID, Outcome: "complete", Summary: "done"}
+		out.HeadSHA, out.TreeSHA = "head", "tree"
+	}
+	if gate != nil {
+		gate.entered <- struct{}{}
+		<-gate.release
+	}
+	return out, nil
+}
+
+// kinds is the effect kinds Execute has run, in order.
+func (f *waitingParkEffects) kinds() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.seen...)
+}
+
+// waitingItem is a started item whose implementer reported and the report was
+// refused: the journal asks the person, and the worker is still live.
+func waitingItem(t *testing.T, s *FactoryStore, request string) FactoryItem {
+	t.Helper()
+	req := factoryReq()
+	req.RequestID = request
+	req.Config.TargetBranch = "main"
+	created, err := s.Create(req, time.Now())
+	if err != nil {
+		t.Fatalf("create %s: %v", request, err)
+	}
+	item, err := s.Update(created.ID, request+"-waiting", created.Version, json.RawMessage(`{"waiting":true}`), func(dst *FactoryItem) error {
+		a := FactoryApproval{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: time.Now()}
+		w := FactoryWorker{AgentID: "implementer", SessionID: "session", Role: "implementer", SpawnEffectID: "spawn"}
+		dst.Approvals = []FactoryApproval{a}
+		dst.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 5}}
+		dst.State = "needs_input"
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.BaseSHA = "base"
+		dst.Workers = []FactoryWorker{w}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: "implement-1", BaseSHA: "base"}}
+		dst.Effects = []FactoryEffect{
+			{ID: "spawn", Kind: "spawn", Status: "completed", WorkerRole: "implementer", Outcome: &FactoryOutcome{EffectID: "spawn", Confirmed: true, Worker: &w}},
+			{ID: "seed", Kind: "seed", Status: "completed", WorkerRole: "implementer"},
+			{ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, Worker: &w,
+				Outcome: &FactoryOutcome{EffectID: "implement-1", Confirmed: true, Error: "factory: report refused"}},
+		}
+		dst.Decision = &FactoryDecision{ID: "decision-1", Kind: "worker_failed", Reason: "factory: report refused", CreatedAt: time.Now()}
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatalf("shape %s: %v", request, err)
+	}
+	return item
+}
+
+// TestFactoryRefusedReportParksThenPublishes is plan 22's case (spec §3.3): an
+// implementer whose report was refused stops the item for the person, so the
+// idle worker hands back its agent slot and lane. The park records the publish
+// the item was waiting to make, and the retry resumes the worker into it.
+func TestFactoryRefusedReportParksThenPublishes(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := waitingItem(t, s, "refused")
+	f := &waitingParkEffects{store: s, observation: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}}
+	gate := newEffectGate()
+	f.gates = map[string]*effectGate{"implement": gate}
+	defer close(gate.release)
+	c := NewFactoryController(s, f, time.Now)
+	c.admitAfterRecovery()
+	if err := c.tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	parked, err := s.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := parked.Effects[len(parked.Effects)-1]
+	if last.Kind != "park" || last.ResumeTo != "publish" {
+		t.Fatalf("a refused report left %s (resumeTo %q) as the last effect, want a park that resumes into publish", last.Kind, last.ResumeTo)
+	}
+	if last.Status != "completed" {
+		t.Fatalf("the park was left %s", last.Status)
+	}
+	if len(parked.Workers) != 1 || !parked.Workers[0].Parked {
+		t.Fatalf("the waiting worker still holds its slot: %+v", parked.Workers)
+	}
+	if factoryHoldsLane(parked) {
+		t.Fatal("an item waiting for the person still holds a lane")
+	}
+	found := false
+	for _, ev := range parked.History {
+		if ev.Kind == "parked_waiting" && ev.EffectID == last.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the park was not journalled as parked_waiting: %+v", parked.History)
+	}
+	if parked.Decision == nil || parked.Decision.Kind != "worker_failed" {
+		t.Fatalf("the person's decision was lost when the worker parked: %+v", parked.Decision)
+	}
+	// The retry an operator gives a parked item is admitted without an idle
+	// observation: a parked worker is not live.
+	retried, err := c.Command(context.Background(), item.ID, FactoryCommand{
+		RequestID: "retry-1", ExpectedVersion: parked.Version, Kind: "retry",
+		DecisionID: "decision-1", Reason: "publish what is there", AdditionalRounds: 1,
+	})
+	if err != nil {
+		t.Fatalf("retry of a parked item: %v", err)
+	}
+	if retried.Decision != nil {
+		t.Fatalf("the retry did not clear the decision: %+v", retried.Decision)
+	}
+	// The resume comes first and the publish follows it: the parked worker is
+	// never asked to implement again.
+	for pass := 0; pass < 2; pass++ {
+		if err := c.tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := f.kinds(), []string{"park", "resume", "publish"}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("the waiting item ran %v, want %v", got, want)
+	}
+	published, err := s.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := published.Effects[len(published.Effects)-1]; last.Kind != "publish" {
+		t.Fatalf("the item resumed into %s, want the publish it was waiting for", last.Kind)
+	}
+}
+
+// TestFactoryQuestionParksAndResumesIntoImplement is spec §3.3's other case: a
+// question parks the worker and the answer resumes it into the implement it was
+// in the middle of.
+func TestFactoryQuestionParksAndResumesIntoImplement(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := waitingItem(t, s, "question")
+	item, err = s.Update(item.ID, "question-shape", item.Version, json.RawMessage(`{"question":true}`), func(dst *FactoryItem) error {
+		impl := &dst.Effects[2]
+		impl.Outcome = &FactoryOutcome{EffectID: "implement-1", Confirmed: true,
+			Report: &FactoryReport{OperationID: "implement-1", Outcome: "needs_input", Question: "which branch?"}}
+		dst.Decision = &FactoryDecision{ID: "decision-1", Kind: "question", Question: "which branch?", EffectID: "implement-1", CreatedAt: time.Now()}
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &waitingParkEffects{store: s, observation: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}}
+	gate := newEffectGate()
+	f.gates = map[string]*effectGate{"implement": gate}
+	defer close(gate.release)
+	c := NewFactoryController(s, f, time.Now)
+	c.admitAfterRecovery()
+	if err := c.tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	parked, err := s.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := parked.Effects[len(parked.Effects)-1]
+	if last.Kind != "park" || last.ResumeTo != "implement" {
+		t.Fatalf("a question left %s (resumeTo %q) as the last effect, want a park that resumes into implement", last.Kind, last.ResumeTo)
+	}
+	if len(parked.Workers) != 1 || !parked.Workers[0].Parked {
+		t.Fatalf("the asking worker still holds its slot: %+v", parked.Workers)
+	}
+	answered, err := c.Command(context.Background(), item.ID, FactoryCommand{
+		RequestID: "answer-1", ExpectedVersion: parked.Version, Kind: "answer",
+		DecisionID: "decision-1", Answer: "the bridge branch",
+	})
+	if err != nil {
+		t.Fatalf("answer of a parked item: %v", err)
+	}
+	if answered.Decision != nil {
+		t.Fatalf("the answer did not clear the decision: %+v", answered.Decision)
+	}
+	for pass := 0; pass < 2; pass++ {
+		if err := c.tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gate.awaitEntered(t, 1, "the implement the answer resumed")
+	if got, want := f.kinds(), []string{"park", "resume", "implement"}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("the waiting item ran %v, want %v", got, want)
+	}
+	resumed, err := s.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last = resumed.Effects[len(resumed.Effects)-1]
+	if last.Kind != "implement" || last.Round != 2 {
+		t.Fatalf("the resumed step = %s round %d, want the implement of round 2", last.Kind, last.Round)
+	}
+}
+
+// TestFactoryUnobservableWorkerIsNotParked pins decision 3 (spec §3.3): a
+// worker whose idleness cannot be observed is left live, and its item keeps the
+// lane it holds.
+func TestFactoryUnobservableWorkerIsNotParked(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := waitingItem(t, s, "unobservable")
+	f := &waitingParkEffects{store: s, observation: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: false}}
+	c := NewFactoryController(s, f, time.Now)
+	c.admitAfterRecovery()
+	if err := c.tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := saved.Effects[len(saved.Effects)-1]; last.Kind == "park" {
+		t.Fatalf("a worker whose active work is unknown was parked: %+v", last)
+	}
+	if len(saved.Workers) != 1 || saved.Workers[0].Parked {
+		t.Fatalf("an unobservable worker was parked: %+v", saved.Workers)
+	}
+	if !factoryHoldsLane(saved) {
+		t.Fatal("the item gave back the lane of a worker it could not observe")
+	}
+}
+
+// TestFactoryRetryOfAParkedItemIsAccepted pins decision 5: the retry of a
+// parked item passes the live-worker check, because a parked worker is not
+// live, even while the worker's runtime reports itself busy.
+func TestFactoryRetryOfAParkedItemIsAccepted(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := waitingItem(t, s, "parked-retry")
+	item, err = s.Update(item.ID, "parked", item.Version, json.RawMessage(`{"parked":true}`), func(dst *FactoryItem) error {
+		w := dst.Workers[0]
+		dst.Workers[0].Parked = true
+		last := dst.Effects[len(dst.Effects)-1]
+		dst.Effects = append(dst.Effects, FactoryEffect{
+			ID: "park-1", Kind: "park", Status: "completed", WorkerRole: "implementer",
+			ApprovalRevision: 1, Worker: &w, ResumeTo: "publish", CreatedAt: time.Now(),
+		})
+		dst.History = append(dst.History, FactoryEvent{Kind: "parked_waiting", EffectID: "park-1", Message: last.Kind})
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The observation says the worker is busy: only the parked flag can make
+	// this retry admissible.
+	f := &waitingParkEffects{store: s, observation: FactoryObservation{RuntimeKnown: true, TurnIdle: false, ActiveWorkKnown: true, WorkIdle: false}}
+	c := NewFactoryController(s, f, time.Now)
+	retried, err := c.Command(context.Background(), item.ID, FactoryCommand{
+		RequestID: "retry-parked", ExpectedVersion: item.Version, Kind: "retry",
+		DecisionID: "decision-1", Reason: "the report was refused", AdditionalRounds: 1,
+	})
+	if err != nil {
+		t.Fatalf("a parked item's retry was refused: %v", err)
+	}
+	if retried.Decision != nil || retried.Effects[len(retried.Effects)-1].ResumeTo != "publish" {
+		t.Fatalf("the parked item's retry lost the step it resumes into: %+v", retried)
+	}
+}
+
 // pollingItem creates one approved item whose approval polls CI every seconds,
 // in the given state. The poll interval is part of the approval, so it is set
 // on the draft the approval is made from.

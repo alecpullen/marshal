@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -51,6 +52,7 @@ type Config struct {
 	LSP            LSPConfig                             `toml:"lsp"`
 	Scratchpad     ScratchpadConfig                      `toml:"scratchpad"`
 	Budgets        BudgetsConfig                         `toml:"budgets"`
+	Credentials    CredentialsConfig                     `toml:"credentials"`
 	Images         ImagesConfig                          `toml:"images"`
 	// SessionRouting is a per-session routing choice supplied by the host
 	// (ACP session/new). It is never read from or written to a config file.
@@ -113,6 +115,25 @@ type BudgetsConfig struct {
 	// OnDailyCap is "warn" or "block"; OnAgentCap is "warn" or "pause".
 	OnDailyCap string `toml:"on_daily_cap"`
 	OnAgentCap string `toml:"on_agent_cap"`
+}
+
+// Agent key stores. AgentKeys names one of these; "" reads as AgentKeysKeychain.
+const (
+	// AgentKeysKeychain keeps agents' keys in the OS keychain, which is where
+	// every other Marshal secret lives.
+	AgentKeysKeychain = "keychain"
+	// AgentKeysFile keeps them in one file only the user can read. It exists
+	// for a machine whose keychain prompts on every read, and it is never
+	// chosen by Marshal itself.
+	AgentKeysFile = "file"
+)
+
+// CredentialsConfig chooses where Marshal keeps the keys it holds for
+// external agents. It is user-global only (project configs never set it); the
+// key's own section is written by SaveUserConfigSection.
+type CredentialsConfig struct {
+	// AgentKeys is AgentKeysKeychain (the default) or AgentKeysFile.
+	AgentKeys string `toml:"agent_keys" json:"agent_keys,omitempty"`
 }
 
 // ScratchpadConfig limits the agent's working-memory scratchpad so it
@@ -889,6 +910,10 @@ type ExternalAgentConfig struct {
 	ProgramEnv string `toml:"program_env,omitempty" json:"programEnv,omitempty"`
 	AskMode    string `toml:"ask_mode,omitempty" json:"askMode,omitempty"`
 	ActMode    string `toml:"act_mode,omitempty" json:"actMode,omitempty"`
+	// Secrets are the variables whose values are kept in the key store, never
+	// in this file. Names only: a value reaches the agent's process and
+	// nothing else.
+	Secrets []string `toml:"secrets,omitempty" json:"secrets,omitempty"`
 }
 
 // externalAgentName is the accepted shape of an [external_agents.<name>] key.
@@ -899,6 +924,9 @@ var externalAgentName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 func (c Config) ExternalAgent(name string) (ExternalAgentConfig, error) {
 	if !externalAgentName.MatchString(name) {
 		return ExternalAgentConfig{}, fmt.Errorf("external agent name %q must be lower-case letters, digits and dashes", name)
+	}
+	if name == "marshal" {
+		return ExternalAgentConfig{}, errors.New(`external agent name "marshal" is Marshal's own`)
 	}
 	a, ok := c.ExternalAgents[name]
 	if !ok {
@@ -929,7 +957,56 @@ func (c Config) ExternalAgent(name string) (ExternalAgentConfig, error) {
 			}
 		}
 	}
+	if err := checkExternalAgentSecrets(name, a); err != nil {
+		return ExternalAgentConfig{}, err
+	}
 	return a, nil
+}
+
+// externalAgentSecretName is the accepted shape of a variable whose value is
+// kept in the key store: a name an environment can carry.
+var externalAgentSecretName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// reservedSecretName reports whether a variable decides how a program is
+// loaded or where Marshal is. Such a name is the environment's to give, not a
+// key the user sets for one agent.
+func reservedSecretName(name string) bool {
+	if name == "PATH" || name == "HOME" {
+		return true
+	}
+	return strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "DYLD_") ||
+		strings.HasPrefix(name, "MARSHAL_")
+}
+
+// checkExternalAgentSecrets refuses a secret that is not a variable's name,
+// one the agent's own environment also sets, and one that would change how a
+// program is loaded or where Marshal is.
+func checkExternalAgentSecrets(name string, a ExternalAgentConfig) error {
+	for _, secret := range a.Secrets {
+		if !externalAgentSecretName.MatchString(secret) {
+			return fmt.Errorf("external agent %q: secret %q is not a variable name", name, secret)
+		}
+		if _, twice := a.Env[secret]; twice {
+			return fmt.Errorf("external agent %q sets %s twice", name, secret)
+		}
+		twice := false
+		for _, pass := range a.EnvPass {
+			if pass == secret {
+				twice = true
+				break
+			}
+		}
+		if !twice && a.ProgramEnv == secret {
+			twice = true
+		}
+		if twice {
+			return fmt.Errorf("external agent %q sets %s twice", name, secret)
+		}
+		if reservedSecretName(secret) {
+			return fmt.Errorf("external agent %q may not keep %s as a secret", name, secret)
+		}
+	}
+	return nil
 }
 
 // checkExternalAgentPath refuses a relative path that carries a directory

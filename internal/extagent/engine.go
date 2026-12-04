@@ -40,6 +40,9 @@ type Deps struct {
 	// Allowed reports whether external agents may run in this project (D5). An
 	// error refuses the turn.
 	Allowed func() (bool, error)
+	// Secrets answers the values of the variables cfg keeps in the key store,
+	// as NAME=value, read each time a process is started. nil has none.
+	Secrets func(names []string) ([]string, error)
 	// Snapshot captures the workspace at a turn's start; nil captures nothing.
 	Snapshot func(ctx context.Context)
 }
@@ -347,7 +350,7 @@ func (e *Engine) ensure(ctx context.Context) error {
 
 	// The program's own path is resolved before the process that needs it is
 	// started, and its absence is returned before Dial.
-	spec, err := key.spec(title, cfg)
+	spec, err := key.spec(title, cfg, e.deps.Secrets)
 	if err != nil {
 		return err
 	}
@@ -458,6 +461,8 @@ type processKey struct {
 // keyOf is the key of the process cfg would start. The program's own path is
 // not resolved here: a live process is not failed by a program that has since
 // gone missing, and ResolveProgram runs only when a process is actually started.
+// A secret is not part of the key either: its value is read when a process is
+// started, and a turn that starts nothing must not open the key store.
 func keyOf(name string, cfg config.ExternalAgentConfig) processKey {
 	return processKey{
 		name:       name,
@@ -476,16 +481,43 @@ func (k processKey) same(other processKey) bool {
 		slices.Equal(k.args, other.args) && slices.Equal(k.env, other.env)
 }
 
-// spec is the Spec to dial: the key's command and environment, with the
-// program's own path added last, from ResolveProgram.
-func (k processKey) spec(title string, cfg config.ExternalAgentConfig) (Spec, error) {
+// spec is the Spec to dial: the key's command and environment, the values of
+// its secrets, and the program's own path added last, from ResolveProgram.
+// The values are read here, when a process is started, and never kept: they
+// are in no argument, no log and no error.
+func (k processKey) spec(title string, cfg config.ExternalAgentConfig, secrets func(names []string) ([]string, error)) (Spec, error) {
 	env := slices.Clone(k.env)
+	program := ""
 	if k.program != "" {
 		path, err := ResolveProgram(cfg, title)
 		if err != nil {
 			return Spec{}, err
 		}
-		env = append(env, k.programEnv+"="+path)
+		program = path
+	}
+	if len(cfg.Secrets) > 0 {
+		if !TakesSecrets(cfg) {
+			return Spec{}, &refusal{
+				message: fmt.Sprintf("%s signs in with its own program, and takes no secret from Marshal.", title),
+				cause:   ErrSecret,
+			}
+		}
+		if secrets == nil {
+			// Fail closed: an entry with a secret cannot run on an engine with
+			// no store to read it from, rather than starting without it.
+			return Spec{}, &refusal{
+				message: fmt.Sprintf("%s has a secret, and this session has no key store to read it from.", title),
+				cause:   ErrSecret,
+			}
+		}
+		values, err := secrets(cfg.Secrets)
+		if err != nil {
+			return Spec{}, err
+		}
+		env = append(env, values...)
+	}
+	if program != "" {
+		env = append(env, k.programEnv+"="+program)
 	}
 	return Spec{Name: k.name, Title: title, Command: k.command, Args: k.args, Env: env}, nil
 }
@@ -598,6 +630,9 @@ func (e *Engine) applyMode(ctx context.Context) error {
 	tr.expectMode(want)
 	if err := c.setMode(ctx, id, set, want); err != nil {
 		if errors.Is(err, ErrSignIn) {
+			// A sign-in is done outside Marshal: drop the connection so the
+			// next turn starts a process that reads what changed.
+			e.closeConn()
 			return err
 		}
 		return &refusal{
@@ -690,6 +725,10 @@ func (e *Engine) endOfTurn(stop string, err error, stderr func() string) (turnOu
 // turn's outcome is unknown).
 func (e *Engine) lostTurn(err error, stderr func() string) (turnOutcome, string, error) {
 	if errors.Is(err, ErrSignIn) {
+		// The agent's user has to sign in to it, or its key has to be set
+		// again: either is done outside Marshal, so the connection is dropped
+		// and the next turn starts a process that reads what changed.
+		e.closeConn()
 		return turnLost, "", err
 	}
 	var coded *rpc.Error

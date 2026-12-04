@@ -82,6 +82,22 @@ void main() {
     expect(thread.kind, ThreadKind.agent);
   });
 
+  test('an external agent is part of the thread it runs on', () {
+    // The host names the agent, so the header adds no word for Marshal's own.
+    expect(
+      threadFor('local', agent(externalAgent: 'Claude Agent')).agent,
+      'Claude Agent',
+    );
+    expect(threadFor('local', agent()).agent, isNull);
+
+    // Two threads that differ only in their agent are two threads: a list
+    // that keys by one must not fold them together.
+    final onClaude = threadFor('local', agent(externalAgent: 'Claude Agent'));
+    final onMarshal = threadFor('local', agent());
+    expect(onClaude, isNot(onMarshal));
+    expect(onClaude.hashCode, isNot(onMarshal.hashCode));
+  });
+
   test('an unnamed agent is called by its title', () {
     // What it was asked is a better row than its id: the bridge keeps the
     // first line of the spawn prompt for exactly this.
@@ -304,6 +320,22 @@ void main() {
     expect(thread.lastActive, DateTime.utc(2026, 11, 17, 4));
   });
 
+  test('a session row names its agent', () {
+    expect(
+      threadOfSession(
+        'local',
+        '/home/u/alpha',
+        sessionRow(externalAgent: 'Claude Agent'),
+      ).agent,
+      'Claude Agent',
+    );
+    // A session on Marshal's own has no agent to name.
+    expect(
+      threadOfSession('local', '/home/u/alpha', sessionRow()).agent,
+      isNull,
+    );
+  });
+
   test('an attached terminal is the headline', () {
     expect(
       threadOfSession(
@@ -353,6 +385,7 @@ SessionRow sessionRow({
   bool busy = false,
   int viewers = 0,
   PendingRequest? pending,
+  String? externalAgent,
 }) => SessionRow(
   sessionID: id,
   title: title,
@@ -362,4 +395,5 @@ SessionRow sessionRow({
   viewers: viewers,
   busy: busy,
   pending: pending,
+  externalAgent: externalAgent,
 );

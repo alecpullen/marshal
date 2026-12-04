@@ -13,6 +13,7 @@ void main() {
     model.ThreadStatus status = model.ThreadStatus.running,
     String headline = 'Removing the fixtures nobody reads',
     String title = 'Clean up the fixtures',
+    String? agent,
   }) => model.ThreadRef(
     host: 'local',
     id: 'a-1',
@@ -21,6 +22,7 @@ void main() {
     kind: model.ThreadKind.agent,
     status: status,
     headline: headline,
+    agent: agent,
     lastActive: DateTime.utc(2026, 11, 17, 4, 10),
   );
 
@@ -53,6 +55,49 @@ void main() {
       ),
     );
     expect(tip.message, '/home/u/marshal  ›  Agent  ·  local');
+  });
+
+  testWidgets('an external agent is named in the header', (tester) async {
+    await pumpHeader(tester, thread(agent: 'Claude Agent'));
+
+    // The agent comes after the kind word, before the branch and the host.
+    expect(
+      find.text('marshal  ›  Agent  ·  Claude Agent  ·  local'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets("Marshal's own adds nothing", (tester) async {
+    // An empty agent is Marshal's own as much as a null one is: neither adds
+    // a word to the line.
+    await pumpHeader(tester, thread(agent: ''));
+    expect(find.text('marshal  ›  Agent  ·  local'), findsOneWidget);
+
+    await pumpHeader(tester, thread(agent: '   '));
+    expect(find.text('marshal  ›  Agent  ·  local'), findsOneWidget);
+  });
+
+  testWidgets('a branch and a host follow the agent', (tester) async {
+    tester.view.physicalSize = const Size(1200, 200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: ThreadHeader(
+          thread: thread(agent: 'Claude Agent'),
+          branch: 'feat/x',
+          environment: 'worktree',
+        ),
+      ),
+    );
+
+    expect(
+      find.text(
+        'marshal  ›  Agent  ·  Claude Agent  ·  feat/x  ·  worktree  ·  local',
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('a thread that needs you has no headline', (tester) async {

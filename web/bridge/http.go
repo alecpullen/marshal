@@ -401,6 +401,7 @@ func (s *Server) routes() {
 	s.statusLinkRoutes()
 	s.automationRoutes()
 	s.modelsRoutes()
+	s.externalAgentRoutes()
 	s.budgetRoutes()
 	s.watchRoutes()
 	s.workspaceRoutes()
@@ -488,7 +489,14 @@ func writeErr(w http.ResponseWriter, err error) {
 	var merge ErrWorkspaceMerge
 	var running pullFixRunning
 	var owned ErrSessionOwned
+	var spawnAgent ErrSpawnAgent
 	switch {
+	case errors.As(err, &spawnAgent):
+		// A refusal about the agent, decided before anything was created. The
+		// code is what a client branches on: a missing permission is a
+		// question it can ask, and the rest are failures with the bridge's
+		// words.
+		writeJSON(w, http.StatusConflict, map[string]string{"error": spawnAgent.Message, "code": spawnAgent.Code})
 	case errors.Is(err, ErrSpawnRequestConflict):
 		// A definite rejection: the ID already named different work, and
 		// nothing was spawned, so the caller may edit the draft and retry. The
@@ -795,6 +803,21 @@ func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {
 	if body.Workspace == "" {
 		body.Workspace = defaults.Workspace
 	}
+	body.Agent = spawnAgentChoice(body.Agent, defaults.Agent)
+	// The agent is checked before the claim, so a refusal claims nothing: the
+	// same request id starts the agent once the permission it was missing is
+	// given. A replay of a request that already claimed an agent resolves
+	// without the check, because the agent it started exists whatever the
+	// permission says now.
+	agentTitle := ""
+	if _, claimed := s.fleet.ws.SpawnClaim(spawnRequestScope(OriginUI, body.Project), body.RequestID); body.RequestID == "" || !claimed {
+		title, err := s.fleet.checkSpawnAgent(r.Context(), body.Project, body.Agent, body.Workspace)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		agentTitle = title
+	}
 	// The claim is taken before the spawn has any side effect, so a retried
 	// first send resolves to the agent the original request started instead of
 	// starting a second one (agent-first Studio, task 3). A request with no
@@ -802,6 +825,7 @@ func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {
 	id, deliver, err := s.fleet.SpawnClaimed(r.Context(), body.Project, SpawnOptions{
 		Name: body.Name, Mode: body.Mode, Auto: body.Auto, Isolated: isolated, Branch: body.Branch, BaseRef: body.BaseRef,
 		Routing: body.Routing, Workspace: body.Workspace, Prompt: body.Prompt,
+		Agent: body.Agent, AgentTitle: agentTitle,
 	}, body.RequestID)
 	if id == "" {
 		writeErr(w, err)

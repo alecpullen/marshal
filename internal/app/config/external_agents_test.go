@@ -347,6 +347,7 @@ func TestExternalAgentsAreDeepCopied(t *testing.T) {
 			Args:    []string{"one"},
 			Env:     map[string]string{"K": "v"},
 			EnvPass: []string{"HOME"},
+			Secrets: []string{"GEMINI_API_KEY"},
 		},
 	}
 	cp := deepCopyConfig(cfg)
@@ -354,15 +355,220 @@ func TestExternalAgentsAreDeepCopied(t *testing.T) {
 	entry.Args[0] = "changed"
 	entry.Env["K"] = "changed"
 	entry.EnvPass[0] = "changed"
+	entry.Secrets[0] = "changed"
 	cp.ExternalAgents["opencode"] = entry
 	cp.ExternalAgents["new"] = ExternalAgentConfig{Command: "new"}
 
 	orig := cfg.ExternalAgents["opencode"]
-	if orig.Args[0] != "one" || orig.Env["K"] != "v" || orig.EnvPass[0] != "HOME" {
+	if orig.Args[0] != "one" || orig.Env["K"] != "v" || orig.EnvPass[0] != "HOME" ||
+		orig.Secrets[0] != "GEMINI_API_KEY" {
 		t.Fatalf("mutating the copy changed the original: %+v", orig)
 	}
 	if _, ok := cfg.ExternalAgents["new"]; ok {
 		t.Fatal("adding to the copy changed the original map")
+	}
+}
+
+// A secret is a variable, never something else: what an environment carries,
+// and nothing an agent's own environment or Marshal's could already own.
+func TestASecretMayNotReplaceThePath(t *testing.T) {
+	cases := []struct {
+		name    string
+		secrets []string
+		want    string
+	}{
+		{name: "PATH", secrets: []string{"PATH"}, want: `external agent "x" may not keep PATH as a secret`},
+		{name: "HOME", secrets: []string{"HOME"}, want: `external agent "x" may not keep HOME as a secret`},
+		{name: "LD_PRELOAD", secrets: []string{"LD_PRELOAD"}, want: `external agent "x" may not keep LD_PRELOAD as a secret`},
+		{name: "DYLD_INSERT_LIBRARIES", secrets: []string{"DYLD_INSERT_LIBRARIES"}, want: `external agent "x" may not keep DYLD_INSERT_LIBRARIES as a secret`},
+		{name: "MARSHAL_CONFIG_DIR", secrets: []string{"MARSHAL_CONFIG_DIR"}, want: `external agent "x" may not keep MARSHAL_CONFIG_DIR as a secret`},
+		{name: "not a variable", secrets: []string{"not-a-variable"}, want: `external agent "x": secret "not-a-variable" is not a variable name`},
+		{name: "empty", secrets: []string{""}, want: `external agent "x": secret "" is not a variable name`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := Default()
+			cfg.ExternalAgents = map[string]ExternalAgentConfig{"x": {Command: "agent", Secrets: c.secrets}}
+			_, err := cfg.ExternalAgent("x")
+			if err == nil {
+				t.Fatalf("secrets %v were accepted", c.secrets)
+			}
+			if err.Error() != c.want {
+				t.Fatalf("error = %q, want %q", err.Error(), c.want)
+			}
+		})
+	}
+}
+
+// The agent's own environment and its secrets are one list: a name in both,
+// or one that hands the program its path, is a contradiction and not a choice.
+func TestASecretSetTwiceIsRefused(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  ExternalAgentConfig
+		want string
+	}{
+		{
+			name: "env",
+			cfg: ExternalAgentConfig{
+				Command: "agent",
+				Env:     map[string]string{"GEMINI_API_KEY": "sk-test"},
+				Secrets: []string{"GEMINI_API_KEY"},
+			},
+			want: `external agent "x" sets GEMINI_API_KEY twice`,
+		},
+		{
+			name: "env_pass",
+			cfg: ExternalAgentConfig{
+				Command: "agent",
+				EnvPass: []string{"GEMINI_API_KEY"},
+				Secrets: []string{"GEMINI_API_KEY"},
+			},
+			want: `external agent "x" sets GEMINI_API_KEY twice`,
+		},
+		{
+			name: "program_env",
+			cfg: ExternalAgentConfig{
+				Command:    "agent",
+				Program:    "/opt/bin/agent-bin",
+				ProgramEnv: "AGENT_BIN",
+				Secrets:    []string{"AGENT_BIN"},
+			},
+			want: `external agent "x" sets AGENT_BIN twice`,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := Default()
+			cfg.ExternalAgents = map[string]ExternalAgentConfig{"x": c.cfg}
+			_, err := cfg.ExternalAgent("x")
+			if err == nil {
+				t.Fatal("the entry was accepted")
+			}
+			if err.Error() != c.want {
+				t.Fatalf("error = %q, want %q", err.Error(), c.want)
+			}
+		})
+	}
+}
+
+// A whole entry, secrets included, is accepted when each name is a variable
+// nobody else sets.
+func TestASecretsListIsAccepted(t *testing.T) {
+	cfg := Default()
+	cfg.ExternalAgents = map[string]ExternalAgentConfig{"x": {
+		Command: "agent",
+		EnvPass: []string{"HOME"},
+		Secrets: []string{"GEMINI_API_KEY", "ANTHROPIC_API_KEY"},
+	}}
+	a, err := cfg.ExternalAgent("x")
+	if err != nil {
+		t.Fatalf("ExternalAgent: %v", err)
+	}
+	if len(a.Secrets) != 2 || a.Secrets[0] != "GEMINI_API_KEY" {
+		t.Fatalf("secrets = %v", a.Secrets)
+	}
+}
+
+// Where keys are kept is the user's choice: a project file's [credentials] is
+// ignored, reported, and left on disk.
+func TestAProjectCannotChooseTheKeyStore(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	writeFile(t, UserConfigPath(home), "")
+	projectPath := filepath.Join(work, ".marshal", "config.toml")
+	writeFile(t, projectPath, "[credentials]\nagent_keys = \"file\"\n")
+
+	l, err := LoadLayers(LoadOptions{
+		HomeDir: home, WorkingDir: work,
+		TrustResolver: staticTrustResolver{decision: trust.DecisionTrustPermanent},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := l.Merged.Credentials.AgentKeys; got != AgentKeysKeychain {
+		t.Fatalf("agent_keys = %q, want the keychain", got)
+	}
+	if !l.ProjectCredentialsIgnored {
+		t.Fatal("ProjectCredentialsIgnored = false")
+	}
+	found := false
+	for _, d := range Diagnose(l.Merged, l) {
+		if d.Path != "credentials" {
+			continue
+		}
+		found = true
+		if want := "[credentials] is user-global only; the project config's section was ignored"; d.Message != want {
+			t.Fatalf("diagnostic message = %q, want %q", d.Message, want)
+		}
+	}
+	if !found {
+		t.Fatal("no diagnostic for the ignored project section")
+	}
+	data, err := os.ReadFile(projectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "agent_keys") {
+		t.Fatalf("the ignored section was erased from the project file:\n%s", data)
+	}
+}
+
+// A value Marshal does not know is a config error, not a quiet fallback.
+func TestAnUnknownKeyStoreFailsTheConfig(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	writeFile(t, UserConfigPath(home), "[credentials]\nagent_keys = \"vault\"\n")
+
+	_, err := LoadLayers(LoadOptions{HomeDir: home, WorkingDir: work})
+	if err == nil {
+		t.Fatal("agent_keys = \"vault\" was accepted")
+	}
+	if !strings.Contains(err.Error(), "agent_keys") {
+		t.Fatalf("error = %v, want it to name the key", err)
+	}
+}
+
+// The choice round-trips through the user config, and the default writes no
+// section at all.
+func TestTheKeyStoreRoundTrips(t *testing.T) {
+	home := t.TempDir()
+	path := UserConfigPath(home)
+	writeFile(t, path, "")
+
+	cfg := Default()
+	cfg.Credentials.AgentKeys = AgentKeysFile
+	if err := SaveUserConfigSection(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	l, err := LoadLayers(LoadOptions{HomeDir: home, WorkingDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := l.Merged.Credentials.AgentKeys; got != AgentKeysFile {
+		t.Fatalf("agent_keys after the round trip = %q, want file", got)
+	}
+
+	if err := SaveUserConfigSection(path, Default()); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "[credentials]") {
+		t.Fatalf("the default wrote a [credentials] section:\n%s", data)
+	}
+}
+
+// Marshal's own agent is not an external one, however it is configured.
+func TestTheNameMarshalIsRefused(t *testing.T) {
+	cfg := Default()
+	cfg.ExternalAgents = map[string]ExternalAgentConfig{"marshal": {Command: "marshal-acp"}}
+	_, err := cfg.ExternalAgent("marshal")
+	if err == nil {
+		t.Fatal("ExternalAgent(marshal) returned no error")
+	}
+	if want := `external agent name "marshal" is Marshal's own`; err.Error() != want {
+		t.Fatalf("error = %q, want %q", err.Error(), want)
 	}
 }
 

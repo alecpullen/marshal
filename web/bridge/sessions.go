@@ -306,6 +306,9 @@ type listingItem struct {
 	UpdatedAt string `json:"updatedAt"`
 	Meta      struct {
 		MessageCount int `json:"messageCount"`
+		// ExternalAgent is the title of the external agent the session runs
+		// on; absent for Marshal's own.
+		ExternalAgent string `json:"externalAgent"`
 	} `json:"_meta"`
 }
 
@@ -322,9 +325,10 @@ func normaliseListing(raw json.RawMessage, root string) ([]contract.SessionSumma
 	out := make([]contract.SessionSummary, 0, len(page.Sessions))
 	for _, item := range page.Sessions {
 		summary := contract.SessionSummary{
-			SessionID:    item.SessionID,
-			Title:        item.Title,
-			MessageCount: item.Meta.MessageCount,
+			SessionID:     item.SessionID,
+			Title:         item.Title,
+			MessageCount:  item.Meta.MessageCount,
+			ExternalAgent: item.Meta.ExternalAgent,
 		}
 		if item.UpdatedAt != "" {
 			if t, err := time.Parse(time.RFC3339, item.UpdatedAt); err == nil {
@@ -470,6 +474,7 @@ func (f *Fleet) SessionIndex(ctx context.Context, root string) contract.SessionI
 					row.Title = s.Title
 					row.UpdatedAt = s.UpdatedAt
 					row.MessageCount = s.MessageCount
+					row.ExternalAgent = s.ExternalAgent
 				}
 				if pending, ok := reg.PendingRequest(cs.ID); ok {
 					p := pending
@@ -493,10 +498,11 @@ func (f *Fleet) SessionIndex(ctx context.Context, root string) contract.SessionI
 				continue
 			}
 			closed = append(closed, contract.SessionRow{
-				SessionID:    s.SessionID,
-				Title:        s.Title,
-				UpdatedAt:    s.UpdatedAt,
-				MessageCount: s.MessageCount,
+				SessionID:     s.SessionID,
+				Title:         s.Title,
+				UpdatedAt:     s.UpdatedAt,
+				MessageCount:  s.MessageCount,
+				ExternalAgent: s.ExternalAgent,
 			})
 		}
 		sortNewestFirst(closed)

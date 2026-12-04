@@ -114,7 +114,9 @@ turn typed in the terminal shows in the Studio (P7).
 The Studio's plus beside *Projects* adds a project to a host — an empty
 repository, a clone made with the host's own git setup, or a folder already
 there — under `[daemon] projects_dir` (`~/projects` by default;
-`docs/studio-flutter/new-project.md`).
+`docs/studio-flutter/new-project.md`). Settings › Agents configures external
+agents on that host, and a person's own start for a project may run on one
+(`docs/external-agents/README.md`).
 `marshal fleet` opens an agent's or a daemon
 session's screen with `⏎`, and `/fleet` returns to the fleet from any daemon
 session. A

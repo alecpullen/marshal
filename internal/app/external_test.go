@@ -12,6 +12,7 @@ import (
 	"marshal/internal/acpclient/rpc"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
+	"marshal/internal/credentials"
 	"marshal/internal/db"
 	"marshal/internal/extagent"
 	"marshal/internal/extagent/extagenttest"
@@ -28,6 +29,19 @@ const externalAgentsTOML = `
 label = "Scripted Agent"
 command = "scripted-agent"
 `
+
+// externalSecretsTOML is the same agent with one variable kept in the key
+// store: names only, never a value.
+const externalSecretsTOML = `
+[external_agents.scripted]
+label = "Scripted Agent"
+command = "scripted-agent"
+secrets = ["GEMINI_API_KEY"]
+`
+
+// secretValue is one agent's key, long enough for redact.RegisterSecret to
+// keep it (it ignores values shorter than eight bytes).
+const secretValue = "gemini-secret-value-42"
 
 // mockProviderTOML is the provider a reload or a new session needs: an external
 // session needs none, but the runtime's runner is rebuilt by both.
@@ -58,11 +72,17 @@ reviewer = "mock/mock-model"
 // and — when withProvider is set — a local provider the rebuild paths need.
 func externalHome(t *testing.T, withProvider bool) string {
 	t.Helper()
-	home := t.TempDir()
 	body := externalAgentsTOML
 	if withProvider {
 		body = mockProviderTOML + externalAgentsTOML
 	}
+	return externalHomeWith(t, body)
+}
+
+// externalHomeWith writes an arbitrary user config and answers its home.
+func externalHomeWith(t *testing.T, body string) string {
+	t.Helper()
+	home := t.TempDir()
 	path := config.UserConfigPath(home)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatalf("create config dir: %v", err)
@@ -552,6 +572,43 @@ func TestAReloadChangesTheCommandAtTheNextTurn(t *testing.T) {
 	if specs[1].Command != "scripted-agent-renamed" {
 		t.Fatalf("second dial command = %q, want the reloaded one", specs[1].Command)
 	}
+}
+
+// TestExternalSecretsUseTheInjectedResolver: an agent's key is read from the
+// resolver the runtime was given, never from a keychain of its own, and it
+// reaches the process's environment.
+func TestExternalSecretsUseTheInjectedResolver(t *testing.T) {
+	home := externalHomeWith(t, externalSecretsTOML)
+	work := t.TempDir()
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	store := credentials.NewMemStore()
+	if err := store.Set("marshal:agent:scripted:GEMINI_API_KEY", []byte(secretValue)); err != nil {
+		t.Fatalf("seed the store: %v", err)
+	}
+	auth := &countingAuthResolver{store: store}
+
+	rt := startExternal(t, home, work, dial, trustedProject(t, work),
+		WithExternalAgent("scripted"), WithAuthResolver(auth))
+	if err := runTurn(t, rt, "go"); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+
+	if opens := auth.openedStores(); len(opens) != 1 || opens[0] != "marshal" {
+		t.Fatalf("resolver OpenStore calls = %v, want exactly one for %q", opens, "marshal")
+	}
+	specs := dial.Specs()
+	if len(specs) != 1 {
+		t.Fatalf("dials = %d, want one: %+v", len(specs), specs)
+	}
+	want := "GEMINI_API_KEY=" + secretValue
+	for _, entry := range specs[0].Env {
+		if entry == want {
+			return
+		}
+	}
+	t.Fatalf("the process's environment has no %s: %v", want, specs[0].Env)
 }
 
 func TestCloseEndsTheAgent(t *testing.T) {

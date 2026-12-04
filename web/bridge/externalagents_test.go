@@ -1,0 +1,747 @@
+package bridge
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"marshal/web/bridge/contract"
+)
+
+// sentParams decodes the params of every call the fake child saw for method, in
+// order, so a test asserts what reached the agent rather than how it was
+// spelled.
+func sentParams(t *testing.T, agent *fakeAgent, method string) []map[string]any {
+	t.Helper()
+	raw := agent.calls(method)
+	out := make([]map[string]any, 0, len(raw))
+	for _, r := range raw {
+		var params map[string]any
+		if err := json.Unmarshal([]byte(r), &params); err != nil {
+			t.Fatalf("params of %s = %q: %v", method, r, err)
+		}
+		out = append(out, params)
+	}
+	return out
+}
+
+func TestExternalAgentsPassThrough(t *testing.T) {
+	s, f, agent := libraryServer(t)
+	root := t.TempDir()
+	if err := f.ws.AddProject(root); err != nil {
+		t.Fatal(err)
+	}
+	agent.results["config/external_agents"] = map[string]any{
+		"agents": map[string]any{"claude": map[string]any{
+			"command": "claude", "title": "Claude Code", "keys": []string{"ANTHROPIC_API_KEY"},
+		}},
+		"detected": []map[string]any{{
+			"id": "claude", "title": "Claude Code", "command": "claude", "installed": true,
+		}},
+		"projects": []string{root},
+		"keyStore": "keychain",
+		"allowed":  true,
+	}
+
+	rec := doReq(t, s, http.MethodGet, "/api/external-agents?root="+url.QueryEscape(root), nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get: %d %s", rec.Code, rec.Body.String())
+	}
+	var got contract.ExternalAgents
+	decodeBody(t, rec, &got)
+	if entry, ok := got.Agents["claude"]; !ok || entry.Command != "claude" || entry.Title != "Claude Code" {
+		t.Fatalf("the entry did not survive the contract: %+v", got.Agents)
+	}
+	if len(got.Detected) != 1 || !got.Detected[0].Installed || got.Detected[0].ID != "claude" {
+		t.Fatalf("detected = %+v", got.Detected)
+	}
+	if got.KeyStore != "keychain" || !got.Allowed || len(got.Projects) != 1 || got.Projects[0] != root {
+		t.Fatalf("answer = %+v", got)
+	}
+	sent := sentParams(t, agent, "config/external_agents")
+	if len(sent) != 1 || sent[0]["root"] != root {
+		t.Fatalf("get params = %v", sent)
+	}
+
+	rec = doReq(t, s, http.MethodPut, "/api/external-agents", map[string]any{
+		"agents": map[string]any{
+			"claude": map[string]any{"label": "Claude", "command": "claude", "args": []string{"--acp"}},
+			"old":    nil,
+		},
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body.String())
+	}
+	sent = sentParams(t, agent, "config/set_external_agents")
+	if len(sent) != 1 {
+		t.Fatalf("set_external_agents sent %d times", len(sent))
+	}
+	agents, _ := sent[0]["agents"].(map[string]any)
+	claude, _ := agents["claude"].(map[string]any)
+	if claude["command"] != "claude" || claude["label"] != "Claude" {
+		t.Fatalf("the entry did not pass through: %v", sent[0])
+	}
+	if removed, ok := agents["old"]; !ok || removed != nil {
+		t.Fatalf("a null removes an entry, and must pass through as one: %v", agents)
+	}
+	if e := findEvent(auditTail(t, f), AuditExternalAgentsChanged); e == nil {
+		t.Fatal("the change was not audited")
+	}
+
+	for _, allowed := range []bool{true, false} {
+		rec = doReq(t, s, http.MethodPut, "/api/external-agents/projects",
+			map[string]any{"root": root, "allowed": allowed}, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("allow %v: %d %s", allowed, rec.Code, rec.Body.String())
+		}
+	}
+	sent = sentParams(t, agent, "config/allow_external_agents")
+	if len(sent) != 2 || sent[0]["root"] != root || sent[0]["allowed"] != true || sent[1]["allowed"] != false {
+		t.Fatalf("allow params = %v", sent)
+	}
+	events := auditTail(t, f)
+	if e := findEvent(events, AuditExternalAgentsAllowed); e == nil || e.Detail != root {
+		t.Fatalf("allowed audit = %+v", e)
+	}
+	if e := findEvent(events, AuditExternalAgentsRevoked); e == nil || e.Detail != root {
+		t.Fatalf("revoked audit = %+v", e)
+	}
+}
+
+func TestAnOlderChildAnswers501(t *testing.T) {
+	s, f, agent := libraryServer(t)
+	// An older child still initializes and answers the methods it has; it is
+	// the five config methods it does not know.
+	agent.handler = func(method string, _ json.RawMessage) (any, *rpcError, bool) {
+		if strings.HasPrefix(method, "config/") {
+			return nil, &rpcError{Code: -32601, Message: "method not found"}, true
+		}
+		return nil, nil, false
+	}
+	// The allow route checks the project is registered before it calls the
+	// child, so its older-child answer is reachable only for a known project.
+	root := t.TempDir()
+	if err := f.ws.AddProject(root); err != nil {
+		t.Fatalf("register project: %v", err)
+	}
+	for _, tc := range []struct {
+		method, path, want string
+		body               any
+	}{
+		{http.MethodGet, "/api/external-agents", "external_agents_unsupported", nil},
+		{http.MethodPut, "/api/external-agents", "set_external_agents_unsupported", map[string]any{"agents": map[string]any{}}},
+		{http.MethodPost, "/api/external-agents/probe", "probe_external_agent_unsupported", map[string]any{}},
+		{http.MethodPut, "/api/external-agents/projects", "allow_external_agents_unsupported", map[string]any{"root": root, "allowed": true}},
+		{http.MethodPut, "/api/external-agents/x/secrets/KEY", "set_external_agent_secret_unsupported", map[string]any{"value": "v"}},
+		{http.MethodDelete, "/api/external-agents/x/secrets/KEY", "set_external_agent_secret_unsupported", nil},
+	} {
+		rec := doReq(t, s, tc.method, tc.path, tc.body, nil)
+		if rec.Code != http.StatusNotImplemented || !strings.Contains(rec.Body.String(), tc.want) {
+			t.Fatalf("%s %s = %d %s, want 501 %s", tc.method, tc.path, rec.Code, rec.Body.String(), tc.want)
+		}
+	}
+}
+
+func TestAllowingAnUnknownProjectIsRefused(t *testing.T) {
+	s, _, agent := libraryServer(t)
+	unknown := t.TempDir() // a real directory nobody added as a project
+	rec := doReq(t, s, http.MethodPut, "/api/external-agents/projects",
+		map[string]any{"root": unknown, "allowed": true}, nil)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "not a registered project") {
+		t.Fatalf("unknown root = %d %s", rec.Code, rec.Body.String())
+	}
+	if sent := agent.calls("config/allow_external_agents"); len(sent) != 0 {
+		t.Fatalf("a refused root reached the child: %v", sent)
+	}
+}
+
+func TestTheAuditHoldsNoCommand(t *testing.T) {
+	s, f, _ := libraryServer(t)
+	const command = "claude --token sk-command-line-secret"
+	rec := doReq(t, s, http.MethodPut, "/api/external-agents", map[string]any{
+		"agents": map[string]any{"mine": map[string]any{"label": "Mine", "command": command}},
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body.String())
+	}
+	events := auditTail(t, f)
+	raw, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "sk-command-line-secret") || strings.Contains(string(raw), "claude") {
+		t.Fatalf("the command line reached the audit log: %s", raw)
+	}
+	e := findEvent(events, AuditExternalAgentsChanged)
+	if e == nil || e.Detail != "" || e.Reason != "" {
+		t.Fatalf("the change audit carries something: %+v", e)
+	}
+}
+
+func TestASecretIsNeverAnsweredOrAudited(t *testing.T) {
+	s, f, agent := libraryServer(t)
+	const value = "sk-ant-very-secret-value"
+	rec := doReq(t, s, http.MethodPut, "/api/external-agents/claude/secrets/ANTHROPIC_API_KEY",
+		map[string]any{"value": value}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put secret: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), value) {
+		t.Fatalf("the answer repeats the value: %s", rec.Body.String())
+	}
+	sent := sentParams(t, agent, "config/set_external_agent_secret")
+	if len(sent) != 1 || sent[0]["value"] != value ||
+		sent[0]["name"] != "claude" || sent[0]["variable"] != "ANTHROPIC_API_KEY" {
+		t.Fatalf("secret params = %v", sent)
+	}
+
+	rec = doReq(t, s, http.MethodDelete, "/api/external-agents/claude/secrets/ANTHROPIC_API_KEY", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete secret: %d %s", rec.Code, rec.Body.String())
+	}
+	sent = sentParams(t, agent, "config/set_external_agent_secret")
+	if len(sent) != 2 || sent[1]["value"] != "" || sent[1]["variable"] != "ANTHROPIC_API_KEY" {
+		t.Fatalf("delete sends an empty value for the same variable: %v", sent)
+	}
+
+	events := auditTail(t, f)
+	raw, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), value) {
+		t.Fatalf("the value reached the audit log: %s", raw)
+	}
+	if e := findEvent(events, AuditExternalAgentSecretSet); e == nil || e.Detail != "claude:ANTHROPIC_API_KEY" {
+		t.Fatalf("set audit = %+v", e)
+	}
+	if e := findEvent(events, AuditExternalAgentSecretDeleted); e == nil || e.Detail != "claude:ANTHROPIC_API_KEY" {
+		t.Fatalf("deleted audit = %+v", e)
+	}
+}
+
+func TestAProbeDoesNotHoldTheRoutingLock(t *testing.T) {
+	s, f, agent := libraryServer(t)
+	agent.results["config/probe_external_agent"] = map[string]any{
+		"name": "claude", "version": "1.2.3", "modes": []map[string]any{{"id": "ask"}},
+	}
+
+	// A routing edit holds the lock; a probe runs a program, so it must not
+	// wait for that edit to finish.
+	s.fleet.routingMu.Lock()
+	req := testJSONRequest(http.MethodPost, "/api/external-agents/probe", `{"name":"claude"}`)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		s.ServeHTTP(rec, req)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		f.routingMu.Unlock()
+		t.Fatal("the probe waited for the routing lock")
+	}
+	f.routingMu.Unlock()
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("probe: %d %s", rec.Code, rec.Body.String())
+	}
+	var probe contract.AgentProbe
+	decodeBody(t, rec, &probe)
+	if probe.Name != "claude" || probe.Version != "1.2.3" || len(probe.Modes) != 1 || probe.Modes[0].ID != "ask" {
+		t.Fatalf("probe answer = %+v", probe)
+	}
+	if sent := sentParams(t, agent, "config/probe_external_agent"); len(sent) != 1 || sent[0]["name"] != "claude" {
+		t.Fatalf("probe params = %v", sent)
+	}
+}
+
+// claudeEntry is one configured agent as config/external_agents reports it.
+func claudeEntry() map[string]any {
+	return map[string]any{"command": "claude", "args": []string{"--acp"}, "title": "Claude Code"}
+}
+
+// externalAgentsAnswer is config/external_agents' answer for root: the entries
+// Marshal holds, and whether that root may run one.
+func externalAgentsAnswer(allowed bool, agents map[string]any) map[string]any {
+	if agents == nil {
+		agents = map[string]any{}
+	}
+	return map[string]any{
+		"agents":   agents,
+		"detected": []any{},
+		"projects": []any{},
+		"keyStore": "keychain",
+		"allowed":  allowed,
+	}
+}
+
+// answerConfig replaces one method's answer on a fake that is already serving.
+func answerConfig(a *fakeAgent, method string, res any) {
+	a.mu.Lock()
+	a.results[method] = res
+	a.mu.Unlock()
+}
+
+// spawnAgentEnv is a bridge over a registered project whose children can run an
+// external agent, with the control agent answering config/external_agents with
+// answer. A nil answer leaves the method to the fake child's default.
+func spawnAgentEnv(t *testing.T, answer map[string]any) (*Fleet, *Server, string, *fakeAgent, func(string) *fakeAgent) {
+	t.Helper()
+	f, ctl, agentFor := agentFleetWith(t, func(fa *fakeAgent) {
+		// A project child that can start an external agent says so in its
+		// handshake, which is the capability the spawn itself checks.
+		fa.caps = map[string]any{
+			"externalAgents": map[string]any{},
+			"configAccess":   map[string]any{},
+		}
+	})
+	if answer != nil {
+		ctl.results["config/external_agents"] = answer
+	}
+	root := t.TempDir()
+	if err := f.ws.AddProject(root); err != nil {
+		t.Fatal(err)
+	}
+	return f, NewServer(f), root, ctl, agentFor
+}
+
+// spawnRefusal posts a start and answers the bridge's refusal: its status, the
+// words, and the code beside them.
+func spawnRefusal(t *testing.T, s *Server, body map[string]any) (int, string, string) {
+	t.Helper()
+	rec := doReq(t, s, http.MethodPost, "/api/agents", body, nil)
+	var out struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	decodeBody(t, rec, &out)
+	return rec.Code, out.Error, out.Code
+}
+
+// TestASpawnNamesItsAgent: a person's start runs on the agent the request
+// names, and the record keeps both the name and the title it had.
+func TestASpawnNamesItsAgent(t *testing.T) {
+	f, s, root, _, agentFor := spawnAgentEnv(t, externalAgentsAnswer(true,
+		map[string]any{"claude": claudeEntry()}))
+	// A routing default is Marshal's own model selection; it must not follow
+	// the start onto an agent that answers with its own.
+	if err := f.PutProjectSettings(root, ProjectSettings{Routing: json.RawMessage(`{"profile":"cheap"}`)}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, id := postSpawn(t, s, map[string]any{
+		"project": root, "agent": "claude", "prompt": "Fix the login redirect",
+	})
+	if code != http.StatusCreated || id == "" {
+		t.Fatalf("spawn on an agent = %d %q", code, id)
+	}
+	sent := sentParams(t, agentFor(id), "session/new")
+	if len(sent) != 1 || sent[0]["externalAgent"] != "claude" {
+		t.Fatalf("session/new = %v, want externalAgent claude", sent)
+	}
+	if _, has := sent[0]["routing"]; has {
+		t.Fatalf("session/new = %v, want no routing for an external agent", sent[0])
+	}
+	a, ok := f.ws.Agent(id)
+	if !ok {
+		t.Fatalf("agent %s was not recorded", id)
+	}
+	if a.ExternalAgent != "claude" || a.ExternalAgentTitle != "Claude Code" {
+		t.Fatalf("agent = %+v, want the agent and its title recorded", a)
+	}
+}
+
+// TestASpawnTakesTheProjectsAgent: a request that names none runs on the
+// project's default.
+func TestASpawnTakesTheProjectsAgent(t *testing.T) {
+	f, s, root, _, agentFor := spawnAgentEnv(t, externalAgentsAnswer(true,
+		map[string]any{"claude": claudeEntry()}))
+	if err := f.PutProjectSettings(root, ProjectSettings{Agent: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, id := postSpawn(t, s, map[string]any{"project": root, "prompt": "Fix the login redirect"})
+	if code != http.StatusCreated || id == "" {
+		t.Fatalf("spawn = %d %q", code, id)
+	}
+	sent := sentParams(t, agentFor(id), "session/new")
+	if len(sent) != 1 || sent[0]["externalAgent"] != "claude" {
+		t.Fatalf("session/new = %v, want the project's agent claude", sent)
+	}
+}
+
+// TestMarshalOverridesTheProjectsAgent: naming Marshal runs on Marshal's own
+// agent whatever the project's default says.
+func TestMarshalOverridesTheProjectsAgent(t *testing.T) {
+	f, s, root, ctl, agentFor := spawnAgentEnv(t, externalAgentsAnswer(true,
+		map[string]any{"claude": claudeEntry()}))
+	if err := f.PutProjectSettings(root, ProjectSettings{Agent: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, id := postSpawn(t, s, map[string]any{
+		"project": root, "agent": contract.MarshalAgent, "prompt": "Fix the login redirect",
+	})
+	if code != http.StatusCreated || id == "" {
+		t.Fatalf("spawn on Marshal = %d %q", code, id)
+	}
+	sent := sentParams(t, agentFor(id), "session/new")
+	if len(sent) != 1 {
+		t.Fatalf("session/new = %v, want one", sent)
+	}
+	if _, has := sent[0]["externalAgent"]; has {
+		t.Fatalf("session/new = %v, want no externalAgent for Marshal's own", sent[0])
+	}
+	if ctl.calls("config/external_agents") != nil {
+		t.Fatal("a Marshal start asked about external agents")
+	}
+	a, _ := f.ws.Agent(id)
+	if a.ExternalAgent != "" || a.ExternalAgentTitle != "" {
+		t.Fatalf("agent = %+v, want Marshal's own recorded as none", a)
+	}
+}
+
+// TestASpawnIsRefusedForWorkspace: an external agent runs on this machine, so a
+// project that runs its agents in a container cannot run one.
+func TestASpawnIsRefusedForWorkspace(t *testing.T) {
+	f, s, root, _, _ := spawnAgentEnv(t, externalAgentsAnswer(true,
+		map[string]any{"claude": claudeEntry()}))
+	if err := f.PutProjectSettings(root, ProjectSettings{Workspace: "dev@1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, msg, got := spawnRefusal(t, s, map[string]any{"project": root, "agent": "claude"})
+	if code != http.StatusConflict || got != contract.SpawnAgentWorkspace {
+		t.Fatalf("workspace refusal = %d %q %q", code, got, msg)
+	}
+	want := "Claude Code runs on this machine only. This project's agents run in a workspace."
+	if msg != want {
+		t.Fatalf("message = %q, want %q", msg, want)
+	}
+	if n := len(agentsOf(f, root)); n != 0 {
+		t.Fatalf("%d agents started for a refused spawn", n)
+	}
+}
+
+// TestASpawnIsRefusedForAnOldChild: a daemon whose marshal does not know the
+// method cannot run an external agent, and says so rather than running its own.
+func TestASpawnIsRefusedForAnOldChild(t *testing.T) {
+	f, s, root, ctl, _ := spawnAgentEnv(t, nil)
+	ctl.handler = func(method string, _ json.RawMessage) (any, *rpcError, bool) {
+		if method == "config/external_agents" {
+			return nil, &rpcError{Code: -32601, Message: "method not found"}, true
+		}
+		return nil, nil, false
+	}
+
+	code, msg, got := spawnRefusal(t, s, map[string]any{"project": root, "agent": "claude"})
+	if code != http.StatusConflict || got != contract.SpawnAgentUnsupported {
+		t.Fatalf("old child refusal = %d %q %q", code, got, msg)
+	}
+	if want := "This daemon's marshal cannot run external agents yet."; msg != want {
+		t.Fatalf("message = %q, want %q", msg, want)
+	}
+	if n := len(agentsOf(f, root)); n != 0 {
+		t.Fatalf("%d agents started for a refused spawn", n)
+	}
+}
+
+// TestASpawnIsRefusedForAnUnknownAgent: a name the config does not hold starts
+// nothing, and the refusal names it.
+func TestASpawnIsRefusedForAnUnknownAgent(t *testing.T) {
+	_, s, root, _, _ := spawnAgentEnv(t, externalAgentsAnswer(true, nil))
+
+	code, msg, got := spawnRefusal(t, s, map[string]any{"project": root, "agent": "claude"})
+	if code != http.StatusConflict || got != contract.SpawnAgentUnknown {
+		t.Fatalf("unknown agent refusal = %d %q %q", code, got, msg)
+	}
+	if want := "claude is not configured."; msg != want {
+		t.Fatalf("message = %q, want %q", msg, want)
+	}
+}
+
+// TestASpawnIsRefusedForAMissingProgram: an entry whose program is not on this
+// machine is unusable, and the bridge answers with the agent's own words.
+func TestASpawnIsRefusedForAMissingProgram(t *testing.T) {
+	const problem = "the program `claude` was not found on this machine"
+	entry := claudeEntry()
+	entry["problem"] = problem
+	_, s, root, _, _ := spawnAgentEnv(t, externalAgentsAnswer(true, map[string]any{"claude": entry}))
+
+	code, msg, got := spawnRefusal(t, s, map[string]any{"project": root, "agent": "claude"})
+	if code != http.StatusConflict || got != contract.SpawnAgentUnknown {
+		t.Fatalf("missing program refusal = %d %q %q", code, got, msg)
+	}
+	if msg != problem {
+		t.Fatalf("message = %q, want the agent's own problem %q", msg, problem)
+	}
+}
+
+// TestASpawnIsRefusedForAMissingPermission: a project has to allow external
+// agents, and the refusal names the agent by its title.
+func TestASpawnIsRefusedForAMissingPermission(t *testing.T) {
+	f, s, root, _, _ := spawnAgentEnv(t, externalAgentsAnswer(false,
+		map[string]any{"claude": claudeEntry()}))
+
+	code, msg, got := spawnRefusal(t, s, map[string]any{"project": root, "agent": "claude"})
+	if code != http.StatusConflict || got != contract.SpawnAgentNotAllowed {
+		t.Fatalf("permission refusal = %d %q %q", code, got, msg)
+	}
+	want := "Claude Code may not run in " + filepath.Base(root) + " yet."
+	if msg != want {
+		t.Fatalf("message = %q, want %q", msg, want)
+	}
+	if n := len(agentsOf(f, root)); n != 0 {
+		t.Fatalf("%d agents started for a refused spawn", n)
+	}
+}
+
+// TestARefusedSpawnClaimsNothing: the check runs before the claim, so a refusal
+// leaves the request id free and the store untouched.
+func TestARefusedSpawnClaimsNothing(t *testing.T) {
+	f, s, root, _, _ := spawnAgentEnv(t, externalAgentsAnswer(false,
+		map[string]any{"claude": claudeEntry()}))
+
+	code, _, got := spawnRefusal(t, s, map[string]any{
+		"project": root, "requestId": "req-refused", "agent": "claude",
+	})
+	if code != http.StatusConflict || got != contract.SpawnAgentNotAllowed {
+		t.Fatalf("refusal = %d %q", code, got)
+	}
+	if _, claimed := f.ws.SpawnClaim(spawnRequestScope(OriginUI, root), "req-refused"); claimed {
+		t.Fatal("a refused spawn claimed its request; the retry would be refused as a conflict")
+	}
+	if n := len(agentsOf(f, root)); n != 0 {
+		t.Fatalf("%d agents started for a refused spawn", n)
+	}
+}
+
+// TestARetryAfterAllowingStarts: the same request id starts the agent once the
+// permission is given, because the refusal claimed nothing.
+func TestARetryAfterAllowingStarts(t *testing.T) {
+	f, s, root, ctl, _ := spawnAgentEnv(t, externalAgentsAnswer(false,
+		map[string]any{"claude": claudeEntry()}))
+	body := map[string]any{"project": root, "requestId": "req-allowed", "agent": "claude",
+		"prompt": "Fix the login redirect"}
+
+	if code, _, got := spawnRefusal(t, s, body); code != http.StatusConflict || got != contract.SpawnAgentNotAllowed {
+		t.Fatalf("refusal = %d %q", code, got)
+	}
+	answerConfig(ctl, "config/external_agents",
+		externalAgentsAnswer(true, map[string]any{"claude": claudeEntry()}))
+
+	code, id := postSpawn(t, s, body)
+	if code != http.StatusCreated || id == "" {
+		t.Fatalf("retry after allowing = %d %q", code, id)
+	}
+	if n := len(agentsOf(f, root)); n != 1 {
+		t.Fatalf("agents = %d, want 1", n)
+	}
+}
+
+// TestAReplayIsNotRefused: a request that already claimed its agent resolves to
+// it even after the permission is withdrawn, because the agent it started is
+// the answer.
+func TestAReplayIsNotRefused(t *testing.T) {
+	f, s, root, ctl, _ := spawnAgentEnv(t, externalAgentsAnswer(true,
+		map[string]any{"claude": claudeEntry()}))
+	body := map[string]any{"project": root, "requestId": "req-replay", "agent": "claude",
+		"prompt": "Fix the login redirect"}
+
+	code, first := postSpawn(t, s, body)
+	if code != http.StatusCreated || first == "" {
+		t.Fatalf("first send = %d %q", code, first)
+	}
+	answerConfig(ctl, "config/external_agents", externalAgentsAnswer(false, nil))
+
+	code, replay := postSpawn(t, s, body)
+	if code != http.StatusCreated || replay != first {
+		t.Fatalf("replay = %d %q, want the first send's %q", code, replay, first)
+	}
+	if n := len(agentsOf(f, root)); n != 1 {
+		t.Fatalf("agents = %d, want 1", n)
+	}
+}
+
+// TestASpawnWithNoAgentKeepsItsDigest: a request that names no agent is the
+// same request it was before the field existed, pinned against the digest this
+// payload has always had.
+func TestASpawnWithNoAgentKeepsItsDigest(t *testing.T) {
+	const want = "33e29da32fb981e971af3e61ed59aa5338aabaeca688448e6f54de473c9d57cd"
+	if got := spawnRequestDigest("/p", SpawnOptions{Prompt: "x"}); got != want {
+		t.Fatalf("digest = %q, want %q", got, want)
+	}
+	if got := spawnRequestDigest("/p", SpawnOptions{Prompt: "x", Agent: "claude"}); got == want {
+		t.Fatal("a request naming an agent must be a different request from one that names none")
+	}
+}
+
+// TestAutomationsIgnoreTheProjectsAgent: a recipe, an intake submission and an
+// MCP submission run on Marshal's own agent however the project's default is
+// set, because an automation is not a person choosing where its work happens.
+func TestAutomationsIgnoreTheProjectsAgent(t *testing.T) {
+	f, agentOf := recipeFleet(t, nil)
+	root := t.TempDir()
+	if err := f.ws.AddProject(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.PutProjectSettings(root, ProjectSettings{Agent: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ws.PutClient(MCPClient{ID: "c1", OwnerID: DefaultOwnerID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ws.PutClient(MCPClient{ID: "c2", OwnerID: DefaultOwnerID, Autonomous: true}); err != nil {
+		t.Fatal(err)
+	}
+	registerGitRepo(t, f, "r1")
+	ctx := t.Context()
+
+	// A recipe, on the project whose default names an agent.
+	done := make(chan RecipeResult, 1)
+	recipeID, err := f.RunRecipe(ctx, "summarize-changes", RecipeRunRequest{
+		Project: root, Inputs: map[string]string{"since": "v1"},
+		OnDone: func(r RecipeResult) { done <- r },
+	})
+	if err != nil {
+		t.Fatalf("RunRecipe: %v", err)
+	}
+	waitResult(t, done)
+
+	// An intake submission, confirmed by an operator.
+	pending, err := f.Submit(ctx, SpawnRequest{
+		Origin: OriginMCP, ClientID: "c1", RepoID: "r1", Title: "add a flag", Prompt: "do it",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if pending.Status != "pending" {
+		t.Fatalf("submission = %+v, want it queued for confirmation", pending)
+	}
+	intakeID, err := f.Approve(ctx, pending.PendingID)
+	if err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+
+	// An autonomous MCP submission, started by the client itself.
+	submitted, err := f.Submit(ctx, SpawnRequest{
+		Origin: OriginMCP, ClientID: "c2", RepoID: "r1", Title: "x", Prompt: "y",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if submitted.Status != "running" || submitted.AgentID == "" {
+		t.Fatalf("submission = %+v, want a started agent", submitted)
+	}
+
+	for _, id := range []string{recipeID, intakeID, submitted.AgentID} {
+		a, ok := f.ws.Agent(id)
+		if !ok {
+			t.Fatalf("agent %s was not recorded", id)
+		}
+		if a.ExternalAgent != "" || a.ExternalAgentTitle != "" {
+			t.Fatalf("agent %s = %+v, want Marshal's own", id, a)
+		}
+		sent := sentParams(t, agentOf(id), "session/new")
+		if len(sent) != 1 {
+			t.Fatalf("%s's session/new = %v, want one", id, sent)
+		}
+		if _, has := sent[0]["externalAgent"]; has {
+			t.Fatalf("%s's session/new = %v, want no externalAgent", id, sent[0])
+		}
+	}
+}
+
+// TestTheFleetNamesTheAgent: the fleet reports the title the agent had, not its
+// config name, so the screen says what the person chose.
+func TestTheFleetNamesTheAgent(t *testing.T) {
+	f, s, root, _, _ := spawnAgentEnv(t, externalAgentsAnswer(true,
+		map[string]any{"claude": claudeEntry()}))
+	code, id := postSpawn(t, s, map[string]any{"project": root, "agent": "claude"})
+	if code != http.StatusCreated || id == "" {
+		t.Fatalf("spawn = %d %q", code, id)
+	}
+
+	var found bool
+	for _, st := range f.Snapshot() {
+		if st.ID != id {
+			continue
+		}
+		found = true
+		if st.ExternalAgent != "Claude Code" {
+			t.Fatalf("fleet names %q, want the agent's title %q", st.ExternalAgent, "Claude Code")
+		}
+	}
+	if !found {
+		t.Fatalf("the fleet does not list %s", id)
+	}
+}
+
+// TestTheSessionIndexNamesTheAgent: a session that runs on an external agent
+// says so in its row, closed or open, from the listing's own _meta.
+func TestTheSessionIndexNamesTheAgent(t *testing.T) {
+	root := t.TempDir()
+	var clientID string
+	f, fakeFor, _ := controlFleet(t, func(string) (any, *rpcError) {
+		if clientID == "" {
+			return listing(), nil
+		}
+		return listing(
+			map[string]any{"sessionId": clientID, "title": "live on an agent",
+				"_meta": map[string]any{"externalAgent": "Claude Code"}},
+			map[string]any{"sessionId": "closed-1", "title": "finished on an agent",
+				"_meta": map[string]any{"externalAgent": "Claude Code"}},
+		), nil
+	})
+	ctx := ctlContext(t)
+	if err := f.ws.AddProject(root); err != nil {
+		t.Fatalf("AddProject: %v", err)
+	}
+	pc, err := f.projectChildFor(ctx, root)
+	if err != nil {
+		t.Fatalf("projectChildFor: %v", err)
+	}
+	fake := fakeFor(pc.root)
+	fake.fakeAgent.mu.Lock()
+	fake.results["session/new"] = map[string]any{"sessionId": "client-1"}
+	fake.fakeAgent.mu.Unlock()
+	clientID, err = pc.reg.New(ctx, AgentPath(pc.root), "")
+	if err != nil {
+		t.Fatalf("session/new: %v", err)
+	}
+	if !pc.reg.attachViewer(clientID) {
+		t.Fatalf("attachViewer(%s) = false", clientID)
+	}
+
+	group := groupOfRoot(t, f.SessionIndex(ctx, ""), root)
+	for _, id := range []string{clientID, "closed-1"} {
+		if got := rowOfSession(t, group, id).ExternalAgent; got != "Claude Code" {
+			t.Fatalf("row %s names %q, want %q", id, got, "Claude Code")
+		}
+	}
+}
+
+func TestTheWebGuardCoversExternalAgents(t *testing.T) {
+	s := newWebListener(t)
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPut, "/api/external-agents", `{"agents":{}}`},
+		{http.MethodPut, "/api/external-agents/projects", `{"root":"/srv/app","allowed":true}`},
+		{http.MethodDelete, "/api/external-agents/claude/secrets/ANTHROPIC_API_KEY", ""},
+	} {
+		headers := map[string]string{"Sec-Fetch-Site": "cross-site"}
+		if tc.body != "" {
+			headers["Content-Type"] = "application/json"
+		}
+		rec := webRequest(t, s, tc.method, tc.path, tc.body, "studio.example.com", headers)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), crossSiteRefused) {
+			t.Fatalf("%s %s from another site = %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}

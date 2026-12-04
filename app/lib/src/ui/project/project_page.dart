@@ -82,7 +82,8 @@ class ProjectPage extends StatefulWidget {
   /// What a relative age is measured against.
   final DateTime? now;
 
-  /// The tab to open: Work is 0, Automations 1, Defaults 2, Health 3.
+  /// The tab to open: Work is 0, Backlog 1, Automations 2, Defaults 3,
+  /// Health 4.
   final int initialTab;
 
   /// The shell's one guard. The page watches the model while it is mounted,

@@ -1,0 +1,512 @@
+package acp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+
+	"marshal/internal/app/config"
+	"marshal/internal/extagent"
+	"marshal/internal/trust"
+	"marshal/web/bridge/contract"
+)
+
+// fakeAgentSecrets is a key store that never opens a keychain. forbid makes
+// every call a test failure, which is how a test proves a path opened nothing.
+type fakeAgentSecrets struct {
+	t      *testing.T
+	forbid bool
+
+	mu      sync.Mutex
+	values  map[string]string // "agent:NAME" -> value
+	deleted []string          // "agent:NAME"
+	onSet   func(agent, name string)
+}
+
+func newFakeAgentSecrets(t *testing.T) *fakeAgentSecrets {
+	return &fakeAgentSecrets{t: t, values: map[string]string{}}
+}
+
+func (f *fakeAgentSecrets) callsAllowed(method string) bool {
+	if f.forbid {
+		f.t.Errorf("%s was called; this path must not touch the key store", method)
+		return false
+	}
+	return true
+}
+
+func (f *fakeAgentSecrets) Values(agent string, names []string) ([]string, error) {
+	if !f.callsAllowed("Values") {
+		return nil, errors.New("the key store was not to be opened")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		value, ok := f.values[agent+":"+name]
+		if !ok {
+			return nil, errors.New(name + " is not set")
+		}
+		out = append(out, name+"="+value)
+	}
+	return out, nil
+}
+
+func (f *fakeAgentSecrets) Set(agent, name, value string) error {
+	if !f.callsAllowed("Set") {
+		return errors.New("the key store was not to be opened")
+	}
+	if f.onSet != nil {
+		f.onSet(agent, name)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.values[agent+":"+name] = value
+	return nil
+}
+
+func (f *fakeAgentSecrets) Delete(agent, name string) error {
+	if !f.callsAllowed("Delete") {
+		return errors.New("the key store was not to be opened")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleted = append(f.deleted, agent+":"+name)
+	delete(f.values, agent+":"+name)
+	return nil
+}
+
+func (f *fakeAgentSecrets) deletedNames() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := append([]string{}, f.deleted...)
+	sort.Strings(out)
+	return out
+}
+
+// newExternalAgentsManager builds a manager over a temp home whose
+// machine-facing dependencies are fixtures: no keychain, no PATH lookup, no
+// program started, and the allow-list in a temp data directory.
+func newExternalAgentsManager(t *testing.T) (*ConfigManager, *fakeAgentSecrets) {
+	t.Helper()
+	m := newConfigTestManager(t)
+	secrets := newFakeAgentSecrets(t)
+	m.secrets = secrets
+	m.detect = func() []extagent.Detected { return nil }
+	m.probeAgent = func(context.Context, string, config.ExternalAgentConfig, []string) (extagent.ProbeResult, error) {
+		return extagent.ProbeResult{}, errors.New("no probe fixture was installed")
+	}
+	m.projects = trust.NewAgentProjects(filepath.Join(t.TempDir(), "marshal-data"))
+	return m, secrets
+}
+
+// seedExternalAgents writes agents straight into the user config, so a test can
+// arrange what a client cannot write: Env and a stored secret's name.
+func seedExternalAgents(t *testing.T, m *ConfigManager, agents map[string]config.ExternalAgentConfig) {
+	t.Helper()
+	if err := config.SaveUserConfigExternalAgents(m.path(), agents); err != nil {
+		t.Fatalf("seed external agents: %v", err)
+	}
+}
+
+// loadedAgents is the user config's [external_agents] as the manager reads it.
+func loadedAgents(t *testing.T, m *ConfigManager) map[string]config.ExternalAgentConfig {
+	t.Helper()
+	cfg, err := m.load()
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	return cfg.ExternalAgents
+}
+
+// TestExternalAgentsListsNamesNotValues pins the seam's rule: a list names the
+// variables an entry sets, and never carries one of their values.
+func TestExternalAgentsListsNamesNotValues(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{
+		"gemini": {
+			Command: "gemini", Args: []string{"--acp"},
+			Env:     map[string]string{"TOKEN": "s3cret-value"},
+			EnvPass: []string{"SOMETHING"},
+			Secrets: []string{"GEMINI_API_KEY"},
+		},
+	})
+
+	res := cfgCall(t, m.ExternalAgents, `{}`).(externalAgentsResult)
+	view, ok := res.Agents["gemini"]
+	if !ok {
+		t.Fatalf("agents = %v, want gemini", res.Agents)
+	}
+	if len(view.EnvNames) != 1 || view.EnvNames[0] != "TOKEN" {
+		t.Fatalf("envNames = %v, want [TOKEN]", view.EnvNames)
+	}
+	if len(view.Secrets) != 1 || view.Secrets[0] != "GEMINI_API_KEY" {
+		t.Fatalf("secrets = %v, want [GEMINI_API_KEY]", view.Secrets)
+	}
+	encoded, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("marshal the list: %v", err)
+	}
+	if strings.Contains(string(encoded), "s3cret-value") {
+		t.Fatalf("the list carries a value: %s", encoded)
+	}
+}
+
+// TestListingDoesNotOpenTheKeychain pins the promise that makes a list safe to
+// draw on every visit: it never asks the user for their password.
+func TestListingDoesNotOpenTheKeychain(t *testing.T) {
+	m, secrets := newExternalAgentsManager(t)
+	secrets.forbid = true
+	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{
+		"gemini": {Command: "gemini", Secrets: []string{"GEMINI_API_KEY"}},
+	})
+
+	res := cfgCall(t, m.ExternalAgents, `{}`).(externalAgentsResult)
+	if got := res.Agents["gemini"].Secrets; len(got) != 1 || got[0] != "GEMINI_API_KEY" {
+		t.Fatalf("secrets = %v, want the stored name", got)
+	}
+}
+
+// TestASecretIsStoredBeforeItIsNamed pins the order a save follows, so a listed
+// name always has a value behind it.
+func TestASecretIsStoredBeforeItIsNamed(t *testing.T) {
+	m, secrets := newExternalAgentsManager(t)
+	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{
+		"gemini": {Command: "gemini"},
+	})
+	var namedAtStore bool
+	secrets.onSet = func(agent, name string) {
+		for _, secret := range loadedAgents(t, m)[agent].Secrets {
+			if secret == name {
+				namedAtStore = true
+			}
+		}
+	}
+
+	cfgCall(t, m.SetExternalAgentSecret, `{"name":"gemini","variable":"GEMINI_API_KEY","value":"v"}`)
+
+	if namedAtStore {
+		t.Fatalf("the name was saved before its value was stored")
+	}
+	if got := loadedAgents(t, m)["gemini"].Secrets; len(got) != 1 || got[0] != "GEMINI_API_KEY" {
+		t.Fatalf("secrets on disk = %v, want [GEMINI_API_KEY]", got)
+	}
+	if secrets.values["gemini:GEMINI_API_KEY"] != "v" {
+		t.Fatalf("stored value = %q, want v", secrets.values["gemini:GEMINI_API_KEY"])
+	}
+}
+
+// TestRemovingAnAgentDeletesItsSecrets pins the cleanup: an entry that is gone
+// takes its keys with it.
+func TestRemovingAnAgentDeletesItsSecrets(t *testing.T) {
+	m, secrets := newExternalAgentsManager(t)
+	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{
+		"gemini": {Command: "gemini", Secrets: []string{"GEMINI_API_KEY", "OTHER_KEY"}},
+	})
+	secrets.values["gemini:GEMINI_API_KEY"] = "v"
+
+	cfgCall(t, m.SetExternalAgents, `{"agents":{"gemini":null}}`)
+
+	got := secrets.deletedNames()
+	want := []string{"gemini:GEMINI_API_KEY", "gemini:OTHER_KEY"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("deleted = %v, want %v", got, want)
+	}
+	if _, ok := loadedAgents(t, m)["gemini"]; ok {
+		t.Fatalf("gemini is still configured after its removal")
+	}
+}
+
+// TestClaudesSecretIsRefused pins D8: Claude signs in with the user's own
+// program, and Marshal offers it no place to put a secret.
+func TestClaudesSecretIsRefused(t *testing.T) {
+	m, secrets := newExternalAgentsManager(t)
+	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{
+		"claude": {Command: "claude-agent-acp", Program: "claude", ProgramEnv: "CLAUDE_CODE_EXECUTABLE"},
+	})
+
+	err := cfgErr(t, m.SetExternalAgentSecret, `{"name":"claude","variable":"ANTHROPIC_API_KEY","value":"v"}`)
+	if !strings.Contains(err.Error(), "signs in with its own program") {
+		t.Fatalf("error = %v, want the sign-in refusal", err)
+	}
+	if len(secrets.values) != 0 {
+		t.Fatalf("a value was stored for Claude: %v", secrets.values)
+	}
+}
+
+// TestAViewerCannotSetASecret pins task 4 step 8: a viewer connection answers
+// the lifecycle refusal, and a terminal uses `marshal agents`.
+func TestAViewerCannotSetASecret(t *testing.T) {
+	h := registeredHandlers(t, true)
+	fn, ok := h["config/set_external_agent_secret"]
+	if !ok {
+		t.Fatalf("config/set_external_agent_secret is not registered on a viewer")
+	}
+	_, err := fn(context.Background(), json.RawMessage(`{"name":"gemini","variable":"GEMINI_API_KEY","value":"v"}`))
+	if err == nil || !strings.Contains(err.Error(), "a viewer connection cannot start or load a session") {
+		t.Fatalf("set a secret on a viewer = %v, want the lifecycle refusal", err)
+	}
+}
+
+// TestExternalAgentsReportsAProblem pins why a turn would be refused now,
+// without starting anything to find out.
+func TestExternalAgentsReportsAProblem(t *testing.T) {
+	found := filepath.Join(t.TempDir(), "a-real-program")
+	if err := os.WriteFile(found, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("write a stand-in program: %v", err)
+	}
+	cases := []struct {
+		name   string
+		agent  config.ExternalAgentConfig
+		substr string
+	}{
+		{
+			name:   "refused",
+			agent:  config.ExternalAgentConfig{Command: "./relative"},
+			substr: "must be a name or an absolute path",
+		},
+		{
+			name:   "command",
+			agent:  config.ExternalAgentConfig{Command: "marshal-test-no-such-command"},
+			substr: "was not found: marshal-test-no-such-command",
+		},
+		{
+			name: "program",
+			agent: config.ExternalAgentConfig{
+				Command: found, Program: "marshal-test-no-such-program", ProgramEnv: "TEST_PROGRAM",
+			},
+			substr: "needs the marshal-test-no-such-program program",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m, _ := newExternalAgentsManager(t)
+			seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{c.name: c.agent})
+			res := cfgCall(t, m.ExternalAgents, `{}`).(externalAgentsResult)
+			if got := res.Agents[c.name].Problem; !strings.Contains(got, c.substr) {
+				t.Fatalf("problem = %q, want it to contain %q", got, c.substr)
+			}
+		})
+	}
+}
+
+// TestDetectedLeavesOutWhatIsConfigured pins the list's dedup: an agent already
+// configured is not offered again as something to add.
+func TestDetectedLeavesOutWhatIsConfigured(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{
+		"mine": {Command: "gemini", Args: []string{"--acp"}},
+	})
+	m.detect = func() []extagent.Detected {
+		return []extagent.Detected{
+			{Known: extagent.Known{ID: "gemini", Title: "Gemini CLI", Command: "gemini"}},
+			{Known: extagent.Known{ID: "codex", Title: "Codex", Command: "codex-acp"}},
+		}
+	}
+
+	res := cfgCall(t, m.ExternalAgents, `{}`).(externalAgentsResult)
+	if len(res.Detected) != 1 || res.Detected[0].ID != "codex" {
+		t.Fatalf("detected = %v, want only codex", res.Detected)
+	}
+}
+
+// TestSetExternalAgentsMergesAndDeletes pins the merge rule: a present entry
+// overwrites only the fields it names, and a null removes.
+func TestSetExternalAgentsMergesAndDeletes(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	cfgCall(t, m.SetExternalAgents, `{"agents":{"gemini":{"command":"gemini","args":["--acp"],"askMode":"plan"},"codex":{"command":"codex-acp"}}}`)
+	cfgCall(t, m.SetExternalAgents, `{"agents":{"gemini":{"askMode":"default"},"codex":null}}`)
+
+	agents := loadedAgents(t, m)
+	if _, ok := agents["codex"]; ok {
+		t.Fatalf("codex survived its removal: %v", agents)
+	}
+	gemini := agents["gemini"]
+	if gemini.Command != "gemini" || len(gemini.Args) != 1 || gemini.Args[0] != "--acp" {
+		t.Fatalf("gemini lost fields the write did not name: %+v", gemini)
+	}
+	if gemini.AskMode != "default" {
+		t.Fatalf("askMode = %q, want default", gemini.AskMode)
+	}
+}
+
+// TestSetExternalAgentsRefusesEnv pins that a value cannot reach the config
+// through a save: only config/set_external_agent_secret writes one.
+func TestSetExternalAgentsRefusesEnv(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	err := cfgErr(t, m.SetExternalAgents, `{"agents":{"x":{"command":"sh","env":{"A":"b"}}}}`)
+	if !strings.Contains(err.Error(), "env is not accepted here") {
+		t.Fatalf("error = %v, want the env refusal", err)
+	}
+	if _, ok := loadedAgents(t, m)["x"]; ok {
+		t.Fatalf("a refused entry was saved")
+	}
+}
+
+// TestSetExternalAgentsKeepsEnvOnDisk pins the save's rule: an entry already on
+// disk keeps its Env when the one given has none.
+func TestSetExternalAgentsKeepsEnvOnDisk(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{
+		"gemini": {Command: "gemini", Env: map[string]string{"A": "b"}},
+	})
+	cfgCall(t, m.SetExternalAgents, `{"agents":{"gemini":{"label":"Renamed"}}}`)
+
+	gemini := loadedAgents(t, m)["gemini"]
+	if gemini.Label != "Renamed" {
+		t.Fatalf("label = %q, want Renamed", gemini.Label)
+	}
+	if gemini.Env["A"] != "b" {
+		t.Fatalf("env = %v, want A=b kept", gemini.Env)
+	}
+
+	// The save path itself keeps it, for a caller that hands the section over
+	// without ever having seen the file.
+	if err := config.SaveUserConfigExternalAgents(m.path(), map[string]config.ExternalAgentConfig{
+		"gemini": {Command: "gemini", Label: "Again"},
+	}); err != nil {
+		t.Fatalf("save without env: %v", err)
+	}
+	if gemini := loadedAgents(t, m)["gemini"]; gemini.Env["A"] != "b" || gemini.Label != "Again" {
+		t.Fatalf("the direct save lost the entry's env: %+v", gemini)
+	}
+}
+
+// TestOneBadEntrySavesNone pins the all-or-nothing rule of a multi-entry write.
+func TestOneBadEntrySavesNone(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	err := cfgErr(t, m.SetExternalAgents, `{"agents":{"good":{"command":"sh"},"bad":{}}}`)
+	if !strings.Contains(err.Error(), "has no command") {
+		t.Fatalf("error = %v, want the missing-command refusal", err)
+	}
+	if agents := loadedAgents(t, m); len(agents) != 0 {
+		t.Fatalf("entries were saved beside a bad one: %v", agents)
+	}
+}
+
+// TestProbeUsesTheStoredEnv pins that a test of an edit is a test of what would
+// run: the config given whole has the stored entry's Env, which never crosses
+// the seam.
+func TestProbeUsesTheStoredEnv(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{
+		"gemini": {Command: "gemini", Args: []string{"--acp"}, Env: map[string]string{"FOO": "bar"}},
+	})
+	var seen config.ExternalAgentConfig
+	m.probeAgent = func(_ context.Context, name string, cfg config.ExternalAgentConfig, _ []string) (extagent.ProbeResult, error) {
+		seen = cfg
+		return extagent.ProbeResult{Name: "gemini-acp"}, nil
+	}
+
+	answer := cfgCall(t, m.ProbeExternalAgent, `{"config":{"command":"gemini","args":["--acp"],"askMode":"plan"}}`).(agentProbeAnswer)
+	if answer.Name != "gemini-acp" {
+		t.Fatalf("name = %q, want gemini-acp", answer.Name)
+	}
+	if seen.Env["FOO"] != "bar" {
+		t.Fatalf("env = %v, want the stored FOO=bar", seen.Env)
+	}
+	if seen.AskMode != "plan" {
+		t.Fatalf("askMode = %q, want the given plan", seen.AskMode)
+	}
+
+	// The same answer by name.
+	cfgCall(t, m.ProbeExternalAgent, `{"name":"gemini"}`)
+	if seen.Env["FOO"] != "bar" {
+		t.Fatalf("env by name = %v, want the stored FOO=bar", seen.Env)
+	}
+}
+
+// TestASecondProbeIsRefused pins that one test runs at a time.
+func TestASecondProbeIsRefused(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{
+		"gemini": {Command: "gemini"},
+	})
+	inside := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan struct{})
+	m.probeAgent = func(context.Context, string, config.ExternalAgentConfig, []string) (extagent.ProbeResult, error) {
+		close(inside)
+		<-release
+		return extagent.ProbeResult{Name: "first"}, nil
+	}
+	go func() {
+		defer close(done)
+		_, _ = m.ProbeExternalAgent(context.Background(), json.RawMessage(`{"name":"gemini"}`))
+	}()
+	<-inside
+
+	second := cfgCall(t, m.ProbeExternalAgent, `{"name":"gemini"}`).(agentProbeAnswer)
+	if second.Error != "another test is running" {
+		t.Fatalf("second test = %+v, want the busy answer", second)
+	}
+	close(release)
+	<-done
+}
+
+// TestAllowAndRevokeAProject pins D5's permission: it is given and taken back
+// for one root, and the list reports it.
+func TestAllowAndRevokeAProject(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	root := t.TempDir()
+
+	cfgCall(t, m.AllowExternalAgents, `{"root":"`+root+`","allowed":true}`)
+	res := cfgCall(t, m.ExternalAgents, `{"root":"`+root+`"}`).(externalAgentsResult)
+	if !res.Allowed {
+		t.Fatalf("allowed = false after it was given")
+	}
+	if len(res.Projects) != 1 || res.Projects[0] != trust.Canonicalize(root) {
+		t.Fatalf("projects = %v, want [%s]", res.Projects, trust.Canonicalize(root))
+	}
+
+	cfgCall(t, m.AllowExternalAgents, `{"root":"`+root+`","allowed":false}`)
+	res = cfgCall(t, m.ExternalAgents, `{"root":"`+root+`"}`).(externalAgentsResult)
+	if res.Allowed {
+		t.Fatalf("allowed = true after it was taken back")
+	}
+	if len(res.Projects) != 0 {
+		t.Fatalf("projects = %v, want none", res.Projects)
+	}
+
+	// A relative root is invalid params: the caller gives the project's root.
+	if err := cfgErr(t, m.AllowExternalAgents, `{"root":"relative/path","allowed":true}`); !strings.Contains(err.Error(), "root must be an absolute path") {
+		t.Fatalf("relative root = %v, want invalid params", err)
+	}
+}
+
+// TestAViewerCannotAllow pins task 4 step 8 for the permission: a viewer cannot
+// give it, so no browser's session screen widens what an agent may do.
+func TestAViewerCannotAllow(t *testing.T) {
+	h := registeredHandlers(t, true)
+	for _, method := range []string{"config/allow_external_agents", "config/set_external_agents", "config/probe_external_agent", "config/external_agents"} {
+		fn, ok := h[method]
+		if !ok {
+			t.Fatalf("%s is not registered on a viewer", method)
+		}
+		_, err := fn(context.Background(), json.RawMessage(`{"root":"/tmp","allowed":true}`))
+		if err == nil || !strings.Contains(err.Error(), "a viewer connection cannot start or load a session") {
+			t.Fatalf("%s on a viewer = %v, want the lifecycle refusal", method, err)
+		}
+	}
+}
+
+// TestNoExternalAgentMethodIsAContainers pins that none of the five is on a
+// containerized agent's viewer allowlist: they name programs on the host.
+func TestNoExternalAgentMethodIsAContainers(t *testing.T) {
+	allowed := make(map[string]bool, len(contract.ContainerViewerMethods))
+	for _, method := range contract.ContainerViewerMethods {
+		allowed[method] = true
+	}
+	m, _ := newExternalAgentsManager(t)
+	for _, entry := range m.externalAgentHandlers() {
+		if allowed[entry.method] {
+			t.Fatalf("%s is on contract.ContainerViewerMethods", entry.method)
+		}
+	}
+}

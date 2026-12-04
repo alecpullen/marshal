@@ -148,8 +148,9 @@ func Default() Config {
 			CleanupAtStart:  true,
 			MaxTotalTokens:  0,
 		},
-		Worktree: WorktreeConfig{},
-		Budgets:  BudgetsConfig{OnDailyCap: "warn", OnAgentCap: "warn"},
+		Worktree:    WorktreeConfig{},
+		Budgets:     BudgetsConfig{OnDailyCap: "warn", OnAgentCap: "warn"},
+		Credentials: CredentialsConfig{AgentKeys: AgentKeysKeychain},
 		Web: WebConfig{
 			Enabled:      true,
 			FetchTimeout: 30 * time.Second,

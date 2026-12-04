@@ -88,6 +88,7 @@ import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/usage_model.dart';
 import 'package:marshal_app/src/model/notifications_model.dart';
 import 'package:marshal_app/src/model/access_model.dart';
+import 'package:marshal_app/src/model/agents_model.dart';
 import 'package:marshal_app/src/model/watches_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart' as wmodel;
 import 'package:marshal_app/src/ui/automations/automations_place.dart';
@@ -115,6 +116,7 @@ import 'package:marshal_app/src/ui/settings/secrets_section.dart';
 import 'package:marshal_app/src/ui/settings/usage_section.dart';
 import 'package:marshal_app/src/ui/settings/notifications_section.dart';
 import 'package:marshal_app/src/ui/settings/access_section.dart';
+import 'package:marshal_app/src/ui/settings/agents_section.dart';
 import 'package:marshal_app/src/ui/settings/settings_place.dart';
 import 'package:marshal_app/src/ui/inbox/inbox.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
@@ -1129,6 +1131,79 @@ Widget _settings({int section = 0, StateKind? state}) {
       ),
     ],
   );
+  // Settings › Agents: one agent of each kind, a problem on one row, a long
+  // command that has to ellipsize, and an agent that keeps no key.
+  final agents = AgentsModel.fixture(const [
+    AgentRow(
+      kind: AgentRowKind.configured,
+      id: 'claude',
+      title: 'Claude Agent',
+      description: 'claude-agent-acp',
+      value: 'Ready',
+      commandLine: 'claude-agent-acp',
+      program: 'claude',
+      programEnv: 'CLAUDE_CODE_EXECUTABLE',
+      askMode: 'default',
+      actMode: 'default',
+      signIn: 'claude',
+      keys: [],
+      ownSignIn: true,
+    ),
+    AgentRow(
+      kind: AgentRowKind.configured,
+      id: 'gemini',
+      title: 'Gemini CLI',
+      description:
+          'The agent answered with a version this build cannot speak: '
+          '2026.11.0-preview.3',
+      value: 'Needs attention',
+      commandLine:
+          'gemini --acp --experimental-acp-server --log-file '
+          '/home/u/.local/state/marshal/logs/gemini-acp.log',
+      envPass: 'GEMINI_API_KEY HTTPS_PROXY',
+      askMode: 'plan',
+      actMode: 'default',
+      signIn: 'gemini',
+      problem:
+          'The agent answered with a version this build cannot speak: '
+          '2026.11.0-preview.3',
+      envNames: ['GEMINI_API_KEY', 'HTTPS_PROXY'],
+      secrets: ['GEMINI_API_KEY'],
+      keys: ['GEMINI_API_KEY'],
+    ),
+    AgentRow(
+      kind: AgentRowKind.detected,
+      id: 'codex',
+      title: 'Codex',
+      description: 'codex-acp',
+      value: 'Found',
+      commandLine: 'codex-acp',
+      askMode: 'default',
+      actMode: 'default',
+      signIn: 'codex',
+      docs: 'https://github.com/openai/codex',
+    ),
+    AgentRow(
+      kind: AgentRowKind.detected,
+      id: 'opencode',
+      title: 'OpenCode',
+      description: 'Missing opencode',
+      value: 'Not installed',
+      commandLine: 'opencode acp',
+      askMode: 'plan',
+      actMode: 'build',
+      signIn: 'opencode auth login',
+      docs: 'https://github.com/sst/opencode',
+      installed: false,
+    ),
+    AgentRow(
+      kind: AgentRowKind.project,
+      id: '/home/u/marshal',
+      title: 'marshal',
+      description: '/home/u/marshal',
+      value: 'Allowed',
+    ),
+  ]);
   final network = NetworkModel.fixture(
     hosts: const [
       NetHostRow(
@@ -1194,6 +1269,8 @@ Widget _settings({int section = 0, StateKind? state}) {
           ConnectionsSection(model: connections, state: state),
       SettingsSectionKind.models: (state) =>
           ModelsSection(model: models, state: state),
+      SettingsSectionKind.agents: (state) =>
+          AgentsSection(model: agents, state: state),
       SettingsSectionKind.secrets: (state) =>
           SecretsSection(model: secrets, state: state),
       SettingsSectionKind.network: (state) =>
@@ -1574,7 +1651,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'settings · secrets',
+    name: 'settings · agents',
     ready: () => _settings(section: 4),
     states: {
       for (final kind in requiredStates)
@@ -1582,7 +1659,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'settings · network',
+    name: 'settings · secrets',
     ready: () => _settings(section: 5),
     states: {
       for (final kind in requiredStates)
@@ -1590,7 +1667,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'settings · usage',
+    name: 'settings · network',
     ready: () => _settings(section: 6),
     states: {
       for (final kind in requiredStates)
@@ -1598,7 +1675,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'settings · notifications',
+    name: 'settings · usage',
     ready: () => _settings(section: 7),
     states: {
       for (final kind in requiredStates)
@@ -1606,7 +1683,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'settings · access',
+    name: 'settings · notifications',
     ready: () => _settings(section: 8),
     states: {
       for (final kind in requiredStates)
@@ -1614,7 +1691,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'settings · general',
+    name: 'settings · access',
     ready: () => _settings(section: 9),
     states: {
       for (final kind in requiredStates)
@@ -1622,11 +1699,19 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'settings · factory',
+    name: 'settings · general',
     ready: () => _settings(section: 10),
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 10, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · factory',
+    ready: () => _settings(section: 11),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 11, state: kind),
     },
   ),
   ScreenCase(

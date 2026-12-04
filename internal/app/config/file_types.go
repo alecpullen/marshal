@@ -438,6 +438,13 @@ type configFile struct {
 	LSP            *fileLSP                             `toml:"lsp"`
 	Scratchpad     *fileScratchpad                      `toml:"scratchpad"`
 	Budgets        *fileBudgets                         `toml:"budgets"`
+	// Credentials mirrors config.CredentialsConfig. User-global only, like
+	// [budgets]: LoadLayers strips it from a project file before the merge.
+	Credentials *fileCredentials `toml:"credentials"`
+}
+
+type fileCredentials struct {
+	AgentKeys *string `toml:"agent_keys"`
 }
 
 type fileBudgets struct {

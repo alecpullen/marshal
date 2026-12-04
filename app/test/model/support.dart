@@ -24,6 +24,7 @@ AgentStatus agent({
   String? prUrl,
   PendingRequest? pending,
   String? activity,
+  String? externalAgent,
   DateTime? lastActive,
 }) => AgentStatus(
   id: id,
@@ -34,6 +35,7 @@ AgentStatus agent({
   prUrl: prUrl,
   pending: pending,
   activity: activity,
+  externalAgent: externalAgent,
   updatedAt: (lastActive ?? DateTime.utc(2026, 11, 17, 4)).toIso8601String(),
 );
 

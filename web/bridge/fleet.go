@@ -1417,6 +1417,16 @@ type SpawnOptions struct {
 	// coordinated task asked for.
 	CoordinatorTaskID       string
 	CoordinatorAssignmentID string
+	// Agent and AgentTitle name the external agent this start runs on, and
+	// the title it had when the start was checked (docs/external-agents).
+	// Only a person's own start sets them: POST /api/agents, after it has
+	// resolved the request's choice over the project's default and refused
+	// what cannot run. Every other spawn — a recipe, an intake submission, a
+	// run, a factory worker, a coordinated assignment — leaves both empty and
+	// runs on Marshal's own agent, whatever the project's default says,
+	// because an automation is not a person choosing where its work happens.
+	Agent      string
+	AgentTitle string
 }
 
 // gitSource is the resolved remote source for a spawn, or a local path.
@@ -1481,7 +1491,8 @@ func spawnRequestDigest(root string, opts SpawnOptions) string {
 		BaseRef   string          `json:"baseRef,omitempty"`
 		Routing   json.RawMessage `json:"routing,omitempty"`
 		Workspace string          `json:"workspace,omitempty"`
-	}{root, opts.Name, opts.Mode, opts.Auto, opts.Prompt, opts.Isolated, opts.Branch, opts.BaseRef, opts.Routing, opts.Workspace})
+		Agent     string          `json:"agent,omitempty"`
+	}{root, opts.Name, opts.Mode, opts.Auto, opts.Prompt, opts.Isolated, opts.Branch, opts.BaseRef, opts.Routing, opts.Workspace, opts.Agent})
 	if err != nil {
 		return ""
 	}
@@ -1588,6 +1599,16 @@ type factorySpawnTag struct {
 	native                 bool
 }
 
+// agentTitleOrName names the agent a stored spawn runs on. A resumed spawn
+// (a replay that had to start the agent again) carries no title, and the name
+// is still what a fleet row and a thread header can show.
+func agentTitleOrName(title, name string) string {
+	if title != "" {
+		return title
+	}
+	return name
+}
+
 func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *factorySpawnTag) (string, error) {
 	// The daily cap gates every way an agent can start: the UI, an issue,
 	// an approved intake submission and MCP all come through here. There is
@@ -1632,6 +1653,11 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		// its worker here instead of starting a second one.
 		CoordinatorTaskID:       opts.CoordinatorTaskID,
 		CoordinatorAssignmentID: opts.CoordinatorAssignmentID,
+		// The agent this session runs on, and the title its entry had when the
+		// start was checked: the fleet and a listing name it from here, so the
+		// record keeps what the entry may no longer say.
+		ExternalAgent:      opts.Agent,
+		ExternalAgentTitle: agentTitleOrName(opts.AgentTitle, opts.Agent),
 	}
 	if tag != nil {
 		a.FactoryItemID, a.FactoryRole, a.FactorySpawnEffectID = tag.itemID, tag.role, tag.effectID
@@ -1908,8 +1934,22 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		}
 		params["isolation"] = iso
 	}
-	if len(opts.Routing) > 0 && string(opts.Routing) != "null" {
+	// An external agent runs the session's turns on its own program, which the
+	// child must be able to start; a child that does not advertise the
+	// capability would silently run Marshal's own agent instead of the one the
+	// person chose, so the spawn is refused before the session exists.
+	if opts.Agent != "" && !rt.caps["externalAgents"] {
+		f.stopAgent(a.ID)
+		return "", ErrSpawnAgent{Code: contract.SpawnAgentUnsupported,
+			Message: "This daemon's marshal cannot run external agents yet."}
+	}
+	// Routing is Marshal's own model selection, and an external agent answers
+	// with its own model: sending one would be an instruction nothing reads.
+	if len(opts.Routing) > 0 && string(opts.Routing) != "null" && opts.Agent == "" {
 		params["routing"] = opts.Routing
+	}
+	if opts.Agent != "" {
+		params["externalAgent"] = opts.Agent
 	}
 	// The resolved child-settings snapshot, when the caller has one, binds to
 	// this session alone. Sending nothing is not the same as sending zeros:
@@ -2439,6 +2479,10 @@ func (f *Fleet) Snapshot() []AgentStatus {
 			SourceKind: a.SourceKind, ReadOnly: a.ReadOnly,
 			TargetBranch: a.TargetBranch, PRUrl: a.PRUrl,
 			GateOverride: a.GateOverride, Workspace: a.Workspace,
+			// The title the agent's entry had when its start was checked, so
+			// the fleet names what the person chose even after the entry is
+			// gone.
+			ExternalAgent: a.ExternalAgentTitle,
 		}
 		st.Held = f.agentHeld(a.ID)
 		if !a.PushedAt.IsZero() {

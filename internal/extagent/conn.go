@@ -33,6 +33,8 @@ const (
 	methodInitialize        = "initialize"
 	methodNewSession        = "session/new"
 	methodLoadSession       = "session/load"
+	methodDeleteSession     = "session/delete"
+	methodCloseSession      = "session/close"
 	methodSetMode           = "session/set_mode"
 	methodSetConfigOption   = "session/set_config_option"
 	methodPrompt            = "session/prompt"
@@ -153,6 +155,27 @@ func (c *conn) loadSession(ctx context.Context, id, cwd string) error {
 	}
 	c.setSession(id)
 	return nil
+}
+
+// deleteSession ends a session the agent holds, and what it remembers of it.
+// It is how a probe throws its session away.
+func (c *conn) deleteSession(ctx context.Context, id string) error {
+	return c.endSession(ctx, methodDeleteSession, id)
+}
+
+// closeSession releases a session's resources, when the agent offers that
+// rather than session/delete.
+func (c *conn) closeSession(ctx context.Context, id string) error {
+	return c.endSession(ctx, methodCloseSession, id)
+}
+
+// endSession makes one of the agent's two end-of-session calls, bounded like
+// any other call that is not a turn.
+func (c *conn) endSession(ctx context.Context, method, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, callBound)
+	defer cancel()
+
+	return c.api.Call(ctx, method, map[string]any{"sessionId": id}, nil)
 }
 
 // setMode sets a session's mode the way the agent offers it: a config option

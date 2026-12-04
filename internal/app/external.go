@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	"marshal/internal/agent"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
+	"marshal/internal/credentials"
 	"marshal/internal/db"
 	"marshal/internal/extagent"
 	"marshal/internal/trust"
@@ -78,6 +80,7 @@ func (rt *Runtime) newExternalEngine(name string, state *session.State, database
 	if dial == nil {
 		dial = extagent.StartProcess
 	}
+	secrets := rt.agentSecrets()
 	return extagent.New(extagent.Deps{
 		Name:  name,
 		State: state,
@@ -90,6 +93,11 @@ func (rt *Runtime) newExternalEngine(name string, state *session.State, database
 		Store:  externalStore{database: database, sessionID: sessionID},
 		Dial:   dial,
 		Logger: rt.Logger,
+		// A secret is read when a process is started, from the store the user
+		// chose, and reaches nothing but that process's environment.
+		Secrets: func(names []string) ([]string, error) {
+			return secrets.Values(name, names)
+		},
 		// A trusted project needs no permission (D5); anything else must be on
 		// the allow-list, and the answer is read fresh at each turn because
 		// `marshal agents allow` is a separate process.
@@ -100,6 +108,25 @@ func (rt *Runtime) newExternalEngine(name string, state *session.State, database
 			return trust.NewAgentProjects(rt.DataDir).Allowed(rt.WorkingDir)
 		},
 		Snapshot: snapshot,
+	})
+}
+
+// agentSecrets is where this runtime keeps agents' keys: the injected
+// resolver's store, never credentials.New, so a test that injects a resolver
+// cannot reach a real keychain — or the file, when the user chose it.
+//
+// The choice is read when the store is first needed, not here: an engine is
+// built while the runtime's lock is held (a new session swaps one in), so
+// nothing on this path may take it.
+func (rt *Runtime) agentSecrets() *extagent.Secrets {
+	return extagent.NewSecrets(func() (credentials.Store, error) {
+		rt.mu.Lock()
+		keys := rt.Config.Credentials.AgentKeys
+		rt.mu.Unlock()
+		if keys == config.AgentKeysFile {
+			return extagent.FileStore(filepath.Join(rt.DataDir, "agent-keys.json")), nil
+		}
+		return rt.AuthResolver.OpenStore("marshal")
 	})
 }
 

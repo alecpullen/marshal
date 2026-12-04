@@ -47,6 +47,8 @@ ProjectModel _model({
   String root = '/home/u/alpha',
   String name = 'alpha',
   Map<String, Object?>? factoryDefaults,
+  String? agent,
+  Map<String, String> agents = const {},
   void Function(contract.ProjectSettings next)? onWrite,
 }) => ProjectModel(
   root: root,
@@ -56,6 +58,7 @@ ProjectModel _model({
     settings: contract.ProjectSettings.fromJson({
       'routing': {'profile': 'balanced'},
       'mode': 'act',
+      'agent': ?agent,
       'intake': {'repoId': 'repo-1'},
       'factoryDefaults':
           factoryDefaults ?? {'targetBranch': 'main', 'maxRounds': 3},
@@ -66,6 +69,17 @@ ProjectModel _model({
     onWrite?.call(next);
     return ProjectSettingsVersion(settings: next, etag: 'v2');
   },
+  readAgents: agents.isEmpty
+      ? null
+      : () async => contract.ExternalAgents.fromJson({
+          'agents': {
+            for (final MapEntry(key: name, value: title) in agents.entries)
+              name: {'command': name, 'title': title},
+          },
+          'detected': <Object?>[],
+          'projects': <Object?>[],
+          'keyStore': 'keychain',
+        }),
   readHealth: () async => contract.ProjectHealth.fromJson({
     'gateRunnable': 'yes',
     'mirrorFresh': <Object?>[],
@@ -860,6 +874,38 @@ void main() {
       find.text('Following the defaults'),
       findsOneWidget,
       reason: 'stored settings that state none follow the app\'s',
+    );
+  });
+
+  testWidgets('the agent row names the project\'s default and offers the '
+      'host\'s agents', (tester) async {
+    final model = _model(
+      agent: 'claude',
+      agents: {'claude': 'Claude Agent', 'gemini': 'Gemini'},
+    );
+    await _pumpTall(
+      tester,
+      ProjectPage(model: model, initialTab: 3, now: _now),
+    );
+    await tester.pump();
+
+    // The stored name is shown by the title the host calls it.
+    expect(find.text('Agent'), findsOneWidget);
+    expect(find.text('Claude Agent'), findsOneWidget);
+
+    await tester.tap(find.text('Agent'));
+    await tester.pumpAndSettle();
+
+    // Marshal's own first, then every agent this host configures, by title.
+    expect(find.text('Marshal'), findsOneWidget);
+    expect(find.text('Gemini'), findsOneWidget);
+    // The one thing an agent default does not reach is said here.
+    expect(
+      find.text(
+        'Recipes, schedules, watches, intake and the factory always use '
+        'Marshal\'s own.',
+      ),
+      findsOneWidget,
     );
   });
 

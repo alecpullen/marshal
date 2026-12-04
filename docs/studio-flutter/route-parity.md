@@ -73,6 +73,12 @@ issues, and so does a route the client issues that has no row.
 | GET | `/api/daemon` | daemon |  |
 | GET | `/api/disk` | disk |  |
 | GET | `/api/events` | fleetEvents | sessionEvents streams it too |
+| GET | `/api/external-agents` | externalAgents |  |
+| PUT | `/api/external-agents` | setExternalAgents |  |
+| POST | `/api/external-agents/probe` | probeExternalAgent |  |
+| PUT | `/api/external-agents/projects` | allowExternalAgents |  |
+| PUT | `/api/external-agents/X/secrets/X` | setExternalAgentSecret |  |
+| DELETE | `/api/external-agents/X/secrets/X` | deleteExternalAgentSecret |  |
 | GET | `/api/factory/items` | factoryItems |  |
 | POST | `/api/factory/items` | createFactoryItem |  |
 | GET | `/api/factory/items/X` | factoryItem |  |

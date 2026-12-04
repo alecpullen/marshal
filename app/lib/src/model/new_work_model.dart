@@ -4,6 +4,7 @@
 // ignore_for_file: prefer_initializing_formals
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -167,6 +168,9 @@ class NewWorkRoutes {
     this.plan,
     this.repoID,
     this.projects,
+    this.agents,
+    this.allowAgents,
+    this.projectAgent,
   });
 
   /// The routes one project's own bridge backs, as the dialog has built them
@@ -207,6 +211,29 @@ class NewWorkRoutes {
       plan: (request) => client.createPlanner(request),
       repoID: repoId,
       projects: () async => [for (final p in await client.projects()) p.root],
+      // A person's own start may run on an external agent this host has
+      // configured (docs/external-agents, D5 and EA-2 task 11), and the first
+      // one in a project asks for the permission. A host whose bridge cannot
+      // answer for agents leaves these unset, and the dialog draws no Agent
+      // chip rather than offering what it cannot start.
+      agents: (root) => client.externalAgents(root: root),
+      allowAgents: (root) => client.allowExternalAgents(
+        ExternalAgentsAllow(root: root, allowed: true),
+      ),
+      // The agent a project's own settings name as its default, read from the
+      // document the project page writes. A project that names none, or whose
+      // settings cannot be read, opens the chip on Marshal's own.
+      projectAgent: (root) async {
+        try {
+          final read = await client.projectSettings(root);
+          final agent = (read.settings.agent ?? '').trim();
+          return agent.isEmpty || agent == NewWorkModel.marshalWire
+              ? null
+              : agent;
+        } catch (_) {
+          return null;
+        }
+      },
     );
   }
 
@@ -229,6 +256,20 @@ class NewWorkRoutes {
 
   /// The route that names this host's projects, when the dialog can ask it.
   final Future<List<String>> Function()? projects;
+
+  /// This host's configured external agents, asked for a project: the entries a
+  /// turn could run on, and whether that project may still run on one (D5).
+  /// Null means the host cannot answer for agents, and the dialog offers none.
+  final Future<ExternalAgents> Function(String project)? agents;
+
+  /// Permits [project] to run on an external agent (D5). Null withholds the
+  /// question, so a host that cannot grant the permission never asks it.
+  final Future<void> Function(String project)? allowAgents;
+
+  /// The external agent a project's own settings name as its default, by entry
+  /// name; null is Marshal's own. The chip opens on it, and the request leaves
+  /// it out so the bridge resolves the same default itself.
+  final Future<String?> Function(String project)? projectAgent;
 }
 
 /// One new-work dialog's state: the prompt, the kind, the chips, and the
@@ -253,6 +294,9 @@ class NewWorkModel extends ChangeNotifier {
     Map<String, List<String>> options = const {},
     Map<String, String> notes = const {},
     Future<List<String>> Function()? projects,
+    Future<ExternalAgents> Function(String project)? agents,
+    Future<void> Function(String project)? allowAgents,
+    Future<String?> Function(String project)? projectAgent,
   }) : _host = defaults.host,
        _routes = {
          defaults.host: NewWorkRoutes(
@@ -264,12 +308,18 @@ class NewWorkModel extends ChangeNotifier {
            plan: plan,
            repoID: repoId,
            projects: projects,
+           agents: agents,
+           allowAgents: allowAgents,
+           projectAgent: projectAgent,
          ),
        },
        _issuesFromRepo = issuesFromRepo,
        _options = options,
        _notes = notes,
        _choices = {
+         // The Agent chip is first (EA-2 task 11): what a start runs on decides
+         // the rest of the dialog, so it is checked before the overrides.
+         agentChip: marshalAgent,
          'Project': defaults.project,
          'Base branch':
              defaults.baseBranch ?? NewWorkDefaults.projectDefaultBranch,
@@ -314,6 +364,9 @@ class NewWorkModel extends ChangeNotifier {
       plan: routes[opens]!.plan,
       repoId: routes[opens]!.repoID,
       issuesFromRepo: _asksRepo(routes[opens]!),
+      agents: routes[opens]!.agents,
+      allowAgents: routes[opens]!.allowAgents,
+      projectAgent: routes[opens]!.projectAgent,
       // What a menu can offer this phase, from data that exists: the two
       // permission modes the session's mode route takes, the two workspaces
       // the project's isolation answer allows, and every host that answers
@@ -344,6 +397,37 @@ class NewWorkModel extends ChangeNotifier {
   /// Whether [routes] name a registered repo the Issues list can be asked of.
   static bool _asksRepo(NewWorkRoutes routes) =>
       routes.repoID != null && routes.repoID!.isNotEmpty;
+
+  /// The Agent chip's name, as the dialog writes it.
+  static const agentChip = 'Agent';
+
+  /// The chip's value for Marshal's own agent: what a start uses when the
+  /// project names no default.
+  static const marshalAgent = 'Marshal';
+
+  /// The name the wire uses for Marshal's own agent, when a start has to say
+  /// so because the project's default is another one.
+  static const marshalWire = 'marshal';
+
+  /// What follows a default this host cannot run: an entry that is gone, or
+  /// one with a problem.
+  static const agentUnavailable = ' (unavailable)';
+
+  /// What the Agent chip's pill says when this host's agents could not be
+  /// read. It is not a failure of the composer: Marshal still starts.
+  static const agentsUnreadable = "This host's agents could not be read";
+
+  /// Why a start on an external agent cannot join a workspace, said in the
+  /// chip's note before Start is pressed (D4: an agent runs on the machine).
+  static const agentWorkspaceNote =
+      "Runs on this machine only; this project's agents run in a workspace";
+
+  /// Why "Plan first" cannot run on an external agent until plan 5.
+  static const planFirstOwnAgent =
+      'Plan first runs on its own agent. Choose Marshal here.';
+
+  /// The code a spawn refused for D5's permission carries (contract/spawn.go).
+  static const agentNotAllowed = 'agent_not_allowed';
 
   /// The values the dialog opened with.
   final NewWorkDefaults defaults;
@@ -381,6 +465,38 @@ class NewWorkModel extends ChangeNotifier {
   /// Whether the issues list came from a registered repo's own route, on the
   /// host the dialog starts on.
   bool _issuesFromRepo;
+
+  /// This host's configured agents as the last read gave them, by the name an
+  /// entry is stored under. Empty until a read answers, and left empty when it
+  /// fails: a start on Marshal needs none of them.
+  Map<String, ExternalAgent> _agentList = const {};
+
+  /// Whether the last agents read failed, which leaves the chip on Marshal
+  /// with a note saying so.
+  bool _agentsUnreadable = false;
+
+  /// The agent the project's own settings name as its default, by entry name;
+  /// null is Marshal's own.
+  String? _projectAgent;
+
+  /// Whether the person picked the Agent chip themselves. Until they do, it
+  /// follows the project's default, and the request leaves the agent out so
+  /// the bridge resolves that same default.
+  bool _agentChosen = false;
+
+  /// Counts agents reads, so a slower earlier one cannot land on top of a
+  /// faster later one — a host change does exactly that.
+  int _agentRead = 0;
+
+  /// The project a start was refused permission for, and the agent's title, or
+  /// null (D5). It is a question, not a failure: the composer draws it in
+  /// place, and the same request starts once it is answered.
+  ({String project, String agent})? _needsPermission;
+
+  /// The request a refusal held, and the routes it belongs to, so allowing
+  /// starts exactly that: the same content, and so the same request ID.
+  SpawnRequest? _refusedRequest;
+  NewWorkRoutes? _refusedRoutes;
 
   NewWorkKind _kind = NewWorkKind.agent;
   String _prompt = '';
@@ -475,22 +591,178 @@ class NewWorkModel extends ChangeNotifier {
   /// tooltip gives.
   List<NewWorkChip> get chips => [
     for (final entry in _choices.entries)
-      NewWorkChip(
-        entry.key,
-        entry.value,
-        options: _optionsFor(entry.key, entry.value),
-        note: _notes[entry.key],
-      ),
+      // A host that cannot answer for agents draws no Agent chip at all: it
+      // would offer only the value already set.
+      if (entry.key != agentChip || _current.agents != null)
+        NewWorkChip(
+          entry.key,
+          _chipValue(entry.key),
+          options: _optionsFor(entry.key, _chipValue(entry.key)),
+          note: _chipNote(entry.key),
+        ),
   ];
+
+  /// The value a chip holds, with the two the dialog speaks for: the Agent chip
+  /// follows the project's default, and the Model chip is the agent's own once
+  /// an external agent runs.
+  String _chipValue(String name) => switch (name) {
+    agentChip => _choices[agentChip]!,
+    'Model' when agentChosen => "The agent's own",
+    _ => _choices[name]!,
+  };
+
+  /// What a pill's tooltip says, where a chip has nothing to choose.
+  String? _chipNote(String name) => switch (name) {
+    agentChip when agentChosen && _inWorkspace => agentWorkspaceNote,
+    agentChip when _agentsUnreadable => agentsUnreadable,
+    agentChip => _notes[name],
+    'Model' when agentChosen => 'The agent runs its own model and effort',
+    _ => _notes[name],
+  };
 
   /// Every value the menu for [name] offers: the current one first, then what
   /// the caller declared, then what a route supplied.
   List<String> _optionsFor(String name, String value) {
     final seen = <String>{};
     return [
-      for (final option in [value, ...?_options[name], ...?_loaded[name]])
+      for (final option in [
+        value,
+        ...?_options[name],
+        ...?_loaded[name],
+        if (name == agentChip) ..._agentMenu,
+      ])
         if (seen.add(option)) option,
     ];
+  }
+
+  /// The values the Agent chip's menu offers: Marshal's own, then every
+  /// configured agent a turn could actually run on, by title.
+  List<String> get _agentMenu => [
+    marshalAgent,
+    for (final name in _agentList.keys)
+      if (_problemOf(_agentList[name]!) == null) _agentValue(name),
+  ];
+
+  /// Whether a start would run on an agent other than Marshal's own.
+  bool get agentChosen => _agentChoice != null;
+
+  /// Whether this start would join a workspace, which an external agent may
+  /// not: it runs on this machine, not in the container a workspace asks for.
+  bool get _inWorkspace =>
+      _choices['Workspace'] == NewWorkDefaults.isolatedWorktree;
+
+  /// The entry the Agent chip holds, or null for Marshal's own. It is the
+  /// name an entry is stored under, not the title the chip draws.
+  String? get _agentChoice {
+    final value = _choices[agentChip];
+    if (value == null || value == marshalAgent) return null;
+    for (final name in _agentList.keys) {
+      if (_agentValue(name) == value) return name;
+    }
+    // A default this host no longer has: the chip still names it so the note
+    // and the refusal can, and Start says it is unavailable.
+    if (value.endsWith(agentUnavailable)) {
+      return value.substring(0, value.length - agentUnavailable.length);
+    }
+    return null;
+  }
+
+  /// The chip's value for the entry [name]: its title, told apart from another
+  /// entry with the same title by its own name in brackets, and — for a default
+  /// this host cannot run — the words that say so.
+  String _agentValue(String name) {
+    final entry = _agentList[name];
+    if (entry == null || _problemOf(entry) != null) {
+      return '${entry?.title ?? name}$agentUnavailable';
+    }
+    final title = entry.title;
+    final shared = _agentList.values.where((o) => o.title == title).length > 1;
+    return shared ? '$title ($name)' : title;
+  }
+
+  /// Why a turn on [entry] would be refused now, or null when it could run.
+  static String? _problemOf(ExternalAgent entry) {
+    final problem = (entry.problem ?? '').trim();
+    return problem.isEmpty ? null : problem;
+  }
+
+  /// Whether the chip still holds a project default this host cannot run: an
+  /// entry that is gone, or one with a problem.
+  bool get _defaultUnavailable {
+    final name = _projectAgent;
+    if (name == null || _choices[agentChip] != _agentValue(name)) return false;
+    final entry = _agentList[name];
+    return entry == null || _problemOf(entry) != null;
+  }
+
+  /// The project a refused start needs D5's permission for, with the agent's
+  /// title, or null.
+  ({String project, String agent})? get needsPermission => _needsPermission;
+
+  /// The agent's title, as the permission question names it.
+  String get _chosenTitle {
+    final name = _agentChoice;
+    return name == null ? marshalAgent : (_agentList[name]?.title ?? name);
+  }
+
+  /// The agent the request names: the entry's own name, or `marshal` when
+  /// Marshal was chosen over a default. It is absent while the chip still holds
+  /// the project's default, so the bridge resolves that same default itself.
+  String? get _agentForRequest {
+    final name = _agentChoice;
+    if (name == null) return _projectAgent == null ? null : marshalWire;
+    return name == _projectAgent ? null : name;
+  }
+
+  /// Reads this host's configured agents, and the default the project's own
+  /// settings name, beside the lists that fill the prompt.
+  ///
+  /// A failed read is not a failure of the composer: the chip stays on Marshal
+  /// and says the agents could not be read, and a start still runs Marshal's
+  /// own. Each read counts itself, so a host or project change that answers
+  /// faster is the one that stands.
+  Future<void> _readAgents(NewWorkRoutes routes, String project) async {
+    final token = ++_agentRead;
+    final read = routes.agents;
+    if (read == null) {
+      _agentList = const {};
+      _agentsUnreadable = false;
+      _projectAgent = null;
+      _agentChosen = false;
+      _choices[agentChip] = marshalAgent;
+      return;
+    }
+    var agents = const <String, ExternalAgent>{};
+    var failed = false;
+    try {
+      agents = Map.unmodifiable((await read(project)).agents);
+    } catch (_) {
+      failed = true;
+    }
+    String? fallback;
+    final defaultOf = routes.projectAgent;
+    if (defaultOf != null) {
+      try {
+        fallback = await defaultOf(project);
+      } catch (_) {
+        fallback = null;
+      }
+    }
+    if (token != _agentRead || _disposed) return;
+    _agentList = agents;
+    _agentsUnreadable = failed;
+    _projectAgent = failed ? null : fallback;
+    _settleAgentChip();
+    // A project change starts this read without awaiting it, so the chip and
+    // the note must rebuild when the answer lands.
+    notifyListeners();
+  }
+
+  /// Puts the chip where the answer leaves it: on the person's own choice, or
+  /// on the project's default while they have not made one.
+  void _settleAgentChip() {
+    final chosen = _agentChosen ? _agentChoice : _projectAgent;
+    _choices[agentChip] = chosen == null ? marshalAgent : _agentValue(chosen);
   }
 
   List<String> get chipNames => List.unmodifiable(_choices.keys);
@@ -549,8 +821,9 @@ class NewWorkModel extends ChangeNotifier {
   /// dialog says so beside the field, and Start stays live with the box blank.
   bool get promptOptional => _kind == NewWorkKind.agent;
 
-  /// Loads the three lists, and the project menu's alternatives, from the host
-  /// the dialog starts on.
+  /// Loads the three lists, the project menu's alternatives, and this host's
+  /// agents — with the default the project's settings name — from the host the
+  /// dialog starts on.
   Future<void> load() async {
     _loading = true;
     _failure = null;
@@ -558,6 +831,7 @@ class NewWorkModel extends ChangeNotifier {
     notifyListeners();
     final routes = _current;
     await _read(routes);
+    await _readAgents(routes, _choices['Project']!);
     _setProjectMenu(await _readProjects(routes));
     _loading = false;
     notifyListeners();
@@ -626,6 +900,14 @@ class NewWorkModel extends ChangeNotifier {
     // A permission mode the person picked is their answer, so a prompt that
     // reads as a request to plan no longer overrides it (task 3).
     if (name == 'Permission mode') _modeChosen = true;
+    if (name == agentChip) {
+      // The person's own choice stands until they make another one: only a
+      // chip nobody touched follows the project's default.
+      _agentChosen = true;
+      _choices[name] = value;
+      notifyListeners();
+      return;
+    }
     if (name == 'Host') {
       final routes = _routes[value];
       if (routes == null) return;
@@ -637,6 +919,11 @@ class NewWorkModel extends ChangeNotifier {
       return;
     }
     _choices[name] = value;
+    if (name == 'Project') {
+      // Another project has another default — and another permission — so the
+      // agents are read for it as they are on a host change.
+      unawaited(_readAgents(_current, value));
+    }
     notifyListeners();
   }
 
@@ -660,6 +947,10 @@ class NewWorkModel extends ChangeNotifier {
     _failure = null;
     _promptMissing = false;
     await _read(routes);
+    if (token != _switch || _disposed) return;
+    // The new host's agents and its project's default are read beside its
+    // lists: a title, an entry, and a permission all belong to that host.
+    await _readAgents(routes, _choices['Project']!);
     if (token != _switch || _disposed) return;
     _setProjectMenu(roots);
     notifyListeners();
@@ -694,6 +985,17 @@ class NewWorkModel extends ChangeNotifier {
     if (_starting) {
       // Repeat submission is disabled while a request is in flight: a second
       // one would be a second ask, and the first may yet answer.
+      return;
+    }
+    final refusal = _agentRefusal;
+    if (refusal != null) {
+      // What this start would need before it can run on that agent. Said
+      // before anything is sent, so a press changes nothing but the words,
+      // and before the prompt check: the agent is the more fundamental fact.
+      _promptMissing = false;
+      _failure = refusal;
+      _outcomeUnknown = false;
+      notifyListeners();
       return;
     }
     if (!canStart) {
@@ -736,6 +1038,7 @@ class NewWorkModel extends ChangeNotifier {
     // where no change happens without an approval. The explicit Plan first and
     // Work item routes above keep their own handoffs.
     final sendMode = !_modeChosen && asksToPlan(prompt) ? 'ask' : mode;
+    final agent = _agentForRequest;
     final SpawnRequest request;
     try {
       request = SpawnRequest(
@@ -746,6 +1049,7 @@ class NewWorkModel extends ChangeNotifier {
           sendMode,
           baseBranch,
           isolated,
+          agent,
         ),
         // An agent started with nothing to do carries no first turn at all:
         // the route spawns it idle and its thread takes the first prompt,
@@ -756,6 +1060,11 @@ class NewWorkModel extends ChangeNotifier {
             ? null
             : baseBranch,
         isolated: isolated,
+        // What the person chose, and nothing at all while the chip still holds
+        // the project's default: the bridge resolves that same default itself,
+        // so one project's setting decides what a start runs on wherever it is
+        // started from.
+        agent: agent,
       );
     } catch (error) {
       // Building the request can fail by itself — a range the platform refuses
@@ -766,21 +1075,100 @@ class NewWorkModel extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    await _post(request, _current);
+  }
+
+  /// What this start needs before it can run on the chip's agent, or null.
+  ///
+  /// A default this host cannot run is refused by name, so a person is not
+  /// left pressing Start on an entry that is gone. An external agent runs on
+  /// this machine, never in the workspace a project isolates its work in (D4),
+  /// and "Plan first" starts a planner of Marshal's own until plan 5.
+  String? get _agentRefusal {
+    if (!agentChosen) return null;
+    if (_defaultUnavailable) {
+      return '$_projectAgent is not available on ${_choices['Host']}. '
+          'Choose another agent.';
+    }
+    if (_inWorkspace) return agentWorkspaceNote;
+    if (_kind == NewWorkKind.planFirst) return planFirstOwnAgent;
+    return null;
+  }
+
+  /// Sends [request] through [routes] and keeps what came back.
+  ///
+  /// A refusal for D5's permission is a question, not a failure: it is kept
+  /// with the request it refused, so allowing starts that same request — its
+  /// ID included — rather than a new one.
+  Future<void> _post(SpawnRequest request, NewWorkRoutes routes) async {
     _starting = true;
     _started = null;
+    _needsPermission = null;
+    _refusedRequest = null;
+    _refusedRoutes = null;
     notifyListeners();
     try {
-      _started = await _current.spawn(request);
+      _started = await routes.spawn(request);
     } catch (error) {
-      _failure = _words(error);
-      // A definite rejection starts nothing, so the draft can be edited and
-      // retried. Anything else — a lost answer, a timeout, a failure with no
-      // code — may have started the agent, and the same ID is what resolves
-      // that on the next attempt.
-      _outcomeUnknown = !_definiteRejection(error);
+      if (_codeOf(error) == agentNotAllowed) {
+        _needsPermission = (project: request.project, agent: _chosenTitle);
+        _refusedRequest = request;
+        _refusedRoutes = routes;
+        _failure = null;
+        _outcomeUnknown = false;
+      } else {
+        _failure = _words(error);
+        // A definite rejection starts nothing, so the draft can be edited and
+        // retried. Anything else — a lost answer, a timeout, a failure with no
+        // code — may have started the agent, and the same ID is what resolves
+        // that on the next attempt.
+        _outcomeUnknown = !_definiteRejection(error);
+      }
     } finally {
       _starting = false;
     }
+    notifyListeners();
+  }
+
+  /// Grants D5's permission for the project the start was refused in, then
+  /// sends the same request — the same content, and so the same request ID.
+  ///
+  /// A permission the bridge does not grant starts nothing: the failure is its
+  /// own words, and the draft is kept.
+  Future<void> allowAndStart() async {
+    final needed = _needsPermission;
+    final request = _refusedRequest;
+    final routes = _refusedRoutes;
+    final allow = routes?.allowAgents;
+    if (needed == null || request == null || routes == null || allow == null) {
+      return;
+    }
+    if (_starting) return;
+    _failure = null;
+    notifyListeners();
+    try {
+      await allow(needed.project);
+    } catch (error) {
+      // Nothing starts on a permission that was not given.
+      _needsPermission = null;
+      _refusedRequest = null;
+      _refusedRoutes = null;
+      _failure = _words(error);
+      notifyListeners();
+      return;
+    }
+    _refusedRequest = null;
+    _refusedRoutes = null;
+    await _post(request, routes);
+  }
+
+  /// Answers the question with no: the composer closes it and the draft stays
+  /// exactly as it was.
+  void declinePermission() {
+    if (_needsPermission == null) return;
+    _needsPermission = null;
+    _refusedRequest = null;
+    _refusedRoutes = null;
     notifyListeners();
   }
 
@@ -796,6 +1184,7 @@ class NewWorkModel extends ChangeNotifier {
     String mode,
     String? baseBranch,
     bool isolated,
+    String? agent,
   ) {
     final content = [
       project,
@@ -803,12 +1192,34 @@ class NewWorkModel extends ChangeNotifier {
       mode,
       baseBranch ?? '',
       isolated ? '1' : '0',
+      // The agent is part of the content: the same draft started on Marshal
+      // and on an entry is different work, so it is a different request.
+      agent ?? '',
     ].join('\u0000');
     if (_requestId == null || _requestIdContent != content) {
       _requestIdContent = content;
       _requestId = _newRequestId();
     }
     return _requestId!;
+  }
+
+  /// The code a refusal carries beside its words, when the bridge sent one.
+  ///
+  /// A refusal's body is `{error, code}`, and the client's failure keeps the
+  /// body as it arrived, which is what tells one refusal from another without
+  /// reading prose.
+  static String? _codeOf(Object error) {
+    if (error is! BridgeFailure) return null;
+    try {
+      final decoded = jsonDecode(error.message);
+      if (decoded is Map<String, dynamic>) {
+        final code = decoded['code'];
+        if (code is String) return code;
+      }
+    } catch (_) {
+      // Not JSON: the body is the message, and carries no code.
+    }
+    return null;
   }
 
   /// Whether a failed start was definitely refused, so nothing was created.

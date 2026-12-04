@@ -94,6 +94,9 @@ type AgentStatus struct {
 	GateOverride *GateOverride `json:"gateOverride,omitempty"`
 	// Workspace is the workspace the agent runs in, when it has one.
 	Workspace *AgentWorkspace `json:"workspace,omitempty"`
+	// ExternalAgent is the title of the external agent the session runs on;
+	// "" is Marshal's own.
+	ExternalAgent string `json:"externalAgent,omitempty"`
 	// Pending is set only while the agent is genuinely parked on an
 	// approval or question, so the dashboard can resolve it in place.
 	Pending *PendingRequest `json:"pending,omitempty"`

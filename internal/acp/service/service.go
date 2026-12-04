@@ -115,6 +115,9 @@ type Deps struct {
 	// Tools reads the runtime's current tool names; false while the runtime
 	// has no runner or no registry. Nil means the session has no tools.
 	Tools func() ([]string, bool)
+	// ExternalAgent names the external agent the runtime's current session
+	// runs on; "" is Marshal's own agent, and nil means it cannot say.
+	ExternalAgent func() string
 	// SkillIndex reads the runtime's skill index, the one LoadSkill checks
 	// against. Nil, or a nil index, means the session has none.
 	SkillIndex func() *skills.Index

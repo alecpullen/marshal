@@ -27,6 +27,7 @@ import (
 	"marshal/internal/commands"
 	"marshal/internal/daemon"
 	"marshal/internal/db"
+	"marshal/internal/extagent"
 	"marshal/internal/hooks"
 	"marshal/internal/imagepayload"
 	"marshal/internal/interaction"
@@ -118,10 +119,22 @@ type DBCloser interface {
 // survive for the duration of a session. A Runtime created by StartRuntime
 // must be torn down with Close exactly once when the consumer is finished.
 type Runtime struct {
-	Config       config.Config
-	Layers       config.Layers
-	State        *session.State
-	Runner       *agent.Runner
+	Config config.Config
+	Layers config.Layers
+	State  *session.State
+	Runner *agent.Runner
+	// External is the engine that runs the session's turns on an external
+	// agent, or nil when they run on Marshal's own runner. It is guarded by
+	// mu, like Runner: a new session installs a fresh engine with the swap.
+	External *extagent.Engine
+	// externalAgent names the agent External runs, "" for Marshal's own. It is
+	// guarded by mu and travels with External, so a reader of one never sees
+	// the other's value.
+	externalAgent string
+	// externalDial is how an external agent's process is started: nil is
+	// extagent.StartProcess, which tests replace with a scripted agent. It is
+	// a construction-time value, fixed for the runtime's life.
+	externalDial extagent.Dial
 	ToolRegistry *registry.Registry
 	SwarmRunner  *swarm.Orchestrator
 	// PipelineFactory builds a plan-execution runner for one plan file.
@@ -1542,6 +1555,18 @@ func (rt *Runtime) Close(ctx context.Context) error {
 			closeCancel()
 		}
 
+		// 6d. the external agent's process. Quiesce above joined the running
+		// turn, so nothing is using the engine now; it is closed before the
+		// database below, because its binding is written through that handle.
+		rt.mu.Lock()
+		external := rt.External
+		rt.mu.Unlock()
+		if external != nil {
+			if err := external.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("external agent close: %w", err))
+			}
+		}
+
 		// 7. database.
 		if rt.DB != nil {
 			if err := rt.DB.Close(); err != nil {
@@ -1759,6 +1784,19 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 		}
 		cfg.SessionRouting = runOpts.sessionRouting
 	}
+	// An external agent named at start must name one the config offers. The
+	// check happens here, before any session row exists, so a refused start
+	// leaves nothing behind; the runtime itself is what runs the turns, so an
+	// agent that is valid here may still be refused a turn later (a reload can
+	// remove it, and a resume keeps an agent that is gone).
+	if runOpts.externalAgent != "" {
+		if runOpts.existingSessionID != "" {
+			return nil, fmt.Errorf("%w: %q cannot be named for an existing session", ErrInvalidExternalAgent, runOpts.externalAgent)
+		}
+		if _, err := cfg.ExternalAgent(runOpts.externalAgent); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidExternalAgent, err)
+		}
+	}
 	// A resolved child-settings snapshot is enforced, not clamped: an invalid
 	// cap fails startup here, before any state, session row or provider exists,
 	// rather than silently downgrading what the client asked for.
@@ -1816,6 +1854,10 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 	var projectID int64
 	var now time.Time
 	sessionID := runOpts.sessionID
+	// externalAgent names the agent this session's turns run on, "" for
+	// Marshal's own: the one the caller asked for, or the one a resumed
+	// session is bound to.
+	externalAgent := runOpts.externalAgent
 
 	if runOpts.existingSessionID != "" {
 		// ── Existing-session mode ────────────────────────────────────
@@ -1838,6 +1880,19 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 
 		sessionID = runOpts.existingSessionID
 		now = storedSession.StartedAt
+
+		// A resumed session keeps the agent its binding names. That agent is
+		// NOT checked against the config: the session must open so its history
+		// can be read, and a turn on an agent that has since been removed is
+		// refused by the engine, naming it.
+		binding, ok, berr := database.LoadExternalAgentSession(sessionID)
+		if berr != nil {
+			_ = database.Close()
+			return nil, fmt.Errorf("load external agent binding: %w", berr)
+		}
+		if ok {
+			externalAgent = binding.Agent
+		}
 	} else {
 		// ── New-session mode ────────────────────────────────────────
 		var err error
@@ -1854,6 +1909,16 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 		if err := database.CreateSession(sessionID, projectID, "", now); err != nil {
 			_ = database.Close()
 			return nil, fmt.Errorf("create session: %w", err)
+		}
+		// The binding is written as soon as the row exists, so a resumed
+		// session comes back to this agent even if no turn ever runs.
+		if runOpts.externalAgent != "" {
+			if serr := database.SaveExternalAgentSession(sessionID, newExternalBinding(runOpts.externalAgent)); serr != nil {
+				_, _ = database.DeleteSession(context.Background(), sessionID)
+				_ = database.Close()
+				return nil, fmt.Errorf("save external agent binding: %w", serr)
+			}
+			externalAgent = runOpts.externalAgent
 		}
 	}
 
@@ -2043,6 +2108,16 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 		additionalDirs:       runOpts.additionalDirs,
 		workCtx:              workCtx,
 		workCancel:           workCancel,
+		externalDial:         runOpts.externalDial,
+	}
+	// A session bound to an external agent runs its turns on that agent's own
+	// process, not on Marshal's runner. The engine reads Config under rt.mu at
+	// each turn and the allow-list each turn, so a reload and an `agents
+	// allow` are both seen without a restart. When the provider did not build
+	// there is no runner, so there is no turn-start capture either.
+	if externalAgent != "" {
+		rt.External = rt.newExternalEngine(externalAgent, state, database, sessionID, runner)
+		rt.externalAgent = externalAgent
 	}
 	// The store outlives any one session, so evict what no transcript names
 	// before the first turn can add to it. The pass is bounded and
@@ -2134,7 +2209,16 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 	// operation's temporary Act + System grant and its restoration are owned by
 	// RunExitAnalysis; neither the transport nor the model grants access.
 	rt.SetExitAnalysisOperation(func(analysisCtx context.Context, scope *session.ExitAnalysisScope, goal string) error {
-		runner := rt.TurnRunner()
+		// The pass runs on Marshal's own runner, so an external session cannot
+		// run one: its turns are the agent's, its tools are the agent's, and
+		// nothing here may substitute one for the other.
+		rt.mu.Lock()
+		external := rt.External != nil
+		runner := rt.Runner
+		rt.mu.Unlock()
+		if external {
+			return fmt.Errorf("exit analysis is not available for an external agent")
+		}
 		if runner == nil {
 			return fmt.Errorf("exit analysis: no agent runner")
 		}
@@ -2572,6 +2656,17 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 	if err := db.CreateSession(sessionID, rt.ProjectID, name, now); err != nil {
 		return nil, fmt.Errorf("create session: %w", err)
 	}
+	// A runtime whose conversation runs on an external agent keeps it: the
+	// replacement is a new conversation with the same agent, so it gets a fresh
+	// binding naming that agent and no session of its own. The row is rolled
+	// back with the session when the build below fails.
+	externalAgent := rt.ExternalAgent()
+	if externalAgent != "" {
+		if err := db.SaveExternalAgentSession(sessionID, newExternalBinding(externalAgent)); err != nil {
+			_, _ = db.DeleteSession(context.Background(), sessionID)
+			return nil, fmt.Errorf("save external agent binding: %w", err)
+		}
+	}
 
 	// A session replaced inside its own runtime keeps the child settings the
 	// runtime's session bound at creation: /session new starts a new
@@ -2676,6 +2771,7 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 	rt.mu.Lock()
 	oldRunner := rt.Runner
 	oldMCP := rt.MCPManager
+	oldExternal := rt.External
 	// The replaced conversation's own command supervisor. It is NOT the one
 	// the candidate borrowed (the candidate got a fresh owner), so it is
 	// genuinely retired here: every session-scoped identity it held belongs to
@@ -2691,6 +2787,14 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 	rt.State = newState
 	rt.SessionID = sessionID
 	rt.Runner = newRunner
+	// The replacement conversation runs on the same agent, with a new engine:
+	// its binding is the fresh row written above, and its turn-start capture is
+	// the new runner's. A runtime that runs on Marshal's own agent installs no
+	// engine, and the old one (there is none) stays nil.
+	if externalAgent != "" {
+		rt.External = rt.newExternalEngine(externalAgent, newState, db, sessionID, newRunner)
+		rt.externalAgent = externalAgent
+	}
 	// A new session shares the runtime's snapshot-warning suppression state,
 	// so the swap does not re-warn about a condition the runtime already
 	// reported to this user.
@@ -2744,6 +2848,11 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 	}
 	if oldRunner != nil && oldRunner.Rollover != nil {
 		_ = oldRunner.Rollover.Close(context.Background())
+	}
+	// The replaced engine's process ends here, after the old conversation was
+	// settled above and before the replacement's first turn can start.
+	if oldExternal != nil {
+		_ = oldExternal.Close()
 	}
 	// The replacement session starts at the project root: move the host's
 	// progress to it and point the LSP handle at the root's pooled servers.

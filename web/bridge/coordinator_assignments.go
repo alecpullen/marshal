@@ -2597,10 +2597,21 @@ func (s *Server) coordinatorSubmitRemote(ctx context.Context, task contract.Coor
 	host := strings.TrimSpace(rec.Assignment.Host)
 	endpoint, unreachable := s.coordinatorPeerEndpointFor(ctx, host)
 	if unreachable != "" {
+		s.coordinatorRecordDestination(host, nil, "", unreachable)
 		return fail(contract.CoordinatorFailureUnavailable, unreachable)
+	}
+	// The destination must advertise the assignment interface before this home
+	// sends it anything. A daemon that predates it — or a tunnel that reaches
+	// something that is not that daemon — is an unavailable target while the
+	// task's eligible siblings proceed; a submission nobody can interpret would
+	// otherwise look like work that might have started.
+	if reason := s.coordinatorPeerReady(ctx, endpoint, host); reason != "" {
+		s.coordinatorRecordDestination(host, nil, "", reason)
+		return fail(contract.CoordinatorFailureUnavailable, reason)
 	}
 	token, held := s.coordinatorPeerCredential(host, rec.Assignment.ProjectID)
 	if !held {
+		s.coordinatorRecordDestination(host, nil, "", "this host holds no credential for that destination and project")
 		return fail(contract.CoordinatorFailureUnauthorized, "this host holds no credential for that destination and project")
 	}
 	req := contract.CoordinatorPeerAssignment{
@@ -2627,13 +2638,25 @@ func (s *Server) coordinatorSubmitRemote(ctx context.Context, task contract.Coor
 		if receipt.Host != "" && receipt.Host != host {
 			return fail(contract.CoordinatorFailureUnavailable, "the host answered for another daemon")
 		}
-		return s.coordinatorApplyPeerReceipt(task.ID, rec, receipt)
+		applied, aerr := s.coordinatorApplyPeerReceipt(task.ID, rec, receipt)
+		if aerr != nil {
+			return rec, aerr
+		}
+		// The answer is the destination's own accounting of what it holds, so
+		// it is what the recovery cursor records: a restarted home resumes
+		// observation from the assignment this one confirmed, not from the
+		// beginning of the task.
+		s.coordinatorRecordDestination(host, &receipt, rec.Assignment.ID, "")
+		return applied, nil
 	case status == http.StatusForbidden:
+		s.coordinatorRecordDestination(host, nil, "", "the destination did not admit this assignment")
 		return fail(contract.CoordinatorFailureUnauthorized, "the destination did not admit this assignment: "+refusal)
 	case status == http.StatusConflict:
+		s.coordinatorRecordDestination(host, nil, "", "the destination already holds different work under this assignment's identity")
 		return fail(contract.CoordinatorFailureUnavailable,
 			"the destination already holds different work under this assignment's identity")
 	}
+	s.coordinatorRecordDestination(host, nil, "", "the destination refused the assignment")
 	return fail(contract.CoordinatorFailureUnavailable, "the destination refused the assignment: "+
 		firstNonEmpty(refusal, fmt.Sprintf("status %d", status)))
 }
@@ -2647,20 +2670,39 @@ func (s *Server) coordinatorObserveRemote(ctx context.Context, task contract.Coo
 	host := strings.TrimSpace(rec.Assignment.Host)
 	endpoint, unreachable := s.coordinatorPeerEndpointFor(ctx, host)
 	if unreachable != "" {
+		// The observation learned why it has nothing new: the destination is not
+		// reachable, and the record says so rather than going quiet. A quiet
+		// record would read as evidence of nothing happening, which is exactly
+		// what an unreachable host cannot support.
+		s.coordinatorRecordDestination(host, nil, "", unreachable)
 		return rec, nil
 	}
 	token, held := s.coordinatorPeerCredential(host, rec.Assignment.ProjectID)
 	if !held {
+		s.coordinatorRecordDestination(host, nil, "", "this host holds no credential for that destination and project")
 		return rec, nil
 	}
 	var receipt contract.CoordinatorPeerReceipt
 	status, _, err := s.coordinatorPeerCall(ctx, endpoint, http.MethodGet,
 		coordinatorPeerAssignmentsPath+"/"+url.PathEscape(task.ID)+"/"+url.PathEscape(rec.Assignment.ID),
 		token, nil, &receipt)
-	if err != nil || status != http.StatusOK {
+	if err != nil {
+		s.coordinatorRecordDestination(host, nil, "", "the destination did not answer")
 		return rec, nil
 	}
-	return s.coordinatorApplyPeerReceipt(task.ID, rec, receipt)
+	if status != http.StatusOK {
+		// A refusal is not evidence about the assignment, so the record keeps
+		// what it had; it is the destination's answer that failed, and the
+		// recovery status names it.
+		s.coordinatorRecordDestination(host, nil, "", "the destination refused the receipt read")
+		return rec, nil
+	}
+	applied, aerr := s.coordinatorApplyPeerReceipt(task.ID, rec, receipt)
+	if aerr != nil {
+		return rec, aerr
+	}
+	s.coordinatorRecordDestination(host, &receipt, rec.Assignment.ID, "")
+	return applied, nil
 }
 
 // coordinatorStopRemote asks the destination to settle one assignment, and answers
@@ -2673,27 +2715,42 @@ func (s *Server) coordinatorStopRemote(ctx context.Context, rec coordinatorAssig
 	host := strings.TrimSpace(rec.Assignment.Host)
 	endpoint, unreachable := s.coordinatorPeerEndpointFor(ctx, host)
 	if unreachable != "" {
+		s.coordinatorRecordDestinationUnconfirmed(host, unreachable)
 		return true
 	}
 	token, held := s.coordinatorPeerCredential(host, rec.Assignment.ProjectID)
 	if !held {
+		s.coordinatorRecordDestinationUnconfirmed(host, "this host holds no credential for that destination and project")
 		return true
 	}
 	var receipt contract.CoordinatorPeerReceipt
 	body := contract.CoordinatorPeerStop{Reason: "the task stopped"}
-	status, _, err := s.coordinatorPeerCall(ctx, endpoint, http.MethodPost,
+	status, refusal, err := s.coordinatorPeerCall(ctx, endpoint, http.MethodPost,
 		coordinatorPeerAssignmentsPath+"/"+url.PathEscape(rec.Assignment.TaskID)+"/"+url.PathEscape(rec.Assignment.ID)+"/stop",
 		token, body, &receipt)
-	if err != nil || status != http.StatusOK {
+	if err != nil {
+		s.coordinatorRecordDestinationUnconfirmed(host, "the destination did not answer")
+		return true
+	}
+	if status != http.StatusOK {
+		s.coordinatorRecordDestinationUnconfirmed(host,
+			"the destination refused the stop: "+firstNonEmpty(refusal, fmt.Sprintf("status %d", status)))
 		return true
 	}
 	if _, aerr := s.coordinatorApplyPeerReceipt(rec.Assignment.TaskID, rec, receipt); aerr != nil {
+		s.coordinatorRecordDestinationUnconfirmed(host, "the destination answered a stop this home could not record")
 		return true
 	}
 	// A linked thread keeps running under its own Stop, which is a settled answer
 	// rather than an unconfirmed one.
-	return receipt.State != contract.CoordinatorAssignmentStopped &&
+	unconfirmed = receipt.State != contract.CoordinatorAssignmentStopped &&
 		receipt.State != contract.CoordinatorAssignmentLinked
+	if unconfirmed {
+		s.coordinatorRecordDestinationUnconfirmed(host, "the destination did not confirm the stop")
+		return true
+	}
+	s.coordinatorRecordDestination(host, &receipt, rec.Assignment.ID, "")
+	return false
 }
 
 // coordinatorApplyPeerReceipt writes one destination's receipt onto the origin's

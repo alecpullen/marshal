@@ -483,6 +483,12 @@ const (
 	// CoordinatorSourceUnauthorized means the read was refused: the task's
 	// access to that project is revoked or was never granted.
 	CoordinatorSourceUnauthorized CoordinatorSourceState = "unauthorized"
+	// CoordinatorSourceRemote means the project is owned by another daemon.
+	// This read cannot see that daemon's decisions — they stay with the host
+	// that owns them — so the source reports the last evidence this home
+	// observed there instead of a verdict. It is never fresh, so a disconnected
+	// host can never contribute a current all-clear.
+	CoordinatorSourceRemote CoordinatorSourceState = "remote"
 )
 
 // CoordinatorSource is one project's contribution to an attention read, with
@@ -491,6 +497,11 @@ type CoordinatorSource struct {
 	ProjectID string                 `json:"projectId"`
 	State     CoordinatorSourceState `json:"state"`
 	Reason    string                 `json:"reason,omitempty"`
+	// Host is the instance identity of the daemon that owns the project. It is
+	// empty when that daemon is the one serving the read, and names the owning
+	// host for a project this task delegated to. It is what makes two projects
+	// with one ID on two daemons two sources rather than one.
+	Host string `json:"host,omitempty"`
 	// ObservedAt is the newest evidence this source contributed, in Unix
 	// millis. Zero when it contributed none.
 	ObservedAt int64 `json:"observedAt,omitempty"`
@@ -681,6 +692,25 @@ type CoordinatorPeerGrantList struct {
 	// Capabilities are the additive operations this daemon serves, so a caller
 	// uses one only where it is listed.
 	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+// CoordinatorPeerHello is GET /api/coordinator/peers's answer: the daemon
+// instance that serves the peer assignment interface, and the additive
+// operations it supports.
+//
+// It is what an origin reads before it submits anything to a destination, so a
+// daemon that predates the interface — or one that serves it only partly — is an
+// unavailable target rather than a submission whose refusal the person has to
+// interpret. It carries no credential and no grant: it names the instance and
+// what it can be asked for, which is what enrollment already learns.
+type CoordinatorPeerHello struct {
+	// Host is the answering daemon's instance identity. An origin that believed
+	// it was calling another daemon sees the difference here rather than in a
+	// receipt for work that was never meant for it.
+	Host string `json:"host"`
+	// Capabilities are the operations this daemon serves; CapabilityCoordinatorPeers
+	// is what makes it a valid destination at all.
+	Capabilities []string `json:"capabilities"`
 }
 
 // CoordinatorPeerCredential is one credential this daemon holds as an origin for

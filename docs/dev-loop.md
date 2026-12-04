@@ -124,6 +124,60 @@ another port would send every `/api` request to that port instead of to the
 bridge. The loop is: edit, run
 `./scripts/dev-daemon.sh --studio --no-build --no-restart`, reload the tab.
 
+## Signing a development build (macOS)
+
+Every rebuild writes new binaries, and macOS grants keychain (and TCC) access to
+a **program**, not to a path: an unsigned rebuild is a different program each
+time, so the "always allow" taken on the last build does not cover this one and
+the dialog comes back. On this daemon that shows up as a prompt on every rebuild
+that reads a stored secret.
+
+`scripts/dev-sign.sh` makes one stable identity for this machine so a rebuild is
+the same program as the last one. It is opt-in and macOS-only: nothing runs
+`setup` for you, `dev-daemon.sh` only *uses* the identity, and on anything but
+macOS each subcommand says so and exits 0 having made nothing.
+
+```bash
+./scripts/dev-sign.sh setup        # once per machine
+./scripts/dev-sign.sh sign ./marshal dev.marshal.marshal   # by hand, if you want
+./scripts/dev-sign.sh remove       # the whole undo
+```
+
+What `setup` makes:
+
+| Thing | Where |
+|---|---|
+| a keychain of its own, with a random password | `~/Library/Keychains/marshal-dev.keychain-db` |
+| that password, `0600` in a `0700` directory | `$data_dir/dev-sign/password` |
+| a self-signed code-signing certificate, `Marshal development`, ten years, imported for `/usr/bin/codesign` with its key's partition list set | in that keychain |
+
+It does **not** add the keychain to the search list and does not touch the login
+keychain, so nothing else on the machine sees it; `sign` names it with
+`--keychain` instead. Run `setup` again and it changes nothing.
+
+`$data_dir` is `MARSHAL_DATA_DIR`, else `$XDG_DATA_HOME/marshal`, else
+`~/.local/share/marshal` — the directory `$data_dir/daemon/fleet.json` sits in,
+below.
+
+`dev-daemon.sh` signs `./marshal` as `dev.marshal.marshal` and `./webbridge` as
+`dev.marshal.webbridge` after a build, and only when the keychain and its
+identity are there. A signing failure is a warning: the build is kept and the
+keychain will ask. `--no-build` signs nothing, because there is nothing new.
+
+Two things this identity is not:
+
+- **It is this machine's alone.** It is self-signed, no certificate authority
+  vouches for it, and it is not installed into the system trust store — so it
+  verifies only against itself, on this machine.
+- **It says nothing about who built a program.** It is not a release signature
+  and must not be read as one: releases are not signed with it, and a program
+  carrying it was built from a working tree by whoever has this keychain.
+
+The keychain and the password file are the whole footprint, so `remove` is the
+whole undo. If the password file is lost before that, the keychain cannot be
+unlocked — deleting it is the way out, which `remove` does too (it needs no
+password).
+
 ## The agent image
 
 A daemon runs an agent in a container when the agent has a workspace, mounting

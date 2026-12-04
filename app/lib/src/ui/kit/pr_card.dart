@@ -97,6 +97,25 @@ class PullRequestFacts {
   final String sourceTitle;
 }
 
+/// What a [PrCard] draws in place of Merge when this pull request cannot be
+/// merged yet: the need whose merge lands first, named, and the control that
+/// opens it.
+///
+/// The base a pull request records can be another item's branch. Merging it
+/// there would land the work under a branch that has not merged itself, so the
+/// card offers the way to that item rather than a button the bridge refuses.
+@immutable
+class PrMergeFirst {
+  const PrMergeFirst({required this.label, this.onOpen});
+
+  /// What the button says: "Merge *need* first".
+  final String label;
+
+  /// Opens the item whose merge comes first, or null when this build cannot
+  /// name one: the button is then drawn disabled.
+  final VoidCallback? onOpen;
+}
+
 /// What a [PrCard]'s buttons do. A card draws only the buttons its state
 /// offers, and a button whose callback is null is drawn disabled.
 @immutable
@@ -105,6 +124,7 @@ class PrActions {
     this.review,
     this.merge,
     this.mergeNote,
+    this.mergeFirst,
     this.openOnForge,
     this.fix,
     this.fixChoices = const [],
@@ -121,6 +141,11 @@ class PrActions {
   /// saying. A merge the app cannot perform is drawn saying which phase
   /// supplies it, not left as a button that would fail (§7).
   final String? mergeNote;
+
+  /// What replaces Merge entirely when this pull request waits for another
+  /// item: the need named, and the control that opens it. A replacement is
+  /// drawn instead of Merge, never beside it.
+  final PrMergeFirst? mergeFirst;
   final VoidCallback? openOnForge;
 
   /// Fix with a worker: one click, no form.
@@ -308,13 +333,23 @@ class PrCard extends StatelessWidget {
   );
 
   Widget _foot(BuildContext context, Ember e) {
+    final mergeFirst = actions.mergeFirst;
     final buttons = <Widget>[
       if (pull.state == PrState.ready) ...[
         Btn.primary('Review', onTap: actions.review),
+        // A pull request based on another item's branch cannot be merged
+        // until that item merges, so Merge is replaced by the way to it —
+        // not drawn beside it as a second, failing button (§7).
+        if (mergeFirst != null)
+          Tip(
+            message:
+                'Its base is another item’s branch: that item merges first',
+            child: Btn(mergeFirst.label, onTap: mergeFirst.onOpen),
+          )
         // A merge this build cannot perform is drawn disabled with the reason,
         // never as a button that would fail (F5: a factory item's merge needs
         // the reviewed identity F6's work items carry).
-        if (actions.mergeNote case final note?)
+        else if (actions.mergeNote case final note?)
           Tip(message: note, child: const Btn('Merge'))
         else
           Btn('Merge', onTap: actions.merge),

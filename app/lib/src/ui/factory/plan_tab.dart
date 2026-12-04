@@ -10,12 +10,20 @@ import '../kit/kit.dart';
 /// offered only when the host can take one; a host that passes none gets a
 /// tab that reads and nothing that pretends to write.
 class PlanTab extends StatelessWidget {
-  const PlanTab({super.key, required this.item, this.onProposeChange});
+  const PlanTab({
+    super.key,
+    required this.item,
+    this.onProposeChange,
+    this.onOpenItem,
+  });
 
   final WorkItemView item;
 
   /// Opens the revision sheet. Null leaves the action out.
   final VoidCallback? onProposeChange;
+
+  /// Opens another work item's thread: what a need's row does.
+  final void Function(String itemID)? onOpenItem;
 
   @override
   Widget build(BuildContext context) {
@@ -41,6 +49,12 @@ class PlanTab extends StatelessWidget {
           Text('No plan text.', style: e.body.tint(e.muted))
         else
           Narration(text: plan),
+        if (item.needs.isNotEmpty ||
+            item.neededBy.isNotEmpty ||
+            item.stack != null) ...[
+          const SizedBox(height: Space.s12),
+          _buildsOn(context),
+        ],
         if (spec.isNotEmpty) ...[
           const SizedBox(height: Space.s12),
           const Label('Specification'),
@@ -67,6 +81,53 @@ class PlanTab extends StatelessWidget {
               padding: const EdgeInsets.only(bottom: Space.s6),
               child: Text(proposal, style: e.small),
             ),
+        ],
+      ],
+    );
+  }
+
+  /// What this item builds on, what needs it, and where its stack stands
+  /// (factory-queue decision 1).
+  ///
+  /// Each need is a row that opens it, with its own state in words — ready,
+  /// merged, waiting or failed — because an item that waits on another says
+  /// which one and why. The stack line beneath is the bridge's own word for
+  /// the base: what the item stands on, that it is being restacked, or what it
+  /// waits for.
+  Widget _buildsOn(BuildContext context) {
+    final e = Ember.of(context);
+    final needs = item.needs;
+    final neededBy = item.neededBy;
+    final stack = item.stack;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Label('Builds on', count: needs.isEmpty ? null : needs.length),
+        const SizedBox(height: Space.s6),
+        if (needs.isEmpty)
+          Text('Nothing yet: it stands on the target branch.', style: e.small)
+        else
+          Rows([
+            for (final need in needs)
+              RowItem(
+                name: need.title,
+                description: need.blocks
+                    ? 'This waits for it'
+                    : 'Its work is in the base',
+                value: need.stateWords,
+                onTap: onOpenItem == null ? null : () => onOpenItem!(need.id),
+              ),
+          ]),
+        const SizedBox(height: Space.s6),
+        Text(
+          neededBy.isEmpty
+              ? 'Needed by nothing yet.'
+              : 'Needed by ${neededBy.join(', ')}',
+          style: e.small.tint(e.muted),
+        ),
+        if (stack != null) ...[
+          const SizedBox(height: Space.s6),
+          Text(stack.line, style: e.small.tint(e.muted)),
         ],
       ],
     );

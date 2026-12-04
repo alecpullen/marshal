@@ -34,6 +34,8 @@ String plannedSettingsNote(SettingsSectionKind kind) => switch (kind) {
         'a later step of this phase',
   SettingsSectionKind.general =>
     'Appearance, transcript density, the keyboard map and the local daemon',
+  SettingsSectionKind.factory =>
+    'How many work items this host runs at once, and how the rest queue',
 };
 
 /// One Settings section this step does not build: the §7 planned state, in

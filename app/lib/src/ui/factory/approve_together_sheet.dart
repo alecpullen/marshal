@@ -1,0 +1,561 @@
+import 'dart:async';
+
+import '../../model/fleet_store.dart' show describeFailure;
+import '../../model/queue_model.dart' show ProgrammeStep, ProgrammeStepState;
+import '../kit/kit.dart';
+
+/// The submission a draft belongs to (queue spec §5.4): the call that carried
+/// the feature's plans, and the draft's place in it.
+@immutable
+class ApproveSubmission {
+  const ApproveSubmission({
+    required this.id,
+    required this.title,
+    required this.position,
+    required this.size,
+  });
+
+  final String id;
+
+  /// The submission's own title: what the group is shown under.
+  final String title;
+
+  /// The draft's place in the list, from 1.
+  final int position;
+
+  /// How many plans the submission carried, so a group missing one can say how
+  /// many of them remain.
+  final int size;
+}
+
+/// One draft the sheet can approve: its id, its title, the edges it holds in
+/// words, and the submission it came from when it came from one.
+@immutable
+class ApproveDraft {
+  const ApproveDraft({
+    required this.id,
+    required this.title,
+    this.needs = const [],
+    this.notAlongside = const [],
+    this.submission,
+  });
+
+  final String id;
+  final String title;
+
+  /// What the draft needs, by title, in the order the item lists them.
+  final List<String> needs;
+
+  /// What it may not run alongside, by title.
+  final List<String> notAlongside;
+
+  /// The submission it was submitted in, or null for a draft made alone.
+  final ApproveSubmission? submission;
+}
+
+/// Runs an "approve together" programme (spec §5.3) and answers one step per
+/// order as it is decided: `QueueModel.approveTogether`.
+typedef ProgrammeRunner = Stream<ProgrammeStep> Function(List<String> ids);
+
+/// Shows the approve-together sheet.
+///
+/// [ApproveTogetherSheet] is the sheet's body, so a test can pump it without a
+/// route; its actions sit under the list, with the programme's progress that
+/// they report to.
+Future<void> showApproveTogetherSheet(
+  BuildContext context,
+  ApproveTogetherSheet sheet,
+) => Sheet.show<void>(
+  context,
+  Sheet(title: ApproveTogetherSheet.sheetTitle, child: sheet),
+);
+
+/// Approves several drafts in one action (queue spec §5.3, §8): every draft
+/// with a checkbox, the edges it holds, the way to change them, and what
+/// happened to each order as the programme ran.
+///
+/// A submission's drafts are one group under its title, in the submission's
+/// order, with **Approve all** — the same programme over that group. A group
+/// that holds fewer drafts than the submission carried says how many of them
+/// remain, because a draft deleted elsewhere is a fact the person needs.
+///
+/// The programme is the model's: it approves needs first, stops at the first
+/// refusal and leaves the rest waiting, so a partial result says how many were
+/// approved and offers the rest — which is the same programme again, replaying
+/// what the bridge already stored.
+class ApproveTogetherSheet extends StatefulWidget {
+  const ApproveTogetherSheet({
+    super.key,
+    required this.drafts,
+    required this.approve,
+    this.onEditEdges,
+    this.initialSubmission,
+    this.state,
+    this.stateDetail,
+    this.staleAge,
+    this.onRetry,
+  });
+
+  /// The drafts, in the order the caller lists them.
+  final List<ApproveDraft> drafts;
+
+  /// Runs a programme over the ids it is given, in the order it decides.
+  final ProgrammeRunner approve;
+
+  /// Opens the edges sheet for one draft and answers the draft as it now is,
+  /// or null when the sheet was closed without saving.
+  final Future<ApproveDraft?> Function(String itemID)? onEditEdges;
+
+  /// The submission the sheet opens on: the group an ask names. Its drafts
+  /// start selected.
+  final String? initialSubmission;
+
+  /// The drafts read's own state: loading, empty, stale, error, unavailable or
+  /// unauthorized. Null draws the list.
+  final StateKind? state;
+
+  /// What the state says, in words.
+  final String? stateDetail;
+
+  /// How old the last read is, when it is stale.
+  final String? staleAge;
+
+  /// Reads the drafts again.
+  final VoidCallback? onRetry;
+
+  /// The sheet's title, which `showApproveTogetherSheet` gives the frame it
+  /// opens in.
+  static const String sheetTitle = 'Approve drafts together';
+
+  @override
+  State<ApproveTogetherSheet> createState() => _ApproveTogetherSheetState();
+}
+
+class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
+  late List<ApproveDraft> _drafts = List.of(widget.drafts);
+  final Set<String> _selected = {};
+
+  /// Each order's step in the programme being run, by item id.
+  final Map<String, ProgrammeStep> _steps = {};
+
+  /// The ids the last programme ran, in the order it ran them: what "Approve
+  /// the rest" starts again.
+  List<String>? _ran;
+
+  bool _running = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _select(widget.initialSubmission);
+  }
+
+  @override
+  void didUpdateWidget(ApproveTogetherSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // The caller's list is the source of truth: a poll, or an approval the
+    // sheet did not run, replaces what the rows show.
+    if (!identical(oldWidget.drafts, widget.drafts)) {
+      _drafts = List.of(widget.drafts);
+      _selected.removeWhere((id) => !_ids.contains(id));
+    }
+  }
+
+  Set<String> get _ids => {for (final draft in _drafts) draft.id};
+
+  /// Selects one submission's drafts, which is how an ask opens the sheet.
+  void _select(String? submissionID) {
+    if (submissionID == null) return;
+    for (final draft in _drafts) {
+      if (draft.submission?.id == submissionID) _selected.add(draft.id);
+    }
+  }
+
+  /// The drafts grouped as the sheet shows them: each submission under its own
+  /// title in position order, then the drafts made alone.
+  List<_DraftGroup> get _groups {
+    final bySubmission = <String, List<ApproveDraft>>{};
+    final loose = <ApproveDraft>[];
+    for (final draft in _drafts) {
+      final submission = draft.submission;
+      if (submission == null) {
+        loose.add(draft);
+        continue;
+      }
+      (bySubmission[submission.id] ??= []).add(draft);
+    }
+    final groups = [
+      for (final drafts in bySubmission.values) _DraftGroup(drafts),
+    ]..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+    if (loose.isNotEmpty) groups.add(_DraftGroup(loose));
+    return groups;
+  }
+
+  /// The selected ids in the order the sheet lists them.
+  List<String> get _selectedInOrder => [
+    for (final group in _groups)
+      for (final draft in group.drafts)
+        if (_selected.contains(draft.id)) draft.id,
+  ];
+
+  /// Runs the programme: one step per order as the bridge decides it.
+  Future<void> _run(List<String> ids) async {
+    if (_running || ids.isEmpty) return;
+    setState(() {
+      _running = true;
+      _ran = List.of(ids);
+      _steps.clear();
+      _error = null;
+    });
+    try {
+      await for (final step in widget.approve(ids)) {
+        if (!mounted) return;
+        setState(() => _steps[step.itemID] = step);
+      }
+    } catch (error) {
+      if (mounted) setState(() => _error = describeFailure(error));
+    } finally {
+      if (mounted) setState(() => _running = false);
+    }
+  }
+
+  Future<void> _editEdges(ApproveDraft draft) async {
+    final edit = widget.onEditEdges;
+    if (edit == null || _running) return;
+    final changed = await edit(draft.id);
+    if (!mounted || changed == null) return;
+    setState(() {
+      _drafts = [
+        for (final held in _drafts)
+          if (held.id == changed.id) changed else held,
+      ];
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => _body(context);
+
+  Widget _body(BuildContext context) {
+    final e = Ember.of(context);
+    final state = widget.state;
+    if (state != null && state != StateKind.stale) {
+      return switch (state) {
+        StateKind.loading => const StateMessage.loading(lines: 4),
+        StateKind.empty => StateMessage.empty(
+          message: widget.stateDetail ?? 'No drafts are waiting for approval.',
+          action: StateAction(
+            'Close',
+            onTap: () => Navigator.of(context).maybePop(),
+          ),
+        ),
+        StateKind.error => StateMessage.error(
+          message: widget.stateDetail ?? 'The drafts could not be read.',
+          retry: StateAction('Try again', onTap: widget.onRetry ?? () {}),
+        ),
+        StateKind.unavailable => StateMessage.unavailable(
+          host: widget.stateDetail ?? 'This host',
+          lastSeen: widget.staleAge,
+          action: widget.onRetry == null
+              ? null
+              : StateAction('Try again', onTap: widget.onRetry!),
+        ),
+        StateKind.unauthorized => StateMessage.unauthorized(
+          host: widget.stateDetail,
+        ),
+        StateKind.planned => const StateMessage.planned(
+          name: 'Approve drafts together',
+          note: 'Not built yet.',
+        ),
+        // Handled above: the drafts are drawn, marked with how old they are.
+        StateKind.stale => const SizedBox.shrink(),
+      };
+    }
+    if (_drafts.isEmpty) {
+      return StateMessage.empty(
+        message: widget.stateDetail ?? 'No drafts are waiting for approval.',
+        action: StateAction(
+          'Close',
+          onTap: () => Navigator.of(context).maybePop(),
+        ),
+      );
+    }
+    final result = _result(context);
+    final error = _error;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          'Each order is approved in the order its needs require. A refusal '
+          'stops the rest, and you can start them again.',
+          style: e.small.tint(e.muted),
+        ),
+        if (state == StateKind.stale) ...[
+          const SizedBox(height: Space.s8),
+          StateMessage.stale(
+            age: widget.staleAge ?? '1m',
+            detail: widget.stateDetail,
+          ),
+        ],
+        if (result != null) ...[const SizedBox(height: Space.s12), result],
+        if (error != null) ...[
+          const SizedBox(height: Space.s8),
+          Text(error, style: e.small.tint(e.err)),
+        ],
+        for (final group in _groups) ...[
+          const SizedBox(height: Space.s16),
+          _group(context, group),
+        ],
+        const SizedBox(height: Space.s16),
+        // The sheet's actions sit with the programme's progress they report
+        // to: a run in flight is acknowledged at once, and a partial result
+        // keeps the sheet open on the rows it decided.
+        Wrap(
+          spacing: Space.s8,
+          runSpacing: Space.s8,
+          children: [
+            Btn.primary(
+              _running
+                  ? 'Approving…'
+                  : (_selected.isEmpty
+                        ? 'Approve the selected'
+                        : 'Approve the ${_selected.length} selected'),
+              onTap: _running || _selected.isEmpty
+                  ? null
+                  : () => _run(_selectedInOrder),
+            ),
+            Btn(
+              'Close',
+              onTap: _running ? null : () => Navigator.of(context).maybePop(),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// What a programme that stopped part way says: how many were approved, and
+  /// the action that starts the same programme again to continue.
+  ///
+  /// A refusal is what makes it partial (spec §5.3), even when it came first
+  /// and nothing was approved: a programme that stopped at its first item is
+  /// shown as partly approved — none of them yet — rather than as no result.
+  Widget? _result(BuildContext context) {
+    final e = Ember.of(context);
+    final ran = _ran;
+    if (ran == null || ran.isEmpty) return null;
+    final approved = _steps.values
+        .where((step) => step.state == ProgrammeStepState.approved)
+        .length;
+    final refused = _steps.values.any(
+      (step) => step.state == ProgrammeStepState.refused,
+    );
+    if (!refused || approved == ran.length) return null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          '$approved of ${ran.length} approved',
+          style: e.bodyStrong.tint(e.ok),
+        ),
+        const SizedBox(height: Space.s8),
+        Btn('Approve the rest', onTap: _running ? null : () => _run(ran)),
+      ],
+    );
+  }
+
+  /// One group: a submission's drafts under its title, or the drafts made
+  /// alone. A submission group offers **Approve all**, which is the programme
+  /// over the group in the submission's order.
+  Widget _group(BuildContext context, _DraftGroup group) {
+    final e = Ember.of(context);
+    final submission = group.submission;
+    final missing = submission != null && group.drafts.length < submission.size;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Label(
+          submission == null ? 'Drafts' : submission.title,
+          count: group.drafts.length,
+        ),
+        if (missing) ...[
+          const SizedBox(height: Space.s2),
+          Text(
+            '${group.drafts.length} of ${submission.size} plans remain',
+            style: e.small.tint(e.muted),
+          ),
+        ],
+        const SizedBox(height: Space.s8),
+        Box.flush(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (index, draft) in group.drafts.indexed) ...[
+                if (index > 0) const Hairline(),
+                _row(context, draft),
+              ],
+            ],
+          ),
+        ),
+        if (submission != null) ...[
+          const SizedBox(height: Space.s8),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Btn(
+              'Approve all',
+              onTap: _running
+                  ? null
+                  : () => _run([for (final draft in group.drafts) draft.id]),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// One draft: its checkbox, its title, the edges it holds in words, the way
+  /// to change them, and the step the programme reached it at.
+  ///
+  /// The edges action and the step sit on their own line: at 390 with the text
+  /// at twice its size a second button would leave the title no room.
+  Widget _row(BuildContext context, ApproveDraft draft) {
+    final e = Ember.of(context);
+    final chosen = _selected.contains(draft.id);
+    final step = _steps[draft.id];
+    final edges = _edgesWords(draft);
+    final edit = widget.onEditEdges;
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.s12,
+        vertical: Space.s8,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Btn(
+                chosen ? 'Selected' : 'Select',
+                icon: chosen ? Glyphs.checkmark : null,
+                onTap: _running
+                    ? null
+                    : () => setState(() {
+                        if (!_selected.remove(draft.id)) {
+                          _selected.add(draft.id);
+                        }
+                      }),
+              ),
+              const SizedBox(width: Space.s12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      draft.title.trim().isEmpty ? draft.id : draft.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: e.bodyStrong,
+                    ),
+                    const SizedBox(height: Space.s2),
+                    Text(edges, style: e.small.tint(e.muted)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (step != null || edit != null) ...[
+            const SizedBox(height: Space.s4),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: step == null
+                      ? const SizedBox.shrink()
+                      : _step(context, step),
+                ),
+                if (edit != null) ...[
+                  const SizedBox(width: Space.s8),
+                  Btn(
+                    'Edges',
+                    onTap: _running ? null : () => _editEdges(draft),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Where one order stands in the programme, in words and the status's own
+  /// mark: waiting its turn, approved, or refused in the bridge's words.
+  Widget _step(BuildContext context, ProgrammeStep step) {
+    final e = Ember.of(context);
+    final (icon, ink, words) = switch (step.state) {
+      ProgrammeStepState.waiting => (null, e.muted, 'Waiting its turn'),
+      ProgrammeStepState.approved => (
+        Glyphs.checkmark_circle_fill,
+        e.ok,
+        'Approved',
+      ),
+      ProgrammeStepState.refused => (
+        Glyphs.xmark_circle_fill,
+        e.err,
+        'Refused: ${step.failure ?? 'the bridge refused it'}',
+      ),
+    };
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (icon != null) ...[
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s2),
+            child: Icon(icon, size: Sizes.iconInline, color: ink),
+          ),
+          const SizedBox(width: Space.s4),
+        ],
+        Expanded(child: Text(words, style: e.small.tint(ink))),
+      ],
+    );
+  }
+
+  /// The edges a draft holds, in words: "Needs A, B · Not alongside C", or
+  /// that it holds none.
+  static String _edgesWords(ApproveDraft draft) {
+    final parts = [
+      if (draft.needs.isNotEmpty) 'Needs ${draft.needs.join(', ')}',
+      if (draft.notAlongside.isNotEmpty)
+        'Not alongside ${draft.notAlongside.join(', ')}',
+    ];
+    return parts.isEmpty ? 'No edges' : parts.join(' · ');
+  }
+}
+
+/// The drafts the sheet shows as one block: a submission's, in its order, or
+/// the drafts made alone.
+class _DraftGroup {
+  _DraftGroup(List<ApproveDraft> drafts) : drafts = List.of(drafts) {
+    if (submission != null) {
+      this.drafts.sort(
+        (a, b) => a.submission!.position.compareTo(b.submission!.position),
+      );
+    }
+  }
+
+  final List<ApproveDraft> drafts;
+
+  /// The submission every draft of the group came from, or null for the group
+  /// of drafts made alone.
+  ApproveSubmission? get submission =>
+      drafts.isEmpty ? null : drafts.first.submission;
+
+  /// What the group is shown under: the submission's title, or "Drafts".
+  String get title => submission?.title ?? 'Drafts';
+}

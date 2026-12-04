@@ -61,6 +61,16 @@ type (
 	FactoryItem = contract.FactoryItem
 	// FactoryCommand is contract.FactoryCommand.
 	FactoryCommand = contract.FactoryCommand
+	// FactoryHostSettings is contract.FactoryHostSettings.
+	FactoryHostSettings = contract.FactoryHostSettings
+	// FactoryHostSettingsState is contract.FactoryHostSettingsState.
+	FactoryHostSettingsState = contract.FactoryHostSettingsState
+	// FactoryQueueStatus is contract.FactoryQueueStatus.
+	FactoryQueueStatus = contract.FactoryQueueStatus
+	// FactoryQueueEntry is contract.FactoryQueueEntry.
+	FactoryQueueEntry = contract.FactoryQueueEntry
+	// FactoryQueueCommand is contract.FactoryQueueCommand.
+	FactoryQueueCommand = contract.FactoryQueueCommand
 )
 
 // factorySubagentFreeze is the resolved pair an approval revision records. It

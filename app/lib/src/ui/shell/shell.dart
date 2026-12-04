@@ -4,8 +4,10 @@ import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, SystemNavigator;
 
 import '../../model/age.dart';
+import '../../model/backlog_model.dart';
 import '../../model/composer_model.dart';
 import '../../model/dag_model.dart';
+import '../../model/drafts_model.dart' show DraftVersion;
 import '../../model/factory_store.dart';
 import '../../model/floor_model.dart';
 import '../../model/handoff_model.dart';
@@ -21,8 +23,10 @@ import '../../model/overview_model.dart'
     show AuditEvent, UsageReport, buildOverview;
 import '../../model/place.dart';
 import '../../model/place_host.dart' show placeHost;
+import '../../model/per_host.dart';
 import '../../model/planning_model.dart';
 import '../../model/project_model.dart';
+import '../../model/queue_model.dart';
 import '../../model/route_translation.dart';
 import '../../model/selection.dart' show ProjectMemory;
 import '../../model/signals_store.dart';
@@ -40,6 +44,7 @@ import '../../model/work_item_model.dart'
         WorkItemView,
         WorkItemWorker,
         WorkerState,
+        isHistoricalItem,
         retryProfiles,
         roleWords,
         statusOfItem,
@@ -51,6 +56,8 @@ import '../floor/floor_screen.dart';
 import '../floor/transcript_modal.dart';
 import '../inbox/answerable_ask.dart';
 import '../inbox/inbox.dart' show Inbox;
+import '../factory/approve_together_sheet.dart';
+import '../factory/edges_sheet.dart';
 import '../factory/handoff_sheet.dart';
 import '../factory/planning_screen.dart';
 import '../factory/revision_sheet.dart';
@@ -702,6 +709,25 @@ StateKind? fleetStateKind({
   return null;
 }
 
+/// What a queue read that failed before anything was read says, in the design
+/// system's states (§7): a host the fleet cannot reach, or a bridge that
+/// cannot serve the queue at all, is `unavailable`; a token the host refuses is
+/// `unauthorized`; anything else is an error this Studio cannot explain.
+///
+/// A live bridge with no queue route answers 404, which is the same fact from
+/// the reader's side as a host that is away: this daemon offers no queue here.
+StateKind queueFailureState({
+  required String? reach,
+  required bool unavailable,
+}) {
+  if (unavailable) return StateKind.unavailable;
+  return switch (reach) {
+    'unreachable' => StateKind.unavailable,
+    'unauthorized' => StateKind.unauthorized,
+    _ => StateKind.error,
+  };
+}
+
 /// The Studio: what the fleet holds, drawn at one place.
 ///
 /// It is the one place that reads the stores, and it hands the shell data
@@ -714,6 +740,7 @@ class Studio extends StatefulWidget {
     required this.inbox,
     this.pulls,
     this.factory,
+    this.queueFor,
     this.read,
     this.readAudit,
     this.readUsage,
@@ -732,6 +759,7 @@ class Studio extends StatefulWidget {
     this.answerRunFor,
     this.rosterFor,
     this.projectFor,
+    this.backlogFor,
     this.automationsFor,
     this.libraryFor,
     this.settingsFor,
@@ -754,6 +782,13 @@ class Studio extends StatefulWidget {
   /// 13 and 14). Null leaves a work item's place unbuilt rather than drawing
   /// an empty thread.
   final FactoryStore? factory;
+
+  /// Builds one host's queue: the lanes, the ranked waiting list and the edges
+  /// the Floor's Queue view draws and its ranking and approval actions write
+  /// (queue spec §8). It is built per host and kept for the screen's lifetime,
+  /// as the other host-scoped models are. Null leaves the queue view a promise
+  /// rather than a read this build could not make.
+  final QueueModel Function(String host)? queueFor;
 
   /// Reads the fleet: discovery when the app starts, and again when a person
   /// asks.
@@ -856,6 +891,11 @@ class Studio extends StatefulWidget {
   /// Null leaves the project place planned, so a host that wires no settings
   /// never draws an editor that cannot save.
   final ProjectModel Function(String host, String root)? projectFor;
+
+  /// Builds a project's backlog for one host and root (queue spec §8). Null
+  /// leaves the Backlog tab saying the bridge holds none, so a host that wires
+  /// no backlog never draws a list whose read could only fail.
+  final BacklogModel Function(String host, String root)? backlogFor;
 
   /// Builds the Automations place for one host at one of its sections (F7
   /// decision 4, D1). Null leaves the place planned, so a host that wires no
@@ -960,6 +1000,208 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// second read.
   final _runDigests = <String, Map<String, dynamic>>{};
 
+  /// One host's queue, built the first time the Floor shows it and kept for
+  /// this screen's lifetime, as the sections' host-scoped models are. A
+  /// disposed cache is never used again: the screen is gone with it.
+  late final PerHost<QueueModel> _queues = PerHost<QueueModel>(
+    (host) => widget.queueFor!(host),
+    dispose: (queue) => queue.dispose(),
+  );
+
+  /// The hosts whose queue has been read once. The read is kicked after the
+  /// frame, so a queue that answers from inside a build cannot notify its
+  /// listener mid-build, and a rebuild never starts a second one.
+  final _queueReads = <String>{};
+
+  /// The host whose queue the Floor reads: the host it is filtered to, else the
+  /// first host the fleet lists, which is the order the switcher shows.
+  String? _floorQueueHost(FleetStore store) {
+    final filter = _floorHostFilter;
+    if (filter != null) return filter;
+    final hosts = store.hosts;
+    return hosts.isEmpty ? null : hosts.first.name;
+  }
+
+  /// [host]'s queue, or null when this build wires none. The first read is
+  /// kicked once per host.
+  QueueModel? _queueFor(String host) {
+    if (widget.queueFor == null) return null;
+    final queue = _queues.of(host);
+    if (_queueReads.add(host)) {
+      scheduleMicrotask(() => unawaited(queue.refresh()));
+    }
+    return queue;
+  }
+
+  /// What the Floor's queue view says about its read, in the design system's
+  /// states: loading before the first answer, empty when the host holds
+  /// nothing, stale when a later read failed and the last rows are still
+  /// drawn, and the failure itself — unavailable, signed out or an error —
+  /// when nothing was ever read.
+  StateKind? _queueStateOf(QueueModel? queue, FleetStore store, String? host) {
+    if (queue == null) return null;
+    if (queue.failure == null) {
+      if (!queue.loaded) return StateKind.loading;
+      return queue.rows.isEmpty ? StateKind.empty : null;
+    }
+    if (queue.loaded) return StateKind.stale;
+    final reach = host == null
+        ? null
+        : store.hosts
+              .where((held) => held.name == host)
+              .map((held) => held.reach.name)
+              .firstOrNull;
+    return queueFailureState(reach: reach, unavailable: queue.unavailable);
+  }
+
+  /// What the queue's state says, in words: the bridge's own when a read
+  /// failed, and that nothing is queued when the queue is empty.
+  String? _queueDetailOf(QueueModel? queue) {
+    if (queue == null) return null;
+    final failure = queue.failure;
+    if (failure != null) return failure;
+    if (queue.loaded && queue.rows.isEmpty) return 'Nothing is queued';
+    return null;
+  }
+
+  /// Opens the approve-together sheet over one host's drafts (queue spec
+  /// §5.3): every draft, or the group an ask named.
+  Future<void> _openApproveTogether(String host, String? submissionID) async {
+    final factory = widget.factory;
+    final queue = _queueFor(host);
+    if (factory == null || queue == null) return;
+    final items = factory.items(host: host);
+    final titles = <String, String>{
+      for (final item in items) item.id: _itemTitle(item.id, item.title),
+    };
+    String titleOf(String id) {
+      final name = titles[id]?.trim() ?? '';
+      return name.isEmpty ? id : name;
+    }
+
+    final drafts = [
+      for (final item in items)
+        if (item.state == 'draft')
+          ApproveDraft(
+            id: item.id,
+            title: titleOf(item.id),
+            needs: [
+              for (final id in item.needs ?? const <String>[]) titleOf(id),
+            ],
+            notAlongside: [
+              for (final id in item.notAlongside ?? const <String>[])
+                titleOf(id),
+            ],
+            // The submission is read field by field: the wire type belongs to
+            // `client/`, which `ui/` never imports (`boundary_test.dart`).
+            submission: item.submission == null
+                ? null
+                : ApproveSubmission(
+                    id: item.submission!.id,
+                    title: item.submission!.title,
+                    position: item.submission!.position,
+                    size: item.submission!.size,
+                  ),
+          ),
+    ];
+    if (drafts.isEmpty) return;
+    await showApproveTogetherSheet(
+      context,
+      ApproveTogetherSheet(
+        drafts: drafts,
+        approve: queue.approveTogether,
+        initialSubmission: submissionID,
+        // The edges sheet answers ids; a row shows the titles, so the draft
+        // comes back with its edges in the words the list reads.
+        onEditEdges: (id) async {
+          final saved = await _editEdges(host, id);
+          if (saved == null) return null;
+          for (final draft in drafts) {
+            if (draft.id != id) continue;
+            return ApproveDraft(
+              id: draft.id,
+              title: draft.title,
+              needs: [for (final need in saved.needs) titleOf(need)],
+              notAlongside: [
+                for (final other in saved.notAlongside) titleOf(other),
+              ],
+              submission: draft.submission,
+            );
+          }
+          return null;
+        },
+      ),
+    );
+  }
+
+  /// Opens the edges sheet for one order (queue spec §5.1) and answers the
+  /// edges it kept, or null when it was closed without saving. The candidates
+  /// are the other orders of the same repository, because an edge never
+  /// crosses repositories.
+  Future<Edges?> _editEdges(String host, String itemID) async {
+    final factory = widget.factory;
+    final queue = _queueFor(host);
+    if (factory == null || queue == null) return null;
+    final items = factory.items(host: host);
+    String? title;
+    var needs = const <String>[];
+    var notAlongside = const <String>[];
+    var started = true;
+    var repository = '';
+    for (final item in items) {
+      if (item.id != itemID) continue;
+      title = _itemTitle(item.id, item.title);
+      needs = item.needs ?? const <String>[];
+      notAlongside = item.notAlongside ?? const <String>[];
+      // A draft has not started: its needs are still its own to set. An order
+      // that left the plan stage already made its base from them.
+      started = item.state != 'draft';
+      repository = item.repoID.isNotEmpty ? item.repoID : item.projectRoot;
+    }
+    if (title == null) return null;
+    final candidates = [
+      for (final item in items)
+        if (item.id != itemID &&
+            !isHistoricalItem(item) &&
+            (item.repoID.isNotEmpty ? item.repoID : item.projectRoot) ==
+                repository)
+          EdgeCandidate(id: item.id, title: _itemTitle(item.id, item.title)),
+    ]..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+    return showEdgesSheet(
+      context,
+      EdgesSheet(
+        subject: EdgesSubject(
+          id: itemID,
+          title: title,
+          needs: needs,
+          notAlongside: notAlongside,
+          started: started,
+        ),
+        candidates: candidates,
+        onSave: (edges) async {
+          try {
+            await queue.setEdges(
+              itemID,
+              needs: edges.needs,
+              notAlongside: edges.notAlongside,
+            );
+          } catch (error) {
+            return describeFailure(error);
+          }
+          // The model keeps the bridge's refusal in its own words, which is
+          // what the sheet shows under the list.
+          return queue.failureOf(itemID);
+        },
+      ),
+    );
+  }
+
+  /// A title to show for one order: its own, or its id when it has none.
+  static String _itemTitle(String id, String title) {
+    final name = title.trim();
+    return name.isEmpty ? id : name;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -1012,6 +1254,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     _tuiNoticeTimer?.cancel();
     _unsaved.dispose();
     _searchFocus.dispose();
+    _queues.dispose();
     super.dispose();
   }
 
@@ -1400,6 +1643,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         root: root,
         host: host,
         build: build,
+        backlog: widget.backlogFor,
         factory: widget.factory,
         store: widget.store,
         guard: navigation.unsaved,
@@ -1423,6 +1667,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         onNewWork: widget.newWorkFor == null
             ? null
             : () => navigation.go(Place.conversation(host: host, id: root)),
+        // A backlog entry's Start creates a working draft, and opening that
+        // draft's review is what Start ends in (queue spec §6.3): the same
+        // review a draft reopened from the composer's Drafts menu opens.
+        onOpenDraft: widget.handoffFor == null
+            ? null
+            : (draft) => unawaited(_openDraftReview(host, root, draft)),
       );
     }
     if (place.kind == PlaceKind.thread) {
@@ -1477,9 +1727,19 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           now: widget.store.now,
           density: widget.density,
           onRetry: () => unawaited(factory.refresh(thread.host)),
+          // A need, and a merge that waits for one, open another item's
+          // thread: the item's screen is where a person decides about it.
+          onOpenItem: (id) =>
+              navigation.go(Place(PlaceKind.thread, host: thread.host, id: id)),
           // The profiles a retry may route to are the host's, read once when
           // the item's screen opens (factory decision 7).
           readProfiles: () => retryProfiles(widget.inbox.client(thread.host)),
+          // What the order needs, and what it may not run alongside (queue
+          // spec §5.1): the edges are set in their own sheet.
+          onSetEdges: widget.queueFor == null
+              ? null
+              : () => unawaited(_editEdges(thread.host, thread.id)),
+          backlog: widget.backlogFor,
         );
       }
       if (build != null && thread != null) {
@@ -1864,6 +2124,38 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     }
   }
 
+  /// Opens the review of a working draft a backlog entry was started as (queue
+  /// spec §6.3): a draft is an unfinished handoff, so its review is the handoff
+  /// sheet with the draft's own title, plan and spec — the same sheet the
+  /// composer's Drafts menu opens a draft into.
+  ///
+  /// Nothing is created here: the draft already exists, and the review decides
+  /// what handing it on does.
+  Future<void> _openDraftReview(
+    String host,
+    String project,
+    DraftVersion draft,
+  ) async {
+    final build = widget.handoffFor;
+    if (build == null) return;
+    final model = await build(
+      host,
+      project,
+      draft.title,
+      draft.plan,
+      draft.spec,
+    );
+    // The project's settings are read before the sheet opens, so the place may
+    // be gone by now; the review is disposed rather than opened on a dead
+    // context.
+    if (!mounted) {
+      model.dispose();
+      return;
+    }
+    await showHandoffSheet(context, model);
+    model.dispose();
+  }
+
   /// The title a work item started from a prompt takes: its first line, so the
   /// board reads as the person wrote it rather than as "Work item" repeated.
   static String _titleOf(String prompt) {
@@ -1930,77 +2222,103 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             if (!workerIds.contains(agent.id))
               model.threadFor(host.name, agent),
     ];
-    final floorModel = buildFloorModel(
-      items: items,
-      independentAgents: independentAgents,
-      hosts: overview.capacity,
-      needsYouCount: widget.inbox.asks.length,
-      readyPullCount: widget.pulls?.readyCount ?? 0,
-      spend: overview.spend,
-      projectFilter: _floorProjectFilter,
-      selectedItemId: _floorItemId,
-      selectedNodeId: _floorNodeId,
-    );
-    final state = _state(store);
-    return FloorScreen(
-      model: floorModel,
-      now: store.now,
-      state: state,
-      stateDetail: _failure,
-      staleAge: state == StateKind.stale ? _floorStaleAge(store) : null,
-      onRetry: _reread,
-      onNewWorkOrder: (widget.newWorkFor != null || widget.handoffFor != null)
-          ? () => unawaited(_openFloorNewWorkOrder(navigation, floorModel))
-          : null,
-      onSelectOrder: (_, id) => setState(() {
-        _floorItemId = id;
-        _floorNodeId = null;
-      }),
-      onSelectNode: (nodeId) => setState(() => _floorNodeId = nodeId),
-      onSelectProject: (project) =>
-          setState(() => _floorProjectFilter = project),
-      onSelectHost: (host) => setState(() {
-        _floorHostFilter = _floorHostFilter == host ? null : host;
-      }),
-      onAttachTui: _copyTuiCommand,
-      onOpenTranscript: (host, id) => unawaited(
-        _openFloorTranscriptModal(context, navigation, host: host, id: id),
-      ),
-      inspectorBuilder: (order, node) => _FloorInspectorHost(
-        key: ValueKey(
-          'floor-inspector/${order.host}/${order.item.id}/${node.id}',
-        ),
-        order: order,
-        node: node,
+    final queueHost = _floorQueueHost(store);
+    final queue = queueHost == null ? null : _queueFor(queueHost);
+
+    // The model and the screen are rebuilt whenever the queue answers: its
+    // rows, its lanes and how much it holds are the scheduler's, so a read, a
+    // move or an approval changes what the view draws.
+    Widget floor() {
+      final floorModel = buildFloorModel(
+        items: items,
+        independentAgents: independentAgents,
+        hosts: overview.capacity,
+        needsYouCount: widget.inbox.asks.length,
+        readyPullCount: widget.pulls?.readyCount ?? 0,
+        spend: overview.spend,
+        projectFilter: _floorProjectFilter,
+        selectedItemId: _floorItemId,
+        selectedNodeId: _floorNodeId,
+        queueRows: queue?.rows ?? const [],
+        lanes: queue?.lanes ?? 0,
+        held: queue?.held ?? 0,
+        queueHost: queueHost,
+      );
+      final state = _state(store);
+      return FloorScreen(
+        model: floorModel,
         now: store.now,
-        factory: widget.factory,
-        readProfiles: () => retryProfiles(widget.inbox.client(order.host)),
-        steerWorker: (sessionId, text) =>
-            steerWorker(widget.inbox.client(order.host), sessionId, text),
+        state: state,
+        stateDetail: _failure,
+        staleAge: state == StateKind.stale ? _floorStaleAge(store) : null,
+        onRetry: _reread,
+        queueState: _queueStateOf(queue, store, queueHost),
+        queueDetail: _queueDetailOf(queue),
+        onMoveQueueRow: queue == null
+            ? null
+            : (itemID, {before, after}) =>
+                  unawaited(queue.move(itemID, before: before, after: after)),
+        onRetryQueue: queue == null ? null : () => unawaited(queue.refresh()),
+        onApproveTogether: queue == null || widget.factory == null
+            ? null
+            : (submissionID) =>
+                  unawaited(_openApproveTogether(queue.host, submissionID)),
+        onNewWorkOrder: (widget.newWorkFor != null || widget.handoffFor != null)
+            ? () => unawaited(_openFloorNewWorkOrder(navigation, floorModel))
+            : null,
+        onSelectOrder: (_, id) => setState(() {
+          _floorItemId = id;
+          _floorNodeId = null;
+        }),
+        onSelectNode: (nodeId) => setState(() => _floorNodeId = nodeId),
+        onSelectProject: (project) =>
+            setState(() => _floorProjectFilter = project),
+        onSelectHost: (host) => setState(() {
+          _floorHostFilter = _floorHostFilter == host ? null : host;
+        }),
         onAttachTui: _copyTuiCommand,
-        onOpenTranscript: () {
-          final id = (node.agentId != null && node.agentId!.isNotEmpty)
-              ? node.agentId!
-              : order.item.id;
-          final orderTitle = order.item.title.trim().isEmpty
-              ? order.code
-              : order.item.title.trim();
-          unawaited(
-            _openFloorTranscriptModal(
-              context,
-              navigation,
-              host: order.host,
-              id: id,
-              title: '${node.title} · $orderTitle',
-              subtitle: node.workerLabel.isNotEmpty
-                  ? '${order.host} · ${node.workerLabel}'
-                  : '${order.host} · ${order.code} · ${node.badge}',
-              status: node.status,
-            ),
-          );
-        },
-      ),
-    );
+        onOpenTranscript: (host, id) => unawaited(
+          _openFloorTranscriptModal(context, navigation, host: host, id: id),
+        ),
+        inspectorBuilder: (order, node) => _FloorInspectorHost(
+          key: ValueKey(
+            'floor-inspector/${order.host}/${order.item.id}/${node.id}',
+          ),
+          order: order,
+          node: node,
+          now: store.now,
+          factory: widget.factory,
+          readProfiles: () => retryProfiles(widget.inbox.client(order.host)),
+          steerWorker: (sessionId, text) =>
+              steerWorker(widget.inbox.client(order.host), sessionId, text),
+          onAttachTui: _copyTuiCommand,
+          onOpenTranscript: () {
+            final id = (node.agentId != null && node.agentId!.isNotEmpty)
+                ? node.agentId!
+                : order.item.id;
+            final orderTitle = order.item.title.trim().isEmpty
+                ? order.code
+                : order.item.title.trim();
+            unawaited(
+              _openFloorTranscriptModal(
+                context,
+                navigation,
+                host: order.host,
+                id: id,
+                title: '${node.title} · $orderTitle',
+                subtitle: node.workerLabel.isNotEmpty
+                    ? '${order.host} · ${node.workerLabel}'
+                    : '${order.host} · ${order.code} · ${node.badge}',
+                status: node.status,
+              ),
+            );
+          },
+        ),
+      );
+    }
+
+    if (queue == null) return floor();
+    return AnimatedBuilder(animation: queue, builder: (context, _) => floor());
   }
 
   model.ThreadRef _resolveFloorThread(
@@ -2843,17 +3161,33 @@ class _WorkItemPlace extends StatefulWidget {
     this.now,
     this.density = Density.comfortable,
     this.onRetry,
+    this.onOpenItem,
     this.readProfiles,
+    this.onSetEdges,
+    this.backlog,
   });
 
   final model.ThreadRef thread;
   final FactoryStore factory;
   final PullsModel? pulls;
 
+  /// Opens another work item's thread, on this host: what a need and a merge
+  /// that waits for one do (factory-queue decision 6).
+  final void Function(String itemID)? onOpenItem;
+
+  /// Builds the item's project's backlog (queue spec §6.4). Null leaves a
+  /// finding as a fact, with no action that could only fail.
+  final BacklogModel Function(String host, String root)? backlog;
+
   /// Reads the profiles the item's host serves, once, when the screen opens:
   /// what a retry may route the implementer to. Null leaves the current
   /// profile the retry's only choice (factory decision 7).
   final Future<List<String>> Function()? readProfiles;
+
+  /// Opens the edges sheet for this order (queue spec §5.1). Null leaves the
+  /// action off a build that reads no queue, rather than offering a sheet that
+  /// could not save.
+  final VoidCallback? onSetEdges;
 
   /// The transcript a worker's conversation is read from, and its composer:
   /// F3's screen, embedded (F6 decision 6).
@@ -2886,6 +3220,25 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   /// never reads it again (factory decision 7).
   List<String> _profiles = const [];
 
+  /// The item's project's backlog, built when the screen first draws, and the
+  /// root it was built for: an item never moves between projects, so it is
+  /// built once.
+  BacklogModel? _backlog;
+  String? _backlogRoot;
+
+  /// The backlog a finding on this item can be sent to, or null when the host
+  /// wired none.
+  BacklogModel? _backlogFor(String host, String root) {
+    final build = widget.backlog;
+    if (build == null) return null;
+    if (_backlog == null || _backlogRoot != root) {
+      _backlog?.dispose();
+      _backlog = build(host, root);
+      _backlogRoot = root;
+    }
+    return _backlog;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -2903,6 +3256,7 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   @override
   void dispose() {
     widget.factory.removeListener(_changed);
+    _backlog?.dispose();
     super.dispose();
   }
 
@@ -2916,7 +3270,14 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
     final item = widget.factory.byId(host, widget.thread.id);
     if (item == null) return _missing(context, host);
     final pulls = widget.pulls?.forThread(widget.thread) ?? const <PullView>[];
-    final view = WorkItemView.of(host, item);
+    // The host's items go with the item, so a need's state and "Needed by" are
+    // read from the items themselves rather than guessed (factory-queue
+    // decision 7).
+    final view = WorkItemView.of(
+      host,
+      item,
+      items: widget.factory.items(host: host),
+    );
     final store = widget.factory;
     final worker = _worker;
     final build = widget.threadStore;
@@ -2943,15 +3304,43 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
             ),
       onBack: () => setState(() => _worker = null),
       onOpenWorker: (opened) => setState(() => _worker = opened),
+      onSetEdges: widget.onSetEdges,
       onProposeChange: build == null
           ? null
           : () => unawaited(_propose(context, host, view)),
+      // A review finding can be sent to the item's project backlog (queue spec
+      // §6.4). Null when the host wired no backlog: the finding stays a fact.
+      onAddToBacklog: switch (_backlogFor(host, item.projectRoot)) {
+        null => null,
+        final backlog => (finding, index) async {
+          final entry = await backlog.addFinding(
+            itemID: view.id,
+            itemTitle: view.title,
+            // The round the review came from, so the entry's link names it
+            // (queue spec §6.1).
+            round: finding.round,
+            index: index,
+            title: finding.title,
+            notes: finding.detail,
+          );
+          if (entry == null) {
+            return (
+              words: backlog.failure ?? 'The finding was not added.',
+              ok: false,
+            );
+          }
+          return (words: 'In the backlog: ${entry.title}', ok: true);
+        },
+      },
 
       item: view,
       now: widget.now,
       pulls: pulls,
       conflict: _error ?? store.conflictOf(host, item.id),
       onRetry: widget.onRetry,
+      onOpenItem: widget.onOpenItem,
+      onDropNeed: (needID) =>
+          _command(() => store.dropNeed(host, item.id, needID)),
       onApprove: () => _command(() => store.approve(host, item.id)),
       onAnswer: (answer) => _command(
         () => store.answerDecision(
@@ -3156,6 +3545,7 @@ class _ProjectPlace extends StatefulWidget {
     required this.host,
     required this.build,
     required this.store,
+    this.backlog,
     this.factory,
     this.guard,
     this.now,
@@ -3165,11 +3555,17 @@ class _ProjectPlace extends StatefulWidget {
     this.onOpenRun,
     this.onOpenAutomations,
     this.onNewWork,
+    this.onOpenDraft,
   });
 
   final String root;
   final String host;
   final ProjectModel Function(String host, String root) build;
+
+  /// Builds the project's backlog (queue spec §8). Null leaves the Backlog tab
+  /// saying the bridge holds none.
+  final BacklogModel Function(String host, String root)? backlog;
+
   final FleetStore store;
   final FactoryStore? factory;
   final UnsavedGuard? guard;
@@ -3183,6 +3579,11 @@ class _ProjectPlace extends StatefulWidget {
   /// Opens the Studio's new-work dialog for this project: the page's "New".
   final VoidCallback? onNewWork;
 
+  /// Opens the working draft a backlog entry was started as, the way the
+  /// composer's Drafts menu opens one (queue spec §6.3). Null leaves the
+  /// entry's sheet saying where the draft went.
+  final void Function(DraftVersion draft)? onOpenDraft;
+
   @override
   State<_ProjectPlace> createState() => _ProjectPlaceState();
 }
@@ -3190,6 +3591,12 @@ class _ProjectPlace extends StatefulWidget {
 class _ProjectPlaceState extends State<_ProjectPlace> {
   /// The page's model: built once for this project, and disposed with it.
   late final ProjectModel _model = widget.build(widget.host, widget.root);
+
+  /// The project's backlog, built once with the page and disposed with it.
+  late final BacklogModel? _backlog = widget.backlog?.call(
+    widget.host,
+    widget.root,
+  );
 
   /// The repository the evidence beside the editor was last read for.
   String _repo = '';
@@ -3209,6 +3616,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     widget.store.removeListener(_changed);
     widget.factory?.removeListener(_changed);
     _model.removeListener(_repositoryChanged);
+    _backlog?.dispose();
     _model.dispose();
     super.dispose();
   }
@@ -3265,6 +3673,8 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
         widget.store.refreshSessions(widget.host, root: widget.root),
       ),
       onNewWork: widget.onNewWork,
+      backlog: _backlog,
+      onOpenDraft: widget.onOpenDraft,
       observedChecks:
           factory?.observedChecks(
             projectRoot: widget.root,

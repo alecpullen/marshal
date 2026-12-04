@@ -388,3 +388,176 @@ func TestFactoryPromptsSplitReportFieldsByRole(t *testing.T) {
 		}
 	}
 }
+
+// TestFactoryImplementerPromptPutsNarrationInTheReport pins where the
+// narration goes. A fresh implementer session on plan 22 wrote its narration as
+// markdown above a JSON block that held only operationId, outcome, summary,
+// question and reason, and the report was rejected for a missing narration:
+// the prompt named the fields but never said they form an object inside the
+// block.
+func TestFactoryImplementerPromptPutsNarrationInTheReport(t *testing.T) {
+	i := loopItem()
+	implement, err := BuildFactoryPrompt(i, *factoryNext(&i, "implement", "implementer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	continuation, err := BuildFactoryContinuationPrompt(i, FactoryEffect{ID: "op-1", Kind: "implement"}, FactoryDelegatedTurn{EffectID: "op-1", ContinuationID: "c-1"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, prompt := range map[string]string{"implement": implement, "continuation": continuation} {
+		for _, want := range []string{
+			"and narration.",
+			"JSON object inside that block, never prose outside it",
+			`"narration": {"issue":`,
+			`"approach"`, `"existingBehaviour"`, `"alternatives"`, `"tradeoffs"`,
+			`"choice"`, `"verification"`, `"limitations"`,
+			`"excerpts": [{"path":`, `"lang"`, `"code"`,
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("%s prompt does not say %q: %s", name, want, prompt)
+			}
+		}
+	}
+	// The shape the prompt shows is one the parser accepts.
+	start := strings.Index(implement, `"narration": `) + len(`"narration": `)
+	end := strings.Index(implement[start:], `}]}`) + start + len(`}]}`)
+	report := "```json\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"s\",\"narration\":" + implement[start:end] + "}\n```"
+	if _, err := ParseFactoryReport(report, "op-1", "implementer", "", ""); err != nil {
+		t.Fatalf("the prompt's own narration shape is rejected: %v\n%s", err, report)
+	}
+}
+
+// stackedPromptItem is an item whose stack records the given needs, which is
+// what a dependent carries once it has been stacked.
+func stackedPromptItem(needIDs ...string) FactoryItem {
+	i := loopItem()
+	stack := FactoryStack{BaseBranch: "marshal/factory/" + needIDs[0], Kind: factoryStackNeed, State: factoryStackStacked, Needs: []FactoryStackNeed{}}
+	for _, id := range needIDs {
+		stack.Needs = append(stack.Needs, FactoryStackNeed{ItemID: id, HeadSHA: id + "-head"})
+	}
+	i.Stack = &stack
+	return i
+}
+
+// TestFactoryReviewPromptNamesWhatItBuildsOn pins what a stacked item's
+// reviewer is told: each need the stack records, with its title, its delivery
+// pull request, and the issue and approach its last implementation round
+// narrated — after the reviewer instructions and before the report fields.
+func TestFactoryReviewPromptNamesWhatItBuildsOn(t *testing.T) {
+	i := stackedPromptItem("need-a", "need-b")
+	needA := FactoryItem{
+		ID: "need-a", Title: "Add the queue edges",
+		PRs: []FactoryPR{{Number: 42, URL: "https://forge.test/acme/repo/pull/42", HeadSHA: "need-a-head", State: "open"}},
+		Rounds: []FactoryRound{{Number: 1, Implementation: &FactoryReport{Narration: &FactoryNarration{
+			Issue:    "a dependent could start before what it needs was ready",
+			Approach: "journal the edges on the item and gate the dependent on them",
+		}}}},
+	}
+	needB := FactoryItem{
+		ID: "need-b", Title: "Rank the queue",
+		PRs: []FactoryPR{{Number: 43, URL: "https://forge.test/acme/repo/pull/43", HeadSHA: "need-b-head", State: "open"}},
+		Rounds: []FactoryRound{{Number: 1, Implementation: &FactoryReport{Narration: &FactoryNarration{
+			Issue:    "the queue had no order a person could read",
+			Approach: "a fractional index on the item, so one move rewrites one item",
+		}}}},
+	}
+	prompt, err := BuildFactoryPrompt(i, *factoryNext(&i, "review", "reviewer", 1, time.Now()), factoryBuiltOnOf(needA), factoryBuiltOnOf(needB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Built on:",
+		"Add the queue edges", "https://forge.test/acme/repo/pull/42", "#42",
+		"a dependent could start before what it needs was ready",
+		"journal the edges on the item and gate the dependent on them",
+		"Rank the queue", "https://forge.test/acme/repo/pull/43", "#43",
+		"the queue had no order a person could read",
+		"a fractional index on the item, so one move rewrites one item",
+		"Review only the diff from the review base; the work it builds on was reviewed separately.",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("reviewer prompt does not name %q: %s", want, prompt)
+		}
+	}
+	// The section sits after the reviewer instructions and before the fields
+	// the report must carry.
+	section := strings.Index(prompt, "Built on:")
+	if base := strings.Index(prompt, "Reviewer instructions:"); base < 0 || base > section {
+		t.Fatalf("Built on is not after the reviewer instructions: %s", prompt)
+	}
+	if fields := strings.Index(prompt, "Finish with a fenced JSON block"); fields < 0 || fields < section {
+		t.Fatalf("Built on is not before the report fields: %s", prompt)
+	}
+	// The first need is named before the second: the stack's order is the order
+	// the base was made in.
+	if a, b := strings.Index(prompt, "Add the queue edges"), strings.Index(prompt, "Rank the queue"); a > b {
+		t.Fatalf("needs are out of stack order: %s", prompt)
+	}
+	// An item with no needs gets no section, and neither does a review that
+	// passes none: the prompt is the one it always was.
+	for name, item := range map[string]FactoryItem{"no needs": loopItem(), "no stack": loopItem()} {
+		plain, err := BuildFactoryPrompt(item, *factoryNext(&item, "review", "reviewer", 1, time.Now()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(plain, "Built on") {
+			t.Fatalf("%s: an unstacked review prompt carries a Built on section: %s", name, plain)
+		}
+	}
+}
+
+// TestFactoryReviewPromptCutsLongNarration pins the bound: each narrated field
+// is cut to 1,000 runes with an ellipsis, and a field at the bound is not cut.
+func TestFactoryReviewPromptCutsLongNarration(t *testing.T) {
+	i := stackedPromptItem("need-a")
+	longIssue := strings.Repeat("i", factoryBuiltOnMaxRunes+1)
+	longApproach := strings.Repeat("a", factoryBuiltOnMaxRunes*3)
+	atBound := strings.Repeat("b", factoryBuiltOnMaxRunes)
+	need := FactoryItem{ID: "need-a", Title: "A long round", Rounds: []FactoryRound{{Number: 1, Implementation: &FactoryReport{Narration: &FactoryNarration{Issue: longIssue, Approach: longApproach}}}}}
+	prompt, err := BuildFactoryPrompt(i, *factoryNext(&i, "review", "reviewer", 1, time.Now()), factoryBuiltOnOf(need))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(prompt, longIssue) {
+		t.Fatalf("an over-long issue reached the prompt uncut: %s", prompt)
+	}
+	if want := "Issue: " + string([]rune(longIssue)[:factoryBuiltOnMaxRunes]) + "…"; !strings.Contains(prompt, want) {
+		t.Fatalf("issue was not cut at %d runes with an ellipsis: %s", factoryBuiltOnMaxRunes, prompt)
+	}
+	if strings.Contains(prompt, longApproach) {
+		t.Fatalf("an over-long approach reached the prompt uncut: %s", prompt)
+	}
+	if want := "Approach: " + string([]rune(longApproach)[:factoryBuiltOnMaxRunes]) + "…"; !strings.Contains(prompt, want) {
+		t.Fatalf("approach was not cut at %d runes with an ellipsis: %s", factoryBuiltOnMaxRunes, prompt)
+	}
+	// A field exactly at the bound is whole.
+	exact := FactoryItem{ID: "need-b", Title: "At the bound", Rounds: []FactoryRound{{Number: 1, Implementation: &FactoryReport{Narration: &FactoryNarration{Issue: atBound, Approach: "short"}}}}}
+	whole, err := BuildFactoryPrompt(i, *factoryNext(&i, "review", "reviewer", 1, time.Now()), factoryBuiltOnOf(exact))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(whole, "Issue: "+atBound+"\n") {
+		t.Fatalf("a field at the bound was cut: %s", whole)
+	}
+}
+
+// TestFactoryImplementerPromptHasNoBuiltOn pins the other half of decision 2:
+// an implementer is never told what the item is built on, even when the needs
+// are passed to the prompt builder.
+func TestFactoryImplementerPromptHasNoBuiltOn(t *testing.T) {
+	i := stackedPromptItem("need-a")
+	builtOn := []factoryBuiltOn{{
+		Title: "Add the queue edges", PR: 42, PRURL: "https://forge.test/acme/repo/pull/42",
+		Issue: "the issue a reviewer is told", Approach: "the approach a reviewer is told",
+	}}
+	prompt, err := BuildFactoryPrompt(i, *factoryNext(&i, "implement", "implementer", 1, time.Now()), builtOn...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unwanted := range []string{"Built on", "pull request #42", "#42", "https://forge.test/acme/repo/pull/42", "the issue a reviewer is told", "the approach a reviewer is told"} {
+		if strings.Contains(prompt, unwanted) {
+			t.Fatalf("implementer prompt carries %q: %s", unwanted, prompt)
+		}
+	}
+}

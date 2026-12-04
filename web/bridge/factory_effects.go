@@ -215,7 +215,13 @@ func (f *factoryEffects) stackBase(ctx context.Context, item FactoryItem) (strin
 		return sha, nil, nil
 	case factoryStackIntegration:
 		heads := factoryStackHeads(stack)
-		if len(heads) < 2 {
+		if len(heads) == 0 {
+			return "", nil, fmt.Errorf("%w: an integration stack names %d heads", ErrFactoryRefused, len(heads))
+		}
+		// One unmerged need is enough when another has merged: MakeIntegrationBase
+		// puts the target branch's head underneath it, because that is the only
+		// place the merged need's work is (spec §4.3).
+		if len(heads) < 2 && !factoryStackHasMerged(stack) {
 			return "", nil, fmt.Errorf("%w: an integration stack names %d heads", ErrFactoryRefused, len(heads))
 		}
 		if f.git == nil {
@@ -446,7 +452,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if before.Number != stored.Number || before.NodeID != stored.NodeID || before.State != "open" {
 			return out, fmt.Errorf("%w: PR identity or state changed", ErrFactoryRefused)
 		}
-		if e.Kind == "set_ready" && (!factoryPRMatches(item, before) || before.HeadSHA != e.ExpectedHead || before.BaseSHA != e.ExpectedBase || !before.Draft) {
+		if e.Kind == "set_ready" && (!factoryPRMatches(item, before) || before.HeadSHA != e.ExpectedHead || !before.Draft || !factoryReadyBaseSeen(item, before.BaseSHA, e.ExpectedBase)) {
 			return out, fmt.Errorf("%w: PR revision changed", ErrFactoryRefused)
 		}
 		// The description is written for the revision the pre-check confirmed

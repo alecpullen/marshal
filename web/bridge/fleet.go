@@ -249,6 +249,14 @@ type Fleet struct {
 	// handoffs. The factory routes open it beside stateDir and Close
 	// releases it; nil when this fleet has no factory API.
 	workingDrafts *WorkingDraftStore
+	// backlog is the project backlog's journal and backlogFollow is the
+	// reconciler that keeps a started entry with its work. backlogSetup sets
+	// both once the store opens, which may be after the factory controller is
+	// already running, so both are guarded here and read by the item observer
+	// on the controller's goroutines.
+	backlogMu     sync.Mutex
+	backlog       *BacklogStore
+	backlogFollow *backlogReconciler
 	// audit is the security-relevant action log. Nil in tests that do
 	// not opt in; auditf tolerates that.
 	audit *AuditLog
@@ -477,10 +485,51 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 		return
 	}
 	c.SetPullRecorder(f.recordFactoryPull)
+	// The backlog's entries follow the items they started: an item that
+	// completes, closes or stops corrects the entry that began it
+	// (backlog_reconcile.go).
+	c.SetItemObserver(f.observeFactoryItem)
 	// The factory's items may already carry pull requests from before the
 	// bridge kept records; they are added here rather than from the poller's
 	// start, which may already have run with no controller to ask.
 	f.backfillFactoryOnce.Do(f.backfillFactoryPulls)
+}
+
+// setBacklog installs the project backlog and the reconciler its started
+// entries follow. backlogSetup calls it once the store is open; the start-up
+// pass that follows is what repairs a change no bridge was running for.
+func (f *Fleet) setBacklog(store *BacklogStore, follow *backlogReconciler) {
+	f.backlogMu.Lock()
+	defer f.backlogMu.Unlock()
+	f.backlog, f.backlogFollow = store, follow
+}
+
+// followBacklog is the reconciler this fleet follows started entries with, or
+// nil when its backlog never opened.
+func (f *Fleet) followBacklog() *backlogReconciler {
+	f.backlogMu.Lock()
+	defer f.backlogMu.Unlock()
+	return f.backlogFollow
+}
+
+// observeFactoryItem is the controller's item observer: an item changed, so the
+// backlog entries that started from it are compared with it again
+// (backlog_reconcile.go). It is called on the controller's goroutines, so it
+// touches nothing but the backlog's own stores.
+func (f *Fleet) observeFactoryItem(item FactoryItem) {
+	if follow := f.followBacklog(); follow != nil {
+		follow.Observe(item)
+	}
+}
+
+// backlogItem answers one factory item by id for the reconciler: a started
+// entry's record names the item it became. A fleet with no controller knows no
+// items.
+func (f *Fleet) backlogItem(id string) (FactoryItem, bool) {
+	if f == nil || f.factory == nil {
+		return FactoryItem{}, false
+	}
+	return f.factory.Item(id)
 }
 
 // NewFleet builds a fleet whose state lives under stateDir on the host.
@@ -2736,6 +2785,13 @@ func (f *Fleet) Close() {
 	// bridge; a failed close leaves nothing a caller could still write.
 	if f.workingDrafts != nil {
 		_ = f.workingDrafts.Close()
+	}
+	// The backlog's journal and ownership lock go the same way.
+	f.backlogMu.Lock()
+	backlog := f.backlog
+	f.backlogMu.Unlock()
+	if backlog != nil {
+		_ = backlog.Close()
 	}
 
 	// The bridge is going away; the agents are not. Detaching leaves

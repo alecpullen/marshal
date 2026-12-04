@@ -4035,6 +4035,7 @@ class WorkingDraftContent {
     required this.nativeChosen,
     required this.implementerAuto,
     required this.noRequiredCIAcknowledged,
+    this.backlogEntryID,
   });
 
   final String title;
@@ -4055,6 +4056,12 @@ class WorkingDraftContent {
   final bool nativeChosen;
   final bool implementerAuto;
   final bool noRequiredCIAcknowledged;
+  /// BacklogEntryID names the backlog entry this draft was started from, so
+  /// the conversion can put the entry's id on the item it creates and the
+  /// entry can follow its work (backlog_reconcile.go). A draft saved by a
+  /// client that does not know the backlog has none, and converts as it
+  /// always did.
+  final String? backlogEntryID;
 
   factory WorkingDraftContent.fromJson(Map<String, dynamic> json) {
     return WorkingDraftContent(
@@ -4076,6 +4083,7 @@ class WorkingDraftContent {
       nativeChosen: json['nativeChosen'] as bool,
       implementerAuto: json['implementerAuto'] as bool,
       noRequiredCIAcknowledged: json['noRequiredCiAcknowledged'] as bool,
+      backlogEntryID: json['backlogEntryId'] as String?,
     );
   }
 
@@ -4099,6 +4107,9 @@ class WorkingDraftContent {
     json['nativeChosen'] = nativeChosen;
     json['implementerAuto'] = implementerAuto;
     json['noRequiredCiAcknowledged'] = noRequiredCIAcknowledged;
+    if (backlogEntryID != null) {
+      json['backlogEntryId'] = backlogEntryID;
+    }
     return json;
   }
 }

@@ -66,6 +66,14 @@ func (s *Server) backlogSetup(f *Fleet, drafts *WorkingDraftStore) {
 		return
 	}
 	s.backlogRoutes(store, drafts)
+	// The entries follow their work from here on: the factory controller's item
+	// observer corrects a started entry whenever its item moves, and this first
+	// pass repairs whatever moved while no bridge was running (decisions 1 and
+	// 5). A failed pass is not propagated: an entry left behind is repaired by
+	// the next item change or the next start, which is what reconciling means.
+	follow := newBacklogReconciler(store, drafts, f.backlogItem, nil)
+	f.setBacklog(store, follow)
+	_ = follow.Reconcile()
 }
 
 // backlogRoutes registers spec §7.1's backlog routes. store is nil when it could
@@ -371,9 +379,11 @@ func backlogDraftRequestID(requestID string) string {
 
 // backlogDraftContent is the draft a start makes: the entry's title and, as its
 // plan, its notes followed by its links as a list, so the draft begins as the
-// entry did and the person plans on from there.
+// entry did and the person plans on from there. It carries the entry's id, so
+// the conversion puts it on the item and the entry follows its work
+// (backlog_reconcile.go).
 func backlogDraftContent(entry BacklogEntry) WorkingDraftContent {
-	return WorkingDraftContent{Title: entry.Title, Plan: backlogDraftPlan(entry)}
+	return WorkingDraftContent{Title: entry.Title, Plan: backlogDraftPlan(entry), BacklogEntryID: entry.ID}
 }
 
 // backlogDraftPlan renders an entry's notes followed by its links, one per line,

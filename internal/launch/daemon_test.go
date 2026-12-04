@@ -525,6 +525,60 @@ func TestAttachWithNoIDTakesTheMostRecentSession(t *testing.T) {
 	}
 }
 
+func TestAttachAgentOpensTheAgentsOwnSession(t *testing.T) {
+	dir := t.TempDir()
+	fake := newFakeDaemon(t, dir, t.TempDir())
+	root := filepath.Clean(dir)
+
+	var screens []tui.Model
+	err := AttachAgent(context.Background(), io.Discard, "/tmp/marshal-test-daemon.sock", "agent-7", "",
+		withDaemonClient(fake),
+		withWorkingDir(root),
+		WithProgramRunner(func(_ context.Context, m tea.Model, _ io.Writer) ProgramResult {
+			screens = append(screens, m.(tui.Model))
+			return ProgramResult{}
+		}),
+	)
+	if err != nil {
+		t.Fatalf("AttachAgent: %v", err)
+	}
+	if calls := fake.agentAttachCalls(); len(calls) != 1 || calls[0] != "agent-7" {
+		t.Fatalf("agent attaches = %v, want exactly agent-7", calls)
+	}
+	// An agent's session is the agent's, not a project's: nothing may open a
+	// project session on the way (F11).
+	if calls := fake.attachCalls(); len(calls) != 0 {
+		t.Errorf("AttachAgent opened project sessions: %+v", calls)
+	}
+	if len(screens) != 1 {
+		t.Fatalf("session screens = %d, want 1", len(screens))
+	}
+	if got := screens[0].AgentSession(); got != "agent-7" {
+		t.Errorf("the screen is agent %q's, want %q", got, "agent-7")
+	}
+}
+
+func TestAttachAgentWithoutADaemonFails(t *testing.T) {
+	dir := t.TempDir()
+	fake := newFakeDaemon(t, dir, t.TempDir())
+	fake.infoErr = errors.New("connect: no such file or directory")
+
+	const socket = "/tmp/marshal-test-no-daemon.sock"
+	err := AttachAgent(context.Background(), io.Discard, socket, "agent-7", "scout",
+		withDaemonClient(fake),
+		withWorkingDir(dir),
+		WithProgramRunner(func(context.Context, tea.Model, io.Writer) ProgramResult { return ProgramResult{} }),
+	)
+	if err == nil {
+		t.Fatal("AttachAgent succeeded with no daemon")
+	}
+	for _, want := range []string{socket, "marshal daemon install"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("AttachAgent error = %q, want it to name %q", err, want)
+		}
+	}
+}
+
 func TestAttachWithNoSessionFails(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Clean(dir)

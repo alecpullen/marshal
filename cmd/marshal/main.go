@@ -24,6 +24,7 @@ import (
 
 var appRunner = launch.Run
 var attachRunner = launch.Attach
+var attachAgentRunner = launch.AttachAgent
 var fleetRunner = launch.Fleet
 
 // hostOption is launch.WithHost, indirected so a test can read the name a
@@ -195,8 +196,15 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	return appRunner(ctx, stdout, launch.WithDaemon(config.DaemonSocketPath(home)), notifyOption(localNotify(home, stderr)))
 }
 
-// runAttach dispatches `marshal attach [session-id]`: it reattaches the TUI to
-// a daemon session, the project's most recently active one when no ID is given.
+// runAttach dispatches `marshal attach [session-id] [--host NAME]`: it
+// reattaches the TUI to a daemon session, the project's most recently active
+// one when no ID is given.
+//
+// An ID that the daemon it will attach to names in its fleet is that agent,
+// and opens through the agent attach handshake; every other ID is a session,
+// which is what `marshal attach` has always attached. `--host NAME` names a
+// fleet.toml profile: the tunnel to that host's daemon is the one asked, so a
+// remote agent's ID resolves against the daemon that owns it (F11).
 func runAttach(ctx context.Context, args []string, stdout, stderr io.Writer, embedded bool) error {
 	// --embedded is refused wherever it appears in the invocation, and says
 	// why: attach has no embedded mode, so "unexpected flag" would misdescribe
@@ -209,21 +217,100 @@ func runAttach(ctx context.Context, args []string, stdout, stderr io.Writer, emb
 			return fmt.Errorf("marshal attach: --embedded cannot be combined with attach")
 		}
 	}
-	if len(args) > 1 {
+
+	host := ""
+	rest := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--host":
+			// An empty value is refused as it is after `--host=`: an empty
+			// name is indistinguishable from no flag, and would quietly attach
+			// on this machine instead of the one named.
+			if i+1 >= len(args) || args[i+1] == "" {
+				return fmt.Errorf("marshal attach: --host requires a host name")
+			}
+			if host != "" {
+				return fmt.Errorf("marshal attach: --host given more than once")
+			}
+			host = args[i+1]
+			i++
+		case strings.HasPrefix(args[i], "--host="):
+			if host != "" {
+				return fmt.Errorf("marshal attach: --host given more than once")
+			}
+			host = strings.TrimPrefix(args[i], "--host=")
+			if host == "" {
+				return fmt.Errorf("marshal attach: --host requires a host name")
+			}
+		case strings.HasPrefix(args[i], "-"):
+			return fmt.Errorf("marshal attach: unexpected flag %q", args[i])
+		default:
+			rest = append(rest, args[i])
+		}
+	}
+	if len(rest) > 1 {
 		return fmt.Errorf("marshal attach: at most one session ID")
 	}
 	sessionID := ""
-	if len(args) == 1 {
-		if strings.HasPrefix(args[0], "-") {
-			return fmt.Errorf("marshal attach: unexpected flag %q", args[0])
-		}
-		sessionID = args[0]
+	if len(rest) == 1 {
+		sessionID = rest[0]
 	}
+
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("marshal attach: find home directory: %w", err)
 	}
-	return attachRunner(ctx, stdout, config.DaemonSocketPath(home), sessionID, notifyOption(localNotify(home, stderr)))
+	if host == "" {
+		return attachAt(ctx, stdout, config.DaemonSocketPath(home), sessionID, notifyOption(localNotify(home, stderr)))
+	}
+
+	// Decision 9: a named host is a profile this machine's fleet.toml holds.
+	// A browser names its home daemon by the page's hostname, which is no
+	// profile anywhere, so it is refused here rather than guessed at.
+	file, err := fleetprofile.Load(fleetprofile.Path(home))
+	if err != nil {
+		return fmt.Errorf("marshal attach: %w", err)
+	}
+	h, err := file.LookupHost(host)
+	if err != nil {
+		return fmt.Errorf("marshal attach: %w", err)
+	}
+	tunnel, err := hostTunnel(ctx, home, host, "marshal attach")
+	if err != nil {
+		return err
+	}
+	return attachAt(ctx, stdout, tunnel.Socket, sessionID, hostOption(host), notifyOption(h.Notify))
+}
+
+// attachAt runs the attach on the daemon at socket. An id the daemon there
+// names in its fleet is that agent, and opens through the agent attach
+// handshake; every other id — and no id at all — is the session `marshal
+// attach` has always opened, through the same runner and with the same
+// options (F11).
+func attachAt(ctx context.Context, stdout io.Writer, socket, id string, opts ...launch.Option) error {
+	if agent, ok := fleetAgentFor(ctx, socket, id); ok {
+		return attachAgentRunner(ctx, stdout, socket, agent.ID, agent.Name, opts...)
+	}
+	return attachRunner(ctx, stdout, socket, id, opts...)
+}
+
+// fleetAgentFor answers the fleet agent id names on the daemon at socket, and
+// false when it names none: a session, an empty id, or a daemon that does not
+// serve the fleet's route. A daemon that cannot answer at all is no agent
+// either, so the plain session path reports what is wrong with it.
+//
+// It is a var so a test scripts what a daemon's fleet names, without a socket.
+var fleetAgentFor = func(ctx context.Context, socket, id string) (daemon.AgentStatus, bool) {
+	if id == "" {
+		return daemon.AgentStatus{}, false
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, daemonStatusTimeout)
+	defer cancel()
+	agent, ok, err := daemon.NewClient(socket).FleetAgent(lookupCtx, id)
+	if err != nil {
+		return daemon.AgentStatus{}, false
+	}
+	return agent, ok
 }
 
 // runFleet dispatches `marshal fleet`: it runs the fleet screen on the local
@@ -328,7 +415,7 @@ func runFleet(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	if err != nil {
 		return fmt.Errorf("marshal fleet: %w", err)
 	}
-	tunnel, err := hostTunnel(ctx, home, host)
+	tunnel, err := hostTunnel(ctx, home, host, "marshal fleet")
 	if err != nil {
 		return err
 	}
@@ -337,14 +424,14 @@ func runFleet(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 
 // hostTunnel reads the local daemon's report of the host name (D7): the host
 // is reached through the tunnel that daemon keeps, so its socket is the one to
-// run the screen on.
-func hostTunnel(ctx context.Context, home, name string) (daemon.HostInfo, error) {
+// run command on.
+func hostTunnel(ctx context.Context, home, name, command string) (daemon.HostInfo, error) {
 	socket := config.DaemonSocketPath(home)
 	infoCtx, cancel := context.WithTimeout(ctx, daemonStatusTimeout)
 	defer cancel()
 	info, err := daemonClientFor(socket).Info(infoCtx)
 	if err != nil {
-		return daemon.HostInfo{}, fmt.Errorf("marshal fleet: the local daemon is not answering on %s, and it keeps the tunnel to %s; marshal daemon start", socket, name)
+		return daemon.HostInfo{}, fmt.Errorf("%s: the local daemon is not answering on %s, and it keeps the tunnel to %s; marshal daemon start", command, socket, name)
 	}
 	var found daemon.HostInfo
 	for _, h := range info.Hosts {
@@ -354,13 +441,13 @@ func hostTunnel(ctx context.Context, home, name string) (daemon.HostInfo, error)
 		}
 	}
 	if found.Name == "" {
-		return daemon.HostInfo{}, fmt.Errorf("marshal fleet: the daemon reports no tunnel to %s; wait a few seconds after adding it, or run marshal daemon install if the daemon predates hosts", name)
+		return daemon.HostInfo{}, fmt.Errorf("%s: the daemon reports no tunnel to %s; wait a few seconds after adding it, or run marshal daemon install if the daemon predates hosts", command, name)
 	}
 	if found.State != contract.HostLive {
 		if found.LastError != "" {
-			return daemon.HostInfo{}, fmt.Errorf("marshal fleet: %s is %s: %s", name, found.State, found.LastError)
+			return daemon.HostInfo{}, fmt.Errorf("%s: %s is %s: %s", command, name, found.State, found.LastError)
 		}
-		return daemon.HostInfo{}, fmt.Errorf("marshal fleet: %s is %s", name, found.State)
+		return daemon.HostInfo{}, fmt.Errorf("%s: %s is %s", command, name, found.State)
 	}
 	return found, nil
 }

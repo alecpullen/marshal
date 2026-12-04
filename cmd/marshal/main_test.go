@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -725,6 +727,232 @@ func TestEmbeddedSkipsTheDaemon(t *testing.T) {
 	}
 	if got != 1 {
 		t.Fatalf("appRunner got %d options, want 1 (notify alone) with --embedded", got)
+	}
+}
+
+// uiCommandExamples is the table the Studio's formatter carries too
+// (app/test/model/tui_command_test.dart): the exact text each copy action
+// produces, the agent it names, and the daemon that owns that agent. Dart and
+// Go cannot share a literal, so the two tables are kept in step by hand.
+var uiCommandExamples = []struct {
+	name    string
+	command string   // exactly what the Studio copies
+	args    []string // the same command, as this program receives it
+	agentID string
+	// host is the fleet.toml profile the command names, and "" for the home
+	// daemon. It is never the browser's page hostname: a page's address is no
+	// profile on any machine, so the command for its daemon carries no --host.
+	host string
+}{
+	{
+		name:    "an agent on the home daemon",
+		command: "marshal attach ag-home",
+		args:    []string{"attach", "ag-home"},
+		agentID: "ag-home",
+	},
+	{
+		name:    "a named remote host",
+		command: "marshal attach ag-box --host studio-box",
+		args:    []string{"attach", "ag-box", "--host", "studio-box"},
+		agentID: "ag-box",
+		host:    "studio-box",
+	},
+	{
+		name:    "a browser hostname with no matching local profile",
+		command: "marshal attach ag-web",
+		args:    []string{"attach", "ag-web"},
+		agentID: "ag-web",
+	},
+}
+
+// TestTheStudioCommandsAttachWhereTheySay pins the shared table against the
+// parser: every command the Studio's formatter produces is one this program
+// accepts, the ID resolves to a fleet agent on the daemon that owns it, and
+// that daemon is the one asked — the home socket, or the tunnel the named
+// profile's host keeps (F11).
+func TestTheStudioCommandsAttachWhereTheySay(t *testing.T) {
+	for _, tc := range uiCommandExamples {
+		t.Run(tc.name, func(t *testing.T) {
+			home, dir := isolateFleetConfig(t)
+			wantSocket := config.DaemonSocketPath(home)
+			if tc.host != "" {
+				writeFleetFile(t, dir, fmt.Sprintf("[hosts.%s]\nssh = \"me@%s\"\n", tc.host, tc.host))
+				wantSocket = filepath.Join(dir, "hosts", tc.host+".sock")
+				fakeDaemonSocket(t, fakeDaemonClient{info: daemon.Info{Hosts: []daemon.HostInfo{{
+					Name:   tc.host,
+					SSH:    "me@" + tc.host,
+					State:  contract.HostLive,
+					Socket: wantSocket,
+				}}}})
+			}
+
+			// The daemon at the command's socket runs the agent; no other
+			// daemon does. Answering only for that socket is what verifies the
+			// owning daemon before an exact attachment is claimed.
+			var askedSocket, askedID string
+			oldAgentFor := fleetAgentFor
+			fleetAgentFor = func(ctx context.Context, socket, id string) (daemon.AgentStatus, bool) {
+				askedSocket, askedID = socket, id
+				if socket != wantSocket || id != tc.agentID {
+					return daemon.AgentStatus{}, false
+				}
+				return daemon.AgentStatus{ID: tc.agentID, Name: "Implementer"}, true
+			}
+			t.Cleanup(func() { fleetAgentFor = oldAgentFor })
+
+			var stdout, stderr bytes.Buffer
+			called := false
+			var gotSocket, gotAgent string
+			oldAttachAgent := attachAgentRunner
+			attachAgentRunner = func(ctx context.Context, out io.Writer, socket, agentID, agentName string, opts ...launch.Option) error {
+				called = true
+				gotSocket, gotAgent = socket, agentID
+				return nil
+			}
+			t.Cleanup(func() { attachAgentRunner = oldAttachAgent })
+
+			oldAttach := attachRunner
+			attachRunner = func(ctx context.Context, out io.Writer, socket, sessionID string, opts ...launch.Option) error {
+				t.Fatalf("run(%q) attached %q as a session, want the fleet agent", tc.command, sessionID)
+				return nil
+			}
+			t.Cleanup(func() { attachRunner = oldAttach })
+
+			if err := run(context.Background(), tc.args, bytes.NewBuffer(nil), &stdout, &stderr); err != nil {
+				t.Fatalf("run(%q) error = %v, want the command accepted", tc.command, err)
+			}
+			if !called {
+				t.Fatalf("run(%q) did not reach the agent attach runner", tc.command)
+			}
+			if gotAgent != tc.agentID {
+				t.Errorf("run(%q) agent = %q, want %q", tc.command, gotAgent, tc.agentID)
+			}
+			if gotSocket != wantSocket {
+				t.Errorf("run(%q) socket = %q, want the owning daemon's %q", tc.command, gotSocket, wantSocket)
+			}
+			if askedID != tc.agentID || askedSocket != wantSocket {
+				t.Errorf("run(%q) resolved %q on %q, want %q on %q", tc.command, askedID, askedSocket, tc.agentID, wantSocket)
+			}
+		})
+	}
+}
+
+// TestAPageHostnameIsNeverInferredAsAProfile pins the other half of the table:
+// the browser's own address is no fleet.toml profile, so `--host` with it is
+// refused naming the file — the CLI never guesses a profile from the page.
+func TestAPageHostnameIsNeverInferredAsAProfile(t *testing.T) {
+	_, dir := isolateFleetConfig(t)
+	path := writeFleetFile(t, dir, "[hosts.studio-box]\nssh = \"me@studio-box\"\n")
+
+	oldAttach := attachRunner
+	attachRunner = func(ctx context.Context, out io.Writer, socket, sessionID string, opts ...launch.Option) error {
+		t.Fatal("the attach runner was called for an unknown host")
+		return nil
+	}
+	oldAttachAgent := attachAgentRunner
+	attachAgentRunner = func(ctx context.Context, out io.Writer, socket, agentID, agentName string, opts ...launch.Option) error {
+		t.Fatal("the agent attach runner was called for an unknown host")
+		return nil
+	}
+	t.Cleanup(func() { attachRunner, attachAgentRunner = oldAttach, oldAttachAgent })
+
+	var stdout, stderr bytes.Buffer
+	err := run(context.Background(), []string{"attach", "ag-web", "--host", "studio.example.com"}, bytes.NewBuffer(nil), &stdout, &stderr)
+	if err == nil {
+		t.Fatal("run() accepted a page hostname as a fleet profile")
+	}
+	for _, want := range []string{path, "studio.example.com"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("run() error = %q, want it to name %q", err, want)
+		}
+	}
+}
+
+// TestAttachKeepsASessionASession pins the preserved path: an ID the daemon
+// does not name in its fleet is the session `marshal attach` has always
+// opened, through the same runner and the same socket (F11).
+func TestAttachKeepsASessionASession(t *testing.T) {
+	home := isolateHome(t)
+
+	oldAgentFor := fleetAgentFor
+	fleetAgentFor = func(ctx context.Context, socket, id string) (daemon.AgentStatus, bool) {
+		return daemon.AgentStatus{}, false
+	}
+	t.Cleanup(func() { fleetAgentFor = oldAgentFor })
+
+	oldAttachAgent := attachAgentRunner
+	attachAgentRunner = func(ctx context.Context, out io.Writer, socket, agentID, agentName string, opts ...launch.Option) error {
+		t.Fatalf("session %q attached as the fleet agent %q", "sess-1", agentID)
+		return nil
+	}
+	t.Cleanup(func() { attachAgentRunner = oldAttachAgent })
+
+	var stdout, stderr bytes.Buffer
+	var gotSocket, gotID string
+	oldAttach := attachRunner
+	attachRunner = func(ctx context.Context, out io.Writer, socket, sessionID string, opts ...launch.Option) error {
+		gotSocket, gotID = socket, sessionID
+		return nil
+	}
+	t.Cleanup(func() { attachRunner = oldAttach })
+
+	if err := run(context.Background(), []string{"attach", "sess-1"}, bytes.NewBuffer(nil), &stdout, &stderr); err != nil {
+		t.Fatalf("run() error = %v", err)
+	}
+	if gotID != "sess-1" {
+		t.Errorf("session ID = %q, want %q", gotID, "sess-1")
+	}
+	if want := config.DaemonSocketPath(home); gotSocket != want {
+		t.Errorf("socket = %q, want %q", gotSocket, want)
+	}
+}
+
+// TestTheCommandResolvesOverARealSocket exercises the generated command end to
+// end: this program dials a daemon that actually answers GET /api/agents on its
+// socket, so the ID kind is the owning daemon's own answer rather than a stub's
+// (F11). Task 1's SSH fixture lives in internal/tunnels, which another agent
+// owns this wave; this is the same handshake on the near end of that tunnel.
+func TestTheCommandResolvesOverARealSocket(t *testing.T) {
+	home := isolateHome(t)
+	socket := config.DaemonSocketPath(home)
+	if err := os.MkdirAll(filepath.Dir(socket), 0o755); err != nil {
+		t.Fatalf("make the daemon's directory: %v", err)
+	}
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("listen on %s: %v", socket, err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/agents" {
+			t.Errorf("asked for %q, want /api/agents", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `[{"id":"ag-home","project":"/work/root","name":"Implementer",`+
+			`"status":"running","updatedAt":"2026-11-17T12:00:00Z"}]`)
+	})}
+	go func() { _ = srv.Serve(listener) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	oldAttach := attachRunner
+	attachRunner = func(ctx context.Context, out io.Writer, socket, sessionID string, opts ...launch.Option) error {
+		t.Fatalf("run() attached %q as a session, want the fleet agent", sessionID)
+		return nil
+	}
+	oldAttachAgent := attachAgentRunner
+	attachAgentRunner = func(ctx context.Context, out io.Writer, socket, agentID, agentName string, opts ...launch.Option) error {
+		if agentID != "ag-home" {
+			t.Errorf("agent = %q, want ag-home", agentID)
+		}
+		if agentName != "Implementer" {
+			t.Errorf("agent name = %q, want the fleet's own name", agentName)
+		}
+		return nil
+	}
+	t.Cleanup(func() { attachRunner, attachAgentRunner = oldAttach, oldAttachAgent })
+
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), []string{"attach", "ag-home"}, bytes.NewBuffer(nil), &stdout, &stderr); err != nil {
+		t.Fatalf("run() error = %v", err)
 	}
 }
 

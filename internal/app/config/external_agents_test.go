@@ -366,6 +366,19 @@ func TestExternalAgentsAreDeepCopied(t *testing.T) {
 	}
 }
 
+// Marshal's own agent is not an external one, however it is configured.
+func TestTheNameMarshalIsRefused(t *testing.T) {
+	cfg := Default()
+	cfg.ExternalAgents = map[string]ExternalAgentConfig{"marshal": {Command: "marshal-acp"}}
+	_, err := cfg.ExternalAgent("marshal")
+	if err == nil {
+		t.Fatal("ExternalAgent(marshal) returned no error")
+	}
+	if want := `external agent name "marshal" is Marshal's own`; err.Error() != want {
+		t.Fatalf("error = %q, want %q", err.Error(), want)
+	}
+}
+
 func TestExternalAgentRefusals(t *testing.T) {
 	cases := []struct {
 		name   string

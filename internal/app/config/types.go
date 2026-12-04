@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -899,6 +900,9 @@ var externalAgentName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 func (c Config) ExternalAgent(name string) (ExternalAgentConfig, error) {
 	if !externalAgentName.MatchString(name) {
 		return ExternalAgentConfig{}, fmt.Errorf("external agent name %q must be lower-case letters, digits and dashes", name)
+	}
+	if name == "marshal" {
+		return ExternalAgentConfig{}, errors.New(`external agent name "marshal" is Marshal's own`)
 	}
 	a, ok := c.ExternalAgents[name]
 	if !ok {

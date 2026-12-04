@@ -126,6 +126,13 @@ type FactoryObservation struct {
 	TurnIdle        bool            `json:"turnIdle"`
 	ActiveWorkKnown bool            `json:"activeWorkKnown"`
 	WorkIdle        bool            `json:"workIdle"`
+	// LiveRuntimes names each of the item's workers that has a runtime in the
+	// fleet right now, parked or not. RuntimeKnown cannot say this: when every
+	// matched worker is parked it is set by the idle shortcut, with no runtime
+	// behind it. A worker whose resume failed and whose runtime stop was not
+	// confirmed is still recorded parked but has one, and only this field tells
+	// the two apart. It is bridge-internal and never serialized.
+	LiveRuntimes []string `json:"-"`
 	// Children is each live worker session's own child projection, keyed by the
 	// session that reported it: child ids are session-local, so a child is the
 	// pair and never the id alone. A session whose projection could not be read

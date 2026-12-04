@@ -820,6 +820,16 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 	if matched > 0 && live == 0 && unaccounted == 0 {
 		obs.RuntimeKnown, obs.TurnIdle, obs.ActiveWorkKnown, obs.WorkIdle = true, true, true, true
 	}
+	// The shortcut above says nothing about runtimes, only that none of the
+	// matched workers is recorded as running. Which of the item's workers has
+	// a runtime in the fleet is read separately, for every row and whether it
+	// is parked or not: a resume whose runtime stop was not confirmed leaves
+	// one behind a worker that is still recorded parked.
+	for _, worker := range item.Workers {
+		if _, err := w.fleet.runtimeForAgent(worker.AgentID); err == nil {
+			obs.LiveRuntimes = append(obs.LiveRuntimes, worker.AgentID)
+		}
+	}
 	for _, worker := range item.Workers {
 		a, ok := w.fleet.ws.Agent(worker.AgentID)
 		if !ok || a.FactoryItemID != item.ID || a.FactoryRole != worker.Role || a.FactorySpawnEffectID != worker.SpawnEffectID {

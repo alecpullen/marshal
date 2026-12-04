@@ -557,7 +557,8 @@ class HandoffModel extends ChangeNotifier {
     checksMode: _noRequiredCIAcknowledged
         ? 'none'
         : (isOverridden(HandoffField.checks) ? 'custom' : 'inherit'),
-    expectedChecksText: isOverridden(HandoffField.checks) && !_overriddenChecksEmpty
+    expectedChecksText:
+        isOverridden(HandoffField.checks) && !_overriddenChecksEmpty
         ? checksText
         : '',
     native: _native,

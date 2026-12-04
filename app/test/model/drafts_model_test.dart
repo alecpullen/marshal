@@ -103,7 +103,9 @@ class _Routes {
         remove: (id, request) async {},
         convert: (id, request) async {
           conversions.add(request);
-          if (convertFailure != null && convertKeepsDraft) throw convertFailure!;
+          if (convertFailure != null && convertKeepsDraft) {
+            throw convertFailure!;
+          }
           if (convertFailure != null) {
             // A refusal returns the draft to editing carrying the reason; an
             // unknown outcome leaves it converting. The caller reads it back.
@@ -144,9 +146,7 @@ void main() {
       read: (id) async => _draft(id),
       list: (root) async => const [],
       remove: (id, request) async {},
-      convert: (id, request) async => WorkingDraftConversion(
-        draft: _draft(id),
-      ),
+      convert: (id, request) async => WorkingDraftConversion(draft: _draft(id)),
     );
     addTearDown(model.dispose);
     expect(model.autosave, const Duration(seconds: 2));
@@ -351,9 +351,8 @@ void main() {
           read: (id) async => _draft(id),
           list: (root) async => const [],
           remove: (id, request) async {},
-          convert: (id, request) async => WorkingDraftConversion(
-            draft: _draft(id),
-          ),
+          convert: (id, request) async =>
+              WorkingDraftConversion(draft: _draft(id)),
         );
         addTearDown(model.dispose);
         model.adopt(_draft('d-1', version: 3));
@@ -491,24 +490,27 @@ void main() {
       expect(model.editable, isFalse, reason: 'a converted draft is read only');
     });
 
-    test('a refused conversion keeps the draft editable and says why', () async {
-      final routes = _Routes()
-        ..convertFailure = BridgeFailure(409, 'conflict')
-        ..convertState = 'editing';
-      final model = routes.model(autosave: const Duration(seconds: 30));
-      addTearDown(model.dispose);
-      model.adopt(_draft('d-1', version: 3));
+    test(
+      'a refused conversion keeps the draft editable and says why',
+      () async {
+        final routes = _Routes()
+          ..convertFailure = BridgeFailure(409, 'conflict')
+          ..convertState = 'editing';
+        final model = routes.model(autosave: const Duration(seconds: 30));
+        addTearDown(model.dispose);
+        model.adopt(_draft('d-1', version: 3));
 
-      expect(await model.convert(settingsVersion: '"s"'), isNull);
+        expect(await model.convert(settingsVersion: '"s"'), isNull);
 
-      // The answer is the draft's own state and the reason it carries: the
-      // bridge put it back in editing, so the review can be corrected.
-      expect(model.conversion, DraftConversion.refused);
-      expect(model.conversionWords, 'the factory refused it');
-      expect(model.itemID, isNull);
-      expect(model.editable, isTrue);
-      expect(model.persistence, DraftPersistence.saved);
-    });
+        // The answer is the draft's own state and the reason it carries: the
+        // bridge put it back in editing, so the review can be corrected.
+        expect(model.conversion, DraftConversion.refused);
+        expect(model.conversionWords, 'the factory refused it');
+        expect(model.itemID, isNull);
+        expect(model.editable, isTrue);
+        expect(model.persistence, DraftPersistence.saved);
+      },
+    );
 
     test('an unknown outcome is uncertain, not failed', () async {
       final routes = _Routes()
@@ -544,7 +546,8 @@ void main() {
       expect(
         routes.conversions.last.requestID,
         routes.conversions.first.requestID,
-        reason: 'the same version replays its request instead of reserving '
+        reason:
+            'the same version replays its request instead of reserving '
             'a second',
       );
       expect(routes.conversions.last.expectedVersion, 3);
@@ -573,9 +576,8 @@ void main() {
           ),
         ],
         remove: (id, request) async {},
-        convert: (id, request) async => WorkingDraftConversion(
-          draft: _draft(id),
-        ),
+        convert: (id, request) async =>
+            WorkingDraftConversion(draft: _draft(id)),
       );
       addTearDown(model.dispose);
 

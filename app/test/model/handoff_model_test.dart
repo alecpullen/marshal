@@ -1123,9 +1123,7 @@ void main() {
   // a blank there would inherit nothing.
   group('draftContent stores choices', () {
     test('a branch the project states is stored blank', () {
-      final model = _handoff(
-        defaults: _approvable(targetBranch: 'main'),
-      );
+      final model = _handoff(defaults: _approvable(targetBranch: 'main'));
       addTearDown(model.dispose);
 
       expect(model.valueOf(HandoffField.branch), 'main', reason: 'shown');
@@ -1179,14 +1177,17 @@ void main() {
       expect(model.draftContent.implementerOverride, '');
     });
 
-    test("the host's default profile is stored when the project states none", () {
-      final model = _handoff(defaults: _approvable());
-      addTearDown(model.dispose);
+    test(
+      "the host's default profile is stored when the project states none",
+      () {
+        final model = _handoff(defaults: _approvable());
+        addTearDown(model.dispose);
 
-      expect(model.valueOf(HandoffField.implementer), 'single');
-      expect(model.draftContent.implementerOverride, 'single');
-      expect(model.draftContent.reviewerOverride, 'single');
-    });
+        expect(model.valueOf(HandoffField.implementer), 'single');
+        expect(model.draftContent.implementerOverride, 'single');
+        expect(model.draftContent.reviewerOverride, 'single');
+      },
+    );
 
     test('a chosen profile is stored', () {
       final model = _handoff(defaults: _approvable());
@@ -1322,7 +1323,9 @@ void main() {
           content: held.content,
           updatedAt: held.updatedAt,
           factoryItemID: outcome == DraftConversion.converted ? 'item-9' : '',
-          error: outcome == DraftConversion.refused ? 'the factory refused it' : '',
+          error: outcome == DraftConversion.refused
+              ? 'the factory refused it'
+              : '',
         ),
         list: (root) async => [held],
         remove: (id, request) async {},
@@ -1375,32 +1378,38 @@ void main() {
       expect(item, isNull);
     });
 
-    test('a refused conversion leaves the review failed and editable', () async {
-      final drafts = keptDraft(outcome: DraftConversion.refused);
-      addTearDown(drafts.dispose);
-      final model = _handoff(drafts: drafts, defaults: _approvable());
-      addTearDown(model.dispose);
+    test(
+      'a refused conversion leaves the review failed and editable',
+      () async {
+        final drafts = keptDraft(outcome: DraftConversion.refused);
+        addTearDown(drafts.dispose);
+        final model = _handoff(drafts: drafts, defaults: _approvable());
+        addTearDown(model.dispose);
 
-      expect(await model.approve(), isNull);
+        expect(await model.approve(), isNull);
 
-      expect(model.conversionOutcome, DraftConversion.refused);
-      expect(model.failure, 'the factory refused it');
-      expect(model.convertedItemID, isNull);
-      expect(model.canApprove, isTrue, reason: 'the review can be fixed');
-    });
+        expect(model.conversionOutcome, DraftConversion.refused);
+        expect(model.failure, 'the factory refused it');
+        expect(model.convertedItemID, isNull);
+        expect(model.canApprove, isTrue, reason: 'the review can be fixed');
+      },
+    );
 
-    test('an uncertain conversion keeps approving available to replay', () async {
-      final drafts = keptDraft(outcome: DraftConversion.uncertain);
-      addTearDown(drafts.dispose);
-      final model = _handoff(drafts: drafts, defaults: _approvable());
-      addTearDown(model.dispose);
+    test(
+      'an uncertain conversion keeps approving available to replay',
+      () async {
+        final drafts = keptDraft(outcome: DraftConversion.uncertain);
+        addTearDown(drafts.dispose);
+        final model = _handoff(drafts: drafts, defaults: _approvable());
+        addTearDown(model.dispose);
 
-      expect(await model.approve(), isNull);
+        expect(await model.approve(), isNull);
 
-      expect(model.conversionOutcome, DraftConversion.uncertain);
-      expect(model.failure, contains('has not said whether'));
-      expect(model.canApprove, isTrue, reason: 'pressing again replays it');
-    });
+        expect(model.conversionOutcome, DraftConversion.uncertain);
+        expect(model.failure, contains('has not said whether'));
+        expect(model.canApprove, isTrue, reason: 'pressing again replays it');
+      },
+    );
 
     test('approving a capture-bound review still posts the handoff', () async {
       // A review opened from a planning thread keeps its capture route and

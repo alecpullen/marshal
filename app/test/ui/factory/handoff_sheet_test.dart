@@ -765,7 +765,10 @@ void main() {
     testWidgets('a work item is saved after the first edit', (tester) async {
       final store = _DraftStore();
       final model = _handoff(
-        defaults: const ProjectDefaults(repoID: 'repo-1', expectedChecks: _checks),
+        defaults: const ProjectDefaults(
+          repoID: 'repo-1',
+          expectedChecks: _checks,
+        ),
         drafts: store.model(autosave: const Duration(milliseconds: 10)),
       );
       addTearDown(model.dispose);
@@ -794,7 +797,10 @@ void main() {
       final store = _DraftStore();
       final popped = <String?>[];
       final model = _handoff(
-        defaults: const ProjectDefaults(repoID: 'repo-1', expectedChecks: _checks),
+        defaults: const ProjectDefaults(
+          repoID: 'repo-1',
+          expectedChecks: _checks,
+        ),
         drafts: store.adopted(),
       );
       addTearDown(model.dispose);
@@ -863,7 +869,10 @@ void main() {
       final store = _DraftStore(held: true);
       final popped = <String?>[];
       final model = _handoff(
-        defaults: const ProjectDefaults(repoID: 'repo-1', expectedChecks: _checks),
+        defaults: const ProjectDefaults(
+          repoID: 'repo-1',
+          expectedChecks: _checks,
+        ),
         drafts: store.adopted(),
       );
       addTearDown(model.dispose);
@@ -897,7 +906,10 @@ void main() {
       final store = _DraftStore(held: true);
       final popped = <String?>[];
       final model = _handoff(
-        defaults: const ProjectDefaults(repoID: 'repo-1', expectedChecks: _checks),
+        defaults: const ProjectDefaults(
+          repoID: 'repo-1',
+          expectedChecks: _checks,
+        ),
         drafts: store.adopted(),
       );
       addTearDown(model.dispose);
@@ -917,7 +929,10 @@ void main() {
       final store = _DraftStore(held: true, outcome: DraftConversion.uncertain);
       final popped = <String?>[];
       final model = _handoff(
-        defaults: const ProjectDefaults(repoID: 'repo-1', expectedChecks: _checks),
+        defaults: const ProjectDefaults(
+          repoID: 'repo-1',
+          expectedChecks: _checks,
+        ),
         drafts: store.adopted(),
       );
       addTearDown(model.dispose);
@@ -949,34 +964,34 @@ void main() {
 class _DraftStore {
   _DraftStore({bool held = false, this.outcome = DraftConversion.converted})
     : _held = held
-        ? WorkingDraft(
-            id: 'd-1',
-            projectRoot: '/home/u/marshal',
-            version: 2,
-            state: 'editing',
-            content: WorkingDraftContent.fromJson(const {
-              'title': 'Work item thread',
-              'plan': '## Task 1\nRead the item.\n',
-              'spec': '',
-              'repoId': 'repo-1',
-              'targetBranchOverride': '',
-              'workspaceOverride': '',
-              'implementerOverride': '',
-              'reviewerOverride': '',
-              'reviewerInstructions': '',
-              'maxRoundsOverride': '',
-              'ciPollOverride': '',
-              'ciWaitOverride': '',
-              'checksMode': 'inherit',
-              'expectedChecksText': '',
-              'native': true,
-              'nativeChosen': true,
-              'implementerAuto': true,
-              'noRequiredCiAcknowledged': false,
-            }),
-            updatedAt: '2026-11-17T04:00:00Z',
-          )
-        : null;
+          ? WorkingDraft(
+              id: 'd-1',
+              projectRoot: '/home/u/marshal',
+              version: 2,
+              state: 'editing',
+              content: WorkingDraftContent.fromJson(const {
+                'title': 'Work item thread',
+                'plan': '## Task 1\nRead the item.\n',
+                'spec': '',
+                'repoId': 'repo-1',
+                'targetBranchOverride': '',
+                'workspaceOverride': '',
+                'implementerOverride': '',
+                'reviewerOverride': '',
+                'reviewerInstructions': '',
+                'maxRoundsOverride': '',
+                'ciPollOverride': '',
+                'ciWaitOverride': '',
+                'checksMode': 'inherit',
+                'expectedChecksText': '',
+                'native': true,
+                'nativeChosen': true,
+                'implementerAuto': true,
+                'noRequiredCiAcknowledged': false,
+              }),
+              updatedAt: '2026-11-17T04:00:00Z',
+            )
+          : null;
 
   final DraftConversion outcome;
   final creates = <WorkingDraftCreateRequest>[];

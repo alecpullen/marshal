@@ -239,7 +239,9 @@ class DraftsModel extends ChangeNotifier {
       final byTime = b.updatedAt.compareTo(a.updatedAt);
       return byTime != 0 ? byTime : a.id.compareTo(b.id);
     });
-    return List.unmodifiable([for (final draft in open) DraftVersion.of(draft)]);
+    return List.unmodifiable([
+      for (final draft in open) DraftVersion.of(draft),
+    ]);
   }
 
   /// The version this editor holds, or null before anything was saved.

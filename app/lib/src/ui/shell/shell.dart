@@ -1703,7 +1703,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     onWorkItem: (host, root, prompt) =>
         unawaited(_openNewWorkItem(navigation, host, root, prompt)),
     onOpenDraft: (host, root, draft) => unawaited(
-      _openNewWorkItem(navigation, host, root, draft.content.plan, draft: draft),
+      _openNewWorkItem(
+        navigation,
+        host,
+        root,
+        draft.content.plan,
+        draft: draft,
+      ),
     ),
     onOpenProject: (host, root) =>
         navigation.go(Place.conversation(host: host, id: root)),

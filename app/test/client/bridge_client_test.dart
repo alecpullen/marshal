@@ -187,7 +187,10 @@ void main() {
     expect(conversion.item, isNull);
     expect(conversion.draft.state, 'converted');
     expect(fake.requests.single.method, 'POST');
-    expect(fake.requests.single.uri, '/api/factory/working-drafts/wd-1/convert');
+    expect(
+      fake.requests.single.uri,
+      '/api/factory/working-drafts/wd-1/convert',
+    );
     final body = jsonDecode(fake.requests.single.body) as Map<String, dynamic>;
     expect(body, containsPair('requestId', 'convert-1'));
     expect(body, containsPair('expectedVersion', 2));

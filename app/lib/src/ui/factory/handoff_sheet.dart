@@ -82,7 +82,8 @@ class _CheckAgainAction extends StatelessWidget {
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: model,
-    builder: (context, _) => model.conversionOutcome == DraftConversion.uncertain
+    builder: (context, _) =>
+        model.conversionOutcome == DraftConversion.uncertain
         ? Btn(
             'Check again',
             onTap: () => unawaited(_approveAndClose(context, model)),

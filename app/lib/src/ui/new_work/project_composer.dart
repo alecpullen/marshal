@@ -314,9 +314,7 @@ class _ProjectComposerState extends State<ProjectComposer> {
                 // Where the draft stands, in the same words the sheet uses: a
                 // draft whose conversion the bridge has not finished says so
                 // rather than offering the time it was last saved.
-                draft.state == 'converting'
-                    ? 'Converting'
-                    : _savedWords(draft),
+                draft.state == 'converting' ? 'Converting' : _savedWords(draft),
                 onSelect: () => widget.onOpenDraft?.call(draft),
               ),
           ], empty: 'No unfinished drafts'),

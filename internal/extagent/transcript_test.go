@@ -400,6 +400,22 @@ func TestACancelledTurnHasNoFinalAnswer(t *testing.T) {
 	if got := f.countKind(viewmodel.KindFinal); got != 0 {
 		t.Fatalf("projection has %d final nodes, want none", got)
 	}
+
+	// The same with prose that no tool call has flushed: this is the case that
+	// exercises the guard keeping a cancelled turn's open text as narration
+	// rather than writing it with AddMessageFinal.
+	open := newFixture(t)
+	open.text(t, "Halfway there.")
+	open.tr.finish(turnCancelled)
+	for _, m := range open.st.Messages() {
+		if m.Final {
+			t.Fatalf("a cancelled turn wrote a final answer: %q", m.Content)
+		}
+	}
+	opened := open.st.Messages()
+	if last := opened[len(opened)-1]; last.ContentType != session.ContentTypeNarration || last.Content != "Halfway there." {
+		t.Fatalf("open text = %+v, want the prose as narration", last)
+	}
 }
 
 // TestALostTurnHasNoFinalAnswer: the same for a turn whose connection died.

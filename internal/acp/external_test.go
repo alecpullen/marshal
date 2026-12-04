@@ -404,6 +404,14 @@ func TestSessionNewStartsAnExternalAgent(t *testing.T) {
 		t.Fatalf("status.ExternalAgent = %q, want %q", status.ExternalAgent, externalAgentName)
 	}
 
+	// A turn actually runs on the agent: this exercises the turn manager's
+	// lookup, so a regression to rt.Runner would fail here and not only on a
+	// session that never prompts.
+	turn := h.prompt(t, res.SessionID, "say hello")
+	if turn.StopReason != "end_turn" {
+		t.Fatalf("stopReason = %q, want end_turn", turn.StopReason)
+	}
+
 	// The child advertises the capability a bridge reads before it sends the
 	// field at all.
 	if _, ok := h.agentCapabilities(t)["externalAgents"]; !ok {

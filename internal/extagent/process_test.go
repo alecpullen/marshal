@@ -181,11 +181,18 @@ func TestAProgramsPathReachesTheCommand(t *testing.T) {
 func TestAMissingProgramIsRefused(t *testing.T) {
 	// An adapter's release carries a program beside it; that copy is never used.
 	release := t.TempDir()
-	writeExecutable(t, filepath.Join(release, "claude-agent-acp"), "#!/bin/sh\nexit 0\n")
+	// The adapter's own program is beside a command that could be searched: a
+	// resolver that looked beside the command would find this copy, and must
+	// not.
+	command := writeExecutable(t, filepath.Join(release, "claude-agent-acp"), "#!/bin/sh\nexit 0\n")
 	beside := writeExecutable(t, filepath.Join(release, "claude"), "#!/bin/sh\nexit 0\n")
 	t.Setenv("PATH", t.TempDir())
 
-	cfg := config.ExternalAgentConfig{Program: "claude", ProgramEnv: "CLAUDE_CODE_EXECUTABLE"}
+	cfg := config.ExternalAgentConfig{
+		Command:    command,
+		Program:    "claude",
+		ProgramEnv: "CLAUDE_CODE_EXECUTABLE",
+	}
 	path, err := ResolveProgram(cfg, "Claude Agent")
 	if err == nil {
 		t.Fatalf("ResolveProgram answered %q, wanted a refusal", path)

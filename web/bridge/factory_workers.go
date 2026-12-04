@@ -117,6 +117,27 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 	return FactoryWorker{AgentID: id, SessionID: a.SessionID, Role: role, SpawnEffectID: effectID, ApprovalRevision: approval.Revision, Subagents: subagents}, nil
 }
 
+// builtOnNeeds answers what a stacked item's reviewer is told it builds on:
+// each need its stack records, read through the controller's store, with its
+// title, its delivery pull request and the issue and approach its last
+// implementation round narrated. An item with no stack, and a fleet without a
+// controller to ask, answer nothing: the reviewer then sees no section.
+func (w *factoryWorkers) builtOnNeeds(item FactoryItem) []factoryBuiltOn {
+	if w == nil || w.fleet == nil || w.fleet.factory == nil || item.Stack == nil || len(item.Stack.Needs) == 0 {
+		return nil
+	}
+	view := w.fleet.factory.factoryNeedView()
+	out := make([]factoryBuiltOn, 0, len(item.Stack.Needs))
+	for _, need := range item.Stack.Needs {
+		other, ok := factoryEdgeTarget(view, need.ItemID)
+		if !ok {
+			continue
+		}
+		out = append(out, factoryBuiltOnOf(other))
+	}
+	return out
+}
+
 // factoryFetchBase makes the base commit a spawn will check out visible to the
 // clone it is cut from. A stacked item's base is a need's published head or an
 // integration commit, and an older mirror that fetched before that branch
@@ -193,7 +214,15 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	if worker.SessionID == "" || worker.SessionID != w.fleet.sessionIDFor(rt) {
 		return result, fmt.Errorf("factory: worker session mismatch")
 	}
-	prompt, err := BuildFactoryPrompt(item, effect)
+	// A reviewer of a stacked item is told what its candidate is built on. The
+	// needs are read through the controller's store rather than from the item
+	// alone: the stack names which needs made the base, and the journal holds
+	// the work each of them did. An implementer is told nothing of them.
+	builtOn := []factoryBuiltOn(nil)
+	if effect.Kind == "review" {
+		builtOn = w.builtOnNeeds(item)
+	}
+	prompt, err := BuildFactoryPrompt(item, effect, builtOn...)
 	if err != nil {
 		return result, err
 	}

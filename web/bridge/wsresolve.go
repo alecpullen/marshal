@@ -123,7 +123,13 @@ type WSDiag struct {
 // Resolution errors.
 var (
 	ErrUntrustedRepoTemplate = errors.New("bridge: repo workspace templates are ignored until the project is trusted")
-	ErrWorkspaceInvalid      = errors.New("bridge: workspace has errors")
+	// ErrTrustUnavailable is a repo template refused because the engine could
+	// not report the project's trust. It is deliberately not
+	// ErrUntrustedRepoTemplate: one says the project is not trusted, the other
+	// says the bridge could not ask, and a caller tells the operator to look at
+	// the engine rather than to trust the project (plan 6 task 1).
+	ErrTrustUnavailable = errors.New("bridge: the project's trust could not be obtained from the engine")
+	ErrWorkspaceInvalid = errors.New("bridge: workspace has errors")
 )
 
 // ErrWorkspaceMerge is a repo template that breaks a merge rule.
@@ -315,6 +321,27 @@ func (f *Fleet) ResolveWorkspace(ctx context.Context, ref WSRef, projectRoot str
 	return f.ResolveWorkspaceIn(ctx, ref, projectRoot, projectRoot)
 }
 
+// repoTemplateTrusted reports whether the engine trusts the project whose
+// checkout carries a repo workspace template.
+//
+// trustRoot names the registered project. An empty root, or one the bridge did
+// not register, is not trusted. An engine that cannot answer is an error —
+// ErrTrustUnavailable — so the caller refuses the template and says why,
+// rather than reporting the project as untrusted.
+func (f *Fleet) repoTemplateTrusted(ctx context.Context, trustRoot string) (bool, error) {
+	if trustRoot == "" {
+		return false, nil
+	}
+	if err := f.registeredProject(trustRoot); err != nil {
+		return false, nil
+	}
+	status, err := f.projectTrustStatus(ctx, trustRoot)
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", ErrTrustUnavailable, err)
+	}
+	return status.HasConfig && status.Trusted, nil
+}
+
 // ResolveWorkspaceIn is ResolveWorkspace with the repo template read from
 // templateRoot and trust taken from trustRoot. A git-sourced agent reads
 // the prepared checkout but takes trust from the registered project that
@@ -325,7 +352,16 @@ func (f *Fleet) ResolveWorkspaceIn(ctx context.Context, ref WSRef, templateRoot,
 	imageName, imageVersion := "", 0
 	switch ref.Source {
 	case "repo":
-		if trustRoot == "" || projectTrust(trustRoot) != "trusted" {
+		// The repo template ships in the checkout, so it is only read once the
+		// engine says the project that carries it is trusted — the same
+		// decision the project's runtime acts on. A trust that cannot be
+		// obtained is refused distinctly, so the operator is pointed at the
+		// engine rather than told the project is untrusted.
+		trusted, terr := f.repoTemplateTrusted(ctx, trustRoot)
+		if terr != nil {
+			return Resolved{}, terr
+		}
+		if !trusted {
 			return Resolved{}, ErrUntrustedRepoTemplate
 		}
 		src, err := os.ReadFile(filepath.Join(templateRoot, ".marshal", "workspaces", ref.Name+".toml"))

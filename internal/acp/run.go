@@ -68,6 +68,14 @@ type runConfig struct {
 	// serves changes.
 	record *startRecord
 
+	// projectRoot and dataDir are what a project child answers project/trust
+	// and project/trust_accept from (plan 6 task 1): the directory the child
+	// was started in, and the data directory its trust store lives in. An
+	// empty projectRoot serves neither, which is every child that is not a
+	// project's own.
+	projectRoot string
+	dataDir     string
+
 	// resumeDetached binds each session's watch resume to its own service
 	// (decision 2). It is set by the host that serves viewers: such a host has
 	// no connection bound to a session's turns, so a wake with no screen on the

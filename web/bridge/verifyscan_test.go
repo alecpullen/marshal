@@ -53,17 +53,21 @@ func TestReadVerifyCommands(t *testing.T) {
 
 func TestProjectHealthVerifyOnlyForATrustedProject(t *testing.T) {
 	e := newWSSpawnEnv(t)
-	home := fakeHome(t)
+	fakeHome(t)
 	root := projectWithConfig(t)
 	os.WriteFile(filepath.Join(root, ".marshal", "config.toml"), []byte("[sdd.verify]\ntest = \"go test\"\n"), 0o600)
 	if err := e.f.ws.AddProject(root); err != nil {
 		t.Fatal(err)
 	}
+	// The engine's answer, scripted: untrusted first, then trusted, so health
+	// follows the decision the runtime will act on rather than a badge.
+	trusted := false
+	scriptedTrust(e.f, func(string) bool { return trusted })
 	h, err := e.f.ProjectHealth(context.Background(), root)
 	if err != nil || h.Verify != (VerifyCommands{}) {
 		t.Fatalf("untrusted: %+v %v", h.Verify, err)
 	}
-	writeTrustStore(t, home, `{"`+root+`":{"trusted":true}}`)
+	trusted = true
 	h, err = e.f.ProjectHealth(context.Background(), root)
 	if err != nil || h.Verify.Test != "go test" {
 		t.Fatalf("trusted: %+v %v", h.Verify, err)

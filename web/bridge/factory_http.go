@@ -520,7 +520,18 @@ func (a *factoryAPI) preflight(ctx context.Context, c FactoryConfig, _ bool) err
 			break
 		}
 	}
-	if !found || projectTrust(c.ProjectRoot) == "untrusted" {
+	if !found {
+		return fmt.Errorf("%w: trusted registered project required", errFactoryConfig)
+	}
+	// The trust the project's runtime will act on, asked of the engine (plan 6
+	// task 1). A trust that cannot be obtained is its own refusal: the
+	// operator is told the engine did not answer, not that the project is
+	// untrusted.
+	trust, err := a.fleet.projectTrustStatus(ctx, c.ProjectRoot)
+	if err != nil {
+		return fmt.Errorf("%w: the project's trust could not be obtained: %v", ErrFactoryUnavailable, err)
+	}
+	if trust.HasConfig && !trust.Trusted {
 		return fmt.Errorf("%w: trusted registered project required", errFactoryConfig)
 	}
 	if !c.Native && c.Workspace == "" {

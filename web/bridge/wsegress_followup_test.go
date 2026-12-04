@@ -237,22 +237,23 @@ func TestAddToWorkspaceStudioChangesTheDraft(t *testing.T) {
 }
 
 // repoTemplateAgent is a local agent whose project holds a repo template.
-func repoTemplateAgent(t *testing.T, trusted bool) (Agent, string, []byte) {
+func repoTemplateAgent(t *testing.T, f *Fleet, trusted bool) (Agent, string, []byte) {
 	t.Helper()
-	home := fakeHome(t)
+	fakeHome(t)
 	root := projectWithConfig(t)
+	if err := f.ws.AddProject(root); err != nil {
+		t.Fatal(err)
+	}
 	src := wsSrc(t, sampleDoc("r"))
 	writeRepoTemplate(t, root, "r", src)
-	if trusted {
-		writeTrustStore(t, home, `{"`+root+`":{"trusted":true}}`)
-	}
 	file := filepath.Join(root, ".marshal", "workspaces", "r.toml")
 	return Agent{ID: "a1", SourceKind: "local", Project: root, Workspace: &AgentWorkspace{Name: "r", Source: "repo"}}, file, src
 }
 
 func TestAddToWorkspaceRepoReturnsAPatchAndWritesNothing(t *testing.T) {
 	e := newWSSpawnEnv(t)
-	a, file, src := repoTemplateAgent(t, true)
+	a, file, src := repoTemplateAgent(t, e.f, true)
+	scriptedTrust(e.f, func(string) bool { return true })
 	res, err := e.f.addAgentHostToWorkspace(httptest.NewRequest(http.MethodPost, "/", nil), a, "registry.npmjs.org")
 	if err != nil {
 		t.Fatal(err)
@@ -275,16 +276,18 @@ func TestAddToWorkspaceRepoRefusesUntrustedSymlinkedAndHugeTemplates(t *testing.
 	req := func() *http.Request { return httptest.NewRequest(http.MethodPost, "/", nil) }
 
 	// Untrusted project: refused before anything is parsed.
-	a, _, _ := repoTemplateAgent(t, false)
+	a, _, _ := repoTemplateAgent(t, e.f, false)
+	scriptedTrust(e.f, func(string) bool { return false })
 	if _, err := e.f.addAgentHostToWorkspace(req(), a, "x.com"); !errors.Is(err, ErrUntrustedRepoTemplate) {
 		t.Fatalf("untrusted = %v", err)
 	}
-	if _, err := readRepoTemplate(a.Project, a.Project, filepath.Join(".marshal", "workspaces", "r.toml")); !errors.Is(err, ErrUntrustedRepoTemplate) {
+	if _, err := readRepoTemplate(context.Background(), e.f, a.Project, a.Project, filepath.Join(".marshal", "workspaces", "r.toml")); !errors.Is(err, ErrUntrustedRepoTemplate) {
 		t.Fatalf("untrusted read = %v", err)
 	}
+	scriptedTrust(e.f, func(string) bool { return true })
 
 	// A symlinked template is not followed.
-	a, file, _ := repoTemplateAgent(t, true)
+	a, file, _ := repoTemplateAgent(t, e.f, true)
 	secret := filepath.Join(t.TempDir(), "secret.toml")
 	os.WriteFile(secret, wsSrc(t, sampleDoc("leak")), 0o600)
 	os.Remove(file)
@@ -296,7 +299,7 @@ func TestAddToWorkspaceRepoRefusesUntrustedSymlinkedAndHugeTemplates(t *testing.
 	}
 
 	// So is a symlinked directory on the way.
-	a, file, _ = repoTemplateAgent(t, true)
+	a, file, _ = repoTemplateAgent(t, e.f, true)
 	realDir := filepath.Join(t.TempDir(), "workspaces")
 	os.MkdirAll(realDir, 0o755)
 	os.WriteFile(filepath.Join(realDir, "r.toml"), wsSrc(t, sampleDoc("leak")), 0o600)
@@ -308,7 +311,7 @@ func TestAddToWorkspaceRepoRefusesUntrustedSymlinkedAndHugeTemplates(t *testing.
 	}
 
 	// An oversized template is refused unread.
-	a, file, _ = repoTemplateAgent(t, true)
+	a, file, _ = repoTemplateAgent(t, e.f, true)
 	os.WriteFile(file, make([]byte, maxRepoTemplateBytes+1), 0o644)
 	if _, err := e.f.addAgentHostToWorkspace(req(), a, "x.com"); !errors.Is(err, ErrWorkspaceInvalid) {
 		t.Fatalf("huge template = %v", err)

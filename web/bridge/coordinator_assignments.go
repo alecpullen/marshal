@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -90,12 +92,76 @@ func (s *Server) coordinatorTargetStatus(task contract.CoordinatorTask, projectI
 	return s.factoryAuth.marshalStatus(binding)
 }
 
-// coordinatorScopeNames reports whether one project is inside the task's scope.
-// A task that bound no projects is host-local: every project this daemon
-// registered is in scope, and the access check still decides each one.
-func (s *Server) coordinatorScopeNames(task contract.CoordinatorTask, projectID string) bool {
-	for _, id := range s.coordinatorScope(task) {
-		if id == projectID {
+// coordinatorScopeEntries is one task's scope as qualified entries: which project
+// on which daemon it may act on.
+//
+// Three readings, in this order. An explicit scope says exactly what it says. A
+// legacy project list is this daemon's projects. Neither means the host-local
+// scope — every project this daemon registered — and that is where the expansion
+// stops: an empty scope never reaches an enrolled host, because a task acting
+// somewhere nobody named would be authority nobody granted.
+func (s *Server) coordinatorScopeEntries(task contract.CoordinatorTask) []contract.CoordinatorScopeEntry {
+	if len(task.Scope) > 0 {
+		out := make([]contract.CoordinatorScopeEntry, 0, len(task.Scope))
+		seen := make(map[string]bool, len(task.Scope))
+		for _, entry := range task.Scope {
+			host := strings.TrimSpace(entry.Host)
+			projectID := strings.TrimSpace(entry.ProjectID)
+			if projectID == "" {
+				continue
+			}
+			key := coordinatorTargetKey(host, projectID)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, contract.CoordinatorScopeEntry{Host: host, ProjectID: projectID})
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].ProjectID != out[j].ProjectID {
+				return out[i].ProjectID < out[j].ProjectID
+			}
+			return out[i].Host < out[j].Host
+		})
+		return out
+	}
+	if len(task.Projects) > 0 {
+		out := make([]contract.CoordinatorScopeEntry, 0, len(task.Projects))
+		for _, id := range task.Projects {
+			if id = strings.TrimSpace(id); id != "" {
+				out = append(out, contract.CoordinatorScopeEntry{ProjectID: id})
+			}
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].ProjectID < out[j].ProjectID })
+		return out
+	}
+	if s == nil || s.fleet == nil || s.fleet.ws == nil {
+		return nil
+	}
+	roots := s.fleet.ws.Projects()
+	out := make([]contract.CoordinatorScopeEntry, 0, len(roots))
+	for _, root := range roots {
+		if id, ok := s.fleet.ws.ProjectID(root); ok {
+			out = append(out, contract.CoordinatorScopeEntry{ProjectID: id})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ProjectID < out[j].ProjectID })
+	return out
+}
+
+// coordinatorScopeNames reports whether one project on one daemon is inside the
+// task's scope. A host that names no instance is the serving daemon.
+//
+// A task that bound no projects and no scope is host-local: every project this
+// daemon registered is in scope, and the access check still decides each one. It
+// is never remote: an empty scope expanding to enrolled hosts would be a task
+// acting somewhere nobody named.
+func (s *Server) coordinatorScopeNames(task contract.CoordinatorTask, projectID, host string) bool {
+	for _, entry := range s.coordinatorScopeEntries(task) {
+		if entry.ProjectID != projectID {
+			continue
+		}
+		if strings.TrimSpace(entry.Host) == strings.TrimSpace(host) {
 			return true
 		}
 	}
@@ -193,9 +259,9 @@ func (s *Server) coordinatorDispatch(ctx context.Context, task contract.Coordina
 	if err != nil {
 		return contract.CoordinatorAssignResult{}, err
 	}
-	byProject := make(map[string]contract.CoordinatorAssignTarget, len(targets))
+	byTarget := make(map[string]contract.CoordinatorAssignTarget, len(targets))
 	for _, target := range targets {
-		byProject[target.ProjectID] = target
+		byTarget[coordinatorTargetKey(target.Host, target.ProjectID)] = target
 	}
 	out := contract.CoordinatorAssignResult{
 		TaskID:      task.ID,
@@ -205,7 +271,7 @@ func (s *Server) coordinatorDispatch(ctx context.Context, task contract.Coordina
 	// the ones beside it still dispatch; only a store this bridge cannot write
 	// is an error for the whole request.
 	for _, rec := range records {
-		updated, rerr := s.coordinatorReconcileAssignment(ctx, task, rec, byProject[rec.Assignment.ProjectID], true)
+		updated, rerr := s.coordinatorReconcileAssignment(ctx, task, rec, byTarget[coordinatorTargetKey(rec.Assignment.Host, rec.Assignment.ProjectID)], true)
 		if rerr != nil {
 			// A target's own failure never returns here — it is recorded in
 			// its assignment — so an error here is the store's, and it
@@ -286,7 +352,7 @@ func (s *Server) coordinatorTaskAssignments(ctx context.Context, task contract.C
 // original, or two identical requests — therefore run one after the other, and
 // the second sees the outcome the first wrote instead of attempting it again.
 func (s *Server) coordinatorReconcileAssignment(ctx context.Context, task contract.CoordinatorTask, rec coordinatorAssignmentRecord, target contract.CoordinatorAssignTarget, resume bool) (coordinatorAssignmentRecord, error) {
-	observed, err := s.coordinatorObserveAssignment(task, rec)
+	observed, err := s.coordinatorObserveAssignment(ctx, task, rec)
 	if err != nil {
 		return rec, err
 	}
@@ -308,7 +374,7 @@ func (s *Server) coordinatorReconcileAssignment(ctx context.Context, task contra
 	if !held {
 		return observed, nil
 	}
-	again, err := s.coordinatorObserveAssignment(task, current)
+	again, err := s.coordinatorObserveAssignment(ctx, task, current)
 	if err != nil {
 		return observed, err
 	}
@@ -321,7 +387,14 @@ func (s *Server) coordinatorReconcileAssignment(ctx context.Context, task contra
 // coordinatorObserveAssignment writes what the daemon holds about one
 // assignment: the worker its identity started, the submission it is waiting on,
 // or the thread it linked.
-func (s *Server) coordinatorObserveAssignment(task contract.CoordinatorTask, rec coordinatorAssignmentRecord) (coordinatorAssignmentRecord, error) {
+//
+// An assignment whose target is another daemon cannot be observed here: its
+// evidence is that daemon's receipt. The read is the peer interface's, and a
+// destination that cannot be reached leaves the record as its last receipt put it.
+func (s *Server) coordinatorObserveAssignment(ctx context.Context, task contract.CoordinatorTask, rec coordinatorAssignmentRecord) (coordinatorAssignmentRecord, error) {
+	if s.coordinatorAssignmentRemote(rec.Assignment) {
+		return s.coordinatorObserveRemote(ctx, task, rec)
+	}
 	svc, err := s.coordinatorAvailable()
 	if err != nil {
 		return rec, err
@@ -631,14 +704,25 @@ func (s *Server) coordinatorResolveAssignment(ctx context.Context, task contract
 		})
 	}
 	projectID := rec.Assignment.ProjectID
+	// Scope first, for both kinds of destination: a project the task's scope does
+	// not name is refused here, whichever daemon owns it. An empty scope is the
+	// host-local one, and it never expands to an enrolled remote host — so a task
+	// that names no scope cannot dispatch to another daemon at all.
+	if !s.coordinatorScopeNames(task, projectID, rec.Assignment.Host) {
+		return fail(contract.CoordinatorFailureUnknownProject, "the task's scope does not name this project")
+	}
+	if s.coordinatorAssignmentRemote(rec.Assignment) {
+		// The destination owns the decision about its own project, and this daemon
+		// submits to it rather than resolving the target here: an ID this daemon did
+		// not mint names no local project, and the destination's own policy, grants
+		// and intake decide what happens.
+		return s.coordinatorSubmitRemote(ctx, task, rec)
+	}
 	root, ok := s.fleet.ws.ProjectRootByID(projectID)
 	if !ok {
 		// A project ID this daemon did not mint names no target. It is the
 		// caller's input problem and its own assignment's failure.
 		return fail(contract.CoordinatorFailureUnknownProject, "this host does not hold that project")
-	}
-	if !s.coordinatorScopeNames(task, projectID) {
-		return fail(contract.CoordinatorFailureUnknownProject, "the task's scope does not name this project")
 	}
 	status, err := s.coordinatorTargetStatus(task, projectID)
 	if err != nil {
@@ -711,7 +795,7 @@ func (s *Server) coordinatorResolveAssignment(ctx context.Context, task contract
 	}
 	// The worker exists; its state is written from the same evidence a later
 	// read would see, so running means acknowledged and nothing else.
-	observed, oerr := s.coordinatorObserveAssignment(task, rec)
+	observed, oerr := s.coordinatorObserveAssignment(ctx, task, rec)
 	if oerr != nil {
 		return rec, oerr
 	}
@@ -766,7 +850,7 @@ func (s *Server) coordinatorLinkThread(task contract.CoordinatorTask, rec coordi
 		rec.Prompted = true
 		s.fleet.deliverInstruction(thread.ID, rec.Assignment.Instruction)
 	}
-	observed, err := s.coordinatorObserveAssignment(task, rec)
+	observed, err := s.coordinatorObserveAssignment(context.Background(), task, rec)
 	if err != nil {
 		return rec, err
 	}
@@ -941,6 +1025,13 @@ func (s *Server) coordinatorStopAssignment(ctx context.Context, task contract.Co
 	if rec.Assignment.State == contract.CoordinatorAssignmentFailed ||
 		rec.Assignment.State == contract.CoordinatorAssignmentExpired {
 		return false
+	}
+	if s.coordinatorAssignmentRemote(rec.Assignment) {
+		// The destination owns its worker, so only it can settle it. A stop that
+		// cannot be confirmed leaves the task stopping, which is the honest answer:
+		// a stopped task whose remote worker may still be running would be a claim
+		// nothing supports.
+		return s.coordinatorStopRemote(ctx, rec)
 	}
 	// The submission this task stored for the assignment is withdrawn, not left
 	// for a person to confirm into a stopped task. Its identity is the
@@ -1214,7 +1305,13 @@ func (s *Server) coordinatorStampNames(assignments []contract.CoordinatorAssignm
 	}
 	catalog := s.coordinatorProjectCatalog()
 	for i := range assignments {
-		assignments[i].ProjectName = catalog[assignments[i].ProjectID]
+		// A project this host holds reads under whatever it is called now. A
+		// project on another daemon is not in this catalog at all, so the name the
+		// destination reported is kept rather than blanked: the row is the origin's
+		// view of work it placed elsewhere.
+		if name, ok := catalog[assignments[i].ProjectID]; ok {
+			assignments[i].ProjectName = name
+		}
 	}
 	return assignments
 }
@@ -1784,6 +1881,16 @@ func (s *Server) coordinatorRetryAssignment(ctx context.Context, task contract.C
 		rec.Assignment.State != contract.CoordinatorAssignmentExpired {
 		return contract.CoordinatorAssignment{}, ErrCoordinatorConflict
 	}
+	if s.coordinatorAssignmentRemote(rec.Assignment) {
+		// A destination that failed an assignment settled it: its policy, its
+		// grants and its operator own that decision, and this daemon cannot retry it
+		// under the same key — the same key with the same payload is the same
+		// assignment, which the destination would answer with the receipt it
+		// already wrote. A fresh dispatch under a new request id is the way to ask
+		// again.
+		return contract.CoordinatorAssignment{}, fmt.Errorf(
+			"%w: a destination settled this assignment; dispatch it again under a new request id", ErrCoordinatorConflict)
+	}
 	target := contract.CoordinatorAssignTarget{ProjectID: rec.Assignment.ProjectID, Instruction: rec.Assignment.Instruction}
 	if rec.Assignment.Thread != nil {
 		target.ThreadID = rec.Assignment.Thread.ID
@@ -1823,4 +1930,814 @@ func (s *Server) coordinatorRetryAssignment(ctx context.Context, task contract.C
 		s.coordinatorEmitUpdate(task, rows, nil)
 	}
 	return observed.Assignment, nil
+}
+
+// The destination side of the daemon-to-daemon path: one origin's assignment,
+// owned by this daemon.
+//
+// Three things have to be true before a destination does anything at all, and
+// they are checked in this order.
+//
+// First, identity. The request names this daemon, and a request addressed to
+// another instance is refused rather than served by whichever daemon received it
+// — so an alias that now reaches a replacement daemon cannot deliver work meant
+// for the daemon that was there before.
+//
+// Second, the grant. The credential the request presents must be one this
+// daemon's owner issued for exactly that origin and that project. The origin
+// string in the body is compared against the grant and carries no authority by
+// itself: a request that merely claims an origin is refused.
+//
+// Third, the project. The project id must be one this daemon minted, and the
+// thread a link names must belong to it. An id or a thread that belongs to
+// another project is never resolved to something adjacent.
+//
+// Only then is a decision made, and it is the destination's own. The grant says
+// what this origin may ask for — create a worker, link a thread, direct a thread
+// — and the approval authority the owner granted decides whether an authorised
+// worker starts at once or waits for the destination's own operator in intake.
+// Nothing the origin says can widen either.
+
+// coordinatorPeerLocalIDs are the destination's own names for one owned peer
+// assignment: the pending submission, the spawn claim and the worker's agent
+// record all carry them.
+//
+// The origin's identity is part of the derivation on purpose. Two homes may reuse
+// one task id and one assignment id, and each is a different assignment here: two
+// workers, two receipts, and no way for one origin to observe, steer or stop the
+// other's.
+func coordinatorPeerLocalIDs(origin, taskID, assignmentID string) (localTask, localAssignment string) {
+	localTask = "peer-task-" + coordinatorDigestBytes([]byte(origin + "\x00" + taskID))[:24]
+	localAssignment = "peer-asg-" + coordinatorDigestBytes([]byte(origin + "\x00" + taskID + "\x00" + assignmentID))[:24]
+	return localTask, localAssignment
+}
+
+// coordinatorPeerStartsNow reports whether the destination's own grant
+// authority starts an authorised worker at once.
+//
+// Only standing authority does. User-directed authority owes a confirmation per
+// operation, and the destination cannot verify that the origin's operator
+// directed this one — so it asks its own operator, which is what intake is.
+func coordinatorPeerStartsNow(authority contract.ApprovalAuthority) bool {
+	return authority == contract.ApprovalAuthorityStanding
+}
+
+// coordinatorPeerSubmit owns one origin's assignment: it authenticates the
+// request, writes the receipt before any side effect, resolves it, and answers
+// with the receipt as it now stands.
+//
+// A repeated request with the same payload answers the receipt the first one
+// wrote — the same status, the same worker — and a request that reuses the key
+// with different content is a conflict. Nothing about the request's origin is
+// believed: the grant is.
+func (s *Server) coordinatorPeerSubmit(ctx context.Context, req contract.CoordinatorPeerAssignment, token string) (contract.CoordinatorPeerReceipt, error) {
+	svc, err := s.coordinatorPeerAvailable()
+	if err != nil {
+		return contract.CoordinatorPeerReceipt{}, err
+	}
+	// Identity first: this daemon answers for itself and for nothing else.
+	if host := s.instanceIdentity(); host == "" || strings.TrimSpace(req.Host) != host {
+		return contract.CoordinatorPeerReceipt{}, errCoordinatorPeerWrongHost
+	}
+	req.Origin = strings.TrimSpace(req.Origin)
+	req.TaskID = strings.TrimSpace(req.TaskID)
+	req.AssignmentID = strings.TrimSpace(req.AssignmentID)
+	req.ProjectID = strings.TrimSpace(req.ProjectID)
+	req.Instruction = strings.TrimSpace(req.Instruction)
+	req.ThreadID = strings.TrimSpace(req.ThreadID)
+	grant, err := svc.store.Authorize(s.instanceIdentity(), token, req.Origin, req.ProjectID)
+	if err != nil {
+		return contract.CoordinatorPeerReceipt{}, err
+	}
+	if _, err := coordinatorPeerKey(req.Origin, req.TaskID, req.AssignmentID); err != nil {
+		return contract.CoordinatorPeerReceipt{}, err
+	}
+	switch req.Relationship {
+	case contract.CoordinatorAssignmentWorker:
+	case contract.CoordinatorAssignmentThread:
+		if req.ThreadID == "" {
+			return contract.CoordinatorPeerReceipt{}, fmt.Errorf("%w: a link names the thread it observes", ErrCoordinatorInput)
+		}
+	default:
+		return contract.CoordinatorPeerReceipt{}, fmt.Errorf("%w: a peer assignment names a worker or a thread", ErrCoordinatorInput)
+	}
+	if req.Instruction == "" {
+		return contract.CoordinatorPeerReceipt{}, fmt.Errorf("%w: a peer assignment says what it asks for", ErrCoordinatorInput)
+	}
+	if len(req.Instruction) > coordinatorPeerInstructionLimit {
+		return contract.CoordinatorPeerReceipt{}, fmt.Errorf("%w: the instruction is longer than %d characters", ErrCoordinatorInput, coordinatorPeerInstructionLimit)
+	}
+	// The receipt is durable before the assignment has any side effect: a request
+	// that dies halfway is answered by the receipt it left rather than by a second
+	// worker, and a repeat that finds it dispatching resumes the one attempt.
+	now := svc.now().UTC()
+	fresh := coordinatorPeerReceiptRecord{
+		Receipt: contract.CoordinatorPeerReceipt{
+			Origin:       req.Origin,
+			Host:         s.instanceIdentity(),
+			TaskID:       req.TaskID,
+			AssignmentID: req.AssignmentID,
+			ProjectID:    req.ProjectID,
+			Relationship: req.Relationship,
+			State:        contract.CoordinatorAssignmentDispatching,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+		Instruction: req.Instruction,
+		Steer:       req.Steer && req.Relationship == contract.CoordinatorAssignmentThread,
+	}
+	if req.Relationship == contract.CoordinatorAssignmentThread {
+		fresh.Receipt.Thread = &contract.CoordinatorThreadRef{ProjectID: req.ProjectID, Kind: "agent", ID: req.ThreadID}
+	}
+	rec, created, err := svc.store.BeginReceipt(fresh, coordinatorPeerFingerprint(req))
+	if err != nil {
+		return contract.CoordinatorPeerReceipt{}, err
+	}
+	if created || rec.Receipt.State == contract.CoordinatorAssignmentDispatching {
+		// A fresh receipt, or one an earlier attempt recorded and never resolved:
+		// both side effects are idempotent under the assignment's own identity, so
+		// resuming starts the same worker rather than a second one.
+		resolved, rerr := s.coordinatorPeerResolve(ctx, rec, grant)
+		if rerr != nil {
+			return contract.CoordinatorPeerReceipt{}, rerr
+		}
+		return resolved.Receipt, nil
+	}
+	observed, oerr := s.coordinatorPeerRefresh(rec)
+	if oerr != nil {
+		return contract.CoordinatorPeerReceipt{}, oerr
+	}
+	return observed.Receipt, nil
+}
+
+// coordinatorPeerResolve attempts one owned assignment's side effects and writes
+// the receipt they leave.
+func (s *Server) coordinatorPeerResolve(ctx context.Context, rec coordinatorPeerReceiptRecord, grant contract.CoordinatorPeerGrant) (coordinatorPeerReceiptRecord, error) {
+	svc, err := s.coordinatorPeerAvailable()
+	if err != nil {
+		return rec, err
+	}
+	key, err := coordinatorPeerKey(rec.Receipt.Origin, rec.Receipt.TaskID, rec.Receipt.AssignmentID)
+	if err != nil {
+		return rec, err
+	}
+	release := svc.lock(key)
+	defer release()
+	// Re-read under the lock: a repeat may have resolved this assignment between
+	// the receipt being written and here, and its outcome is the one to report.
+	current, held, err := svc.store.Receipt(rec.Receipt.Origin, rec.Receipt.TaskID, rec.Receipt.AssignmentID)
+	if err != nil {
+		return rec, err
+	}
+	if !held {
+		return rec, ErrCoordinatorNotFound
+	}
+	rec = current
+	if rec.Receipt.State != contract.CoordinatorAssignmentDispatching {
+		return s.coordinatorPeerRefresh(rec)
+	}
+	fail := func(code, reason string) (coordinatorPeerReceiptRecord, error) {
+		return svc.store.UpdateReceipt(rec.Receipt.Origin, rec.Receipt.TaskID, rec.Receipt.AssignmentID, func(r *coordinatorPeerReceiptRecord) bool {
+			r.Receipt.State = contract.CoordinatorAssignmentFailed
+			r.Receipt.Failure, r.Receipt.Reason = code, reason
+			r.Receipt.IntakeID = ""
+			return true
+		})
+	}
+	root, ok := s.fleet.ws.ProjectRootByID(rec.Receipt.ProjectID)
+	if !ok {
+		return fail(contract.CoordinatorFailureUnknownProject, "this host does not hold that project")
+	}
+	if name := coordinatorProjectName(root); name != rec.Receipt.ProjectName {
+		if updated, uerr := svc.store.UpdateReceipt(rec.Receipt.Origin, rec.Receipt.TaskID, rec.Receipt.AssignmentID, func(r *coordinatorPeerReceiptRecord) bool {
+			if r.Receipt.ProjectName == name {
+				return false
+			}
+			r.Receipt.ProjectName = name
+			return true
+		}); uerr == nil {
+			rec = updated
+		}
+	}
+	if rec.Receipt.Relationship == contract.CoordinatorAssignmentThread {
+		// Linking is observation, and directing is a second authority: a grant
+		// that admits one does not admit the other.
+		if !grant.LinkThread {
+			return fail(contract.CoordinatorFailureUnauthorized, "the grant does not admit linking a thread in this project")
+		}
+		if rec.Steer && !grant.SteerThread {
+			return fail(contract.CoordinatorFailureUnauthorized, "the grant does not admit directing a thread in this project")
+		}
+		return s.coordinatorPeerLinkThread(rec)
+	}
+	if !grant.CreateWorker {
+		return fail(contract.CoordinatorFailureUnauthorized, "the grant does not admit starting work in this project")
+	}
+	localTask, localAssignment := coordinatorPeerLocalIDs(rec.Receipt.Origin, rec.Receipt.TaskID, rec.Receipt.AssignmentID)
+	dispatch := AssignmentDispatch{
+		TaskID:       localTask,
+		AssignmentID: localAssignment,
+		Project:      root,
+		Title:        agentTitle(rec.Instruction),
+		Prompt:       rec.Instruction,
+	}
+	if !coordinatorPeerStartsNow(grant.ApprovalAuthority) {
+		// The destination's own policy does not authorise this origin to start work
+		// without asking, so its operator is asked. The submission is stored under
+		// the assignment's local identity, and its state is pending — never running
+		// — until a worker exists.
+		pending, qerr := s.fleet.QueueAssignment(dispatch)
+		if qerr != nil {
+			return fail(contract.CoordinatorFailureUnavailable, "the submission awaiting confirmation could not be stored")
+		}
+		return svc.store.UpdateReceipt(rec.Receipt.Origin, rec.Receipt.TaskID, rec.Receipt.AssignmentID, func(r *coordinatorPeerReceiptRecord) bool {
+			r.Receipt.State = contract.CoordinatorAssignmentPending
+			r.Receipt.IntakeID = pending.ID
+			r.Receipt.Failure, r.Receipt.Reason = "", ""
+			r.IntakeExpiresAt = pending.ExpiresAt
+			return true
+		})
+	}
+	agentID, _, serr := s.fleet.StartAssignment(ctx, dispatch)
+	if agentID != "" && !rec.Prompted {
+		// The claim marks the hand-off before the instruction goes out, so a
+		// resume never sends it twice.
+		if updated, uerr := svc.store.UpdateReceipt(rec.Receipt.Origin, rec.Receipt.TaskID, rec.Receipt.AssignmentID, func(r *coordinatorPeerReceiptRecord) bool {
+			if r.Prompted {
+				return false
+			}
+			r.Prompted = true
+			return true
+		}); uerr == nil {
+			rec = updated
+		}
+		s.fleet.deliverInstruction(agentID, rec.Instruction)
+	}
+	if agentID == "" {
+		// A spawn's error carries host paths, repository URLs and credential
+		// references. The origin gets a fixed word; the detail stays with this
+		// daemon's operator.
+		if serr != nil {
+			slog.Default().Warn("webbridge: coordinator peer worker did not start", "origin", rec.Receipt.Origin,
+				"task", rec.Receipt.TaskID, "assignment", rec.Receipt.AssignmentID, "err", serr)
+		}
+		return fail(contract.CoordinatorFailureUnavailable, "the worker could not be started")
+	}
+	return s.coordinatorPeerRefresh(rec)
+}
+
+// coordinatorPeerLinkThread links one existing thread for observation, delivering
+// the assignment's instruction only when the grant admits directing it.
+func (s *Server) coordinatorPeerLinkThread(rec coordinatorPeerReceiptRecord) (coordinatorPeerReceiptRecord, error) {
+	svc, err := s.coordinatorPeerAvailable()
+	if err != nil {
+		return rec, err
+	}
+	fail := func(code, reason string) (coordinatorPeerReceiptRecord, error) {
+		return svc.store.UpdateReceipt(rec.Receipt.Origin, rec.Receipt.TaskID, rec.Receipt.AssignmentID, func(r *coordinatorPeerReceiptRecord) bool {
+			r.Receipt.State = contract.CoordinatorAssignmentFailed
+			r.Receipt.Failure, r.Receipt.Reason = code, reason
+			return true
+		})
+	}
+	thread := rec.Receipt.Thread
+	if thread == nil {
+		return fail(contract.CoordinatorFailureUnknownThread, "the assignment names no thread to link")
+	}
+	root, ok := s.fleet.ws.ProjectRootByID(rec.Receipt.ProjectID)
+	agent, held := s.fleet.ws.Agent(thread.ID)
+	if !ok || !held || agent.Project != root {
+		return fail(contract.CoordinatorFailureUnknownThread, "the project does not hold that thread")
+	}
+	if rec.Steer && !rec.Prompted {
+		updated, uerr := svc.store.UpdateReceipt(rec.Receipt.Origin, rec.Receipt.TaskID, rec.Receipt.AssignmentID, func(r *coordinatorPeerReceiptRecord) bool {
+			if r.Prompted {
+				return false
+			}
+			r.Prompted = true
+			return true
+		})
+		if uerr != nil {
+			return rec, uerr
+		}
+		rec = updated
+		s.fleet.deliverInstruction(thread.ID, rec.Instruction)
+	}
+	return s.coordinatorPeerRefresh(rec)
+}
+
+// coordinatorPeerRefresh writes what this daemon now holds about one owned
+// assignment: the worker it started, the submission it is waiting on, or the
+// thread it linked.
+func (s *Server) coordinatorPeerRefresh(rec coordinatorPeerReceiptRecord) (coordinatorPeerReceiptRecord, error) {
+	svc, err := s.coordinatorPeerAvailable()
+	if err != nil {
+		return rec, err
+	}
+	now := svc.now().UTC()
+	return svc.store.UpdateReceipt(rec.Receipt.Origin, rec.Receipt.TaskID, rec.Receipt.AssignmentID, func(r *coordinatorPeerReceiptRecord) bool {
+		return s.coordinatorPeerObserveInto(r, now)
+	})
+}
+
+// coordinatorPeerObserveInto is the observation itself, applied to a receipt under
+// the store's lock. It reports whether it changed anything, so an observation that
+// learns nothing new costs no write.
+//
+// Every change is recorded field by field: two receipts holding equal-but-distinct
+// workers are the same observation, and a read that sees one must not look like
+// progress.
+func (s *Server) coordinatorPeerObserveInto(rec *coordinatorPeerReceiptRecord, now time.Time) bool {
+	if s.fleet == nil || s.fleet.ws == nil {
+		return false
+	}
+	a := &rec.Receipt
+	// A settled receipt is not something an observation may undo: a stopped
+	// assignment whose worker record still exists would otherwise read as running
+	// again the moment the stop was answered.
+	if a.State == contract.CoordinatorAssignmentStopped {
+		return false
+	}
+	localTask, localAssignment := coordinatorPeerLocalIDs(a.Origin, a.TaskID, a.AssignmentID)
+	if a.Relationship == contract.CoordinatorAssignmentThread {
+		if rec.Steer && !rec.Prompted {
+			// A person's direction has not reached the thread yet. The dispatch that
+			// carries it completes the link, so an observation cannot leave a
+			// directed thread silently un-steered.
+			return false
+		}
+		thread := a.Thread
+		if thread == nil {
+			if a.State != contract.CoordinatorAssignmentFailed || a.Failure != contract.CoordinatorFailureUnknownThread {
+				a.State, a.Failure = contract.CoordinatorAssignmentFailed, contract.CoordinatorFailureUnknownThread
+				a.Reason = "the assignment names no thread to observe"
+				return true
+			}
+			return false
+		}
+		root, ok := s.fleet.ws.ProjectRootByID(a.ProjectID)
+		agent, held := s.fleet.ws.Agent(thread.ID)
+		if !ok || !held || agent.Project != root {
+			if a.State != contract.CoordinatorAssignmentFailed || a.Failure != contract.CoordinatorFailureUnknownThread {
+				a.State, a.Failure = contract.CoordinatorAssignmentFailed, contract.CoordinatorFailureUnknownThread
+				a.Reason = "the project does not hold that thread"
+				return true
+			}
+			return false
+		}
+		changed := false
+		if a.State != contract.CoordinatorAssignmentLinked {
+			a.State = contract.CoordinatorAssignmentLinked
+			a.Failure, a.Reason = "", ""
+			changed = true
+		}
+		if s.coordinatorPeerAdvanceResult(rec, agent) {
+			changed = true
+		}
+		return changed
+	}
+	// A worker is the strongest evidence there is, and it is found by the identity
+	// the dispatch wrote to the agent record itself.
+	if worker, ok := s.coordinatorWorkerFor(localTask, localAssignment); ok {
+		changed := false
+		if a.Worker == nil || a.Worker.AgentID != worker.ID || a.Worker.SessionID != worker.SessionID {
+			a.Worker = &contract.CoordinatorWorkerRef{AgentID: worker.ID, SessionID: worker.SessionID}
+			changed = true
+		}
+		recorded := rec.Prompted || s.coordinatorPeerDeliveryRecorded(localAssignment, a.ProjectID)
+		if recorded && !rec.Prompted {
+			rec.Prompted = true
+			changed = true
+		}
+		state := contract.CoordinatorAssignmentDispatching
+		if worker.SessionID != "" && recorded {
+			state = contract.CoordinatorAssignmentRunning
+		}
+		if a.State != state {
+			a.State = state
+			changed = true
+		}
+		if a.IntakeID != "" {
+			a.IntakeID = ""
+			changed = true
+		}
+		if a.Failure != "" || a.Reason != "" {
+			a.Failure, a.Reason = "", ""
+			changed = true
+		}
+		if s.coordinatorPeerAdvanceResult(rec, worker) {
+			changed = true
+		}
+		return changed
+	}
+	// An unconfirmed assignment is intake: pending while the submission exists, and
+	// its outcome once it does not.
+	if pending, ok := s.fleet.ws.PendingByID(localAssignment); ok {
+		changed := false
+		if !pending.ExpiresAt.IsZero() && !now.Before(pending.ExpiresAt) {
+			a.State = contract.CoordinatorAssignmentExpired
+			a.Failure = ""
+			a.Reason = "the submission lapsed before anyone confirmed it"
+			a.IntakeID = ""
+			return true
+		}
+		if a.State != contract.CoordinatorAssignmentPending {
+			a.State = contract.CoordinatorAssignmentPending
+			changed = true
+		}
+		if a.IntakeID != pending.ID {
+			a.IntakeID = pending.ID
+			changed = true
+		}
+		if a.Failure != "" || a.Reason != "" {
+			a.Failure, a.Reason = "", ""
+			changed = true
+		}
+		if !rec.IntakeExpiresAt.Equal(pending.ExpiresAt) {
+			rec.IntakeExpiresAt = pending.ExpiresAt
+			changed = true
+		}
+		return changed
+	}
+	if a.State == contract.CoordinatorAssignmentPending || a.IntakeID != "" {
+		// The submission is gone and no worker carries this identity: it was
+		// withdrawn or denied before its deadline, or it lapsed.
+		changed := false
+		if rec.IntakeExpiresAt.IsZero() || now.Before(rec.IntakeExpiresAt) {
+			changed = a.State != contract.CoordinatorAssignmentFailed || a.Failure != contract.CoordinatorFailureWithdrawn
+			a.State = contract.CoordinatorAssignmentFailed
+			a.Failure = contract.CoordinatorFailureWithdrawn
+			a.Reason = "the submission was withdrawn or denied before it was confirmed"
+		} else {
+			changed = a.State != contract.CoordinatorAssignmentExpired || a.Failure != ""
+			a.State = contract.CoordinatorAssignmentExpired
+			a.Failure = ""
+			a.Reason = "the submission lapsed before anyone confirmed it"
+		}
+		if a.IntakeID != "" {
+			a.IntakeID = ""
+			changed = true
+		}
+		return changed
+	}
+	return false
+}
+
+// coordinatorPeerAdvanceResult records the newest observed result of one worker or
+// linked thread.
+func (s *Server) coordinatorPeerAdvanceResult(rec *coordinatorPeerReceiptRecord, agent Agent) bool {
+	digest := coordinatorResultDigest(agent)
+	if digest == rec.ObservedDigest {
+		return false
+	}
+	rec.ObservedDigest = digest
+	rec.Receipt.ResultRevision++
+	return true
+}
+
+// coordinatorPeerDeliveryRecorded reports whether one owned assignment's
+// instruction was handed to its worker, by the durable claim the spawn path
+// wrote before the prompt went out.
+func (s *Server) coordinatorPeerDeliveryRecorded(localAssignment, projectID string) bool {
+	if s.fleet == nil || s.fleet.ws == nil {
+		return false
+	}
+	root, ok := s.fleet.ws.ProjectRootByID(projectID)
+	if !ok {
+		return false
+	}
+	claim, ok := s.fleet.ws.SpawnClaim(spawnRequestScope(OriginCoordinator, root), localAssignment)
+	return ok && claim.Prompted
+}
+
+// coordinatorPeerReceipt answers one detail read: the receipt this daemon holds
+// for one assignment the presented grant's origin owns.
+//
+// The credential is authenticated exactly as a submission's is, and the receipt
+// must be inside the grant's project. Revoking the grant therefore makes the
+// receipts behind it unreadable to the origin that could read them a moment
+// before, with no invalidation to remember.
+func (s *Server) coordinatorPeerReceipt(taskID, assignmentID, token string) (contract.CoordinatorPeerReceipt, error) {
+	svc, err := s.coordinatorPeerAvailable()
+	if err != nil {
+		return contract.CoordinatorPeerReceipt{}, err
+	}
+	grant, err := svc.store.Grant(token)
+	if err != nil {
+		return contract.CoordinatorPeerReceipt{}, err
+	}
+	if host := s.instanceIdentity(); host == "" || grant.Host != host {
+		return contract.CoordinatorPeerReceipt{}, errCoordinatorPeerWrongHost
+	}
+	rec, held, err := svc.store.Receipt(grant.Origin, taskID, assignmentID)
+	if err != nil {
+		return contract.CoordinatorPeerReceipt{}, err
+	}
+	if !held || rec.Receipt.ProjectID != grant.ProjectID {
+		return contract.CoordinatorPeerReceipt{}, ErrCoordinatorNotFound
+	}
+	observed, oerr := s.coordinatorPeerRefresh(rec)
+	if oerr != nil {
+		return contract.CoordinatorPeerReceipt{}, oerr
+	}
+	return observed.Receipt, nil
+}
+
+// coordinatorPeerStop settles one owned assignment and answers the receipt that
+// settlement left.
+func (s *Server) coordinatorPeerStop(ctx context.Context, taskID, assignmentID, token, reason string) (contract.CoordinatorPeerReceipt, error) {
+	svc, err := s.coordinatorPeerAvailable()
+	if err != nil {
+		return contract.CoordinatorPeerReceipt{}, err
+	}
+	grant, err := svc.store.Grant(token)
+	if err != nil {
+		return contract.CoordinatorPeerReceipt{}, err
+	}
+	if host := s.instanceIdentity(); host == "" || grant.Host != host {
+		return contract.CoordinatorPeerReceipt{}, errCoordinatorPeerWrongHost
+	}
+	rec, held, err := svc.store.Receipt(grant.Origin, taskID, assignmentID)
+	if err != nil {
+		return contract.CoordinatorPeerReceipt{}, err
+	}
+	if !held || rec.Receipt.ProjectID != grant.ProjectID {
+		return contract.CoordinatorPeerReceipt{}, ErrCoordinatorNotFound
+	}
+	key, err := coordinatorPeerKey(rec.Receipt.Origin, rec.Receipt.TaskID, rec.Receipt.AssignmentID)
+	if err != nil {
+		return contract.CoordinatorPeerReceipt{}, err
+	}
+	release := svc.lock(key)
+	defer release()
+	rec, held, err = svc.store.Receipt(grant.Origin, taskID, assignmentID)
+	if err != nil {
+		return contract.CoordinatorPeerReceipt{}, err
+	}
+	if !held {
+		return contract.CoordinatorPeerReceipt{}, ErrCoordinatorNotFound
+	}
+	settled, serr := s.coordinatorPeerSettle(ctx, rec, reason)
+	if serr != nil {
+		return contract.CoordinatorPeerReceipt{}, serr
+	}
+	return settled.Receipt, nil
+}
+
+// coordinatorPeerSettle settles one owned assignment's own work. The caller holds
+// the assignment's lock.
+//
+// A linked thread is not touched: the assignment did not start it, and a linked
+// thread's own Stop is its own. A settled outcome keeps the failure it already
+// has. A submission this assignment stored is withdrawn rather than left for a
+// person to confirm into work nobody wants, and a worker it created is cancelled
+// — unless its work already left the workspace, which is reported as delivered
+// rather than as cancelled.
+func (s *Server) coordinatorPeerSettle(ctx context.Context, rec coordinatorPeerReceiptRecord, reason string) (coordinatorPeerReceiptRecord, error) {
+	svc, err := s.coordinatorPeerAvailable()
+	if err != nil {
+		return rec, err
+	}
+	a := &rec.Receipt
+	if a.Relationship == contract.CoordinatorAssignmentThread {
+		return s.coordinatorPeerRefresh(rec)
+	}
+	if a.State == contract.CoordinatorAssignmentFailed || a.State == contract.CoordinatorAssignmentExpired ||
+		a.State == contract.CoordinatorAssignmentStopped {
+		return rec, nil
+	}
+	localTask, localAssignment := coordinatorPeerLocalIDs(a.Origin, a.TaskID, a.AssignmentID)
+	settle := func(note string) (coordinatorPeerReceiptRecord, error) {
+		if extra := strings.TrimSpace(reason); extra != "" {
+			note += " (" + extra + ")"
+		}
+		return svc.store.UpdateReceipt(a.Origin, a.TaskID, a.AssignmentID, func(r *coordinatorPeerReceiptRecord) bool {
+			if r.Receipt.State == contract.CoordinatorAssignmentStopped && r.Receipt.Reason == note {
+				return false
+			}
+			r.Receipt.State = contract.CoordinatorAssignmentStopped
+			r.Receipt.Failure = ""
+			r.Receipt.IntakeID = ""
+			r.Receipt.Reason = note
+			return true
+		})
+	}
+	if pending, ok := s.fleet.ws.PendingByID(localAssignment); ok &&
+		pending.TaskID == localTask && pending.AssignmentID == localAssignment {
+		if err := s.fleet.ws.DeletePending(pending.ID); err != nil {
+			return rec, ErrCoordinatorUnavailable
+		}
+		s.fleet.auditf(AuditEvent{Event: AuditPendingDenied, OwnerID: DefaultOwnerID,
+			AgentID: pending.AssignmentID, ClientID: pending.ClientID, RepoID: pending.RepoID,
+			Origin: pending.Origin})
+		return settle(coordinatorStopReasonWithdrawn)
+	}
+	if worker, ok := s.coordinatorWorkerFor(localTask, localAssignment); ok {
+		if coordinatorWorkerDelivered(worker) {
+			return settle(coordinatorStopReasonDelivered)
+		}
+		if cerr := s.coordinatorCancelWorker(ctx, worker); cerr != nil {
+			// The cancellation could not be confirmed, so the receipt keeps what it
+			// said: a stopped assignment whose worker may still be running would be a
+			// claim nothing supports.
+			return rec, ErrCoordinatorUnavailable
+		}
+		return settle(coordinatorStopReasonWorker)
+	}
+	return settle(coordinatorStopReasonUnstarted)
+}
+
+// The origin side of the peer path: one assignment whose work runs on another
+// daemon.
+//
+// The origin keeps the ledger. The destination keeps the receipt, the policy, the
+// runtime and the approvals, and the origin reads that receipt rather than
+// inventing a state: an assignment on another host stands where that host says it
+// stands. A destination that cannot be reached leaves the assignment dispatching,
+// which is the durable state task 4's reconciliation resumes from — never a
+// second worker started somewhere else.
+
+// coordinatorAssignmentRemote reports whether one assignment's work runs on
+// another daemon. An assignment that names none, or names this one, is local.
+func (s *Server) coordinatorAssignmentRemote(a contract.CoordinatorAssignment) bool {
+	host := strings.TrimSpace(a.Host)
+	return host != "" && host != s.instanceIdentity()
+}
+
+// coordinatorPeerCredential is the credential this daemon holds for one
+// destination and project.
+func (s *Server) coordinatorPeerCredential(host, projectID string) (string, bool) {
+	if s == nil || s.coordinatorPeers == nil || s.coordinatorPeers.store == nil {
+		return "", false
+	}
+	rec, held := s.coordinatorPeers.store.Credential(host, projectID)
+	return rec.Token, held
+}
+
+// coordinatorSubmitRemote submits one assignment to the daemon that owns its
+// project, and records what that daemon answered.
+//
+// A definite refusal is this assignment's failure. A call that could not be
+// answered is not: the destination may have accepted it, and the answer may be
+// lost, so the assignment stays dispatching for the same key to reconcile.
+func (s *Server) coordinatorSubmitRemote(ctx context.Context, task contract.CoordinatorTask, rec coordinatorAssignmentRecord) (coordinatorAssignmentRecord, error) {
+	svc, err := s.coordinatorAvailable()
+	if err != nil {
+		return rec, err
+	}
+	fail := func(code, reason string) (coordinatorAssignmentRecord, error) {
+		return svc.store.UpdateAssignment(task.ID, rec.Assignment.ID, func(r *coordinatorAssignmentRecord) bool {
+			r.Assignment.State = contract.CoordinatorAssignmentFailed
+			r.Assignment.Failure = code
+			r.Assignment.Reason = reason
+			r.Assignment.IntakeID = ""
+			return true
+		})
+	}
+	host := strings.TrimSpace(rec.Assignment.Host)
+	endpoint, unreachable := s.coordinatorPeerEndpointFor(ctx, host)
+	if unreachable != "" {
+		return fail(contract.CoordinatorFailureUnavailable, unreachable)
+	}
+	token, held := s.coordinatorPeerCredential(host, rec.Assignment.ProjectID)
+	if !held {
+		return fail(contract.CoordinatorFailureUnauthorized, "this host holds no credential for that destination and project")
+	}
+	req := contract.CoordinatorPeerAssignment{
+		Origin:       s.instanceIdentity(),
+		Host:         host,
+		TaskID:       task.ID,
+		AssignmentID: rec.Assignment.ID,
+		ProjectID:    rec.Assignment.ProjectID,
+		Instruction:  rec.Assignment.Instruction,
+		Relationship: rec.Assignment.Relationship,
+		Steer:        rec.Steer,
+	}
+	if rec.Assignment.Thread != nil {
+		req.ThreadID = rec.Assignment.Thread.ID
+	}
+	var receipt contract.CoordinatorPeerReceipt
+	status, refusal, err := s.coordinatorPeerCall(ctx, endpoint, http.MethodPost, coordinatorPeerAssignmentsPath, token, req, &receipt)
+	switch {
+	case err != nil:
+		slog.Default().Warn("webbridge: coordinator peer submit not answered", "task", task.ID,
+			"assignment", rec.Assignment.ID, "host", endpoint.Host, "err", err)
+		return rec, nil
+	case status == http.StatusOK:
+		if receipt.Host != "" && receipt.Host != host {
+			return fail(contract.CoordinatorFailureUnavailable, "the host answered for another daemon")
+		}
+		return s.coordinatorApplyPeerReceipt(task.ID, rec, receipt)
+	case status == http.StatusForbidden:
+		return fail(contract.CoordinatorFailureUnauthorized, "the destination did not admit this assignment: "+refusal)
+	case status == http.StatusConflict:
+		return fail(contract.CoordinatorFailureUnavailable,
+			"the destination already holds different work under this assignment's identity")
+	}
+	return fail(contract.CoordinatorFailureUnavailable, "the destination refused the assignment: "+
+		firstNonEmpty(refusal, fmt.Sprintf("status %d", status)))
+}
+
+// coordinatorObserveRemote reads one remote assignment's receipt and records it.
+//
+// An observation never starts anything, and an answer it cannot get leaves the
+// record as it stands: the last receipt a destination confirmed is the evidence
+// there is.
+func (s *Server) coordinatorObserveRemote(ctx context.Context, task contract.CoordinatorTask, rec coordinatorAssignmentRecord) (coordinatorAssignmentRecord, error) {
+	host := strings.TrimSpace(rec.Assignment.Host)
+	endpoint, unreachable := s.coordinatorPeerEndpointFor(ctx, host)
+	if unreachable != "" {
+		return rec, nil
+	}
+	token, held := s.coordinatorPeerCredential(host, rec.Assignment.ProjectID)
+	if !held {
+		return rec, nil
+	}
+	var receipt contract.CoordinatorPeerReceipt
+	status, _, err := s.coordinatorPeerCall(ctx, endpoint, http.MethodGet,
+		coordinatorPeerAssignmentsPath+"/"+url.PathEscape(task.ID)+"/"+url.PathEscape(rec.Assignment.ID),
+		token, nil, &receipt)
+	if err != nil || status != http.StatusOK {
+		return rec, nil
+	}
+	return s.coordinatorApplyPeerReceipt(task.ID, rec, receipt)
+}
+
+// coordinatorStopRemote asks the destination to settle one assignment, and answers
+// whether its fate is unconfirmed.
+//
+// A destination that cannot be asked, or that cannot confirm its worker was
+// cancelled, leaves the task stopping: a stopped task whose worker may still be
+// running would be a claim nothing supports.
+func (s *Server) coordinatorStopRemote(ctx context.Context, rec coordinatorAssignmentRecord) (unconfirmed bool) {
+	host := strings.TrimSpace(rec.Assignment.Host)
+	endpoint, unreachable := s.coordinatorPeerEndpointFor(ctx, host)
+	if unreachable != "" {
+		return true
+	}
+	token, held := s.coordinatorPeerCredential(host, rec.Assignment.ProjectID)
+	if !held {
+		return true
+	}
+	var receipt contract.CoordinatorPeerReceipt
+	body := contract.CoordinatorPeerStop{Reason: "the task stopped"}
+	status, _, err := s.coordinatorPeerCall(ctx, endpoint, http.MethodPost,
+		coordinatorPeerAssignmentsPath+"/"+url.PathEscape(rec.Assignment.TaskID)+"/"+url.PathEscape(rec.Assignment.ID)+"/stop",
+		token, body, &receipt)
+	if err != nil || status != http.StatusOK {
+		return true
+	}
+	if _, aerr := s.coordinatorApplyPeerReceipt(rec.Assignment.TaskID, rec, receipt); aerr != nil {
+		return true
+	}
+	// A linked thread keeps running under its own Stop, which is a settled answer
+	// rather than an unconfirmed one.
+	return receipt.State != contract.CoordinatorAssignmentStopped &&
+		receipt.State != contract.CoordinatorAssignmentLinked
+}
+
+// coordinatorApplyPeerReceipt writes one destination's receipt onto the origin's
+// assignment record: one assignment, one outcome, whichever daemon owns it.
+func (s *Server) coordinatorApplyPeerReceipt(taskID string, rec coordinatorAssignmentRecord, receipt contract.CoordinatorPeerReceipt) (coordinatorAssignmentRecord, error) {
+	svc, err := s.coordinatorAvailable()
+	if err != nil {
+		return rec, err
+	}
+	return svc.store.UpdateAssignment(taskID, rec.Assignment.ID, func(r *coordinatorAssignmentRecord) bool {
+		a := &r.Assignment
+		changed := false
+		if receipt.Host != "" && a.Host != receipt.Host {
+			a.Host = receipt.Host
+			changed = true
+		}
+		if a.State != receipt.State {
+			a.State = receipt.State
+			changed = true
+		}
+		if a.IntakeID != receipt.IntakeID {
+			a.IntakeID = receipt.IntakeID
+			changed = true
+		}
+		if a.Failure != receipt.Failure {
+			a.Failure = receipt.Failure
+			changed = true
+		}
+		if a.Reason != receipt.Reason {
+			a.Reason = receipt.Reason
+			changed = true
+		}
+		if receipt.ResultRevision > a.ResultRevision {
+			a.ResultRevision = receipt.ResultRevision
+			changed = true
+		}
+		if receipt.Worker != nil && (a.Worker == nil || *a.Worker != *receipt.Worker) {
+			a.Worker = receipt.Worker
+			changed = true
+		}
+		if receipt.ProjectName != "" && a.ProjectName != receipt.ProjectName {
+			a.ProjectName = receipt.ProjectName
+			changed = true
+		}
+		return changed
+	})
 }

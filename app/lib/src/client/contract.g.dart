@@ -1854,6 +1854,44 @@ enum CoordinatorTaskStatus {
   }
 }
 
+/// CoordinatorScopeEntry is one project a task's scope names, together with the
+/// daemon instance that owns it: the qualified form of a scope.
+///
+/// An entry that names no host is the daemon serving the request — the legacy
+/// reading of a scope — and never "every enrolled host". A remote destination is
+/// therefore always named explicitly, and a task whose scope is empty stays
+/// host-local: it expands to the projects the serving daemon registered, and to
+/// nothing else.
+class CoordinatorScopeEntry {
+  const CoordinatorScopeEntry({
+    this.host,
+    required this.projectID,
+  });
+
+  /// Host is the owning daemon's instance identity (DaemonInfo.InstanceID).
+  /// Empty means the daemon serving the request.
+  final String? host;
+  /// ProjectID is the opaque project ID that daemon minted. A path is never a
+  /// project identity: two daemons can hold the same path.
+  final String projectID;
+
+  factory CoordinatorScopeEntry.fromJson(Map<String, dynamic> json) {
+    return CoordinatorScopeEntry(
+      host: json['host'] as String?,
+      projectID: json['projectId'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (host != null) {
+      json['host'] = host;
+    }
+    json['projectId'] = projectID;
+    return json;
+  }
+}
+
 /// CoordinatorTask is one host-local coordinated task: a durable task ID, the
 /// coordinator conversation's session, an optional source thread, a title, a
 /// status and a revision.
@@ -1866,6 +1904,7 @@ class CoordinatorTask {
     required this.revision,
     this.source,
     required this.projects,
+    this.scope,
     this.host,
     required this.createdAt,
     required this.updatedAt,
@@ -1884,6 +1923,11 @@ class CoordinatorTask {
   /// the host-local scope: every project registered on the serving daemon,
   /// checked per read.
   final List<String> projects;
+  /// Scope is the explicit, qualified scope: one entry per project together
+  /// with the daemon that owns it. It is what a task that delegates to another
+  /// host says; a task that states none keeps the host-local reading of
+  /// Projects, and an empty scope never expands to an enrolled remote host.
+  final List<CoordinatorScopeEntry>? scope;
   /// Host is the serving daemon's identity (its socket path), so a client can
   /// tell this task apart from one with the same ID on another host.
   final String? host;
@@ -1915,6 +1959,10 @@ class CoordinatorTask {
         json['projects'],
         (value) => value as String,
       ),
+      scope: _listOrNull(
+        json['scope'],
+        (value) => _object(value, CoordinatorScopeEntry.fromJson),
+      ),
       host: json['host'] as String?,
       createdAt: json['createdAt'] as String,
       updatedAt: json['updatedAt'] as String,
@@ -1935,6 +1983,11 @@ class CoordinatorTask {
       json['source'] = source!.toJson();
     }
     json['projects'] = projects;
+    if (scope != null) {
+      json['scope'] = [
+        for (final value in scope!) value.toJson(),
+      ];
+    }
     if (host != null) {
       json['host'] = host;
     }
@@ -1985,12 +2038,17 @@ class CoordinatorCreateRequest {
     this.title,
     this.source,
     this.projects,
+    this.scope,
   });
 
   final String requestID;
   final String? title;
   final CoordinatorThreadRef? source;
   final List<String>? projects;
+  /// Scope is the qualified scope: the projects this task may act on, each with
+  /// the daemon instance that owns it. A destination on another host is named
+  /// here explicitly; naming none is the host-local scope and stays one.
+  final List<CoordinatorScopeEntry>? scope;
 
   factory CoordinatorCreateRequest.fromJson(Map<String, dynamic> json) {
     return CoordinatorCreateRequest(
@@ -2003,6 +2061,10 @@ class CoordinatorCreateRequest {
       projects: _listOrNull(
         json['projects'],
         (value) => value as String,
+      ),
+      scope: _listOrNull(
+        json['scope'],
+        (value) => _object(value, CoordinatorScopeEntry.fromJson),
       ),
     );
   }
@@ -2018,6 +2080,11 @@ class CoordinatorCreateRequest {
     }
     if (projects != null) {
       json['projects'] = projects!;
+    }
+    if (scope != null) {
+      json['scope'] = [
+        for (final value in scope!) value.toJson(),
+      ];
     }
     return json;
   }
@@ -2146,6 +2213,7 @@ class CoordinatorAssignment {
   const CoordinatorAssignment({
     required this.id,
     required this.taskID,
+    this.host,
     required this.projectID,
     this.projectName,
     this.instruction,
@@ -2164,6 +2232,11 @@ class CoordinatorAssignment {
 
   final String id;
   final String taskID;
+  /// Host is the instance identity of the daemon that owns the target project:
+  /// where this assignment's work runs. It is empty when that daemon is the one
+  /// serving the read — the host-local case — and names another instance when
+  /// the assignment was submitted there over the peer interface.
+  final String? host;
   /// ProjectID is the target project's canonical daemon ID, never a display
   /// name or a path.
   final String projectID;
@@ -2215,6 +2288,7 @@ class CoordinatorAssignment {
     return CoordinatorAssignment(
       id: json['id'] as String,
       taskID: json['taskId'] as String,
+      host: json['host'] as String?,
       projectID: json['projectId'] as String,
       projectName: json['projectName'] as String?,
       instruction: json['instruction'] as String?,
@@ -2242,6 +2316,9 @@ class CoordinatorAssignment {
     final json = <String, dynamic>{};
     json['id'] = id;
     json['taskId'] = taskID;
+    if (host != null) {
+      json['host'] = host;
+    }
     json['projectId'] = projectID;
     if (projectName != null) {
       json['projectName'] = projectName;
@@ -2278,12 +2355,18 @@ class CoordinatorAssignment {
 /// link instead of starting a worker.
 class CoordinatorAssignTarget {
   const CoordinatorAssignTarget({
+    this.host,
     required this.projectID,
     this.instruction,
     this.threadID,
     this.steer,
   });
 
+  /// Host is the instance identity of the daemon that owns the project. Empty
+  /// means the daemon serving the request — the legacy reading — and never
+  /// "every joined host": a target on another daemon names it explicitly, and
+  /// that daemon makes its own decision about the assignment.
+  final String? host;
   /// ProjectID is the project's canonical daemon ID.
   final String projectID;
   final String? instruction;
@@ -2297,6 +2380,7 @@ class CoordinatorAssignTarget {
 
   factory CoordinatorAssignTarget.fromJson(Map<String, dynamic> json) {
     return CoordinatorAssignTarget(
+      host: json['host'] as String?,
       projectID: json['projectId'] as String,
       instruction: json['instruction'] as String?,
       threadID: json['threadId'] as String?,
@@ -2306,6 +2390,9 @@ class CoordinatorAssignTarget {
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
+    if (host != null) {
+      json['host'] = host;
+    }
     json['projectId'] = projectID;
     if (instruction != null) {
       json['instruction'] = instruction;
@@ -3135,6 +3222,593 @@ class CoordinatorAttention {
     json['allClear'] = allClear;
     json['partial'] = partial;
     json['observedAt'] = observedAt;
+    return json;
+  }
+}
+
+/// CoordinatorPeerAssignment is one origin daemon's request that a destination
+/// daemon own exactly one assignment. It is keyed by (Origin, TaskID,
+/// AssignmentID): the same key with the same payload is one assignment however
+/// many times it is sent, and the same key with different content is a conflict.
+///
+/// Origin is a claim, not a grant. The destination authenticates the request by
+/// the grant its own owner issued for that origin and project; a body that names
+/// an origin the grant does not cover is refused, whatever it says.
+class CoordinatorPeerAssignment {
+  const CoordinatorPeerAssignment({
+    required this.origin,
+    required this.host,
+    required this.taskID,
+    required this.assignmentID,
+    required this.projectID,
+    this.instruction,
+    required this.relationship,
+    this.threadID,
+    this.steer,
+    this.rawEnums = const {},
+  });
+
+  /// Origin is the origin daemon's instance identity.
+  final String origin;
+  /// Host is the destination daemon's instance identity, as the origin believes
+  /// it. A destination that is not that instance refuses the request rather
+  /// than taking work meant for another daemon.
+  final String host;
+  /// TaskID and AssignmentID are the origin's own identities for the task and
+  /// the assignment. Two origins may reuse both: the receipt is keyed by the
+  /// origin as well.
+  final String taskID;
+  final String assignmentID;
+  /// ProjectID is the target project's ID on the destination daemon.
+  final String projectID;
+  final String? instruction;
+  /// Relationship is what the assignment asks for: a worker the destination
+  /// starts, or an existing thread it links instead. The three authorities a
+  /// grant can carry — create a worker, link a thread, direct a thread — are
+  /// checked separately, and the destination's own approval decision is what
+  /// decides whether a worker starts now or waits for its operator.
+  final CoordinatorAssignmentRelationship relationship;
+  /// ThreadID is the existing thread a linked assignment names; it must belong
+  /// to the named project on this daemon.
+  final String? threadID;
+  /// Steer asks that a linked thread be given the instruction. It is admitted
+  /// only when the grant carries the steering authority; without it the
+  /// request is refused rather than observed.
+  final bool? steer;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory CoordinatorPeerAssignment.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final relationshipWire = json['relationship'] as String;
+    final relationship = CoordinatorAssignmentRelationship.fromWire(relationshipWire);
+    if (relationship == CoordinatorAssignmentRelationship.unknown) {
+      rawEnums['relationship'] = relationshipWire;
+    }
+    return CoordinatorPeerAssignment(
+      origin: json['origin'] as String,
+      host: json['host'] as String,
+      taskID: json['taskId'] as String,
+      assignmentID: json['assignmentId'] as String,
+      projectID: json['projectId'] as String,
+      instruction: json['instruction'] as String?,
+      relationship: relationship,
+      threadID: json['threadId'] as String?,
+      steer: json['steer'] as bool?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['origin'] = origin;
+    json['host'] = host;
+    json['taskId'] = taskID;
+    json['assignmentId'] = assignmentID;
+    json['projectId'] = projectID;
+    if (instruction != null) {
+      json['instruction'] = instruction;
+    }
+    json['relationship'] = rawEnums['relationship'] ?? relationship.wire;
+    if (threadID != null) {
+      json['threadId'] = threadID;
+    }
+    if (steer != null) {
+      json['steer'] = steer;
+    }
+    return json;
+  }
+}
+
+/// CoordinatorPeerReceipt is the destination daemon's durable answer for one
+/// owned assignment: what it decided, what that became, and where it stands.
+///
+/// The receipt is written before the assignment has any side effect, so a
+/// repeated request answers with the receipt the first one wrote — the same
+/// status and the same worker — instead of starting a second one. It carries the
+/// origin's own identities back, so an origin resolves the answer to the
+/// assignment it owns.
+class CoordinatorPeerReceipt {
+  const CoordinatorPeerReceipt({
+    required this.origin,
+    required this.host,
+    required this.taskID,
+    required this.assignmentID,
+    required this.projectID,
+    this.projectName,
+    required this.relationship,
+    required this.state,
+    this.intakeID,
+    this.worker,
+    this.thread,
+    this.resultRevision,
+    this.failure,
+    this.reason,
+    required this.createdAt,
+    required this.updatedAt,
+    this.rawEnums = const {},
+  });
+
+  /// Origin and Host are the two instances the receipt binds: the origin the
+  /// grant was issued to, and the destination that answered.
+  final String origin;
+  final String host;
+  /// TaskID and AssignmentID are the origin's identities, echoed so a receipt
+  /// is resolvable without a second request.
+  final String taskID;
+  final String assignmentID;
+  final String projectID;
+  /// ProjectName is the destination's display name for the project.
+  final String? projectName;
+  final CoordinatorAssignmentRelationship relationship;
+  final CoordinatorAssignmentState state;
+  /// IntakeID is the destination's own pending submission an unconfirmed
+  /// assignment awaits. It names a decision the destination's operator makes;
+  /// the origin cannot confirm it.
+  final String? intakeID;
+  /// Worker is the agent and session the destination started, once one exists.
+  final CoordinatorWorkerRef? worker;
+  /// Thread is the existing thread a link observes.
+  final CoordinatorThreadRef? thread;
+  /// ResultRevision advances when the destination observes a different result.
+  final int? resultRevision;
+  /// Failure is the machine-readable reason when the state is failed.
+  final String? failure;
+  /// Reason explains a failed, expired or stopped receipt in words meant for a
+  /// person.
+  final String? reason;
+  final String createdAt;
+  final String updatedAt;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory CoordinatorPeerReceipt.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final relationshipWire = json['relationship'] as String;
+    final relationship = CoordinatorAssignmentRelationship.fromWire(relationshipWire);
+    if (relationship == CoordinatorAssignmentRelationship.unknown) {
+      rawEnums['relationship'] = relationshipWire;
+    }
+    final stateWire = json['state'] as String;
+    final state = CoordinatorAssignmentState.fromWire(stateWire);
+    if (state == CoordinatorAssignmentState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    return CoordinatorPeerReceipt(
+      origin: json['origin'] as String,
+      host: json['host'] as String,
+      taskID: json['taskId'] as String,
+      assignmentID: json['assignmentId'] as String,
+      projectID: json['projectId'] as String,
+      projectName: json['projectName'] as String?,
+      relationship: relationship,
+      state: state,
+      intakeID: json['intakeId'] as String?,
+      worker: _objectOrNull(
+        json['worker'],
+        CoordinatorWorkerRef.fromJson,
+      ),
+      thread: _objectOrNull(
+        json['thread'],
+        CoordinatorThreadRef.fromJson,
+      ),
+      resultRevision: (json['resultRevision'] as num?)?.toInt(),
+      failure: json['failure'] as String?,
+      reason: json['reason'] as String?,
+      createdAt: json['createdAt'] as String,
+      updatedAt: json['updatedAt'] as String,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['origin'] = origin;
+    json['host'] = host;
+    json['taskId'] = taskID;
+    json['assignmentId'] = assignmentID;
+    json['projectId'] = projectID;
+    if (projectName != null) {
+      json['projectName'] = projectName;
+    }
+    json['relationship'] = rawEnums['relationship'] ?? relationship.wire;
+    json['state'] = rawEnums['state'] ?? state.wire;
+    if (intakeID != null) {
+      json['intakeId'] = intakeID;
+    }
+    if (worker != null) {
+      json['worker'] = worker!.toJson();
+    }
+    if (thread != null) {
+      json['thread'] = thread!.toJson();
+    }
+    if (resultRevision != null) {
+      json['resultRevision'] = resultRevision;
+    }
+    if (failure != null) {
+      json['failure'] = failure;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    json['createdAt'] = createdAt;
+    json['updatedAt'] = updatedAt;
+    return json;
+  }
+}
+
+/// CoordinatorPeerStop is POST .../stop's body: the origin asks the destination
+/// to settle one assignment it owns.
+///
+/// The destination decides what that means. A worker it created for this
+/// assignment is cancelled; a submission this assignment stored is withdrawn; a
+/// linked thread keeps its own Stop, because the assignment did not start it.
+class CoordinatorPeerStop {
+  const CoordinatorPeerStop({
+    this.reason,
+  });
+
+  /// Reason is display text the destination keeps on the receipt.
+  final String? reason;
+
+  factory CoordinatorPeerStop.fromJson(Map<String, dynamic> json) {
+    return CoordinatorPeerStop(
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
+/// CoordinatorPeerGrant is one destination-issued grant: the authority an origin
+/// daemon holds over one project on the destination.
+///
+/// The grant is bound to one origin instance and one project, is issued by the
+/// destination's owner over the owner-managed enrollment path, and is stored
+/// privately. Its capabilities are separate on purpose: creating a worker, linking
+/// an existing thread and directing a thread are three authorities, and a grant
+/// that carries one does not carry another.
+class CoordinatorPeerGrant {
+  const CoordinatorPeerGrant({
+    required this.id,
+    required this.host,
+    required this.origin,
+    required this.projectID,
+    this.createWorker,
+    this.linkThread,
+    this.steerThread,
+    required this.approvalAuthority,
+    this.tokenHash,
+    required this.createdAt,
+    this.revoked,
+    this.rawEnums = const {},
+  });
+
+  final String id;
+  /// Host is the issuing daemon's instance identity; Origin is the instance the
+  /// grant is bound to.
+  final String host;
+  final String origin;
+  /// ProjectID is the one project this grant covers.
+  final String projectID;
+  /// CreateWorker admits a worker the destination starts.
+  final bool? createWorker;
+  /// LinkThread admits linking an existing thread for observation.
+  final bool? linkThread;
+  /// SteerThread admits giving a linked thread the assignment's instruction.
+  final bool? steerThread;
+  /// ApprovalAuthority is whether the destination starts an authorised worker
+  /// at once ("standing") or stores it for its own operator ("user_directed",
+  /// "none"). It is the destination's decision, not the origin's.
+  final ApprovalAuthority approvalAuthority;
+  /// TokenHash is the SHA-256 of the credential; the credential itself is
+  /// shown once, when the grant is issued.
+  final String? tokenHash;
+  final String createdAt;
+  /// Revoked is set once the destination's owner revokes the grant: no new
+  /// dispatch and no detail read is admitted for it afterwards.
+  final bool? revoked;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory CoordinatorPeerGrant.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final approvalAuthorityWire = json['approvalAuthority'] as String;
+    final approvalAuthority = ApprovalAuthority.fromWire(approvalAuthorityWire);
+    if (approvalAuthority == ApprovalAuthority.unknown) {
+      rawEnums['approvalAuthority'] = approvalAuthorityWire;
+    }
+    return CoordinatorPeerGrant(
+      id: json['id'] as String,
+      host: json['host'] as String,
+      origin: json['origin'] as String,
+      projectID: json['projectId'] as String,
+      createWorker: json['createWorker'] as bool?,
+      linkThread: json['linkThread'] as bool?,
+      steerThread: json['steerThread'] as bool?,
+      approvalAuthority: approvalAuthority,
+      tokenHash: json['tokenHash'] as String?,
+      createdAt: json['createdAt'] as String,
+      revoked: json['revoked'] as bool?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['host'] = host;
+    json['origin'] = origin;
+    json['projectId'] = projectID;
+    if (createWorker != null) {
+      json['createWorker'] = createWorker;
+    }
+    if (linkThread != null) {
+      json['linkThread'] = linkThread;
+    }
+    if (steerThread != null) {
+      json['steerThread'] = steerThread;
+    }
+    json['approvalAuthority'] = rawEnums['approvalAuthority'] ?? approvalAuthority.wire;
+    if (tokenHash != null) {
+      json['tokenHash'] = tokenHash;
+    }
+    json['createdAt'] = createdAt;
+    if (revoked != null) {
+      json['revoked'] = revoked;
+    }
+    return json;
+  }
+}
+
+/// CoordinatorPeerGrantRequest is POST /api/coordinator/peers/grants's body: the
+/// authority the destination's owner issues to one origin over one project.
+class CoordinatorPeerGrantRequest {
+  const CoordinatorPeerGrantRequest({
+    required this.origin,
+    required this.projectID,
+    this.createWorker,
+    this.linkThread,
+    this.steerThread,
+    required this.approvalAuthority,
+    this.rawEnums = const {},
+  });
+
+  final String origin;
+  final String projectID;
+  final bool? createWorker;
+  final bool? linkThread;
+  final bool? steerThread;
+  final ApprovalAuthority approvalAuthority;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory CoordinatorPeerGrantRequest.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final approvalAuthorityWire = json['approvalAuthority'] as String;
+    final approvalAuthority = ApprovalAuthority.fromWire(approvalAuthorityWire);
+    if (approvalAuthority == ApprovalAuthority.unknown) {
+      rawEnums['approvalAuthority'] = approvalAuthorityWire;
+    }
+    return CoordinatorPeerGrantRequest(
+      origin: json['origin'] as String,
+      projectID: json['projectId'] as String,
+      createWorker: json['createWorker'] as bool?,
+      linkThread: json['linkThread'] as bool?,
+      steerThread: json['steerThread'] as bool?,
+      approvalAuthority: approvalAuthority,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['origin'] = origin;
+    json['projectId'] = projectID;
+    if (createWorker != null) {
+      json['createWorker'] = createWorker;
+    }
+    if (linkThread != null) {
+      json['linkThread'] = linkThread;
+    }
+    if (steerThread != null) {
+      json['steerThread'] = steerThread;
+    }
+    json['approvalAuthority'] = rawEnums['approvalAuthority'] ?? approvalAuthority.wire;
+    return json;
+  }
+}
+
+/// CoordinatorPeerGrantIssued is the answer to issuing a grant: the grant and the
+/// credential, which is shown once and stored privately by the origin.
+class CoordinatorPeerGrantIssued {
+  const CoordinatorPeerGrantIssued({
+    required this.grant,
+    required this.token,
+  });
+
+  final CoordinatorPeerGrant grant;
+  final String token;
+
+  factory CoordinatorPeerGrantIssued.fromJson(Map<String, dynamic> json) {
+    return CoordinatorPeerGrantIssued(
+      grant: _object(
+        json['grant'],
+        CoordinatorPeerGrant.fromJson,
+      ),
+      token: json['token'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['grant'] = grant.toJson();
+    json['token'] = token;
+    return json;
+  }
+}
+
+/// CoordinatorPeerGrantList is GET /api/coordinator/peers/grants's answer: the
+/// grants this daemon issued, without their credentials.
+class CoordinatorPeerGrantList {
+  const CoordinatorPeerGrantList({
+    required this.grants,
+    this.capabilities,
+  });
+
+  final List<CoordinatorPeerGrant> grants;
+  /// Capabilities are the additive operations this daemon serves, so a caller
+  /// uses one only where it is listed.
+  final List<String>? capabilities;
+
+  factory CoordinatorPeerGrantList.fromJson(Map<String, dynamic> json) {
+    return CoordinatorPeerGrantList(
+      grants: _list(
+        json['grants'],
+        (value) => _object(value, CoordinatorPeerGrant.fromJson),
+      ),
+      capabilities: _listOrNull(
+        json['capabilities'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['grants'] = [
+      for (final value in grants) value.toJson(),
+    ];
+    if (capabilities != null) {
+      json['capabilities'] = capabilities!;
+    }
+    return json;
+  }
+}
+
+/// CoordinatorPeerCredential is one credential this daemon holds as an origin for
+/// a destination: the grant's identity and where it points, never the credential
+/// itself.
+class CoordinatorPeerCredential {
+  const CoordinatorPeerCredential({
+    required this.host,
+    required this.projectID,
+    required this.createdAt,
+  });
+
+  /// Host is the destination daemon's instance identity and ProjectID the
+  /// project on it the grant covers.
+  final String host;
+  final String projectID;
+  /// CreatedAt is when this origin first recorded a credential for the pair, in
+  /// words a screen can show: the grant may have been re-copied since.
+  final String createdAt;
+
+  factory CoordinatorPeerCredential.fromJson(Map<String, dynamic> json) {
+    return CoordinatorPeerCredential(
+      host: json['host'] as String,
+      projectID: json['projectId'] as String,
+      createdAt: json['createdAt'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['host'] = host;
+    json['projectId'] = projectID;
+    json['createdAt'] = createdAt;
+    return json;
+  }
+}
+
+/// CoordinatorPeerCredentialRequest is POST /api/coordinator/peers/credentials's
+/// body: the credential a destination issued to this daemon, recorded privately so
+/// a dispatch to that destination can present it.
+class CoordinatorPeerCredentialRequest {
+  const CoordinatorPeerCredentialRequest({
+    required this.host,
+    required this.projectID,
+    required this.token,
+  });
+
+  final String host;
+  final String projectID;
+  final String token;
+
+  factory CoordinatorPeerCredentialRequest.fromJson(Map<String, dynamic> json) {
+    return CoordinatorPeerCredentialRequest(
+      host: json['host'] as String,
+      projectID: json['projectId'] as String,
+      token: json['token'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['host'] = host;
+    json['projectId'] = projectID;
+    json['token'] = token;
+    return json;
+  }
+}
+
+/// CoordinatorPeerCredentialList is GET /api/coordinator/peers/credentials's
+/// answer: the credentials this daemon holds, without them.
+class CoordinatorPeerCredentialList {
+  const CoordinatorPeerCredentialList({
+    required this.credentials,
+  });
+
+  final List<CoordinatorPeerCredential> credentials;
+
+  factory CoordinatorPeerCredentialList.fromJson(Map<String, dynamic> json) {
+    return CoordinatorPeerCredentialList(
+      credentials: _list(
+        json['credentials'],
+        (value) => _object(value, CoordinatorPeerCredential.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['credentials'] = [
+      for (final value in credentials) value.toJson(),
+    ];
     return json;
   }
 }

@@ -117,6 +117,10 @@ func (s *Server) coordinatorSetup(fleet *Fleet) {
 	}
 	s.coordinator = newCoordinatorService(fleet, fleet.stateDir, fleet.now)
 	s.coordinatorRoutes()
+	// The daemon-to-daemon half lives beside it: the grants a destination issued,
+	// the receipts it holds for an origin's assignments, and the credentials it
+	// holds as an origin (coordinator_peer.go, federation plan 4 task 3).
+	s.coordinatorPeerSetup(fleet)
 }
 
 // coordinatorRoutes registers the coordinator endpoints on the /api mux.
@@ -201,6 +205,26 @@ func (s *Server) coordinatorCreateTask(w http.ResponseWriter, r *http.Request) {
 	// created over projects the host can resolve.
 	for _, id := range req.Projects {
 		if _, ok := svc.fleet.ws.ProjectRootByID(strings.TrimSpace(id)); !ok {
+			writeCoordinatorError(w, errCoordinatorUnknownProject)
+			return
+		}
+	}
+	// A qualified scope is checked the same way for the entries that name this
+	// daemon, and taken as it is for the ones that name another: a remote project
+	// is that daemon's to resolve, when the assignment reaches it. A remote entry
+	// is the only way a task reaches an enrolled host, so an empty scope cannot
+	// become one.
+	instanceID := s.instanceIdentity()
+	for _, entry := range req.Scope {
+		projectID := strings.TrimSpace(entry.ProjectID)
+		if projectID == "" {
+			writeCoordinatorError(w, errCoordinatorUnknownProject)
+			return
+		}
+		if host := strings.TrimSpace(entry.Host); host != "" && host != instanceID {
+			continue
+		}
+		if _, ok := svc.fleet.ws.ProjectRootByID(projectID); !ok {
 			writeCoordinatorError(w, errCoordinatorUnknownProject)
 			return
 		}

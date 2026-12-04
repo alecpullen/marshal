@@ -23,6 +23,7 @@ type initializeResult struct {
 		SessionCapabilities struct {
 			Resume json.RawMessage `json:"resume,omitempty"`
 			Close  json.RawMessage `json:"close,omitempty"`
+			Delete json.RawMessage `json:"delete,omitempty"`
 		} `json:"sessionCapabilities"`
 	} `json:"agentCapabilities"`
 	AgentInfo struct {

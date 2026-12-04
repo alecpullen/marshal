@@ -110,6 +110,17 @@ type Installer struct {
 	// lookup resolves a name, so a request that goes through a proxy can be
 	// checked by the addresses it resolves to.
 	lookup func(ctx context.Context, host string) ([]net.IP, error)
+
+	// hash reads a program and answers the sha256 of its bytes. It is a field
+	// so a test can count how often a program is read; Changed keeps its answer
+	// by the program's size and modification time, so an unchanged program is
+	// read once.
+	hash func(name string) (string, error)
+
+	// hashed is what Changed answered before, by the path, size and modification
+	// time it read. An install and a removal reset it, because they are the
+	// moments the files it describes change without being asked.
+	hashed *hashCache
 }
 
 // NewInstaller installs under dir. client dials no private address: its
@@ -133,6 +144,8 @@ func NewInstaller(dir string, client *http.Client, limits Limits, now func() tim
 		now:    now,
 		free:   freeSpace,
 		lookup: lookupIPs,
+		hash:   hashFile,
+		hashed: newHashCache(),
 	}
 }
 
@@ -203,6 +216,9 @@ func (i *Installer) Install(ctx context.Context, req Request, t Target, progress
 	if err != nil {
 		return Record{}, "", p.failed(err)
 	}
+	// What was hashed before does not describe what is under dir now: a
+	// program was written, or one was replaced.
+	i.hashed.forget()
 	p.received, p.total = archive.Size, archive.Size
 	p.send(StateDone, "")
 	return rec, root, nil

@@ -1,9 +1,10 @@
 # The hands-on run
 
 Date: 2026-12-01. Plan 2's hands-on run, task 13 of
-[the plan](plans/2026-12-01-ea-2-studio-plan.md). The executor wrote this page
-and did not run it: no external agent was installed on its machine. You run it,
-and you write down what it saw.
+[the plan](plans/2026-12-01-ea-2-studio-plan.md), and plan 3's, task 10 of
+[the registry plan](plans/2026-12-01-ea-3-registry-plan.md). The executors wrote
+this page and did not run it: no external agent was installed on their machines.
+You run it, and you write down what it saw.
 
 It is the Studio's counterpart of plan 1's [live-check.md](live-check.md), and
 the two are read together. That page drives the engine from a Go test against
@@ -29,6 +30,13 @@ is checked where it happens.
   12 to 13 run there.
 - **For row 11**: Gemini CLI, macOS, and `scripts/dev-sign.sh` (`docs/dev-loop.md`).
   The row is the macOS run plan 2's task 14 could not make.
+- **For rows 14 to 25**, the registry itself: a network reaching
+  `https://cdn.agentclientprotocol.com/`, `shasum -a 256` (or `sha256sum`), an
+  OpenCode already on `PATH` (plan 2's evidence ran 1.18.18), a second host in
+  `fleet.toml` behind the daemon's tunnels, and either a proxy you can watch or
+  `lsof`/`ss`, for the requests. Rows 15 and 25 want macOS and Linux both, and
+  row 20 a filesystem small enough to fill — a `tmpfs` or a loop device, not the
+  disk you work on.
 
 ## Before the table: what is not yet known
 
@@ -61,6 +69,18 @@ printed, verbatim.
 | 11 | Gemini with a key set in Settings runs from an **installed** daemon, with nothing exported, and the keychain does not ask. Rebuild unsigned and restart: it asks, once. Set up `scripts/dev-sign.sh` and rebuild twice: it does not ask the second time. With `agent_keys = "file"` it never asks. The key is in no log, no config file and no `ps` | not run | not run |
 | 12 | At 390 pixels, Settings › Agents and the question fit | not run | not run |
 | 13 | Removing the agent: its thread still reads, and a new turn is refused by name | not run | not run |
+| 14 | Opening Settings › Agents, then the `Browse agents` sheet, makes no request — watched with a proxy or `lsof`. **Show the registry** makes one | not run | not run |
+| 15 | goose installs from the registry on macOS and on Linux, **Test** answers it, and a turn runs in Act. `shasum -a 256` of a fresh download agrees with the checksum the sheet showed | not run | not run |
+| 16 | OpenCode installs beside the one already on `PATH`, and the two are told apart | not run | not run |
+| 17 | Claude cannot be installed, and says why | not run | not run |
+| 18 | Pulling the network during a download leaves nothing under `<data dir>/agents/<id>` | not run | not run |
+| 19 | Quitting the daemon during a download, then installing again | not run | not run |
+| 20 | A nearly full disk is refused before downloading | not run | not run |
+| 21 | An update, a turn on it, going back, and a turn on that | not run | not run |
+| 22 | Editing the installed program is noticed | not run | not run |
+| 23 | From a browser, installing on another host puts it there and not here | not run | not run |
+| 24 | A second press while one is installing | not run | not run |
+| 25 | At 390 pixels the sheet and its confirmation fit | not run | not run |
 
 ## Notes on the rows
 
@@ -79,6 +99,19 @@ Row 9 asks for a recipe because automations do not resolve a project's agent:
 they run on Marshal's own whatever the project's default is
 (`TestAutomationsIgnoreTheProjectsAgent`).
 
+Rows 14 to 25 are plan 3's. Rows 18, 19, 22 and 23 are the ones that decide: the
+first two are its promise that a download which does not finish leaves nothing,
+row 22 is that a program changed under Marshal is said rather than hidden, and
+row 23 is that an install lands on the host whose Settings are open and nowhere
+else. Rows 14 and 25 are findings rather than pass or fail — what a screen that
+is only drawn asks for, and what fits at 390 pixels — and row 20 needs a disk
+made nearly full on purpose.
+
+Two things are read while you are in the sheet rather than checked by a row of
+their own: the words about the checksum never say "verified" or "safe" (row 15's
+detail is where they are), and an install in flight can be cancelled, which is
+the press beside the meter row 24 finds disabled.
+
 ## What it costs
 
 A handful of short turns on the Claude you signed in to, one on Gemini, and one
@@ -87,8 +120,17 @@ agents in, except what Settings › Agents wrote: the entries in the user config
 `agent-projects.json`, and the key store. Row 13's undo is **Remove** in
 Settings › Agents.
 
+Plan 3's rows download more: goose's archive is about 49 MB on `darwin-aarch64`
+(its evidence), installed on two platforms and updated once, plus OpenCode's and
+whatever row 18 abandons. What they leave behind is under
+`<data dir>/agents/` — versions the rows do not go back from, and the registry
+cache — and rows 14 to 25 end with **Remove** on each agent they installed, or
+`rm -rf "<data dir>/agents/<id>"`.
+
 ## After the run
 
 Write the results into this table. A row that fails is fixed, or recorded in
 [live-check.md](live-check.md) when it is about the agent rather than about
-Marshal. Do not edit a row to match what happened.
+Marshal. A row in 14 to 25 that fails is fixed, or recorded in the plan's own
+verification when it is about what the plan promised. Do not edit a row to match
+what happened.

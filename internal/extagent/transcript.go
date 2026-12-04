@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"marshal/internal/app/session"
 	"marshal/internal/db"
@@ -575,7 +576,13 @@ func cutContent(s string) string {
 	if len(s) <= maxToolContent {
 		return s
 	}
-	return s[:maxToolContent] + truncationMarker
+	cut := maxToolContent
+	// Do not leave half a rune at the cut: back up to its first byte, so the
+	// recorded content is always valid UTF-8.
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + truncationMarker
 }
 
 // finishCall records a finished call once, clears it from the running set and

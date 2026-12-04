@@ -280,8 +280,9 @@ func (p *permits) calls(call toolCall) []policy.Call {
 		return []policy.Call{{InvocationID: call.ID, ToolName: "ext.think"}}
 	}
 	// A kind this engine does not know is something Marshal cannot see the
-	// shape of. It carries no target: the engine's own risk decides it.
-	return []policy.Call{{InvocationID: call.ID, ToolName: "ext.other"}}
+	// shape of, or its target: D4 treats it as outside the workspace, so Act
+	// never allows it without the user.
+	return []policy.Call{unseenCall(call.ID)}
 }
 
 // unseenCall is an operation whose subject Marshal cannot see. Its one target
@@ -648,6 +649,13 @@ func (p *permits) questions(ctx context.Context, questions []session.Question) (
 			p.state.CancelPrompt(key, ctx.Err())
 			if cause := p.state.PromptCause(key); cause != nil {
 				return nil, cause
+			}
+			// The answer claimed the prompt just before the turn ended: return
+			// it rather than discarding what the session already recorded.
+			select {
+			case answers := <-q.ResponseChan:
+				return answers, nil
+			default:
 			}
 			return nil, ctx.Err()
 		case <-changed:

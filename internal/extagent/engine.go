@@ -108,17 +108,22 @@ type Engine struct {
 	// mu guards the connection state Close and the connection's handlers share
 	// with the run goroutine: the connection itself, the transcript receiving a
 	// turn's updates, and the mode bookkeeping.
-	mu         sync.Mutex
-	closed     bool
-	conn       *conn
-	stderr     func() string
-	sessionID  string
-	root       string
-	key        processKey
-	modes      modeSet
-	modesKnown bool
-	tr         *transcript
-	agentMode  string
+	mu     sync.Mutex
+	closed bool
+	// closedCtx is cancelled by Close. A dial or an initialize in flight
+	// watches it, so a close never leaves a just-started program unowned.
+	closedCtx    context.Context
+	closedCancel context.CancelFunc
+	closeOnce    sync.Once
+	conn         *conn
+	stderr       func() string
+	sessionID    string
+	root         string
+	key          processKey
+	modes        modeSet
+	modesKnown   bool
+	tr           *transcript
+	agentMode    string
 
 	// The binding is what the Store holds, as this engine last read or wrote
 	// it. The run goroutine alone touches it, as it does the config the running
@@ -147,6 +152,7 @@ func New(d Deps, opts ...Option) *Engine {
 		log:         logger,
 		cancelBound: defaultCancelBound,
 	}
+	e.closedCtx, e.closedCancel = context.WithCancel(context.Background())
 	for _, opt := range opts {
 		opt(e)
 	}
@@ -211,6 +217,10 @@ func (e *Engine) Run(ctx context.Context, goal string) error {
 
 // Close ends the agent's process, if there is one. It is safe to call twice.
 func (e *Engine) Close() error {
+	// A dial or an initialize in flight watches this: closing the engine ends
+	// the program that start created, instead of leaving it running, unowned,
+	// until the dial's own bound expires.
+	e.closeOnce.Do(e.closedCancel)
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()
@@ -251,12 +261,22 @@ func (e *Engine) allowed() error {
 		title = cfg.Title(e.deps.Name)
 	}
 	permitted := false
+	var allowedErr error
 	if e.deps.Allowed != nil {
 		ok, err := e.deps.Allowed()
 		permitted = err == nil && ok
+		allowedErr = err
 	}
 	if permitted {
 		return nil
+	}
+	if allowedErr != nil {
+		// The permission could not be read: say so, rather than sending the
+		// user to run a command that will fail the same way.
+		return &refusal{
+			message: fmt.Sprintf("%s may not run in this project: %v", title, allowedErr),
+			cause:   ErrNotAllowed,
+		}
 	}
 	return &refusal{
 		message: fmt.Sprintf("%s may not run in this project yet. Allow it with: marshal agents allow %s",
@@ -335,11 +355,33 @@ func (e *Engine) ensure(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// A Close that raced the dial ends the program it just started, before it
+	// is handed to a connection.
+	e.mu.Lock()
+	closed := e.closed
+	e.mu.Unlock()
+	if closed {
+		_ = transport.Close()
+		return errClosed
+	}
 	c := newConn(transport, title, e.handlers())
 
-	init, err := c.initialize(ctx)
+	// initialize is bounded by the engine's own lifetime as well as its caller:
+	// a close aborts it, rather than waiting out the 60-second bound with a
+	// process nothing owns.
+	initCtx, stopInit := context.WithCancel(ctx)
+	defer stopInit()
+	stopClose := context.AfterFunc(e.closedCtx, stopInit)
+	defer stopClose()
+	init, err := c.initialize(initCtx)
 	if err != nil {
 		_ = c.close()
+		e.mu.Lock()
+		closed = e.closed
+		e.mu.Unlock()
+		if closed {
+			return errClosed
+		}
 		return err
 	}
 
@@ -604,8 +646,15 @@ func (e *Engine) prompt(ctx context.Context, text string) (turnOutcome, string, 
 		c.cancel(id)
 		timer := time.NewTimer(e.cancelBound)
 		select {
-		case <-answered:
-			// The agent answered the cancel; the turn is cancelled with it.
+		case got := <-answered:
+			// The agent answered the cancel. An error here means its process
+			// is gone or unusable: drop it, so the next turn dials again
+			// instead of finding a dead connection live.
+			if got.err != nil {
+				e.log.Debug("external agent: the agent failed while answering a cancel; closing it", "agent", e.deps.Name, "error", got.err)
+				e.closeConn()
+			}
+			// The turn is cancelled either way: the user ended it.
 		case <-timer.C:
 			// An agent that ignores a cancel is closed, and the next turn
 			// starts another.
@@ -631,7 +680,9 @@ func (e *Engine) endOfTurn(stop string, err error, stderr func() string) (turnOu
 	case "max_tokens", "max_turn_requests", "refusal":
 		return turnEnded, fmt.Sprintf("%s stopped this turn early: %s.", e.title, stopReasonText(stop)), nil
 	}
-	return turnEnded, "", nil
+	// A stop reason this engine does not know is still reported: an agent that
+	// stopped for a reason of its own has not answered normally.
+	return turnEnded, fmt.Sprintf("%s stopped this turn early: %s.", e.title, stopReasonText(stop)), nil
 }
 
 // lostTurn is a turn that did not end: either the agent answered with an error

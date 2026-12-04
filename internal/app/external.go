@@ -48,6 +48,23 @@ func (rt *Runtime) ExternalAgent() string {
 	return rt.externalAgent
 }
 
+// externalAgentTitle is how a list names the agent the session runs on: its
+// configured label, or its name when it has none. An agent that has since been
+// removed is still named by the name the binding holds.
+func (rt *Runtime) externalAgentTitle() string {
+	rt.mu.Lock()
+	name := rt.externalAgent
+	cfg := rt.Config
+	rt.mu.Unlock()
+	if name == "" {
+		return ""
+	}
+	if agent, err := cfg.ExternalAgent(name); err == nil {
+		return agent.Title(name)
+	}
+	return name
+}
+
 // newExternalEngine builds the engine that runs one session's turns on the
 // named agent. rt.Config is read under rt.mu at each turn, and the allow-list
 // at each turn, so a reload and an `marshal agents allow` are both seen without

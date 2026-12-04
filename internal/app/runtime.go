@@ -1891,6 +1891,14 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 			return nil, fmt.Errorf("load external agent binding: %w", berr)
 		}
 		if ok {
+			// A binding that decodes without an agent cannot be honoured: it
+			// is a session whose agent was lost, and running it on Marshal's
+			// own runner would be the quiet substitution the binding exists to
+			// prevent.
+			if binding.Agent == "" {
+				_ = database.Close()
+				return nil, fmt.Errorf("load external agent binding: the session names no agent")
+			}
 			externalAgent = binding.Agent
 		}
 	} else {

@@ -74,12 +74,14 @@ func (rt *Runtime) ServiceDeps(ctx context.Context) service.Deps {
 		ModelCacheDir: rt.DataDir,
 		// The config writes go through the seam, so the runtime's reload
 		// path, the layer reloader and the trust refresh reach it here.
-		ReloadConfig:  rt.ConfigReloader,
-		ReloadLayers:  layerReloaderFor(rt.HomeDir, rt.WorkingDir, state.Trusted),
-		TrustRefresh:  trustRefreshFor(rt.HomeDir),
-		HomeDir:       rt.HomeDir,
-		Tools:         rt.ToolNames,
-		ExternalAgent: rt.ExternalAgent,
+		ReloadConfig: rt.ConfigReloader,
+		ReloadLayers: layerReloaderFor(rt.HomeDir, rt.WorkingDir, state.Trusted),
+		TrustRefresh: trustRefreshFor(rt.HomeDir),
+		HomeDir:      rt.HomeDir,
+		Tools:        rt.ToolNames,
+		// Status names the agent as a person sees it: its label, not the
+		// [external_agents.<name>] key.
+		ExternalAgent: rt.externalAgentTitle,
 		// The skill index LoadSkill checks against: the runtime's own,
 		// read under its lock as the legacy-session closure reads State,
 		// so a swap keeps the same Deps working.

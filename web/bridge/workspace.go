@@ -69,6 +69,14 @@ type Agent struct {
 	Interrupted bool      `json:"interrupted,omitempty"`
 	Isolated    bool      `json:"isolated,omitempty"`
 	Branch      string    `json:"branch,omitempty"`
+	// Root is the isolated worktree the agent works in, in the bridge's
+	// view. It is recorded at spawn from the agent's own answer, and cleared
+	// when the isolation ends.
+	Root string `json:"root,omitempty"`
+	// BaseSHA is the commit the worktree started from. Unlike HEAD it does
+	// not move when the agent commits, so it is what a capture is taken
+	// against.
+	BaseSHA string `json:"baseSha,omitempty"`
 	// TargetBranch is the project's branch at spawn — the merge target. It
 	// cannot be derived later, so it is persisted here.
 	TargetBranch string `json:"targetBranch,omitempty"`

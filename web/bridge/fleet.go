@@ -1938,7 +1938,9 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	var out struct {
 		SessionID string `json:"sessionId"`
 		Workspace *struct {
+			ActiveRoot   string `json:"activeRoot"`
 			Branch       string `json:"branch"`
+			BaseSHA      string `json:"baseSha"`
 			TargetBranch string `json:"targetBranch"`
 		} `json:"workspace"`
 		// The agent reports the full tuple it committed for the new session.
@@ -1977,6 +1979,19 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		agent.Isolated = true
 		agent.Branch = out.Workspace.Branch
 		agent.TargetBranch = out.Workspace.TargetBranch
+		// Where the worktree is and what it started from are the agent's own
+		// report, so the root is translated into the bridge's view: a
+		// container names its workspace at /work, and a path outside it is
+		// answered unchanged. tree() is what refuses the latter.
+		if out.Workspace.ActiveRoot != "" {
+			root, rerr := rt.bridgePath(out.Workspace.ActiveRoot)
+			if rerr != nil {
+				f.stopAgent(a.ID)
+				return "", fmt.Errorf("bridge: resolve agent %s worktree: %w", a.ID, rerr)
+			}
+			agent.Root = root
+		}
+		agent.BaseSHA = out.Workspace.BaseSHA
 	}
 	// Record the tuple the agent actually committed. The bridge sends one
 	// combined policy with session/new and never follows it with an implicit
@@ -2055,6 +2070,7 @@ func (f *Fleet) Merge(ctx context.Context, id, commitMessage string) (json.RawMe
 	if jerr := json.Unmarshal(out, &res); jerr == nil && res.Merged {
 		if a, ok := f.ws.Agent(id); ok {
 			a.Isolated, a.Branch, a.TargetBranch = false, "", ""
+			a.Root, a.BaseSHA = "", ""
 			if perr := f.ws.PutAgent(a); perr != nil {
 				return nil, fmt.Errorf("agent merged but recording it failed: %w", perr)
 			}
@@ -2108,6 +2124,7 @@ func (f *Fleet) Discard(ctx context.Context, id string) error {
 	a, ok := f.ws.Agent(id)
 	if ok {
 		a.Isolated, a.Branch, a.TargetBranch = false, "", ""
+		a.Root, a.BaseSHA = "", ""
 		return f.ws.PutAgent(a)
 	}
 	return nil

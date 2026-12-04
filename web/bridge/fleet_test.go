@@ -438,7 +438,34 @@ func TestSpawnIsolatedRecordsBranchAndTarget(t *testing.T) {
 	}
 }
 
-func TestMergeClearsIsolationOnSuccess(t *testing.T) {
+// session/new's answer names the worktree the agent now works in and the
+// commit it started from; both are recorded with the isolation.
+func TestAnIsolatedAgentRecordsItsTree(t *testing.T) {
+	f := testFleet(t)
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	id, err := f.Spawn(ctx, "/home/u/a", SpawnOptions{Name: "plan", Mode: "edit", Isolated: true, BaseRef: "HEAD"})
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	a, ok := f.ws.Agent(id)
+	if !ok {
+		t.Fatal("agent not recorded")
+	}
+	// The test agent answers activeRoot /tmp/wt and baseSha abc.
+	if a.Root != "/tmp/wt" {
+		t.Errorf("Root = %q, want the active root the agent reported", a.Root)
+	}
+	if a.BaseSHA != "abc" {
+		t.Errorf("BaseSHA = %q, want the base the agent reported", a.BaseSHA)
+	}
+}
+
+// mergedTestFleet is a fleet whose child answers session/merge with
+// merged: true, so a merge's clearing of the agent's record is observable.
+func mergedTestFleet(t *testing.T) *Fleet {
+	t.Helper()
 	ws := NewWorkspace(filepath.Join(t.TempDir(), "fleet.json"))
 	if _, err := ws.Load(); err != nil {
 		t.Fatal(err)
@@ -446,12 +473,17 @@ func TestMergeClearsIsolationOnSuccess(t *testing.T) {
 	f := NewFleet(ws, "unused", nil, shortStateDir(t), Limits{}, "")
 	bin, args, env := helperCommand("registry-merged")
 	// A plain local agent runs on its project's child (P4 D10 decision 2), so
-	// the merge-refusing child is that child.
+	// the merge-succeeding child is that child.
 	f.newRuntime = func(a Agent) (*Child, error) { return &Child{MarshalBin: bin, Args: args, Env: env}, nil }
 	f.newProjectChild = func(root, socket string) (*Child, error) {
 		return &Child{MarshalBin: bin, Args: args, Env: env}, nil
 	}
 	t.Cleanup(f.Close)
+	return f
+}
+
+func TestMergeClearsIsolationOnSuccess(t *testing.T) {
+	f := mergedTestFleet(t)
 
 	ctx, cancel := testContext(t)
 	defer cancel()
@@ -472,6 +504,54 @@ func TestMergeClearsIsolationOnSuccess(t *testing.T) {
 	a, _ = f.ws.Agent(id)
 	if a.Isolated || a.Branch != "" || a.TargetBranch != "" {
 		t.Errorf("agent still isolated after successful merge: %+v", a)
+	}
+}
+
+// A merge removes the worktree, so the record keeps no tree afterwards: there
+// is nothing left to capture files from.
+func TestAMergedAgentHasNoTree(t *testing.T) {
+	f := mergedTestFleet(t)
+	ctx, cancel := testContext(t)
+	defer cancel()
+	id, err := f.Spawn(ctx, "/home/u/a", SpawnOptions{Name: "plan", Mode: "edit", Isolated: true, BaseRef: "HEAD"})
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	if a, _ := f.ws.Agent(id); a.Root == "" || a.BaseSHA == "" {
+		t.Fatalf("the agent recorded no tree at spawn: %+v", a)
+	}
+
+	if _, err := f.Merge(ctx, id, ""); err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	a, _ := f.ws.Agent(id)
+	if a.Root != "" || a.BaseSHA != "" {
+		t.Fatalf("the record still holds a tree after merge: root %q base %q", a.Root, a.BaseSHA)
+	}
+	if tree, ok, err := newPlanSnapshots(f, f.stateDir).tree(a); ok || err != nil {
+		t.Fatalf("tree = %+v, %v, %v; want no tree and no error", tree, ok, err)
+	}
+}
+
+// Discard clears the isolation as a merge does, so the record holds no tree
+// of its own afterwards.
+func TestADiscardedAgentHasNoTree(t *testing.T) {
+	f := testFleet(t)
+	ctx, cancel := testContext(t)
+	defer cancel()
+	id, err := f.Spawn(ctx, "/home/u/a", SpawnOptions{Name: "plan", Mode: "edit", Isolated: true, BaseRef: "HEAD"})
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	if err := f.Discard(ctx, id); err != nil {
+		t.Fatalf("Discard: %v", err)
+	}
+	a, ok := f.ws.Agent(id)
+	if !ok {
+		t.Fatal("the agent record was removed; discard of a live session keeps it")
+	}
+	if a.Root != "" || a.BaseSHA != "" {
+		t.Fatalf("the record still holds a tree after discard: root %q base %q", a.Root, a.BaseSHA)
 	}
 }
 

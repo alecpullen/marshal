@@ -69,6 +69,8 @@ type (
 	FactoryQueueStatus = contract.FactoryQueueStatus
 	// FactoryQueueEntry is contract.FactoryQueueEntry.
 	FactoryQueueEntry = contract.FactoryQueueEntry
+	// FactoryQueueCommand is contract.FactoryQueueCommand.
+	FactoryQueueCommand = contract.FactoryQueueCommand
 )
 
 // factorySubagentFreeze is the resolved pair an approval revision records. It

@@ -1830,7 +1830,13 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 	// The effective automatic-assessment preference is read before the
 	// journal append and recorded on the proposal in that same mutation.
 	autoAssess := c.autoAssess(before.ProjectRoot)
-	i, err := c.store.Update(itemID, cmd.RequestID, cmd.ExpectedVersion, raw, func(i *FactoryItem) error { return factoryApplyCommandFrom(i, cmd, p, autoAssess, evidence, c.now()) }, c.now())
+	// Every command is applied with the journal's other items in view: an
+	// approval reads where the queue ends, and the queue commands read the
+	// neighbour they name. Both are read under the store's lock, so neither can
+	// be checked against a journal that moved under it.
+	i, err := c.store.UpdateWithView(itemID, cmd.RequestID, cmd.ExpectedVersion, raw, func(i *FactoryItem, view factoryItemView, items factoryItems) error {
+		return factoryApplyCommandFrom(i, cmd, p, autoAssess, evidence, view, items, c.now())
+	}, c.now())
 	if err == nil {
 		if cmd.Kind == "revision_follow_up_confirm" {
 			// The intent is durable before anything is created, and both the
@@ -1891,16 +1897,21 @@ func factoryCommandJournal(cmd FactoryCommand, p *factoryPrincipal) (json.RawMes
 // factoryApplyCommand applies one command the Studio surfaces sent: it writes
 // no provenance, so its journal bytes are the ones those surfaces have always
 // produced. It has no project to consult, so a proposal it saves records the
-// documented default for automatic assessment.
+// documented default for automatic assessment, and it is handed no view of the
+// journal's other items: a caller that needs the queue's order goes through the
+// controller's command path, which reads it under the store's lock.
 func factoryApplyCommand(i *FactoryItem, c FactoryCommand, now time.Time) error {
-	return factoryApplyCommandFrom(i, c, nil, true, nil, now)
+	return factoryApplyCommandFrom(i, c, nil, true, nil, nil, nil, now)
 }
 
 // factoryApplyCommandFrom applies one command, attributing the entries it
 // journals to p in the same mutation. autoAssess is the effective
 // automatic-assessment preference of the item's project, and evidence is the
-// forge observation a completion command resolved before this mutation.
-func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, autoAssess bool, evidence *factoryCompletionEvidence, now time.Time) error {
+// forge observation a completion command resolved before this mutation. view
+// and items are the journal's other items as the store sees them under its own
+// lock: an approval reads where the queue ends from them, and the queue
+// commands read the neighbour they name.
+func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, autoAssess bool, evidence *factoryCompletionEvidence, view factoryItemView, items factoryItems, now time.Time) error {
 	switch c.Kind {
 	case "approve":
 		if i.State != "draft" {
@@ -1916,6 +1927,12 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		i.Grants = append(i.Grants, FactoryGrant{ID: c.RequestID, Reason: "initial approval", AdditionalRounds: a.Config.MaxRounds, At: now})
 		i.State = "queued"
 		i.ApprovedAt = now
+		if i.Rank == "" {
+			// A newly approved item joins the bottom of the queue: after the rank
+			// the queue already ends at, and above nothing. An item that carries a
+			// rank was already put there by a person, and keeps it.
+			i.Rank = factoryRankBetween(factoryLastRank(items), "")
+		}
 		if p != nil {
 			// An approval's attribution is journalled beside the approval it
 			// describes, never instead of it.
@@ -1944,6 +1961,8 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			e.Outcome = &FactoryOutcome{EffectID: e.ID, Error: "stopped before dispatch", Confirmed: true}
 		}
 		i.State = "stopping"
+	case "rank":
+		return factoryApplyRank(i, c, items)
 	case "retry":
 		if i.Decision == nil || i.Decision.ID != c.DecisionID || c.AdditionalRounds <= 0 || strings.TrimSpace(c.Reason) == "" {
 			return ErrFactoryConflict

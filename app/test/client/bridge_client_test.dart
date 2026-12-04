@@ -842,4 +842,218 @@ void main() {
     expect(request.uri, '/api/sessions/s-1/load');
     expect(request.body, isEmpty);
   });
+
+  // The external-agent surface (docs/external-agents/design.md, EA-2). The
+  // daemon keeps the entries; the client only names the routes, so what these
+  // pin is the path, the method, the body and the type the answer decodes to.
+
+  test('externalAgents reads the entries, and narrows to a root', () async {
+    fake.reply(
+      'GET',
+      '/api/external-agents',
+      const FakeReply(
+        200,
+        body:
+            '{"agents":{"claude":{"label":"Claude",'
+            '"command":"claude-code-acp","args":["--acp"],'
+            '"envPass":["ANTHROPIC_API_KEY"],"envNames":["ANTHROPIC_API_KEY"],'
+            '"secrets":["ANTHROPIC_API_KEY"],'
+            '"keys":["ANTHROPIC_API_KEY"],"ownSignIn":false,'
+            '"program":"claude","programEnv":"CLAUDE_CODE_ACP",'
+            '"askMode":"ask","actMode":"act","title":"Claude Code",'
+            '"signIn":"claude login"}},'
+            '"detected":[{"id":"codex","title":"Codex",'
+            '"command":"codex-acp","installed":false,'
+            '"missing":["codex"]}],'
+            '"projects":["/home/u/alpha"],"keyStore":"keychain",'
+            '"allowed":true}',
+      ),
+    );
+
+    final report = await client.externalAgents(root: '/home/u/alpha');
+
+    final claude = report.agents['claude']!;
+    expect(claude.label, 'Claude');
+    expect(claude.command, 'claude-code-acp');
+    expect(claude.secrets, ['ANTHROPIC_API_KEY']);
+    expect(claude.title, 'Claude Code');
+    expect(claude.signIn, 'claude login');
+    final detected = report.detected.single;
+    expect(detected.id, 'codex');
+    expect(detected.installed, isFalse);
+    expect(detected.missing, ['codex']);
+    expect(report.projects, ['/home/u/alpha']);
+    expect(report.keyStore, 'keychain');
+    expect(report.allowed, isTrue);
+    expect(fake.requests.single.method, 'GET');
+    expect(
+      fake.requests.single.uri,
+      '/api/external-agents?root=%2Fhome%2Fu%2Falpha',
+    );
+
+    // An answer asked about no project is the same route without the query.
+    fake.reply(
+      'GET',
+      '/api/external-agents',
+      const FakeReply(
+        200,
+        body:
+            '{"agents":{},"detected":[],"projects":[],"keyStore":"file"}',
+      ),
+    );
+
+    final everything = await client.externalAgents();
+
+    expect(everything.agents, isEmpty);
+    expect(everything.keyStore, 'file');
+    expect(fake.requests.last.method, 'GET');
+    expect(fake.requests.last.uri, '/api/external-agents');
+  });
+
+  test('setExternalAgents puts the whole set, a null removing', () async {
+    fake.reply('PUT', '/api/external-agents', const FakeReply(200));
+
+    await client.setExternalAgents(
+      const ExternalAgentsUpdate(
+        agents: {
+          'claude': ExternalAgentWrite(
+            label: 'Claude',
+            command: 'claude-code-acp',
+            args: ['--acp'],
+            envPass: ['ANTHROPIC_API_KEY'],
+            program: 'claude',
+            programEnv: 'CLAUDE_CODE_ACP',
+            askMode: 'ask',
+            actMode: 'act',
+          ),
+          'old': null,
+        },
+      ),
+    );
+
+    final request = fake.requests.single;
+    expect(request.method, 'PUT');
+    expect(request.uri, '/api/external-agents');
+    final body = jsonDecode(request.body) as Map<String, dynamic>;
+    final agents = body['agents'] as Map<String, dynamic>;
+    expect(agents['claude'], {
+      'label': 'Claude',
+      'command': 'claude-code-acp',
+      'args': ['--acp'],
+      'envPass': ['ANTHROPIC_API_KEY'],
+      'program': 'claude',
+      'programEnv': 'CLAUDE_CODE_ACP',
+      'askMode': 'ask',
+      'actMode': 'act',
+    });
+    // A null is how the route is told to remove an entry.
+    expect(agents['old'], isNull);
+  });
+
+  test('probeExternalAgent tests a name and reads the answer', () async {
+    fake.reply(
+      'POST',
+      '/api/external-agents/probe',
+      const FakeReply(
+        200,
+        body:
+            '{"name":"claude","version":"1.2.3",'
+            '"programPath":"/usr/local/bin/claude","loadSession":true,'
+            '"modes":[{"id":"ask","name":"Ask"},{"id":"act"}],'
+            '"needsSignIn":false,"missingEnv":["ANTHROPIC_API_KEY"],'
+            '"error":""}',
+      ),
+    );
+
+    final probe = await client.probeExternalAgent(
+      const AgentProbeRequest(name: 'claude'),
+    );
+
+    expect(probe.name, 'claude');
+    expect(probe.version, '1.2.3');
+    expect(probe.programPath, '/usr/local/bin/claude');
+    expect(probe.loadSession, isTrue);
+    expect(probe.modes.map((mode) => mode.id), ['ask', 'act']);
+    expect(probe.modes.first.name, 'Ask');
+    expect(probe.needsSignIn, isFalse);
+    expect(probe.missingEnv, ['ANTHROPIC_API_KEY']);
+    expect(fake.requests.single.method, 'POST');
+    expect(fake.requests.single.uri, '/api/external-agents/probe');
+    expect(jsonDecode(fake.requests.single.body), {'name': 'claude'});
+  });
+
+  test('allowExternalAgents puts one project root', () async {
+    fake.reply('PUT', '/api/external-agents/projects', const FakeReply(200));
+
+    await client.allowExternalAgents(
+      const ExternalAgentsAllow(root: '/home/u/alpha', allowed: true),
+    );
+
+    final request = fake.requests.single;
+    expect(request.method, 'PUT');
+    expect(request.uri, '/api/external-agents/projects');
+    expect(jsonDecode(request.body), {'root': '/home/u/alpha', 'allowed': true});
+  });
+
+  test('setExternalAgentSecret puts one variable, escaped', () async {
+    fake.reply(
+      'PUT',
+      '/api/external-agents/claude/secrets/ANTHROPIC_API_KEY',
+      const FakeReply(200),
+    );
+
+    await client.setExternalAgentSecret(
+      'claude',
+      'ANTHROPIC_API_KEY',
+      'sk-ant-1',
+    );
+
+    final request = fake.requests.single;
+    expect(request.method, 'PUT');
+    expect(
+      request.uri,
+      '/api/external-agents/claude/secrets/ANTHROPIC_API_KEY',
+    );
+    // A name that is a path segment is encoded rather than read as a
+    // different route.
+    expect(jsonDecode(request.body), {'value': 'sk-ant-1'});
+
+    fake.reply(
+      'PUT',
+      '/api/external-agents/a%20b/secrets/A%2FB',
+      const FakeReply(200),
+    );
+
+    await client.setExternalAgentSecret('a b', 'A/B', 'v');
+
+    expect(fake.requests.last.uri, '/api/external-agents/a%20b/secrets/A%2FB');
+  });
+
+  test('deleteExternalAgentSecret deletes one variable, escaped', () async {
+    fake.reply(
+      'DELETE',
+      '/api/external-agents/claude/secrets/ANTHROPIC_API_KEY',
+      const FakeReply(200),
+    );
+
+    await client.deleteExternalAgentSecret('claude', 'ANTHROPIC_API_KEY');
+
+    final request = fake.requests.single;
+    expect(request.method, 'DELETE');
+    expect(
+      request.uri,
+      '/api/external-agents/claude/secrets/ANTHROPIC_API_KEY',
+    );
+    expect(request.body, isEmpty);
+
+    fake.reply(
+      'DELETE',
+      '/api/external-agents/a%20b/secrets/A%2FB',
+      const FakeReply(200),
+    );
+
+    await client.deleteExternalAgentSecret('a b', 'A/B');
+
+    expect(fake.requests.last.uri, '/api/external-agents/a%20b/secrets/A%2FB');
+  });
 }

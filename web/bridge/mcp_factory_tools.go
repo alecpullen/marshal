@@ -162,7 +162,7 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 	case factoryToolCreateDraft:
 		s.factoryToolCreateDraft(w, c, id, args)
 	case factoryToolSubmitPlans:
-		s.factoryToolSubmitPlans(w, c, id, args)
+		s.factoryToolSubmitPlans(w, r, c, id, args)
 	case factoryToolUpdateDraft:
 		s.factoryToolUpdateDraft(w, c, id, args)
 	case factoryToolApproveAndQueue:
@@ -381,10 +381,12 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 // factoryToolSubmitPlans writes one feature's plans as drafts in a single call.
 // The order is a create's, carried out for the whole set: decode and normalise
 // each plan outside the policy lock, refuse the call whole unless its shape is
-// one the store can write, authorize createDraft on every repository it names,
-// and only then hand the submission to the store, which appends every draft or
-// none of them.
-func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, c MCPClient, id json.RawMessage, args json.RawMessage) {
+// one the store can write, authorize createDraft on every repository it names
+// and — when the call asks to approve — the approval authority those plans will
+// be approved under, and only then hand the submission to the store, which
+// appends every draft or none of them. An approval asked for is applied after
+// all the drafts are written, in the call's order.
+func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, c MCPClient, id json.RawMessage, args json.RawMessage) {
 	var a factoryToolSubmitArgs
 	if err := decodeFactoryToolArgs(args, &a); err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
@@ -397,12 +399,17 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, c MCPClient, id j
 	case strings.TrimSpace(a.RequestID) == "":
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
 		return
-	case a.Approve != nil:
-		// Approval in the same call is a later task. A client that asked to
-		// approve is refused rather than answered with drafts it would read as
-		// approved: the plans are not written at all.
-		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "approve is not available yet: submit the plans and approve each draft with factory_approve_and_queue"})
-		return
+	}
+	authority := ""
+	if a.Approve != nil {
+		// The authority the call asks for is the one factory_approve_and_queue
+		// takes, and a value this bridge does not know is a rejected request
+		// rather than a silent downgrade to whatever is stored.
+		authority = strings.TrimSpace(a.Approve.Authority)
+		if authority != factoryAuthorityUserDirected && authority != factoryAuthorityStanding {
+			writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "authority must be user_directed or standing"})
+			return
+		}
 	}
 	root, err := s.factoryToolMutationRoot(a.ProjectID)
 	if err != nil {
@@ -487,6 +494,16 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, c MCPClient, id j
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
 	}
+	// An approval the call asks for is admitted before the first append: the
+	// client's stored authority has to be the one the call claims, in every
+	// repository the plans name, so a call that may not approve is refused
+	// whole instead of answered with drafts its caller would read as approved.
+	if authority != "" {
+		if err := s.factoryToolSubmissionApproval(c, a.ProjectID, plans, authority); err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return
+		}
+	}
 	submitter, ok := s.factory.(factorySubmitter)
 	if !ok {
 		writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
@@ -510,10 +527,43 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, c MCPClient, id j
 		}
 	}
 	result := factoryToolSubmitResult{ProjectID: a.ProjectID, Plans: make([]factoryToolSubmittedPlan, 0, len(items))}
+	// An approval the call asked for is applied here, in the order the list
+	// gives: each plan is still a draft until its own approval commits, so the
+	// items are queued in list order and take their ranks in that order. An
+	// item a repeat finds already approved is skipped, and the first refusal
+	// stops the run — the drafts before it stay approved and the rest stay
+	// drafts, which is what a repeat of the call continues from.
+	stopped := false
 	for at, item := range items {
+		// The item as the journal holds it now: a repeat of this call, or a
+		// draft edited between two attempts, is approved at the version it has
+		// reached, and an item that is no longer a draft — approved by an
+		// earlier attempt — is skipped rather than approved twice.
+		if current, err := s.factory.Get(item.ID); err == nil {
+			item = current
+		}
+		state := item.State
+		if state != "draft" {
+			// The answer speaks of a plan as a draft or approved; anything past
+			// the draft is an item that was approved, here or by an earlier
+			// attempt of this same call.
+			state = "approved"
+		}
 		plan := factoryToolSubmittedPlan{
-			Key: plans[at].Key, ItemID: item.ID, Version: item.Version, State: item.State,
+			Key: plans[at].Key, ItemID: item.ID, Version: item.Version, State: state,
 			Link: s.factoryToolLink(item.ID),
+		}
+		if authority != "" && !stopped && item.State == "draft" {
+			request := factorySubmissionPlanRequest(a.RequestID, plans[at].Key) + ":approve"
+			saved, err := s.factoryToolSubmissionApprove(r, c, a.ProjectID, item, request, authority)
+			if err != nil {
+				// The refusal is reported on the plan it stopped at, and nothing
+				// is written for it: the failure's own text names no item.
+				stopped = true
+				plan.Refused = factoryFailureOf(err).Message
+			} else {
+				plan.Version, plan.State = saved.Version, "approved"
+			}
 		}
 		result.Plans = append(result.Plans, plan)
 		if result.SubmissionID == "" && item.Submission != nil {
@@ -521,6 +571,82 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, c MCPClient, id j
 		}
 	}
 	writeFactoryToolResult(w, id, result)
+}
+
+// factoryToolSubmissionApproval refuses a submission's approval before anything
+// is written. The authority the call claims has to be the stored one in every
+// repository its plans name, exactly as factory_approve_and_queue requires for
+// one item; a built-in session may only approve a set under a standing
+// authority, because a user-directed approval needs a receipt minted for one
+// operation (decision 5).
+func (s *Server) factoryToolSubmissionApproval(c MCPClient, projectID string, plans []factorySubmissionPlan, authority string) error {
+	if binding, builtin := s.marshalBindingFor(c.ID); builtin {
+		if projectID != binding.ProjectID {
+			// A session is scoped by the project its binding names; an argument
+			// may not move it to another one.
+			return errFactoryDenied
+		}
+		if authority != factoryAuthorityStanding {
+			return errFactoryToolAuthority
+		}
+		status, err := s.factoryAuth.marshalStatus(binding)
+		if err != nil {
+			return err
+		}
+		if !marshalAccessAllows(status.Access, factoryCapabilityApproveAndQueue) {
+			return errFactoryDenied
+		}
+		if status.Access.ApprovalAuthority == nil || *status.Access.ApprovalAuthority != authority {
+			return errFactoryToolAuthority
+		}
+		return nil
+	}
+	seen := make(map[string]bool, len(plans))
+	for _, plan := range plans {
+		repoID := plan.Create.Config.RepoID
+		if seen[repoID] {
+			continue
+		}
+		seen[repoID] = true
+		stored, err := s.factoryAuth.MutationAuthority(c.ID, projectID, repoID, factoryCapabilityApproveAndQueue)
+		if err != nil {
+			return err
+		}
+		if stored != authority {
+			// The call's assertion is matched against what is stored, exactly
+			// as an approval's is: a mismatch is a denial, not a downgrade.
+			return errFactoryToolAuthority
+		}
+	}
+	return nil
+}
+
+// factoryToolSubmissionApprove approves one plan of a submission, through the
+// admission factory_approve_and_queue takes: the stored authority is read under
+// the policy lock and the approval is journalled under it, so the assertion the
+// call made is checked again at the append that acts on it.
+func (s *Server) factoryToolSubmissionApprove(r *http.Request, c MCPClient, projectID string, item FactoryItem, requestID, authority string) (FactoryItem, error) {
+	cmd := FactoryCommand{RequestID: requestID, Kind: "approve", ExpectedVersion: item.Version}
+	if binding, builtin := s.marshalBindingFor(c.ID); builtin {
+		if projectID != binding.ProjectID {
+			return FactoryItem{}, errFactoryDenied
+		}
+		return s.factoryAuth.WithAuthorizedMarshalUserDirection(binding, item.RepoID,
+			factoryCapabilityApproveAndQueue, marshalUserDirectionReceiptID(r),
+			marshalUserDirectionTarget(item.ID, item.Version, ""), requestID,
+			func(p factoryPrincipal) (FactoryItem, error) {
+				p.RequestID = requestID
+				return s.factory.CommandAuthorized(r.Context(), item.ID, cmd, p)
+			})
+	}
+	return s.factoryAuth.WithAuthorizedMutationAuthority(c.ID, projectID, item.RepoID, factoryCapabilityApproveAndQueue,
+		func(stored string) (FactoryItem, error) {
+			if stored != authority {
+				return FactoryItem{}, errFactoryToolAuthority
+			}
+			return s.factory.CommandAuthorized(r.Context(), item.ID, cmd,
+				factoryToolPrincipal(c.ID, projectID, factoryCapabilityApproveAndQueue, requestID, stored))
+		})
 }
 
 // factoryToolSubmissionConfig answers one plan's configuration: the call's
@@ -1871,8 +1997,9 @@ type factoryToolBacklogUpdateArgs struct {
 // call's plans, in the order they are to run, with the configuration they share
 // and, optionally, the approval the whole set should receive. Approve is a
 // pointer because "not asked" and "asked with no authority" are different
-// requests, and a client that asked to approve is refused rather than answered
-// with drafts it would read as approved.
+// requests: a call that asks to approve is approved in that order by a client
+// whose grant carries the authority it names, and refused whole by one whose
+// does not.
 type factoryToolSubmitArgs struct {
 	ProjectID string                      `json:"projectId"`
 	RequestID string                      `json:"requestId"`
@@ -1913,7 +2040,7 @@ type factoryToolSubmitResult struct {
 }
 
 // factoryToolSubmittedPlan is one plan of the answer. State is draft or
-// approved; Refused names the plan an approval stopped at (a later task), and
+// approved; Refused carries the reason the approval stopped at this plan, and
 // is absent on an accepted one.
 type factoryToolSubmittedPlan struct {
 	Key     string `json:"key"`

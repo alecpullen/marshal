@@ -54,11 +54,12 @@ const (
 	NotifyTestFailed NotifyTestState = "failed"
 )
 
-// NotifyTestTarget is one target's outcome in a test delivery: which webhook,
-// where it got to, and — when it failed — the bridge's own bounded words. It
-// carries no address, header, response body or secret.
+// NotifyTestTarget is one target's outcome in a test delivery: which webhook
+// or device, where it got to, and — when it failed — the bridge's own bounded
+// words. It carries no address, header, response body or secret.
 type NotifyTestTarget struct {
-	WebhookID string          `json:"webhookId"`
+	WebhookID string          `json:"webhookId,omitempty"`
+	DeviceID  string          `json:"deviceId,omitempty"`
 	State     NotifyTestState `json:"state"`
 	Detail    string          `json:"detail,omitempty"`
 }

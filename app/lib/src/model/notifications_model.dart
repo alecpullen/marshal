@@ -2,14 +2,17 @@ import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
+import '../client/push.dart';
 import '../client/transport.dart';
+import 'fleet_store.dart' show describeFailure;
 import 'section_model.dart';
 
 // The contract types this section's rows and outcomes are made of, so a screen
 // under `lib/src/ui/` reads them through the model and never imports `client/`
 // (test/boundary_test.dart).
 export '../client/contract.g.dart'
-    show NotifyEvent, NotifyTestState, NotifyTestTarget;
+    show NotifyEvent, NotifyTestState, NotifyTestTarget, PushConfig, PushDevice;
+export '../client/push.dart' show PushPermission, PushSupport;
 
 /// One event filter a destination can subscribe to, and the words the screen
 /// uses for it. The list comes from the contract's `NotifyEvent`, so the
@@ -70,6 +73,41 @@ String notifyTestStateWord(NotifyTestState state) => switch (state) {
   NotifyTestState.notifyTestFailed => 'Failed',
   NotifyTestState.notifyTestQueued || NotifyTestState.unknown => 'Queued',
 };
+
+/// What Notifications can offer the device this Studio is open on
+/// (docs/remote-studio/plans/05-notifications.md, task 2).
+///
+/// The screen shows one of these, and only the states that can act offer a
+/// button: a person on an iOS tab is told how to install the app rather than
+/// given a control that cannot work.
+enum DeviceNotificationsState {
+  /// This build has no browser to subscribe with: the desktop Studio.
+  unavailable,
+
+  /// The daemon cannot deliver Web Push: it has no sender, or its secret store
+  /// cannot keep the application key. The reason is the daemon's own words.
+  daemonUnavailable,
+
+  /// The page is not a secure context, so no service worker can be registered.
+  insecureContext,
+
+  /// The browser has no Push API at all.
+  unsupported,
+
+  /// iOS or iPadOS in a browser tab: WebKit offers Web Push only to an app
+  /// added to the Home Screen.
+  needsInstall,
+
+  /// The browser refused notifications for this site. Nothing was registered,
+  /// and the way back is the browser's own site settings.
+  permissionDenied,
+
+  /// This device can be enabled; that is the enable action.
+  ready,
+
+  /// This device is subscribed.
+  enabled,
+}
 
 /// One row of Notifications: a destination Marshal posts to (F7 decision 7).
 ///
@@ -167,21 +205,40 @@ class NotifyRow {
 /// this model read, so a list someone else changed is a conflict the screen
 /// reloads from rather than a silent overwrite.
 class NotificationsModel extends SectionModel<NotifyRow> {
-  NotificationsModel(this._client);
+  NotificationsModel(this._client, {PushAdapter? push})
+    : _push = push ?? openPushAdapter();
 
   /// A model already holding its rows, for a test or the gallery.
   NotificationsModel.fixture({
     List<NotifyWebhook> webhooks = const [],
     List<String>? secretRefs = const [],
     NotifyTestResult? test,
+    PushConfig? pushConfig,
+    this._push,
   }) : _client = null {
     _webhooks = webhooks;
     _secretRefs = secretRefs;
     _test = test;
+    _pushConfig = pushConfig;
     replaceItems(_rows());
   }
 
   final BridgeClient? _client;
+
+  /// What this browser can do about Web Push, or null where it has no adapter
+  /// (the desktop Studio, and every test that does not inject a fake).
+  final PushAdapter? _push;
+
+  /// Whether this daemon can deliver Web Push, the key a browser subscribes
+  /// with, and the devices it holds. Null until the first read, and when the
+  /// read failed.
+  PushConfig? _pushConfig;
+
+  /// Why the last device action failed, in the bridge's own words.
+  String? _pushFailure;
+
+  /// A device action is in flight, so a second one is not offered.
+  bool _pushBusy = false;
 
   List<NotifyWebhook> _webhooks = const [];
 
@@ -228,7 +285,208 @@ class NotificationsModel extends SectionModel<NotifyRow> {
       // list itself still reads.
       _secretRefs = null;
     }
+    await _loadPush(client);
     return _rows();
+  }
+
+  /// Reads the device list and whether this daemon can deliver Web Push. A
+  /// bridge that does not serve the route is one where push is unavailable,
+  /// not an error that hides the destinations.
+  Future<void> _loadPush(BridgeClient client) async {
+    try {
+      _pushConfig = await client.pushConfig();
+    } catch (_) {
+      _pushConfig = null;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Device notifications (docs/remote-studio/plans/05-notifications.md, task 2)
+  // ---------------------------------------------------------------------------
+
+  /// The subscriptions this daemon holds, each named by its opaque ID and the
+  /// person's own name for the device. No endpoint or key is ever in here.
+  List<PushDevice> get pushDevices =>
+      _pushConfig?.devices ?? const <PushDevice>[];
+
+  /// Whether this daemon can deliver Web Push at all.
+  bool get pushAvailable => _pushConfig?.available ?? false;
+
+  /// Why this daemon cannot deliver Web Push, in its own words.
+  String? get pushUnavailableReason => _pushConfig?.reason;
+
+  /// Why the last device action failed, in the bridge's own words.
+  String? get pushFailure => _pushFailure;
+
+  /// A device action is in flight, so a second is not offered.
+  bool get pushBusy => _pushBusy;
+
+  /// The device row this browser remembers, when it has one. The ID is opaque
+  /// and is all this page keeps: the endpoint and its keys are the daemon's.
+  PushDevice? get thisDevice {
+    final id = _push?.deviceId();
+    if (id == null) return null;
+    for (final device in pushDevices) {
+      if (device.id == id) return device;
+    }
+    return null;
+  }
+
+  /// Whether this device's subscription was made with an older application
+  /// server key and has to be enabled again (RFC 8292 §4.2).
+  bool get thisDeviceNeedsRenewal => thisDevice?.needsRenewal ?? false;
+
+  /// What Notifications can offer this device, which is the capability check
+  /// the section shows: no adapter, no daemon, no permission, an iOS tab that
+  /// needs a Home Screen app, or an enable action.
+  DeviceNotificationsState get deviceState {
+    final push = _push;
+    if (push == null) return DeviceNotificationsState.unavailable;
+    if (_pushConfig == null || !_pushConfig!.available) {
+      return DeviceNotificationsState.daemonUnavailable;
+    }
+    switch (push.support) {
+      case PushSupport.insecureContext:
+        return DeviceNotificationsState.insecureContext;
+      case PushSupport.unsupported:
+        return DeviceNotificationsState.unsupported;
+      case PushSupport.needsInstall:
+        return DeviceNotificationsState.needsInstall;
+      case PushSupport.available:
+        break;
+    }
+    if (push.permission == PushPermission.denied) {
+      return DeviceNotificationsState.permissionDenied;
+    }
+    if (thisDevice != null) return DeviceNotificationsState.enabled;
+    return DeviceNotificationsState.ready;
+  }
+
+  /// Enables notifications on this device: asks the browser's permission,
+  /// subscribes with the daemon's application server key, and registers the
+  /// subscription under the name the person chose.
+  ///
+  /// A browser that already holds a destination ID sends it, so this renews
+  /// that device — after a key rotation, or after the browser replaced its
+  /// subscription — rather than leaving a second row behind.
+  Future<void> enableThisDevice(String name) async {
+    final client = _client;
+    final push = _push;
+    final config = _pushConfig;
+    if (client == null || push == null || config == null || !config.available) {
+      _pushFailure = 'Notifications cannot be enabled from this screen.';
+      notifyListeners();
+      return;
+    }
+    // The capability check gates the action: a browser that cannot subscribe
+    // (an iOS tab, no Push API, no secure context) is never asked for a
+    // permission it could not use.
+    if (push.support != PushSupport.available) {
+      _pushFailure = 'This browser cannot register for notifications.';
+      notifyListeners();
+      return;
+    }
+    if (push.permission == PushPermission.denied) {
+      _pushFailure =
+          'The browser refused notifications for this site, so nothing was '
+          'registered. Allow notifications in its site settings and try again.';
+      notifyListeners();
+      return;
+    }
+    final key = config.applicationServerKey ?? '';
+    if (key.isEmpty) {
+      _pushFailure = 'The daemon offered no application server key.';
+      notifyListeners();
+      return;
+    }
+    await _deviceAction(() async {
+      final permission = await push.requestPermission();
+      if (permission != PushPermission.granted) {
+        throw StateError(
+          permission == PushPermission.denied
+              ? 'The browser refused notifications for this site, so nothing '
+                    'was registered. Allow notifications in its site settings '
+                    'and try again.'
+              : 'Notifications were not allowed, so nothing was registered.',
+        );
+      }
+      final data = await push.subscribe(key);
+      final device = await client.subscribePush(
+        PushRegistration(
+          id: push.deviceId(),
+          subscription: PushSubscription(
+            endpoint: data.endpoint,
+            keys: PushKey(p256DH: data.p256dh, auth: data.auth),
+          ),
+          name: name,
+          events: [for (final choice in notifyEventChoices) choice.wire],
+        ),
+      );
+      push.rememberDeviceId(device.id);
+      _pushConfig = await client.pushConfig();
+    });
+  }
+
+  /// Disables one device: DELETE /api/push/subscriptions/{id}. When it is this
+  /// browser, the subscription is dropped here too, so the push service stops
+  /// keeping it.
+  Future<void> disableDevice(String id) async {
+    final client = _client;
+    if (client == null) {
+      _pushFailure = 'Notifications cannot be changed from this screen.';
+      notifyListeners();
+      return;
+    }
+    final push = _push;
+    await _deviceAction(() async {
+      await client.removePushDevice(id);
+      if (push?.deviceId() == id) {
+        await push?.unsubscribe();
+        push?.rememberDeviceId(null);
+      }
+      _pushConfig = await client.pushConfig();
+    });
+  }
+
+  /// Sends a test to one device and reads the run back once, so a target that
+  /// answered already is shown as accepted rather than left queued.
+  Future<NotifyTestResult> testDevice(String id) async {
+    final client = _client;
+    if (client == null) return const NotifyTestResult(sent: 0);
+    _test = await client.testPushDevice(id);
+    notifyListeners();
+    return _readBack();
+  }
+
+  /// Rotates the application server key. Every device then has to be enabled
+  /// again, and each row says so until it is.
+  Future<void> rotateApplicationKey() async {
+    final client = _client;
+    if (client == null) {
+      _pushFailure = 'Notifications cannot be changed from this screen.';
+      notifyListeners();
+      return;
+    }
+    await _deviceAction(() async {
+      _pushConfig = await client.rotatePushKey();
+    });
+  }
+
+  /// Runs one device action with the busy flag set and a refusal recorded in
+  /// the bridge's own words. It never throws: the screen reads [pushFailure].
+  Future<void> _deviceAction(Future<void> Function() action) async {
+    if (_pushBusy) return;
+    _pushBusy = true;
+    _pushFailure = null;
+    notifyListeners();
+    try {
+      await action();
+    } catch (failure) {
+      _pushFailure = describeFailure(failure);
+    } finally {
+      _pushBusy = false;
+      notifyListeners();
+    }
   }
 
   @override

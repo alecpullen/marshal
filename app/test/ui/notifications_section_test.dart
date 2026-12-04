@@ -5,6 +5,8 @@ import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/notifications_model.dart';
+
+import '../support/fake_push.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/settings/notifications_section.dart';
 
@@ -300,5 +302,125 @@ void main() {
     expect(written.webhooks, hasLength(1));
     expect(written.webhooks.single.id, 'w2');
     expect(model.items, hasLength(1));
+  });
+
+  group('this device', () {
+    Response pushConfigReply({
+      bool available = true,
+      String? reason,
+      List<Map<String, Object?>> devices = const [],
+    }) => Response(
+      status: 200,
+      body: jsonEncode({
+        'available': available,
+        'reason': ?reason,
+        'applicationServerKey': 'application-key',
+        'devices': devices,
+        'revision': 1,
+      }),
+    );
+
+    testWidgets('a ready device offers the one enable action and writes it', (
+      tester,
+    ) async {
+      final push = FakePush();
+      final transport = Scripted({
+        'GET /api/notifications': configReply([]),
+        'GET /api/secrets': const Response(status: 200, body: '{"refs":[]}'),
+        'GET /api/push': pushConfigReply(devices: [
+          {'id': 'd1', 'name': 'phone', 'events': ['needs_you']},
+        ]),
+        'POST /api/push/subscriptions': Response(
+          status: 200,
+          body: jsonEncode({
+            'id': 'd1',
+            'name': 'phone',
+            'events': ['needs_you'],
+          }),
+        ),
+      });
+      final model = NotificationsModel(BridgeClient(transport), push: push);
+      addTearDown(model.dispose);
+      await model.load();
+
+      await pump(tester, NotificationsSection(model: model));
+      expect(
+        find.textContaining('Notifications are off on this device'),
+        findsOneWidget,
+      );
+
+      await tester.enterText(find.byType(EditableText).first, 'phone');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Enable notifications on this device'));
+      await tester.pumpAndSettle();
+
+      final written =
+          transport.requests.lastWhere(
+                (request) =>
+                    request.method == 'POST' &&
+                    request.path == '/api/push/subscriptions',
+              ).body
+              as PushRegistration;
+      expect(written.name, 'phone');
+      expect(written.subscription.endpoint, isNotEmpty);
+      expect(push.deviceId(), 'd1');
+    });
+
+    testWidgets('an iOS tab is told to add the app to the Home Screen', (
+      tester,
+    ) async {
+      final push = FakePush(support: PushSupport.needsInstall);
+      final transport = Scripted({
+        'GET /api/notifications': configReply([]),
+        'GET /api/secrets': const Response(status: 200, body: '{"refs":[]}'),
+        'GET /api/push': pushConfigReply(),
+      });
+      final model = NotificationsModel(BridgeClient(transport), push: push);
+      addTearDown(model.dispose);
+      await model.load();
+
+      await pump(tester, NotificationsSection(model: model));
+      expect(find.textContaining('Add to Home Screen'), findsOneWidget);
+      // No enable action: a control that cannot work is not offered.
+      expect(
+        find.textContaining('Enable notifications on this device'),
+        findsNothing,
+      );
+    });
+
+    testWidgets('a refused permission says so and offers another try', (
+      tester,
+    ) async {
+      final push = FakePush();
+      final transport = Scripted({
+        'GET /api/notifications': configReply([]),
+        'GET /api/secrets': const Response(status: 200, body: '{"refs":[]}'),
+        'GET /api/push': pushConfigReply(),
+        'POST /api/push/subscriptions': const Response(
+          status: 404,
+          body: '{"error":"no canned route"}',
+        ),
+      });
+      final model = NotificationsModel(BridgeClient(transport), push: push);
+      addTearDown(model.dispose);
+      await model.load();
+      push.answer = PushPermission.denied;
+      await model.enableThisDevice('phone');
+
+      await pump(tester, NotificationsSection(model: model));
+      expect(
+        find.textContaining('The browser refused notifications'),
+        findsWidgets,
+      );
+      // The failed action never registered anything.
+      expect(
+        transport.requests.where(
+          (request) =>
+              request.method == 'POST' &&
+              request.path == '/api/push/subscriptions',
+        ),
+        isEmpty,
+      );
+    });
   });
 }

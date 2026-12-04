@@ -662,6 +662,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("secrets backend: %w", err)
 	}
 	fleet.SetSecrets(secrets)
+	// Web Push delivery for device subscriptions: internal/push behind the
+	// bridge's sender seam, which web/ may not import itself.
+	fleet.SetPushSender(newPushSender())
 	// Recovery owns factory workers before ordinary reattachment or scheduled
 	// work is admitted. A journal or ownership failure stops startup.
 	factoryStore, factoryController, err := openRecoveredFactory(ctx, fleet, cfg.stateDir, bridge.NewFactoryEffects(fleet))

@@ -658,3 +658,59 @@ A machine that ran the retired containerized bridge moves over in four steps:
 3. Install the daemon on the host, as above.
 4. The old `marshal-state` volume is not read by the daemon on the host, and
    can be deleted once nothing in it is wanted.
+
+## Outbound Web Push policy
+
+A device subscription (`docs/remote-studio/plans/05-notifications.md`, task 2)
+lets the daemon make an outbound HTTPS request to a URL a browser supplied, so
+the destination is governed by a policy rather than trusted. The policy is
+enforced when a subscription is registered and **again on every send**: a
+record changed on disk, or a browser that later presents a different endpoint,
+cannot make the daemon post somewhere the policy would refuse.
+
+A destination must be:
+
+- **https**, and nothing else. There is no plaintext variant of a push service.
+- **the default port** (`https://…` or an explicit `:443`). Apple, Mozilla,
+  Google and Microsoft all serve push on 443.
+- **a public host name**: at least one dot, no address literal (an IPv4 or IPv6
+  literal is refused, so a subscription cannot point the daemon at its own
+  network), and not under `.local`, `.internal`, `.localhost`, `.invalid`,
+  `.example` or `.test`.
+- **free of a user name and a fragment**. A push resource carries neither.
+
+The request itself is fixed: a single `POST`, a 10-second timeout, TLS
+verification at the Go default (no `InsecureSkipVerify` in any configuration),
+and **redirects are refused** — a `3xx` is a failed delivery, never a
+forwarding address, so a push service cannot bounce a message to an origin the
+subscription never named. Only the status code is kept: the push service's body
+and reason phrase are never recorded or logged.
+
+Outcomes are classified once the answer arrives:
+
+| Answer | What the daemon does |
+| --- | --- |
+| `2xx` | delivered; nothing further |
+| `404`, `410` | the subscription is gone: it is removed, and never retried |
+| `429`, `5xx`, transport failure | retried with the notifier's backoff; the device is kept |
+| any other `4xx` | a permanent refusal; the device is kept and the failure reported |
+
+### What is stored, and where
+
+- The **private application server key** (VAPID, RFC 8292) and each
+  subscription's **endpoint, `p256dh` and auth secret** are credentials. They
+  are written to the daemon's secret store — `--secrets local` keeps them
+  AES-256-GCM sealed in `<state>/secrets/store.json`, mode `0600`, under a key
+  file that must be `0600` and outside the state directory; `--secrets openbao`
+  keeps them in OpenBao — and no route ever returns them.
+- `<state>/push.json` holds only what the Studio shows: the opaque destination
+  ID, the name the person gave the device, its event filters, when it
+  subscribed, and whether the application key has rotated since. It is written
+  atomically with mode `0600`. A backup of the state directory therefore carries
+  device names, not credentials.
+- The application server **public** key is not a secret: it is what a browser
+  passes to `pushManager.subscribe`, and `GET /api/push` answers it so the
+  Studio can subscribe. Rotating the key pair (`POST /api/push/key/rotate`)
+  marks every device as needing to enable notifications again, because RFC 8292
+  §4.2 restricts a subscription to the key it was created with; nothing is
+  delivered to a device that has not re-subscribed.

@@ -183,13 +183,20 @@ type notifier struct {
 	// holding every one it ever ran.
 	tests     map[string]*notifyTestRun
 	testOrder []string
+
+	// push is the device channel (webpush.go): the subscriptions this daemon
+	// holds and the sender seam they are delivered through. It shares this
+	// queue and backoff, so a device delivery retries exactly as a webhook's
+	// does.
+	push *pushStore
 }
 
-// notifyTestTarget is one target of a test run: the webhook it went to, where
-// it got to, and — when it failed — the bridge's own bounded words. It never
-// carries an address, a response body or a secret.
+// notifyTestTarget is one target of a test run: the webhook or device it went
+// to, where it got to, and — when it failed — the bridge's own bounded words.
+// It never carries an address, a response body or a secret.
 type notifyTestTarget struct {
-	WebhookID string `json:"webhookId"`
+	WebhookID string `json:"webhookId,omitempty"`
+	DeviceID  string `json:"deviceId,omitempty"`
 	State     string `json:"state"`
 	Detail    string `json:"detail,omitempty"`
 }
@@ -225,7 +232,10 @@ type notifyTestResult struct {
 // notifyJob is one delivery, queued.
 type notifyJob struct {
 	hook Webhook
-	body notification
+	// device is the push subscription this job is for, when it is a device
+	// delivery; hook is zero then.
+	device *pushDevice
+	body   notification
 	// test is the run this job settles, when it is a test delivery. A test is
 	// sent once and its outcome recorded, where an event retries until it
 	// lands.
@@ -233,9 +243,11 @@ type notifyJob struct {
 }
 
 func newNotifier(f *Fleet) *notifier {
-	return &notifier{f: f, queue: make(chan notifyJob, notifyQueueSize),
+	n := &notifier{f: f, queue: make(chan notifyJob, notifyQueueSize),
 		sem: make(chan struct{}, notifyMaxInFlight), finished: map[string]bool{},
 		backoff: defaultNotifyBackoff, tests: map[string]*notifyTestRun{}}
+	n.push = newPushStore(f)
+	return n
 }
 
 // SetPublicURLBase sets the externally reachable base URL used for the
@@ -276,7 +288,10 @@ func (f *Fleet) emit(d any) {
 // each webhook subscribed to it. It never blocks.
 func (n *notifier) consider(d any) {
 	cfg := n.f.ws.Notifications()
-	if len(cfg.Webhooks) == 0 {
+	// A daemon with no webhooks can still have devices (webpush.go): the two
+	// channels carry the same attention record and must be consulted together.
+	devices := n.push.anySubscribers()
+	if len(cfg.Webhooks) == 0 && !devices {
 		return
 	}
 	msg, ok := n.fromDelta(d)
@@ -288,6 +303,9 @@ func (n *notifier) consider(d any) {
 			continue
 		}
 		n.enqueue(h, msg)
+	}
+	if devices {
+		n.push.consider(msg, n)
 	}
 }
 
@@ -418,6 +436,17 @@ func boundedDetail(detail string) string {
 // exception: it is sent once and its outcome recorded, because a person who
 // just pressed "Send a test" needs the answer now.
 func (n *notifier) deliver(job notifyJob) {
+	if job.device != nil {
+		// A device delivery goes through the push seam (webpush.go). A test is
+		// sent once; an event retries and removes a subscription the push
+		// service has forgotten.
+		if job.test != nil {
+			n.push.deliverDeviceTest(n, job)
+			return
+		}
+		n.push.deliverPush(n, job)
+		return
+	}
 	if job.test != nil {
 		n.deliverTest(job)
 		return

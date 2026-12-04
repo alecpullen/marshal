@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -23,61 +24,89 @@ func sshProgram(ssh string) string {
 	return ssh
 }
 
-// sshOptions are the options both commands share: no PTY, never a password
-// prompt, a bounded connect, a connection of their own (a forward's control
-// socket would otherwise be inherited by the status command), and no forward
-// but the ones the caller names itself.
+// sshOptions are the options the status command and the master share: no PTY,
+// never a password prompt, a bounded connect, no agent or X11 hand-off, and no
+// local command.
+//
+// What no -o here clears is the owner's connection routing: an alias, an
+// IdentityFile, a ProxyCommand or ProxyJump in their config still decides how
+// this machine reaches the host, which is theirs to define.
 func sshOptions() []string {
 	return []string{
 		"-T",
 		"-o", "BatchMode=yes",
 		"-o", "ConnectTimeout=15",
-		"-o", "ControlMaster=no",
-		"-o", "ControlPath=none",
-		// A host can be added from a browser session, so the daemon's ssh
-		// hands no credential, opens no forward of its own and runs nothing
-		// but the status call and the forward. An -o on the command line wins
-		// over the config file per keyword, so these hold whatever
-		// ~/.ssh/config says for the host.
 		"-o", "ForwardAgent=no",
 		"-o", "ForwardX11=no",
 		"-o", "PermitLocalCommand=no",
 		"-o", "RemoteCommand=none",
-		// A LocalForward/RemoteForward/DynamicForward in the owner's config
-		// (under `Host *` it lands on every host) is a forward of theirs that
-		// would be opened on this tunnel; clearing them is the only way to
-		// take no more than a tunnel from a host. Both call sites put these
-		// options before their own -L arguments, and ssh applies an option at
-		// its argv position, so the -L forwards below still stand.
-		"-o", "ClearAllForwardings=yes",
-		// What no -o clears: a config ProxyCommand or ProxyJump still decides
-		// the route to the host, which is the owner's to define, and
-		// SendEnv/SetEnv still name the environment variables ssh passes. So
-		// this is closed for forwards, credentials and commands — not against
-		// every line of ~/.ssh/config.
 	}
 }
 
-// statusArgv is the ssh command that prints h's daemon status document.
+// statusArgv is the ssh command that prints h's daemon status document: a
+// connection of its own, so it borrows no control socket and inherits no
+// forward.
 func statusArgv(ssh string, h fleetprofile.Host) []string {
 	argv := []string{sshProgram(ssh)}
 	argv = append(argv, sshOptions()...)
-	argv = append(argv, h.SSH, remoteCommand(h.Marshal))
+	argv = append(argv,
+		"-o", "ControlMaster=no",
+		"-o", "ControlPath=none",
+		// A LocalForward/RemoteForward/DynamicForward in the owner's config
+		// (under `Host *` it lands on every host) is a forward of theirs; a
+		// status call opens none.
+		"-o", "ClearAllForwardings=yes",
+		h.SSH, remoteCommand(h.Marshal),
+	)
 	return argv
 }
 
-// forwardArgv is the ssh -N command that forwards local to remote on h, and
-// its preview listener to previewPort on this machine when previewAddr is set.
-func forwardArgv(ssh string, h fleetprofile.Host, local, remote string, previewPort int, previewAddr string) []string {
+// masterArgv is the ssh -N master the attempt supervises: the one connection
+// to h, with a control socket of its own, and no forwarding whatsoever.
+//
+// Every forward the owner's config names is cleared here, because a
+// LocalForward under `Host *` would otherwise be opened on this tunnel.
+// ClearAllForwardings clears the -L arguments on the command line as well as
+// the config files' — so the forwards cannot be named here, and are requested
+// over the control socket afterwards (forwardArgv). F03.
+func masterArgv(ssh string, h fleetprofile.Host, control string) []string {
 	argv := []string{sshProgram(ssh), "-N"}
 	argv = append(argv, sshOptions()...)
 	argv = append(argv,
-		"-o", "ExitOnForwardFailure=yes",
+		"-o", "ControlMaster=yes",
+		"-o", "ControlPath="+control,
+		"-o", "ControlPersist=no",
+		"-o", "ClearAllForwardings=yes",
+		// The master binds the forwards requested through its control socket,
+		// so the option that lets a forward replace a socket left by an
+		// earlier attempt belongs to it.
 		"-o", "StreamLocalBindUnlink=yes",
 		"-o", "ServerAliveInterval=15",
 		"-o", "ServerAliveCountMax=3",
-		"-L", local+":"+remote,
+		h.SSH,
 	)
+	return argv
+}
+
+// forwardArgv is the ssh command that asks the master on control to forward
+// local to remote, and to forward h's preview listener to previewPort on this
+// machine when previewAddr is set.
+//
+// It is a multiplex request and never a connection: the destination it names
+// only has to be the name the master was started for, and if the control
+// socket is not answering ssh exits rather than opening a connection of its
+// own. Its client configuration is empty (-F /dev/null), so no forward of the
+// owner's can ride along with the ones named here: the request carries exactly
+// these -L arguments.
+func forwardArgv(ssh string, h fleetprofile.Host, control, local, remote string, previewPort int, previewAddr string) []string {
+	argv := []string{
+		sshProgram(ssh),
+		"-F", os.DevNull,
+		"-o", "ControlMaster=no",
+		"-o", "ControlPath=" + control,
+		"-O", "forward",
+		"-L", local + ":" + remote,
+	}
 	if previewAddr != "" && previewPort > 0 {
 		// Both halves are needed: an address with no port would forward to
 		// 127.0.0.1:0, which carries nothing.
@@ -186,7 +215,20 @@ func freeLoopbackPort() (int, error) {
 // socketPath is dir/<name>.sock, or an error when it is longer than
 // maxSocketPath.
 func socketPath(dir, name string) (string, error) {
-	path := filepath.Join(dir, name+".sock")
+	return unixPath(dir, name, ".sock")
+}
+
+// controlPath is dir/<name>.ctl: the control socket of the master one attempt
+// starts for the host called name. Each attempt owns its own, so no attempt
+// can borrow another's connection.
+func controlPath(dir, name string) (string, error) {
+	return unixPath(dir, name, ".ctl")
+}
+
+// unixPath is dir/<name><suffix>, or an error when it is longer than
+// maxSocketPath.
+func unixPath(dir, name, suffix string) (string, error) {
+	path := filepath.Join(dir, name+suffix)
 	if len(path) > maxSocketPath {
 		return "", fmt.Errorf("the tunnel socket %s is longer than a unix socket allows; give the host a shorter name", path)
 	}

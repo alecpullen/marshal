@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"sort"
 	"strings"
@@ -23,6 +24,12 @@ const (
 	reportTimeout = 5 * time.Second
 	// probeTimeout bounds one GET /api/daemon through a tunnel.
 	probeTimeout = 2 * time.Second
+	// forwardTimeout bounds the multiplex request that asks a master for its
+	// forwards.
+	forwardTimeout = 15 * time.Second
+	// masterCheckInterval is how often an attempt looks for its master's
+	// control socket.
+	masterCheckInterval = 25 * time.Millisecond
 	// probeInterval is how often a forward that has not answered yet is
 	// probed.
 	probeInterval = 250 * time.Millisecond
@@ -188,6 +195,11 @@ func (r *runner) reconcile(ctx context.Context) {
 			// A host that is gone leaves no socket behind; one that moved is
 			// restarted under the same name, and its new forward replaces it.
 			removedSockets = append(removedSockets, t.state.Socket)
+			if control, err := controlPath(r.cfg.Dir, name); err == nil {
+				// The attempt removes its own on the way out; this covers a
+				// master that was killed outright.
+				removedSockets = append(removedSockets, control)
+			}
 		}
 		changed = true
 	}
@@ -307,8 +319,18 @@ func (r *runner) supervise(t *tunnel) {
 
 // attempt makes one try at t's forward. It answers only when that try is over:
 // the forward ended, never answered, or could not be made.
+//
+// One attempt owns one master, one control socket and one preview port, and
+// leaves none of them behind: however this returns, the master is stopped and
+// its control socket removed. That covers a partial setup (the socket's
+// forward installed and the preview's refused), a preview listener that moved,
+// a readiness timeout and a master that exited on its own.
 func (r *runner) attempt(t *tunnel) error {
 	local, err := socketPath(r.cfg.Dir, t.name)
+	if err != nil {
+		return err
+	}
+	control, err := controlPath(r.cfg.Dir, t.name)
 	if err != nil {
 		return err
 	}
@@ -336,14 +358,101 @@ func (r *runner) attempt(t *tunnel) error {
 	if err := os.MkdirAll(r.cfg.Dir, 0o700); err != nil {
 		return fmt.Errorf("make the tunnel directory %s: %w", r.cfg.Dir, err)
 	}
-	proc, err := r.cfg.Commands.Start(forwardArgv(r.cfg.SSH, t.host, local, remote, previewPort, previewAddr))
+	// A control socket an earlier attempt could not unlink (a killed master)
+	// is this attempt's to replace, not to fail on.
+	_ = os.Remove(control)
+	master, err := r.cfg.Commands.Start(masterArgv(r.cfg.SSH, t.host, control))
 	if err != nil {
 		return err
 	}
-	if err := r.awaitLive(t, proc, local, previewPort); err != nil {
+	err = r.serve(t, master, control, local, remote, previewAddr, previewPort)
+	// The master is the attempt: stopping it closes every forward and every
+	// listener it was asked for.
+	master.Stop()
+	_ = os.Remove(control)
+	return err
+}
+
+// serve requests t's forwards over the master's control socket and keeps them
+// while the master runs: the readiness probe, then the check loop.
+func (r *runner) serve(t *tunnel, master Process, control, local, remote, previewAddr string, previewPort int) error {
+	// The master binds its control socket once it has authenticated, so the
+	// request has to wait for it rather than race it.
+	if err := r.awaitMaster(t, master, control); err != nil {
 		return err
 	}
-	return r.watchLive(t, proc, local, previewAddr, previewPort)
+	if err := r.requestForwards(t, master, forwardArgv(r.cfg.SSH, t.host, control, local, remote, previewPort, previewAddr)); err != nil {
+		return err
+	}
+	if err := r.awaitLive(t, master, local, previewPort); err != nil {
+		return err
+	}
+	return r.watchLive(t, master, local, previewAddr, previewPort)
+}
+
+// awaitMaster waits until the attempt's master answers on its control socket,
+// which is the moment a multiplex request can be made to it.
+func (r *runner) awaitMaster(t *tunnel, master Process, control string) error {
+	deadline := time.NewTimer(forwardTimeout)
+	defer deadline.Stop()
+	for {
+		if conn, err := net.DialTimeout("unix", control, masterCheckInterval); err == nil {
+			conn.Close()
+			return nil
+		}
+		select {
+		case <-master.Done():
+			return master.Err()
+		case <-t.ctx.Done():
+			return t.ctx.Err()
+		case <-deadline.C:
+			return fmt.Errorf("the master for %s did not answer on its control socket within %s",
+				t.name, forwardTimeout)
+		case <-time.After(masterCheckInterval):
+		}
+	}
+}
+
+// requestForwards asks the master to open the forwards in argv, and answers
+// once they are open. It never opens a connection itself: a control socket
+// that is not answering is an error from ssh, and this fails with it.
+func (r *runner) requestForwards(t *tunnel, master Process, argv []string) error {
+	ctx, cancel := context.WithTimeout(t.ctx, forwardTimeout)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.cfg.Commands.Output(ctx, argv)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			// The master may have exited while the request was in flight, and
+			// its exit is the more useful reason to report.
+			select {
+			case <-master.Done():
+				return master.Err()
+			default:
+			}
+			return err
+		}
+		// A master that exits right after installing the forwards leaves
+		// nothing behind, so the next check fails the attempt.
+		select {
+		case <-master.Done():
+			return master.Err()
+		default:
+		}
+		return nil
+	case <-master.Done():
+		return master.Err()
+	case <-ctx.Done():
+		if t.ctx.Err() != nil {
+			return t.ctx.Err()
+		}
+		return fmt.Errorf("the master for %s did not answer the forward request within %s",
+			t.name, forwardTimeout)
+	}
 }
 
 // status reads the remote daemon's status document for t's host.

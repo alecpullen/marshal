@@ -292,6 +292,349 @@ A forwarded host's previews come through this daemon, which relays them over
 the host's tunnel, so the host publishes nothing. Both daemons need this
 version.
 
+## Verifying a server
+
+`marshal daemon check` answers the one question provisioning is actually about:
+can a browser on another device use this host? Run it as the account that runs
+the daemon:
+
+```bash
+marshal daemon check            # one block per check, with the next step
+marshal daemon check --json     # the same report as one document
+marshal daemon status --json --checks   # the status document, plus the checks
+```
+
+It reports **eight separate checks**, because they are set up in eight different
+places and fixing one is not evidence about another:
+
+| Check | What it reads | Where it is set |
+|---|---|---|
+| Service identity and boot policy | the installed unit or agent, and Linux's linger bit | `marshal daemon install`, the service manager |
+| Web listener and socket ownership | the bound listener, and the socket's mode and owner | `[daemon] web_listen`, `web_group` |
+| Public Studio origin | the address the proxy publishes, and whether the listener answers that `Host` | `[daemon] web_url`, the proxy |
+| Proxy login | the operator's sign-in page in front of the daemon | the proxy |
+| API stream heartbeat | `GET /api/events` answered as a stream | the daemon, the proxy's buffering and timeouts |
+| Independent preview origin | a preview listener, and an origin not the Studio's | `[daemon] preview_listen`, `preview_url` |
+| Remote SSH readiness | each host's tunnel, and plan 2's remedy when it is down | `fleet.toml`, this machine's `ssh` |
+| Provider readiness | each provider's endpoint, key or stored token, and the credential store | the user config, the daemon's account's keyring |
+
+Each check is one of five states: `ok`, `warn` (works, but something is missing
+that the operator will want), `fail` (this host cannot serve what it claims),
+`unknown` (this host cannot tell) and `unverified` (only something outside this
+host can prove it).
+
+**Checks a browser has to prove.** Two are marked `(proved by a browser on
+another device)`: the proxy login and the stream heartbeat. A host-side answer
+for those is evidence, never proof — a request that leaves and re-enters through
+the proxy, from a device that is not this host, is what proves them. Open the
+published address in a private window on the device you mean to use, and sign in
+when the proxy asks. The setup checks are also shown in the Studio's connection
+check (`flutter run -t lib/gallery_main.dart --dart-define=connection-check=true`),
+which reads the sanitized report from `GET /api/daemon`.
+
+The report never carries a credential. A check about a key says whether one is
+present, a check about a subscription says whether a token is stored, and a
+check about a store says whether it could be opened — never what any of them
+holds. Nothing in it is a URL with a token in it, and nothing is written to the
+daemon's log.
+
+A `fail` makes the command exit non-zero, after printing the report: a scripted
+check can branch on it, and a person still reads why.
+
+## Two recipes
+
+### A private network (Tailscale, WireGuard, a LAN)
+
+The network authenticates the device, so the daemon's listener can be a loopback
+port and no second login is needed. Loopback is the only address the listener
+accepts, because it carries the daemon's full authority (D3).
+
+```bash
+# on the server, as the daemon's account
+marshal daemon install --studio --studio-url https://box.<tailnet>.ts.net
+tailscale serve --bg 7700        # 7700 is web_listen's port; see below
+```
+
+In `~/.config/marshal/config.toml`:
+
+```toml
+[daemon]
+web_listen = "127.0.0.1:7700"
+web_url = "https://box.<tailnet>.ts.net"
+preview_listen = "127.0.0.1:7790"
+preview_url = "https://box.<tailnet>.ts.net:7791"
+```
+
+Socket ownership: a loopback port is reachable by every account on the machine,
+which is why the daemon only binds one. The unix-socket form (`web_listen =
+"unix"`, the default `--studio` writes) is private to the account and its mode
+must stay `0600`; `web_group` is the only supported way to share it, and it
+needs a socket path of its own. `marshal daemon check` fails the listener check
+on a socket group and other can open, or one another account owns.
+
+Origin matching: the daemon answers only the host `web_url` names, plus the
+loopback names. A wrong name is refused with `this daemon does not answer to
+host …`, which the origin check reports as a failure before a browser is
+involved.
+
+### An authenticated reverse proxy (Caddy, nginx, an SSO gateway)
+
+The proxy authenticates the browser, so the daemon trusts whoever reaches it
+(D13). Everything the private-network recipe sets still applies, plus the
+proxy's login.
+
+```
+# /etc/caddy/Caddyfile — Caddy, with whatever auth module you pick
+marshal.example.com {
+	reverse_proxy unix//home/you/.local/share/marshal/daemon/web.sock {
+		# The API's event streams must flush as they are written.
+		flush_interval -1
+	}
+}
+
+# previews: a second hostname, on its own origin (D11)
+*.preview.example.com {
+	tls { dns cloudflare {env.CLOUDFLARE_API_TOKEN} }
+	reverse_proxy 127.0.0.1:7790
+}
+```
+
+- **Socket ownership.** Prefer the unix socket: it is `0600` in a private
+  directory, so only the daemon's account and the proxy (if it runs as that
+  account) can open it. A proxy running as another user needs `web_group` and an
+  absolute `web_listen` path — never `"unix"`, whose socket is in the private
+  daemon directory.
+- **Proxy login.** Caddy's auth module, your SSO gateway's forward-auth, or
+  Tailscale's own login. The operator's proxy authenticates the browser; the
+  daemon has no login of its own. Let `/hooks/`, `/status/` and `/mcp` through:
+  each carries its own credential. A proxy that answers an expired session with
+  a redirect to its login page is read by the Studio as signed out — `signed
+  out: reload to sign in again` — and a reload signs in again.
+- **Origin matching.** Set `web_url` to exactly the address the proxy publishes.
+  The listener refuses another `Host`, and a state-changing request another
+  site's page made.
+- **API streaming.** Turn response buffering off for `/api/`, and keep the
+  proxy's idle timeout above 30 s: the streams send a heartbeat every 25 s.
+  nginx spells it `proxy_buffering off;`; Caddy `flush_interval -1`.
+- **Previews.** Publish the preview listener on a second hostname, with
+  `preview_url` set to it — a plain origin, or a template
+  (`https://p{token}.preview.example.com`) for an origin per preview. Previews
+  carry their own token, so let those hostnames past the login.
+
+Both recipes end with the same verification:
+
+```bash
+marshal daemon check                       # on the server, as the daemon's account
+marshal studio --print                     # the published address, from the server
+```
+
+then open that address **in a private window on another device**. The proxy must
+ask you to sign in, the Studio must appear after it, and a session's stream must
+stay live while it sits quiet. That last step is the only thing that proves the
+two browser checks.
+
+## Adding a remote from Add Host
+
+The Studio's plus beside *Projects* adds a project to a host, and Add Host adds
+a host to this machine's fleet. Neither installs anything: a host is an SSH
+destination with a daemon already running, and **a missing remote daemon is a
+provisioning issue**. Marshal never installs software over SSH — the account and
+the privilege are the operator's to choose. What the browser can do is start a
+task on a host that is already provisioned, and tell you what is wrong when it is
+not.
+
+The bootstrap is therefore a copyable block an operator runs on the new machine.
+The account that runs it is **the account the daemon will run as**: not root, and
+not a different login that happens to have Marshal on its `PATH`.
+
+```bash
+# 1. On the new remote, as the account the daemon will run as.
+#    install.sh runs `marshal daemon install` itself; after Homebrew, run it once.
+curl -fsSL https://raw.githubusercontent.com/alecpullen/marshal/main/scripts/install.sh | sh
+marshal daemon install --studio --studio-url https://box.example.com
+
+# 2. Prove the daemon answers, as that account.
+marshal daemon status --json | head -c 200
+marshal daemon check
+
+# 3. Optional: a binary that is not on the remote's non-interactive PATH.
+#    (`command -v marshal` as the same account answers where it is.)
+marshal fleet add box you@box.example.com --marshal /home/you/.local/bin/marshal
+```
+
+**Verify the host key before the tunnel ever runs.** The tunnel uses `BatchMode`,
+so a key an operator approved in another session does not help it, and a prompt is
+a failure. From the machine that will hold the tunnel, as the daemon's account:
+
+```bash
+ssh-keyscan -t ed25519 box.example.com >> ~/.ssh/known_hosts   # inspect the key first
+ssh -o BatchMode=yes you@box.example.com true                  # must exit 0, no prompt
+```
+
+Then, on the local machine, add the host and retry:
+
+```bash
+marshal fleet add box you@box.example.com
+marshal fleet --host box          # opens that daemon's fleet
+marshal daemon check              # the SSH check reports each host, and why one is down
+```
+
+The retry check is the same command: the tunnel keeps one `ssh -N` per host and
+reports it in `marshal daemon status`; the SSH check reads that report and, when
+a host is down, repeats plan 2's own remedy — accept the host key for the service
+account, install Marshal where that account can run it, start the daemon, or fix
+what its status document says.
+
+**Opening the central URL from a fresh device.** Install nothing but a browser.
+Open the published Studio address, sign in at the proxy, and pick the project
+whose host owns the checkout. A desktop that also runs a **local native Studio**
+is the one case worth knowing: it discovers its own local daemon and lists it as
+a separate host. That local daemon owns its own projects and history, and its
+`marshal` cannot see the central one's unless it is enrolled as a host
+(`marshal fleet add`). The two are not merged — the same project path on two
+machines is two projects, and the Studio shows which host owns each.
+
+## Starting without a login
+
+`marshal daemon install` makes the daemon a **user service**, which is the right
+default: it runs as you, with your config, keyring and home.
+
+- **Linux.** The unit is `~/.config/systemd/user/marshal-daemon.service`, started
+  at login and kept running across a logout by the user's linger bit — which
+  install turns on unless `--no-linger`. `marshal daemon check` reads that bit
+  from the service context and reports it: linger off is a `fail`
+  (`the daemon stops when the last session logs out, and does not start at boot`),
+  a bit that could not be read, or no logind at all, is `unknown`. With linger on
+  it is `unverified`, because **a boot claim needs a cold boot** — reboot and run
+  `marshal daemon check` before signing in.
+- **macOS.** The installed agent is
+  `~/Library/LaunchAgents/dev.marshal.daemon.plist`, in the GUI login's domain
+  (`gui/<uid>`). It loads when that account signs in at the console — **not**
+  when the machine boots. `marshal daemon check` says exactly that rather than
+  reporting a boot policy, because there is none to report.
+
+An operator who needs the daemon before anyone logs in installs a **boot
+service** on purpose. It stays an operator action: Marshal's installer never
+installs one, and nothing here asks for privilege on the operator's behalf.
+
+```bash
+# Linux, privileged, run by the operator. /etc/systemd/system/marshal-daemon.service
+# runs as the configured unprivileged account, with an explicit home/environment.
+sudo tee /etc/systemd/system/marshal-daemon.service >/dev/null <<'UNIT'
+[Unit]
+Description=Marshal daemon (boot service)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# The account that already runs the daemon: never root.
+User=you
+Environment=HOME=/home/you
+Environment=PATH=/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/you/.local/bin/webbridge \
+  --socket /home/you/.local/share/marshal/daemon/marshal.sock \
+  --state-dir /home/you/.local/share/marshal/daemon/state \
+  --workspace /home/you/.local/share/marshal/daemon/fleet.json
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+sudo systemctl daemon-reload
+sudo systemctl enable --now marshal-daemon.service
+```
+
+On macOS the equivalent is a `LaunchDaemon` in `/Library/LaunchDaemons/` with
+`UserName` set to the same account and an explicit `EnvironmentVariables`
+dictionary for `HOME` and `PATH`; it runs before login, which is the point.
+
+**Rollback is scoped to what was added.** The user service is untouched, so
+removing the boot service returns the machine to exactly what `marshal daemon
+install` made:
+
+```bash
+# Linux
+sudo systemctl disable --now marshal-daemon.service
+sudo rm /etc/systemd/system/marshal-daemon.service
+sudo systemctl daemon-reload
+# macOS
+sudo launchctl bootout system/dev.marshal.daemon-boot
+sudo rm /Library/LaunchDaemons/dev.marshal.daemon-boot.plist
+```
+
+**Cold-boot proof is required before this is called working.** Enabling a unit is
+not evidence that it started the daemon. The test is: enable the boot service,
+reboot, and — **without logging in** — reach the daemon from another machine
+(`ssh you@box 'marshal daemon status'`, `marshal fleet --host box`, or the
+published Studio address). Until that has been run on your host, the claim is
+**unproven**, and `marshal daemon check` reports the boot policy as
+`unverified` for the same reason. No cold boot was run for this document on
+Linux or macOS, so both boot-service claims here are **unproven**; what would
+prove them is exactly the test above, once per platform.
+
+## Providers on a server
+
+The daemon runs agents as its own account, so a provider must be usable **from
+that account's context**, not from an interactive terminal that happens to be
+logged in. `marshal daemon check` reports each configured provider separately,
+and the credential store they depend on.
+
+**Local (Ollama, a loopback OpenAI-compatible server).** Nothing but the
+endpoint: the check asks it and reports the address when it does not answer.
+There is no key to be missing.
+
+**An API key.** The key has to resolve for the daemon's account — a literal
+`api_key`, an `api_key_env` variable in the daemon's unit environment, or a
+secret stored in the daemon's own store. Settings › Models writes to that store,
+which is what makes a key entered in the Studio reach the daemon. A key that is
+present but whose endpoint is unreachable is a warning, not a failure: the key is
+not what went wrong.
+
+**A Codex subscription, and the keyring.** Subscription tokens live in the OS
+credential store (`marshal:provider:<name>`), so the question is whether the
+daemon's account can open that store at all. On a server that is usually
+`unknown` or `fail`, and deliberately so:
+
+- A headless account has no unlocked keyring: `credentials: no OS keyring
+  backend available`. The check reports `no credential store` and explains the
+  consequence — a token cannot be stored **or refreshed** without a desktop
+  session.
+- A store that opens but holds no token reports `no stored token`, which is the
+  ordinary "not signed in yet" state.
+
+**Signing in on the host, over an SSH forward.** The subscription flow redirects
+the browser to a loopback listener on the server (ports 1455, then 1457, at
+`/auth/callback`). The sign-in runs in the TUI's connect panel — Settings ›
+Models, "Sign in" — on the host, as the daemon's account, and the panel shows the
+authorization URL it opened. From your own machine, forward those ports and open
+that URL in the browser you already have; the callback lands on the server's
+listener and the token is written to the server's store, for the daemon's
+account:
+
+```bash
+# from your laptop; the daemon's account on the server is `you`
+ssh -N -L 1455:127.0.0.1:1455 -L 1457:127.0.0.1:1457 you@box.example.com
+# in another terminal, on the server, as that account:
+ssh -t you@box.example.com 'marshal'    # Settings › Models › Sign in, then open the URL it shows
+```
+
+Keep the forwarding session open until the TUI reports the sign-in finished. The
+same `LoginProvider` operation is what a client drives over ACP, so a headless
+sign-in works through any surface that offers it; the TUI is the supported
+host-side path today. **Browser-only sign-in from the Studio is not offered**,
+and must not be advertised: it needs a supported provider flow the Studio can
+drive, with the callback reaching the daemon, and that is not implemented or
+tested here.
+
+**Token material stays off every report.** No token, key, password or
+authorization code appears in `marshal daemon check`, in `status`, in
+`GET /api/daemon`, or in the daemon's log. The one exception is a protocol's own
+one-time authorization parameter on its designated endpoint — the OAuth
+callback's `code`, on the loopback listener, for the length of that exchange. A
+check reports presence, never value.
+
 ## MCP clients
 
 An MCP client on the server runs `marshal mcp --credential-file PATH`, which

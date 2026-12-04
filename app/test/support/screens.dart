@@ -191,6 +191,83 @@ final _checkHosts = [
   ),
 ];
 
+/// The setup checks the connection check's fixture shows: one of each status a
+/// check can report, including the two a browser has to prove and one whose
+/// remedy is the operator's next step. They are sanitized as the daemon's own
+/// report is — a fact, never a credential.
+final _checkSetup = [
+  const CheckRow(
+    label: 'Service identity and boot policy',
+    status: 'unverified',
+    detail:
+        'installed (/home/u/.config/systemd/user/marshal-daemon.service) as this '
+        "account's user service, with linger on: the boot policy is in place",
+    remedy:
+        'reboot this machine and run `marshal daemon check` before signing in: '
+        'that is what proves the boot claim',
+  ),
+  const CheckRow(
+    label: 'Web listener and socket ownership',
+    status: 'ok',
+    detail:
+        'listening on /home/u/.local/share/marshal/daemon/web.sock, owned by the '
+        "daemon's account, mode 0600",
+  ),
+  const CheckRow(
+    label: 'Public Studio origin',
+    status: 'ok',
+    detail:
+        'the listener answers https://marshal.example.com, the address the proxy '
+        'publishes',
+  ),
+  const CheckRow(
+    label: 'Proxy login',
+    status: 'unverified',
+    detail:
+        "https://marshal.example.com is served behind your proxy's login: only a "
+        'request through the proxy, from another device, proves it',
+    remedy:
+        'open the published address in a private window on another device: the '
+        'proxy must ask you to sign in, and the Studio must appear after it',
+    browser: true,
+  ),
+  const CheckRow(
+    label: 'API stream heartbeat',
+    status: 'ok',
+    detail:
+        'the listener answers GET /api/events as an event stream, with a '
+        'heartbeat every 25s',
+    browser: true,
+  ),
+  const CheckRow(
+    label: 'Independent preview origin',
+    status: 'ok',
+    detail:
+        'previews answer on https://p{token}.preview.example.com (an origin of '
+        'its own per preview)',
+  ),
+  const CheckRow(
+    label: 'Remote SSH readiness',
+    status: 'fail',
+    detail:
+        '1 of 1 hosts are down: box (you@box): status document schema 1 is not '
+        'the one this marshal reads',
+    remedy:
+        "Run `marshal daemon status --json` on box as the home daemon's service "
+        'account and fix what it reports.',
+  ),
+  const CheckRow(
+    label: 'Provider readiness',
+    status: 'warn',
+    detail:
+        'no provider is configured: the daemon can be reached but cannot run an '
+        'agent',
+    remedy:
+        'configure a local endpoint or an API key in Settings › Models, or sign '
+        'in to a subscription from a terminal on this host',
+  ),
+];
+
 /// The moment the shell's fixtures are measured against.
 final shellNow = DateTime.utc(2026, 11, 17, 4, 12);
 
@@ -1368,6 +1445,7 @@ final screens = <ScreenCase>[
     name: 'connection check',
     ready: () => ConnectionCheck(
       hosts: _checkHosts,
+      checks: _checkSetup,
       now: DateTime.utc(2026, 11, 17, 4, 12),
       onRetry: () {},
     ),
@@ -1375,6 +1453,7 @@ final screens = <ScreenCase>[
       for (final kind in StateKind.values)
         kind: () => ConnectionCheck(
           hosts: _checkHosts,
+          checks: _checkSetup,
           now: DateTime.utc(2026, 11, 17, 4, 12),
           state: kind,
           onRetry: () {},

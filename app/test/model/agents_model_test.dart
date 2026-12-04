@@ -130,126 +130,138 @@ void main() {
       if (request.method != 'GET') request,
   ];
 
-  test('the rows are the agents held, the ones found, then the projects', () async {
-    bridge.reply(
-      'GET',
-      '/api/external-agents',
-      _json(
-        _answer(
-          agents: {
-            'zeta': _configured('Zeta', label: 'Zed'),
-            'alpha': _configured('Alpha', args: ['--acp']),
-          },
-          detected: [
-            _detected('codex', 'Codex'),
-            _detected('gemini', 'Gemini CLI', command: 'gemini'),
-          ],
-          projects: const ['/home/u/beta', '/home/u/alpha'],
-        ).toJson(),
-      ),
-    );
+  test(
+    'the rows are the agents held, the ones found, then the projects',
+    () async {
+      bridge.reply(
+        'GET',
+        '/api/external-agents',
+        _json(
+          _answer(
+            agents: {
+              'zeta': _configured('Zeta', label: 'Zed'),
+              'alpha': _configured('Alpha', args: ['--acp']),
+            },
+            detected: [
+              _detected('codex', 'Codex'),
+              _detected('gemini', 'Gemini CLI', command: 'gemini'),
+            ],
+            projects: const ['/home/u/beta', '/home/u/alpha'],
+          ).toJson(),
+        ),
+      );
 
-    await model.load();
+      await model.load();
 
-    expect(model.items.map((row) => row.kind), [
-      AgentRowKind.configured,
-      AgentRowKind.configured,
-      AgentRowKind.detected,
-      AgentRowKind.detected,
-      AgentRowKind.project,
-      AgentRowKind.project,
-    ]);
-    // Configured by title, found in the order sent, projects by path.
-    expect(model.items.map((row) => row.id), [
-      'alpha',
-      'zeta',
-      'codex',
-      'gemini',
-      '/home/u/alpha',
-      '/home/u/beta',
-    ]);
-  });
+      expect(model.items.map((row) => row.kind), [
+        AgentRowKind.configured,
+        AgentRowKind.configured,
+        AgentRowKind.detected,
+        AgentRowKind.detected,
+        AgentRowKind.project,
+        AgentRowKind.project,
+      ]);
+      // Configured by title, found in the order sent, projects by path.
+      expect(model.items.map((row) => row.id), [
+        'alpha',
+        'zeta',
+        'codex',
+        'gemini',
+        '/home/u/alpha',
+        '/home/u/beta',
+      ]);
+    },
+  );
 
-  test('a configured agent says its problem, or else its command line', () async {
-    bridge.reply(
-      'GET',
-      '/api/external-agents',
-      _json(
-        _answer(
-          agents: {
-            'alpha': _configured('Alpha', args: ['--acp']),
-            'beta': _configured(
-              'Beta',
-              command: 'beta-acp',
-              problem: 'beta-acp is not on this machine',
-            ),
-          },
-        ).toJson(),
-      ),
-    );
+  test(
+    'a configured agent says its problem, or else its command line',
+    () async {
+      bridge.reply(
+        'GET',
+        '/api/external-agents',
+        _json(
+          _answer(
+            agents: {
+              'alpha': _configured('Alpha', args: ['--acp']),
+              'beta': _configured(
+                'Beta',
+                command: 'beta-acp',
+                problem: 'beta-acp is not on this machine',
+              ),
+            },
+          ).toJson(),
+        ),
+      );
 
-    await model.load();
+      await model.load();
 
-    final alpha = model.items.firstWhere((row) => row.id == 'alpha');
-    expect(alpha.description, 'agent-acp --acp');
-    expect(alpha.value, 'Ready');
-    expect(alpha.problem, isNull);
+      final alpha = model.items.firstWhere((row) => row.id == 'alpha');
+      expect(alpha.description, 'agent-acp --acp');
+      expect(alpha.value, 'Ready');
+      expect(alpha.problem, isNull);
 
-    final beta = model.items.firstWhere((row) => row.id == 'beta');
-    expect(beta.description, 'beta-acp is not on this machine');
-    expect(beta.value, 'Needs attention');
-  });
+      final beta = model.items.firstWhere((row) => row.id == 'beta');
+      expect(beta.description, 'beta-acp is not on this machine');
+      expect(beta.value, 'Needs attention');
+    },
+  );
 
-  test('a found agent says what it runs, and a missing one what is missing', () async {
-    bridge.reply(
-      'GET',
-      '/api/external-agents',
-      _json(
-        _answer(
-          detected: [
-            _detected('codex', 'Codex', command: 'codex-acp'),
-            _detected(
-              'gemini',
-              'Gemini CLI',
-              command: 'gemini',
-              installed: false,
-              missing: const ['gemini', 'node'],
-            ),
-          ],
-        ).toJson(),
-      ),
-    );
+  test(
+    'a found agent says what it runs, and a missing one what is missing',
+    () async {
+      bridge.reply(
+        'GET',
+        '/api/external-agents',
+        _json(
+          _answer(
+            detected: [
+              _detected('codex', 'Codex', command: 'codex-acp'),
+              _detected(
+                'gemini',
+                'Gemini CLI',
+                command: 'gemini',
+                installed: false,
+                missing: const ['gemini', 'node'],
+              ),
+            ],
+          ).toJson(),
+        ),
+      );
 
-    await model.load();
+      await model.load();
 
-    final found = model.items.firstWhere((row) => row.id == 'codex');
-    expect(found.value, 'Found');
-    expect(found.description, 'codex-acp');
-    expect(found.installed, isTrue);
+      final found = model.items.firstWhere((row) => row.id == 'codex');
+      expect(found.value, 'Found');
+      expect(found.description, 'codex-acp');
+      expect(found.installed, isTrue);
 
-    final missing = model.items.firstWhere((row) => row.id == 'gemini');
-    expect(missing.value, 'Not installed');
-    expect(missing.description, contains('gemini'));
-    expect(missing.description, contains('node'));
-    expect(missing.installed, isFalse);
-  });
+      final missing = model.items.firstWhere((row) => row.id == 'gemini');
+      expect(missing.value, 'Not installed');
+      expect(missing.description, contains('gemini'));
+      expect(missing.description, contains('node'));
+      expect(missing.installed, isFalse);
+    },
+  );
 
-  test('a project row says its name and its root, and that it is allowed', () async {
-    bridge.reply(
-      'GET',
-      '/api/external-agents',
-      _json(_answer(projects: const ['/home/u/alpha']).toJson()),
-    );
+  test(
+    'a project row says its name and its root, and that it is allowed',
+    () async {
+      bridge.reply(
+        'GET',
+        '/api/external-agents',
+        _json(_answer(projects: const ['/home/u/alpha']).toJson()),
+      );
 
-    await model.load();
+      await model.load();
 
-    final project = model.items.single;
-    expect(project.kind, AgentRowKind.project);
-    expect(project.id, '/home/u/alpha');
-    expect(project.title, 'alpha');
-    expect(project.description, '/home/u/alpha');
-    expect(project.value, 'Allowed');
-  });
+      final project = model.items.single;
+      expect(project.kind, AgentRowKind.project);
+      expect(project.id, '/home/u/alpha');
+      expect(project.title, 'alpha');
+      expect(project.description, '/home/u/alpha');
+      expect(project.value, 'Allowed');
+    },
+  );
 
   test('a daemon that cannot run external agents is unavailable', () async {
     bridge.reply(
@@ -273,11 +285,7 @@ void main() {
 
   test('a new agent takes its name from its label', () async {
     serveWrites();
-    bridge.reply(
-      'GET',
-      '/api/external-agents',
-      _json(_answer().toJson()),
-    );
+    bridge.reply('GET', '/api/external-agents', _json(_answer().toJson()));
     await model.load();
 
     model.edit(AgentsModel.blank());
@@ -303,15 +311,13 @@ void main() {
 
   test('a name is cut at 32, and marshal is a name no agent takes', () async {
     serveWrites();
-    bridge.reply(
-      'GET',
-      '/api/external-agents',
-      _json(_answer().toJson()),
-    );
+    bridge.reply('GET', '/api/external-agents', _json(_answer().toJson()));
     await model.load();
 
     model.edit(AgentsModel.blank());
-    model.change(model.editing!.copyWith(title: 'Marshal', commandLine: 'marshal-acp'));
+    model.change(
+      model.editing!.copyWith(title: 'Marshal', commandLine: 'marshal-acp'),
+    );
     await model.save();
     expect(model.items.single.id, 'marshal-2');
 
@@ -325,11 +331,7 @@ void main() {
 
   test('two agents with one label get two names', () async {
     serveWrites();
-    bridge.reply(
-      'GET',
-      '/api/external-agents',
-      _json(_answer().toJson()),
-    );
+    bridge.reply('GET', '/api/external-agents', _json(_answer().toJson()));
     await model.load();
 
     for (var i = 0; i < 2; i++) {
@@ -355,10 +357,7 @@ void main() {
       '/api/external-agents',
       _json(
         _answer(
-          agents: {
-            'alpha': _configured('Alpha'),
-            'beta': _configured('Beta'),
-          },
+          agents: {'alpha': _configured('Alpha'), 'beta': _configured('Beta')},
         ).toJson(),
       ),
     );
@@ -383,11 +382,7 @@ void main() {
     expect(split.$2, ['two words', '--flag']);
 
     serveWrites();
-    bridge.reply(
-      'GET',
-      '/api/external-agents',
-      _json(_answer().toJson()),
-    );
+    bridge.reply('GET', '/api/external-agents', _json(_answer().toJson()));
     await model.load();
 
     model.edit(AgentsModel.blank());
@@ -399,8 +394,7 @@ void main() {
     );
     await model.save();
 
-    final sent =
-        jsonDecode(writes().single.body) as Map<String, dynamic>;
+    final sent = jsonDecode(writes().single.body) as Map<String, dynamic>;
     final entry = (sent['agents'] as Map<String, dynamic>)['mine'] as Map;
     expect(entry['command'], 'my-agent');
     expect(entry['args'], ['my dir', '--acp']);
@@ -427,11 +421,7 @@ void main() {
     );
 
     serveWrites();
-    bridge.reply(
-      'GET',
-      '/api/external-agents',
-      _json(_answer().toJson()),
-    );
+    bridge.reply('GET', '/api/external-agents', _json(_answer().toJson()));
     await model.load();
 
     model.edit(AgentsModel.blank());
@@ -464,11 +454,7 @@ void main() {
         ).toJson(),
       ),
     );
-    bridge.reply(
-      'GET',
-      '/api/external-agents',
-      _json(_answer().toJson()),
-    );
+    bridge.reply('GET', '/api/external-agents', _json(_answer().toJson()));
     await model.load();
 
     model.edit(AgentsModel.blank());
@@ -478,8 +464,7 @@ void main() {
     await model.test();
 
     // The edit is sent whole, as the candidate it is: nothing was saved.
-    final sent =
-        jsonDecode(bridge.requests.last.body) as Map<String, dynamic>;
+    final sent = jsonDecode(bridge.requests.last.body) as Map<String, dynamic>;
     expect(sent['name'], isNull);
     expect((sent['config'] as Map<String, dynamic>)['command'], 'gemini');
     expect(model.testing, isFalse);
@@ -684,25 +669,28 @@ void main() {
     expect(model.items, isEmpty);
   });
 
-  test('revoking a project sends a false permission, and takes its row', () async {
-    serveWrites();
-    bridge.reply(
-      'GET',
-      '/api/external-agents',
-      _json(_answer(projects: const ['/home/u/alpha']).toJson()),
-    );
-    await model.load();
+  test(
+    'revoking a project sends a false permission, and takes its row',
+    () async {
+      serveWrites();
+      bridge.reply(
+        'GET',
+        '/api/external-agents',
+        _json(_answer(projects: const ['/home/u/alpha']).toJson()),
+      );
+      await model.load();
 
-    await model.revoke(model.items.single);
+      await model.revoke(model.items.single);
 
-    final sent = writes().single;
-    expect(sent.uri, '/api/external-agents/projects');
-    expect(jsonDecode(sent.body), {
-      'root': '/home/u/alpha',
-      'allowed': false,
-    });
-    expect(model.items, isEmpty);
-  });
+      final sent = writes().single;
+      expect(sent.uri, '/api/external-agents/projects');
+      expect(jsonDecode(sent.body), {
+        'root': '/home/u/alpha',
+        'allowed': false,
+      });
+      expect(model.items, isEmpty);
+    },
+  );
 
   test('the key store is where the bridge says a value is kept', () async {
     bridge.reply(

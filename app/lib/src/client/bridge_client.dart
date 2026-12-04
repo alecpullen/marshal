@@ -851,13 +851,12 @@ class BridgeClient {
   /// POST /api/external-agents/probe: tests one agent, named as an entry
   /// Marshal holds or given as a candidate that is not stored yet. A test that
   /// fails is an answer carrying its error, not a refusal.
-  Future<AgentProbe> probeExternalAgent(AgentProbeRequest request) =>
-      _objectOf(
-        '/api/external-agents/probe',
-        AgentProbe.fromJson,
-        method: 'POST',
-        body: request,
-      );
+  Future<AgentProbe> probeExternalAgent(AgentProbeRequest request) => _objectOf(
+    '/api/external-agents/probe',
+    AgentProbe.fromJson,
+    method: 'POST',
+    body: request,
+  );
 
   /// PUT /api/external-agents/projects: whether one project's own starts may
   /// run on an external agent.
@@ -877,15 +876,14 @@ class BridgeClient {
   );
 
   /// DELETE /api/external-agents/{name}/secrets/{variable}: forgets one.
-  Future<void> deleteExternalAgentSecret(String name, String variable) =>
-      _send(
-        Request(
-          method: 'DELETE',
-          path:
-              '/api/external-agents/${Uri.encodeComponent(name)}/secrets/'
-              '${Uri.encodeComponent(variable)}',
-        ),
-      );
+  Future<void> deleteExternalAgentSecret(String name, String variable) => _send(
+    Request(
+      method: 'DELETE',
+      path:
+          '/api/external-agents/${Uri.encodeComponent(name)}/secrets/'
+          '${Uri.encodeComponent(variable)}',
+    ),
+  );
 
   /// GET /api/secrets/status: which backend holds the secrets and whether it
   /// answers.

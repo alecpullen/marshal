@@ -934,15 +934,19 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     if (read == null) return;
     try {
       final answer = await read();
-      _agents = List.unmodifiable([
-        for (final entry in answer.agents.entries)
-          ProjectAgent(
-            name: entry.key,
-            title: entry.value.title.trim().isEmpty
-                ? entry.key
-                : entry.value.title.trim(),
-          ),
-      ]..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase())));
+      _agents = List.unmodifiable(
+        [
+          for (final entry in answer.agents.entries)
+            ProjectAgent(
+              name: entry.key,
+              title: entry.value.title.trim().isEmpty
+                  ? entry.key
+                  : entry.value.title.trim(),
+            ),
+        ]..sort(
+          (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
+        ),
+      );
     } catch (_) {
       _agents = const [];
     }
@@ -1057,8 +1061,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
 
   /// Sets the external agent a new conversation starts on, by the name the
   /// settings store; "" is Marshal's own.
-  void setAgent(String agent) =>
-      _edit((draft) => draft.copyWith(agent: agent));
+  void setAgent(String agent) => _edit((draft) => draft.copyWith(agent: agent));
 
   void setAuto(AutoChoice choice) =>
       _edit((draft) => draft.copyWith(auto: choice));

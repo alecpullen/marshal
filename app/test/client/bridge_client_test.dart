@@ -897,8 +897,7 @@ void main() {
       '/api/external-agents',
       const FakeReply(
         200,
-        body:
-            '{"agents":{},"detected":[],"projects":[],"keyStore":"file"}',
+        body: '{"agents":{},"detected":[],"projects":[],"keyStore":"file"}',
       ),
     );
 
@@ -992,7 +991,10 @@ void main() {
     final request = fake.requests.single;
     expect(request.method, 'PUT');
     expect(request.uri, '/api/external-agents/projects');
-    expect(jsonDecode(request.body), {'root': '/home/u/alpha', 'allowed': true});
+    expect(jsonDecode(request.body), {
+      'root': '/home/u/alpha',
+      'allowed': true,
+    });
   });
 
   test('setExternalAgentSecret puts one variable, escaped', () async {

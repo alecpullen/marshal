@@ -77,15 +77,14 @@ class AgentsSection extends StatelessWidget {
           // row opens that detail unsaved; one that is not installed has
           // nothing to add and says what is missing and where to install it.
           AgentRowKind.detected =>
-            row.installed ? () => _add(context, row) : () => _show(context, row),
+            row.installed
+                ? () => _add(context, row)
+                : () => _show(context, row),
           AgentRowKind.project => () => _show(context, row),
         },
       ),
-      detail: (context, row) => _AgentDetail(
-        model: model,
-        row: row,
-        machine: machine,
-      ),
+      detail: (context, row) =>
+          _AgentDetail(model: model, row: row, machine: machine),
     );
   }
 
@@ -205,7 +204,10 @@ class _AddActions extends StatelessWidget {
               saving ? 'Adding' : 'Add',
               onTap: saving ? null : () => unawaited(_add(context)),
             ),
-            Btn('Cancel', onTap: saving ? null : () => Navigator.maybePop(context)),
+            Btn(
+              'Cancel',
+              onTap: saving ? null : () => Navigator.maybePop(context),
+            ),
           ],
         );
       },
@@ -734,9 +736,10 @@ class _TestAnswer extends StatelessWidget {
     final e = Ember.of(context);
     final error = answer.error;
     final failed = error != null && !answer.needsSignIn;
-    final name = [answer.name, answer.version]
-        .where((word) => word.trim().isNotEmpty)
-        .join(' ');
+    final name = [
+      answer.name,
+      answer.version,
+    ].where((word) => word.trim().isNotEmpty).join(' ');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -822,7 +825,8 @@ class _DetectedDetail extends StatelessWidget {
 
 /// Whether a row is the catalog's Claude, which runs a program the person
 /// installed and keeps for itself.
-bool _isClaude(AgentRow row) => row.id == 'claude' || row.title == 'Claude Agent';
+bool _isClaude(AgentRow row) =>
+    row.id == 'claude' || row.title == 'Claude Agent';
 
 /// A project that may start an external agent (design.md D5): what the
 /// permission does, and taking it back.

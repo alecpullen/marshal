@@ -50,22 +50,20 @@ ExternalAgent _agent(String title, {String? problem, String? label}) =>
     );
 
 /// An answer from `GET /api/external-agents`, with the entries a test declared.
-ExternalAgents _answer(
-  Map<String, ExternalAgent> agents, {
-  bool? allowed,
-}) => ExternalAgents(
-  agents: agents,
-  detected: const [],
-  projects: const [],
-  keyStore: 'keychain',
-  allowed: allowed,
-);
+ExternalAgents _answer(Map<String, ExternalAgent> agents, {bool? allowed}) =>
+    ExternalAgents(
+      agents: agents,
+      detected: const [],
+      projects: const [],
+      keyStore: 'keychain',
+      allowed: allowed,
+    );
 
 /// A refusal for D5's permission, as the bridge writes one.
 final _notAllowed = BridgeFailure(
   409,
   '{"error":"Claude Agent may not run in /home/u/marshal yet.",'
-      '"code":"agent_not_allowed"}',
+  '"code":"agent_not_allowed"}',
 );
 
 /// A model whose four routes are recorded, so a test sees what was asked.
@@ -156,7 +154,10 @@ class _Routes {
       spawn: spawn,
       // The other workspace a project offers, so a test can move the dialog
       // out of a workspace and start on an external agent.
-      options: {...options, 'Workspace': const ['Project']},
+      options: {
+        ...options,
+        'Workspace': const ['Project'],
+      },
       agents: agentList,
       allowAgents: allowAgents,
       projectAgent: projectAgent,
@@ -938,23 +939,26 @@ void main() {
     model.dispose();
   });
 
-  test('the Agent chip comes first and offers Marshal and what is configured', () async {
-    final routes = _Routes()
-      ..isolated = false
-      ..agents = {
-        'claude': _agent('Claude Agent'),
-        'gemini': _agent('Gemini CLI'),
-      };
-    final model = routes.model();
-    await model.load();
+  test(
+    'the Agent chip comes first and offers Marshal and what is configured',
+    () async {
+      final routes = _Routes()
+        ..isolated = false
+        ..agents = {
+          'claude': _agent('Claude Agent'),
+          'gemini': _agent('Gemini CLI'),
+        };
+      final model = routes.model();
+      await model.load();
 
-    expect(model.chips.first.name, 'Agent', reason: 'it decides the rest');
-    final chip = model.chips.first;
-    expect(chip.value, 'Marshal');
-    expect(chip.options, ['Marshal', 'Claude Agent', 'Gemini CLI']);
-    expect(chip.chooseable, isTrue);
-    model.dispose();
-  });
+      expect(model.chips.first.name, 'Agent', reason: 'it decides the rest');
+      final chip = model.chips.first;
+      expect(chip.value, 'Marshal');
+      expect(chip.options, ['Marshal', 'Claude Agent', 'Gemini CLI']);
+      expect(chip.chooseable, isTrue);
+      model.dispose();
+    },
+  );
 
   test('an agent with a problem is not offered', () async {
     final routes = _Routes()
@@ -974,10 +978,7 @@ void main() {
   test('two agents with one title are told apart by their names', () async {
     final routes = _Routes()
       ..isolated = false
-      ..agents = {
-        'mine': _agent('My Agent'),
-        'theirs': _agent('My Agent'),
-      };
+      ..agents = {'mine': _agent('My Agent'), 'theirs': _agent('My Agent')};
     final model = routes.model();
     await model.load();
 
@@ -1002,24 +1003,27 @@ void main() {
     model.dispose();
   });
 
-  test("the project's default is not sent, so the bridge resolves it", () async {
-    final routes = _Routes()
-      ..isolated = false
-      ..agents = {'claude': _agent('Claude Agent')}
-      ..defaultAgent = 'claude';
-    final model = routes.model();
-    await model.load();
+  test(
+    "the project's default is not sent, so the bridge resolves it",
+    () async {
+      final routes = _Routes()
+        ..isolated = false
+        ..agents = {'claude': _agent('Claude Agent')}
+        ..defaultAgent = 'claude';
+      final model = routes.model();
+      await model.load();
 
-    await model.start();
+      await model.start();
 
-    expect(routes.spawns.single.agent, isNull);
-    expect(
-      jsonEncode(routes.spawns.single),
-      isNot(contains('"agent"')),
-      reason: 'a request that names no agent carries no key at all',
-    );
-    model.dispose();
-  });
+      expect(routes.spawns.single.agent, isNull);
+      expect(
+        jsonEncode(routes.spawns.single),
+        isNot(contains('"agent"')),
+        reason: 'a request that names no agent carries no key at all',
+      );
+      model.dispose();
+    },
+  );
 
   test('a chosen agent is sent by its name', () async {
     final routes = _Routes()
@@ -1252,20 +1256,23 @@ void main() {
     model.dispose();
   });
 
-  test('a failed agents read leaves Marshal with a note, not a failure', () async {
-    final routes = _Routes()..agentsFail = true;
-    final model = routes.model();
-    await model.load();
+  test(
+    'a failed agents read leaves Marshal with a note, not a failure',
+    () async {
+      final routes = _Routes()..agentsFail = true;
+      final model = routes.model();
+      await model.load();
 
-    expect(model.choices['Agent'], 'Marshal');
-    expect(model.chips.first.note, NewWorkModel.agentsUnreadable);
-    expect(model.failure, isNull);
+      expect(model.choices['Agent'], 'Marshal');
+      expect(model.chips.first.note, NewWorkModel.agentsUnreadable);
+      expect(model.failure, isNull);
 
-    await model.start();
-    expect(model.started, isNotNull, reason: "Marshal's own still starts");
-    expect(routes.spawns.single.agent, isNull);
-    model.dispose();
-  });
+      await model.start();
+      expect(model.started, isNotNull, reason: "Marshal's own still starts");
+      expect(routes.spawns.single.agent, isNull);
+      model.dispose();
+    },
+  );
 
   test('a host that cannot answer for agents draws no Agent chip', () {
     final model = _Routes().model();

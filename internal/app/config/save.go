@@ -662,6 +662,30 @@ func writeGlobalSections(file *configFile, cfg Config, baseline ...Config) {
 			file.Models = &fileModels{Presets: normalizedPresets(merged)}
 		}
 	}
+	// [external_agents] is user-global only, and a Config that crossed the
+	// client seam as JSON carries no Env (it is json:"-"): an entry already on
+	// disk keeps its environment when the incoming one has none, so a save
+	// from a browser cannot erase secrets it was never shown.
+	if len(cfg.ExternalAgents) > 0 || (len(baseline) > 0 && baseline[0].ExternalAgents != nil) {
+		next := cfg.ExternalAgents
+		if len(next) > 0 {
+			next = make(map[string]ExternalAgentConfig, len(cfg.ExternalAgents))
+			for name, a := range cfg.ExternalAgents {
+				if a.Env == nil {
+					if onDisk, ok := file.ExternalAgents[name]; ok && onDisk.Env != nil {
+						a.Env = onDisk.Env
+					}
+				}
+				next[name] = a
+			}
+		}
+		merged := mergeMap(file.ExternalAgents, next, baselineExternalAgents(baseline))
+		if len(merged) == 0 {
+			file.ExternalAgents = nil
+		} else {
+			file.ExternalAgents = merged
+		}
+	}
 }
 
 // baselineProviders adapts the Config-form baseline to mergeMap's
@@ -681,6 +705,15 @@ func baselinePresets(baseline []Config) []map[string]routing.ModelPreset {
 		return nil
 	}
 	return []map[string]routing.ModelPreset{baseline[0].Models.Presets}
+}
+
+// baselineExternalAgents adapts the Config-form baseline to mergeMap's slice
+// form, mirroring baselineProviders.
+func baselineExternalAgents(baseline []Config) []map[string]ExternalAgentConfig {
+	if len(baseline) == 0 {
+		return nil
+	}
+	return []map[string]ExternalAgentConfig{baseline[0].ExternalAgents}
 }
 
 // mergeMap reconciles three maps: disk (as just loaded), next (the caller's

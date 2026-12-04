@@ -124,6 +124,24 @@ func (a *factoryMCPAuthorizer) WithAuthorizedMutationAuthority(clientID, project
 	return a.withAuthorizedMutation(clientID, projectID, repoID, capability, fn)
 }
 
+// MutationAuthority answers the approval authority the stored grant carries for
+// one client, project and repository under one capability, or a denial, without
+// running anything. It is WithAuthorizedMutationAuthority's admission on its
+// own — the same policy lock, the same reload of the grant, the same repository
+// checks — so a caller can refuse a whole call before it writes anything; the
+// mutation that follows rechecks all of it under the lock it commits under.
+func (a *factoryMCPAuthorizer) MutationAuthority(clientID, projectID, repoID, capability string) (string, error) {
+	if a == nil {
+		return "", fmt.Errorf("%w: no workspace", ErrFactoryUnavailable)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.authorizeLocked(clientID, projectID, repoID, capability); err != nil {
+		return "", err
+	}
+	return a.authorityLocked(clientID, projectID), nil
+}
+
 // WithAuthorizedRevisionMutation is WithAuthorizedMutation for a plan-revision
 // mutation that hands back plan text (a claim). The assessment capability alone
 // would let a grant that cannot read the project's plans claim an assignment

@@ -1957,12 +1957,85 @@ func TestMCPFactorySubmitPlansStartsItsBacklogEntries(t *testing.T) {
 	}
 }
 
-// TestMCPFactorySubmitPlansRefusesApprovalUntilItExists: approval in the same
-// call is a later task, so a call that asks to approve is refused rather than
-// answered with drafts the client would read as approved.
-func TestMCPFactorySubmitPlansRefusesApprovalUntilItExists(t *testing.T) {
+// TestMCPFactorySubmitPlansApprovesInOrder: a submission that asks to approve is
+// approved in the order its list gives, after every draft is written, so the
+// items are queued in that order — and take their ranks in it — under the
+// authority the call asserted and the request id derived from the call's own.
+func TestMCPFactorySubmitPlansApprovesInOrder(t *testing.T) {
 	f := newMCPFactoryToolFixture(t, fullGrant())
-	args := f.submitArgs("feature-approve",
+	config := f.submitConfig()
+	args := f.submitArgs("feature-approve-order",
+		f.submittedPlan("api", map[string]any{"config": config}),
+		f.submittedPlan("ui", map[string]any{"config": config, "needs": []string{"key:api"}}),
+		f.submittedPlan("docs", map[string]any{"config": config, "needs": []string{"key:ui"}}),
+	)
+	args["approve"] = map[string]any{"authority": factoryAuthorityUserDirected}
+
+	result := factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args)
+	if id, _ := result["submissionId"].(string); id == "" {
+		t.Fatalf("the submission carries no id: %v", result)
+	}
+	keys := []string{"api", "ui", "docs"}
+	plans := submittedPlans(t, result)
+	if len(plans) != len(keys) {
+		t.Fatalf("the submission answered %d plans, want %d", len(plans), len(keys))
+	}
+	ids := make([]string, len(keys))
+	for at, plan := range plans {
+		if plan["key"] != keys[at] {
+			t.Fatalf("plan %d is %v, want %q", at, plan["key"], keys[at])
+		}
+		if plan["state"] != "approved" || plan["version"] != float64(2) {
+			t.Fatalf("plan %q answered %v, want an approved item at version 2", keys[at], plan)
+		}
+		if _, refused := plan["refused"]; refused {
+			t.Fatalf("an approved plan reports a refusal: %v", plan)
+		}
+		ids[at] = plan["itemId"].(string)
+	}
+
+	// Every item is queued, one approval each, and the ranks follow the list.
+	previous := ""
+	for at, key := range keys {
+		item, err := f.store.Get(ids[at])
+		if err != nil {
+			t.Fatalf("read the item of plan %q: %v", key, err)
+		}
+		if item.State != "queued" || len(item.Approvals) != 1 || item.Version != 2 {
+			t.Fatalf("plan %q was left as %s at version %d with %d approvals", key, item.State, item.Version, len(item.Approvals))
+		}
+		if item.Approvals[0].Plan != "implement "+key {
+			t.Fatalf("plan %q queued %q, want its own draft", key, item.Approvals[0].Plan)
+		}
+		if item.Rank == "" || (previous != "" && !(previous < item.Rank)) {
+			t.Fatalf("plan %q holds rank %q, which does not follow %q", key, item.Rank, previous)
+		}
+		previous = item.Rank
+		last := item.History[len(item.History)-1]
+		if last.Kind != "approve" || last.Provenance == nil {
+			t.Fatalf("plan %q's approval entry is %+v", key, last)
+		}
+		want := FactoryProvenance{
+			ClientID: f.clientID, ProjectID: f.projectID,
+			Action:    factoryCapabilityApproveAndQueue,
+			RequestID: "feature-approve-order:" + key + ":approve",
+			Authority: factoryAuthorityUserDirected,
+		}
+		if *last.Provenance != want {
+			t.Fatalf("plan %q's approval provenance = %+v, want %+v", key, *last.Provenance, want)
+		}
+	}
+}
+
+// TestMCPFactorySubmitPlansRefusesApprovalWithoutTheCapability: a client whose
+// grant does not carry approveAndQueue is refused whole, and the plans it sent
+// are not written at all — an approval it cannot give is not a set it may make.
+func TestMCPFactorySubmitPlansRefusesApprovalWithoutTheCapability(t *testing.T) {
+	grant := fullGrant()
+	grant.ApproveAndQueue = false
+	grant.ApprovalAuthority = factoryAuthorityNone
+	f := newMCPFactoryToolFixture(t, grant)
+	args := f.submitArgs("feature-approve-denied",
 		f.submittedPlan("api", map[string]any{"config": f.submitConfig()}))
 	args["approve"] = map[string]any{"authority": factoryAuthorityUserDirected}
 
@@ -1970,10 +2043,224 @@ func TestMCPFactorySubmitPlansRefusesApprovalUntilItExists(t *testing.T) {
 	if !reply.IsError {
 		t.Fatalf("a submission asking to approve was accepted: %v", value)
 	}
-	if code, _ := value["code"].(string); code != factoryCodeInvalidInput {
-		t.Fatalf("a refused approval = %q, want %q", code, factoryCodeInvalidInput)
+	if code, _ := value["code"].(string); code != factoryCodeNotFound {
+		t.Fatalf("an approval this grant cannot give = %q, want %q", code, factoryCodeNotFound)
 	}
 	if n := len(f.api.List()); n != 0 {
 		t.Fatalf("the refused call wrote %d items, want none", n)
+	}
+}
+
+// TestMCPFactorySubmitPlansRefusesAMismatchedAuthority: the authority a
+// submission asks to approve under has to be the one stored for the client, in
+// every repository its plans name, so a claim that differs is a denial before
+// anything is written.
+func TestMCPFactorySubmitPlansRefusesAMismatchedAuthority(t *testing.T) {
+	for _, configured := range []string{factoryAuthorityUserDirected, factoryAuthorityStanding} {
+		t.Run(configured, func(t *testing.T) {
+			grant := fullGrant()
+			grant.ApprovalAuthority = configured
+			f := newMCPFactoryToolFixture(t, grant)
+			claimed := factoryAuthorityStanding
+			if configured == factoryAuthorityStanding {
+				claimed = factoryAuthorityUserDirected
+			}
+			args := f.submitArgs("feature-approve-mismatch",
+				f.submittedPlan("api", map[string]any{"config": f.submitConfig()}))
+			args["approve"] = map[string]any{"authority": claimed}
+
+			reply, value := runFactoryTool(t, f.srv, f.token, factoryToolSubmitPlans, args)
+			if !reply.IsError {
+				t.Fatalf("a submission claiming %q against a %q grant was accepted: %v", claimed, configured, value)
+			}
+			if code, _ := value["code"].(string); code != factoryCodeDenied {
+				t.Fatalf("a mismatched authority = %q, want %q", code, factoryCodeDenied)
+			}
+			if n := len(f.api.List()); n != 0 {
+				t.Fatalf("the refused call wrote %d items, want none", n)
+			}
+		})
+	}
+}
+
+// TestMCPFactorySubmitPlansStopsAtARefusedApprovalAndResumes: an approval that
+// is refused part way through the list stops there — the drafts before it stay
+// approved, the refused plan and the ones after it stay drafts, and a repeat of
+// the same call approves the rest without approving anything twice.
+func TestMCPFactorySubmitPlansStopsAtARefusedApprovalAndResumes(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	config := f.submitConfig()
+	// A draft that acknowledges no CI is a draft the approval refuses, so it can
+	// be written and cannot be queued: the one refusal a submission can meet.
+	unacknowledged := f.submitConfig()
+	delete(unacknowledged, "noRequiredCiAcknowledged")
+	args := f.submitArgs("feature-approve-stop",
+		f.submittedPlan("api", map[string]any{"config": config}),
+		f.submittedPlan("ui", map[string]any{"config": unacknowledged}),
+		f.submittedPlan("docs", map[string]any{"config": config}),
+	)
+	args["approve"] = map[string]any{"authority": factoryAuthorityUserDirected}
+
+	plans := submittedPlans(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args))
+	if len(plans) != 3 {
+		t.Fatalf("the submission answered %d plans, want 3", len(plans))
+	}
+	if plans[0]["state"] != "approved" {
+		t.Fatalf("the plan before the refusal is %v, want approved", plans[0])
+	}
+	if plans[1]["state"] != "draft" || plans[1]["refused"] != "configuration unsupported" {
+		t.Fatalf("the refused plan answered %v, want a draft naming its refusal", plans[1])
+	}
+	if plans[2]["state"] != "draft" {
+		t.Fatalf("the plan after the refusal is %v, want the draft it was written as", plans[2])
+	}
+	refusedID, docsID := plans[1]["itemId"].(string), plans[2]["itemId"].(string)
+	item, err := f.store.Get(refusedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.State != "draft" || len(item.Approvals) != 0 || len(item.History) != 1 {
+		t.Fatalf("a refused approval left %s at version %d with %d approvals and %d entries", item.State, item.Version, len(item.Approvals), len(item.History))
+	}
+	if after, err := f.store.Get(docsID); err != nil || after.State != "draft" {
+		t.Fatalf("the plan after the refusal is %v, %v; want a draft", after.State, err)
+	}
+
+	// The draft is fixed the way a person would fix it, and the same call made
+	// again approves the rest: the plan already approved is skipped.
+	factoryToolOK(t, f.srv, f.token, factoryToolUpdateDraft, f.update(refusedID, "fix-ui", 1, "Add ui"))
+	resumed := submittedPlans(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args))
+	for at, plan := range resumed {
+		if plan["state"] != "approved" {
+			t.Fatalf("the repeat left plan %d as %v, want it approved", at, plan)
+		}
+		if _, refused := plan["refused"]; refused {
+			t.Fatalf("the repeat reports a refusal on plan %d: %v", at, plan)
+		}
+	}
+	first, err := f.store.Get(plans[0]["itemId"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.store.Get(refusedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := f.store.Get(docsID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Approvals) != 1 {
+		t.Fatalf("the repeat approved the first plan %d times, want one", len(first.Approvals))
+	}
+	if second.State != "queued" || third.State != "queued" {
+		t.Fatalf("the repeat left the refused plan %s and the last %s, want both queued", second.State, third.State)
+	}
+	if !(first.Rank < second.Rank && second.Rank < third.Rank) {
+		t.Fatalf("the ranks %q, %q, %q do not follow the list", first.Rank, second.Rank, third.Rank)
+	}
+	if n := len(f.api.List()); n != 3 {
+		t.Fatalf("the call wrote %d items in total, want the three plans once", n)
+	}
+}
+
+// builtinSubmitArgs is a factory_submit_plans argument object for the built-in
+// fixture: the plan configuration names no project root, which the tool refuses
+// from any caller.
+func builtinSubmitArgs(fx *marshalUserDirectionFixture, requestID, authority string, keys ...string) map[string]any {
+	plans := make([]map[string]any, 0, len(keys))
+	for _, key := range keys {
+		plans = append(plans, map[string]any{
+			"key": key, "title": "Add " + key,
+			"plan": "implement " + key, "spec": "the specification for " + key,
+			"config": map[string]any{
+				"repoId":                   "repo-1",
+				"targetBranch":             "main",
+				"native":                   true,
+				"implementerRouting":       json.RawMessage(`{"profile":"chosen"}`),
+				"reviewerRouting":          json.RawMessage(`{"profile":"chosen"}`),
+				"noRequiredCiAcknowledged": true,
+			},
+		})
+	}
+	args := map[string]any{"projectId": fx.projectID, "requestId": requestID, "title": "The feature", "plans": plans}
+	if authority != "" {
+		args["approve"] = map[string]any{"authority": authority}
+	}
+	return args
+}
+
+// enrollBuiltin makes the fixture's session a live enrollment on this bridge,
+// the way the control plane's trusted session association does. The built-in
+// submit path resolves its verified binding from that record, never from a tool
+// argument, so a submission from a session without one has no authority at all.
+func enrollBuiltin(t *testing.T, fx *marshalUserDirectionFixture) {
+	t.Helper()
+	fx.srv.SetDaemonInfo(testMarshalInstance(testMarshalPID, testMarshalStarted))
+	fx.binding.Generation = marshalGeneration(testMarshalPID, testMarshalStarted)
+	fx.srv.marshalEnroll.put(marshalEnrollmentClientID(fx.binding), fx.binding, time.Now().Add(time.Hour))
+}
+
+// TestMCPFactorySubmitPlansBuiltinApprovesOnlyUnderStanding: a built-in session
+// approves a submission under the standing authority its project configured, and
+// a user-directed one is refused — that authority needs a receipt minted for one
+// operation, which stays factory_approve_and_queue's.
+func TestMCPFactorySubmitPlansBuiltinApprovesOnlyUnderStanding(t *testing.T) {
+	standing := newMarshalUserDirectionFixture(t, directionAccess(factoryAuthorityStanding))
+	enrollBuiltin(t, standing)
+	reply, value := standing.callBuiltin(t, "", factoryToolSubmitPlans,
+		builtinSubmitArgs(standing, "feature-standing", factoryAuthorityStanding, "api", "ui"))
+	if reply.IsError {
+		t.Fatalf("a standing built-in submission was refused: %v", value)
+	}
+	plans := submittedPlans(t, value)
+	if len(plans) != 2 {
+		t.Fatalf("the submission answered %d plans, want 2", len(plans))
+	}
+	previous := ""
+	for at, plan := range plans {
+		if plan["state"] != "approved" || plan["version"] != float64(2) {
+			t.Fatalf("plan %d answered %v, want an approved item at version 2", at, plan)
+		}
+		item, err := standing.store.Get(plan["itemId"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item.State != "queued" {
+			t.Fatalf("plan %d is %s, want it queued", at, item.State)
+		}
+		if previous != "" && !(previous < item.Rank) {
+			t.Fatalf("plan %d holds rank %q, which does not follow %q", at, item.Rank, previous)
+		}
+		previous = item.Rank
+		last := item.History[len(item.History)-1]
+		if last.Kind != "approve" || last.Provenance == nil {
+			t.Fatalf("plan %d's approval entry is %+v", at, last)
+		}
+		key := plans[at]["key"].(string)
+		provenance := *last.Provenance
+		if provenance.SessionID != standing.binding.SessionID || provenance.InstanceID != standing.binding.InstanceID ||
+			provenance.ClientID != "" || provenance.Action != factoryCapabilityApproveAndQueue ||
+			provenance.RequestID != "feature-standing:"+key+":approve" ||
+			provenance.Authority != factoryAuthorityStanding ||
+			provenance.AuthorityOrigin != factoryAuthorityOriginStanding {
+			t.Fatalf("plan %d's approval provenance = %+v", at, provenance)
+		}
+	}
+	if n := standing.srv.factoryAuth.pendingUserDirections(); n != 0 {
+		t.Fatalf("a standing approval minted %d receipts, want none", n)
+	}
+
+	// A user-directed session cannot approve a set: one confirmation covers one
+	// operation, so the call is refused and writes nothing.
+	directed := newMarshalUserDirectionFixture(t, directionAccess(factoryAuthorityUserDirected))
+	reply, value = directed.callBuiltin(t, "", factoryToolSubmitPlans,
+		builtinSubmitArgs(directed, "feature-directed", factoryAuthorityUserDirected, "api"))
+	refused(t, reply, value)
+	if n := len(directed.api.List()); n != 0 {
+		t.Fatalf("the refused call wrote %d items, want none", n)
+	}
+	if n := directed.srv.factoryAuth.pendingUserDirections(); n != 0 {
+		t.Fatalf("the refused call minted %d receipts, want none", n)
 	}
 }

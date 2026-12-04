@@ -4,7 +4,7 @@ import 'package:marshal_app/src/model/drafts_model.dart';
 import 'package:marshal_app/src/model/expected_checks.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
-import 'package:marshal_app/src/model/planning_model.dart';
+import 'package:marshal_app/src/model/plan_snapshot.dart';
 
 /// The factory item a route answers with, built from the draft it was handed.
 FactoryItem _item(String id, FactoryCreate draft) => FactoryItem.fromJson({
@@ -38,7 +38,7 @@ FactoryItem _item(String id, FactoryCreate draft) => FactoryItem.fromJson({
 });
 
 /// The capture a planning thread froze, as its reply carries it.
-const _snapshot = PlannerSnapshot(
+const _snapshot = PlanSnapshot(
   id: 'snap-1',
   sha256: 'a1b2c3d4e5f6',
   baseCommit: 'c0ffee1',
@@ -95,7 +95,7 @@ HandoffModel _handoff({
   String plan = '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
   String spec = 'Ship the work item thread.',
   Future<FactoryItem> Function(FactoryCreate draft)? create,
-  PlannerSnapshot? snapshot,
+  PlanSnapshot? snapshot,
   String? plannerID,
   Future<FactoryItem> Function(
     String plannerID,

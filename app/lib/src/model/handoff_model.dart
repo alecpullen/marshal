@@ -5,7 +5,7 @@ import 'drafts_model.dart';
 import 'expected_checks.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'handoff_choices.dart';
-import 'planning_model.dart';
+import 'plan_snapshot.dart';
 import 'project_model.dart' show ProjectDraft;
 
 // The create route and the defaults are passed in, so their fields stay
@@ -221,7 +221,7 @@ class HandoffModel extends ChangeNotifier {
   /// The capture this review is bound to, when the review came from a planning
   /// thread's frozen snapshot. Null leaves the review unbound: the new-work
   /// dialog has no capture, and the plan text the sheet shows is what it sends.
-  final PlannerSnapshot? reviewedSnapshot;
+  final PlanSnapshot? reviewedSnapshot;
 
   /// The planner the capture came from, which the snapshot handoff route names.
   final String? plannerID;

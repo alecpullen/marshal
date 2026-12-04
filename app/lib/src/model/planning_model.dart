@@ -4,6 +4,12 @@ import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
 import 'fleet_store.dart' show describeFailure;
+import 'plan_snapshot.dart';
+
+// A frozen plan is not a planner's: the Studio's plan handoff reads the same
+// type (plan 5, task 5). The export and the alias below go with the planner
+// (task 8).
+export 'plan_snapshot.dart';
 
 // The routes are functions and their fields stay private, so the parameters
 // cannot be initializing formals: Dart has no private named parameter.
@@ -97,88 +103,10 @@ class PlannerRequest {
   };
 }
 
-/// The plan as the last snapshot froze it (F6 decision 8): the exact text the
-/// person approved and the files they selected, with the paths the capture
-/// refused.
-@immutable
-class PlannerSnapshot {
-  const PlannerSnapshot({
-    required this.id,
-    required this.sha256,
-    required this.baseCommit,
-    required this.plan,
-    required this.spec,
-    this.files = const [],
-    this.rejected = const [],
-  });
-
-  /// The snapshot the bridge froze.
-  final String id;
-
-  /// The digest of the capture: the identity a handoff is held to.
-  final String sha256;
-
-  /// The commit the capture was taken against. A handoff names it, so the
-  /// files it froze are the files of that revision rather than of whatever the
-  /// repository holds when the draft is created.
-  final String baseCommit;
-
-  /// The plan text, verbatim.
-  final String plan;
-
-  /// The specification text, verbatim.
-  final String spec;
-
-  /// Every captured file, as the review reports it.
-  final List<PlannerSnapshotFile> files;
-
-  /// Every path the capture refused and why. A selected path is either
-  /// captured or reported here, never silently dropped.
-  final List<PlannerRejection> rejected;
-
-  /// The plan one line, for a title: how many tasks it holds.
-  String get summary => planSummary(plan);
-
-  /// Reads a capture's answer as the plan the inspector shows. The plan and
-  /// the spec are the artifacts the capture froze, by their kinds; a capture
-  /// that froze neither shows no text rather than an invented one.
-  factory PlannerSnapshot.of(PlannerSnapshotReply reply) => PlannerSnapshot(
-    id: reply.id,
-    sha256: reply.sha256,
-    baseCommit: reply.baseCommit,
-    plan: _artifact(reply.artifacts, 'plan'),
-    spec: _artifact(reply.artifacts, 'spec'),
-    files: reply.files,
-    rejected: reply.rejected,
-  );
-
-  static String _artifact(
-    List<PlannerSnapshotArtifact> artifacts,
-    String kind,
-  ) {
-    for (final artifact in artifacts) {
-      if (artifact.kind == kind) return artifact.content;
-    }
-    return '';
-  }
-}
-
-/// How many tasks a plan text holds, and its first line of prose: what a plan
-/// is summarised by before it is read.
-String planSummary(String plan) {
-  final text = plan.trim();
-  if (text.isEmpty) return 'No plan text';
-  final tasks = RegExp(
-    r'^#{2,3} Task \d+',
-    multiLine: true,
-  ).allMatches(text).length;
-  final first = [
-    for (final line in text.split('\n'))
-      if (line.trim().isNotEmpty && !line.trim().startsWith('#')) line.trim(),
-  ].firstOrNull;
-  final count = tasks == 0 ? 'plan' : '$tasks ${tasks == 1 ? 'task' : 'tasks'}';
-  return first == null ? count : '$count · $first';
-}
+/// A frozen plan, under the planner's own name for it: a planner's screen and
+/// the handoff review it opens were written against this name. It moves to
+/// [PlanSnapshot] with the planner itself (task 8).
+typedef PlannerSnapshot = PlanSnapshot;
 
 /// Where a planning session stands, as the bridge last reported it: live,
 /// ended, or unknown because no record has been read or the record does not

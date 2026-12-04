@@ -75,6 +75,7 @@ import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/planning_model.dart';
+import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/run_model.dart';
 import 'package:marshal_app/src/model/recipes_model.dart';
 import 'package:marshal_app/src/model/schedules_model.dart';
@@ -1350,6 +1351,13 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'factory floor queue',
+    ready: () => _floorQueue(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorQueue(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'pull requests',
     ready: () => _pullsPlace(),
     states: {
@@ -2573,6 +2581,52 @@ FloorModel _floorModel() {
       (host: 'mac-mini', item: reviewItem),
       (host: 'studio-box', item: readyItem),
     ],
+    queueRows: [
+      QueueRow(
+        entry: contract.FactoryQueueEntry.fromJson({
+          'itemId': multiPrItem.id,
+          'rank': 'a0',
+          'lane': true,
+        }),
+        item: multiPrItem,
+        on: const [],
+      ),
+      QueueRow(
+        entry: contract.FactoryQueueEntry.fromJson({
+          'itemId': planItem.id,
+          'rank': 'a1',
+          'lane': false,
+          'waiting': 'lane',
+        }),
+        item: planItem,
+        on: const [],
+      ),
+      QueueRow(
+        entry: contract.FactoryQueueEntry.fromJson({
+          'itemId': reviewItem.id,
+          'rank': 'a2',
+          'lane': false,
+          'waiting': 'need',
+          'on': [multiPrItem.id],
+        }),
+        item: reviewItem,
+        on: [multiPrItem.id],
+      ),
+      QueueRow(
+        entry: contract.FactoryQueueEntry.fromJson({
+          'itemId': readyItem.id,
+          'rank': 'a3',
+          'lane': false,
+          'waiting': 'not_alongside',
+          'on': [multiPrItem.id],
+        }),
+        item: readyItem,
+        on: [multiPrItem.id],
+      ),
+    ],
+    lanes: 2,
+    held: 1,
+    queueHost: 'studio-box',
     independentAgents: [
       model.threadFor(
         'mac-mini',
@@ -2635,4 +2689,29 @@ Widget _floorScreen({StateKind? state}) => FloorScreen(
   onSelectHost: (_) {},
   onAttachTui: (_) {},
   onOpenTranscript: (_, _) {},
+);
+
+/// The Floor with the queue open: a lane held, three orders waiting, and the
+/// needs and not-alongside edges between them.
+Widget _floorQueue({StateKind? state}) => FloorScreen(
+  model: _floorModel(),
+  now: shellNow,
+  showQueue: true,
+  queueState: state,
+  queueDetail: switch (state) {
+    StateKind.error => 'The queue could not be read.',
+    StateKind.empty => 'Nothing is queued',
+    _ => null,
+  },
+  queueStaleAge: state == StateKind.stale ? '2m' : null,
+  onRetry: () {},
+  onRetryQueue: () {},
+  onNewWorkOrder: () {},
+  onSelectOrder: (_, _) {},
+  onSelectNode: (_) {},
+  onSelectProject: (_) {},
+  onSelectHost: (_) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: (_, _) {},
+  onMoveQueueRow: (_, {before, after}) {},
 );

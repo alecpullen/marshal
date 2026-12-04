@@ -100,6 +100,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('DiffView', _diffViews()),
         ..._section('GateList', _gateLists()),
         ..._section('Rows', _rows()),
+        ..._section('RankedList', _rankedLists()),
         ..._section('NavRow', _navRows()),
         ..._section('AskCard', _asks()),
         ..._section('PrCard', _pulls()),
@@ -578,6 +579,38 @@ class _GalleryState extends State<Gallery> {
         onTap: () {},
       ),
     ]),
+  ];
+
+  /// A ranked list: what a person moves with a drag or its arrows.
+  List<Widget> _rankedLists() => [
+    RankedList(
+      items: const [
+        RankedItem(
+          id: 'wo-15',
+          rank: 1,
+          title: 'Prioritize intake queue labels',
+          reason: 'Waiting for a lane',
+        ),
+        RankedItem(
+          id: 'wo-12',
+          rank: 2,
+          title: 'Factory floor DAG & conduits',
+          reason: 'Waiting for WO-15 · Prioritize intake queue labels',
+        ),
+        RankedItem(
+          id: 'wo-13',
+          rank: 3,
+          title: 'Telemetry host reachability chips',
+          reason: 'Not alongside WO-12 · Factory floor DAG & conduits',
+        ),
+      ],
+      onMove: (from, to) {},
+    ),
+    RankedList(
+      items: const [
+        RankedItem(id: 'wo-14', rank: 1, title: 'Worker rack TUI handoff'),
+      ],
+    ),
   ];
 
   List<Widget> _asks() => [

@@ -591,6 +591,11 @@ func (t *toolSet) repositoryFor(root string) string {
 	return repository
 }
 
+// WorkspaceUseFunc acquires one shared root-use lease of the cross-process
+// protocol for root, as kind, or returns (nil, nil) when root takes part in no
+// protocol (it is no git checkout).
+type WorkspaceUseFunc func(ctx context.Context, root, kind string) (*worktree.UseLease, error)
+
 // acquireWorkspaceUse takes one shared root-use lease for a direct operation or
 // a managed command. It returns (nil, nil) when this registration does not
 // participate — no callback wired, an empty root, or a root that is no git
@@ -680,6 +685,19 @@ func (t *toolSet) holdWorkspaceUse(tool registry.Tool) registry.Tool {
 // deadlock, and duplicates of one root (a command that runs at its workspace
 // root) are acquired once.
 func (t *toolSet) acquireCommandWorkspaceUses(ctx context.Context, roots ...string) ([]*worktree.UseLease, error) {
+	if t == nil {
+		return nil, nil
+	}
+	return acquireCommandUses(ctx, t.workspaceUse, roots...)
+}
+
+// acquireCommandUses is acquireCommandWorkspaceUses over any root-use callback,
+// for a caller that holds the callback rather than a toolSet. A nil callback
+// acquires nothing.
+func acquireCommandUses(ctx context.Context, use WorkspaceUseFunc, roots ...string) ([]*worktree.UseLease, error) {
+	if use == nil {
+		return nil, nil
+	}
 	canonical := make(map[string]struct{}, len(roots))
 	for _, root := range roots {
 		root = strings.TrimSpace(root)
@@ -698,10 +716,10 @@ func (t *toolSet) acquireCommandWorkspaceUses(ctx context.Context, roots ...stri
 	sort.Strings(ordered)
 	leases := make([]*worktree.UseLease, 0, len(ordered))
 	for _, root := range ordered {
-		lease, err := t.acquireWorkspaceUse(ctx, root, worktree.UseKindCommand)
+		lease, err := use(ctx, root, worktree.UseKindCommand)
 		if err != nil {
 			releaseWorkspaceUses(leases)
-			return nil, err
+			return nil, fmt.Errorf("%s is in use: %w", root, err)
 		}
 		if lease != nil {
 			leases = append(leases, lease)

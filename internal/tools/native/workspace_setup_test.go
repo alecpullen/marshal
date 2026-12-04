@@ -3,6 +3,8 @@ package native
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -124,7 +126,7 @@ func TestSetupHooksRunInOrderThroughPreparedFacts(t *testing.T) {
 
 	first := f.prepare(t, "echo install")
 	second := f.prepare(t, "echo generate")
-	warnings, err := RunSetupPlan(context.Background(), plan, f.reg, f.authorizer, f.jobs)
+	warnings, err := RunSetupPlan(context.Background(), plan, f.reg, f.authorizer, f.jobs, nil)
 	if err != nil {
 		t.Fatalf("RunSetupPlan: %v", err)
 	}
@@ -163,7 +165,7 @@ func TestSetupHookFailureBecomesWarningAndContinues(t *testing.T) {
 	f := newSetupPlanFixture(t, cfg, failing)
 	plan := worktree.SetupPlan{Hooks: []config.WorktreeSetupHook{{Command: "echo install"}}}
 
-	warnings, err := RunSetupPlan(context.Background(), plan, f.reg, f.authorizer, f.jobs)
+	warnings, err := RunSetupPlan(context.Background(), plan, f.reg, f.authorizer, f.jobs, nil)
 	if err != nil {
 		t.Fatalf("RunSetupPlan: %v", err)
 	}
@@ -181,7 +183,7 @@ func TestSetupHookRunnerErrorBecomesWarning(t *testing.T) {
 	f := newSetupPlanFixture(t, cfg, runner)
 	plan := worktree.SetupPlan{Hooks: []config.WorktreeSetupHook{{Command: "echo curl"}}}
 
-	warnings, err := RunSetupPlan(context.Background(), plan, f.reg, f.authorizer, f.jobs)
+	warnings, err := RunSetupPlan(context.Background(), plan, f.reg, f.authorizer, f.jobs, nil)
 	if err != nil {
 		t.Fatalf("RunSetupPlan: %v", err)
 	}
@@ -197,7 +199,7 @@ func TestSetupHookWarningTruncatesLongOutput(t *testing.T) {
 	f := newSetupPlanFixture(t, cfg, runner)
 	plan := worktree.SetupPlan{Hooks: []config.WorktreeSetupHook{{Command: "echo fail"}}}
 
-	warnings, err := RunSetupPlan(context.Background(), plan, f.reg, f.authorizer, f.jobs)
+	warnings, err := RunSetupPlan(context.Background(), plan, f.reg, f.authorizer, f.jobs, nil)
 	if err != nil {
 		t.Fatalf("RunSetupPlan: %v", err)
 	}
@@ -221,7 +223,7 @@ func TestSetupHooksUseBoundedAdmission(t *testing.T) {
 		plan := worktree.SetupPlan{Hooks: []config.WorktreeSetupHook{{Command: "echo exact"}}}
 		expected := f.prepare(t, "echo exact")
 
-		if _, err := RunSetupPlan(context.Background(), plan, f.reg, f.authorizer, f.jobs); err != nil {
+		if _, err := RunSetupPlan(context.Background(), plan, f.reg, f.authorizer, f.jobs, nil); err != nil {
 			t.Fatalf("RunSetupPlan: %v", err)
 		}
 		req := runner.lastRequest(t)
@@ -248,7 +250,7 @@ func TestSetupHooksUseBoundedAdmission(t *testing.T) {
 		f := newSetupPlanFixture(t, cfg, runner)
 		plan := worktree.SetupPlan{Hooks: []config.WorktreeSetupHook{{Command: "echo forbidden"}}}
 
-		warnings, err := RunSetupPlan(context.Background(), plan, f.reg, f.authorizer, f.jobs)
+		warnings, err := RunSetupPlan(context.Background(), plan, f.reg, f.authorizer, f.jobs, nil)
 		if err == nil {
 			t.Fatalf("RunSetupPlan = %v, want a refusal (warnings %v)", err, warnings)
 		}
@@ -272,7 +274,7 @@ func TestSetupHooksUseBoundedAdmission(t *testing.T) {
 		// what the hook would run, so it must launch nothing.
 		empty := registry.New()
 
-		warnings, err := RunSetupPlan(context.Background(), plan, empty, f.authorizer, f.jobs)
+		warnings, err := RunSetupPlan(context.Background(), plan, empty, f.authorizer, f.jobs, nil)
 		if err == nil {
 			t.Fatalf("RunSetupPlan = %v, want a refusal (warnings %v)", err, warnings)
 		}
@@ -293,7 +295,7 @@ func TestSetupHooksUseBoundedAdmission(t *testing.T) {
 			{Command: "echo after"},
 		}}
 		started := time.Now()
-		warnings, err := RunSetupPlan(context.Background(), plan, f.reg, f.authorizer, f.jobs)
+		warnings, err := RunSetupPlan(context.Background(), plan, f.reg, f.authorizer, f.jobs, nil)
 		elapsed := time.Since(started)
 		if err != nil {
 			t.Fatalf("RunSetupPlan: %v", err)
@@ -363,5 +365,74 @@ func TestWorkspaceWorktreeRunsHooksOnlyWhenFresh(t *testing.T) {
 	}
 	if got := runner.countRuns(); got != 1 {
 		t.Fatalf("hook ran %d times after resume, want 1 (hooks only run when Fresh)", got)
+	}
+}
+
+// noteProbeRunner reports a started process and records the root-use notes
+// present while the hook runs.
+type noteProbeRunner struct {
+	repository string
+	mu         sync.Mutex
+	seen       []string
+}
+
+func (r *noteProbeRunner) Run(_ context.Context, req CommandRequest) (CommandResult, error) {
+	if req.OnStart != nil {
+		req.OnStart(4242)
+	}
+	paths, _ := filepath.Glob(filepath.Join(r.repository, worktree.TargetLocksDirName, "*", "use-*.json"))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			r.seen = append(r.seen, string(data))
+		}
+	}
+	return CommandResult{ExitCode: 0, Meta: registry.SandboxMeta{Backend: "fixture", Enabled: true}}, nil
+}
+
+func (r *noteProbeRunner) CaptureCommandEnvironment(dir string) ([]string, map[string]string, error) {
+	return []string{"PATH=/fixture/bin", "PWD=" + dir}, map[string]string{"PATH": "/fixture/bin", "PWD": dir}, nil
+}
+
+// A hook is a process group of its own that can outlive its owner, so it must
+// hold a command use that records the process it started — not only the
+// plan's or the child's lease, which a later runtime reclaims once that owner
+// is dead. The use is released when the hook settles.
+func TestSetupHookHoldsAStartedCommandUse(t *testing.T) {
+	cfg := config.Default()
+	repository := t.TempDir()
+	runner := &noteProbeRunner{repository: repository}
+	f := newSetupPlanFixture(t, cfg, runner)
+	var kinds []string
+	use := func(ctx context.Context, root, kind string) (*worktree.UseLease, error) {
+		kinds = append(kinds, kind)
+		return worktree.AcquireWorkspaceUse(ctx, repository, root, worktree.UseIdentity{Kind: kind})
+	}
+	plan := worktree.SetupPlan{Hooks: []config.WorktreeSetupHook{{Command: "echo install"}}}
+	warnings, err := RunSetupPlan(context.Background(), plan, f.reg, f.authorizer, f.jobs, use)
+	if err != nil || len(warnings) != 0 {
+		t.Fatalf("RunSetupPlan: warnings %v, err %v", warnings, err)
+	}
+	if len(kinds) != 1 || kinds[0] != worktree.UseKindCommand {
+		t.Fatalf("use kinds = %v, want one command use", kinds)
+	}
+	runner.mu.Lock()
+	seen := append([]string(nil), runner.seen...)
+	runner.mu.Unlock()
+	if len(seen) != 1 || !strings.Contains(seen[0], `"kind":"command"`) || !strings.Contains(seen[0], `"pid":4242`) || !strings.Contains(seen[0], `"started":true`) {
+		t.Fatalf("notes while the hook ran = %v, want one started command note for pid 4242", seen)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		left, _ := filepath.Glob(filepath.Join(repository, worktree.TargetLocksDirName, "*", "use-*.json"))
+		if len(left) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the hook's use was not released after it settled: %v", left)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

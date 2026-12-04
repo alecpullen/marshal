@@ -261,6 +261,90 @@ func TestAPrivateAddressIsNotDialed(t *testing.T) {
 	})
 }
 
+func TestEveryAddressOffThePublicInternetIsRefused(t *testing.T) {
+	i := NewInstaller(t.TempDir(), nil, testLimits(), time.Now)
+	for _, c := range []struct{ name, address string }{
+		{"loopback", "127.0.0.1"},
+		{"a private network", "10.1.2.3"},
+		{"a link-local address", "169.254.1.1"},
+		{"a multicast address", "239.1.2.3"},
+		{"the unspecified address", "0.0.0.0"},
+		{"the \"this network\" block", "0.1.2.3"},
+		{"carrier-grade NAT", "100.64.0.1"},
+		{"carrier-grade NAT, the far end", "100.127.255.254"},
+		{"the limited broadcast address", "255.255.255.255"},
+		{"the benchmark block", "198.18.0.1"},
+		{"the benchmark block's upper half", "198.19.255.254"},
+		{"IPv6 loopback", "::1"},
+		{"the IPv6 discard-only prefix", "100::1"},
+		{"the IPv6 benchmark block", "2001:2::1"},
+	} {
+		c := c
+		t.Run(c.name, func(t *testing.T) {
+			ip := net.ParseIP(c.address)
+			if ip == nil {
+				t.Fatalf("%q is not an address", c.address)
+			}
+			err := i.checkAddress(ip)
+			if err == nil {
+				t.Fatalf("%s was allowed", c.address)
+			}
+			if !strings.Contains(err.Error(), "not a public address") {
+				t.Fatalf("error = %v, want a refusal of the address", err)
+			}
+		})
+	}
+	for _, address := range []string{"93.184.216.34", "1.1.1.1", "2606:4700:4700::1111", "2001:4860:4860::8888"} {
+		ip := net.ParseIP(address)
+		if ip == nil {
+			t.Fatalf("%q is not an address", address)
+		}
+		if err := i.checkAddress(ip); err != nil {
+			t.Errorf("%s is a public address, and was refused: %v", address, err)
+		}
+	}
+}
+
+func TestABadRequestDoesNoWork(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		id      string
+		version string
+	}{
+		{"an id that is not one", "Goose!", "1.2.0"},
+		{"a version that is not one", "goose", "1.2 0"},
+	} {
+		c := c
+		t.Run(c.name, func(t *testing.T) {
+			server := tlsServer(t, serving("arrived"))
+			i, dir := testInstaller(t, server, testLimits())
+			// The dial guard's own hook is the tripwire: it is asked about an
+			// address only when a connection is about to be made.
+			var dials int32
+			i.allowed = func(net.IP) bool {
+				atomic.AddInt32(&dials, 1)
+				return true
+			}
+			req := request(server.URL+"/goose.tar.gz", "arrived")
+			req.ID, req.Version = c.id, c.version
+
+			_, _, err := i.Install(context.Background(), req, Target{Cmd: "goose"}, nil)
+			if err == nil {
+				t.Fatal("a request Marshal does not keep was installed")
+			}
+			if !strings.Contains(err.Error(), "not an id and a version Marshal keeps") {
+				t.Fatalf("error = %v, want the request refused", err)
+			}
+			if got := atomic.LoadInt32(&dials); got != 0 {
+				t.Fatalf("the request was downloaded; the guard saw %d dials", got)
+			}
+			if names := staged(t, dir); len(names) != 0 {
+				t.Fatalf("a refused request left %v behind", names)
+			}
+		})
+	}
+}
+
 func TestARedirectToHTTPIsRefused(t *testing.T) {
 	server := tlsServer(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://example.com/goose.tar.gz", http.StatusFound)

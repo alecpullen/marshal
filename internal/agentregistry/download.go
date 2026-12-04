@@ -345,10 +345,39 @@ func (i *Installer) checkTarget(ctx context.Context, host string) error {
 	return nil
 }
 
+// notPublic are the blocks a download may not reach that net's own predicates
+// do not name: the "this network" block, carrier-grade NAT, the benchmarking
+// block, and the limited broadcast address, with the IPv6 counterparts that
+// exist. An address in one of them is not one a publisher serves a release
+// from, and dialing it reaches something the machine shares with its neighbors.
+var notPublic = parseBlocks(
+	"0.0.0.0/8",          // "this network" (RFC 1122)
+	"100.64.0.0/10",      // carrier-grade NAT (RFC 6598)
+	"198.18.0.0/15",      // benchmarking (RFC 2544)
+	"255.255.255.255/32", // limited broadcast
+	"100::/64",           // the discard-only prefix (RFC 6666)
+	"2001:2::/48",        // benchmarking, IPv6 (RFC 5180)
+)
+
+// parseBlocks reads a list of CIDRs written here: each one is a constant, so a
+// bad one is a mistake in this file rather than something a caller can cause.
+func parseBlocks(cidrs ...string) []*net.IPNet {
+	blocks := make([]*net.IPNet, 0, len(cidrs))
+	for _, cidr := range cidrs {
+		_, block, err := net.ParseCIDR(cidr)
+		if err != nil {
+			panic("agent registry: parse " + cidr + ": " + err.Error())
+		}
+		blocks = append(blocks, block)
+	}
+	return blocks
+}
+
 // checkAddress refuses an address that is not one on the public internet:
 // loopback, private, link-local, multicast and unspecified addresses are the
 // machine itself or the networks beside it, and a download has no business
-// there.
+// there. So are carrier-grade NAT, the benchmark, "this network" and broadcast
+// blocks, which net does not name but which reach the same kind of network.
 func (i *Installer) checkAddress(ip net.IP) error {
 	if i.allowed != nil && i.allowed(ip) {
 		return nil
@@ -356,10 +385,22 @@ func (i *Installer) checkAddress(ip net.IP) error {
 	switch {
 	case ip.IsUnspecified(), ip.IsLoopback(), ip.IsPrivate():
 	case ip.IsLinkLocalUnicast(), ip.IsLinkLocalMulticast(), ip.IsMulticast(), ip.IsInterfaceLocalMulticast():
+	case inNotPublic(ip):
 	default:
 		return nil
 	}
 	return refused(ip.String(), "it is not a public address")
+}
+
+// inNotPublic reports whether an address is in one of the blocks checkAddress
+// refuses beyond the ones net has a predicate for.
+func inNotPublic(ip net.IP) bool {
+	for _, block := range notPublic {
+		if block.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // refused is what a person reads when a download is stopped before it is made.

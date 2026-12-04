@@ -173,6 +173,165 @@ func factoryRankedAfter(order []FactoryItem, pos int) string {
 	return ""
 }
 
+// factoryEdgeLimit is the most edges of either kind one item may carry. The
+// queue is drawn and read by a person, so a list longer than this is a mistake
+// rather than an intention.
+const factoryEdgeLimit = 16
+
+// factoryEdges answers one edge list the way the journal stores it: whitespace
+// trimmed, bytewise sorted and without duplicates, and nil when it names
+// nothing, so an item with no edges keeps the bytes it always had. Sorting and
+// de-duplicating is normalization, not a rule: whether an edge may exist at all
+// is a question about the journal's other items, answered by factoryCheckEdges.
+func factoryEdges(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// factorySameEdges reports whether two edge lists name the same items. Both are
+// normalized first, so an unsorted or duplicated journal record compares equal
+// to the canonical list of the same edges.
+func factorySameEdges(a, b []string) bool {
+	x, y := factoryEdges(a), factoryEdges(b)
+	if len(x) != len(y) {
+		return false
+	}
+	for n := range x {
+		if x[n] != y[n] {
+			return false
+		}
+	}
+	return true
+}
+
+// factoryEdgeTarget answers the item an edge names, or false when the view does
+// not hold it — including when there is no view at all, which is what a command
+// applied to one item alone has.
+func factoryEdgeTarget(view factoryItemView, id string) (FactoryItem, bool) {
+	if view == nil {
+		return FactoryItem{}, false
+	}
+	return view(id)
+}
+
+// factoryCheckEdges refuses an edge set the queue cannot carry: an id this
+// journal does not hold, the item itself, an item in another repository, more
+// than factoryEdgeLimit edges of either kind, and a need that would make a
+// cycle among needs. Every rule is answered from view, which the store reads
+// under its own lock with every item visible, so two writers cannot each check
+// against a journal the other is about to contradict.
+//
+// Duplicates are normalized away by factoryEdges rather than refused: a client
+// that names one edge twice has said one thing.
+func factoryCheckEdges(view factoryItemView, self FactoryItem, needs, notAlongside []string) error {
+	needs, notAlongside = factoryEdges(needs), factoryEdges(notAlongside)
+	for _, edge := range []struct {
+		kind string
+		ids  []string
+	}{{"need", needs}, {"not-alongside", notAlongside}} {
+		if len(edge.ids) > factoryEdgeLimit {
+			return fmt.Errorf("%w: an item holds at most %d %s edges, and this one names %d", ErrFactoryConflict, factoryEdgeLimit, edge.kind, len(edge.ids))
+		}
+		for _, id := range edge.ids {
+			switch {
+			case id == "":
+				return fmt.Errorf("%w: a %s edge names no item", ErrFactoryConflict, edge.kind)
+			case id == self.ID:
+				return fmt.Errorf("%w: item %s cannot be its own %s", ErrFactoryConflict, self.ID, edge.kind)
+			}
+			other, ok := factoryEdgeTarget(view, id)
+			if !ok {
+				return fmt.Errorf("%w: %s edge names item %s, which this factory does not hold", ErrFactoryConflict, edge.kind, id)
+			}
+			if other.RepoID != self.RepoID {
+				return fmt.Errorf("%w: %s edge names item %s in repository %s, and this item is in %s", ErrFactoryConflict, edge.kind, id, other.RepoID, self.RepoID)
+			}
+		}
+	}
+	return factoryCheckNeedCycle(view, self, needs)
+}
+
+// factoryCheckNeedCycle refuses a needs list that would make a cycle among
+// needs: following needs from one of the item's own needs must never lead back
+// to the item itself. The walk is depth-first over the view, which is the
+// journal as it stands under the lock, so it reads the needs a stored item
+// carries rather than a copy that a racing write could have moved.
+func factoryCheckNeedCycle(view factoryItemView, self FactoryItem, needs []string) error {
+	if self.ID == "" {
+		// An item that does not exist yet cannot be needed by anything, so no
+		// cycle can pass through it.
+		return nil
+	}
+	for _, need := range needs {
+		if chain, found := factoryNeedChain(view, need, self.ID); found {
+			return fmt.Errorf("%w: need on %s would make a cycle among needs: %s", ErrFactoryConflict, need, strings.Join(chain, " → "))
+		}
+	}
+	return nil
+}
+
+// factoryNeedChain answers the chain of needs that leads from start back to
+// target, inclusive, so a refusal can name the edges that close the cycle.
+func factoryNeedChain(view factoryItemView, start, target string) ([]string, bool) {
+	seen := map[string]bool{}
+	var walk func(id string, path []string) ([]string, bool)
+	walk = func(id string, path []string) ([]string, bool) {
+		chain := append(append([]string(nil), path...), id)
+		if id == target {
+			return chain, true
+		}
+		if seen[id] {
+			return nil, false
+		}
+		seen[id] = true
+		item, ok := factoryEdgeTarget(view, id)
+		if !ok {
+			return nil, false
+		}
+		for _, next := range item.Needs {
+			if found, ok := walk(next, chain); ok {
+				return found, true
+			}
+		}
+		return nil, false
+	}
+	return walk(start, nil)
+}
+
+// factoryApplySetEdges replaces an item's needs and not-alongside edges. Needs
+// may move only while the item has no effects: a started item is running on the
+// base its needs decided, and changing them under it would move that base.
+// Not-alongside says only which items never share a lane, so it may move at any
+// time.
+func factoryApplySetEdges(i *FactoryItem, c FactoryCommand, view factoryItemView) error {
+	q := c.Queue
+	if q == nil {
+		return fmt.Errorf("%w: queue payload required", errFactoryInput)
+	}
+	needs, notAlongside := factoryEdges(q.Needs), factoryEdges(q.NotAlongside)
+	if len(i.Effects) > 0 && !factorySameEdges(needs, i.Needs) {
+		return fmt.Errorf("%w: item %s has started, so its needs cannot change", ErrFactoryConflict, i.ID)
+	}
+	if err := factoryCheckEdges(view, *i, needs, notAlongside); err != nil {
+		return err
+	}
+	i.Needs, i.NotAlongside = needs, notAlongside
+	return nil
+}
+
 // factoryApplyRank moves one item in the queue. The named neighbour must exist
 // and must not be closed, and naming both a Before and an After is refused:
 // a placement sits beside one of them. Neither name puts the item at the bottom

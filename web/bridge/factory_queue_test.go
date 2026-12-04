@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/rand"
+	"sync"
 	"testing"
 	"time"
 )
@@ -182,6 +183,265 @@ func assertOrder(t *testing.T, s *FactoryStore, want ...string) {
 		if got[n] != want[n] {
 			t.Fatalf("queue is %v, want %v", got, want)
 		}
+	}
+}
+
+// factoryEdgesOf replaces an item's edges through the controller's command
+// path, which is how a client sets them: the version is read first, so a test
+// changes one item at a time and each command is applied to what is stored.
+func factoryEdgesOf(t *testing.T, c *FactoryController, s *FactoryStore, id, requestID string, needs, notAlongside []string) (FactoryItem, error) {
+	t.Helper()
+	current, err := s.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Command(context.Background(), id, FactoryCommand{
+		RequestID: requestID, Kind: "set_edges", ExpectedVersion: current.Version,
+		Queue: &FactoryQueueCommand{Needs: needs, NotAlongside: notAlongside},
+	})
+}
+
+// queueStartedItem creates and approves one item, then gives it an effect, so a
+// test can ask what an item that has started may still change.
+func queueStartedItem(t *testing.T, c *FactoryController, s *FactoryStore, name string, now time.Time) FactoryItem {
+	t.Helper()
+	item := queueItem(t, c, s, name, now)
+	started, err := s.Update(item.ID, "start-"+name, item.Version, json.RawMessage(`{"start":true}`), func(dst *FactoryItem) error {
+		dst.State = "implementing"
+		dst.Effects = []FactoryEffect{{ID: "op-" + name, Kind: "implement", Status: "prepared", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1}}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatalf("start %s: %v", name, err)
+	}
+	return started
+}
+
+// TestFactoryEdgeRefusesACycle proves a need may not close a loop: a two-cycle
+// and a three-cycle are both refused, and the item that was refused keeps the
+// edges it had.
+func TestFactoryEdgeRefusesACycle(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+
+	alpha := queueDraft(t, s, "alpha", now)
+	beta := queueDraft(t, s, "beta", now)
+	gamma := queueDraft(t, s, "gamma", now)
+
+	// One edge is fine.
+	if _, err := factoryEdgesOf(t, c, s, alpha.ID, "edges-alpha", []string{beta.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The second half of the pair closes it.
+	if _, err := factoryEdgesOf(t, c, s, beta.ID, "edges-beta", []string{alpha.ID}, nil); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("a two-cycle was accepted: %v", err)
+	}
+	if saved, err := s.Get(beta.ID); err != nil || len(saved.Needs) != 0 {
+		t.Fatalf("the refused need was written anyway: %+v %v", saved.Needs, err)
+	}
+
+	// A chain, and the edge that closes the three-cycle.
+	if _, err := factoryEdgesOf(t, c, s, beta.ID, "edges-beta-gamma", []string{gamma.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := factoryEdgesOf(t, c, s, gamma.ID, "edges-gamma", []string{alpha.ID}, nil); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("a three-cycle was accepted: %v", err)
+	}
+	if saved, err := s.Get(gamma.ID); err != nil || len(saved.Needs) != 0 {
+		t.Fatalf("the refused need was written anyway: %+v %v", saved.Needs, err)
+	}
+}
+
+// TestFactoryEdgeRefusesAnotherRepository proves an edge stays inside one
+// repository: a need cannot be stacked across repositories, and not-alongside
+// is about shared resources within one project's factory.
+func TestFactoryEdgeRefusesAnotherRepository(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 12, 30, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+
+	mine := queueDraft(t, s, "mine", now)
+	req := factoryReq()
+	req.RequestID = "create-elsewhere"
+	req.Title = "elsewhere"
+	req.Config.RepoID = "another-repo"
+	elsewhere, err := s.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := factoryEdgesOf(t, c, s, mine.ID, "edges-need", []string{elsewhere.ID}, nil); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("a need on another repository was accepted: %v", err)
+	}
+	if _, err := factoryEdgesOf(t, c, s, mine.ID, "edges-alongside", nil, []string{elsewhere.ID}); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("a not-alongside edge on another repository was accepted: %v", err)
+	}
+}
+
+// TestFactoryEdgeRefusesItself proves an item cannot be its own neighbour in
+// either direction.
+func TestFactoryEdgeRefusesItself(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 13, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+
+	item := queueDraft(t, s, "self", now)
+	if _, err := factoryEdgesOf(t, c, s, item.ID, "edges-self-need", []string{item.ID}, nil); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("an item needed itself: %v", err)
+	}
+	if _, err := factoryEdgesOf(t, c, s, item.ID, "edges-self-alongside", nil, []string{item.ID}); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("an item was not alongside itself: %v", err)
+	}
+}
+
+// TestFactoryEdgeRefusesAnUnknownItem proves a dangling id is refused when the
+// edge is made, rather than left to fail later.
+func TestFactoryEdgeRefusesAnUnknownItem(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 13, 30, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+
+	item := queueDraft(t, s, "dangling", now)
+	if _, err := factoryEdgesOf(t, c, s, item.ID, "edges-unknown-need", []string{"no-such-item"}, nil); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("an unknown need was accepted: %v", err)
+	}
+	if _, err := factoryEdgesOf(t, c, s, item.ID, "edges-unknown-alongside", nil, []string{"no-such-item"}); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("an unknown not-alongside edge was accepted: %v", err)
+	}
+}
+
+// TestFactoryNeedsCannotChangeOnceStarted proves an item that has started
+// keeps the needs its base was decided from, while a not-alongside edge — which
+// says nothing about the base — is still refused with it.
+func TestFactoryNeedsCannotChangeOnceStarted(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 14, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+
+	started := queueStartedItem(t, c, s, "started", now)
+	need := queueDraft(t, s, "need", now.Add(time.Minute))
+
+	if _, err := factoryEdgesOf(t, c, s, started.ID, "edges-late-need", []string{need.ID}, nil); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("a started item moved its needs: %v", err)
+	}
+	// Restating the needs it already has is not a change, so a surface that
+	// sends both lists on every save still succeeds.
+	if _, err := factoryEdgesOf(t, c, s, started.ID, "edges-same-needs", started.Needs, nil); err != nil {
+		t.Fatalf("restating a started item's needs was refused: %v", err)
+	}
+}
+
+// TestFactoryNotAlongsideMayChangeWhileRunning proves the edge that only says
+// which items never share a lane moves at any time, on a started item too.
+func TestFactoryNotAlongsideMayChangeWhileRunning(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 14, 30, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+
+	started := queueStartedItem(t, c, s, "started", now)
+	other := queueDraft(t, s, "other", now.Add(time.Minute))
+
+	saved, err := factoryEdgesOf(t, c, s, started.ID, "edges-alongside", nil, []string{other.ID})
+	if err != nil {
+		t.Fatalf("a running item was refused a not-alongside edge: %v", err)
+	}
+	if len(saved.NotAlongside) != 1 || saved.NotAlongside[0] != other.ID {
+		t.Fatalf("the item's not-alongside edges are %v, want %s", saved.NotAlongside, other.ID)
+	}
+	// Both lists are replaced by one command, so the same call that leaves the
+	// needs alone can drop the edge again.
+	saved, err = factoryEdgesOf(t, c, s, started.ID, "edges-clear", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.NotAlongside) != 0 {
+		t.Fatalf("the not-alongside edge survived a replacement with none: %v", saved.NotAlongside)
+	}
+}
+
+// TestFactoryConcurrentEdgesCannotMakeACycle proves the cycle rule holds under
+// concurrency: two writers that each add one half of a cycle are checked under
+// the store's own lock, so exactly one of them succeeds.
+func TestFactoryConcurrentEdgesCannotMakeACycle(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, &loopEffects{store: s}, func() time.Time { return now })
+
+	alpha := queueDraft(t, s, "alpha", now)
+	beta := queueDraft(t, s, "beta", now)
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	var wg sync.WaitGroup
+	for _, half := range []struct{ self, need, request string }{
+		{alpha.ID, beta.ID, "edges-alpha"},
+		{beta.ID, alpha.ID, "edges-beta"},
+	} {
+		wg.Add(1)
+		go func(self, need, request string) {
+			defer wg.Done()
+			<-start
+			_, err := factoryEdgesOf(t, c, s, self, request, []string{need}, nil)
+			results <- err
+		}(half.self, half.need, half.request)
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+
+	accepted, refused := 0, 0
+	for err := range results {
+		switch {
+		case err == nil:
+			accepted++
+		case errors.Is(err, ErrFactoryConflict):
+			refused++
+		default:
+			t.Fatalf("a concurrent edge answered %v, want a conflict", err)
+		}
+	}
+	if accepted != 1 || refused != 1 {
+		t.Fatalf("%d concurrent halves were accepted and %d refused, want exactly one of each", accepted, refused)
+	}
+	// The journal holds one edge, and it is the one the accepted half wrote.
+	savedAlpha, err := s.Get(alpha.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedBeta, err := s.Get(beta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(savedAlpha.Needs)+len(savedBeta.Needs) != 1 {
+		t.Fatalf("the journal holds %v and %v as needs, want one edge", savedAlpha.Needs, savedBeta.Needs)
 	}
 }
 

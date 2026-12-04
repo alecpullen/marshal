@@ -48,6 +48,7 @@ type factoryRecord struct {
 }
 type FactoryStore struct {
 	mu          sync.Mutex
+	dir         string
 	file        *os.File
 	lock        *os.File
 	lockPath    string
@@ -252,7 +253,7 @@ func OpenFactoryStore(dir string) (*FactoryStore, error) {
 	if e != nil {
 		return nil, e
 	}
-	s := &FactoryStore{lock: l, lockPath: p, items: map[string]FactoryItem{}, requests: map[string]factoryPayload{}}
+	s := &FactoryStore{dir: dir, lock: l, lockPath: p, items: map[string]FactoryItem{}, requests: map[string]factoryPayload{}}
 	fail := func(e error) (*FactoryStore, error) { s.Close(); return nil, e }
 	token := make([]byte, 32)
 	if _, e = rand.Read(token); e != nil {
@@ -393,6 +394,131 @@ func (s *FactoryStore) List() []FactoryItem {
 	sort.Slice(out, func(a, b int) bool { return out[a].ID < out[b].ID })
 	return out
 }
+
+// factoryHostSettingsFile holds a host's factory settings beside the journal.
+// They are the host's, not a work item's history, so they are not journalled:
+// the file is the record, replaced whole and read with an ETag.
+const factoryHostSettingsFile = "host-settings.json"
+
+// factoryDefaultHostSettings is what a host that never wrote its settings runs:
+// one lane, which is what the factory did before lanes existed.
+var factoryDefaultHostSettings = FactoryHostSettings{Lanes: 1}
+
+// factoryHostSettingsPath is the settings file's path in this store's
+// directory.
+func (s *FactoryStore) factoryHostSettingsPath() string {
+	return filepath.Join(s.dir, factoryHostSettingsFile)
+}
+
+// HostSettings reads the host's factory settings and the ETag naming exactly
+// the bytes it read. A missing file is the default, and its ETag is the digest
+// of the default's own bytes, so a client that has never written a setting
+// holds a tag it can condition a first write on.
+func (s *FactoryStore) HostSettings() (FactoryHostSettings, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hostSettings()
+}
+
+// hostSettings is HostSettings under the store's lock.
+func (s *FactoryStore) hostSettings() (FactoryHostSettings, string, error) {
+	raw, e := os.ReadFile(s.factoryHostSettingsPath())
+	if os.IsNotExist(e) {
+		// The default is marshalled once, so the tag a reader gets before the
+		// first write is the tag the default's own bytes hash to.
+		b, me := json.Marshal(factoryDefaultHostSettings)
+		if me != nil {
+			return FactoryHostSettings{}, "", me
+		}
+		return factoryDefaultHostSettings, factoryDigest(b), nil
+	}
+	if e != nil {
+		return FactoryHostSettings{}, "", e
+	}
+	var v FactoryHostSettings
+	if e := json.Unmarshal(raw, &v); e != nil {
+		return FactoryHostSettings{}, "", fmt.Errorf("%w: host settings: %v", ErrFactoryCorrupt, e)
+	}
+	if v.Lanes < 1 {
+		// The store never writes one of these, so a file that holds one was
+		// edited by hand into a value the factory cannot run.
+		return FactoryHostSettings{}, "", fmt.Errorf("%w: host settings lanes %d", ErrFactoryCorrupt, v.Lanes)
+	}
+	return v, factoryDigest(raw), nil
+}
+
+// PutHostSettings stores the host's factory settings, refusing a stale ifMatch
+// and a lane count below one. An empty ifMatch is the unconditional write the
+// bridge's other settings writes allow, and it is the only way to write a host
+// that has never had a setting.
+//
+// The new file is written beside the old one and renamed onto it, so a reader
+// sees one complete value or the other and never a half-written file. The
+// returned tag names the bytes just written, never a later read.
+func (s *FactoryStore) PutHostSettings(v FactoryHostSettings, ifMatch string) (FactoryHostSettings, string, error) {
+	if v.Lanes < 1 {
+		return FactoryHostSettings{}, "", fmt.Errorf("%w: host settings need at least one lane", errFactoryInput)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.unavailable {
+		return FactoryHostSettings{}, "", ErrFactoryUnavailable
+	}
+	_, current, e := s.hostSettings()
+	if e != nil {
+		return FactoryHostSettings{}, "", e
+	}
+	if ifMatch != "" && ifMatch != current {
+		return FactoryHostSettings{}, current, ErrFactoryConflict
+	}
+	raw, e := json.Marshal(v)
+	if e != nil {
+		return FactoryHostSettings{}, "", e
+	}
+	if e := factoryWriteFileAtomic(s.factoryHostSettingsPath(), raw); e != nil {
+		return FactoryHostSettings{}, "", e
+	}
+	return v, factoryDigest(raw), nil
+}
+
+// factoryWriteFileAtomic replaces path with raw by writing a temporary file in
+// the same directory, syncing it, and renaming it into place, so a reader or a
+// crash sees the old content or the new and never a partial file.
+func factoryWriteFileAtomic(path string, raw []byte) error {
+	dir, name := filepath.Split(path)
+	tmp, e := os.CreateTemp(dir, name+".tmp*")
+	if e != nil {
+		return e
+	}
+	tmpName := tmp.Name()
+	fail := func(e error) error { tmp.Close(); os.Remove(tmpName); return e }
+	if _, e := tmp.Write(raw); e != nil {
+		return fail(e)
+	}
+	if e := tmp.Sync(); e != nil {
+		return fail(e)
+	}
+	if e := tmp.Close(); e != nil {
+		os.Remove(tmpName)
+		return e
+	}
+	if e := os.Rename(tmpName, path); e != nil {
+		os.Remove(tmpName)
+		return e
+	}
+	// Persist the directory entry before acknowledging the write, as the
+	// journal's own append does.
+	d, e := os.Open(dir)
+	if e != nil {
+		return e
+	}
+	err := d.Sync()
+	if closeErr := d.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}
+
 func factoryNormalize(r *FactoryCreate) error {
 	if strings.TrimSpace(r.RequestID) == "" || strings.TrimSpace(r.Title) == "" || strings.TrimSpace(r.Plan) == "" || strings.TrimSpace(r.Config.RepoID) == "" {
 		return fmt.Errorf("requestId, title, plan and repository required")

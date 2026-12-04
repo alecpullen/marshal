@@ -1553,3 +1553,69 @@ func TestFactoryRouteOnlyRetryGivesTheNextReviewerTheNewRouting(t *testing.T) {
 		t.Fatalf("approval revision = %d, want the new approval's 2", e.ApprovalRevision)
 	}
 }
+
+// TestFactoryHoldsLaneOnlyWithALiveWorker pins the definition of a lane (spec
+// §3.1): one live worker, or a spawn or resume of the item's own in flight. An
+// item waiting for CI, at ready or waiting on the person holds none.
+func TestFactoryHoldsLaneOnlyWithALiveWorker(t *testing.T) {
+	live := FactoryItem{
+		ID:      "live",
+		State:   "implementing",
+		Workers: []FactoryWorker{{AgentID: "a1", SessionID: "s1", Role: "implementer", SpawnEffectID: "spawn-1"}},
+		Effects: []FactoryEffect{{ID: "implement-1", Kind: "implement", Status: "dispatched", WorkerRole: "implementer"}},
+	}
+	parked := FactoryItem{
+		ID:      "parked",
+		State:   "needs_input",
+		Workers: []FactoryWorker{{AgentID: "a1", SessionID: "s1", Role: "implementer", SpawnEffectID: "spawn-1", Parked: true}},
+		Effects: []FactoryEffect{{ID: "park-1", Kind: "park", Status: "completed", WorkerRole: "implementer"}},
+		History: []FactoryEvent{{Kind: "parked_waiting", EffectID: "park-1"}},
+	}
+	spawnPrepared := FactoryItem{
+		ID:      "spawn-prepared",
+		State:   "queued",
+		Effects: []FactoryEffect{{ID: "spawn-1", Kind: "spawn", Status: "prepared", WorkerRole: "implementer"}},
+	}
+	resumeUncertain := FactoryItem{
+		ID:      "resume-uncertain",
+		State:   "implementing",
+		Workers: []FactoryWorker{{AgentID: "a1", SessionID: "s1", Role: "implementer", Parked: true}},
+		Effects: []FactoryEffect{{ID: "resume-1", Kind: "resume", Status: "uncertain", WorkerRole: "implementer"}},
+	}
+	// A waiting item holds no lane: its worker was parked when it stopped, and
+	// its last effect is the implement that finished, not a spawn in flight.
+	ciWaiting := FactoryItem{
+		ID:      "ci",
+		State:   "checking",
+		Workers: []FactoryWorker{{AgentID: "a1", SessionID: "s1", Role: "implementer", Parked: true}},
+		Effects: []FactoryEffect{{ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer"}},
+		Rounds:  []FactoryRound{{Number: 1, HeadSHA: "head", BaseSHA: "base", CI: &FactoryCI{HeadSHA: "head"}}},
+	}
+	ready := FactoryItem{
+		ID:      "ready",
+		State:   "ready",
+		Workers: []FactoryWorker{{AgentID: "a1", SessionID: "s1", Role: "implementer", Parked: true}},
+		Effects: []FactoryEffect{{ID: "set-ready-1", Kind: "set_ready", Status: "completed"}},
+	}
+	for _, tc := range []struct {
+		name string
+		item FactoryItem
+		want bool
+	}{
+		{"live", live, true},
+		{"parked", parked, false},
+		{"spawn prepared", spawnPrepared, true},
+		{"resume uncertain", resumeUncertain, true},
+		{"waiting for CI", ciWaiting, false},
+		{"ready", ready, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := factoryHoldsLane(tc.item); got != tc.want {
+				t.Fatalf("factoryHoldsLane = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	if got := factoryLanesHeld([]FactoryItem{live, parked, spawnPrepared, resumeUncertain, ciWaiting, ready}); got != 3 {
+		t.Fatalf("factoryLanesHeld = %d, want the live and the two in-flight effects = 3", got)
+	}
+}

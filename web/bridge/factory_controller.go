@@ -51,6 +51,47 @@ func factoryLastEffect(i FactoryItem) *FactoryEffect {
 	}
 	return &i.Effects[len(i.Effects)-1]
 }
+
+// factoryLaneEffects are the effect kinds that hold a lane while they are in
+// flight: a spawn or a resume is bringing a worker up, and the lane belongs to
+// the item from the moment the effect is prepared until it settles.
+var factoryLaneEffects = map[string]bool{"spawn": true, "resume": true}
+
+// factoryLaneStatuses are the effect statuses that mean "still in flight". A
+// prepared spawn or resume holds its lane from the moment it is prepared: the
+// item is about to start, and the lane is what it is waiting for when none is
+// free.
+var factoryLaneStatuses = map[string]bool{"prepared": true, "dispatched": true, "uncertain": true}
+
+// factoryHoldsLane reports whether one item holds a lane: any worker of its
+// own that is not parked, or a spawn or resume of its own that is prepared,
+// dispatched or uncertain (spec §3.1). An item waiting for CI, at ready, or
+// waiting on the person holds none.
+//
+// It is derived from the item every time it is asked, and nothing about lanes
+// is journalled, so the count can never drift from the workers it describes.
+func factoryHoldsLane(i FactoryItem) bool {
+	for _, w := range i.Workers {
+		if !w.Parked {
+			return true
+		}
+	}
+	if e := factoryLastEffect(i); e != nil && factoryLaneEffects[e.Kind] && factoryLaneStatuses[e.Status] {
+		return true
+	}
+	return false
+}
+
+// factoryLanesHeld counts the lanes the given items hold between them.
+func factoryLanesHeld(items []FactoryItem) int {
+	n := 0
+	for _, i := range items {
+		if factoryHoldsLane(i) {
+			n++
+		}
+	}
+	return n
+}
 func factoryDecision(i *FactoryItem, kind, reason string, now time.Time) {
 	i.State = "needs_input"
 	i.Decision = &FactoryDecision{ID: fmt.Sprintf("decision-%s-%d", i.ID, len(i.History)+len(i.Effects)+1), Kind: kind, Reason: reason, CreatedAt: now}
@@ -717,6 +758,10 @@ type FactoryController struct {
 	// stored on an item, so the fleet's one index of pull requests knows it.
 	// A controller built without a fleet records nothing.
 	pulls func(item FactoryItem, pr FactoryPR)
+	// slotLimit is the host's agent-slot limit, the most lanes its factory can
+	// run. A host setting above it is honoured as the limit and reported as
+	// such, so the stored value is kept and the effective one is capped.
+	slotLimit int
 }
 
 func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func() time.Time) *FactoryController {
@@ -732,6 +777,52 @@ func (c *FactoryController) SetPullRecorder(fn func(item FactoryItem, pr Factory
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.pulls = fn
+}
+
+// SetSlotLimit installs the host's agent-slot limit: the most lanes its factory
+// may run. It is the same limit the fleet applies to concurrent agents, so a
+// lane can never ask for a slot the fleet will not give. A value below one is
+// the daemon's default of four, which is what the flag's zero means.
+func (c *FactoryController) SetSlotLimit(n int) {
+	if n < 1 {
+		n = factoryDefaultSlotLimit
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.slotLimit = n
+}
+
+// factoryDefaultSlotLimit is the daemon's agent-slot limit when its flag asks
+// for none, and what a controller built without SetSlotLimit reports.
+const factoryDefaultSlotLimit = 4
+
+// slotLimitNow reads the slot limit under the controller's lock.
+func (c *FactoryController) slotLimitNow() int {
+	if c == nil {
+		return factoryDefaultSlotLimit
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.slotLimit < 1 {
+		return factoryDefaultSlotLimit
+	}
+	return c.slotLimit
+}
+
+// effectiveLanes caps a stored lane count at the host's slot limit. The stored
+// value is kept; only the count actually run is reduced.
+func (c *FactoryController) effectiveLanes(lanes int) int {
+	limit := c.slotLimitNow()
+	if lanes > limit {
+		return limit
+	}
+	return lanes
+}
+
+// factoryHostSettingsState is the answer both host-settings routes send: the
+// stored settings, the host's agent-slot limit and the lanes actually in use.
+func (c *FactoryController) factoryHostSettingsState(settings FactoryHostSettings, etag string) FactoryHostSettingsState {
+	return FactoryHostSettingsState{Settings: settings, SlotLimit: c.slotLimitNow(), Effective: c.effectiveLanes(settings.Lanes), ETag: etag}
 }
 
 // Item returns one item from the journal, and whether it is there.

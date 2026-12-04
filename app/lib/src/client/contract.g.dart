@@ -12692,13 +12692,20 @@ class NotifyWebhook {
   }
 }
 
-/// NotifyConfig is GET and PUT /api/notifications' body: the webhooks.
+/// NotifyConfig is GET and PUT /api/notifications' body: the webhooks, and the
+/// revision a save is conditional on.
 class NotifyConfig {
   const NotifyConfig({
     required this.webhooks,
+    this.revision,
   });
 
   final List<NotifyWebhook> webhooks;
+  /// Revision is the version of the list the caller read. A save that omits
+  /// it is unconditional, as every save was before it existed; a save that
+  /// sends a revision the bridge no longer holds is refused with 409, so two
+  /// people editing the list cannot silently overwrite one another.
+  final int? revision;
 
   factory NotifyConfig.fromJson(Map<String, dynamic> json) {
     return NotifyConfig(
@@ -12706,6 +12713,7 @@ class NotifyConfig {
         json['webhooks'],
         (value) => _object(value, NotifyWebhook.fromJson),
       ),
+      revision: (json['revision'] as num?)?.toInt(),
     );
   }
 
@@ -12714,28 +12722,155 @@ class NotifyConfig {
     json['webhooks'] = [
       for (final value in webhooks) value.toJson(),
     ];
+    if (revision != null) {
+      json['revision'] = revision;
+    }
     return json;
   }
 }
 
-/// NotifyTestResult is POST /api/notifications/test's answer: how many webhooks
-/// the test was queued for.
+/// NotifyEvent is one kind of event a destination can subscribe to: what the
+/// Studio's filter list is built from, and what the bridge validates.
+enum NotifyEvent {
+  notifyEventNeedsYou('needs_you'),
+  notifyEventRunFinished('run_finished'),
+  notifyEventBudget('budget'),
+  notifyEventAutomation('automation'),
+  notifyEventWatchFired('watch_fired'),
+  notifyEventNetworkBlock('network_block'),
+  unknown('unknown');
+
+  const NotifyEvent(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static NotifyEvent fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// NotifyTestState is where one target's test delivery got to.
+enum NotifyTestState {
+  notifyTestQueued('queued'),
+  notifyTestAccepted('accepted'),
+  notifyTestFailed('failed'),
+  unknown('unknown');
+
+  const NotifyTestState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static NotifyTestState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// NotifyTestTarget is one target's outcome in a test delivery: which webhook,
+/// where it got to, and — when it failed — the bridge's own bounded words. It
+/// carries no address, header, response body or secret.
+class NotifyTestTarget {
+  const NotifyTestTarget({
+    required this.webhookID,
+    required this.state,
+    this.detail,
+    this.rawEnums = const {},
+  });
+
+  final String webhookID;
+  final NotifyTestState state;
+  final String? detail;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory NotifyTestTarget.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final stateWire = json['state'] as String;
+    final state = NotifyTestState.fromWire(stateWire);
+    if (state == NotifyTestState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    return NotifyTestTarget(
+      webhookID: json['webhookId'] as String,
+      state: state,
+      detail: json['detail'] as String?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['webhookId'] = webhookID;
+    json['state'] = rawEnums['state'] ?? state.wire;
+    if (detail != null) {
+      json['detail'] = detail;
+    }
+    return json;
+  }
+}
+
+/// NotifyTestResult is POST /api/notifications/test's answer and
+/// GET /api/notifications/tests/{id}'s: one test run, target by target.
+///
+/// Sent is how many targets the test was queued for, which is all this route
+/// answered before it recorded outcomes; a caller written against that keeps
+/// working.
 class NotifyTestResult {
   const NotifyTestResult({
     required this.sent,
+    this.id,
+    this.at,
+    this.targets,
   });
 
   final int sent;
+  final String? id;
+  final int? at;
+  final List<NotifyTestTarget>? targets;
 
   factory NotifyTestResult.fromJson(Map<String, dynamic> json) {
     return NotifyTestResult(
       sent: (json['sent'] as num).toInt(),
+      id: json['id'] as String?,
+      at: (json['at'] as num?)?.toInt(),
+      targets: _listOrNull(
+        json['targets'],
+        (value) => _object(value, NotifyTestTarget.fromJson),
+      ),
     );
   }
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['sent'] = sent;
+    if (id != null) {
+      json['id'] = id;
+    }
+    if (at != null) {
+      json['at'] = at;
+    }
+    if (targets != null) {
+      json['targets'] = [
+        for (final value in targets!) value.toJson(),
+      ];
+    }
     return json;
   }
 }

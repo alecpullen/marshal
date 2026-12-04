@@ -416,8 +416,13 @@ final _codecs = <String, _Codec>{
   'UsageTotals': (json) => UsageTotals.fromJson(_object(json)).toJson(),
   // notifications.json
   'NotifyConfig': (json) => NotifyConfig.fromJson(_object(json)).toJson(),
+  'NotifyEvent': (json) => NotifyEvent.fromWire(json! as String).wire,
   'NotifyTestResult': (json) =>
       NotifyTestResult.fromJson(_object(json)).toJson(),
+  'NotifyTestState': (json) =>
+      NotifyTestState.fromWire(json! as String).wire,
+  'NotifyTestTarget': (json) =>
+      NotifyTestTarget.fromJson(_object(json)).toJson(),
   'NotifyWebhook': (json) => NotifyWebhook.fromJson(_object(json)).toJson(),
   // statuslinks.json
   'StatusLink': (json) => StatusLink.fromJson(_object(json)).toJson(),

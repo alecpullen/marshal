@@ -512,6 +512,19 @@ func (f *Fleet) followBacklog() *backlogReconciler {
 	return f.backlogFollow
 }
 
+// backlogStore is the project backlog this fleet opened, or nil when it never
+// opened. The MCP backlog tools reach the store here, exactly as the Studio's
+// routes reach the one backlogSetup handed them, so both surfaces write one
+// journal.
+func (f *Fleet) backlogStore() *BacklogStore {
+	if f == nil {
+		return nil
+	}
+	f.backlogMu.Lock()
+	defer f.backlogMu.Unlock()
+	return f.backlog
+}
+
 // observeFactoryItem is the controller's item observer: an item changed, so the
 // backlog entries that started from it are compared with it again
 // (backlog_reconcile.go). It is called on the controller's goroutines, so it

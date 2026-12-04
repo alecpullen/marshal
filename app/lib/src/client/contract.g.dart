@@ -1801,6 +1801,7 @@ class MCPFactoryProjectGrant {
     required this.approvalAuthority,
     this.assessPlanChanges,
     this.approveRoutineRevision,
+    this.backlog,
     this.rawEnums = const {},
   });
 
@@ -1816,6 +1817,10 @@ class MCPFactoryProjectGrant {
   /// nothing.
   final bool? assessPlanChanges;
   final bool? approveRoutineRevision;
+  /// Backlog is the project's ranked list of work not yet planned. It is
+  /// optional for the same reason: a grant written before it existed round
+  /// trips unchanged, and absent grants nothing.
+  final bool? backlog;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -1838,6 +1843,7 @@ class MCPFactoryProjectGrant {
       approvalAuthority: approvalAuthority,
       assessPlanChanges: json['assessPlanChanges'] as bool?,
       approveRoutineRevision: json['approveRoutineRevision'] as bool?,
+      backlog: json['backlog'] as bool?,
       rawEnums: rawEnums,
     );
   }
@@ -1856,6 +1862,9 @@ class MCPFactoryProjectGrant {
     }
     if (approveRoutineRevision != null) {
       json['approveRoutineRevision'] = approveRoutineRevision;
+    }
+    if (backlog != null) {
+      json['backlog'] = backlog;
     }
     return json;
   }

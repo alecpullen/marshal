@@ -457,6 +457,7 @@ class AgentStatus {
     this.gateOverride,
     this.workspace,
     this.externalAgent,
+    this.planning,
     this.pending,
     this.rawEnums = const {},
   });
@@ -519,6 +520,9 @@ class AgentStatus {
   /// ExternalAgent is the title of the external agent the session runs on;
   /// "" is Marshal's own.
   final String? externalAgent;
+  /// Planning marks a thread that plans and changes nothing: it started in
+  /// Ask and its first prompt asked for a plan (external-agents plan 5).
+  final bool? planning;
   /// Pending is set only while the agent is genuinely parked on an
   /// approval or question, so the dashboard can resolve it in place.
   final PendingRequest? pending;
@@ -571,6 +575,7 @@ class AgentStatus {
         AgentWorkspace.fromJson,
       ),
       externalAgent: json['externalAgent'] as String?,
+      planning: json['planning'] as bool?,
       pending: _objectOrNull(
         json['pending'],
         PendingRequest.fromJson,
@@ -653,6 +658,9 @@ class AgentStatus {
     }
     if (externalAgent != null) {
       json['externalAgent'] = externalAgent;
+    }
+    if (planning != null) {
+      json['planning'] = planning;
     }
     if (pending != null) {
       json['pending'] = pending!.toJson();
@@ -15806,6 +15814,7 @@ class SpawnRequest {
     this.mode,
     this.auto,
     this.prompt,
+    this.plan,
     this.isolated,
     this.branch,
     this.baseRef,
@@ -15829,6 +15838,9 @@ class SpawnRequest {
   /// absent value stays distinguishable from an explicit false.
   final bool? auto;
   final String? prompt;
+  /// Plan starts a planning thread: the agent plans Prompt and changes
+  /// nothing until the person says so. It needs a prompt.
+  final bool? plan;
   /// Isolated is the default isolation; nil leaves the caller's default.
   final bool? isolated;
   final String? branch;
@@ -15849,6 +15861,7 @@ class SpawnRequest {
       mode: json['mode'] as String?,
       auto: json['auto'] as bool?,
       prompt: json['prompt'] as String?,
+      plan: json['plan'] as bool?,
       isolated: json['isolated'] as bool?,
       branch: json['branch'] as String?,
       baseRef: json['baseRef'] as String?,
@@ -15875,6 +15888,9 @@ class SpawnRequest {
     }
     if (prompt != null) {
       json['prompt'] = prompt;
+    }
+    if (plan != null) {
+      json['plan'] = plan;
     }
     if (isolated != null) {
       json['isolated'] = isolated;

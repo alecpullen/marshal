@@ -67,8 +67,12 @@ type Agent struct {
 	Prompt      string    `json:"prompt,omitempty"`
 	CreatedAt   time.Time `json:"createdAt"`
 	Interrupted bool      `json:"interrupted,omitempty"`
-	Isolated    bool      `json:"isolated,omitempty"`
-	Branch      string    `json:"branch,omitempty"`
+	// Planning marks a thread that plans and changes nothing: it started in
+	// Ask and its first prompt asked for a plan (external-agents plan 5). It
+	// is bridge-view state, never a grant.
+	Planning bool   `json:"planning,omitempty"`
+	Isolated bool   `json:"isolated,omitempty"`
+	Branch   string `json:"branch,omitempty"`
 	// Root is the isolated worktree the agent works in, in the bridge's
 	// view. It is recorded at spawn from the agent's own answer, and cleared
 	// when the isolation ends.

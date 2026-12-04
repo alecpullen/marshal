@@ -208,18 +208,29 @@ class _BacklogTabState extends State<BacklogTab> {
     ];
     return [
       if (open.isNotEmpty)
-        Rows([
-          for (final entry in open)
-            _row(
-              id: entry.id,
-              title: entry.title,
-              tags: entry.tags,
-              sourceKey: entry.source.kind,
-              clientID: entry.source.clientID,
-              state: entry.state,
-              itemID: entry.started?.itemID,
-            ),
-        ]),
+        RankedList(
+          items: [
+            for (var n = 0; n < open.length; n++)
+              RankedItem(
+                id: open[n].id,
+                rank: n + 1,
+                title: open[n].title,
+                reason: _about(
+                  open[n].tags,
+                  open[n].source.kind,
+                  open[n].source.clientID,
+                ),
+                onTap: _tapFor(
+                  open[n].id,
+                  open[n].state,
+                  open[n].started?.itemID,
+                ),
+              ),
+          ],
+          onMove: (from, to) =>
+              _move([for (final entry in open) entry.id], from, to),
+          empty: 'Nothing in the backlog.',
+        ),
       if (open.isEmpty)
         Text('Nothing is open: what is left is finished.', style: e.body),
       if (finished.isNotEmpty) ...[
@@ -251,6 +262,33 @@ class _BacklogTabState extends State<BacklogTab> {
     ];
   }
 
+  /// What a row does when tapped: a started entry opens the item it became,
+  /// when the page has one to open; every other row opens the entry's sheet.
+  VoidCallback _tapFor(String id, String state, String? itemID) {
+    final item = itemID ?? '';
+    final openItem = widget.onOpenItem;
+    return state == 'started' && item.isNotEmpty && openItem != null
+        ? () => openItem(item)
+        : () => _open(id);
+  }
+
+  /// Ranks one entry between its neighbours: the bridge stores the rank, so a
+  /// move writes the moved entry against the neighbour it landed beside (§6.2).
+  ///
+  /// `RankedList` reports the row's index and the index of the row it landed
+  /// on, both in the list as it was. Removing the moved id first is what makes
+  /// the second index mean the place it should take.
+  void _move(List<String> ids, int from, int to) {
+    if (from == to || from < 0 || from >= ids.length) return;
+    final moved = ids[from];
+    final rest = [...ids]..removeAt(from);
+    if (to < rest.length) {
+      unawaited(widget.backlog.move(moved, before: rest[to]));
+    } else if (rest.isNotEmpty) {
+      unawaited(widget.backlog.move(moved, after: rest.last));
+    }
+  }
+
   /// One entry as a row, from what the row shows: the title, what it carries,
   /// where it stands, and where tapping it goes.
   ///
@@ -265,18 +303,11 @@ class _BacklogTabState extends State<BacklogTab> {
     required String state,
     required String? itemID,
   }) {
-    final item = itemID ?? '';
-    final openItem = widget.onOpenItem;
-    // A started entry links to the item it became, when the page has one to
-    // open; every other row opens the entry's own sheet.
-    final tap = state == 'started' && item.isNotEmpty && openItem != null
-        ? () => openItem(item)
-        : () => _open(id);
     return RowItem(
       name: title,
       description: _about(tags, sourceKey, clientID),
       value: BacklogTab.stateWord(state),
-      onTap: tap,
+      onTap: _tapFor(id, state, itemID),
     );
   }
 

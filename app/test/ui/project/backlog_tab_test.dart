@@ -183,7 +183,12 @@ Future<void> _quickAdd(WidgetTester tester, String text) async {
 }
 
 /// The entries the tab draws, top to bottom, from the rows' names.
+/// The entries the tab draws, in the order it draws them: the open ones in the
+/// bridge's rank order (a `RankedList`, so they can be dragged), then any
+/// finished ones once their group is open (a plain `Rows`).
 List<String> _rows(WidgetTester tester) => [
+  for (final list in tester.widgetList<RankedList>(find.byType(RankedList)))
+    for (final item in list.items) item.title,
   for (final rows in tester.widgetList<Rows>(find.byType(Rows)))
     for (final row in rows.rows) row.name,
 ];

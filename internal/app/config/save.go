@@ -959,6 +959,34 @@ func SaveUserConfigPresets(path string, presets map[string]routing.ModelPreset, 
 	return writeUserConfig(path, &file)
 }
 
+// SaveUserConfigExternalAgents writes the [external_agents] section of the
+// user-global config at path. Without a baseline it replaces the section
+// wholesale — an empty or nil map removes it — as SaveUserConfigProviders
+// does. An entry already on disk keeps its Env when the one given has none: a
+// Config that crossed the client seam as JSON carries no Env (json:"-"), and a
+// save from a browser must not erase variables it was never shown.
+func SaveUserConfigExternalAgents(path string, agents map[string]ExternalAgentConfig) error {
+	file, err := loadFile(path)
+	if err != nil {
+		return fmt.Errorf("load user config: %w", err)
+	}
+	if len(agents) == 0 {
+		file.ExternalAgents = nil
+	} else {
+		next := make(map[string]ExternalAgentConfig, len(agents))
+		for name, a := range agents {
+			if a.Env == nil {
+				if onDisk, ok := file.ExternalAgents[name]; ok && onDisk.Env != nil {
+					a.Env = onDisk.Env
+				}
+			}
+			next[name] = a
+		}
+		file.ExternalAgents = next
+	}
+	return writeUserConfig(path, &file)
+}
+
 // writeUserConfig marshals file and writes it to path via writeUserConfigFile,
 // prepending the standard header when the file is being created.
 func writeUserConfig(path string, file *configFile) error {

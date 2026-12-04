@@ -232,7 +232,7 @@ class AgentTest {
   final String? error;
 
   @override
-  String toString() => 'AgentTest($name $version${error == null ? '' : ': $error'})';
+  String toString() => 'AgentTest($name $version${error == null ? '' : ' (failed)'})';
 }
 
 /// Settings' Agents section (docs/external-agents/design.md, plan 2 Task 9):

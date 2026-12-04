@@ -78,6 +78,22 @@ func (f *Fleet) checkFactoryActionContext(ctx context.Context, agentID, action s
 	}
 	return nil
 }
+
+// factoryControlsAgent reports whether a's factory item still controls it:
+// the item lists it as a worker and has not closed or stopped. Until then the
+// item alone starts the worker and alone retires its checkout. A factory agent
+// whose ownership cannot be read is treated as controlled, so a missing
+// controller fails closed, as checkFactoryActionContext does.
+func (f *Fleet) factoryControlsAgent(a Agent) bool {
+	if a.FactoryItemID == "" {
+		return false
+	}
+	if f.factory == nil {
+		return true
+	}
+	_, active := f.factory.OwnsAgent(a.ID)
+	return active
+}
 func (f *Fleet) factoryOwnsBranch(repoID, branch string) bool {
 	return f.factory != nil && f.factory.OwnsBranch(repoID, branch)
 }

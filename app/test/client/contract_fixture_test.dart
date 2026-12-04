@@ -215,6 +215,9 @@ final _codecs = <String, _Codec>{
       PlannerContextQuestion.fromJson(_object(json)).toJson(),
   'PlannerContextView': (json) =>
       PlannerContextView.fromJson(_object(json)).toJson(),
+  'PlannerSummary': (json) => PlannerSummary.fromJson(_object(json)).toJson(),
+  'PlannerList': (json) => PlannerList.fromJson(_object(json)).toJson(),
+  'PlannerWorkKind': (json) => PlannerWorkKind.fromWire(json! as String).wire,
   // drafts.json — an unfinished handoff and its versioned writes.
   'WorkingDraft': (json) => WorkingDraft.fromJson(_object(json)).toJson(),
   'WorkingDraftContent': (json) =>

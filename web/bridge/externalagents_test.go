@@ -745,3 +745,318 @@ func TestTheWebGuardCoversExternalAgents(t *testing.T) {
 		}
 	}
 }
+
+// registryListing is config/agent_registry's answer: one installable entry, a
+// skipped one, and the install this process most recently ran.
+func registryListing() map[string]any {
+	return map[string]any{
+		"source":    "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
+		"fetchedAt": 1767225600000,
+		"platform":  "linux-x86_64",
+		"agents": []map[string]any{{
+			"id": "goose", "name": "goose", "version": "1.2.3",
+			"description": "an agent that runs", "authors": []string{"Block"},
+			"repository": "https://github.com/block/goose",
+			"license":    "Apache-2.0", "licenseUrl": "https://example.test/apache",
+			"state":    "installable",
+			"archive":  "https://example.test/goose-1.2.3.tar.gz",
+			"sha256":   strings.Repeat("ab", 32),
+			"command":  "",
+			"previous": "",
+			"agent":    "",
+		}},
+		"skipped": 2,
+		"install": map[string]any{
+			"id": "goose", "version": "1.2.3", "state": "downloading",
+			"received": 1024, "total": 4096,
+		},
+	}
+}
+
+// installBody is POST …/registry/install's body: the one thing a person
+// confirmed.
+func installBody() map[string]any {
+	return map[string]any{
+		"id": "goose", "version": "1.2.3",
+		"archive": "https://example.test/goose-1.2.3.tar.gz",
+		"sha256":  strings.Repeat("ab", 32),
+	}
+}
+
+// TestRegistryRoutesPassThrough: every registry route forwards its body to the
+// method it names and answers that method's answer unchanged, so the browser
+// reads one contract and the child owns the rules.
+func TestRegistryRoutesPassThrough(t *testing.T) {
+	s, _, agent := libraryServer(t)
+	agent.results["config/agent_registry"] = registryListing()
+	agent.results["config/install_external_agent"] = map[string]any{
+		"id": "goose", "version": "1.2.3", "state": "downloading",
+		"received": 1024, "total": 4096,
+	}
+	agent.results["config/agent_install"] = map[string]any{
+		"id": "goose", "version": "1.2.3", "state": "downloading",
+		"received": 1024, "total": 4096, "agent": "goose",
+	}
+	agent.results["config/cancel_agent_install"] = map[string]any{}
+	agent.results["config/rollback_external_agent"] = map[string]any{}
+
+	// The list, as the cache has it: no fetch was asked for.
+	rec := doReq(t, s, http.MethodGet, "/api/external-agents/registry", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
+	}
+	var list contract.AgentRegistry
+	decodeBody(t, rec, &list)
+	if list.Platform != "linux-x86_64" || list.FetchedAt != 1767225600000 || list.Skipped != 2 {
+		t.Fatalf("list = %+v", list)
+	}
+	if len(list.Agents) != 1 {
+		t.Fatalf("agents = %+v", list.Agents)
+	}
+	goose := list.Agents[0]
+	if goose.ID != "goose" || goose.Version != "1.2.3" || goose.State != contract.RegistryState("installable") {
+		t.Fatalf("agent = %+v", goose)
+	}
+	if goose.SHA256 != strings.Repeat("ab", 32) || goose.LicenseURL != "https://example.test/apache" ||
+		len(goose.Authors) != 1 || goose.Repository != "https://github.com/block/goose" {
+		t.Fatalf("agent = %+v", goose)
+	}
+	if list.Install == nil || list.Install.State != "downloading" || list.Install.Total != 4096 {
+		t.Fatalf("install = %+v", list.Install)
+	}
+	if sent := sentParams(t, agent, "config/agent_registry"); len(sent) != 1 || sent[0]["fetch"] != nil {
+		t.Fatalf("the list asked for a fetch: %v", sent)
+	}
+
+	// A fetch is the same method, told to go and get one.
+	rec = doReq(t, s, http.MethodPost, "/api/external-agents/registry/fetch", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("fetch: %d %s", rec.Code, rec.Body.String())
+	}
+	decodeBody(t, rec, &list)
+	if sent := sentParams(t, agent, "config/agent_registry"); len(sent) != 2 || sent[1]["fetch"] != true {
+		t.Fatalf("fetch params = %v", sent)
+	}
+
+	// One confirmed entry, forwarded as it was sent.
+	rec = doReq(t, s, http.MethodPost, "/api/external-agents/registry/install", installBody(), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("install: %d %s", rec.Code, rec.Body.String())
+	}
+	var install contract.AgentInstall
+	decodeBody(t, rec, &install)
+	if install.ID != "goose" || install.State != "downloading" || install.Received != 1024 {
+		t.Fatalf("install answer = %+v", install)
+	}
+	sent := sentParams(t, agent, "config/install_external_agent")
+	if len(sent) != 1 {
+		t.Fatalf("install sent %d times", len(sent))
+	}
+	for key, want := range installBody() {
+		if sent[0][key] != want {
+			t.Fatalf("install params = %v, want %s %v", sent[0], key, want)
+		}
+	}
+
+	// The install as the child follows it, which may be null.
+	rec = doReq(t, s, http.MethodGet, "/api/external-agents/registry/install", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("install status: %d %s", rec.Code, rec.Body.String())
+	}
+	decodeBody(t, rec, &install)
+	if install.Agent != "goose" || install.Total != 4096 {
+		t.Fatalf("install status = %+v", install)
+	}
+
+	rec = doReq(t, s, http.MethodDelete, "/api/external-agents/registry/install", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cancel: %d %s", rec.Code, rec.Body.String())
+	}
+	if sent := sentParams(t, agent, "config/cancel_agent_install"); len(sent) != 1 {
+		t.Fatalf("cancel sent %d times", len(sent))
+	}
+
+	rec = doReq(t, s, http.MethodPost, "/api/external-agents/registry/rollback",
+		map[string]any{"agent": "goose"}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rollback: %d %s", rec.Code, rec.Body.String())
+	}
+	if sent := sentParams(t, agent, "config/rollback_external_agent"); len(sent) != 1 || sent[0]["agent"] != "goose" {
+		t.Fatalf("rollback params = %v", sent)
+	}
+}
+
+// TestRegistryRefusalsAre409: the child names its two registry refusals by code
+// in the error's data, and the bridge answers them as 409 with that code — the
+// prose it carries is not what a client branches on.
+func TestRegistryRefusalsAre409(t *testing.T) {
+	s, _, agent := libraryServer(t)
+	for _, tc := range []struct{ code, words string }{
+		{codeRegistryChanged, "The registry changed since it was shown. Look again before installing."},
+		{codeInstallRunning, "Another agent is being installed on this machine."},
+	} {
+		data, err := json.Marshal(map[string]string{"code": tc.code, "message": tc.words})
+		if err != nil {
+			t.Fatal(err)
+		}
+		agent.mu.Lock()
+		agent.refusals = map[string]*childError{"config/install_external_agent": {
+			Code: rpcInvalidParams, Message: tc.words, Data: data,
+		}}
+		agent.mu.Unlock()
+
+		rec := doReq(t, s, http.MethodPost, "/api/external-agents/registry/install", installBody(), nil)
+		var out struct {
+			Error string `json:"error"`
+			Code  string `json:"code"`
+		}
+		decodeBody(t, rec, &out)
+		if rec.Code != http.StatusConflict || out.Code != tc.code || out.Error != tc.words {
+			t.Fatalf("%s = %d %+v, want 409 %s", tc.code, rec.Code, out, tc.code)
+		}
+	}
+
+	// A refusal with no code is the child's own invalid input, answered as
+	// every other route answers one: the code, not the sentence, decides.
+	agent.mu.Lock()
+	agent.refusals = map[string]*childError{"config/install_external_agent": {
+		Code: rpcInvalidParams, Message: "the archive is not https",
+	}}
+	agent.mu.Unlock()
+	rec := doReq(t, s, http.MethodPost, "/api/external-agents/registry/install", installBody(), nil)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "the archive is not https") {
+		t.Fatalf("an uncoded refusal = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestACrossSiteFetchIsRefused: every registry write is a state change another
+// site's page could make through the browser, so the web guard refuses it. The
+// fetch is the one that reaches the network, and it is covered like the rest.
+func TestACrossSiteFetchIsRefused(t *testing.T) {
+	s := newWebListener(t)
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPost, "/api/external-agents/registry/fetch", ""},
+		{http.MethodPost, "/api/external-agents/registry/install", `{"id":"goose"}`},
+		{http.MethodDelete, "/api/external-agents/registry/install", ""},
+		{http.MethodPost, "/api/external-agents/registry/rollback", `{"agent":"goose"}`},
+	} {
+		headers := map[string]string{"Sec-Fetch-Site": "cross-site"}
+		if tc.body != "" {
+			headers["Content-Type"] = "application/json"
+		}
+		rec := webRequest(t, s, tc.method, tc.path, tc.body, "studio.example.com", headers)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), crossSiteRefused) {
+			t.Fatalf("%s %s from another site = %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// TestAnInstallIsAudited: an install is audited when the status route first
+// sees it done — the entry, its version and the start of the checksum that was
+// confirmed — and not when the child merely accepted it. The audit carries no
+// whole checksum and no archive address.
+func TestAnInstallIsAudited(t *testing.T) {
+	s, f, agent := libraryServer(t)
+	sum := strings.Repeat("ab", 32)
+	agent.results["config/install_external_agent"] = map[string]any{
+		"id": "goose", "version": "1.2.3", "state": "downloading",
+		"received": 1024, "total": 4096,
+	}
+	agent.results["config/rollback_external_agent"] = map[string]any{}
+
+	rec := doReq(t, s, http.MethodPost, "/api/external-agents/registry/install", installBody(), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("install: %d %s", rec.Code, rec.Body.String())
+	}
+	if e := findEvent(auditTail(t, f), AuditExternalAgentInstalled); e != nil {
+		t.Fatalf("an install still running was audited: %+v", e)
+	}
+
+	// The status route is what sees it done, and the audit is written then.
+	agent.results["config/agent_install"] = map[string]any{
+		"id": "goose", "version": "1.2.3", "state": "done",
+		"received": 4096, "total": 4096, "agent": "goose",
+	}
+	rec = doReq(t, s, http.MethodGet, "/api/external-agents/registry/install", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("install status: %d %s", rec.Code, rec.Body.String())
+	}
+	events := auditTail(t, f)
+	e := findEvent(events, AuditExternalAgentInstalled)
+	if e == nil {
+		t.Fatal("the finished install was not audited")
+	}
+	if want := "goose 1.2.3 " + sum[:12]; e.Detail != want {
+		t.Fatalf("install audit = %q, want %q", e.Detail, want)
+	}
+	// It is audited once, not on every later read of the status.
+	doReq(t, s, http.MethodGet, "/api/external-agents/registry/install", nil, nil)
+	audits := 0
+	for _, event := range auditTail(t, f) {
+		if event.Event == AuditExternalAgentInstalled {
+			audits++
+		}
+	}
+	if audits != 1 {
+		t.Fatalf("the install was audited %d times, want once", audits)
+	}
+
+	rec = doReq(t, s, http.MethodPost, "/api/external-agents/registry/rollback",
+		map[string]any{"agent": "goose"}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rollback: %d %s", rec.Code, rec.Body.String())
+	}
+	events = auditTail(t, f)
+	if e := findEvent(events, AuditExternalAgentRolledBack); e == nil || e.Detail != "goose" {
+		t.Fatalf("rollback audit = %+v", e)
+	}
+
+	raw, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), sum) {
+		t.Fatalf("the whole checksum reached the audit log: %s", raw)
+	}
+	for _, forbidden := range []string{"goose-1.2.3.tar.gz", "example.test"} {
+		if strings.Contains(string(raw), forbidden) {
+			t.Fatalf("%q reached the audit log: %s", forbidden, raw)
+		}
+	}
+}
+
+// TestAFailedInstallIsNotAudited: an install that fails, or is cancelled, never
+// becomes the installed agent the audit names — and a later done report for the
+// same entry is not it either, because the record went with the failure.
+func TestAFailedInstallIsNotAudited(t *testing.T) {
+	s, f, agent := libraryServer(t)
+	agent.results["config/install_external_agent"] = map[string]any{
+		"id": "goose", "version": "1.2.3", "state": "downloading",
+		"received": 1024, "total": 4096,
+	}
+	agent.results["config/agent_install"] = map[string]any{
+		"id": "goose", "version": "1.2.3", "state": "failed",
+		"received": 1024, "total": 4096, "error": "the download was cut off",
+	}
+
+	rec := doReq(t, s, http.MethodPost, "/api/external-agents/registry/install", installBody(), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("install: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, s, http.MethodGet, "/api/external-agents/registry/install", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("install status: %d %s", rec.Code, rec.Body.String())
+	}
+	if e := findEvent(auditTail(t, f), AuditExternalAgentInstalled); e != nil {
+		t.Fatalf("a failed install was audited as installed: %+v", e)
+	}
+
+	agent.results["config/agent_install"] = map[string]any{
+		"id": "goose", "version": "1.2.3", "state": "done",
+		"received": 4096, "total": 4096, "agent": "goose",
+	}
+	doReq(t, s, http.MethodGet, "/api/external-agents/registry/install", nil, nil)
+	if e := findEvent(auditTail(t, f), AuditExternalAgentInstalled); e != nil {
+		t.Fatalf("the failed install's record survived and was audited: %+v", e)
+	}
+}

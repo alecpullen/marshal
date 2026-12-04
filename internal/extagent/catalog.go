@@ -14,6 +14,11 @@ type Known struct {
 	OwnSignIn  bool     // signs in with the user's own program only: no secrets
 	SignIn     string   // the program a user runs to sign in
 	Docs       string   // where it is installed from
+	// RegistryIDs are the ACP registry's ids this agent is, when it is one.
+	// Installing one of them takes this entry's modes: the registry publishes
+	// what to run, not how an agent asks before it acts. An agent with none is
+	// installed with no modes, and its user chooses them after a test.
+	RegistryIDs []string
 }
 
 // Catalog is every known agent, in the order it is offered.
@@ -40,32 +45,35 @@ func Catalog() []Known {
 			Docs:       "https://github.com/anthropics/claude-code",
 		},
 		{
-			ID:      "codex",
-			Title:   "Codex",
-			Command: "codex-acp",
-			SignIn:  "codex",
-			Docs:    "https://github.com/openai/codex",
+			ID:          "codex",
+			Title:       "Codex",
+			Command:     "codex-acp",
+			SignIn:      "codex",
+			Docs:        "https://github.com/openai/codex",
+			RegistryIDs: []string{"codex-acp"},
 		},
 		{
-			ID:      "gemini",
-			Title:   "Gemini CLI",
-			Command: "gemini",
-			Args:    []string{"--acp"},
-			AskMode: "plan",
-			ActMode: "default",
-			Keys:    []string{"GEMINI_API_KEY"},
-			SignIn:  "gemini",
-			Docs:    "https://github.com/google-gemini/gemini-cli",
+			ID:          "gemini",
+			Title:       "Gemini CLI",
+			Command:     "gemini",
+			Args:        []string{"--acp"},
+			AskMode:     "plan",
+			ActMode:     "default",
+			Keys:        []string{"GEMINI_API_KEY"},
+			SignIn:      "gemini",
+			Docs:        "https://github.com/google-gemini/gemini-cli",
+			RegistryIDs: []string{"gemini"},
 		},
 		{
-			ID:      "opencode",
-			Title:   "OpenCode",
-			Command: "opencode",
-			Args:    []string{"acp"},
-			AskMode: "plan",
-			ActMode: "build",
-			SignIn:  "opencode auth login",
-			Docs:    "https://github.com/sst/opencode",
+			ID:          "opencode",
+			Title:       "OpenCode",
+			Command:     "opencode",
+			Args:        []string{"acp"},
+			AskMode:     "plan",
+			ActMode:     "build",
+			SignIn:      "opencode auth login",
+			Docs:        "https://github.com/sst/opencode",
+			RegistryIDs: []string{"opencode"},
 		},
 	}
 }

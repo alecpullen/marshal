@@ -94,6 +94,13 @@ type Server struct {
 	// relaysByAgent is the same table keyed by agent ID and port, "<id>/<port>",
 	// for a link whose credential is a ?t= or a cookie.
 	relaysByAgent map[string]previewRelay
+	// installsMu guards acceptedInstalls (externalagents.go).
+	installsMu sync.Mutex
+	// acceptedInstalls is each registry install this bridge forwarded and has
+	// not yet seen end, by the entry's id: the audit of an install is written
+	// when the status route first sees it done, never when the child merely
+	// accepted it.
+	acceptedInstalls map[string]acceptedInstall
 	// factoryAuth is the one factory policy lock: grant management, client
 	// deletion, project removal, delegation settings and the authorization
 	// guarding a durable factory mutation all take it. It is created with the

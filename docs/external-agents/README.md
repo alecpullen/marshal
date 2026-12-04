@@ -1,9 +1,10 @@
 # External agents
 
-Date: 2026-12-01. Plans 1 and 2 of [design.md](design.md). An agent is named in
-the user config by hand, as below, or added from the Studio's Settings › Agents,
-which writes the same entry for you. [hands-on.md](hands-on.md) is the run a
-person makes in a real Studio to check what this page and plan 2 promise.
+Date: 2026-12-01. Plans 1, 2 and 3 of [design.md](design.md). An agent is named
+in the user config by hand, as below, or added from the Studio's Settings ›
+Agents, which writes the same entry for you. [hands-on.md](hands-on.md) is the
+run a person makes in a real Studio to check what this page and plans 2 and 3
+promise.
 
 ## What it is
 
@@ -87,6 +88,122 @@ Where permissions are kept:
   Studio's project page writes (Project › Defaults › Agent, "The agent a new
   conversation starts on"). The composer's Agent chip opens on it, and
   Marshal's own is `marshal`, which overrides any default.
+
+## Installing from the ACP registry
+
+Settings › Agents has **Browse agents**, which lists what the ACP registry
+publishes and installs one on the host whose Settings are open (D1, D2, plan 3).
+The registry is
+`https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json`. It is run
+by the protocol's maintainers, not by Marshal, and Marshal reads it through that
+host's daemon (`GET /api/external-agents/registry`,
+`web/bridge/externalagents.go`).
+
+What Marshal installs, and what it does not:
+
+- **A binary with a checksum for this machine.** That is the only kind that
+  installs. Its files are unpacked under the data directory, and an ordinary
+  `[external_agents.<name>]` entry is written for it — the same table this page
+  writes by hand, so nothing in the config marks it as installed. The name is the
+  registry's name lower-cased, with `-2` and so on when it is taken. Its modes
+  are the catalog's when Marshal knows the agent; otherwise it has none, and Ask
+  refuses until you test it and choose.
+- **`npx` or `uvx` only: run by hand.** Marshal neither runs nor installs one,
+  because such an entry resolves code from the network every time it starts. The
+  sheet gives you `npm install -g <package>` or `uv tool install <package>` to
+  copy, and **Custom agent** adds the program afterwards.
+- **No checksum for this machine: not installed.** The sheet says the registry
+  gives none, so Marshal cannot tell that it got the right file, and names the
+  repository.
+- **Claude: never installed** (D8). Its release carries a copy of the Claude CLI,
+  and Marshal runs the copy you installed and signed in to. An archive that
+  carries its own `claude`, whatever its entry is called, is refused for the same
+  reason — checked on the files it unpacks, not on the name.
+- **Nothing built for this machine: not installed.** The sheet lists the
+  platforms it does have.
+
+**Test** is on the new agent's row as soon as it is installed, and behaves as it
+does for any agent.
+
+### What the checksum proves
+
+It comes from the same file as the address, so it says one thing: the bytes are
+the ones the registry named. It catches a download that is not that file — a
+release that changed after it was listed, a transfer that broke, a download host
+that was compromised. It does not catch a compromised registry: whoever changes
+an address there changes its checksum with it. And it says nothing about what the
+program does. The sheet's words therefore never say "verified" or "safe": they
+say that Marshal checked the download is the one the registry lists, that it has
+not checked what the program does, and that it will run on that host as you.
+
+No publisher signature is checked and nothing is scanned. An entry Marshal cannot
+check is listed with what to do by hand, not installed.
+
+### Nothing is fetched until you ask
+
+Marshal makes one request of its own: a `GET` of the registry's address, carrying
+`User-Agent: marshal` and, when it already has a copy, `If-None-Match` with that
+copy's ETag. No cookie, no other header, and no redirect followed; 30 seconds and
+4 MiB at most (`internal/agentregistry/registry.go`). The registry's host answers
+it, and learns what any web server learns from a request: that this machine's
+Marshal asked, and when. A download is a separate request, made only for a
+version you confirmed, to the address the sheet showed you.
+
+Opening Settings › Agents, or the sheet, sends nothing. There is no background
+refresh and no update check at startup; **Show the registry**, and **Refresh**
+after it, are the requests that fetch.
+
+### Where the files are
+
+`<data dir>` is `MARSHAL_DATA_DIR`, or `$XDG_DATA_HOME/marshal`, or
+`~/.local/share/marshal` (`internal/app/config/locations.go`).
+
+| path | what it holds |
+|---|---|
+| `<data dir>/agents/<id>/<version>/` | one installed version: the unpacked files, and `marshal-install.json` |
+| `marshal-install.json` in it | the id, version, address and checksum that were confirmed, the command inside the tree, the checksum of the program as it was unpacked, and when it was installed |
+| `<data dir>/agents/registry.json` | the last registry fetched, with its ETag; `0600` |
+| `<data dir>/agents/.staging` | a download in flight; the next install clears it |
+| `<data dir>/agents/install.lock` | one install at a time on this machine |
+
+An install is all or nothing: a wrong checksum, a connection that broke, a
+cancelled install or a daemon that quits leaves nothing under
+`<data dir>/agents/<id>`. One install runs at a time, so a second press while one
+is running is refused rather than queued. A download is bounded at 1 GiB and half
+an hour, what it unpacks to at 3 GiB and 50 000 files, and it is refused before
+any byte when the disk would be left with less than 1 GiB free
+(`internal/agentregistry/install.go`).
+
+### Updates, and going back
+
+An update is offered and never applied by itself: the row says **Update to
+<version>**, and the press keeps what you set for the agent — its label, modes,
+keys and variables — and keeps the version you had. **Go back to <version>**
+returns to it in one press.
+
+Several agents update themselves, which Marshal cannot stop. When an installed
+program is no longer the one Marshal put there, the agent's row and its detail
+say so, and **Test** reports it in the first line of what it found
+(`This program has changed since Marshal installed it.`). The files are still the
+agent's own; reinstalling is the answer if you did not expect the change.
+
+### Removing one by hand
+
+**Remove** in Settings › Agents deletes the entry, and deletes its installed
+versions unless another entry's command is in one of them. Without the Studio,
+delete the entry's `[external_agents.<name>]` table from the user config, then
+delete its directory:
+
+```
+rm -rf "<data dir>/agents/<id>"
+```
+
+Nothing else refers to that directory: the entry is what makes the agent
+configured, and a session bound to a removed agent refuses its turns by name
+(D3). `<data dir>/agents/registry.json` can be deleted too — it is a cache, and
+the next **Show the registry** writes a fresh one. The entry itself is in
+`~/.config/marshal/config.toml`, or `MARSHAL_CONFIG_DIR`/`XDG_CONFIG_HOME` when
+they relocate it.
 
 ## The table
 
@@ -263,6 +380,9 @@ program, or takes a key you give it through `env` or `env_pass`.
   is given and withdrawn in Marshal itself.
 - **A value given to an agent.** Delete it from that entry's `env` or
   `env_pass`; it is kept only in the user config.
+- **An installed agent's files.** **Remove** deletes them with the entry, or
+  `rm -rf "<data dir>/agents/<id>"` does it by hand — see
+  [Removing one by hand](#removing-one-by-hand).
 - **A session's binding.** It is stored with the session, and deleting the
   session deletes it (`internal/db/external_agent.go`).
 - **An agent's sign-in.** Sign out with the agent's own command. Marshal holds

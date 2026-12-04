@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"marshal/internal/agentregistry"
 	"marshal/internal/app/config"
 	"marshal/internal/credentials"
 	"marshal/internal/extagent"
@@ -92,6 +93,11 @@ type externalAgentView struct {
 	Title      string   `json:"title"`
 	SignIn     string   `json:"signIn,omitempty"`
 	Problem    string   `json:"problem,omitempty"` // why a turn would be refused now
+	// Version and Changed are an installed agent's: the version Marshal put
+	// there, and whether its program is no longer the one it unpacked (plan 3,
+	// task 6).
+	Version string `json:"version,omitempty"`
+	Changed bool   `json:"changed,omitempty"`
 }
 
 // detectedAgentView is one known agent as this machine has it.
@@ -129,7 +135,7 @@ type externalAgentWrite struct {
 
 // externalAgentWriteKeys are the keys config/set_external_agents refuses: the
 // read-only facts of a view, and the two fields only their own methods write.
-var externalAgentWriteKeys = []string{"env", "secrets", "title", "envNames", "keys", "ownSignIn", "signIn", "problem"}
+var externalAgentWriteKeys = []string{"env", "secrets", "title", "envNames", "keys", "ownSignIn", "signIn", "problem", "version", "changed"}
 
 // externalAgentToWrite is one configured entry as a write.
 func externalAgentToWrite(a config.ExternalAgentConfig) externalAgentWrite {
@@ -206,6 +212,36 @@ type agentDeps struct {
 	// probeMu shows one test at a time: a second answers that another is
 	// running.
 	probeMu sync.Mutex
+
+	// The ACP registry (plan 3): what it lists, where an installed version
+	// lives, and this machine's platform names. Each is injectable so no test
+	// reaches the network or unpacks an archive.
+	registry  agentRegistryClient
+	installer agentRegistryInstaller
+	platforms func() []string
+	// agentsDir is <data dir>/agents, where the cache and the installs live.
+	agentsDir string
+	// installs is the install this process is running, or the last one it
+	// ran.
+	installs agentInstalls
+}
+
+// agentRegistryClient is the part of *agentregistry.Client the methods use: the
+// cache, and one fetch a person asked for.
+type agentRegistryClient interface {
+	Cached() (agentregistry.Registry, bool, error)
+	Fetch(ctx context.Context) (agentregistry.Registry, error)
+}
+
+// agentRegistryInstaller is the part of *agentregistry.Installer the methods
+// use: one install, and what became of the versions under its directory.
+type agentRegistryInstaller interface {
+	Install(ctx context.Context, req agentregistry.Request, t agentregistry.Target, progress func(agentregistry.Progress)) (agentregistry.Record, string, error)
+	Installed(command string) (agentregistry.Record, string, bool)
+	Versions(id string) ([]agentregistry.Record, error)
+	Changed(rec agentregistry.Record) (bool, error)
+	Remove(id, version string) error
+	Prune(id, keep string) error
 }
 
 // newAgentDeps wires the production answer to each dependency: the key store
@@ -213,6 +249,9 @@ type agentDeps struct {
 // real start in a temporary directory, and the allow-list beside the trust
 // store in this machine's data directory.
 func newAgentDeps(home string, load func() (config.Config, error)) agentDeps {
+	// The registry's cache and the installed versions share one directory:
+	// <data dir>/agents, with the cache beside <id>/<version>/.
+	agentsDir := filepath.Join(config.DataDir(home), "agents")
 	return agentDeps{
 		secrets: extagent.NewSecrets(func() (credentials.Store, error) {
 			cfg, err := load()
@@ -225,7 +264,11 @@ func newAgentDeps(home string, load func() (config.Config, error)) agentDeps {
 		probeAgent: func(ctx context.Context, name string, cfg config.ExternalAgentConfig, secrets []string) (extagent.ProbeResult, error) {
 			return extagent.Probe(ctx, name, cfg, secrets, extagent.StartProcess)
 		},
-		projects: trust.NewAgentProjects(config.DataDir(home)),
+		projects:  trust.NewAgentProjects(config.DataDir(home)),
+		registry:  agentregistry.NewClient(agentsDir, nil, nil),
+		installer: agentregistry.NewInstaller(agentsDir, nil, agentregistry.DefaultLimits(), nil),
+		platforms: agentregistry.Platforms,
+		agentsDir: agentsDir,
 	}
 }
 
@@ -299,6 +342,11 @@ func (m *ConfigManager) externalAgentView(cfg config.Config, name string, agent 
 		view.SignIn = agent.Command
 	}
 	view.Problem = agentProblem(cfg, name, agent)
+	// An installed agent's version, and whether its program is still the one
+	// Marshal unpacked. Everything else was never checked by anyone.
+	if rec, changed := m.agentChanged(agent.Command); rec.ID != "" {
+		view.Version, view.Changed = rec.Version, changed
+	}
 	return view
 }
 
@@ -446,6 +494,12 @@ func (m *ConfigManager) SetExternalAgents(ctx context.Context, params json.RawMe
 			}
 		}
 	}
+	// What Marshal installed for a removed entry goes after the save too,
+	// unless another entry's command is in one of those versions. A running
+	// process keeps the files it has open either way.
+	for _, name := range deleted {
+		m.removeInstall(cfg.ExternalAgents[name].Command, next)
+	}
 	return map[string]any{}, nil
 }
 
@@ -500,8 +554,19 @@ func (m *ConfigManager) ProbeExternalAgent(ctx context.Context, params json.RawM
 	if err != nil {
 		return agentProbe(extagent.ProbeResult{Error: err.Error()}), nil
 	}
-	return agentProbe(result), nil
+	answer := agentProbe(result)
+	// A program Marshal installed and someone has since changed is said first,
+	// and the agent is still run: several agents update themselves, and a test
+	// is how a person finds out whether the change left it working.
+	if _, changed := m.agentChanged(agent.Command); changed {
+		answer.Error = changedProgramLine + answer.Error
+	}
+	return answer, nil
 }
+
+// changedProgramLine is what a test says first about an installed program that
+// is no longer the one Marshal unpacked.
+const changedProgramLine = "This program has changed since Marshal installed it.\n"
 
 // probeEntryFromConfig is the entry a config given whole would run: the given
 // fields over the configured entry that runs the same command, when there is

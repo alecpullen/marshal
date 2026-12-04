@@ -182,6 +182,7 @@ Runtime & orchestration
   internal/acp/service/    the agent side of the client seam: Host/Session over a runtime
   internal/acp/acptest/    the test agent: a test state served over a pipe, for TUI tests
   internal/extagent/       runs a session's turns on an external ACP agent: process, client, transcript, permissions (docs/external-agents/)
+  internal/agentregistry/  the ACP registry: fetch and cache it when asked, install one confirmed entry under <data dir>/agents/<id>/<version>, versions, rollback (docs/external-agents/)
   internal/viewmodel/      transcript tree (turn → step → row) + JSON projection, shared with ACP
   internal/worker/         lifecycle contract for supervised background workers
   internal/pubsub/         in-process typed event broker

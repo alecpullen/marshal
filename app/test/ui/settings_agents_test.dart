@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/transport.dart';
+import 'package:marshal_app/src/model/agent_registry_model.dart';
 import 'package:marshal_app/src/model/agents_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -54,6 +55,8 @@ Map<String, dynamic> _agent(
   String signIn = 'agent',
   bool ownSignIn = false,
   String problem = '',
+  String version = '',
+  bool changed = false,
 }) => {
   'title': title,
   'command': command,
@@ -65,6 +68,8 @@ Map<String, dynamic> _agent(
   if (problem.isNotEmpty) 'problem': problem,
   if (ownSignIn) 'ownSignIn': true,
   if (signIn.isNotEmpty) 'signIn': signIn,
+  if (version.isNotEmpty) 'version': version,
+  if (changed) 'changed': true,
   'askMode': askMode,
   'actMode': actMode,
 };
@@ -86,6 +91,30 @@ Map<String, dynamic> _detected(
   if (missing.isNotEmpty) 'missing': missing,
   if (signIn.isNotEmpty) 'signIn': signIn,
   if (docs.isNotEmpty) 'docs': docs,
+};
+
+/// GET /api/external-agents/registry's body: one agent Marshal installed,
+/// whose version before this one is kept.
+Map<String, dynamic> _registry({
+  String id = 'goose',
+  String agent = 'goose',
+  String installed = '1.2.0',
+  String previous = '1.1.0',
+}) => {
+  'source': registryURL,
+  'fetchedAt': 1700000000000,
+  'platform': 'linux-x86_64',
+  'agents': [
+    {
+      'id': id,
+      'name': 'Goose',
+      'version': '1.2.0',
+      'state': 'installed',
+      'installed': installed,
+      'previous': previous,
+      'agent': agent,
+    },
+  ],
 };
 
 /// POST /api/external-agents/probe's answer: a test that worked.
@@ -531,6 +560,134 @@ void main() {
     await pump(tester, AgentsSection(model: model, machine: 'studio'));
     expect(
       find.textContaining('running the agent’s own command on studio'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('an installed agent\'s row says its version', (tester) async {
+    final transport = _Scripted({
+      'GET /api/external-agents': Response(
+        status: 200,
+        body: jsonEncode(
+          _answer(agents: {'goose': _agent('Goose', version: '1.2.0')}),
+        ),
+      ),
+    });
+    final model = await read(transport);
+    await pump(tester, AgentsSection(model: model));
+
+    // Which version Marshal put there, where a hand-written entry says Ready.
+    expect(find.text('Installed 1.2.0'), findsOneWidget);
+    expect(find.text('Ready'), findsNothing);
+  });
+
+  testWidgets('going back asks first', (tester) async {
+    final transport = _Scripted({
+      'GET /api/external-agents': Response(
+        status: 200,
+        body: jsonEncode(
+          _answer(agents: {'goose': _agent('Goose', version: '1.2.0')}),
+        ),
+      ),
+      // The registry's read rows are the only thing that knows the version
+      // before this one, and nothing here fetches for it.
+      'GET /api/external-agents/registry': Response(
+        status: 200,
+        body: jsonEncode(_registry()),
+      ),
+      'POST /api/external-agents/registry/rollback': const Response(
+        status: 200,
+        body: '',
+      ),
+    });
+    final model = await read(transport);
+    final registry = AgentRegistryModel(BridgeClient(transport), agents: model);
+    addTearDown(registry.dispose);
+    await registry.open();
+    await pump(tester, AgentsSection(model: model, registry: registry));
+
+    await tapAt(tester, find.text('Goose'));
+    await tapAt(tester, find.text('Go back to 1.1.0'));
+
+    // Nothing is sent until the loss is confirmed.
+    expect(find.text('Go back to 1.1.0?'), findsOneWidget);
+    expect(
+      transport.requests.where(
+        (request) => request.path.endsWith('/registry/rollback'),
+      ),
+      isEmpty,
+    );
+
+    await tapAt(tester, find.text('Go back'));
+
+    final sent = [
+      for (final request in transport.requests)
+        if (request.path.endsWith('/registry/rollback')) request,
+    ];
+    expect(sent, hasLength(1));
+    expect((sent.single.body! as dynamic).agent, 'goose');
+    // The section reads its rows again, so the version in use is the one the
+    // daemon now holds.
+    expect(registry.rollingBack, isFalse);
+    expect(registry.rollbackError, isEmpty);
+    expect(
+      transport.requests.where(
+        (request) =>
+            request.method == 'GET' && request.path == '/api/external-agents',
+      ),
+      hasLength(greaterThan(1)),
+    );
+  });
+
+  testWidgets('a changed program is said', (tester) async {
+    final transport = _Scripted({
+      'GET /api/external-agents': Response(
+        status: 200,
+        body: jsonEncode(
+          _answer(
+            agents: {'goose': _agent('Goose', version: '1.2.0', changed: true)},
+          ),
+        ),
+      ),
+    });
+    final model = await read(transport);
+    await pump(tester, AgentsSection(model: model));
+
+    await tapAt(tester, find.text('Goose'));
+
+    expect(
+      find.text(
+        'This program has changed since Marshal installed it. Some agents '
+        'update themselves; reinstall it if you did not expect that.',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('removing an installed agent says its files are deleted', (
+    tester,
+  ) async {
+    final transport = _Scripted({
+      'GET /api/external-agents': Response(
+        status: 200,
+        body: jsonEncode(
+          _answer(agents: {'goose': _agent('Goose', version: '1.2.0')}),
+        ),
+      ),
+      'PUT /api/external-agents': const Response(status: 200, body: ''),
+    });
+    final model = await read(transport);
+    await pump(tester, AgentsSection(model: model));
+
+    await tapAt(tester, find.text('Goose'));
+    await tapAt(tester, find.text('Remove'));
+
+    // The files Marshal unpacked are the loss, not only the entry.
+    expect(
+      find.text(
+        'Its files are deleted. Sessions on it can still be read. They cannot '
+        'run another turn.',
+      ),
       findsOneWidget,
     );
   });

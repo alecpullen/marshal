@@ -1,0 +1,161 @@
+{
+  "version": "1.0.0",
+  "agents": [
+    {
+      "id": "goose",
+      "name": "Goose",
+      "version": "1.2.0",
+      "description": "An open source AI agent that runs on your machine.",
+      "repository": "https://github.com/block/goose",
+      "website": "https://block.github.io/goose",
+      "authors": ["Block"],
+      "license": "Apache-2.0",
+      "license_url": "https://github.com/block/goose/blob/main/LICENSE",
+      "distribution": {
+        "binary": {
+          "darwin-aarch64": {
+            "archive": "https://github.com/block/goose/releases/download/v1.2.0/goose-darwin-aarch64.tar.bz2",
+            "cmd": "goose",
+            "args": ["acp"],
+            "sha256": "1f0c1a2e3b4d5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8"
+          },
+          "linux-x86_64": {
+            "archive": "https://github.com/block/goose/releases/download/v1.2.0/goose-linux-x86_64.tar.bz2",
+            "cmd": "goose",
+            "args": ["acp"],
+            "sha256": "2a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9"
+          }
+        }
+      }
+    },
+    {
+      "id": "sigit",
+      "name": "Sigit",
+      "version": "0.4.1",
+      "description": "A small agent for reviewing changes.",
+      "repository": "https://github.com/sigit-dev/sigit",
+      "authors": ["Sigit Dev"],
+      "license": "MIT",
+      "license_url": "https://github.com/sigit-dev/sigit/blob/main/LICENSE",
+      "distribution": {
+        "binary": {
+          "linux-x86_64": {
+            "archive": "https://github.com/sigit-dev/sigit/releases/download/v0.4.1/sigit-linux-x86_64.tar.gz",
+            "cmd": "bin/sigit"
+          }
+        }
+      }
+    },
+    {
+      "id": "amp-acp",
+      "name": "Amp",
+      "version": "0.9.0",
+      "description": "The Amp coding agent.",
+      "website": "https://ampcode.com",
+      "license": "proprietary",
+      "license_url": "https://ampcode.com/terms",
+      "distribution": {
+        "binary": {
+          "darwin-aarch64": {
+            "archive": "https://static.ampcode.com/amp-acp-0.9.0-darwin-aarch64.zip",
+            "cmd": "Amp.app/Contents/MacOS/amp",
+            "sha256": "3b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1"
+          }
+        }
+      }
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini CLI",
+      "version": "0.11.3",
+      "description": "Google's terminal coding agent.",
+      "repository": "https://github.com/google-gemini/gemini-cli",
+      "license": "Apache-2.0",
+      "license_url": "https://github.com/google-gemini/gemini-cli/blob/main/LICENSE",
+      "distribution": {
+        "npx": {
+          "package": "@google/gemini-cli",
+          "args": ["--experimental-acp"],
+          "env": {
+            "GEMINI_NO_UPDATE": "1"
+          }
+        }
+      }
+    },
+    {
+      "id": "kilo",
+      "name": "Kilo",
+      "version": "2026.1.7",
+      "description": "An agent published as a Python package.",
+      "website": "https://kilocode.ai",
+      "license": "Apache-2.0",
+      "license_url": "https://kilocode.ai/license",
+      "distribution": {
+        "uvx": {
+          "package": "kilo-agent",
+          "args": ["acp"]
+        }
+      }
+    },
+    {
+      "id": "claude-acp",
+      "name": "Claude Code",
+      "version": "0.5.2",
+      "description": "Anthropic's Claude Code, over ACP.",
+      "website": "https://claude.com/product/claude-code",
+      "authors": ["Anthropic"],
+      "license": "proprietary",
+      "license_url": "https://www.anthropic.com/legal/commercial-terms",
+      "distribution": {
+        "binary": {
+          "darwin-aarch64": {
+            "archive": "https://storage.googleapis.com/claude-code/claude-code-acp-darwin-aarch64.tar.gz",
+            "cmd": "claude-code-acp",
+            "sha256": "4c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2"
+          },
+          "linux-x86_64": {
+            "archive": "https://storage.googleapis.com/claude-code/claude-code-acp-linux-x86_64.tar.gz",
+            "cmd": "claude-code-acp",
+            "sha256": "5d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3"
+          }
+        }
+      }
+    },
+    {
+      "id": "muse",
+      "name": "Muse",
+      "version": "0.3.0",
+      "description": "An agent for long-form writing.",
+      "repository": "https://github.com/muse-dev/muse",
+      "license": "MIT",
+      "license_url": "https://github.com/muse-dev/muse/blob/main/LICENSE",
+      "distribution": {
+        "binary": {
+          "linux-x86_64": {
+            "archive": "https://github.com/muse-dev/muse/releases/download/v0.3.0/muse-linux-x86_64.tar.gz",
+            "cmd": "muse",
+            "env": {
+              "MUSE_EXPERIMENTAL_ACP": "1"
+            },
+            "sha256": "6e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4"
+          }
+        }
+      }
+    },
+    {
+      "id": "Bad_Agent",
+      "name": "Broken",
+      "version": "1.0.0",
+      "description": "This entry's id is not one Marshal reads, so it is left out.",
+      "distribution": {
+        "binary": {
+          "linux-x86_64": {
+            "archive": "https://example.com/broken-linux-x86_64.tar.gz",
+            "cmd": "broken",
+            "sha256": "7f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5"
+          }
+        }
+      }
+    }
+  ]
+}

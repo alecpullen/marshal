@@ -55,6 +55,293 @@ Map<String, T>? _mapOrNull<T>(Object? json, T Function(Object? value) convert) =
 T? _enumOrNull<T>(Object? json, T Function(String wire) fromWire) =>
     json == null ? null : fromWire(json as String);
 
+/// RegistryState is a listed agent's availability, and what Marshal already has
+/// of it: agentregistry.Availability's values — installable, no_build,
+/// no_checksum, by_hand, signs_in_itself — plus installed and update.
+typedef RegistryState = String;
+
+/// RegistryAgent is one entry of the registry as this machine has it.
+class RegistryAgent {
+  const RegistryAgent({
+    required this.id,
+    required this.name,
+    required this.version,
+    this.description,
+    this.authors,
+    this.repository,
+    this.license,
+    this.licenseURL,
+    this.platforms,
+    required this.state,
+    this.archive,
+    this.sha256,
+    this.command,
+    this.installed,
+    this.previous,
+    this.agent,
+  });
+
+  final String id;
+  final String name;
+  final String version;
+  final String? description;
+  final List<String>? authors;
+  final String? repository;
+  final String? license;
+  final String? licenseURL;
+  /// the builds it has
+  final List<String>? platforms;
+  final String state;
+  final String? archive;
+  final String? sha256;
+  /// by_hand: what to run
+  final String? command;
+  /// the version in use
+  final String? installed;
+  /// the one to go back to
+  final String? previous;
+  /// the configured entry's name
+  final String? agent;
+
+  factory RegistryAgent.fromJson(Map<String, dynamic> json) {
+    return RegistryAgent(
+      id: json['id'] as String,
+      name: json['name'] as String,
+      version: json['version'] as String,
+      description: json['description'] as String?,
+      authors: _listOrNull(
+        json['authors'],
+        (value) => value as String,
+      ),
+      repository: json['repository'] as String?,
+      license: json['license'] as String?,
+      licenseURL: json['licenseUrl'] as String?,
+      platforms: _listOrNull(
+        json['platforms'],
+        (value) => value as String,
+      ),
+      state: json['state'] as String,
+      archive: json['archive'] as String?,
+      sha256: json['sha256'] as String?,
+      command: json['command'] as String?,
+      installed: json['installed'] as String?,
+      previous: json['previous'] as String?,
+      agent: json['agent'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['name'] = name;
+    json['version'] = version;
+    if (description != null) {
+      json['description'] = description;
+    }
+    if (authors != null) {
+      json['authors'] = authors!;
+    }
+    if (repository != null) {
+      json['repository'] = repository;
+    }
+    if (license != null) {
+      json['license'] = license;
+    }
+    if (licenseURL != null) {
+      json['licenseUrl'] = licenseURL;
+    }
+    if (platforms != null) {
+      json['platforms'] = platforms!;
+    }
+    json['state'] = state;
+    if (archive != null) {
+      json['archive'] = archive;
+    }
+    if (sha256 != null) {
+      json['sha256'] = sha256;
+    }
+    if (command != null) {
+      json['command'] = command;
+    }
+    if (installed != null) {
+      json['installed'] = installed;
+    }
+    if (previous != null) {
+      json['previous'] = previous;
+    }
+    if (agent != null) {
+      json['agent'] = agent;
+    }
+    return json;
+  }
+}
+
+/// AgentRegistry is GET /api/external-agents/registry's answer. Agents is empty
+/// and FetchedAt zero until a person has fetched it.
+class AgentRegistry {
+  const AgentRegistry({
+    required this.source,
+    this.fetchedAt,
+    required this.platform,
+    required this.agents,
+    this.skipped,
+    this.install,
+  });
+
+  final String source;
+  /// Unix milliseconds
+  final int? fetchedAt;
+  final String platform;
+  final List<RegistryAgent> agents;
+  final int? skipped;
+  /// the running one, or the last
+  final AgentInstall? install;
+
+  factory AgentRegistry.fromJson(Map<String, dynamic> json) {
+    return AgentRegistry(
+      source: json['source'] as String,
+      fetchedAt: (json['fetchedAt'] as num?)?.toInt(),
+      platform: json['platform'] as String,
+      agents: _list(
+        json['agents'],
+        (value) => _object(value, RegistryAgent.fromJson),
+      ),
+      skipped: (json['skipped'] as num?)?.toInt(),
+      install: _objectOrNull(
+        json['install'],
+        AgentInstall.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['source'] = source;
+    if (fetchedAt != null) {
+      json['fetchedAt'] = fetchedAt;
+    }
+    json['platform'] = platform;
+    json['agents'] = [
+      for (final value in agents) value.toJson(),
+    ];
+    if (skipped != null) {
+      json['skipped'] = skipped;
+    }
+    if (install != null) {
+      json['install'] = install!.toJson();
+    }
+    return json;
+  }
+}
+
+/// AgentInstallRequest is POST /api/external-agents/registry/install's body:
+/// the one thing a person confirmed.
+class AgentInstallRequest {
+  const AgentInstallRequest({
+    required this.id,
+    required this.version,
+    required this.archive,
+    required this.sha256,
+  });
+
+  final String id;
+  final String version;
+  final String archive;
+  final String sha256;
+
+  factory AgentInstallRequest.fromJson(Map<String, dynamic> json) {
+    return AgentInstallRequest(
+      id: json['id'] as String,
+      version: json['version'] as String,
+      archive: json['archive'] as String,
+      sha256: json['sha256'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['version'] = version;
+    json['archive'] = archive;
+    json['sha256'] = sha256;
+    return json;
+  }
+}
+
+/// AgentInstall is one install as a client follows it: the running one, or the
+/// last one this process ran.
+class AgentInstall {
+  const AgentInstall({
+    required this.id,
+    required this.version,
+    required this.state,
+    required this.received,
+    this.total,
+    this.agent,
+    this.error,
+  });
+
+  final String id;
+  final String version;
+  final String state;
+  final int received;
+  final int? total;
+  /// the entry it made or changed
+  final String? agent;
+  final String? error;
+
+  factory AgentInstall.fromJson(Map<String, dynamic> json) {
+    return AgentInstall(
+      id: json['id'] as String,
+      version: json['version'] as String,
+      state: json['state'] as String,
+      received: (json['received'] as num).toInt(),
+      total: (json['total'] as num?)?.toInt(),
+      agent: json['agent'] as String?,
+      error: json['error'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['version'] = version;
+    json['state'] = state;
+    json['received'] = received;
+    if (total != null) {
+      json['total'] = total;
+    }
+    if (agent != null) {
+      json['agent'] = agent;
+    }
+    if (error != null) {
+      json['error'] = error;
+    }
+    return json;
+  }
+}
+
+/// AgentRollback is POST /api/external-agents/registry/rollback's body.
+class AgentRollback {
+  const AgentRollback({
+    required this.agent,
+  });
+
+  final String agent;
+
+  factory AgentRollback.fromJson(Map<String, dynamic> json) {
+    return AgentRollback(
+      agent: json['agent'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['agent'] = agent;
+    return json;
+  }
+}
+
 /// AgentState is the lifecycle state an agent reports.
 enum AgentState {
   agentIdle('idle'),
@@ -5212,6 +5499,8 @@ class ExternalAgent {
     required this.title,
     this.signIn,
     this.problem,
+    this.version,
+    this.changed,
   });
 
   /// Label is the name the person gave it; Title is what it is, which the
@@ -5239,6 +5528,10 @@ class ExternalAgent {
   final String? signIn;
   /// Problem is why a turn would be refused now, in the agent's terms.
   final String? problem;
+  /// Version is an installed agent's version; Changed says its program is
+  /// no longer the one Marshal put there.
+  final String? version;
+  final bool? changed;
 
   factory ExternalAgent.fromJson(Map<String, dynamic> json) {
     return ExternalAgent(
@@ -5272,6 +5565,8 @@ class ExternalAgent {
       title: json['title'] as String,
       signIn: json['signIn'] as String?,
       problem: json['problem'] as String?,
+      version: json['version'] as String?,
+      changed: json['changed'] as bool?,
     );
   }
 
@@ -5317,6 +5612,12 @@ class ExternalAgent {
     }
     if (problem != null) {
       json['problem'] = problem;
+    }
+    if (version != null) {
+      json['version'] = version;
+    }
+    if (changed != null) {
+      json['changed'] = changed;
     }
     return json;
   }

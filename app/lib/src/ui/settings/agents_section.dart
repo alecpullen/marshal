@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import '../../model/agents_model.dart';
+import '../../model/agent_registry_model.dart';
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/section_model.dart' show SaveState;
 import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
 import '../sections/detail_host.dart' show openDetail;
 import '../sections/section_page.dart';
+import 'agent_registry_sheet.dart' show showAgentRegistrySheet;
 
 /// Settings' Agents section (docs/external-agents/design.md, plan 2 task 10):
 /// the agents Marshal holds, the ones this machine was found to have, and the
@@ -20,11 +22,16 @@ class AgentsSection extends StatelessWidget {
   const AgentsSection({
     super.key,
     required this.model,
+    this.registry,
     this.state,
     this.machine = 'this machine',
   });
 
   final AgentsModel model;
+
+  /// The ACP registry this host can install from (plan 3 Task 9). Without one
+  /// there is nothing to browse, and the section offers no such action.
+  final AgentRegistryModel? registry;
 
   /// The state the shell knows, when it knows more than the model does.
   final StateKind? state;
@@ -60,6 +67,10 @@ class AgentsSection extends StatelessWidget {
           : 'No agent was found on this machine. Add one by its command.',
       createLabel: away ? null : 'Custom agent',
       blank: away ? null : AgentsModel.blank,
+      actions: [
+        if (!away && registry != null)
+          Btn('Browse agents', onTap: () => unawaited(_browse(context))),
+      ],
       detailTitle: (row) => row.title.isEmpty ? 'Custom agent' : row.title,
       header: [_AgentsNote(machine: machine)],
       group: (row) => switch (row.kind) {
@@ -83,9 +94,21 @@ class AgentsSection extends StatelessWidget {
           AgentRowKind.project => () => _show(context, row),
         },
       ),
-      detail: (context, row) =>
-          _AgentDetail(model: model, row: row, machine: machine),
+      detail: (context, row) => _AgentDetail(
+        model: model,
+        row: row,
+        machine: machine,
+        registry: registry,
+      ),
     );
+  }
+
+  /// Opens the ACP registry, where an agent that is not on this machine comes
+  /// from (plan 3 Task 9).
+  Future<void> _browse(BuildContext context) async {
+    final registry = this.registry;
+    if (registry == null) return;
+    await showAgentRegistrySheet(context, model: registry, host: machine);
   }
 
   /// Opens a detected or project row: a fact to read, with no fields to save.
@@ -95,8 +118,12 @@ class AgentsSection extends StatelessWidget {
     item: row,
     title: row.title,
     readOnly: true,
-    detail: (context, row) =>
-        _AgentDetail(model: model, row: row, machine: machine),
+    detail: (context, row) => _AgentDetail(
+      model: model,
+      row: row,
+      machine: machine,
+      registry: registry,
+    ),
   );
 
   /// Opens a found agent as what the catalog knows it to be, unsaved, with
@@ -109,7 +136,7 @@ class AgentsSection extends StatelessWidget {
     await openDetail(
       context,
       title: detected.title,
-      body: _AddingBody(model: model, machine: machine),
+      body: _AddingBody(model: model, machine: machine, registry: registry),
       actions: [_AddActions(model: model)],
     );
     // Closed without saving, or never saved: the edit is not held.
@@ -154,10 +181,15 @@ class _AgentsNote extends StatelessWidget {
 /// The detail the `Add` sheet draws: the agent as the catalog has it, and the
 /// bridge's refusal, when there is one, above its fields.
 class _AddingBody extends StatelessWidget {
-  const _AddingBody({required this.model, required this.machine});
+  const _AddingBody({
+    required this.model,
+    required this.machine,
+    required this.registry,
+  });
 
   final AgentsModel model;
   final String machine;
+  final AgentRegistryModel? registry;
 
   @override
   Widget build(BuildContext context) {
@@ -175,7 +207,12 @@ class _AddingBody extends StatelessWidget {
               const SizedBox(height: Space.s16),
             ],
             if (row != null)
-              _AgentDetail(model: model, row: row, machine: machine),
+              _AgentDetail(
+                model: model,
+                row: row,
+                machine: machine,
+                registry: registry,
+              ),
           ],
         );
       },
@@ -228,11 +265,16 @@ class _AgentDetail extends StatelessWidget {
     required this.model,
     required this.row,
     required this.machine,
+    required this.registry,
   });
 
   final AgentsModel model;
   final AgentRow row;
   final String machine;
+
+  /// The registry whose already-read rows say which version a rollback goes
+  /// back to (plan 3, task 9); null when this host can install nothing.
+  final AgentRegistryModel? registry;
 
   @override
   Widget build(BuildContext context) => switch (row.kind) {
@@ -240,6 +282,7 @@ class _AgentDetail extends StatelessWidget {
       model: model,
       row: row,
       machine: machine,
+      registry: registry,
     ),
     AgentRowKind.detected => _DetectedDetail(row: row),
     AgentRowKind.project => _ProjectDetail(model: model, row: row),
@@ -253,11 +296,16 @@ class _ConfiguredForm extends StatefulWidget {
     required this.model,
     required this.row,
     required this.machine,
+    required this.registry,
   });
 
   final AgentsModel model;
   final AgentRow row;
   final String machine;
+
+  /// The registry whose already-read rows say which version a rollback goes
+  /// back to (plan 3, task 9).
+  final AgentRegistryModel? registry;
 
   @override
   State<_ConfiguredForm> createState() => _ConfiguredFormState();
@@ -336,6 +384,14 @@ class _ConfiguredFormState extends State<_ConfiguredForm> {
           'A program and its arguments. It is not run by a shell.',
           style: e.small.tint(e.muted),
         ),
+        if (row.changed) ...[
+          const SizedBox(height: Space.s12),
+          Text(
+            'This program has changed since Marshal installed it. Some agents '
+            'update themselves; reinstall it if you did not expect that.',
+            style: e.small.tint(e.warn),
+          ),
+        ],
         const SizedBox(height: Space.s20),
         _ModeField(
           label: 'While asking first',
@@ -374,6 +430,7 @@ class _ConfiguredFormState extends State<_ConfiguredForm> {
         ..._keys(context, row),
         const SizedBox(height: Space.s20),
         _TestRow(model: widget.model, row: row, machine: widget.machine),
+        _RollbackAction(registry: widget.registry, agent: row.id),
         if (failure != null) ...[
           const SizedBox(height: Space.s12),
           Text(failure, style: e.small.tint(e.err)),
@@ -383,9 +440,13 @@ class _ConfiguredFormState extends State<_ConfiguredForm> {
           if (_confirmingRemoval)
             ConfirmAction(
               question: 'Remove ${row.title}?',
-              loss:
-                  'Sessions on it can still be read. They cannot run another '
-                  'turn.',
+              // An agent Marshal installed is Marshal's files: removing the
+              // entry deletes them, and that is the loss the person confirms.
+              loss: row.version.isEmpty
+                  ? 'Sessions on it can still be read. They cannot run '
+                        'another turn.'
+                  : 'Its files are deleted. Sessions on it can still be read. '
+                        'They cannot run another turn.',
               confirmLabel: 'Remove the agent',
               onConfirm: () => unawaited(_remove()),
               onCancel: () => setState(() => _confirmingRemoval = false),
@@ -464,6 +525,83 @@ class _ConfiguredFormState extends State<_ConfiguredForm> {
         ),
       ],
     ];
+  }
+}
+
+/// `Go back to <version>`, when Marshal kept the version before this one
+/// (plan 3, task 9).
+///
+/// The registry model is the only thing that knows a previous version, and it
+/// knows it only once its list has been read — by `Browse agents`. Nothing is
+/// fetched from here: an agent whose previous version nothing has said has no
+/// line at all, which is not an error.
+class _RollbackAction extends StatefulWidget {
+  const _RollbackAction({required this.registry, required this.agent});
+
+  final AgentRegistryModel? registry;
+
+  /// The configured entry's name, which is what a rollback is asked for.
+  final String agent;
+
+  @override
+  State<_RollbackAction> createState() => _RollbackActionState();
+}
+
+class _RollbackActionState extends State<_RollbackAction> {
+  var _confirming = false;
+
+  Future<void> _go(String version) async {
+    final registry = widget.registry;
+    if (registry == null || registry.rollingBack) return;
+    await registry.rollback(widget.agent);
+    if (!mounted) return;
+    // A refusal keeps the question open, with the bridge's words under it.
+    if (registry.rollbackError.isEmpty) setState(() => _confirming = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final registry = widget.registry;
+    if (registry == null) return const SizedBox.shrink();
+    return AnimatedBuilder(
+      animation: registry,
+      builder: (context, _) {
+        final previous = registry.previousFor(widget.agent);
+        if (previous.isEmpty) return const SizedBox.shrink();
+        final e = Ember.of(context);
+        final busy = registry.rollingBack;
+        final failure = registry.rollbackError;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const SizedBox(height: Space.s16),
+            if (_confirming)
+              ConfirmAction(
+                question: 'Go back to $previous?',
+                loss:
+                    'The version installed now is replaced by the one before '
+                    'it. Sessions already running keep the version they '
+                    'started with.',
+                confirmLabel: busy ? 'Going back' : 'Go back',
+                onConfirm: () => unawaited(_go(previous)),
+                onCancel: () => setState(() => _confirming = false),
+              )
+            else
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Btn(
+                  'Go back to $previous',
+                  onTap: () => setState(() => _confirming = true),
+                ),
+              ),
+            if (failure.isNotEmpty) ...[
+              const SizedBox(height: Space.s8),
+              Text(failure, style: e.small.tint(e.err)),
+            ],
+          ],
+        );
+      },
+    );
   }
 }
 

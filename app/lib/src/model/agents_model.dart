@@ -114,6 +114,8 @@ class AgentRow {
     this.keys = const [],
     this.ownSignIn = false,
     this.installed = true,
+    this.version = '',
+    this.changed = false,
   });
 
   final AgentRowKind kind;
@@ -168,6 +170,15 @@ class AgentRow {
   /// project row is one Marshal holds, so it is always true.
   final bool installed;
 
+  /// The version Marshal installed for this agent, or empty when Marshal did
+  /// not install it. It is what makes its row say `Installed <version>` and
+  /// what a rollback goes back from (plan 3, tasks 6 and 9).
+  final String version;
+
+  /// The program is no longer the one Marshal unpacked: several agents update
+  /// themselves, and the detail says so (plan 3, task 6).
+  final bool changed;
+
   /// This row with an edited field; the rest of it is unchanged.
   AgentRow copyWith({
     String? title,
@@ -195,6 +206,8 @@ class AgentRow {
     keys: keys,
     ownSignIn: ownSignIn,
     installed: installed,
+    version: version,
+    changed: changed,
   );
 
   @override
@@ -409,6 +422,22 @@ class AgentsModel extends SectionModel<AgentRow> {
     notifyListeners();
   }
 
+  /// Reads the section again and opens [name]'s row, whose detail is where
+  /// Test is. It is what a finished registry install does, so the agent it
+  /// made or updated is the one in front of the person (plan 3 Task 8).
+  ///
+  /// A name the read does not hold opens nothing: a save that did not take
+  /// leaves the section as it was rather than opening a row that is not there.
+  Future<void> reveal(String name) async {
+    await load();
+    for (final row in items) {
+      if (row.kind == AgentRowKind.configured && row.id == name) {
+        edit(row);
+        return;
+      }
+    }
+  }
+
   /// PUT /api/external-agents with a null: removes the entry, and the row
   /// with it.
   Future<void> remove(AgentRow row) async {
@@ -543,6 +572,7 @@ class AgentsModel extends SectionModel<AgentRow> {
 
   AgentRow _configuredRow(String name, ExternalAgent agent) {
     final problem = agent.problem?.trim() ?? '';
+    final version = agent.version?.trim() ?? '';
     final commandLine = _commandLine(agent.command, agent.args ?? const []);
     final label = agent.label?.trim() ?? '';
     final title = label.isNotEmpty
@@ -555,7 +585,13 @@ class AgentsModel extends SectionModel<AgentRow> {
       id: name,
       title: title,
       description: problem.isNotEmpty ? problem : commandLine,
-      value: problem.isNotEmpty ? 'Needs attention' : 'Ready',
+      // A problem is what a person acts on; otherwise an agent Marshal
+      // installed says which version it put there, and any other is ready.
+      value: problem.isNotEmpty
+          ? 'Needs attention'
+          : version.isEmpty
+          ? 'Ready'
+          : 'Installed $version',
       commandLine: commandLine,
       envPass: (agent.envPass ?? const []).join(' '),
       program: agent.program ?? '',
@@ -568,6 +604,8 @@ class AgentsModel extends SectionModel<AgentRow> {
       secrets: List.unmodifiable(agent.secrets ?? const []),
       keys: List.unmodifiable(agent.keys ?? const []),
       ownSignIn: agent.ownSignIn ?? false,
+      version: version,
+      changed: agent.changed ?? false,
     );
   }
 
@@ -672,6 +710,8 @@ class AgentsModel extends SectionModel<AgentRow> {
     keys: held.keys,
     ownSignIn: held.ownSignIn,
     installed: held.installed,
+    version: held.version,
+    changed: held.changed,
   );
 
   /// Records that [variable]'s value is in the key store, or is not, without

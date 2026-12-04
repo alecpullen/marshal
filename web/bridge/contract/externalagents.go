@@ -38,6 +38,10 @@ type ExternalAgent struct {
 	SignIn string `json:"signIn,omitempty"`
 	// Problem is why a turn would be refused now, in the agent's terms.
 	Problem string `json:"problem,omitempty"`
+	// Version is an installed agent's version; Changed says its program is
+	// no longer the one Marshal put there.
+	Version string `json:"version,omitempty"`
+	Changed bool   `json:"changed,omitempty"`
 }
 
 // DetectedAgent is a known agent as this machine has it: what it would be

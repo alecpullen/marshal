@@ -728,6 +728,11 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 	// The external agents a terminal lists, writes, tests and allows. A viewer
 	// connection answers the lifecycle refusal for each (task 4, step 8).
 	cfgMgr.registerExternalAgents(srv, viewer)
+	// The ACP registry it browses, installs from and goes back in (plan 3,
+	// task 6). A viewer is refused these as it is the five above: an agent is
+	// installed on the machine whose Settings are open, never from a session
+	// screen.
+	cfgMgr.registerAgentRegistry(srv, viewer)
 
 	// A marshal client's config/probe_provider and config/set_provider_key
 	// reach the session's service; every other client keeps ConfigManager's

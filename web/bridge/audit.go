@@ -50,6 +50,11 @@ const (
 	AuditExternalAgentsRevoked      = "external_agents_revoked"
 	AuditExternalAgentSecretSet     = "external_agent_secret_set"
 	AuditExternalAgentSecretDeleted = "external_agent_secret_deleted"
+	// An install from the ACP registry records the entry, its version and the
+	// first twelve characters of the checksum that was confirmed — enough to
+	// tell two releases apart, and no more.
+	AuditExternalAgentInstalled  = "external_agent_installed"
+	AuditExternalAgentRolledBack = "external_agent_rolled_back"
 
 	AuditWorkspaceCreated   = "workspace_created"
 	AuditWorkspacePublished = "workspace_published"

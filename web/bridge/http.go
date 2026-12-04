@@ -140,6 +140,15 @@ type Server struct {
 	projectsDir string
 	// creations is the projects the Studio asked this host to make.
 	creations *projectCreations
+	// receipts is the durable record of ordinary sends admitted under their
+	// request IDs (receipts.go): what a prompt or a steer became, written
+	// before the send is acknowledged or dispatched. It is memory-only on a
+	// server with no fleet state directory, and such a server advertises no
+	// receipt capability.
+	receipts *sendReceipts
+	// receiptsOnce guards the one creation of receipts on a server NewServer
+	// did not build — a hand-built one in a test seam (receiptStore).
+	receiptsOnce sync.Once
 }
 
 // NewServer builds a server over a *Fleet or a *Registry. For a fleet, the
@@ -177,7 +186,12 @@ func NewServer(target any, args ...any) *Server {
 		marshalEnroll: newMarshalEnrollments(),
 		creations:     newProjectCreations(),
 		relaysByToken: make(map[string]previewRelay),
-		relaysByAgent: make(map[string]previewRelay)}
+		relaysByAgent: make(map[string]previewRelay),
+		// Ordinary sends are recorded beside the fleet's other private state
+		// (receipts.go). A bridge with no state directory keeps them in memory
+		// for its own lifetime and advertises no receipt capability, because it
+		// cannot answer for a send across a restart.
+		receipts: newSendReceipts(sendReceiptsDir(fleet))}
 	// The identity this daemon confirms for each host it reaches is private
 	// state beside the coordinator's: a bridge with no state directory keeps
 	// none, and then no host is confirmed and every one keeps the scoped local
@@ -433,6 +447,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sessions/{id}/prompt", s.prompt)
 	s.mux.HandleFunc("POST /api/sessions/{id}/cancel", s.cancel)
 	s.mux.HandleFunc("POST /api/sessions/{id}/steer", s.steer)
+	// The receipt of one admitted send, scoped to its session and its
+	// operation (receipts.go): a caller that lost an answer reconciles by
+	// reading, so asking what became of a send never makes another.
+	s.admissionRoutes()
 	// The child controls: one live child of the named session, addressed by
 	// the child ID its session reports. Steering and cancellation reach the
 	// owning ACP session only; cancel reuses session/subagent_cancel.
@@ -1250,6 +1268,12 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 // completes, so it runs on its own goroutine; the HTTP round trip only
 // confirms the turn was accepted. Turn output arrives over SSE, and
 // the bridge-side turn_end event carries the terminal status.
+//
+// A caller may name a request ID, and then the send is admitted under it
+// before it is acknowledged or dispatched (receipts.go): a retry resolves the
+// send that was already made instead of starting a second turn, and two
+// callers racing one idle session produce one accepted send. A caller that
+// names none is answered exactly as it was before receipts existed.
 func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	reg, _, sessionID, err := s.registryForSession(id)
@@ -1268,24 +1292,53 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrUnknownSession)
 		return
 	}
-	if info.Busy {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "turn already in flight"})
-		return
-	}
+	// The body is read once, before the busy answer is decided: a caller that
+	// names a request ID may be retrying a send the bridge already holds, and
+	// that is answered from its receipt rather than refused as a second turn.
+	raw, readErr := readBoundedBody(r)
 	var body contract.PromptRequest
-	if !decodeJSON(w, r, &body) {
+	var decodeErr error
+	if readErr == nil {
+		decodeErr = decodeInto(raw, &body)
+	} else {
+		decodeErr = readErr
+	}
+	if decodeErr != nil || body.RequestID == "" {
+		// The path every caller had before receipts: the busy conflict is
+		// decided before the body is judged, then the text.
+		if info.Busy {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "turn already in flight"})
+			return
+		}
+		if decodeErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + decodeErr.Error()})
+			return
+		}
+		if body.Text == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text is required"})
+			return
+		}
+		text := body.Text
+		go func() {
+			if err := reg.Prompt(context.Background(), sessionID, text); err != nil {
+				slog.Default().Warn("webbridge: prompt turn failed", "session", sessionID, "err", err)
+			}
+		}()
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "started"})
 		return
 	}
 	if body.Text == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text is required"})
 		return
 	}
-	go func() {
-		if err := reg.Prompt(context.Background(), sessionID, body.Text); err != nil {
-			slog.Default().Warn("webbridge: prompt turn failed", "session", sessionID, "err", err)
-		}
-	}()
-	writeJSON(w, http.StatusAccepted, map[string]string{"status": "started"})
+	admission, err := s.admitPrompt(reg, sessionID, body)
+	if err != nil {
+		writeSendRefusal(w, err, admission.receipt)
+		return
+	}
+	// A turn blocks until it ends, so the acknowledgement is the admission and
+	// the dispatch runs on its own goroutine.
+	s.answerSend(w, admission, contract.SendOperationPrompt, true)
 }
 
 // cancel interrupts the in-flight turn.
@@ -1303,6 +1356,12 @@ func (s *Server) cancel(w http.ResponseWriter, r *http.Request) {
 }
 
 // steer redirects the in-flight turn.
+//
+// A steer that names a request ID is admitted under it (receipts.go) and
+// applied once, so a retry after a lost answer resolves the steer already made
+// rather than queuing it twice. A steer claims no turn, which is why it is
+// never refused as one: the runtime's own answer decides whether it was
+// applied. A steer that names no ID keeps its previous behaviour exactly.
 func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
 	var body contract.SteerRequest
 	if !decodeJSON(w, r, &body) {
@@ -1317,11 +1376,23 @@ func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := reg.Steer(r.Context(), sessionID, body.Text); err != nil {
-		writeErr(w, err)
+	if body.RequestID == "" {
+		if err := reg.Steer(r.Context(), sessionID, body.Text); err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "steered"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "steered"})
+	admission, err := s.admitSteer(reg, sessionID, body)
+	if err != nil {
+		writeSendRefusal(w, err, admission.receipt)
+		return
+	}
+	// The queued steer answers when the instruction is enqueued, so the
+	// acknowledgement waits for the record: the caller learns whether it was
+	// applied, and not only that it was heard.
+	s.answerSend(w, admission, contract.SendOperationSteer, false)
 }
 
 // The child-control outcomes writeSubagentErr separates, as the response

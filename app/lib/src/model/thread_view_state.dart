@@ -180,6 +180,96 @@ class HandoffView {
       'HandoffView($taskId, ${rows.length} rows${stale ? ', stale' : ''})';
 }
 
+/// How far the bridge has answered for the thread's last send (remote Studio
+/// F12, plan 3 task 3).
+///
+/// The distinctions are the point: an operator acts differently on a send the
+/// bridge admitted, one it answered with a receipt it already held, and one
+/// whose outcome nobody can prove. It is declared here, in the model, so a
+/// screen reads it without reaching into `client/`.
+enum SendStanding {
+  /// Posted, and the bridge has not answered for it yet.
+  sending,
+
+  /// The bridge admitted the send: it is dispatching it, or has.
+  accepted,
+
+  /// The bridge answered with a receipt it already held, so nothing was sent
+  /// twice.
+  replayed,
+
+  /// The runtime answered and declined: nothing was applied, and the text is
+  /// the operator's to send again.
+  refused,
+
+  /// The bridge cannot prove what became of the send.
+  unknown,
+
+  /// One request ID was already used for different text.
+  conflict,
+}
+
+extension SendStandingWords on SendStanding {
+  /// Whether anything more will be heard about this send without a retry or a
+  /// lookup.
+  bool get settled =>
+      this != SendStanding.sending && this != SendStanding.unknown;
+
+  /// How the state reads to the operator, in one line.
+  String get words => switch (this) {
+    SendStanding.sending => 'Sending…',
+    SendStanding.accepted => 'Sent',
+    SendStanding.replayed => 'Already sent',
+    SendStanding.refused => 'Not sent',
+    SendStanding.unknown => 'Delivery unknown',
+    SendStanding.conflict => 'Already sent as different text',
+  };
+}
+
+/// The send a thread's draft was last posted as, while the bridge has not
+/// settled it (remote Studio F12, plan 3 task 3).
+///
+/// It names the request ID and the text, and how the bridge last answered. It
+/// keeps no receipt payload: the bridge holds a fingerprint, not the text, and
+/// so does this.
+@immutable
+class PendingSend {
+  const PendingSend({
+    required this.requestID,
+    required this.text,
+    required this.steer,
+    this.standing = SendStanding.sending,
+  });
+
+  /// The ID the draft was posted under. A retry reuses it, which is what makes
+  /// the retry resolve the send already made rather than making a second one.
+  final String requestID;
+
+  /// The text that was posted, so a retry sends the payload the ID was
+  /// admitted with.
+  final String text;
+
+  /// Whether this was a steer: one ID may name a prompt and a steer, and
+  /// neither receipt answers for the other.
+  final bool steer;
+
+  /// How the bridge last answered.
+  final SendStanding standing;
+
+  /// This send as a later answer left it.
+  PendingSend withStanding(SendStanding standing) => PendingSend(
+    requestID: requestID,
+    text: text,
+    steer: steer,
+    standing: standing,
+  );
+
+  @override
+  String toString() =>
+      'PendingSend($requestID, ${steer ? 'steer' : 'prompt'}, '
+      '${standing.name})';
+}
+
 /// What one thread's screen remembers between rebuilds and between visits:
 /// the density, where the browse cursor is, whether the view follows the live
 /// end, which nodes the user folded, and the composer's draft.
@@ -195,6 +285,7 @@ class ThreadViewState extends ChangeNotifier {
   String? _cursor;
   bool _following = true;
   String _draft = '';
+  PendingSend? _pendingSend;
   final _folded = <String>{};
   HandoffView? _handoff;
 
@@ -245,6 +336,21 @@ class ThreadViewState extends ChangeNotifier {
   set draft(String value) {
     if (_draft == value) return;
     _draft = value;
+    notifyListeners();
+  }
+
+  /// The send this thread's draft was last posted as, while the bridge has not
+  /// settled it (remote Studio F12, plan 3 task 3).
+  ///
+  /// It is kept beside the draft — not with the connection — because it has to
+  /// outlive one: a reconnect that finds a pending send asks the bridge what
+  /// became of it instead of letting the operator send the text again. It
+  /// holds the request ID and the text, never a receipt's payload.
+  PendingSend? get pendingSend => _pendingSend;
+
+  set pendingSend(PendingSend? value) {
+    if (identical(_pendingSend, value)) return;
+    _pendingSend = value;
     notifyListeners();
   }
 

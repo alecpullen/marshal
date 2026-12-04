@@ -16,10 +16,38 @@
     ]
   },
   "PromptRequest": {
-    "text": "fix the login bug"
+    "text": "fix the login bug",
+    "requestId": "send-1"
   },
   "SteerRequest": {
-    "text": "use the existing session store"
+    "text": "use the existing session store",
+    "requestId": "send-2"
+  },
+  "SendOperation": "prompt",
+  "SendReceipt": {
+    "sessionId": "s-1",
+    "operation": "prompt",
+    "requestId": "send-1",
+    "fingerprint": "9f2c0b6d1a3e4f5071829304a5b6c7d8e9f00a1b2c3d4e5f60718293a4b5c6d7",
+    "state": "completed",
+    "runtime": "session/prompt",
+    "stopReason": "end_turn",
+    "acceptedAt": 1700000010000,
+    "updatedAt": 1700000011000
+  },
+  "SendReceiptState": "completed",
+  "SendAnswer": {
+    "replay": true,
+    "receipt": {
+      "sessionId": "s-1",
+      "operation": "steer",
+      "requestId": "send-2",
+      "fingerprint": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809",
+      "state": "refused",
+      "reason": "session s-1 has no active turn; send session/prompt instead",
+      "acceptedAt": 1700000012000,
+      "updatedAt": 1700000013000
+    }
   },
   "ModeRequest": {
     "mode": "act"

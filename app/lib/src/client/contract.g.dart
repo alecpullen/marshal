@@ -16242,45 +16242,258 @@ class SessionList {
 }
 
 /// PromptRequest is a POST /api/sessions/{id}/prompt body: the text that
-/// starts a turn.
+/// starts a turn, and, when the caller names one, the request ID the bridge
+/// records the send under.
 class PromptRequest {
   const PromptRequest({
     required this.text,
+    this.requestID,
   });
 
   final String text;
+  /// RequestID names this send. A bridge that keeps receipts
+  /// (CapabilitySendReceipts) records the ID, the payload's fingerprint and
+  /// the admission state before it acknowledges or dispatches, so a retry
+  /// after a lost answer resolves the send it already made instead of
+  /// starting a second turn, and one whose dispatch cannot be proved answers
+  /// an explicit unknown rather than a second attempt. A caller that omits it
+  /// — every client older than receipts, and every caller that has no answer
+  /// to lose — keeps the behaviour it had: the send is made once, and a
+  /// retry is a new one.
+  final String? requestID;
 
   factory PromptRequest.fromJson(Map<String, dynamic> json) {
     return PromptRequest(
       text: json['text'] as String,
+      requestID: json['requestId'] as String?,
     );
   }
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['text'] = text;
+    if (requestID != null) {
+      json['requestId'] = requestID;
+    }
     return json;
   }
 }
 
 /// SteerRequest is a POST /api/sessions/{id}/steer body: an instruction for
-/// the turn already running.
+/// the turn already running, and the request ID it is recorded under.
 class SteerRequest {
   const SteerRequest({
     required this.text,
+    this.requestID,
   });
 
   final String text;
+  /// RequestID names this steer; see PromptRequest.RequestID.
+  final String? requestID;
 
   factory SteerRequest.fromJson(Map<String, dynamic> json) {
     return SteerRequest(
       text: json['text'] as String,
+      requestID: json['requestId'] as String?,
     );
   }
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['text'] = text;
+    if (requestID != null) {
+      json['requestId'] = requestID;
+    }
+    return json;
+  }
+}
+
+/// SendOperation names the ordinary send a receipt is about. The two are kept
+/// apart because one request ID may name a prompt and a steer at once, and
+/// neither receipt may answer for the other.
+enum SendOperation {
+  sendOperationPrompt('prompt'),
+  sendOperationSteer('steer'),
+  unknown('unknown');
+
+  const SendOperation(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static SendOperation fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// SendReceiptState is what the bridge can prove about one admitted send. The
+/// distinctions are the point of the type: accepted and dispatched are
+/// promises about the bridge, completed and refused are facts about the
+/// runtime, and unknown says the bridge cannot tell which.
+enum SendReceiptState {
+  sendAccepted('accepted'),
+  sendDispatched('dispatched'),
+  sendCompleted('completed'),
+  sendRefused('refused'),
+  sendUnknown('unknown'),
+  unknown('unknown');
+
+  const SendReceiptState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static SendReceiptState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// SendReceipt is what the bridge recorded about one ordinary send: the ID the
+/// caller chose, the fingerprint of the payload it named, how far the send
+/// got, and what the bridge can prove about it. It is durable — written before
+/// the send is acknowledged or dispatched and updated as the send proceeds —
+/// so it answers after a restart as well as within one process.
+class SendReceipt {
+  const SendReceipt({
+    required this.sessionID,
+    required this.operation,
+    required this.requestID,
+    required this.fingerprint,
+    required this.state,
+    this.runtime,
+    this.reason,
+    this.stopReason,
+    this.acceptedAt,
+    this.updatedAt,
+    this.rawEnums = const {},
+  });
+
+  final String sessionID;
+  final SendOperation operation;
+  final String requestID;
+  /// Fingerprint is a digest of the payload the ID was admitted with, not the
+  /// payload: it is what tells a retry of the same text from a different
+  /// text reusing the ID, without keeping the text itself in the record.
+  final String fingerprint;
+  final SendReceiptState state;
+  /// Runtime is the runtime operation the send became, where the bridge can
+  /// name one — "session/prompt", "session/steer". Empty while the send has
+  /// not reached the runtime, and for a runtime that names no per-send
+  /// operation, which ACP's prompt and queued steer do not.
+  final String? runtime;
+  /// Reason is why a send was refused or is unknown, in the runtime's or the
+  /// bridge's words.
+  final String? reason;
+  /// StopReason is how the turn a prompt started ended, once it has.
+  final String? stopReason;
+  /// AcceptedAt is when the admission was recorded, Unix milliseconds.
+  final int? acceptedAt;
+  /// UpdatedAt is when the state last changed, Unix milliseconds.
+  final int? updatedAt;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory SendReceipt.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final operationWire = json['operation'] as String;
+    final operation = SendOperation.fromWire(operationWire);
+    if (operation == SendOperation.unknown) {
+      rawEnums['operation'] = operationWire;
+    }
+    final stateWire = json['state'] as String;
+    final state = SendReceiptState.fromWire(stateWire);
+    if (state == SendReceiptState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    return SendReceipt(
+      sessionID: json['sessionId'] as String,
+      operation: operation,
+      requestID: json['requestId'] as String,
+      fingerprint: json['fingerprint'] as String,
+      state: state,
+      runtime: json['runtime'] as String?,
+      reason: json['reason'] as String?,
+      stopReason: json['stopReason'] as String?,
+      acceptedAt: (json['acceptedAt'] as num?)?.toInt(),
+      updatedAt: (json['updatedAt'] as num?)?.toInt(),
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['sessionId'] = sessionID;
+    json['operation'] = rawEnums['operation'] ?? operation.wire;
+    json['requestId'] = requestID;
+    json['fingerprint'] = fingerprint;
+    json['state'] = rawEnums['state'] ?? state.wire;
+    if (runtime != null) {
+      json['runtime'] = runtime;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    if (stopReason != null) {
+      json['stopReason'] = stopReason;
+    }
+    if (acceptedAt != null) {
+      json['acceptedAt'] = acceptedAt;
+    }
+    if (updatedAt != null) {
+      json['updatedAt'] = updatedAt;
+    }
+    return json;
+  }
+}
+
+/// SendAnswer is what a prompt or steer that carried a request ID answers: the
+/// receipt, and whether this answer replayed one the bridge already held.
+///
+/// A send that carries no request ID is answered exactly as it was before
+/// receipts existed, with no body of this shape at all.
+class SendAnswer {
+  const SendAnswer({
+    this.replay,
+    required this.receipt,
+  });
+
+  /// Replay is true when this answer replays a recorded receipt: the send was
+  /// not dispatched a second time.
+  final bool? replay;
+  final SendReceipt receipt;
+
+  factory SendAnswer.fromJson(Map<String, dynamic> json) {
+    return SendAnswer(
+      replay: json['replay'] as bool?,
+      receipt: _object(
+        json['receipt'],
+        SendReceipt.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (replay != null) {
+      json['replay'] = replay;
+    }
+    json['receipt'] = receipt.toJson();
     return json;
   }
 }

@@ -94,11 +94,20 @@ func (s *Server) instanceIdentity() string {
 // reference names an instance, and "local" is an instance too. Such a daemon
 // therefore advertises neither, and every caller keeps its scoped local
 // operations.
+//
+// Recording ordinary sends under their request IDs (receipts.go) is listed
+// only where the receipts are durable, because that is the promise the
+// capability makes: a caller relies on it to hide a safe retry, and a bridge
+// that kept receipts in memory alone could not answer for one after a restart.
 func (s *Server) capabilities() []string {
-	if s.instanceIdentity() == "" {
-		return nil
+	caps := []string{}
+	if s.receipts.durable() {
+		caps = append(caps, contract.CapabilitySendReceipts)
 	}
-	return []string{contract.CapabilityInstanceIdentity, contract.CapabilityWorkRefs}
+	if s.instanceIdentity() == "" {
+		return caps
+	}
+	return append(caps, contract.CapabilityInstanceIdentity, contract.CapabilityWorkRefs)
 }
 
 // loadOrCreateInstanceID loads the instance ID at dir/instance-id, minting it

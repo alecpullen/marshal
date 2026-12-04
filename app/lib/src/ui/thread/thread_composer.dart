@@ -98,6 +98,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
           final model = widget.model;
           final failure = model.failure;
           final recipient = widget.recipient;
+          final pending = widget.view.pendingSend;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -130,6 +131,19 @@ class _ThreadComposerState extends State<ThreadComposer> {
                 onMode: widget.onMode,
                 onModel: widget.onModel,
               ),
+              // What became of the last send, in the bridge's own terms. The
+              // three an operator must never confuse read differently and are
+              // toned differently: admitted is quiet, a replay says nothing was
+              // sent twice, and an outcome nobody can prove is a warning — not
+              // a delivered message (remote Studio F12).
+              if (pending != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: Space.s4),
+                  child: Text(
+                    pending.standing.words,
+                    style: e.small.tint(_standingTone(e, pending.standing)),
+                  ),
+                ),
               // A stop is a request: the session has not said the turn ended
               // yet, so the composer says what it is waiting for rather than
               // claiming the turn stopped.
@@ -152,4 +166,19 @@ class _ThreadComposerState extends State<ThreadComposer> {
       ),
     );
   }
+
+  /// How one send's standing is drawn.
+  ///
+  /// Three of them must never look alike: a send the bridge admitted is quiet,
+  /// a replay says nothing was sent twice, and an outcome nobody can prove is a
+  /// warning rather than a success (remote Studio F12).
+  static Color _standingTone(Ember e, SendStanding standing) =>
+      switch (standing) {
+        SendStanding.accepted => e.muted,
+        SendStanding.replayed => e.ok,
+        SendStanding.unknown => e.warn,
+        SendStanding.refused => e.err,
+        SendStanding.conflict => e.err,
+        SendStanding.sending => e.muted,
+      };
 }

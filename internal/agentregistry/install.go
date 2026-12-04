@@ -37,10 +37,13 @@ type Request struct {
 
 // Record is marshal-install.json in an installed version's directory.
 type Record struct {
-	ID, Version, Archive, SHA256 string
-	Cmd                          string // relative, slash-separated
-	CmdSHA256                    string // the program as it was unpacked
-	InstalledAt                  time.Time
+	ID          string    `json:"id"`
+	Version     string    `json:"version"`
+	Archive     string    `json:"archive"`
+	SHA256      string    `json:"sha256"`     // the archive that was confirmed
+	Cmd         string    `json:"cmd"`        // relative, slash-separated
+	CmdSHA256   string    `json:"cmd_sha256"` // the program as it was unpacked
+	InstalledAt time.Time `json:"installed_at"`
 }
 
 // Progress is one report of an install in flight. State is one of the State
@@ -184,11 +187,11 @@ func (i *Installer) Install(ctx context.Context, req Request, t Target, progress
 	if err != nil {
 		return Record{}, "", p.failed(err)
 	}
-	kept := false
 	defer func() {
-		if !kept {
-			_ = os.RemoveAll(stage)
-		}
+		// The stage holds this install's download and the tree it unpacked;
+		// once the tree is in place as a version, none of it is needed. A
+		// stage that is not removed here is cleared by the next install.
+		_ = os.RemoveAll(stage)
 	}()
 
 	p.send(StateDownloading, "")
@@ -200,7 +203,6 @@ func (i *Installer) Install(ctx context.Context, req Request, t Target, progress
 	if err != nil {
 		return Record{}, "", p.failed(err)
 	}
-	kept = true
 	p.received, p.total = archive.Size, archive.Size
 	p.send(StateDone, "")
 	return rec, root, nil
@@ -241,14 +243,8 @@ func (i *Installer) freshStage() (string, error) {
 	return stage, nil
 }
 
-// unpackAndRecord turns the archive this install downloaded into a version
-// directory and the record that says what it is.
-//
-// Unpacking is the next task's step; an install stops here, with a download
-// that is checked and a stage that is thrown away.
-func (i *Installer) unpackAndRecord(ctx context.Context, req Request, t Target, stage string, archive downloaded, p *progress) (Record, string, error) {
-	return Record{}, "", errors.New("agent registry: unpacking is not implemented yet")
-}
+// unpackAndRecord lives in unpack.go: it turns the archive this install
+// downloaded into a version directory and the record that says what it is.
 
 // progress is one install's reports to the person who asked for it. It keeps
 // what has arrived so a report the unpacker sends carries the same figures.

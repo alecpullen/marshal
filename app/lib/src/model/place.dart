@@ -109,6 +109,15 @@ class Place {
   const Place.conversation({String? host, String? id})
     : this(PlaceKind.project, host: host, id: id, conversation: true);
 
+  /// A project's board on [host], or — with no host — the project the fleet is
+  /// asked about (remote-studio F06).
+  ///
+  /// Two daemons can list the same root, so a board link written by one bridge
+  /// names none of them: the shell offers the host-qualified choices before it
+  /// draws the board, which is where a person writes.
+  const Place.project({String? host, required String id})
+    : this(PlaceKind.project, host: host, id: id);
+
   /// Marshal's destination (agent-first Studio, task 5): the host-local
   /// coordinated task a person talks to.
   ///
@@ -140,13 +149,15 @@ class Place {
   /// link, the Overview's project row — still opens the board.
   final bool conversation;
 
-  /// The host a thread belongs to, or the host a project conversation is on.
-  /// Every other place spans hosts.
+  /// The host a thread belongs to, the host a project conversation is on, or
+  /// the host that owns a project place. Every other place spans hosts.
   ///
   /// A thread a link names by its id alone has none: a link written for the
   /// one-bridge Studio could not know which host answers for it, so the fleet
   /// is asked instead (F8 decision 2). A conversation a link names the same
-  /// way is answered the same way.
+  /// way is answered the same way. A project place names its owner as well
+  /// (remote-studio F06): two daemons can list the same root, and a place that
+  /// names none of them is a choice the person makes, never a guess.
   final String? host;
 
   /// The project's id (its root) or the thread's id.
@@ -340,9 +351,11 @@ Place _placeOf(List<String> parts) {
     case 'settings':
       return _sectioned(PlaceKind.settings, parts);
     case 'project':
-      return parts.length == 2
-          ? Place(PlaceKind.project, id: parts[1])
-          : _unknown;
+      // `/project/<root>` is the board a link written before hosts were named
+      // carries; `/project/<host>/<root>` is the same board with the daemon
+      // that owns it (remote-studio F06).
+      if (parts.length == 2) return Place.project(id: parts[1]);
+      return parts.length == 3 ? Place.project(host: parts[1], id: parts[2]) : _unknown;
     case conversationSegment:
       // `/conversation` names no project yet: it offers the last one, a
       // selector, or Add a project. `/conversation/<root>` names one, and
@@ -400,8 +413,7 @@ String formatPlace(Place place) {
       : switch (place.kind) {
           PlaceKind.marshal => _marshalPath(place),
           PlaceKind.project when place.conversation => _conversationPath(place),
-          PlaceKind.project =>
-            '/project/${Uri.encodeComponent(place.id ?? '')}',
+          PlaceKind.project => _projectPath(place),
           // A thread a link names without its host keeps that form: the path
           // says no more than the link did.
           PlaceKind.thread when place.host == null =>
@@ -420,6 +432,16 @@ String formatPlace(Place place) {
           '${Uri.encodeQueryComponent(place.query[key]!)}',
   ].join('&');
   return '$path?$query';
+}
+
+/// `/project/<root>` or `/project/<host>/<root>`: the path [parsePlace] reads
+/// back as a project board, naming the daemon that owns it when the place does
+/// (remote-studio F06).
+String _projectPath(Place place) {
+  final encoded = Uri.encodeComponent(place.id ?? '');
+  final host = place.host;
+  if (host == null) return '/project/$encoded';
+  return '/project/${Uri.encodeComponent(host)}/$encoded';
 }
 
 /// `/conversation`, `/conversation/<root>` or `/conversation/<host>/<root>`:

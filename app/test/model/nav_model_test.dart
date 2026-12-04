@@ -469,7 +469,7 @@ void main() {
     );
   });
 
-  test('sessions on two hosts share one project row', () async {
+  test('one root on two hosts is two rows that name their owner', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),
       FixtureHost(name: 'studio', projects: [project('/home/u/alpha')]),
@@ -492,19 +492,90 @@ void main() {
     });
     await fixture.refresh();
 
+    // Identity is the host and the root together (remote-studio F06): two
+    // daemons listing one path are two projects, and each row carries the key
+    // a selection, a new-work dialog and a bookmark need.
+    final rows = buildNavModel(const Place.overview(), fixture.store).projects;
+    expect([for (final row in rows) row.id], ['/home/u/alpha', '/home/u/alpha']);
+    expect([for (final row in rows) row.host], ['local', 'studio']);
+    expect([for (final row in rows) row.key], [
+      'local//home/u/alpha',
+      'studio//home/u/alpha',
+    ]);
+    expect(
+      [for (final row in rows) [for (final t in row.current) t.host]],
+      [
+        ['local'],
+        ['studio'],
+      ],
+      reason: 'each row lists the threads of the daemon it names',
+    );
+    expect([for (final row in rows) row.board], [
+      const Place.project(host: 'local', id: '/home/u/alpha'),
+      const Place.project(host: 'studio', id: '/home/u/alpha'),
+    ]);
+    expect([for (final row in rows) row.conversation], [
+      const Place.conversation(host: 'local', id: '/home/u/alpha'),
+      const Place.conversation(host: 'studio', id: '/home/u/alpha'),
+    ]);
+  });
+
+  test('grouping two hosts under one row is presentation only', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),
+      FixtureHost(name: 'studio', projects: [project('/home/u/alpha')]),
+    ], now: now);
+    serveSessions(fixture, 'local', {
+      '/home/u/alpha': [
+        session(
+          id: 'sess_1111111111111111',
+          lastActive: now.subtract(const Duration(minutes: 2)),
+        ),
+      ],
+    });
+    serveSessions(fixture, 'studio', {
+      '/home/u/alpha': [
+        session(
+          id: 'sess_2222222222222222',
+          lastActive: now.subtract(const Duration(minutes: 4)),
+        ),
+      ],
+    });
+    await fixture.refresh();
+
+    // The sidebar may draw one row for a root two hosts share. The row then
+    // names both hosts and chooses neither: a selection that reaches it is a
+    // choice the person makes, never a host the model guessed (F06).
     final row = buildNavModel(
       const Place.overview(),
       fixture.store,
+      groupProjects: true,
     ).projects.single;
     expect(row.id, '/home/u/alpha');
+    expect(row.host, isNull);
+    expect(row.key, isNull);
+    expect(row.hosts, ['local', 'studio']);
     expect(
       [for (final thread in row.current) thread.id],
       ['sess_1111111111111111', 'sess_2222222222222222'],
     );
-    expect(
-      [for (final thread in row.current) thread.host],
-      ['local', 'studio'],
-    );
+    expect(row.board, const Place.project(id: '/home/u/alpha'));
+    expect(row.conversation, const Place.conversation(id: '/home/u/alpha'));
+  });
+
+  test('a place naming a host lights only that host\'s row', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),
+      FixtureHost(name: 'studio', projects: [project('/home/u/alpha')]),
+    ], now: now);
+    await fixture.refresh();
+
+    final rows = buildNavModel(
+      const Place.project(host: 'studio', id: '/home/u/alpha'),
+      fixture.store,
+    ).projects;
+    expect([for (final row in rows) row.host], ['local', 'studio']);
+    expect([for (final row in rows) row.active], [false, true]);
   });
 
   // The sidebar's search: what is typed narrows the tree rather than opening a

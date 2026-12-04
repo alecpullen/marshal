@@ -18,7 +18,7 @@ import '../../model/inbox_model.dart' as inbox;
 import '../../model/inspector_state.dart';
 import '../../model/nav_model.dart';
 import '../../model/overview_model.dart'
-    show AuditEvent, UsageReport, buildOverview;
+    show FleetAudit, FleetUsage, buildOverview;
 import '../../model/place.dart';
 import '../../model/place_host.dart' show placeHost;
 import '../../model/planning_model.dart';
@@ -164,6 +164,7 @@ class Shell extends StatefulWidget {
     this.onAttachTui,
     this.onDismissNotice,
     this.searchFocus,
+    this.onHostScope,
   });
 
   final NavModel nav;
@@ -231,7 +232,11 @@ class Shell extends StatefulWidget {
   /// its board: the board keeps `/project/<id>` and the links that name it
   /// (the Overview's project row, a deep link). Null leaves a sidebar project
   /// row opening the board, which is what a build with no composer wants.
-  final void Function(String project)? onOpenProject;
+  ///
+  /// [host] is the daemon that owns the project, when the selection named one
+  /// (remote-studio F06): a root two daemons list is a choice the caller makes
+  /// before this call, never a guess made here.
+  final void Function(String project, {String? host})? onOpenProject;
 
   /// Where Settings' Back row goes: the place Settings was opened from, named
   /// by the screen that knows it (F2: a section is a place, and the whole of
@@ -251,6 +256,12 @@ class Shell extends StatefulWidget {
   /// put the keyboard there from anywhere on a wide window. Null leaves the
   /// field its own node.
   final FocusNode? searchFocus;
+
+  /// Called when the host scope changes: the screen that reads the fleet's
+  /// audit and usage reads them again for the newly selected hosts, so a scope
+  /// narrowed to one daemon stops adding the others up (remote-studio F06).
+  /// Null leaves the figures read over every host.
+  final void Function(String? host)? onHostScope;
 
   @override
   State<Shell> createState() => _ShellState();
@@ -403,16 +414,33 @@ class _ShellState extends State<Shell> {
   /// name it — `/project/<id>`, the Overview's project row, a legacy hash. A
   /// build with no composer wired leaves every row opening the place it names,
   /// which is what the shell did before the conversation existed.
+  ///
+  /// The selection carries the host that owns the project when the row names
+  /// one (remote-studio F06). A root two daemons list is a choice the person
+  /// makes: this opens the host-qualified choices rather than picking one of
+  /// them, so nothing that writes happens on a guessed daemon.
   void _select(Place place) {
     final open = widget.onOpenProject;
     if (open != null &&
         place.kind == PlaceKind.project &&
         !place.conversation) {
-      open(place.id!);
+      final hosts = _hostsOf(place.id!);
+      if (place.host == null && hosts.length > 1) {
+        widget.onSelect(Place.project(id: place.id!));
+        return;
+      }
+      open(place.id!, host: place.host ?? (hosts.length == 1 ? hosts.single : null));
       return;
     }
     widget.onSelect(place);
   }
+
+  /// Every host that lists the project at [root], in the fleet's order.
+  List<String> _hostsOf(String root) => [
+    for (final host in widget.nav.projects)
+      if (host.id == root)
+        for (final name in host.hosts) name,
+  ];
 
   /// Narrows the tree — and the host a per-host place reads — to [host], or
   /// to every host when it is null.
@@ -420,7 +448,13 @@ class _ShellState extends State<Shell> {
   /// The switcher is a way of leaving the place as much as the sidebar is, so
   /// it goes through [_leave] too (design-system.md §9, decision 3): a place
   /// holding an unsaved edit is asked about before the host changes under it.
-  void _setHost(String? host) => _leave(() => setState(() => _host = host));
+  ///
+  /// The screen above hears the change as well: the audit and usage figures it
+  /// reads are scoped to the hosts this switcher names (remote-studio F06).
+  void _setHost(String? host) {
+    widget.onHostScope?.call(host);
+    _leave(() => setState(() => _host = host));
+  }
 
   /// Opens [place], after asking about an unsaved edit when there is one:
   /// the shell is where "leaving" happens, so it is where the one guard is
@@ -759,15 +793,17 @@ class Studio extends StatefulWidget {
   /// asks.
   final Future<void> Function()? read;
 
-  /// Reads the newest audit events from the first host that answers, for the
-  /// Overview's activity feed. Null leaves the feed empty rather than
-  /// promising one.
-  final Future<List<AuditEvent>> Function()? readAudit;
+  /// Reads the audit tail of every host in [hosts], each event with its source
+  /// and read time, for the Overview's activity feed (remote-studio F06). A
+  /// host that cannot answer is recorded rather than dropped, so the feed says
+  /// what it is missing. Null leaves the feed empty rather than promising one.
+  final Future<FleetAudit> Function(Set<String> hosts)? readAudit;
 
-  /// Reads the usage report the Overview's spend rail draws, grouped by [by]:
-  /// the day series for its spark and the role series for its split. Null
-  /// leaves the rail with today's spend alone.
-  final Future<UsageReport> Function({String by})? readUsage;
+  /// Reads the usage report the Overview's spend rail draws over [hosts],
+  /// grouped by [by]: the day series for its spark and the role series for its
+  /// split, each summing every source once and naming the ones that failed.
+  /// Null leaves the rail with today's spend alone.
+  final Future<FleetUsage> Function(Set<String> hosts, {String by})? readUsage;
 
   /// Builds the store a thread place reads its session into. Null draws a
   /// thread place as planned: a test or an embedded host that supplies none
@@ -916,6 +952,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   String? _floorNodeId;
   String? _floorProjectFilter;
   String? _floorHostFilter;
+
+  /// The host scope the shell's switcher names, or null for every host: what
+  /// the fleet-wide reads are scoped to (remote-studio F06). It is kept here
+  /// because the readers live here, and a scope narrowed to one daemon must
+  /// stop adding the others up.
+  String? _scope;
   bool _read = false;
   String? _failure;
 
@@ -923,18 +965,19 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// (F2: Settings is a place, and Back leaves it the way it was entered).
   Place? _beforeSettings;
 
-  /// The newest audit events the last read answered, newest first: the
-  /// Overview's activity feed. Empty when no read has succeeded.
-  List<AuditEvent> _audit = const [];
+  /// The audit feed the last read answered, each event with its source and
+  /// read time: the Overview's activity feed. Empty when no read has
+  /// succeeded.
+  FleetAudit _audit = const FleetAudit();
 
-  /// The spend's day series and role split, as the last read answered them;
-  /// null when no read has succeeded.
-  UsageReport? _spendByDay;
-  UsageReport? _spendByRole;
+  /// The spend figures' day series and role split, over the hosts the last
+  /// read asked; null when no read has succeeded.
+  FleetUsage? _spendByDay;
+  FleetUsage? _spendByRole;
 
-  /// The usage ledger read by project: what the projects table joins for its
-  /// spend column. Null when no read has succeeded.
-  UsageReport? _spendByProject;
+  /// The usage ledger read by project over the same hosts: what the projects
+  /// table joins for its spend column. Null when no read has succeeded.
+  FleetUsage? _spendByProject;
 
   /// The one guard every place leaving this screen consults: the shell asks
   /// it, and a place that edits watches the models it holds (F7 decision 3).
@@ -1024,22 +1067,27 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         _failure = describeFailure(error);
       }
     }
+    // The reads are scoped to the hosts this screen is showing (remote-studio
+    // F06): the switcher's scope when it names one, and every host the fleet
+    // lists otherwise. A scope naming a host discovery no longer finds reads as
+    // "All hosts", exactly as [placeHost] does.
+    final selected = _reportScope();
     final readAudit = widget.readAudit;
     if (readAudit != null) {
       try {
-        _audit = await readAudit();
+        _audit = await readAudit(selected);
       } catch (_) {
         // The feed is a nicety: a bridge that will not answer leaves the card
         // empty rather than failing the page.
-        _audit = const [];
+        _audit = const FleetAudit();
       }
     }
     final readUsage = widget.readUsage;
     if (readUsage != null) {
       try {
-        _spendByProject = await readUsage(by: 'project');
-        _spendByDay = await readUsage(by: 'day');
-        _spendByRole = await readUsage(by: 'role');
+        _spendByProject = await readUsage(selected, by: 'project');
+        _spendByDay = await readUsage(selected, by: 'day');
+        _spendByRole = await readUsage(selected, by: 'role');
       } catch (_) {
         // The rail keeps today's spend; the table's column, the trend and the
         // split say nothing rather than something untrue.
@@ -1050,6 +1098,48 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     }
     if (!mounted) return;
     setState(() => _read = true);
+  }
+
+  /// The hosts the fleet-wide reads are scoped to (F06): the switcher's host
+  /// when it names one this fleet lists, and every listed host otherwise — a
+  /// remembered name discovery no longer finds is not an error, and reads as
+  /// "All hosts" exactly as [placeHost] answers it.
+  Set<String> _reportScope() {
+    final hosts = widget.store.hosts;
+    final scope = _scope;
+    if (scope != null && hosts.any((host) => host.name == scope)) {
+      return {scope};
+    }
+    return {for (final host in hosts) host.name};
+  }
+
+  /// Reads the fleet-wide figures again for [host] — the scope the switcher
+  /// just chose — without rediscovering hosts: changing what is read is not a
+  /// reason to read the fleet's own shape again.
+  Future<void> _rereadReports() async {
+    final selected = _reportScope();
+    final readAudit = widget.readAudit;
+    if (readAudit != null) {
+      try {
+        _audit = await readAudit(selected);
+      } catch (_) {
+        _audit = const FleetAudit();
+      }
+    }
+    final readUsage = widget.readUsage;
+    if (readUsage != null) {
+      try {
+        _spendByProject = await readUsage(selected, by: 'project');
+        _spendByDay = await readUsage(selected, by: 'day');
+        _spendByRole = await readUsage(selected, by: 'role');
+      } catch (_) {
+        _spendByProject = null;
+        _spendByDay = null;
+        _spendByRole = null;
+      }
+    }
+    if (!mounted) return;
+    setState(() {});
   }
 
   @override
@@ -1104,6 +1194,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           onOpenProject: widget.newWorkFor == null ? null : _openProject,
           onLeaveSettings: _leaveSettings,
           searchFocus: _searchFocus,
+          // A narrowed scope re-reads the fleet's figures for the hosts it now
+          // names, so a total never adds up a host it stopped showing
+          // (remote-studio F06).
+          onHostScope: (host) {
+            if (host == _scope) return;
+            _scope = host;
+            unawaited(_rereadReports());
+          },
         );
         // The shell's keys (f9-parity decision 6): one Shortcuts above the
         // place, so `⌘N` and `⌘1/⌘2/⌘3` work wherever a person is rather than
@@ -1209,8 +1307,19 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// closed, and a focused draft otherwise. The board is never what a
   /// selection opens — it keeps its own links (`/project/<id>`, the Overview's
   /// project row).
-  void _openProject(String root) {
-    final host = _hostOfProject(root);
+  ///
+  /// [host] is the daemon the selection named, when it named one: the
+  /// conversation, its memory and the thread it resumes are that host's alone
+  /// (remote-studio F06). A selection that named none falls back to the sole
+  /// host that lists the project.
+  void _openProject(String root, {String? host}) {
+    final resolved = host ?? _soleHostOf(root) ?? _hostOfProject(root);
+    _rememberIn(resolved, root);
+  }
+
+  /// Opens [root]'s conversation on [host]: the thread remembered there, or a
+  /// focused draft.
+  void _rememberIn(String host, String root) {
     _memory.rememberProject(host, root);
     final remembered = _memory.threadFor(host, root);
     if (remembered != null) {
@@ -1394,7 +1503,22 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       // A host that wires no settings leaves the place planned rather than
       // drawing an editor whose Save could only fail.
       if (root == null || build == null) return plannedPlace(place, nav);
-      final host = _hostOfProject(root);
+      // A board link that names no host and a root two daemons list is a
+      // choice, offered before the board — which writes — is drawn
+      // (remote-studio F06).
+      final named = place.host;
+      if (named == null) {
+        final hosts = _hostsOf(root);
+        if (hosts.length > 1) {
+          return _HostChoice(
+            root: root,
+            hosts: hosts,
+            subtitle: 'Choose the host whose project this is.',
+            onOpen: (host) => navigation.go(Place.project(host: host, id: root)),
+          );
+        }
+      }
+      final host = named ?? _hostOfProject(root);
       return _ProjectPlace(
         key: ValueKey('project/$host/$root'),
         root: root,
@@ -1600,6 +1724,24 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     );
   }
 
+  /// Every host that lists the project at [root], in the fleet's order
+  /// (remote-studio F06).
+  List<String> _hostsOf(String root) => [
+    for (final host in widget.store.hosts)
+      if (widget.store.projects(
+        host: host.name,
+      ).any((project) => project.root == root))
+        host.name,
+  ];
+
+  /// The one host that lists the project at [root], or null when none or
+  /// several do (remote-studio F06): several is a choice the person makes, not
+  /// an answer this screen may pick.
+  String? _soleHostOf(String root) {
+    final hosts = _hostsOf(root);
+    return hosts.length == 1 ? hosts.single : null;
+  }
+
   /// The host whose fleet lists [root]. A project place carries no host of its
   /// own, and its page's model needs one client; a project no host lists yet
   /// is read from the first host there is.
@@ -1757,13 +1899,30 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// A project's conversation (agent-first Studio, task 2): the composer for
   /// the project a selection, New or a link names, or the entry that resolves
   /// one.
+  ///
+  /// A conversation that names a root and no host, when two daemons list it,
+  /// offers the two host-qualified choices first (remote-studio F06): the
+  /// composer writes, and where it writes is not a guess.
   Widget _conversation(Place place, NavModel nav, PlaceNavigation navigation) {
     final build = widget.newWorkFor;
     if (build == null) return plannedPlace(place, nav);
     final root = place.id;
     if (root != null) {
+      final named = place.host;
+      if (named == null) {
+        final hosts = _hostsOf(root);
+        if (hosts.length > 1) {
+          return _HostChoice(
+            root: root,
+            hosts: hosts,
+            subtitle: 'Choose the host this conversation runs on.',
+            onOpen: (host) =>
+                navigation.go(Place.conversation(host: host, id: root)),
+          );
+        }
+      }
       return _composer(
-        place.host ?? _hostOfProject(root),
+        named ?? _hostOfProject(root),
         root,
         build,
         navigation,
@@ -1959,9 +2118,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       onSelectNode: (nodeId) => setState(() => _floorNodeId = nodeId),
       onSelectProject: (project) =>
           setState(() => _floorProjectFilter = project),
-      onSelectHost: (host) => setState(() {
-        _floorHostFilter = _floorHostFilter == host ? null : host;
-      }),
+      // The host whose orders show, named rather than toggled: the narrow
+      // layout draws a switcher that offers every host and "All hosts", so the
+      // choice it makes is the filter it sets (remote-studio F06).
+      onSelectHost: (host) => setState(() => _floorHostFilter = host),
+      hostFilter: _floorHostFilter,
       onAttachTui: _copyTuiCommand,
       onOpenTranscript: (host, id) => unawaited(
         _openFloorTranscriptModal(context, navigation, host: host, id: id),
@@ -2285,6 +2446,51 @@ class _ComposerPlaceState extends State<_ComposerPlace> {
 ///
 /// It is what the last project selected being gone leaves, and what New from a
 /// global screen opens when several projects could be meant.
+/// The host-qualified choices for one project root (remote-studio F06).
+///
+/// It is what a link written for the one-bridge Studio — `/project/<root>`, a
+/// bookmark from before hosts had names — opens when two daemons list that
+/// root: the two choices, named, before any surface that writes. Nothing here
+/// is guessed from the fleet's order, because the wrong daemon's settings are
+/// not an answer.
+class _HostChoice extends StatelessWidget {
+  const _HostChoice({
+    required this.root,
+    required this.hosts,
+    required this.subtitle,
+    required this.onOpen,
+  });
+
+  final String root;
+  final List<String> hosts;
+  final String subtitle;
+  final void Function(String host) onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    return PageBody(
+      title: projectName(root),
+      subtitle: subtitle,
+      children: [
+        const Label('Hosts'),
+        const SizedBox(height: Space.s8),
+        Wrap(
+          spacing: Space.s8,
+          runSpacing: Space.s8,
+          children: [
+            for (final host in hosts)
+              Btn(
+                '${projectName(root)} on $host',
+                icon: Glyphs.square_stack,
+                onTap: () => onOpen(host),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
 class _ConversationEntry extends StatelessWidget {
   const _ConversationEntry({
     required this.candidates,

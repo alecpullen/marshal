@@ -1154,6 +1154,73 @@ func TestFleetHostRunsOnTheTunnelSocket(t *testing.T) {
 	}
 }
 
+// TestAHostThatNamesAnInstanceIsNoLongerRefused closes the gap plan 6.3
+// reported: an alias whose table names a non-default daemon on the far machine
+// used to be refused, because this machine's tunnel could not carry the
+// instance and would have opened the destination's default daemon instead. The
+// tunnel now asks the remote marshal for that instance, so both `attach --host`
+// and `fleet --host` reach their runner on the alias's own tunnel socket.
+func TestAHostThatNamesAnInstanceIsNoLongerRefused(t *testing.T) {
+	_, dir := isolateFleetConfig(t)
+	writeFleetFile(t, dir, "[hosts.box]\nssh = \"me@box\"\n\n[hosts.box-staging]\nssh = \"me@box\"\ninstance = \"staging\"\n")
+	tunnelSocket := filepath.Join(dir, "hosts", "box-staging.sock")
+	fakeDaemonSocket(t, fakeDaemonClient{info: daemon.Info{Hosts: []daemon.HostInfo{
+		{Name: "box", SSH: "me@box", State: contract.HostLive, Socket: filepath.Join(dir, "hosts", "box.sock")},
+		{
+			Name:     "box-staging",
+			SSH:      "me@box",
+			Instance: "staging",
+			State:    contract.HostLive,
+			Socket:   tunnelSocket,
+		},
+	}}})
+	hosts := recordHost(t)
+
+	// attach --host NAME is the agent-and-session path: with no fleet agent by
+	// that ID, it is the session attach on the named alias's tunnel.
+	oldAgentFor := fleetAgentFor
+	fleetAgentFor = func(context.Context, string, string) (daemon.AgentStatus, bool) {
+		return daemon.AgentStatus{}, false
+	}
+	t.Cleanup(func() { fleetAgentFor = oldAgentFor })
+
+	oldAttach := attachRunner
+	defer func() { attachRunner = oldAttach }()
+	var gotSocket string
+	attachRunner = func(ctx context.Context, out io.Writer, socket, sessionID string, opts ...launch.Option) error {
+		gotSocket = socket
+		return nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), []string{"attach", "sess-1", "--host", "box-staging"},
+		bytes.NewBuffer(nil), &stdout, &stderr); err != nil {
+		t.Fatalf("run(attach --host box-staging) error = %v, want the instance-naming alias to reach its tunnel", err)
+	}
+	if gotSocket != tunnelSocket {
+		t.Errorf("attach --host box-staging socket = %q, want the alias's tunnel %q", gotSocket, tunnelSocket)
+	}
+
+	// fleet --host NAME is the same host selection.
+	oldFleet := fleetRunner
+	defer func() { fleetRunner = oldFleet }()
+	gotSocket = ""
+	fleetRunner = func(ctx context.Context, out io.Writer, socket string, opts ...launch.Option) error {
+		gotSocket = socket
+		return nil
+	}
+	if err := run(context.Background(), []string{"fleet", "--host", "box-staging"},
+		bytes.NewBuffer(nil), &stdout, &stderr); err != nil {
+		t.Fatalf("run(fleet --host box-staging) error = %v, want the instance-naming alias to reach its tunnel", err)
+	}
+	if gotSocket != tunnelSocket {
+		t.Errorf("fleet --host box-staging socket = %q, want the alias's tunnel %q", gotSocket, tunnelSocket)
+	}
+	if want := []string{"box-staging", "box-staging"}; !reflect.DeepEqual(*hosts, want) {
+		t.Errorf("host options = %v, want %v", *hosts, want)
+	}
+}
+
 // TestFleetHostNeedsAKnownName pins decision 9's refusal: a name the file
 // lacks fails, and the error names the file and the hosts it has.
 func TestFleetHostNeedsAKnownName(t *testing.T) {

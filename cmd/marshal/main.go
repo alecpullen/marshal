@@ -283,26 +283,11 @@ func runAttach(ctx context.Context, args []string, stdout, stderr io.Writer, emb
 	if err != nil {
 		return fmt.Errorf("marshal attach: %w", err)
 	}
-	if err := daemonHostInstanceReachable(h); err != nil {
-		return fmt.Errorf("marshal attach: %w", err)
-	}
 	tunnel, err := hostTunnel(ctx, daemon.PathsForInstance(home, inst).Socket, host, "marshal attach")
 	if err != nil {
 		return err
 	}
 	return attachAt(ctx, stdout, tunnel.Socket, sessionID, hostOption(host), notifyOption(h.Notify))
-}
-
-// daemonHostInstanceReachable refuses a host whose table names a named daemon
-// on the far machine. The local daemon's tunnel reaches that machine's default
-// daemon, so attaching through it would open the wrong daemon's session; the
-// alias has to name the daemon the tunnel actually reaches until the tunnel
-// helper can carry an instance.
-func daemonHostInstanceReachable(h fleetprofile.Host) error {
-	if h.Instance == "" || h.Instance == "default" {
-		return nil
-	}
-	return fmt.Errorf("host %s reaches daemon instance %q on %s, and this machine's tunnel reaches that machine's default daemon; point the alias at the default daemon, or reach %q directly with `ssh %s marshal attach`", h.Name, h.Instance, h.SSH, h.Instance, h.SSH)
 }
 
 // attachAt runs the attach on the daemon at socket. An id the daemon there
@@ -465,9 +450,6 @@ func runFleet(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	}
 	h, err := file.LookupHost(host)
 	if err != nil {
-		return fmt.Errorf("marshal fleet: %w", err)
-	}
-	if err := daemonHostInstanceReachable(h); err != nil {
 		return fmt.Errorf("marshal fleet: %w", err)
 	}
 	tunnel, err := hostTunnel(ctx, localSocket, host, "marshal fleet")

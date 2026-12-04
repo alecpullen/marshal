@@ -56,7 +56,7 @@ func statusArgv(ssh string, h fleetprofile.Host) []string {
 		// (under `Host *` it lands on every host) is a forward of theirs; a
 		// status call opens none.
 		"-o", "ClearAllForwardings=yes",
-		h.SSH, remoteCommand(h.Marshal),
+		h.SSH, remoteCommand(h.Marshal, h.Instance),
 	)
 	return argv
 }
@@ -126,9 +126,17 @@ func bracketed(addr string) string {
 	return net.JoinHostPort(host, port)
 }
 
-// remoteCommand is `<marshal> daemon status --json` as the remote shell reads
-// it: the binary single-quoted, keeping a leading "~/" outside the quotes.
-func remoteCommand(marshal string) string {
+// remoteCommand is `<marshal> daemon status [--instance NAME] --json` as the
+// remote shell reads it: the binary single-quoted, keeping a leading "~/"
+// outside the quotes.
+//
+// instance is the daemon on that destination the host's table names. The
+// selector is the one every daemon command takes, written where plan 6.3 put
+// it — after the subcommand — so the remote answers for that instance's socket
+// rather than the destination's default. A host that names no instance, or
+// names the default one explicitly, is the command exactly as it was before
+// named instances existed.
+func remoteCommand(marshal, instance string) string {
 	binary := marshal
 	prefix := ""
 	if strings.HasPrefix(binary, "~/") {
@@ -138,7 +146,25 @@ func remoteCommand(marshal string) string {
 	if binary == "" {
 		prefix, binary = "", "marshal"
 	}
-	return prefix + "'" + strings.ReplaceAll(binary, "'", `'\''`) + "'" + " daemon status --json"
+	return prefix + shellQuote(binary) + " daemon status" + instanceFlag(instance) + " --json"
+}
+
+// instanceFlag is the ` --instance NAME` selector the remote command carries
+// for a host whose table names a daemon on the far machine, and "" for one that
+// reaches that destination's default daemon. "default" names the default
+// explicitly, which is what a second alias for one destination writes, so it is
+// the same daemon and the same command.
+func instanceFlag(instance string) string {
+	if instance == "" || instance == "default" {
+		return ""
+	}
+	return " --instance " + shellQuote(instance)
+}
+
+// shellQuote is s as one remote shell word: single-quoted, with an embedded
+// quote closed, escaped, and reopened.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // statusDoc is what `marshal daemon status --json` writes, as far as a tunnel

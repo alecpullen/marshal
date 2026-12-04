@@ -4908,6 +4908,7 @@ class DaemonHost {
     this.lastError,
     required this.since,
     this.instanceID,
+    this.instance,
     this.identity,
     this.problem,
     this.enrolledAt,
@@ -4930,6 +4931,12 @@ class DaemonHost {
   /// last confirmed it; empty until it answers one, and on a daemon older
   /// than the field.
   final String? instanceID;
+  /// Instance is the daemon instance on that destination the alias reaches, as
+  /// the host's fleet.toml table names it: "" and "default" are that
+  /// destination's default daemon, which is what every alias meant before a
+  /// table could name one. It is empty on a daemon older than the field, so a
+  /// client must not read its absence as "no daemon".
+  final String? instance;
   /// Identity is how that answer stands against the identity pinned for this
   /// alias. It is unknown for a daemon that answers no ID, and for a host
   /// this daemon has not confirmed yet.
@@ -4972,6 +4979,7 @@ class DaemonHost {
       lastError: json['lastError'] as String?,
       since: (json['since'] as num).toInt(),
       instanceID: json['instanceId'] as String?,
+      instance: json['instance'] as String?,
       identity: identity,
       problem: _objectOrNull(
         json['problem'],
@@ -4997,6 +5005,9 @@ class DaemonHost {
     json['since'] = since;
     if (instanceID != null) {
       json['instanceId'] = instanceID;
+    }
+    if (instance != null) {
+      json['instance'] = instance;
     }
     if (identity != null) {
       json['identity'] = rawEnums['identity'] ?? identity!.wire;

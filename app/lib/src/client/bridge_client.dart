@@ -851,13 +851,12 @@ class BridgeClient {
   /// POST /api/external-agents/probe: tests one agent, named as an entry
   /// Marshal holds or given as a candidate that is not stored yet. A test that
   /// fails is an answer carrying its error, not a refusal.
-  Future<AgentProbe> probeExternalAgent(AgentProbeRequest request) =>
-      _objectOf(
-        '/api/external-agents/probe',
-        AgentProbe.fromJson,
-        method: 'POST',
-        body: request,
-      );
+  Future<AgentProbe> probeExternalAgent(AgentProbeRequest request) => _objectOf(
+    '/api/external-agents/probe',
+    AgentProbe.fromJson,
+    method: 'POST',
+    body: request,
+  );
 
   /// PUT /api/external-agents/projects: whether one project's own starts may
   /// run on an external agent.
@@ -877,15 +876,71 @@ class BridgeClient {
   );
 
   /// DELETE /api/external-agents/{name}/secrets/{variable}: forgets one.
-  Future<void> deleteExternalAgentSecret(String name, String variable) =>
-      _send(
-        Request(
-          method: 'DELETE',
-          path:
-              '/api/external-agents/${Uri.encodeComponent(name)}/secrets/'
-              '${Uri.encodeComponent(variable)}',
-        ),
+  Future<void> deleteExternalAgentSecret(String name, String variable) => _send(
+    Request(
+      method: 'DELETE',
+      path:
+          '/api/external-agents/${Uri.encodeComponent(name)}/secrets/'
+          '${Uri.encodeComponent(variable)}',
+    ),
+  );
+
+  // The ACP registry (docs/external-agents/design.md, D1, D2, D7 and D8): what
+  // can be installed on this machine, one install as it runs, and the way back
+  // to the version it replaced. Nothing is fetched until a person asks: the
+  // list is the cache, and only [fetchAgentRegistry] goes and gets one.
+
+  /// GET /api/external-agents/registry: the registry as this machine has it,
+  /// with each entry's state here. It fetches nothing.
+  Future<AgentRegistry> agentRegistry() =>
+      _objectOf('/api/external-agents/registry', AgentRegistry.fromJson);
+
+  /// POST /api/external-agents/registry/fetch: fetches the registry afresh and
+  /// answers it. Browsing is what asks for this, and opening a screen is not
+  /// browsing.
+  Future<AgentRegistry> fetchAgentRegistry() => _objectOf(
+    '/api/external-agents/registry/fetch',
+    AgentRegistry.fromJson,
+    method: 'POST',
+  );
+
+  /// POST /api/external-agents/registry/install: starts the one install a
+  /// person confirmed and answers its first progress. A lost answer is
+  /// followed by reading the progress, never by sending this again.
+  Future<AgentInstall> installExternalAgent(AgentInstallRequest request) =>
+      _objectOf(
+        '/api/external-agents/registry/install',
+        AgentInstall.fromJson,
+        method: 'POST',
+        body: request,
       );
+
+  /// GET /api/external-agents/registry/install: the running install, or the
+  /// last one this daemon ran, or null when it has run none.
+  Future<AgentInstall?> agentInstall() async {
+    final answer = _decode(
+      await _send(const Request(path: '/api/external-agents/registry/install')),
+    );
+    return answer == null
+        ? null
+        : AgentInstall.fromJson(answer as Map<String, dynamic>);
+  }
+
+  /// DELETE /api/external-agents/registry/install: ends the install that is
+  /// running.
+  Future<void> cancelAgentInstall() => _send(
+    const Request(
+      method: 'DELETE',
+      path: '/api/external-agents/registry/install',
+    ),
+  );
+
+  /// POST /api/external-agents/registry/rollback: points one agent back at the
+  /// version the install replaced.
+  Future<void> rollbackExternalAgent(String agent) => _post(
+    '/api/external-agents/registry/rollback',
+    AgentRollback(agent: agent),
+  );
 
   /// GET /api/secrets/status: which backend holds the secrets and whether it
   /// answers.

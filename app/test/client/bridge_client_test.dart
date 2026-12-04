@@ -897,8 +897,7 @@ void main() {
       '/api/external-agents',
       const FakeReply(
         200,
-        body:
-            '{"agents":{},"detected":[],"projects":[],"keyStore":"file"}',
+        body: '{"agents":{},"detected":[],"projects":[],"keyStore":"file"}',
       ),
     );
 
@@ -992,7 +991,10 @@ void main() {
     final request = fake.requests.single;
     expect(request.method, 'PUT');
     expect(request.uri, '/api/external-agents/projects');
-    expect(jsonDecode(request.body), {'root': '/home/u/alpha', 'allowed': true});
+    expect(jsonDecode(request.body), {
+      'root': '/home/u/alpha',
+      'allowed': true,
+    });
   });
 
   test('setExternalAgentSecret puts one variable, escaped', () async {
@@ -1055,5 +1057,178 @@ void main() {
     await client.deleteExternalAgentSecret('a b', 'A/B');
 
     expect(fake.requests.last.uri, '/api/external-agents/a%20b/secrets/A%2FB');
+  });
+
+  // The ACP registry (docs/external-agents/design.md, D1, D2, D7 and D8). The
+  // routes pass the child's answer through, so what these pin is the path, the
+  // method, the body, and the type each answer decodes to.
+
+  test('agentRegistry reads the listing and fetches nothing', () async {
+    fake.reply(
+      'GET',
+      '/api/external-agents/registry',
+      const FakeReply(
+        200,
+        body:
+            '{"source":"https://cdn.agentclientprotocol.com/registry/v1/'
+            'latest/registry.json","fetchedAt":1767225600000,'
+            '"platform":"linux-x86_64","agents":[{"id":"goose",'
+            '"name":"goose","version":"1.2.3","description":"an agent",'
+            '"authors":["Block"],"repository":"https://github.com/block/goose",'
+            '"license":"Apache-2.0","licenseUrl":"https://example.test/a",'
+            '"state":"installed","archive":"https://example.test/goose.tar.gz",'
+            '"sha256":"abababababababababababababababababababababababababababab'
+            'abababab","installed":"1.2.3","previous":"1.2.2","agent":"goose"}],'
+            '"skipped":2,"install":{"id":"goose","version":"1.2.3",'
+            '"state":"downloading","received":1024,"total":4096}}',
+      ),
+    );
+
+    final listing = await client.agentRegistry();
+
+    expect(listing.platform, 'linux-x86_64');
+    expect(listing.fetchedAt, 1767225600000);
+    expect(listing.skipped, 2);
+    final goose = listing.agents.single;
+    expect(goose.id, 'goose');
+    expect(goose.name, 'goose');
+    expect(goose.version, '1.2.3');
+    expect(goose.state, 'installed');
+    expect(goose.authors, ['Block']);
+    expect(goose.license, 'Apache-2.0');
+    expect(goose.licenseURL, 'https://example.test/a');
+    expect(goose.installed, '1.2.3');
+    expect(goose.previous, '1.2.2');
+    expect(goose.agent, 'goose');
+    expect(listing.install!.state, 'downloading');
+    expect(listing.install!.received, 1024);
+    expect(listing.install!.total, 4096);
+
+    final request = fake.requests.single;
+    expect(request.method, 'GET');
+    expect(request.uri, '/api/external-agents/registry');
+    expect(request.body, isEmpty);
+  });
+
+  test('fetchAgentRegistry posts the fetch', () async {
+    fake.reply(
+      'POST',
+      '/api/external-agents/registry/fetch',
+      const FakeReply(
+        200,
+        body:
+            '{"source":"https://cdn.agentclientprotocol.com/registry/v1/'
+            'latest/registry.json","platform":"linux-x86_64","agents":[]}',
+      ),
+    );
+
+    final listing = await client.fetchAgentRegistry();
+
+    expect(listing.agents, isEmpty);
+    expect(listing.platform, 'linux-x86_64');
+    final request = fake.requests.single;
+    expect(request.method, 'POST');
+    expect(request.uri, '/api/external-agents/registry/fetch');
+    expect(request.body, isEmpty);
+  });
+
+  test('installExternalAgent posts exactly what was confirmed', () async {
+    fake.reply(
+      'POST',
+      '/api/external-agents/registry/install',
+      const FakeReply(
+        200,
+        body:
+            '{"id":"goose","version":"1.2.3","state":"downloading",'
+            '"received":1024,"total":4096}',
+      ),
+    );
+
+    final install = await client.installExternalAgent(
+      const AgentInstallRequest(
+        id: 'goose',
+        version: '1.2.3',
+        archive: 'https://example.test/goose-1.2.3.tar.gz',
+        sha256: 'abababababababababababababab',
+      ),
+    );
+
+    expect(install.id, 'goose');
+    expect(install.state, 'downloading');
+    expect(install.received, 1024);
+    expect(install.total, 4096);
+    expect(install.error, isNull);
+    final request = fake.requests.single;
+    expect(request.method, 'POST');
+    expect(request.uri, '/api/external-agents/registry/install');
+    // The version, the address and the checksum are the ones that were shown:
+    // the client sends them, and never re-derives them.
+    expect(jsonDecode(request.body), {
+      'id': 'goose',
+      'version': '1.2.3',
+      'archive': 'https://example.test/goose-1.2.3.tar.gz',
+      'sha256': 'abababababababababababababab',
+    });
+  });
+
+  test('agentInstall reads the progress, and a daemon with none', () async {
+    fake.reply(
+      'GET',
+      '/api/external-agents/registry/install',
+      const FakeReply(
+        200,
+        body:
+            '{"id":"goose","version":"1.2.3","state":"done","received":900,'
+            '"total":900,"agent":"goose"}',
+      ),
+    );
+
+    final install = await client.agentInstall();
+
+    expect(install!.state, 'done');
+    expect(install.agent, 'goose');
+    final request = fake.requests.single;
+    expect(request.method, 'GET');
+    expect(request.uri, '/api/external-agents/registry/install');
+
+    // A daemon that has run no install answers null, which is not an install
+    // with no fields.
+    fake.reply(
+      'GET',
+      '/api/external-agents/registry/install',
+      const FakeReply(200, body: 'null'),
+    );
+
+    expect(await client.agentInstall(), isNull);
+  });
+
+  test('cancelAgentInstall deletes the install that is running', () async {
+    fake.reply(
+      'DELETE',
+      '/api/external-agents/registry/install',
+      const FakeReply(200),
+    );
+
+    await client.cancelAgentInstall();
+
+    final request = fake.requests.single;
+    expect(request.method, 'DELETE');
+    expect(request.uri, '/api/external-agents/registry/install');
+    expect(request.body, isEmpty);
+  });
+
+  test('rollbackExternalAgent posts the agent it goes back for', () async {
+    fake.reply(
+      'POST',
+      '/api/external-agents/registry/rollback',
+      const FakeReply(200),
+    );
+
+    await client.rollbackExternalAgent('goose');
+
+    final request = fake.requests.single;
+    expect(request.method, 'POST');
+    expect(request.uri, '/api/external-agents/registry/rollback');
+    expect(jsonDecode(request.body), {'agent': 'goose'});
   });
 }

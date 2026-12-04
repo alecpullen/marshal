@@ -318,6 +318,37 @@ func (a *factoryAPI) CreateDraftAuthorized(req, resolved FactoryCreate, p factor
 	return a.store.CreateAuthorized(req, resolved, p, time.Now().UTC())
 }
 
+// SubmitAuthorized journals one MCP client's submission: a feature's plans as
+// drafts, in the order the call gives them.
+//
+// The caller has already checked the call's shape and authorized createDraft on
+// every repository it names; the store writes the whole set under its own lock —
+// every draft or none — and every draft carries the principal's provenance in
+// the append that creates it.
+//
+// The call's request identity is scoped by the principal before the store sees
+// it, exactly as a single create's is: two principals naming one request id stay
+// two submissions, and a repeat of one call names the same one. The submission
+// id is derived from that scoped identity, so a repeat finds the drafts the
+// interrupted attempt wrote instead of making a second set.
+func (a *factoryAPI) SubmitAuthorized(sub factorySubmission, p factoryPrincipal) ([]FactoryItem, error) {
+	if a.store == nil {
+		return nil, ErrFactoryUnavailable
+	}
+	if strings.TrimSpace(p.Action) == "" ||
+		(strings.TrimSpace(p.ClientID) == "" && strings.TrimSpace(p.SessionID) == "") {
+		return nil, fmt.Errorf("%w: authenticated principal and action required", errFactoryInput)
+	}
+	if strings.TrimSpace(sub.RequestID) == "" {
+		return nil, fmt.Errorf("%w: requestId required", errFactoryInput)
+	}
+	p.RequestID = sub.RequestID
+	sub.RequestID = p.scoped(sub.RequestID)
+	sub.ID = factorySubmissionID(p.ClientID, p.ProjectID, sub.RequestID)
+	sub.Principal = p
+	return a.store.Submit(sub, time.Now().UTC())
+}
+
 // ReplaceDraftAuthorized replaces an unapproved draft's content on behalf of an
 // authenticated MCP client. It is the durable half of an authorized edit: the
 // caller holds the policy lock, has authorized editDraft, and has already

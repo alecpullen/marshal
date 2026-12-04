@@ -276,6 +276,7 @@ func TestMCPFactoryToolsListedWithSchemas(t *testing.T) {
 		factoryToolList:            {"projectId"},
 		factoryToolGet:             {"projectId", "itemId"},
 		factoryToolCreateDraft:     {"projectId", "requestId", "title", "plan", "spec", "config"},
+		factoryToolSubmitPlans:     {"projectId", "requestId", "title", "plans"},
 		factoryToolUpdateDraft:     {"projectId", "itemId", "requestId", "expectedVersion", "title", "plan", "spec", "config"},
 		factoryToolApproveAndQueue: {"projectId", "itemId", "requestId", "expectedVersion", "authority"},
 		factoryToolAnswerQuestion:  {"projectId", "itemId", "requestId", "expectedVersion", "decisionId", "answer", "authority"},
@@ -1645,5 +1646,334 @@ func TestMCPFactoryGetShowsNeeds(t *testing.T) {
 	got = factoryToolOK(t, f.srv, f.token, factoryToolGet, map[string]any{"projectId": f.projectID, "itemId": dependentID})
 	if state := edgeNeedStates(t, got)[mergedID]; state != "failed" {
 		t.Fatalf("a need closed without a merged delivery pull request reported %q", state)
+	}
+}
+
+// submitArgs is a factory_submit_plans argument object for this fixture's
+// project: one call's plans, in the order they run, and the feature they belong
+// to.
+func (f *mcpFactoryToolFixture) submitArgs(requestID string, plans ...map[string]any) map[string]any {
+	return map[string]any{
+		"projectId": f.projectID, "requestId": requestID,
+		"title": "The feature", "plans": plans,
+	}
+}
+
+// submitConfig is the configuration a submitted plan starts from: the fixture's
+// own valid proposal config, which a plan may state itself or inherit from the
+// call's defaults.
+func (f *mcpFactoryToolFixture) submitConfig() map[string]any {
+	return f.proposal("submit-config")["config"].(map[string]any)
+}
+
+// submittedPlan is one plan of a submission, with the fixture's plan and spec
+// and whatever the plan adds: its config, its edges, the entry it starts.
+func (f *mcpFactoryToolFixture) submittedPlan(key string, extra map[string]any) map[string]any {
+	plan := map[string]any{
+		"key": key, "title": "Add " + key,
+		"plan": "implement " + key, "spec": "the specification for " + key,
+	}
+	for name, value := range extra {
+		plan[name] = value
+	}
+	return plan
+}
+
+// submittedPlans reads the plans a submission answered with, in list order.
+func submittedPlans(t *testing.T, value map[string]any) []map[string]any {
+	t.Helper()
+	raw, ok := value["plans"].([]any)
+	if !ok {
+		t.Fatalf("the submission answered no plans: %v", value)
+	}
+	out := make([]map[string]any, 0, len(raw))
+	for _, plan := range raw {
+		entry, ok := plan.(map[string]any)
+		if !ok {
+			t.Fatalf("a submitted plan is not an object: %v", plan)
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// TestMCPFactorySubmitPlansCreatesTheSet: one call writes every plan as a draft,
+// in the order the call gives, with its key edges resolved to the items the
+// earlier plans became and one submission identity on all of them.
+func TestMCPFactorySubmitPlansCreatesTheSet(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	config := f.submitConfig()
+
+	result := factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, f.submitArgs("feature-set",
+		f.submittedPlan("api", map[string]any{"config": config}),
+		f.submittedPlan("ui", map[string]any{"config": config, "needs": []string{"key:api"}}),
+		f.submittedPlan("docs", map[string]any{"config": config, "notAlongside": []string{"key:ui"}}),
+	))
+	if result["projectId"] != f.projectID {
+		t.Fatalf("the submission answered project %v, want %s", result["projectId"], f.projectID)
+	}
+	submissionID, _ := result["submissionId"].(string)
+	if submissionID == "" {
+		t.Fatalf("the submission carries no id: %v", result)
+	}
+
+	keys := []string{"api", "ui", "docs"}
+	plans := submittedPlans(t, result)
+	if len(plans) != len(keys) {
+		t.Fatalf("the submission answered %d plans, want %d", len(plans), len(keys))
+	}
+	ids := map[string]string{}
+	for at, plan := range plans {
+		if plan["key"] != keys[at] {
+			t.Fatalf("plan %d is %v, want %q", at, plan["key"], keys[at])
+		}
+		id, _ := plan["itemId"].(string)
+		if id == "" {
+			t.Fatalf("plan %q answered no item: %v", keys[at], plan)
+		}
+		ids[keys[at]] = id
+		if plan["state"] != "draft" || plan["version"] != float64(1) {
+			t.Fatalf("plan %q answered %v, want a draft at version 1", keys[at], plan)
+		}
+		if _, refused := plan["refused"]; refused {
+			t.Fatalf("an unapproved plan reports a refusal: %v", plan)
+		}
+		if link, _ := plan["link"].(string); !strings.Contains(link, "/#factory/"+id) {
+			t.Fatalf("plan %q answered link %q, want one naming %s", keys[at], link, id)
+		}
+	}
+
+	// The journal holds the drafts the answer named, in the call's order, with
+	// one submission identity and the calling client's provenance.
+	for at, key := range keys {
+		item, err := f.store.Get(ids[key])
+		if err != nil {
+			t.Fatalf("read the draft of plan %q: %v", key, err)
+		}
+		if item.State != "draft" || item.Version != 1 {
+			t.Fatalf("plan %q was stored as %s at version %d", key, item.State, item.Version)
+		}
+		ref := item.Submission
+		if ref == nil || ref.ID != submissionID || ref.Title != "The feature" || ref.Position != at+1 || ref.Size != len(keys) {
+			t.Fatalf("plan %q carries submission %+v, want %s at position %d of %d", key, ref, submissionID, at+1, len(keys))
+		}
+		if len(item.History) == 0 || item.History[0].Provenance == nil {
+			t.Fatalf("plan %q carries no provenance: %+v", key, item.History)
+		}
+		if p := item.History[0].Provenance; p.ClientID != f.clientID || p.ProjectID != f.projectID ||
+			p.Action != factoryCapabilityCreateDraft || p.RequestID != "feature-set" {
+			t.Fatalf("plan %q was journalled under %+v", key, p)
+		}
+	}
+
+	// A need written as a key is the id of the plan it names, and so is a
+	// not-alongside edge; nothing is left holding a key.
+	ui, err := f.store.Get(ids["ui"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ui.Needs) != 1 || ui.Needs[0] != ids["api"] {
+		t.Fatalf("plan ui needs %v, want [%s]", ui.Needs, ids["api"])
+	}
+	docs, err := f.store.Get(ids["docs"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(docs.NotAlongside) != 1 || docs.NotAlongside[0] != ids["ui"] {
+		t.Fatalf("plan docs is not-alongside %v, want [%s]", docs.NotAlongside, ids["ui"])
+	}
+	if n := len(f.api.List()); n != len(keys) {
+		t.Fatalf("the call wrote %d items, want %d", n, len(keys))
+	}
+}
+
+// TestMCPFactorySubmitPlansAppliesDefaults: a plan's configuration is the
+// call's defaults with the plan's own config laid over them field by field, so
+// a plan that states only what it changes inherits the rest.
+func TestMCPFactorySubmitPlansAppliesDefaults(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+
+	args := f.submitArgs("feature-defaults",
+		f.submittedPlan("inherits", nil),
+		f.submittedPlan("overrides", map[string]any{"config": map[string]any{
+			"targetBranch": "release", "maxRounds": 3,
+		}}),
+	)
+	args["defaults"] = f.submitConfig()
+	plans := submittedPlans(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args))
+	if len(plans) != 2 {
+		t.Fatalf("the submission answered %d plans, want 2", len(plans))
+	}
+
+	inherits, err := f.store.Get(plans[0]["itemId"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := inherits.Draft.Config; c.RepoID != "repo-1" || c.TargetBranch != "main" || !c.Native || len(c.ImplementerRouting) == 0 {
+		t.Fatalf("a plan that states no config inherited %+v, want the call's defaults", c)
+	}
+
+	overrides, err := f.store.Get(plans[1]["itemId"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := overrides.Draft.Config; c.TargetBranch != "release" || c.MaxRounds != 3 {
+		t.Fatalf("the plan's own config was not laid over the defaults: %+v", c)
+	}
+	if c := overrides.Draft.Config; c.RepoID != "repo-1" || !c.Native || len(c.ReviewerRouting) == 0 {
+		t.Fatalf("a plan that states two fields lost the defaults it did not name: %+v", c)
+	}
+}
+
+// TestMCPFactorySubmitPlansNeedsCreateDraftOnEveryRepository: createDraft is
+// authorized on every repository the plans name before anything is written, so
+// one plan in a repository the principal may not create in refuses the call
+// whole — as a denial, naming nothing.
+func TestMCPFactorySubmitPlansNeedsCreateDraftOnEveryRepository(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	if err := f.fleet.ws.PutRepo(Repo{
+		ID: "repo-2", URL: "https://example.invalid/other.git", Branch: "main",
+		OwnerID: DefaultOwnerID, Forge: "github", CredRef: "test-pat",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	client, ok := f.fleet.ws.Client(f.clientID)
+	if !ok {
+		t.Fatal("the fixture client is missing")
+	}
+	client.AllowedRepos = []string{"repo-1", "repo-2"}
+	if err := f.fleet.ws.PutClient(client); err != nil {
+		t.Fatal(err)
+	}
+	second := f.submitConfig()
+	second["repoId"] = "repo-2"
+	plans := []map[string]any{
+		f.submittedPlan("api", map[string]any{"config": f.submitConfig()}),
+		f.submittedPlan("web", map[string]any{"config": second}),
+	}
+
+	// Both repositories are covered: the set is written across them.
+	written := submittedPlans(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, f.submitArgs("feature-two-repos", plans...)))
+	if len(written) != 2 {
+		t.Fatalf("the submission answered %d plans, want 2", len(written))
+	}
+	web, err := f.store.Get(written[1]["itemId"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if web.RepoID != "repo-2" {
+		t.Fatalf("plan web was stored against %q, want repo-2", web.RepoID)
+	}
+
+	// A repository outside the client's allowlist refuses the whole call: the
+	// plan in repo-1 before it is not written either.
+	client.AllowedRepos = []string{"repo-1"}
+	if err := f.fleet.ws.PutClient(client); err != nil {
+		t.Fatal(err)
+	}
+	if code := factoryToolErrorCode(t, f.srv, f.token, factoryToolSubmitPlans, f.submitArgs("feature-two-repos-2", plans...)); code != factoryCodeNotFound {
+		t.Fatalf("a submission naming a repository outside the allowlist = %q, want %q", code, factoryCodeNotFound)
+	}
+	if n := len(f.api.List()); n != 2 {
+		t.Fatalf("the refused submission wrote %d items, want none", n-2)
+	}
+
+	// A grant that does not carry createDraft refuses it too, and the failure
+	// names neither a plan nor a repository.
+	_, reader := testAddClient(t, f.srv, MCPClient{ID: "c2", Name: "reader", FactoryGrants: []MCPFactoryProjectGrant{
+		{ProjectID: f.projectID, Read: true},
+	}})
+	reply, value := runFactoryTool(t, f.srv, reader, factoryToolSubmitPlans, f.submitArgs("feature-two-repos-3", plans...))
+	if !reply.IsError {
+		t.Fatalf("a client without createDraft submitted: %v", value)
+	}
+	if code, _ := value["code"].(string); code != factoryCodeNotFound {
+		t.Fatalf("a denied submission = %q, want %q", code, factoryCodeNotFound)
+	}
+	if text := reply.Content[0].Text; strings.Contains(text, "repo-2") || strings.Contains(text, "repo-1") {
+		t.Fatalf("a denied submission names a repository: %s", text)
+	}
+	if n := len(f.api.List()); n != 2 {
+		t.Fatalf("the denied submission wrote %d items, want none", n-2)
+	}
+}
+
+// TestMCPFactorySubmitPlansRepeatIsIdempotent: the same call made twice names
+// one submission and answers the drafts the first attempt wrote, so a client
+// that lost the response does not make a second set.
+func TestMCPFactorySubmitPlansRepeatIsIdempotent(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	config := f.submitConfig()
+	args := f.submitArgs("feature-repeat",
+		f.submittedPlan("api", map[string]any{"config": config}),
+		f.submittedPlan("ui", map[string]any{"config": config, "needs": []string{"key:api"}}),
+	)
+
+	first := factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args)
+	again := factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, args)
+	if again["submissionId"] != first["submissionId"] {
+		t.Fatalf("a repeat named submission %v, want %v", again["submissionId"], first["submissionId"])
+	}
+	wrote, repeated := submittedPlans(t, first), submittedPlans(t, again)
+	if len(wrote) != len(repeated) {
+		t.Fatalf("the repeat answered %d plans, want %d", len(repeated), len(wrote))
+	}
+	for at := range wrote {
+		if repeated[at]["itemId"] != wrote[at]["itemId"] {
+			t.Fatalf("plan %v was written again as %v", wrote[at]["itemId"], repeated[at]["itemId"])
+		}
+		if repeated[at]["version"] != wrote[at]["version"] || repeated[at]["state"] != "draft" {
+			t.Fatalf("the repeat answered %v, want the draft %v", repeated[at], wrote[at])
+		}
+	}
+	if n := len(f.api.List()); n != 2 {
+		t.Fatalf("the repeat left %d items, want the two the first call wrote", n)
+	}
+}
+
+// TestMCPFactorySubmitPlansStartsItsBacklogEntries: a submitted plan that names
+// a backlog entry starts it with the item the plan became, in the same call.
+func TestMCPFactorySubmitPlansStartsItsBacklogEntries(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, backlogGrant())
+
+	added := factoryToolOK(t, f.srv, f.token, factoryToolBacklogAdd, backlogAddBody(f.projectID, "submit-start-1", "Ship it"))
+	entryID := backlogEntryID(t, added)
+	plans := submittedPlans(t, factoryToolOK(t, f.srv, f.token, factoryToolSubmitPlans, f.submitArgs("feature-start",
+		f.submittedPlan("api", map[string]any{"config": f.submitConfig(), "backlogEntryId": entryID}),
+	)))
+	item, err := f.store.Get(plans[0]["itemId"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.BacklogEntryID != entryID {
+		t.Fatalf("the draft carries entry %q, want %q", item.BacklogEntryID, entryID)
+	}
+	entry, err := f.fleet.backlogStore().Get(entryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.State != backlogStarted || entry.Started == nil || entry.Started.ItemID != item.ID {
+		t.Fatalf("the entry is %q with start %+v, want it started by %s", entry.State, entry.Started, item.ID)
+	}
+}
+
+// TestMCPFactorySubmitPlansRefusesApprovalUntilItExists: approval in the same
+// call is a later task, so a call that asks to approve is refused rather than
+// answered with drafts the client would read as approved.
+func TestMCPFactorySubmitPlansRefusesApprovalUntilItExists(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	args := f.submitArgs("feature-approve",
+		f.submittedPlan("api", map[string]any{"config": f.submitConfig()}))
+	args["approve"] = map[string]any{"authority": factoryAuthorityUserDirected}
+
+	reply, value := runFactoryTool(t, f.srv, f.token, factoryToolSubmitPlans, args)
+	if !reply.IsError {
+		t.Fatalf("a submission asking to approve was accepted: %v", value)
+	}
+	if code, _ := value["code"].(string); code != factoryCodeInvalidInput {
+		t.Fatalf("a refused approval = %q, want %q", code, factoryCodeInvalidInput)
+	}
+	if n := len(f.api.List()); n != 0 {
+		t.Fatalf("the refused call wrote %d items, want none", n)
 	}
 }

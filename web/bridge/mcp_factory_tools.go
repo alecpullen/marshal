@@ -25,6 +25,10 @@ const (
 	factoryToolUpdateDraft     = "factory_update_draft"
 	factoryToolApproveAndQueue = "factory_approve_and_queue"
 	factoryToolAnswerQuestion  = "factory_answer_question"
+	// factoryToolSubmitPlans writes a feature's plans as one set: the plans in
+	// the order they run, their needs written against each other by key, and
+	// every draft of the call carrying one submission identity.
+	factoryToolSubmitPlans = "factory_submit_plans"
 	// The plan-revision tools. A proposal's assessment is a two-step
 	// handshake — claim, then deliver — so a client that disappears between
 	// the two leaves a journalled attempt rather than an unrecorded one.
@@ -135,9 +139,10 @@ func factoryFailureOf(err error) factoryToolFailure {
 func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPClient, id json.RawMessage, name string, args json.RawMessage) bool {
 	switch name {
 	case factoryToolProjects, factoryToolList, factoryToolGet, factoryToolCreateDraft,
-		factoryToolUpdateDraft, factoryToolApproveAndQueue, factoryToolAnswerQuestion,
-		factoryToolRevisionPending, factoryToolRevisionClaim, factoryToolRevisionAssess,
-		factoryToolBacklogList, factoryToolBacklogAdd, factoryToolBacklogUpdate:
+		factoryToolSubmitPlans, factoryToolUpdateDraft, factoryToolApproveAndQueue,
+		factoryToolAnswerQuestion, factoryToolRevisionPending, factoryToolRevisionClaim,
+		factoryToolRevisionAssess, factoryToolBacklogList, factoryToolBacklogAdd,
+		factoryToolBacklogUpdate:
 	default:
 		return false
 	}
@@ -156,6 +161,8 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		s.factoryToolGet(w, c, id, args)
 	case factoryToolCreateDraft:
 		s.factoryToolCreateDraft(w, c, id, args)
+	case factoryToolSubmitPlans:
+		s.factoryToolSubmitPlans(w, c, id, args)
 	case factoryToolUpdateDraft:
 		s.factoryToolUpdateDraft(w, c, id, args)
 	case factoryToolApproveAndQueue:
@@ -369,6 +376,274 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 		return
 	}
 	writeFactoryToolResult(w, id, factoryToolStored(a.ProjectID, s.factoryToolLink(item.ID), item))
+}
+
+// factoryToolSubmitPlans writes one feature's plans as drafts in a single call.
+// The order is a create's, carried out for the whole set: decode and normalise
+// each plan outside the policy lock, refuse the call whole unless its shape is
+// one the store can write, authorize createDraft on every repository it names,
+// and only then hand the submission to the store, which appends every draft or
+// none of them.
+func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolSubmitArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	switch {
+	case strings.TrimSpace(a.ProjectID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "projectId is required"})
+		return
+	case strings.TrimSpace(a.RequestID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
+		return
+	case a.Approve != nil:
+		// Approval in the same call is a later task. A client that asked to
+		// approve is refused rather than answered with drafts it would read as
+		// approved: the plans are not written at all.
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "approve is not available yet: submit the plans and approve each draft with factory_approve_and_queue"})
+		return
+	}
+	root, err := s.factoryToolMutationRoot(a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	plans := make([]factorySubmissionPlan, 0, len(a.Plans))
+	// starts holds the backlog entry each plan starts, so the entries are
+	// checked before anything is written and started with the items the store
+	// answers.
+	starts := make([]BacklogEntry, len(a.Plans))
+	var store *BacklogStore
+	for at, plan := range a.Plans {
+		key := strings.TrimSpace(plan.Key)
+		config, err := factoryToolSubmissionConfig(a.Defaults, plan.Config)
+		if err != nil {
+			writeFactoryToolFailure(w, id, factoryToolSubmitRefusal(key, err))
+			return
+		}
+		// The plan's request identity is the call's and its key, so a repeat of
+		// the call names the drafts the first attempt wrote (plan 6, finding 2).
+		req, err := s.factoryToolProposal(a.ProjectID, factorySubmissionPlanRequest(a.RequestID, key),
+			plan.Title, plan.Plan, plan.Spec, config, plan.Needs, plan.NotAlongside)
+		if err != nil {
+			writeFactoryToolFailure(w, id, factoryToolSubmitRefusal(key, err))
+			return
+		}
+		// The edges that name items this journal already holds are answered
+		// here, so a plan naming an item it cannot see is invalid input rather
+		// than the store's conflict. A "key:" edge names a plan of the
+		// submission and is the shape check's and the store's to answer.
+		if err := s.factoryToolCheckEdges(FactoryItem{RepoID: req.Config.RepoID},
+			factorySubmissionItemEdges(plan.Needs), factorySubmissionItemEdges(plan.NotAlongside)); err != nil {
+			writeFactoryToolFailure(w, id, factoryToolSubmitRefusal(key, err))
+			return
+		}
+		if entryID := strings.TrimSpace(plan.BacklogEntryID); entryID != "" {
+			if store == nil {
+				if s.fleet == nil {
+					writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
+					return
+				}
+				if store = s.fleet.backlogStore(); store == nil {
+					writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
+					return
+				}
+			}
+			// The entry is checked before the draft is made, exactly as a
+			// create's is: a started, deleted or missing entry refuses the
+			// whole call and leaves nothing behind.
+			entry, err := s.factoryToolStartBacklog(store, root, entryID)
+			if err != nil {
+				writeFactoryToolFailure(w, id, factoryToolSubmitRefusal(key, err))
+				return
+			}
+			req.BacklogEntryID = entry.ID
+			starts[at] = entry
+		}
+		resolved, err := s.factory.PrepareDraft(req)
+		if err != nil {
+			writeFactoryToolFailure(w, id, factoryToolSubmitRefusal(key, err))
+			return
+		}
+		plans = append(plans, factorySubmissionPlan{
+			Key: key, Create: req, Resolved: resolved,
+			Needs: plan.Needs, NotAlongside: plan.NotAlongside,
+		})
+	}
+	sub := factorySubmission{RequestID: a.RequestID, Title: a.Title, Plans: plans}
+	// The shape is checked before any store is touched, so a call that names a
+	// key twice, needs a plan that has not run yet, or names no plan at all is
+	// refused whole and writes nothing.
+	if err := factoryCheckSubmissionShape(sub); err != nil {
+		writeFactoryToolFailure(w, id, factoryToolSubmitShapeFailure(err))
+		return
+	}
+	// createDraft is authorized on every repository the plans name, before the
+	// first append, so one plan this client may not create in refuses the call
+	// instead of leaving the plans before it written.
+	principal, err := s.factoryToolSubmissionPrincipal(c, a.ProjectID, plans)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	submitter, ok := s.factory.(factorySubmitter)
+	if !ok {
+		writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
+		return
+	}
+	items, err := submitter.SubmitAuthorized(sub, principal)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	for at, entry := range starts {
+		if entry.ID == "" {
+			continue
+		}
+		// A start rides the submission the plan was written in, so a repeat of
+		// the call replays it by the same derived request identity.
+		request := backlogItemStartRequestID(factorySubmissionPlanRequest(a.RequestID, plans[at].Key))
+		if _, err := store.Start(entry.ID, request, entry.Version, BacklogStart{ItemID: items[at].ID}); err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return
+		}
+	}
+	result := factoryToolSubmitResult{ProjectID: a.ProjectID, Plans: make([]factoryToolSubmittedPlan, 0, len(items))}
+	for at, item := range items {
+		plan := factoryToolSubmittedPlan{
+			Key: plans[at].Key, ItemID: item.ID, Version: item.Version, State: item.State,
+			Link: s.factoryToolLink(item.ID),
+		}
+		result.Plans = append(result.Plans, plan)
+		if result.SubmissionID == "" && item.Submission != nil {
+			result.SubmissionID = item.Submission.ID
+		}
+	}
+	writeFactoryToolResult(w, id, result)
+}
+
+// factoryToolSubmissionConfig answers one plan's configuration: the call's
+// defaults with the plan's own config laid over them field by field. Both are
+// decoded only as field maps here, so a field the plan does not name inherits
+// the default and one it does name replaces it; the merged object is then
+// decoded by factoryToolProposal's rules, which refuse an unknown field and a
+// client-supplied project root exactly as a single create does.
+func factoryToolSubmissionConfig(defaults, config json.RawMessage) (json.RawMessage, error) {
+	fields := map[string]json.RawMessage{}
+	for _, raw := range []json.RawMessage{defaults, config} {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			continue
+		}
+		var own map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &own); err != nil {
+			return nil, errFactoryToolInput
+		}
+		for name, value := range own {
+			fields[name] = value
+		}
+	}
+	if len(fields) == 0 {
+		return nil, nil
+	}
+	merged, err := json.Marshal(fields)
+	if err != nil {
+		return nil, errFactoryToolInput
+	}
+	return merged, nil
+}
+
+// factorySubmissionItemEdges answers the edges of one plan that name items the
+// journal already holds: a "key:" edge names a plan of the submission, and
+// whether that plan exists and runs earlier is the shape check's question.
+func factorySubmissionItemEdges(edges []string) []string {
+	if len(edges) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(edges))
+	for _, edge := range edges {
+		if _, isKey := factorySubmissionKeyTarget(edge); isKey {
+			continue
+		}
+		out = append(out, edge)
+	}
+	return out
+}
+
+// factoryToolSubmitRefusal answers one plan's refusal. A rejection names the
+// plan's key, because one call carries many plans and its caller has to know
+// which one was refused; the error's own text is still not passed through. A
+// denial — an authority the grant does not carry — names nothing at all, as
+// every other tool's denial does.
+func factoryToolSubmitRefusal(key string, err error) factoryToolFailure {
+	failure := factoryFailureOf(err)
+	if key != "" && failure.Code == factoryCodeInvalidInput {
+		failure.Message = fmt.Sprintf("plan %q: %s", key, failure.Message)
+	}
+	return failure
+}
+
+// factoryToolSubmitShapeFailure answers a submission the shape check refused.
+// Its text is composed by factoryCheckSubmissionShape from the call's own
+// content — the plan keys and the edge names the client wrote — so it names the
+// plan that refused while echoing nothing the journal holds, which is why this
+// one rejection carries its reason instead of the fixed text.
+func factoryToolSubmitShapeFailure(err error) factoryToolFailure {
+	return factoryToolFailure{
+		Code:    factoryCodeInvalidInput,
+		Message: strings.TrimPrefix(err.Error(), ErrFactoryConflict.Error()+": "),
+	}
+}
+
+// factoryToolSubmissionPrincipal authorizes createDraft on every distinct
+// repository the submission's plans name and answers the principal the drafts
+// are journalled under.
+//
+// The check runs before anything is written and reads the grant or the access
+// as it stands; the store then writes the whole set under its own lock. A plan
+// in a repository this principal may not create in refuses the call, and the
+// answer names no plan and no repository.
+func (s *Server) factoryToolSubmissionPrincipal(c MCPClient, projectID string, plans []factorySubmissionPlan) (factoryPrincipal, error) {
+	binding, builtin := s.marshalBindingFor(c.ID)
+	if builtin && projectID != binding.ProjectID {
+		// A session is scoped by the project its binding names; an argument may
+		// not move it to another one.
+		return factoryPrincipal{}, errFactoryDenied
+	}
+	seen := make(map[string]bool, len(plans))
+	for _, plan := range plans {
+		repoID := plan.Create.Config.RepoID
+		if seen[repoID] {
+			continue
+		}
+		seen[repoID] = true
+		if builtin {
+			if err := s.factoryAuth.AuthorizeMarshalCapability(binding, repoID, factoryCapabilityCreateDraft); err != nil {
+				return factoryPrincipal{}, err
+			}
+			continue
+		}
+		if err := s.factoryAuth.AuthorizeCapability(c.ID, projectID, repoID, factoryCapabilityCreateDraft); err != nil {
+			return factoryPrincipal{}, err
+		}
+	}
+	if !builtin {
+		return factoryToolPrincipal(c.ID, projectID, factoryCapabilityCreateDraft, "", ""), nil
+	}
+	status, err := s.factoryAuth.marshalStatus(binding)
+	if err != nil {
+		return factoryPrincipal{}, err
+	}
+	return binding.principal(factoryCapabilityCreateDraft, status.Access), nil
+}
+
+// factorySubmitter is the part of the factory service a submission needs: the
+// durable, authorized append of a whole call. It is kept apart from FactoryAPI
+// because the read and prepare surface is what every factory caller holds,
+// while a submission is one operation with its own lock and its own identity.
+type factorySubmitter interface {
+	SubmitAuthorized(factorySubmission, factoryPrincipal) ([]FactoryItem, error)
 }
 
 // factoryToolUpdateDraft replaces one unapproved draft's content.
@@ -1592,6 +1867,63 @@ type factoryToolBacklogUpdateArgs struct {
 	After           string         `json:"after"`
 }
 
+// factoryToolSubmitArgs is the argument shape factory_submit_plans takes: one
+// call's plans, in the order they are to run, with the configuration they share
+// and, optionally, the approval the whole set should receive. Approve is a
+// pointer because "not asked" and "asked with no authority" are different
+// requests, and a client that asked to approve is refused rather than answered
+// with drafts it would read as approved.
+type factoryToolSubmitArgs struct {
+	ProjectID string                      `json:"projectId"`
+	RequestID string                      `json:"requestId"`
+	Title     string                      `json:"title"`
+	Defaults  json.RawMessage             `json:"defaults"`
+	Plans     []factoryToolSubmitPlanArgs `json:"plans"`
+	Approve   *factoryToolSubmitApprove   `json:"approve,omitempty"`
+}
+
+// factoryToolSubmitPlanArgs is one plan of a submission. Its configuration is
+// laid over the call's defaults, so the fields it does not carry inherit them.
+// Needs and NotAlongside name another plan of the same call as "key:<key>", or
+// an item the journal already holds by its id.
+type factoryToolSubmitPlanArgs struct {
+	Key            string          `json:"key"`
+	Title          string          `json:"title"`
+	Plan           string          `json:"plan"`
+	Spec           string          `json:"spec"`
+	Config         json.RawMessage `json:"config"`
+	Needs          []string        `json:"needs"`
+	NotAlongside   []string        `json:"notAlongside"`
+	BacklogEntryID string          `json:"backlogEntryId"`
+}
+
+// factoryToolSubmitApprove is the approval a submission asks for. The authority
+// is the client's assertion, matched against the stored grant exactly as
+// factory_approve_and_queue's is.
+type factoryToolSubmitApprove struct {
+	Authority string `json:"authority"`
+}
+
+// factoryToolSubmitResult is one submission's answer: the plans in the order
+// the call gave them, each with the draft it became.
+type factoryToolSubmitResult struct {
+	ProjectID    string                     `json:"projectId"`
+	SubmissionID string                     `json:"submissionId"`
+	Plans        []factoryToolSubmittedPlan `json:"plans"`
+}
+
+// factoryToolSubmittedPlan is one plan of the answer. State is draft or
+// approved; Refused names the plan an approval stopped at (a later task), and
+// is absent on an accepted one.
+type factoryToolSubmittedPlan struct {
+	Key     string `json:"key"`
+	ItemID  string `json:"itemId"`
+	Version uint64 `json:"version"`
+	State   string `json:"state"`
+	Refused string `json:"refused,omitempty"`
+	Link    string `json:"link"`
+}
+
 type factoryToolAnswerArgs struct {
 	ProjectID       string `json:"projectId"`
 	ItemID          string `json:"itemId"`
@@ -1758,6 +2090,37 @@ func factoryMCPToolDefinitions() []map[string]any {
 			"required": []string{"repoId"},
 		},
 	}
+	// A submission's plans share their configuration: each plan's own config is
+	// laid over these defaults field by field, so neither carries the other's
+	// fields and the project root is resolved server-side in both.
+	submissionConfigProperties, _ := draftArgs["config"].(map[string]any)["properties"].(map[string]any)
+	planConfig := map[string]any{
+		"type":                 "object",
+		"description":          "Execution choices for this plan, laid over the submission's defaults field by field; the project root is resolved server-side and may not be supplied",
+		"additionalProperties": false,
+		"properties":           submissionConfigProperties,
+	}
+	defaultsConfig := map[string]any{
+		"type":                 "object",
+		"description":          "Execution choices every plan of the submission inherits; a plan's own config is laid over these field by field",
+		"additionalProperties": false,
+		"properties":           submissionConfigProperties,
+	}
+	submitPlanConfig := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"key":            map[string]any{"type": "string", "description": "a-z, 0-9 and -; another plan of this submission names it as key:<key>"},
+			"title":          draftArgs["title"],
+			"plan":           draftArgs["plan"],
+			"spec":           draftArgs["spec"],
+			"config":         planConfig,
+			"needs":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "An item id from factory_list, or key:<key> for an earlier plan of this submission"},
+			"notAlongside":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "An item id from factory_list, or key:<key> for another plan of this submission"},
+			"backlogEntryId": map[string]any{"type": "string", "description": "Opaque backlog entry id from factory_backlog_list; the entry must still be open and is marked started with this plan's item"},
+		},
+		"required": []string{"key", "title", "plan", "spec"},
+	}
 	revisionArgs := map[string]any{
 		"projectId": projectID, "itemId": itemID, "requestId": requestID,
 		"expectedVersion": expectedVersion,
@@ -1823,6 +2186,30 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"backlogEntryId": map[string]any{"type": "string", "description": "Opaque backlog entry id from factory_backlog_list; the entry is marked started with this item"},
 				},
 				"required":             []string{"projectId", "requestId", "title", "plan", "spec", "config"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        factoryToolSubmitPlans,
+			"description": "Submit a feature's plans in one call: list them in the order they should run, and each becomes a draft, in that order. Write a need on another plan of the submission as key:<key>; a need on an item that already exists uses its id from factory_list. Requires createDraft on every repository the plans name, and nothing is written unless every plan is accepted. approve is only for a client allowed to approve.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"projectId": projectID, "requestId": requestID,
+					"title":    map[string]any{"type": "string", "description": "The feature the plans belong to"},
+					"defaults": defaultsConfig,
+					"plans":    map[string]any{"type": "array", "items": submitPlanConfig, "description": "The plans, in the order they run"},
+					"approve": map[string]any{
+						"type":                 "object",
+						"description":          "Only for a client allowed to approve",
+						"additionalProperties": false,
+						"properties": map[string]any{
+							"authority": map[string]any{"type": "string", "enum": []string{factoryAuthorityUserDirected, factoryAuthorityStanding}, "description": "Must match the authority configured on this client's grant"},
+						},
+						"required": []string{"authority"},
+					},
+				},
+				"required":             []string{"projectId", "requestId", "title", "plans"},
 				"additionalProperties": false,
 			},
 		},

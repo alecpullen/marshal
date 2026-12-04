@@ -20,7 +20,6 @@ Sheet newWorkDialog(
   NewWorkModel model, {
   VoidCallback? onCancel,
   void Function(String agentId)? onStarted,
-  void Function(StartedPlanner planner)? onPlanned,
   void Function(String prompt)? onWorkItem,
   List<DraftVersion> drafts = const [],
   void Function(DraftVersion draft)? onOpenDraft,
@@ -45,11 +44,6 @@ Sheet newWorkDialog(
             return;
           }
           await model.start();
-          final planner = model.startedPlanner;
-          if (planner != null) {
-            onPlanned?.call(planner);
-            return;
-          }
           final started = model.started;
           if (started != null) onStarted?.call(started.agentID);
         },

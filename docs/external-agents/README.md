@@ -1,10 +1,10 @@
 # External agents
 
-Date: 2026-12-01. Plans 1, 2 and 3 of [design.md](design.md). An agent is named
-in the user config by hand, as below, or added from the Studio's Settings ›
-Agents, which writes the same entry for you. [hands-on.md](hands-on.md) is the
-run a person makes in a real Studio to check what this page and plans 2 and 3
-promise.
+Date: 2026-12-01. Plans 1, 2, 3 and 5 of [design.md](design.md). An agent is
+named in the user config by hand, as below, or added from the Studio's
+Settings › Agents, which writes the same entry for you. [hands-on.md](hands-on.md)
+is the run a person makes in a real Studio to check what this page and plans 2,
+3 and 5 promise.
 
 ## What it is
 
@@ -28,6 +28,75 @@ from a project file before the merge, leaves the text on disk and reports
 `[external_agents] in the project config is ignored; it belongs in the user
 config` (`internal/app/config/layers.go`, `diagnostics.go`). A repository must
 not choose a program that runs on the user's machine (D2).
+
+## Plan first
+
+"Plan first" in the composer starts a **planning thread** on the project's
+agent: the agent a project's own settings name as its default, Marshal's own
+`marshal` when they name none, or the one the composer's Agent chip names. It is
+an ordinary agent in every other way — its own session, its own worktree when
+the project can have one, listed, resumed, answered in Needs you and steered as
+any other thread — and differs in three things:
+
+- **It starts in Ask**, so it changes nothing until the person changes the mode
+  in the thread. Its first prompt asks it to plan and to touch nothing
+  (`web/bridge/plan_prompt.go`).
+- **What the person typed is the request, and the thread's title.** The first
+  prompt is a fixed preamble — plan the work; ask rather than assume a decision
+  that is the person's; answer with the complete plan and nothing else, under
+  `## Task 1: …` headings — then a blank line, then that request.
+- **It is isolated when the project can be.** The worktree is the project's own,
+  under `.marshal/worktrees`, and an agent's files are read from the commit that
+  worktree started from, not `HEAD`, so a commit the agent makes does not change
+  what a handoff sees. A project that cannot have a worktree — no `.git` at its
+  root, or no git on the bridge's host — plans in place, and only documents can
+  be handed off from it.
+
+**Hand to the factory** in a planning thread's header, and in the thread's menu
+on a narrow window, opens *Hand to the factory*: the plan as the agent last
+answered it, editable, with one line of summary under it; an optional
+specification; and, when the thread has a worktree with changes, the files it
+changed with each one's added and removed lines. None is selected. **Freeze and
+review** sends exactly that text and those paths to
+`POST /api/agents/{id}/plan/snapshots`, and a path the capture refuses is named
+with its reason, with **Review without them** or **Back** — nothing is dropped
+silently. The handoff review that already exists then opens bound to what was
+frozen, and approving it creates the work item. The planning thread stays as it
+is, and can be handed off again.
+
+- **A handoff with no files carries no snapshot.** Its text is bound by the
+  approval's own hash, so anything merged in the meantime does not stale it.
+- **A handoff with files is refused at once** — `409`, code `plan_base_moved` —
+  when the target branch's head is no longer the commit those files were read
+  from: `These files were changed against <commit>, and <branch> is now at
+  <commit>. Bring the thread up to date and freeze it again, or hand off the
+  plan without files.` The review offers **Hand off without files**, which
+  freezes the same text with none and opens it again.
+- **The plan the review shows is the frozen text**, never the field's later
+  text. A newer answer is offered — *The agent has answered again.* with *Use
+  its latest answer* — and never taken over an edit by itself.
+
+### The planner this replaced
+
+Before plan 5 a plan came from a planner: a program the bridge started beside
+its agents, with its own routes, its own transcript and an environment variable
+an installed service did not carry. It is removed, because a planning thread is
+an ordinary agent and needs none of it. What it left on disk stays, and Marshal
+never deletes it:
+
+| path | what it holds |
+|---|---|
+| `<state>/planners/<id>.json` | one record per planner: its project, its `workspaceId`, whether it is `active` or `ended`, and the claim its owner holds |
+| `<state>/planners/blobs/` | the content-addressed files its captures wrote; the factory's own seed reads them too |
+| `<state>/planners/snapshots/` | the frozen snapshots a factory item was approved from |
+| `<state>/work/<workspaceId>/` | the checkout that planner worked in |
+
+`<state>` is the daemon's state directory, `$data_dir/daemon/state`
+(`docs/dev-loop.md`). A prune keeps the tree of every planner whose record does
+not say `ended` — it may hold edits nobody handed off, and no client can reach
+it now — and a record it cannot read keeps every tree under `work/` that no
+agent owns. The daemon names each kept tree once at startup. Nothing removes
+them but the person.
 
 ## Adding an agent from the Studio
 

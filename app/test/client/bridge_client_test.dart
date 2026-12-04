@@ -733,7 +733,7 @@ void main() {
     // The item the bridge answers carries the draft it stored.
     fake.reply(
       'POST',
-      '/api/planners/planner-7/snapshots/snap-1/handoff',
+      '/api/agents/a-1/plan/snapshots/snap-1/handoff',
       FakeReply(
         201,
         body: jsonEncode({
@@ -764,18 +764,14 @@ void main() {
       ),
     );
 
-    final item = await client.handoffPlannerSnapshot(
-      'planner-7',
-      'snap-1',
-      request,
-    );
+    final item = await client.handOffPlan('a-1', 'snap-1', request);
 
     expect(item.id, 'item-1');
     expect(item.state, 'draft');
     expect(fake.requests.single.method, 'POST');
     expect(
       fake.requests.single.uri,
-      '/api/planners/planner-7/snapshots/snap-1/handoff',
+      '/api/agents/a-1/plan/snapshots/snap-1/handoff',
     );
     // The draft the review built travels, capture included.
     final body = jsonDecode(fake.requests.single.body) as Map<String, dynamic>;

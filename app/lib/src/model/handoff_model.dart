@@ -5,7 +5,7 @@ import 'drafts_model.dart';
 import 'expected_checks.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'handoff_choices.dart';
-import 'planning_model.dart';
+import 'plan_snapshot.dart';
 import 'project_model.dart' show ProjectDraft;
 
 // The create route and the defaults are passed in, so their fields stay
@@ -181,19 +181,21 @@ class HandoffModel extends ChangeNotifier {
     String? settingsVersion,
     Future<String> Function(String projectRoot)? readSettingsVersion,
     this.reviewedSnapshot,
-    this.plannerID,
+    this.agentID,
     Future<FactoryItem> Function(
-      String plannerID,
+      String agentID,
       String snapshotID,
       FactoryCreate request,
     )?
     handoffSnapshot,
+    String? failure,
   }) : _create = create,
        _handoffSnapshot = handoffSnapshot,
        drafts = drafts,
        _reviewed = settingsVersion,
        _readVersion = readSettingsVersion,
-       _overrides = {};
+       _overrides = {},
+       _failure = failure;
 
   /// The project's factory defaults: what every unset field inherits.
   final ProjectDefaults defaults;
@@ -221,25 +223,26 @@ class HandoffModel extends ChangeNotifier {
   /// The capture this review is bound to, when the review came from a planning
   /// thread's frozen snapshot. Null leaves the review unbound: the new-work
   /// dialog has no capture, and the plan text the sheet shows is what it sends.
-  final PlannerSnapshot? reviewedSnapshot;
+  final PlanSnapshot? reviewedSnapshot;
 
-  /// The planner the capture came from, which the snapshot handoff route names.
-  final String? plannerID;
+  /// The planning thread the capture came from, which the snapshot handoff
+  /// route names.
+  final String? agentID;
 
   /// The capture-bound route: the bridge rewrites the draft's plan and spec
   /// from the snapshot's frozen artifacts and verifies every captured file's
   /// hash before it stores anything. Null leaves [approve] on the create route.
   final Future<FactoryItem> Function(
-    String plannerID,
+    String agentID,
     String snapshotID,
     FactoryCreate request,
   )?
   _handoffSnapshot;
 
   /// Whether this review binds the draft it submits to a frozen capture: the
-  /// snapshot, the planner it belongs to and the handoff route all present.
+  /// snapshot, the thread it belongs to and the handoff route all present.
   bool get boundToSnapshot =>
-      reviewedSnapshot != null && plannerID != null && _handoffSnapshot != null;
+      reviewedSnapshot != null && agentID != null && _handoffSnapshot != null;
 
   /// The working draft this review autosaves as (F6 decision 10). Null leaves
   /// the review unsaved, which a host that keeps no drafts does.
@@ -687,11 +690,11 @@ class HandoffModel extends ChangeNotifier {
     notifyListeners();
     final request = draft;
     final snapshot = reviewedSnapshot;
-    final planner = plannerID;
+    final agent = agentID;
     final handoff = _handoffSnapshot;
     try {
-      _created = boundToSnapshot && snapshot != null && planner != null
-          ? await handoff!(planner, snapshot.id, request)
+      _created = boundToSnapshot && snapshot != null && agent != null
+          ? await handoff!(agent, snapshot.id, request)
           : await _create(request);
     } catch (error) {
       _failure = describeFailure(error);

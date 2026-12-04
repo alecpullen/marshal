@@ -24,6 +24,8 @@ class ThreadHeader extends StatelessWidget {
     this.onStop,
     this.onHold,
     this.onInspect,
+    this.onHandToFactory,
+    this.handToFactoryWhy,
   });
 
   /// The thread this header names.
@@ -48,6 +50,15 @@ class ThreadHeader extends StatelessWidget {
   /// Opens the inspector over the conversation. Null on a wide window, where
   /// the inspector is a column beside it (F4 decision 3).
   final VoidCallback? onInspect;
+
+  /// Hands this planning thread's plan to the factory (external agents plan 5,
+  /// task 7). Null on a host with no factory, which the control still says.
+  final VoidCallback? onHandToFactory;
+
+  /// Why the plan cannot be handed off yet, in the words the control's tooltip
+  /// shows while it is faint: the agent is still writing, it waits on an
+  /// answer, it has written no plan, or the host has no factory (§7).
+  final String? handToFactoryWhy;
 
   @override
   Widget build(BuildContext context) {
@@ -137,6 +148,13 @@ class ThreadHeader extends StatelessWidget {
               tooltip: 'Inspector',
               onTap: onInspect,
             ),
+          // Only a planning thread hands a plan off (external agents plan 5,
+          // task 7); every other thread draws no such control. On the narrow
+          // layout it is an item of the menu, where there is room for it.
+          if (thread.planning && !narrow) ...[
+            _handToFactory(),
+            const SizedBox(width: Space.s6),
+          ],
           IconBtn(
             Glyphs.share,
             tooltip: 'Share a read-only status link',
@@ -145,9 +163,21 @@ class ThreadHeader extends StatelessWidget {
           // `onHold` is null everywhere today because no route holds an agent
           // (f9-parity.md decision 2), so Stop is the only item the menu can
           // carry; a null callback is already omitted.
-          if (onStop != null || onHold != null)
+          if (onStop != null || onHold != null || (thread.planning && narrow))
             Menu(
               choices: [
+                if (thread.planning && narrow)
+                  MenuChoice(
+                    'Hand to the factory',
+                    handToFactoryWhy ?? 'Freeze the plan and review it',
+                    // The item carries the reason and, while one stands, does
+                    // what the wide button's null `onTap` does: nothing. The
+                    // kit's menu has no disabled state (§7), so the gate is
+                    // here, where the wide layout gates it too.
+                    onSelect: handToFactoryWhy == null
+                        ? (onHandToFactory ?? () {})
+                        : () {},
+                  ),
                 if (onStop != null)
                   MenuChoice('Stop', 'End the turn now', onSelect: onStop!),
                 if (onHold != null)
@@ -168,10 +198,23 @@ class ThreadHeader extends StatelessWidget {
     );
   }
 
+  /// The plan's handoff, wide enough for its own button: faint, with the why
+  /// it cannot be pressed as its tooltip, while a reason stands (§7).
+  Widget _handToFactory() {
+    final why = handToFactoryWhy;
+    final control = Btn(
+      'Hand to the factory',
+      icon: Glyphs.arrow_right,
+      onTap: why == null ? onHandToFactory : null,
+    );
+    return why == null ? control : Tip(message: why, child: control);
+  }
+
   /// What the header calls the thread's kind (design-system.md §6): the word
-  /// the kind icon's tooltip uses.
+  /// the kind icon's tooltip uses. A planning thread is an agent that plans,
+  /// so its kind word says what it is doing (external agents plan 5, task 6).
   String get _kindWord => switch (thread.kind) {
-    model.ThreadKind.agent => 'Agent',
+    model.ThreadKind.agent => thread.planning ? 'Plan' : 'Agent',
     model.ThreadKind.workItem => 'Work item',
     model.ThreadKind.planRun => 'Plan run',
     model.ThreadKind.session => 'Session',

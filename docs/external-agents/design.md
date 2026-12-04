@@ -24,15 +24,16 @@ Plans 3 to 7 do not depend on each other.
 A user cannot add an ACP agent to Marshal, or run one, from the Studio.
 
 - **No registry.** The one hook is `MARSHAL_CLAUDE_ACP_ADAPTER`
-  (`web/bridge/planner_service.go:37`): one absolute path per daemon, with no
-  arguments. `daemonEnv` (`cmd/marshal/daemon.go:698`) does not carry it into
-  the installed service.
+  (`web/bridge/planner_service.go:37`, deleted by plan 5): one absolute path per
+  daemon, with no arguments. `daemonEnv` (`cmd/marshal/daemon.go:698`) does not
+  carry it into the installed service.
 - **No sessions.** A spawn (`contract.SpawnRequest`) names no agent, and every
   session is a `marshal acp` child.
 - **No factory workers.** `SpawnFactoryWorker` (`web/bridge/factory_workers.go:52`)
   starts a Marshal agent.
 - **A planner nobody can return to.** There is no list route, the Studio holds
-  planners in memory (`shell.dart`, `_planners`), and resume is not built.
+  planners in memory (`shell.dart`, `_planners`, deleted by plan 5), and resume
+  is not built.
 
 ## Decided by the user
 
@@ -97,7 +98,8 @@ Gathered on 2026-12-01. What was read and what was run are kept apart.
   `allow_once`, `allow_always` or `reject_once`.
 - **It asks its questions only of a client that declares form elicitation.** The
   bridge's planner sends empty `clientCapabilities`
-  (`worker_acp.go`, `handshake`), so it would never be asked one.
+  (`worker_acp.go`, `handshake`, deleted by plan 5), so it would never be asked
+  one.
 - Mid-turn steering is an extension, `_session/steering`.
 - Without a client terminal capability, it advertises no login method.
 - It runs the program `CLAUDE_CODE_EXECUTABLE` names before any other
@@ -343,6 +345,22 @@ is an ordinary agent in Ask, in its own worktree when the project can have one; 
 the plan is the agent's last answer, edited and frozen by the person; that a handoff
 without files binds no base commit and one with files is refused when the branch has
 moved; and that the planner is removed, its blobs and unfinished trees kept.
+
+Implemented: `plan: true` on a spawn starts a planning thread on the project's agent
+or the one chosen, in Ask whatever the project's defaults are, isolated when
+`isolationSupport` says the project can host a worktree; its first prompt is
+`web/bridge/plan_prompt.go`'s preamble and then what the person typed, which is also
+the thread's title. `web/bridge/plan_snapshot.go` captures the plan the person edited
+and the files they selected against the worktree's recorded starting commit, and hands
+that record to the factory: `POST /api/agents/{id}/plan/snapshots`, its `GET`, and
+`…/{snapshotId}/handoff`. A handoff with no files carries no snapshot, and one with
+files is refused at once — 409, `plan_base_moved` — when the target branch has moved.
+The Studio's model is `app/lib/src/model/plan_handoff_model.dart`, its sheet
+`app/lib/src/ui/thread/plan_handoff_sheet.dart`, and the header's control in
+`app/lib/src/ui/thread/thread_header.dart`. The planner is removed; its snapshots,
+its blobs and the working trees its records do not call `ended` stay, and nothing but
+the person removes them. Its hands-on run has not been made, and is rows 26 to 37 of
+[hands-on.md](hands-on.md).
 
 ### Plan 6 — Containers
 

@@ -374,7 +374,7 @@ void main() {
           inbox: inbox,
           projectFor: (host, root) => _model(),
           handoffFor:
-              (host, project, title, plan, spec, {plannerID, snapshot}) async {
+              (host, project, title, plan, spec, {agentID, snapshot}) async {
                 recorded.add((host, project, title, plan, spec));
                 return HandoffModel(
                   defaults: const ProjectDefaults(),

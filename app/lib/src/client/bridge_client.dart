@@ -1811,100 +1811,51 @@ class BridgeClient {
     return WorkingDraft.fromJson(answer['draft'] as Map<String, dynamic>);
   }
 
-  // The planner (F6). A planning thread is one of the bridge's own agent
-  // sessions: its routes are `/api/planners`, and it is driven by prompts,
-  // answers and a journal read back by sequence.
+  // A planning thread's plan (plan 5). Its text, its specification and the
+  // files the person selected are frozen from the thread that wrote them, and
+  // one that cannot be carried out is refused before it is frozen.
 
-  /// POST /api/planners: start a planner in a fresh checkout of the project.
-  Future<PlannerView> createPlanner(PlannerCreateRequest request) => _objectOf(
-    '/api/planners',
-    PlannerView.fromJson,
-    method: 'POST',
-    body: request,
-  );
-
-  /// GET /api/planners/{id}: one planner as the bridge reports it.
-  Future<PlannerView> planner(String id) => _objectOf(
-    '/api/planners/${Uri.encodeComponent(id)}',
-    PlannerView.fromJson,
-  );
-
-  /// POST /api/planners/{id}/prompt: dispatch a prompt, or replay its outcome.
-  Future<PlannerTurnReply> promptPlanner(
-    String id,
-    PlannerPromptRequest request,
-  ) => _objectOf(
-    '/api/planners/${Uri.encodeComponent(id)}/prompt',
-    PlannerTurnReply.fromJson,
-    method: 'POST',
-    body: request,
-  );
-
-  /// POST /api/planners/{id}/cancel: stop the turn in flight.
-  Future<void> cancelPlanner(String id) =>
-      _post('/api/planners/${Uri.encodeComponent(id)}/cancel', null);
-
-  /// POST /api/planners/{id}/requests/{requestId}: answer one agent request.
-  /// The response is the chosen payload, passed through to the backend.
-  Future<void> answerPlanner(String id, String requestId, Object? response) =>
-      _post(
-        '/api/planners/${Uri.encodeComponent(id)}/requests/'
-        '${Uri.encodeComponent(requestId)}',
-        PlannerAnswerRequest(response: response),
-      );
-
-  /// GET /api/planners/{id}/events?after=N: the journal from [after] on.
-  Future<List<PlannerEvent>> plannerEvents(String id, {int after = 0}) async {
-    final response = await _send(
-      Request(
-        path: '/api/planners/${Uri.encodeComponent(id)}/events',
-        query: {if (after > 0) 'after': '$after'},
-      ),
-    );
-    final values = _decode(response) as List<dynamic>;
-    return List.unmodifiable([
-      for (final value in values)
-        PlannerEvent.fromJson(value as Map<String, dynamic>),
-    ]);
-  }
-
-  /// POST /api/planners/{id}/snapshots: freeze the plan, the spec and the
-  /// selected files for review.
-  Future<PlannerSnapshotReply> createPlannerSnapshot(
-    String id,
+  /// POST /api/agents/{id}/plan/snapshots: freezes the plan text and the
+  /// repository-relative paths the person selected.
+  ///
+  /// The bridge answers 201 with what it froze and every path it refused, so a
+  /// caller never has to guess whether a selection was captured.
+  Future<PlannerSnapshotReply> freezePlan(
+    String agentID,
     PlannerSnapshotRequest request,
   ) => _objectOf(
-    '/api/planners/${Uri.encodeComponent(id)}/snapshots',
+    '/api/agents/${Uri.encodeComponent(agentID)}/plan/snapshots',
     PlannerSnapshotReply.fromJson,
     method: 'POST',
     body: request,
   );
 
-  /// GET /api/planners/{id}/snapshots/{snapshotId}: one frozen snapshot, with
+  /// GET /api/agents/{id}/plan/snapshots/{snapshotId}: one frozen plan, with
   /// every blob verified against the hash it recorded.
-  Future<PlannerSnapshotView> plannerSnapshot(String id, String snapshotID) =>
+  Future<PlannerSnapshotView> planSnapshot(String agentID, String snapshotID) =>
       _objectOf(
-        '/api/planners/${Uri.encodeComponent(id)}/snapshots/'
+        '/api/agents/${Uri.encodeComponent(agentID)}/plan/snapshots/'
         '${Uri.encodeComponent(snapshotID)}',
         PlannerSnapshotView.fromJson,
       );
 
-  /// POST /api/planners/{id}/snapshots/{snapshotId}/handoff: creates a factory
-  /// draft from the capture's frozen plan, spec and files.
+  /// POST /api/agents/{id}/plan/snapshots/{snapshotId}/handoff: creates a
+  /// factory draft from the frozen plan, spec and files.
   ///
-  /// The bridge rewrites the draft's plan and spec from what the snapshot
-  /// froze and verifies every captured file against the hash it recorded, so
-  /// the evidence the person reviewed is what the draft runs on rather than
-  /// the text a sheet happens to show. A replay of the same request id answers
-  /// the item it already made, with 200 rather than 201; the answer is the
-  /// same `{"item": …}` either way.
-  Future<FactoryItem> handoffPlannerSnapshot(
-    String id,
+  /// The bridge rewrites the draft's plan and specification from what the
+  /// snapshot froze and verifies every captured file, so the evidence the
+  /// person reviewed is what the draft runs on. A plan with no files carries no
+  /// snapshot; one whose files were changed against a branch that has moved is
+  /// refused with the `plan_base_moved` code rather than failing later, and a
+  /// replay of the same request id answers the item it already made with 200
+  /// rather than 201. The answer is the same `{"item": …}` either way.
+  Future<FactoryItem> handOffPlan(
+    String agentID,
     String snapshotID,
     FactoryCreate request,
   ) async {
     final body = await _objectOf<Map<String, dynamic>>(
-      '/api/planners/${Uri.encodeComponent(id)}/snapshots/'
+      '/api/agents/${Uri.encodeComponent(agentID)}/plan/snapshots/'
       '${Uri.encodeComponent(snapshotID)}/handoff',
       (json) => json,
       method: 'POST',

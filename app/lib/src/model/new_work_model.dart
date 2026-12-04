@@ -14,32 +14,6 @@ import '../client/contract.g.dart';
 import '../client/transport.dart';
 import 'fleet_store.dart' show describeFailure;
 
-/// What a "Plan first" started, in the terms a screen needs: the planner's id,
-/// the project it plans in, and the workspace it owns (F6 decision 8).
-///
-/// It is a value of this directory rather than the bridge's own
-/// [PlannerView], because `ui/` reads `model/` and never `client/` (F1's
-/// boundary).
-@immutable
-class StartedPlanner {
-  const StartedPlanner({
-    required this.id,
-    required this.projectRoot,
-    required this.workspaceID,
-  });
-
-  /// Reads the planner the bridge started.
-  factory StartedPlanner.of(PlannerView view) => StartedPlanner(
-    id: view.id,
-    projectRoot: view.projectRoot,
-    workspaceID: view.workspaceID,
-  );
-
-  final String id;
-  final String projectRoot;
-  final String workspaceID;
-}
-
 /// What a new work item may start (spec decision 11). Only an agent is built
 /// in this phase; a "Plan first" run and a work item are drawn in the planned
 /// state, naming F6, so nothing pretends to work.
@@ -153,10 +127,10 @@ class NewWorkChip {
 /// One host's routes for the new-work dialog (P8 plan 2, decision 6).
 ///
 /// A route set is what the dialog has asked of one bridge since F6: the three
-/// lists that fill the prompt, the spawn, the planner, the repository an issue
-/// belongs to, and the project menu. A dialog that may start on several hosts
-/// holds one set per host, so the whole dialog switches host at once rather
-/// than needing a second model.
+/// lists that fill the prompt, the spawn, the repository an issue belongs to,
+/// the agents a start may run on, and the project menu. A dialog that may start
+/// on several hosts holds one set per host, so the whole dialog switches host
+/// at once rather than needing a second model.
 @immutable
 class NewWorkRoutes {
   const NewWorkRoutes({
@@ -165,7 +139,6 @@ class NewWorkRoutes {
     required this.issues,
     required this.recipes,
     required this.spawn,
-    this.plan,
     this.repoID,
     this.projects,
     this.agents,
@@ -206,9 +179,6 @@ class NewWorkRoutes {
         }
       },
       spawn: (request) => client.spawn(request),
-      // "Plan first" starts a planner through the bridge's own route (F6
-      // decision 8).
-      plan: (request) => client.createPlanner(request),
       repoID: repoId,
       projects: () async => [for (final p in await client.projects()) p.root],
       // A person's own start may run on an external agent this host has
@@ -245,13 +215,7 @@ class NewWorkRoutes {
   final Future<List<Recipe>> Function() recipes;
   final Future<SpawnResult> Function(SpawnRequest request) spawn;
 
-  /// Starts a planner instead of an agent, for "Plan first" (F6 decision 8).
-  /// Null leaves the kind planned: a host that cannot start a planner never
-  /// offers to.
-  final Future<PlannerView> Function(PlannerCreateRequest request)? plan;
-
-  /// The repository a planner is started against, when the host's project
-  /// names one.
+  /// The repository this host's project is registered as, when it names one.
   final String? repoID;
 
   /// The route that names this host's projects, when the dialog can ask it.
@@ -288,7 +252,6 @@ class NewWorkModel extends ChangeNotifier {
     required Future<List<RepoIssue>> Function(String project) issues,
     required Future<List<Recipe>> Function() recipes,
     required Future<SpawnResult> Function(SpawnRequest request) spawn,
-    Future<PlannerView> Function(PlannerCreateRequest request)? plan,
     String? repoId,
     bool issuesFromRepo = false,
     Map<String, List<String>> options = const {},
@@ -305,7 +268,6 @@ class NewWorkModel extends ChangeNotifier {
            issues: issues,
            recipes: recipes,
            spawn: spawn,
-           plan: plan,
            repoID: repoId,
            projects: projects,
            agents: agents,
@@ -361,7 +323,6 @@ class NewWorkModel extends ChangeNotifier {
       issues: routes[opens]!.issues,
       recipes: routes[opens]!.recipes,
       spawn: routes[opens]!.spawn,
-      plan: routes[opens]!.plan,
       repoId: routes[opens]!.repoID,
       issuesFromRepo: _asksRepo(routes[opens]!),
       agents: routes[opens]!.agents,
@@ -422,9 +383,11 @@ class NewWorkModel extends ChangeNotifier {
   static const agentWorkspaceNote =
       "Runs on this machine only; this project's agents run in a workspace";
 
-  /// Why "Plan first" cannot run on an external agent until plan 5.
-  static const planFirstOwnAgent =
-      'Plan first runs on its own agent. Choose Marshal here.';
+  /// Why a planning thread's permission mode cannot be chosen here: it starts
+  /// in Ask whatever the project's defaults are, and the thread is where the
+  /// person changes it.
+  static const planModeNote =
+      'A plan starts in Ask. You can change it in the thread.';
 
   /// The code a spawn refused for D5's permission carries (contract/spawn.go).
   static const agentNotAllowed = 'agent_not_allowed';
@@ -442,12 +405,6 @@ class NewWorkModel extends ChangeNotifier {
 
   /// The host the dialog will start on.
   String get host => _host;
-
-  /// The repository a planner is started against, on the host the dialog
-  /// starts on. The planner routes require one, and no route names the repo of
-  /// a project root yet, so a project the caller could not name a repo for
-  /// cannot start a planning thread.
-  String? get repoID => _current.repoID;
 
   final Map<String, String> _choices;
 
@@ -504,6 +461,13 @@ class NewWorkModel extends ChangeNotifier {
   /// Whether the person picked a permission mode themselves, which a prompt
   /// that reads as a request to plan must not override.
   bool _modeChosen = false;
+
+  /// Whether the person picked the Workspace chip themselves. A planning
+  /// thread sends the chip's isolation only then: the bridge starts a plan in
+  /// the project's own worktree when it can, and in place when it cannot
+  /// (external agents plan 5).
+  bool _workspaceChosen = false;
+
   List<RepoIssue> _issueList = const [];
   List<String> _recentList = const [];
   List<Recipe> _recipeList = const [];
@@ -515,7 +479,6 @@ class NewWorkModel extends ChangeNotifier {
   /// clears the instruction without discarding a route's own error.
   bool _promptMissing = false;
   SpawnResult? _started;
-  PlannerView? _startedPlanner;
 
   /// Whether a spawn request is in flight. A second Send while it is would be
   /// a second request, so the composer refuses it rather than racing.
@@ -602,12 +565,14 @@ class NewWorkModel extends ChangeNotifier {
         ),
   ];
 
-  /// The value a chip holds, with the two the dialog speaks for: the Agent chip
-  /// follows the project's default, and the Model chip is the agent's own once
-  /// an external agent runs.
+  /// The value a chip holds, with the ones the dialog speaks for: the Agent
+  /// chip follows the project's default, the Model chip is the agent's own once
+  /// an external agent runs, and a planning thread's mode is Ask whatever the
+  /// project's defaults are.
   String _chipValue(String name) => switch (name) {
     agentChip => _choices[agentChip]!,
     'Model' when agentChosen => "The agent's own",
+    'Permission mode' when _kind == NewWorkKind.planFirst => 'Ask',
     _ => _choices[name]!,
   };
 
@@ -617,12 +582,18 @@ class NewWorkModel extends ChangeNotifier {
     agentChip when _agentsUnreadable => agentsUnreadable,
     agentChip => _notes[name],
     'Model' when agentChosen => 'The agent runs its own model and effort',
+    'Permission mode' when _kind == NewWorkKind.planFirst => planModeNote,
     _ => _notes[name],
   };
 
   /// Every value the menu for [name] offers: the current one first, then what
   /// the caller declared, then what a route supplied.
   List<String> _optionsFor(String name, String value) {
+    // A planning thread starts in Ask and in nothing else: the chip says so
+    // and offers no menu, and the mode changes in the thread.
+    if (name == 'Permission mode' && _kind == NewWorkKind.planFirst) {
+      return [value];
+    }
     final seen = <String>{};
     return [
       for (final option in [
@@ -801,10 +772,6 @@ class NewWorkModel extends ChangeNotifier {
   /// The agent the last [start] made, if it made one.
   SpawnResult? get started => _started;
 
-  /// The planner the last [start] made, for a "Plan first" (F6 decision 8).
-  StartedPlanner? get startedPlanner =>
-      _startedPlanner == null ? null : StartedPlanner.of(_startedPlanner!);
-
   /// Whether Start can post: a kind this phase can start, and — unless it is
   /// an agent — the prompt that kind uses as its own text.
   ///
@@ -898,8 +865,11 @@ class NewWorkModel extends ChangeNotifier {
     if (current == null || current == value) return;
     if (!_optionsFor(name, current).contains(value)) return;
     // A permission mode the person picked is their answer, so a prompt that
-    // reads as a request to plan no longer overrides it (task 3).
+    // reads as a request to plan no longer overrides it (task 3). A workspace
+    // the person picked is theirs too: a planning thread sends it only then,
+    // and the bridge decides otherwise (external agents plan 5).
     if (name == 'Permission mode') _modeChosen = true;
+    if (name == 'Workspace') _workspaceChosen = true;
     if (name == agentChip) {
       // The person's own choice stands until they make another one: only a
       // chip nobody touched follows the project's default.
@@ -978,9 +948,11 @@ class NewWorkModel extends ChangeNotifier {
   /// that changed is different work and gets a fresh ID. The prompt is kept
   /// while the request is in flight and after it fails.
   ///
-  /// "Plan first" starts a planner instead (F6 decision 8), and the thread the
-  /// dialog opens is a planning thread. That handoff keeps its existing prompt
-  /// requirement; the planner's own thread takes the first instruction.
+  /// "Plan first" starts a planning thread the same way an agent starts
+  /// (external agents plan 5): the request carries `plan`, no mode, the prompt
+  /// and the agent, and the bridge starts it in Ask and changes nothing until
+  /// the person says so. A planning thread needs words to plan, so its prompt
+  /// is required as a work item's is.
   Future<void> start() async {
     if (_starting) {
       // Repeat submission is disabled while a request is in flight: a second
@@ -1011,18 +983,19 @@ class NewWorkModel extends ChangeNotifier {
     _failure = null;
     _outcomeUnknown = false;
     notifyListeners();
-    if (_kind == NewWorkKind.planFirst) {
-      await _startPlanning();
-      return;
-    }
     if (_kind == NewWorkKind.workItem) {
       // A work item opens the handoff review (F6 decision 9): the dialog shows
       // the sheet, and nothing is spawned here.
       return;
     }
+    // A planning thread is an agent that plans (external agents plan 5): it is
+    // spawned the same way, with `plan` instead of a mode.
+    final planning = _kind == NewWorkKind.planFirst;
     final label = _choices['Permission mode']!;
-    final mode = _modeWire(label);
-    if (mode == null) {
+    // A planning thread starts in Ask, which the bridge sets itself whatever
+    // the project's defaults are: the request names no mode at all.
+    final mode = planning ? null : _modeWire(label);
+    if (!planning && mode == null) {
       // An unknown mode is surfaced, never coerced: defaulting to `act` would
       // silently start the most permissive mode there is.
       _failure = 'The bridge takes the modes act and ask, not "$label".';
@@ -1032,18 +1005,25 @@ class NewWorkModel extends ChangeNotifier {
     final baseBranch = _choices['Base branch'];
     final prompt = _prompt.trim();
     final project = _choices['Project']!;
-    final isolated = _choices['Workspace'] == NewWorkDefaults.isolatedWorktree;
+    final workspace = _choices['Workspace'] == NewWorkDefaults.isolatedWorktree;
     // A prompt that asks for a plan enters discussion before implementation:
     // unless the person chose a mode themselves, the first send carries Ask,
-    // where no change happens without an approval. The explicit Plan first and
-    // Work item routes above keep their own handoffs.
-    final sendMode = !_modeChosen && asksToPlan(prompt) ? 'ask' : mode;
+    // where no change happens without an approval. A planning thread carries
+    // no mode for the same reason, and the work item has its own handoff.
+    final sendMode = planning
+        ? null
+        : (!_modeChosen && asksToPlan(prompt) ? 'ask' : mode);
+    // A plan is started in its own worktree when the project can have one, so
+    // the request settles isolation only when the person changed the chip
+    // themselves; the bridge decides otherwise.
+    final isolated = planning && !_workspaceChosen ? null : workspace;
     final agent = _agentForRequest;
     final SpawnRequest request;
     try {
       request = SpawnRequest(
         project: project,
         requestID: _requestIdFor(
+          _kind,
           project,
           prompt,
           sendMode,
@@ -1055,6 +1035,9 @@ class NewWorkModel extends ChangeNotifier {
         // the route spawns it idle and its thread takes the first prompt,
         // rather than the bridge being sent an empty one to run.
         prompt: prompt.isEmpty ? null : prompt,
+        // A planning thread plans the prompt and changes nothing until the
+        // person says so.
+        plan: planning ? true : null,
         mode: sendMode,
         baseRef: baseBranch == NewWorkDefaults.projectDefaultBranch
             ? null
@@ -1082,8 +1065,7 @@ class NewWorkModel extends ChangeNotifier {
   ///
   /// A default this host cannot run is refused by name, so a person is not
   /// left pressing Start on an entry that is gone. An external agent runs on
-  /// this machine, never in the workspace a project isolates its work in (D4),
-  /// and "Plan first" starts a planner of Marshal's own until plan 5.
+  /// this machine, never in the workspace a project isolates its work in (D4).
   String? get _agentRefusal {
     if (!agentChosen) return null;
     if (_defaultUnavailable) {
@@ -1091,7 +1073,6 @@ class NewWorkModel extends ChangeNotifier {
           'Choose another agent.';
     }
     if (_inWorkspace) return agentWorkspaceNote;
-    if (_kind == NewWorkKind.planFirst) return planFirstOwnAgent;
     return null;
   }
 
@@ -1179,19 +1160,28 @@ class NewWorkModel extends ChangeNotifier {
   /// attempt never reached the bridge is kept, because keeping it is what
   /// makes the retry safe.
   String _requestIdFor(
+    NewWorkKind kind,
     String project,
     String prompt,
-    String mode,
+    String? mode,
     String? baseBranch,
-    bool isolated,
+    bool? isolated,
     String? agent,
   ) {
     final content = [
+      // The kind is part of the content: the same draft started as an agent
+      // and as a plan is different work, so it is a different request.
+      kind.name,
       project,
       prompt,
-      mode,
+      mode ?? '',
       baseBranch ?? '',
-      isolated ? '1' : '0',
+      switch (isolated) {
+        // A start that settles no isolation is neither of the two values the
+        // bridge could read, so it is its own content.
+        null => '',
+        final value => value ? '1' : '0',
+      },
       // The agent is part of the content: the same draft started on Marshal
       // and on an entry is different work, so it is a different request.
       agent ?? '',
@@ -1255,35 +1245,6 @@ class NewWorkModel extends ChangeNotifier {
   /// The bridge's words for a failed start, with its code left out of the
   /// prose: `describeFailure` already prefers the body's `error`.
   static String _words(Object error) => describeFailure(error);
-
-  /// Starts the planner a "Plan first" asks for, and keeps the one it made.
-  ///
-  /// The planner routes require a registered repository, so a project whose
-  /// repo this dialog was not told fails here in the bridge's words rather
-  /// than starting something that cannot plan.
-  Future<void> _startPlanning() async {
-    final routes = _current;
-    final plan = routes.plan;
-    if (plan == null) {
-      _failure = 'This project cannot start a planner yet.';
-      notifyListeners();
-      return;
-    }
-    try {
-      _startedPlanner = await plan(
-        PlannerCreateRequest(
-          projectRoot: _choices['Project']!,
-          repoID: routes.repoID ?? '',
-          mode: _choices['Permission mode'] == 'Ask'
-              ? 'default'
-              : 'bypassPermissions',
-        ),
-      );
-    } catch (error) {
-      _failure = describeFailure(error);
-    }
-    notifyListeners();
-  }
 
   /// The permission mode as the wire spells it, or null when the label is not
   /// one the bridge takes.

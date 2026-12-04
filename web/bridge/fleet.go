@@ -266,10 +266,6 @@ type Fleet struct {
 
 	// ctl is the lazily started control agent (see control.go).
 	ctl *controlRuntime
-	// planners is the planner service plannerRoutes built; nil when this
-	// server serves no planner routes (decision 4). It is set once, before
-	// anything serves, and read by ownedSessions.
-	planners *PlannerService
 	// usage is the monthly spend ledger; budgets enforce caps over it.
 	usage   *UsageLog
 	budgets *budgetState
@@ -604,6 +600,7 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 	f.creds.SetProvider(f.secrets)
 	f.workspaceEgress = f.agentWorkspaceEgress
 	f.addToWorkspace = f.addAgentHostToWorkspace
+	f.logLegacyPlannerTrees()
 	f.newRuntime = func(a Agent) (*Child, error) {
 		// A workspace is what makes a container: only an agent that has one
 		// runs in a container and is wired to egress. Every other agent is
@@ -1381,6 +1378,10 @@ type SpawnOptions struct {
 	Auto     *bool
 	Prompt   string
 	Isolated bool
+	// Planning starts a planning thread: the agent plans Prompt in Ask and
+	// changes nothing until the person says so (external-agents plan 5).
+	// Planning is recorded on the agent, and reported by Snapshot.
+	Planning bool
 	Branch   string
 	BaseRef  string
 	Profile  RuntimeProfile
@@ -1486,13 +1487,14 @@ func spawnRequestDigest(root string, opts SpawnOptions) string {
 		Mode      string          `json:"mode,omitempty"`
 		Auto      *bool           `json:"auto,omitempty"`
 		Prompt    string          `json:"prompt,omitempty"`
+		Planning  bool            `json:"planning,omitempty"`
 		Isolated  bool            `json:"isolated,omitempty"`
 		Branch    string          `json:"branch,omitempty"`
 		BaseRef   string          `json:"baseRef,omitempty"`
 		Routing   json.RawMessage `json:"routing,omitempty"`
 		Workspace string          `json:"workspace,omitempty"`
 		Agent     string          `json:"agent,omitempty"`
-	}{root, opts.Name, opts.Mode, opts.Auto, opts.Prompt, opts.Isolated, opts.Branch, opts.BaseRef, opts.Routing, opts.Workspace, opts.Agent})
+	}{root, opts.Name, opts.Mode, opts.Auto, opts.Prompt, opts.Planning, opts.Isolated, opts.Branch, opts.BaseRef, opts.Routing, opts.Workspace, opts.Agent})
 	if err != nil {
 		return ""
 	}
@@ -1644,6 +1646,7 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		Name:           opts.Name,
 		Mode:           opts.Mode,
 		Prompt:         opts.Prompt,
+		Planning:       opts.Planning,
 		CreatedAt:      time.Now().UTC(),
 		OwnerID:        DefaultOwnerID,
 		Origin:         origin,
@@ -2000,7 +2003,9 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	var out struct {
 		SessionID string `json:"sessionId"`
 		Workspace *struct {
+			ActiveRoot   string `json:"activeRoot"`
 			Branch       string `json:"branch"`
+			BaseSHA      string `json:"baseSha"`
 			TargetBranch string `json:"targetBranch"`
 		} `json:"workspace"`
 		// The agent reports the full tuple it committed for the new session.
@@ -2039,6 +2044,19 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		agent.Isolated = true
 		agent.Branch = out.Workspace.Branch
 		agent.TargetBranch = out.Workspace.TargetBranch
+		// Where the worktree is and what it started from are the agent's own
+		// report, so the root is translated into the bridge's view: a
+		// container names its workspace at /work, and a path outside it is
+		// answered unchanged. tree() is what refuses the latter.
+		if out.Workspace.ActiveRoot != "" {
+			root, rerr := rt.bridgePath(out.Workspace.ActiveRoot)
+			if rerr != nil {
+				f.stopAgent(a.ID)
+				return "", fmt.Errorf("bridge: resolve agent %s worktree: %w", a.ID, rerr)
+			}
+			agent.Root = root
+		}
+		agent.BaseSHA = out.Workspace.BaseSHA
 	}
 	// Record the tuple the agent actually committed. The bridge sends one
 	// combined policy with session/new and never follows it with an implicit
@@ -2117,6 +2135,7 @@ func (f *Fleet) Merge(ctx context.Context, id, commitMessage string) (json.RawMe
 	if jerr := json.Unmarshal(out, &res); jerr == nil && res.Merged {
 		if a, ok := f.ws.Agent(id); ok {
 			a.Isolated, a.Branch, a.TargetBranch = false, "", ""
+			a.Root, a.BaseSHA = "", ""
 			if perr := f.ws.PutAgent(a); perr != nil {
 				return nil, fmt.Errorf("agent merged but recording it failed: %w", perr)
 			}
@@ -2170,6 +2189,7 @@ func (f *Fleet) Discard(ctx context.Context, id string) error {
 	a, ok := f.ws.Agent(id)
 	if ok {
 		a.Isolated, a.Branch, a.TargetBranch = false, "", ""
+		a.Root, a.BaseSHA = "", ""
 		return f.ws.PutAgent(a)
 	}
 	return nil
@@ -2483,6 +2503,9 @@ func (f *Fleet) Snapshot() []AgentStatus {
 			// the fleet names what the person chose even after the entry is
 			// gone.
 			ExternalAgent: a.ExternalAgentTitle,
+			// A planning thread is reported as one for the life of the agent:
+			// the person can switch it to Act, but it was started to plan.
+			Planning: a.Planning,
 		}
 		st.Held = f.agentHeld(a.ID)
 		if !a.PushedAt.IsZero() {

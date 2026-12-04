@@ -38,10 +38,10 @@ class ThreadRef {
   /// The agent's id, which is the id its asks and its deltas carry.
   final String id;
 
-  /// Whether this thread is a planning thread: a planner the bridge runs,
-  /// which becomes a work item's thread when it is handed off (F6 decision 8).
-  /// It is a flag rather than a fourth kind because a planning thread is an
-  /// agent's session, drawn with the agent's own kind.
+  /// Whether this thread is a planning thread: an agent the bridge spawned
+  /// with `plan`, which plans and changes nothing until the person says so
+  /// (external agents plan 5). It is a flag rather than a fourth kind because a
+  /// planning thread is an agent's session, drawn with the agent's own kind.
   final bool planning;
 
   /// A closed session: stored, with no runtime on its daemon.
@@ -168,6 +168,7 @@ ThreadRef threadFor(String host, AgentStatus agent) {
     headline: headlineFor(agent),
     stepsDone: agent.stepsDone,
     agent: agent.externalAgent,
+    planning: agent.planning ?? false,
     lastActive: lastActiveOf(agent),
   );
 }

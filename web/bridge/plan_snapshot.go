@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,24 +14,26 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"marshal/web/bridge/contract"
 )
 
-// The snapshot half of the planner: the user's handoff. A capture freezes the
-// plan and spec text the user approved, plus the repository-relative files
-// they selected, into an immutable record and a private content-addressed blob
-// store under the bridge's own state directory.
+// PlanSnapshots freezes what a planning thread produced: the user's handoff. A
+// capture freezes the plan and spec text the user approved, plus the
+// repository-relative files they selected from the thread's worktree, into an
+// immutable record and a private content-addressed blob store under the
+// bridge's own state directory (external-agents plan 5, task 3).
 //
 // What this file refuses to do is as load-bearing as what it does:
 //
-//   - It never writes to the planner's workspace and never creates a commit, so
-//     a model editing concurrently is not surprised by a capture.
-//   - It never treats the workspace as the durable store: bytes live under
-//     stateDir, so a review still works after the workspace is gone.
+//   - It never writes to the agent's worktree and never creates a commit, so a
+//     model editing concurrently is not surprised by a capture.
+//   - It never treats the worktree as the durable store: bytes live under
+//     stateDir, so a review still works after the worktree is gone.
 //   - It never silently drops a selected path. A path it will not capture is
 //     rejected with a reason the caller can show the user.
 //   - It never claims an atomic filesystem snapshot. Each file is read twice
@@ -40,14 +43,125 @@ import (
 // Filename exclusions are a safety net, not secret detection: nothing here
 // claims to find every credential, which is why the review shows the selected
 // contents.
+type PlanSnapshots struct {
+	fleet    *Fleet
+	stateDir string
+
+	// The snapshot seams. Capture reads one selected file twice and refuses it
+	// if it changed, so readFile is the hook a test uses to make a file change
+	// under the capture instead of racing a real one. The git hooks read the
+	// base commit's contents and the repository's own ignore rules. Only
+	// readFile has a default that does not need git; a nil git hook refuses the
+	// capture rather than inventing a base.
+	readFile func(path string) ([]byte, os.FileInfo, error)
+	// gitBaseFile reads one repository-relative path at commit; exists is false
+	// when that commit does not hold the path.
+	gitBaseFile func(ctx context.Context, dir, commit, rel string) ([]byte, bool, error)
+	// gitIgnored reports whether an untracked path is ignored by the repository.
+	gitIgnored func(ctx context.Context, dir, rel string) (bool, error)
+	// beforeBlobWrite runs before each blob write, so a test can cancel a
+	// capture at an observable point instead of racing a sleep.
+	beforeBlobWrite func()
+	// factorySource resolves the factory service a handoff drafts through. The
+	// server installs its factory after the route table is built, so the field
+	// is a source rather than a value captured when the routes were registered.
+	// A nil source answers that a handoff is unavailable rather than taking a
+	// path this bridge does not own.
+	factorySource func() FactoryAPI
+	// now is the clock a record's creation time is read from.
+	now func() time.Time
+}
+
+func newPlanSnapshots(fleet *Fleet, stateDir string) *PlanSnapshots {
+	return &PlanSnapshots{
+		fleet:       fleet,
+		stateDir:    stateDir,
+		readFile:    plannerSnapshotReadFile,
+		gitBaseFile: plannerGitBaseFile(fleet),
+		gitIgnored:  plannerGitIgnored(fleet),
+		now:         time.Now,
+	}
+}
+
+// planWorktreesDir is where a project's agent worktrees live
+// (internal/worktree.AgentDirPath). The bridge cannot import internal, so the
+// shape is written here and the name is the one that directory uses.
+const planWorktreesDir = ".marshal/worktrees"
+
+// planTree is where an agent's files are captured from.
+type planTree struct {
+	Dir  string // resolved; inside the project's worktrees
+	Base string
+}
+
+// tree answers the agent's worktree; ok is false for an agent with none.
+//
+// The record's path is an agent's report, so nothing here trusts its shape:
+// both it and the project's worktrees directory are resolved through their
+// links, and the worktree must be a directory strictly inside the other. A
+// container's answer is the one bridgePath left unchanged when it named a
+// place outside /work, and it is refused by that same check. A refusal never
+// names the path — only the agent.
+func (s *PlanSnapshots) tree(a Agent) (t planTree, ok bool, err error) {
+	if !a.Isolated || a.Root == "" {
+		return planTree{}, false, nil
+	}
+	dir, err := planTreeDir(a)
+	if err != nil {
+		return planTree{}, false, err
+	}
+	// The base is what a capture is taken against. It is an object name or
+	// nothing: anything else would be handed to git as an argument.
+	if !plannerCommitPattern.MatchString(a.BaseSHA) {
+		return planTree{}, false, planTreeUnavailable(a, "has no commit its worktree started from")
+	}
+	return planTree{Dir: dir, Base: a.BaseSHA}, true, nil
+}
+
+// planTreeDir resolves the agent's recorded worktree and answers it only when
+// it is a directory strictly inside the project's worktrees. Resolving first
+// is what refuses a worktree that is a link out of the project: it reads as
+// the place it points at, which is not inside.
+func planTreeDir(a Agent) (string, error) {
+	dir, err := filepath.EvalSymlinks(a.Root)
+	if err != nil {
+		return "", planTreeUnavailable(a, "has no worktree its files can be read from")
+	}
+	if info, serr := os.Stat(dir); serr != nil || !info.IsDir() {
+		return "", planTreeUnavailable(a, "has no worktree its files can be read from")
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Join(a.Project, planWorktreesDir))
+	if err != nil {
+		return "", planTreeUnavailable(a, "has no worktree inside its project")
+	}
+	rel, err := filepath.Rel(parent, dir)
+	if err != nil || rel == "." || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", planTreeUnavailable(a, "has no worktree inside its project")
+	}
+	return dir, nil
+}
+
+// planTreeUnavailable is the one refusal: what an agent reports is not trusted
+// to be a path, and a container's can name any place on the host, so the
+// message names the agent and never the path.
+func planTreeUnavailable(a Agent, why string) error {
+	return fmt.Errorf("%w: agent %s %s", errPlannerUnavailable, planAgentLabel(a), why)
+}
+
+// planAgentLabel names an agent in a refusal without naming a path.
+func planAgentLabel(a Agent) string {
+	if a.Name != "" {
+		return fmt.Sprintf("%q (%s)", a.Name, a.ID)
+	}
+	return a.ID
+}
+
 const (
 	// plannerSnapshotPlanLimit and plannerSnapshotSpecLimit bound the text a
 	// user hands over as the approved plan and specification.
 	plannerSnapshotPlanLimit = 512 << 10
 	plannerSnapshotSpecLimit = 512 << 10
-	// plannerSnapshotContextLimit bounds the extra prompt text a user supplies
-	// alongside a prompt.
-	plannerSnapshotContextLimit = 64 << 10
 	// plannerSnapshotFileLimit, plannerSnapshotTotalLimit and
 	// plannerSnapshotFileCount bound one capture.
 	plannerSnapshotFileLimit  = 1 << 20
@@ -79,6 +193,11 @@ const (
 var (
 	errPlannerFileChanged     = errors.New("file changed during capture; retry")
 	errPlannerSnapshotCorrupt = errors.New("snapshot corrupt")
+	// errPlanBaseMoved marks a handoff whose files were changed against a
+	// commit the target branch is no longer at. The factory's seed would refuse
+	// it later; refusing it at handoff is what lets the person freeze the
+	// thread again, or hand off the plan without files, instead.
+	errPlanBaseMoved = errors.New("the target branch has moved")
 	// errPlannerBaseTooLarge marks a base-commit object bigger than a capture
 	// may hold: it is refused before it is read, and reported as a rejection
 	// rather than failing the whole capture.
@@ -103,26 +222,6 @@ func plannerSnapshotReadFile(path string) ([]byte, os.FileInfo, error) {
 		return nil, nil, err
 	}
 	return data, info, nil
-}
-
-// plannerGitHead resolves the base commit a capture is taken against: the
-// planner workspace's HEAD, read through the bridge's git runner. Capture
-// never moves it.
-func plannerGitHead(fleet *Fleet) func(ctx context.Context, dir string) (string, error) {
-	return func(ctx context.Context, dir string) (string, error) {
-		if fleet == nil || fleet.git == nil {
-			return "", fmt.Errorf("%w: git is not available in this bridge", errPlannerUnavailable)
-		}
-		out, err := fleet.git.runCtx(ctx, dir, Credential{}, "rev-parse", "HEAD")
-		if err != nil {
-			return "", fmt.Errorf("%w: %v", errPlannerUnavailable, err)
-		}
-		commit := strings.TrimSpace(string(out))
-		if !plannerCommitPattern.MatchString(commit) {
-			return "", fmt.Errorf("%w: the planner workspace's HEAD is not a commit id", errPlannerUnavailable)
-		}
-		return commit, nil
-	}
 }
 
 // plannerGitBaseFile reads one path as it was at the base commit. exists is
@@ -189,16 +288,212 @@ func plannerDigest(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// CreateSnapshot freezes the plan and spec text and the selected files. It
-// takes the request context: a capture the caller abandoned stops instead of
-// writing a snapshot nobody asked for. Blobs are written before the record, so
-// an interrupted capture leaves unreachable bytes, never a record that names
-// missing ones.
-func (s *PlannerService) CreateSnapshot(ctx context.Context, id string, req PlannerSnapshotRequest) (PlannerSnapshotReply, error) {
-	rec, err := s.plannerRecord(id)
-	if err != nil {
-		return PlannerSnapshotReply{}, err
+// planSnapshotOwner is whose snapshot a record is: the planning thread that
+// froze it. A record names exactly one thread, and only that thread can read
+// it.
+type planSnapshotOwner struct {
+	agentID     string
+	projectRoot string
+}
+
+// Create freezes the plan a planning thread wrote and the files the person
+// selected from its worktree. It takes the request context: a capture the
+// caller abandoned stops instead of writing a snapshot nobody asked for.
+// Blobs are written before the record, so an interrupted capture leaves
+// unreachable bytes, never a record that names missing ones.
+func (s *PlanSnapshots) Create(ctx context.Context, agentID string, req PlannerSnapshotRequest) (PlannerSnapshotReply, error) {
+	a, ok := s.agent(agentID)
+	if !ok {
+		return PlannerSnapshotReply{}, fmt.Errorf("%w: agent %s", errPlannerNotFound, agentID)
 	}
+	// Only a thread that was started to plan has a plan to hand off. The agent
+	// may have stopped since: its worktree and its transcript are still there.
+	if !a.Planning {
+		return PlannerSnapshotReply{}, fmt.Errorf("%w: only a planning thread can be handed off", errPlannerInvalid)
+	}
+	if strings.TrimSpace(req.Plan) == "" {
+		return PlannerSnapshotReply{}, fmt.Errorf("%w: a snapshot needs the plan's text", errPlannerInvalid)
+	}
+	// A plan of text alone is taken from no worktree: nothing is read and no
+	// git runs. Its base is the commit the thread's worktree started from, when
+	// it has one, so the record still says what the plan was written against.
+	dir := ""
+	base := ""
+	if len(req.Paths) > 0 {
+		t, ok, err := s.tree(a)
+		if err != nil {
+			return PlannerSnapshotReply{}, err
+		}
+		if !ok {
+			return PlannerSnapshotReply{}, fmt.Errorf("%w: this thread has no worktree to take files from", errPlannerInvalid)
+		}
+		dir, base = t.Dir, t.Base
+	} else if plannerCommitPattern.MatchString(a.BaseSHA) {
+		base = a.BaseSHA
+	}
+	return s.capture(ctx, planSnapshotOwner{agentID: a.ID, projectRoot: a.Project}, dir, base, req)
+}
+
+// Get answers one captured handoff of this agent for review, verifying that
+// every byte it references is still the byte it recorded. A record that is not
+// this agent's — an old planner's, another thread's — is not found, and a
+// missing or changed blob is reported as corruption: nothing here repairs a
+// snapshot into looking sound.
+func (s *PlanSnapshots) Get(agentID, snapshotID string) (PlannerSnapshotView, error) {
+	snapshot, err := s.readSnapshot(agentID, snapshotID)
+	if err != nil {
+		return PlannerSnapshotView{}, err
+	}
+	if err := s.verifySnapshot(snapshot); err != nil {
+		return PlannerSnapshotView{}, err
+	}
+	return plannerSnapshotView(snapshot), nil
+}
+
+// Handoff binds one reviewed snapshot to a new factory draft.
+//
+// The draft is built from the bytes the snapshot froze, never from the
+// thread's worktree: the person approved a capture, and the worktree may have
+// moved on — or be gone — by the time the handoff runs. The plan and the
+// specification come from the record, never from the body, so a draft that
+// carried its own text cannot hand the factory something nobody reviewed.
+//
+// A handoff with no files carries no snapshot, so it survives the target
+// branch moving: the text is bound by the approval's own hash. A handoff with
+// files is refused at once when the target branch is no longer at the commit
+// the files were changed against, because the factory's seed would refuse it
+// later and leave the person with nothing to do about it.
+//
+// A replayed request answers the item it made, before any check that could
+// have changed since.
+func (s *PlanSnapshots) Handoff(ctx context.Context, agentID, snapshotID string, draft FactoryCreate) (FactoryItem, error) {
+	factory := s.factoryAPI()
+	if factory == nil {
+		return FactoryItem{}, fmt.Errorf("%w: no factory service is available in this bridge", errPlannerUnavailable)
+	}
+	a, ok := s.agent(agentID)
+	if !ok {
+		return FactoryItem{}, fmt.Errorf("%w: agent %s", errPlannerNotFound, agentID)
+	}
+	snapshot, err := s.readSnapshot(agentID, snapshotID)
+	if err != nil {
+		return FactoryItem{}, err
+	}
+	// The snapshot belongs to this thread by record identity; its project must
+	// be the thread's too, or the selection was captured somewhere else.
+	if snapshot.ProjectRoot != a.Project {
+		return FactoryItem{}, fmt.Errorf("%w: snapshot %s was captured in another project", errPlannerHandoffMismatch, snapshotID)
+	}
+	// The approved text is the artifact the snapshot froze. The body's own
+	// plan and specification are not a source here: the capture is.
+	draft.Plan, draft.Spec = "", ""
+	for _, artifact := range snapshot.Artifacts {
+		switch artifact.Kind {
+		case plannerArtifactPlan:
+			draft.Plan = artifact.Content
+		case plannerArtifactSpec:
+			draft.Spec = artifact.Content
+		}
+	}
+	// Without files the plan is text alone, and the draft names no snapshot:
+	// there is no base commit for a merge to overtake.
+	draft.EditSnapshot = nil
+	if len(snapshot.Files) > 0 {
+		// The selection is copied into the draft, so the request body, the
+		// snapshot record and the stored draft never share one.
+		draft.EditSnapshot = factoryCloneSnapshot(&snapshot.EditSnapshot)
+	}
+	// A replay answers the item its first request made, before the checks a
+	// merge can invalidate: the person is owed that item, not a refusal.
+	if reporter, ok := factory.(interface{ priorRequest(string) bool }); ok && reporter.priorRequest(draft.RequestID) {
+		return factory.Create(draft)
+	}
+	// Every byte the draft names is verified before the factory sees it, so a
+	// snapshot whose store is missing or changed creates nothing at all.
+	if err := s.verifySnapshot(snapshot); err != nil {
+		return FactoryItem{}, err
+	}
+	// The draft's repository must be the one registered for the thread's
+	// project, and the draft must be the thread's project: a handoff names the
+	// work it came from.
+	repoID := s.fleet.projectRepoID(a.Project)
+	if draft.Config.RepoID != repoID || draft.Config.ProjectRoot != a.Project {
+		return FactoryItem{}, fmt.Errorf("%w: snapshot %s belongs to %s in %s", errPlannerHandoffMismatch, snapshotID, repoID, a.Project)
+	}
+	if len(snapshot.Files) > 0 {
+		if err := s.requireTargetHead(ctx, snapshot, draft, repoID, snapshotID); err != nil {
+			return FactoryItem{}, err
+		}
+	}
+	return factory.Create(draft)
+}
+
+// requireTargetHead refuses a handoff with files whose target branch has moved
+// past the commit the snapshot was taken against. A head that cannot be read
+// is an error in git's words, and creates nothing.
+func (s *PlanSnapshots) requireTargetHead(ctx context.Context, snapshot plannerSnapshotRecord, draft FactoryCreate, repoID, snapshotID string) error {
+	repo, ok := s.fleet.ws.Repo(repoID)
+	if !ok {
+		return fmt.Errorf("%w: snapshot %s belongs to a repository this bridge does not know", errPlannerHandoffMismatch, snapshotID)
+	}
+	branch := draft.Config.TargetBranch
+	if branch == "" {
+		branch = repo.Branch
+	}
+	cred, err := s.fleet.creds.Resolve(ctx, repo.OwnerID, repo.CredRef)
+	if err != nil {
+		return err
+	}
+	head, err := s.fleet.targetHead(ctx, repo, branch, cred)
+	if err != nil {
+		return err
+	}
+	// A branch the remote does not have has no head to compare: it was not
+	// pushed, or it was deleted. Refusing is right — the seed would fail too —
+	// but saying it "moved" would name a commit that does not exist and
+	// describe a branch that never changed.
+	if head == "" {
+		return fmt.Errorf("%w: These files were changed against %s, and %s is not on the remote. Push it, or hand off the plan without files.",
+			errPlanBaseMoved, planShortCommit(snapshot.BaseCommit), branch)
+	}
+	if head != snapshot.BaseCommit {
+		return fmt.Errorf("%w: These files were changed against %s, and %s is now at %s. Bring the thread up to date and freeze it again, or hand off the plan without files.",
+			errPlanBaseMoved, planShortCommit(snapshot.BaseCommit), branch, planShortCommit(head))
+	}
+	return nil
+}
+
+// planShortCommit is how a handoff names a commit to the person: the first 12
+// characters, which is enough to tell two apart and short enough to read.
+func planShortCommit(commit string) string {
+	if len(commit) <= 12 {
+		return commit
+	}
+	return commit[:12]
+}
+
+// factoryAPI resolves the factory service a handoff drafts through.
+func (s *PlanSnapshots) factoryAPI() FactoryAPI {
+	if s.factorySource == nil {
+		return nil
+	}
+	return s.factorySource()
+}
+
+// agent answers the agent a capture or a read is for. The fleet's workspace is
+// the only record of one: an agent this bridge never started, or has since
+// stopped, is still there.
+func (s *PlanSnapshots) agent(agentID string) (Agent, bool) {
+	if s.fleet == nil || s.fleet.ws == nil || agentID == "" {
+		return Agent{}, false
+	}
+	return s.fleet.ws.Agent(agentID)
+}
+
+// capture freezes the selected files against base and records the documents.
+// dir is where the files are read from: empty when nothing was selected, and
+// never read when it is.
+func (s *PlanSnapshots) capture(ctx context.Context, owner planSnapshotOwner, dir, base string, req PlannerSnapshotRequest) (PlannerSnapshotReply, error) {
 	if len(req.Plan) > plannerSnapshotPlanLimit {
 		return PlannerSnapshotReply{}, fmt.Errorf("%w: plan exceeds %d bytes", errPlannerInvalid, plannerSnapshotPlanLimit)
 	}
@@ -213,14 +508,6 @@ func (s *PlannerService) CreateSnapshot(ctx context.Context, id string, req Plan
 	// git call per junk path.
 	if len(req.Paths) > plannerSnapshotPathLimit {
 		return PlannerSnapshotReply{}, fmt.Errorf("%w: a capture selects at most %d paths", errPlannerInvalid, plannerSnapshotPathLimit)
-	}
-	dir := workspaceDirFor(s.stateDir, rec.WorkspaceID)
-	if info, statErr := os.Stat(dir); statErr != nil || !info.IsDir() {
-		return PlannerSnapshotReply{}, fmt.Errorf("%w: the planner's workspace is not available", errPlannerUnavailable)
-	}
-	base, err := s.snapshotHead(ctx, dir)
-	if err != nil {
-		return PlannerSnapshotReply{}, err
 	}
 
 	var (
@@ -296,8 +583,8 @@ func (s *PlannerService) CreateSnapshot(ctx context.Context, id string, req Plan
 	}
 	snapshot := plannerSnapshotRecord{
 		ID:           snapshotID,
-		PlannerID:    rec.ID,
-		ProjectRoot:  rec.ProjectRoot,
+		AgentID:      owner.agentID,
+		ProjectRoot:  owner.projectRoot,
 		EditSnapshot: edit,
 		Artifacts:    artifacts,
 		Diffs:        diffs,
@@ -323,126 +610,7 @@ func (s *PlannerService) CreateSnapshot(ctx context.Context, id string, req Plan
 	}, nil
 }
 
-// Snapshot answers one captured handoff for review, verifying that every byte
-// it references is still the byte it recorded. A missing or changed blob is
-// reported as corruption; nothing here repairs a snapshot into looking sound.
-func (s *PlannerService) Snapshot(id, snapshotID string) (PlannerSnapshotView, error) {
-	snapshot, err := s.readSnapshot(id, snapshotID)
-	if err != nil {
-		return PlannerSnapshotView{}, err
-	}
-	if err := s.verifySnapshot(snapshot); err != nil {
-		return PlannerSnapshotView{}, err
-	}
-	return plannerSnapshotView(snapshot), nil
-}
-
-// Context is the bounded briefing a planner record supports: the approved plan
-// and spec it captured, the artifacts it merely references, and its recorded
-// decisions and unresolved questions. A source the record does not hold is
-// named in Absent and appears nowhere else.
-func (s *PlannerService) Context(id string) (PlannerContextView, error) {
-	rec, err := s.plannerRecord(id)
-	if err != nil {
-		return PlannerContextView{}, err
-	}
-	snapshots, err := s.listSnapshots(id)
-	if err != nil {
-		return PlannerContextView{}, err
-	}
-	view := PlannerContextView{
-		Artifacts:  []PlannerContextArtifact{},
-		Decisions:  []PlannerContextDecision{},
-		Unresolved: []PlannerContextQuestion{},
-		Absent:     []string{},
-	}
-
-	// The newest capture wins per kind: an approved plan is the one the user
-	// last froze, not an older draft of it.
-	sort.SliceStable(snapshots, func(i, j int) bool {
-		if snapshots[i].CreatedAt.Equal(snapshots[j].CreatedAt) {
-			return snapshots[i].ID < snapshots[j].ID
-		}
-		return snapshots[i].CreatedAt.After(snapshots[j].CreatedAt)
-	})
-	approved := map[string]struct {
-		snapshotID string
-		artifact   PlannerSnapshotArtifact
-	}{}
-	for _, snapshot := range snapshots {
-		for _, artifact := range snapshot.Artifacts {
-			if _, ok := approved[artifact.Kind]; ok {
-				continue
-			}
-			// A briefing may only report as approved what still hashes to its
-			// record: a stale or edited snapshot is skipped, so an older
-			// verified capture can answer instead of a corrupt newer one.
-			if plannerDigest([]byte(artifact.Content)) != artifact.SHA256 {
-				continue
-			}
-			approved[artifact.Kind] = struct {
-				snapshotID string
-				artifact   PlannerSnapshotArtifact
-			}{snapshotID: snapshot.ID, artifact: artifact}
-		}
-	}
-	for _, kind := range []string{plannerArtifactPlan, plannerArtifactSpec} {
-		found, ok := approved[kind]
-		if !ok {
-			view.Absent = append(view.Absent, kind)
-			continue
-		}
-		view.Artifacts = append(view.Artifacts, PlannerContextArtifact{
-			Kind:       kind,
-			SHA256:     found.artifact.SHA256,
-			Source:     "snapshot:" + found.snapshotID,
-			Approved:   true,
-			SnapshotID: found.snapshotID,
-		})
-	}
-	// A record artifact is a reference the planner produced on its own: it is
-	// reported as an unapproved proposal, with no content and no hash this
-	// bridge can vouch for.
-	for _, artifact := range rec.Artifacts {
-		kind := artifact.Kind
-		if kind == "" {
-			kind = "artifact"
-		}
-		view.Artifacts = append(view.Artifacts, PlannerContextArtifact{
-			Kind:     kind,
-			Source:   "planner:" + rec.ID,
-			Approved: false,
-			Ref:      artifact.Ref,
-		})
-	}
-	for _, decision := range rec.Requests {
-		source := "request:" + decision.RequestID
-		if decision.State == plannerDecisionPending {
-			view.Unresolved = append(view.Unresolved, PlannerContextQuestion{
-				Source:    source,
-				RequestID: decision.RequestID,
-				Method:    decision.Method,
-				State:     decision.State,
-				At:        decision.At,
-			})
-			continue
-		}
-		view.Decisions = append(view.Decisions, PlannerContextDecision{
-			Source:    source,
-			RequestID: decision.RequestID,
-			Method:    decision.Method,
-			State:     decision.State,
-			At:        decision.At,
-		})
-	}
-	if len(view.Decisions) == 0 {
-		view.Absent = append(view.Absent, "decisions")
-	}
-	if len(view.Unresolved) == 0 {
-		view.Absent = append(view.Absent, "unresolved")
-	}
-	return view, nil
-}
+func (s *PlanSnapshots) nowUTC() time.Time { return s.now().UTC() }
 
 // errPlannerSymlink marks the one refusal a capture reports as "symlink".
 var errPlannerSymlink = errors.New("symlink")
@@ -480,10 +648,10 @@ type plannerCapturedFile struct {
 // captureSelectedFile reads one selected path twice and freezes its metadata.
 // A non-empty reason means the path was refused; an error means the capture
 // itself could not continue.
-func (s *PlannerService) captureSelectedFile(ctx context.Context, dir, base, rel string) (plannerCapturedFile, string, error) {
+func (s *PlanSnapshots) captureSelectedFile(ctx context.Context, dir, base, rel string) (plannerCapturedFile, string, error) {
 	// Every existing component is checked, not just the leaf: joining a path
 	// through a directory symlink would read a file the user never selected,
-	// possibly outside the workspace.
+	// possibly outside the worktree.
 	if err := plannerNoSymlinkComponent(dir, rel); err != nil {
 		if errors.Is(err, errPlannerSymlink) {
 			return plannerCapturedFile{}, "symlink", nil
@@ -519,7 +687,7 @@ func (s *PlannerService) captureSelectedFile(ctx context.Context, dir, base, rel
 	case atBase:
 		operation = plannerFileDelete
 	default:
-		return plannerCapturedFile{}, "not present at the base commit or in the workspace", nil
+		return plannerCapturedFile{}, "not present at the base commit or in the worktree", nil
 	}
 	if operation == plannerFileCreate {
 		ignored, err := s.snapshotIgnored(ctx, dir, rel)
@@ -537,7 +705,7 @@ func (s *PlannerService) captureSelectedFile(ctx context.Context, dir, base, rel
 	selected := SelectedFile{Path: rel, Operation: operation}
 	var content []byte
 	if operation == plannerFileDelete {
-		// The file is gone from the workspace: only its base bytes remain, and
+		// The file is gone from the worktree: only its base bytes remain, and
 		// they live in git, not in this bridge's store.
 		selected.BaseSHA256 = plannerDigest(baseBytes)
 	} else {
@@ -566,7 +734,7 @@ func (s *PlannerService) captureSelectedFile(ctx context.Context, dir, base, rel
 // readFileTwice is what keeps a capture honest under a concurrent edit: the
 // same file read twice must have the same identity, size, mode and bytes, or
 // the user is told to retry rather than handed a half-captured file.
-func (s *PlannerService) readFileTwice(abs, rel string) ([]byte, os.FileInfo, error) {
+func (s *PlanSnapshots) readFileTwice(abs, rel string) ([]byte, os.FileInfo, error) {
 	read := s.readFile
 	if read == nil {
 		read = plannerSnapshotReadFile
@@ -597,21 +765,14 @@ func (s *PlannerService) readFileTwice(abs, rel string) ([]byte, os.FileInfo, er
 	return second, secondInfo, nil
 }
 
-func (s *PlannerService) snapshotHead(ctx context.Context, dir string) (string, error) {
-	if s.gitHead == nil {
-		return "", fmt.Errorf("%w: git is not available in this bridge", errPlannerUnavailable)
-	}
-	return s.gitHead(ctx, dir)
-}
-
-func (s *PlannerService) snapshotBaseFile(ctx context.Context, dir, base, rel string) ([]byte, bool, error) {
+func (s *PlanSnapshots) snapshotBaseFile(ctx context.Context, dir, base, rel string) ([]byte, bool, error) {
 	if s.gitBaseFile == nil {
 		return nil, false, fmt.Errorf("%w: git is not available in this bridge", errPlannerUnavailable)
 	}
 	return s.gitBaseFile(ctx, dir, base, rel)
 }
 
-func (s *PlannerService) snapshotIgnored(ctx context.Context, dir, rel string) (bool, error) {
+func (s *PlanSnapshots) snapshotIgnored(ctx context.Context, dir, rel string) (bool, error) {
 	if s.gitIgnored == nil {
 		return false, fmt.Errorf("%w: git is not available in this bridge", errPlannerUnavailable)
 	}
@@ -705,8 +866,15 @@ type plannerSnapshotDiff struct {
 // frozen documents, the review text and where it came from. ProjectRoot never
 // leaves this record: no route reports it.
 type plannerSnapshotRecord struct {
-	ID          string `json:"id"`
-	PlannerID   string `json:"plannerId"`
+	ID string `json:"id"`
+	// AgentID is the planning thread the snapshot was taken from, and the only
+	// identity its routes answer.
+	AgentID string `json:"agentId,omitempty"`
+	// PlannerID is the owner of a record written before plan 5. It exists so
+	// such a record is answered as unknown to every agent, rather than
+	// misread as one of theirs, and until the planner is removed it is also
+	// what the planner's own review and handoff read.
+	PlannerID   string `json:"plannerId,omitempty"`
 	ProjectRoot string `json:"projectRoot"`
 	EditSnapshot
 	Artifacts []PlannerSnapshotArtifact `json:"artifacts"`
@@ -746,35 +914,18 @@ func plannerSnapshotView(snapshot plannerSnapshotRecord) PlannerSnapshotView {
 	}
 }
 
-// plannerRecord resolves a planner ID to its record, preferring the live
-// instance's fresher copy. It is the identity every snapshot route starts
-// from: a snapshot belongs to a planner this bridge knows.
-func (s *PlannerService) plannerRecord(id string) (PlannerRecord, error) {
-	if inst, ok := s.live(id); ok {
-		return inst.snapshot(), nil
-	}
-	rec, err := s.store.read(id)
-	if err != nil {
-		if errors.Is(err, errPlannerInvalid) {
-			return PlannerRecord{}, fmt.Errorf("%w: %s", errPlannerNotFound, id)
-		}
-		return PlannerRecord{}, err
-	}
-	return rec, nil
-}
-
-func (s *PlannerService) blobDir() string {
+func (s *PlanSnapshots) blobDir() string {
 	return filepath.Join(s.stateDir, plannerDirName, plannerBlobDirName)
 }
 
-func (s *PlannerService) blobPath(digest string) string {
+func (s *PlanSnapshots) blobPath(digest string) string {
 	return filepath.Join(s.blobDir(), digest)
 }
 
 // writeBlob stores bytes by their SHA-256 in the bridge's own private store.
 // The store is content-addressed and immutable: existing bytes are the record's
 // evidence and are never rewritten.
-func (s *PlannerService) writeBlob(data []byte) error {
+func (s *PlanSnapshots) writeBlob(data []byte) error {
 	dir := s.blobDir()
 	if err := os.MkdirAll(dir, plannerDirMode); err != nil {
 		return fmt.Errorf("%w: create blob directory: %v", errPlannerUnavailable, err)
@@ -786,11 +937,11 @@ func (s *PlannerService) writeBlob(data []byte) error {
 	return plannerWriteAtomic(target, data)
 }
 
-func (s *PlannerService) snapshotDir() string {
+func (s *PlanSnapshots) snapshotDir() string {
 	return filepath.Join(s.stateDir, plannerDirName, plannerSnapshotDirName)
 }
 
-func (s *PlannerService) snapshotPath(id string) (string, error) {
+func (s *PlanSnapshots) snapshotPath(id string) (string, error) {
 	if !validPlannerID(id) {
 		return "", fmt.Errorf("%w: %q is not a snapshot id", errPlannerInvalid, id)
 	}
@@ -799,7 +950,7 @@ func (s *PlannerService) snapshotPath(id string) (string, error) {
 
 // writeSnapshot persists a record once. A second write of the same ID is
 // refused: a snapshot is evidence, not a document that is updated in place.
-func (s *PlannerService) writeSnapshot(ctx context.Context, snapshot plannerSnapshotRecord) error {
+func (s *PlanSnapshots) writeSnapshot(ctx context.Context, snapshot plannerSnapshotRecord) error {
 	target, err := s.snapshotPath(snapshot.ID)
 	if err != nil {
 		return err
@@ -817,6 +968,47 @@ func (s *PlannerService) writeSnapshot(ctx context.Context, snapshot plannerSnap
 	}
 	if err := plannerWriteImmutable(target, data); err != nil {
 		return err
+	}
+	return nil
+}
+
+// plannerWriteAtomic writes data to path through a fsynced temp file in the
+// same directory, then renames it and fsyncs the directory. A failure removes
+// the temp file and leaves whatever was there before untouched.
+func plannerWriteAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".planner-*")
+	if err != nil {
+		return fmt.Errorf("%w: create temp file: %v", errPlannerUnavailable, err)
+	}
+	name := tmp.Name()
+	fail := func(err error) error {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+		return fmt.Errorf("%w: %v", errPlannerUnavailable, err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Chmod(plannerFileMode); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return fmt.Errorf("%w: %v", errPlannerUnavailable, err)
+	}
+	if err := os.Rename(name, path); err != nil {
+		_ = os.Remove(name)
+		return fmt.Errorf("%w: replace %s: %v", errPlannerUnavailable, filepath.Base(path), err)
+	}
+	// The rename is the visible step; syncing the directory is what makes it
+	// survive a power loss.
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
 	}
 	return nil
 }
@@ -861,10 +1053,23 @@ func plannerWriteImmutable(target string, data []byte) error {
 	return nil
 }
 
-// readSnapshot loads one snapshot that belongs to this planner. A record that
-// does not decode is corrupt, not missing: a reader must not be told a handoff
-// it holds was never made.
-func (s *PlannerService) readSnapshot(plannerID, snapshotID string) (plannerSnapshotRecord, error) {
+// readSnapshot loads one snapshot that belongs to this agent. A record that
+// names a planner — an old one, or the planner's own — is no agent's, and is
+// not found here. A record that does not decode is corrupt, not missing: a
+// reader must not be told a handoff it holds was never made.
+func (s *PlanSnapshots) readSnapshot(agentID, snapshotID string) (plannerSnapshotRecord, error) {
+	snapshot, err := s.readRecord(snapshotID)
+	if err != nil {
+		return plannerSnapshotRecord{}, err
+	}
+	if snapshot.AgentID == "" || snapshot.AgentID != agentID {
+		return plannerSnapshotRecord{}, fmt.Errorf("%w: snapshot %s", errPlannerNotFound, snapshotID)
+	}
+	return snapshot, nil
+}
+
+// readRecord loads one snapshot record by ID, before its owner is checked.
+func (s *PlanSnapshots) readRecord(snapshotID string) (plannerSnapshotRecord, error) {
 	target, err := s.snapshotPath(snapshotID)
 	if err != nil {
 		return plannerSnapshotRecord{}, fmt.Errorf("%w: snapshot %s", errPlannerNotFound, snapshotID)
@@ -880,46 +1085,15 @@ func (s *PlannerService) readSnapshot(plannerID, snapshotID string) (plannerSnap
 	if err := json.Unmarshal(data, &snapshot); err != nil {
 		return plannerSnapshotRecord{}, fmt.Errorf("%w: snapshot %s does not decode", errPlannerSnapshotCorrupt, snapshotID)
 	}
-	if snapshot.ID != snapshotID || snapshot.PlannerID != plannerID {
+	if snapshot.ID != snapshotID {
 		return plannerSnapshotRecord{}, fmt.Errorf("%w: snapshot %s", errPlannerNotFound, snapshotID)
 	}
 	return snapshot, nil
 }
 
-// listSnapshots loads every readable snapshot of one planner, newest first by
-// creation time left to the caller.
-func (s *PlannerService) listSnapshots(plannerID string) ([]plannerSnapshotRecord, error) {
-	entries, err := os.ReadDir(s.snapshotDir())
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("%w: read snapshot directory: %v", errPlannerUnavailable, err)
-	}
-	out := make([]plannerSnapshotRecord, 0, len(entries))
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".json") {
-			continue
-		}
-		id := strings.TrimSuffix(name, ".json")
-		if !validPlannerID(id) {
-			continue
-		}
-		snapshot, err := s.readSnapshot(plannerID, id)
-		if err != nil {
-			// A snapshot of another planner is simply not this planner's; a
-			// corrupt one is reported by reading it directly.
-			continue
-		}
-		out = append(out, snapshot)
-	}
-	return out, nil
-}
-
 // verifySnapshot holds a stored snapshot to its own hashes: the edit digest,
 // every artifact and every content blob must still hash to what was recorded.
-func (s *PlannerService) verifySnapshot(snapshot plannerSnapshotRecord) error {
+func (s *PlanSnapshots) verifySnapshot(snapshot plannerSnapshotRecord) error {
 	digest, err := plannerSnapshotDigest(snapshot.EditSnapshot)
 	if err != nil {
 		return err
@@ -1063,35 +1237,177 @@ func plannerCapDiff(diff string) string {
 	return diff[:cut] + fmt.Sprintf("\n[diff truncated at %d bytes]\n", plannerSnapshotDiffLimit)
 }
 
+// routes registers the capture's routes: a plan is frozen from the thread that
+// wrote it, read back for review, and handed to the factory.
+func (s *PlanSnapshots) routes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/agents/{id}/plan/snapshots", s.handleCreateSnapshot)
+	mux.HandleFunc("GET /api/agents/{id}/plan/snapshots/{snapshotId}", s.handleSnapshot)
+	mux.HandleFunc("POST /api/agents/{id}/plan/snapshots/{snapshotId}/handoff", s.handleHandoff)
+}
+
 // handleCreateSnapshot freezes one handoff. The request context is passed on:
 // a capture abandoned by the caller stops rather than finishing unseen.
-func (svc *PlannerService) handleCreateSnapshot(w http.ResponseWriter, r *http.Request) {
+func (s *PlanSnapshots) handleCreateSnapshot(w http.ResponseWriter, r *http.Request) {
 	var body PlannerSnapshotRequest
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	reply, err := svc.CreateSnapshot(r.Context(), r.PathValue("id"), body)
+	reply, err := s.Create(r.Context(), r.PathValue("id"), body)
 	if err != nil {
-		writePlannerError(w, err)
+		writePlanSnapshotError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, reply)
 }
 
-func (svc *PlannerService) handleSnapshot(w http.ResponseWriter, r *http.Request) {
-	view, err := svc.Snapshot(r.PathValue("id"), r.PathValue("snapshotId"))
+func (s *PlanSnapshots) handleSnapshot(w http.ResponseWriter, r *http.Request) {
+	view, err := s.Get(r.PathValue("id"), r.PathValue("snapshotId"))
 	if err != nil {
-		writePlannerError(w, err)
+		writePlanSnapshotError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, view)
 }
 
-func (svc *PlannerService) handleContext(w http.ResponseWriter, r *http.Request) {
-	view, err := svc.Context(r.PathValue("id"))
-	if err != nil {
-		writePlannerError(w, err)
+// handleHandoff creates the draft a reviewed snapshot approves. A replayed
+// request answers its item with 200, so a client can tell a retry from a
+// creation without comparing items.
+func (s *PlanSnapshots) handleHandoff(w http.ResponseWriter, r *http.Request) {
+	var body FactoryCreate
+	if !decodeJSON(w, r, &body) {
 		return
 	}
-	writeJSON(w, http.StatusOK, view)
+	replay := false
+	// A factory that can say whether it already recorded this request reports
+	// the replay; the handoff does not depend on the concrete implementation.
+	if reporter, ok := s.factoryAPI().(interface{ priorRequest(string) bool }); ok {
+		replay = reporter.priorRequest(body.RequestID)
+	}
+	item, err := s.Handoff(r.Context(), r.PathValue("id"), r.PathValue("snapshotId"), body)
+	if err != nil {
+		writePlanHandoffError(w, err)
+		return
+	}
+	status := http.StatusCreated
+	if replay {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, map[string]any{"item": item})
 }
+
+// writePlanHandoffError reports a handoff failure. One refusal is added to the
+// capture's own mapping: the files were changed against a commit the target
+// branch has moved past, which is a conflict the caller resolves by freezing
+// the thread again or by handing off the plan without files. The code is what
+// lets the sheet offer the second without parsing the words.
+func writePlanHandoffError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errPlanBaseMoved) {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": err.Error(),
+			"code":  contract.PlanBaseMoved,
+		})
+		return
+	}
+	switch {
+	case errors.Is(err, errPlannerNotFound), errors.Is(err, errPlannerInvalid),
+		errors.Is(err, errPlannerUnavailable), errors.Is(err, errPlannerSnapshotCorrupt),
+		errors.Is(err, errPlannerFileChanged), errors.Is(err, errPlannerHandoffMismatch):
+		writePlanSnapshotError(w, err)
+	default:
+		// Anything the factory's create path refuses is reported exactly as
+		// POST /api/factory/items reports it, because that is the path that ran.
+		factoryWriteError(w, err, "", 0)
+	}
+}
+
+// writePlanSnapshotError maps a capture's refusal onto the statuses a client
+// branches on: the caller's mistake (400), a thread or snapshot that does not
+// exist (404), a state the caller must resolve (409), and a bridge that cannot
+// serve the request here (500).
+func writePlanSnapshotError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errPlannerNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+	case errors.Is(err, errPlannerInvalid):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	case errors.Is(err, errPlannerFileChanged), errors.Is(err, errPlannerHandoffMismatch):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	case errors.Is(err, errPlannerUnavailable), errors.Is(err, errPlannerSnapshotCorrupt):
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	default:
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+	}
+}
+
+// The snapshot store's own refusals. A capture answers the caller's mistake
+// (invalid), a thread or snapshot it does not hold (not found), a bridge that
+// cannot read what it needs (unavailable), and a selection that does not
+// belong to the project and repository it names (handoff mismatch).
+var (
+	errPlannerInvalid         = errors.New("invalid plan request")
+	errPlannerNotFound        = errors.New("unknown planning thread")
+	errPlannerUnavailable     = errors.New("plan capture unavailable")
+	errPlannerHandoffMismatch = errors.New("snapshot does not belong to the named project and repository")
+)
+
+// The store's file and directory modes, the directory it lives in, and the
+// shape of the ids it mints. Snapshot bytes are the evidence a review is held
+// to, so they are private to the user who runs the bridge, and a record is
+// never a path a request can name.
+const (
+	// plannerDirName is the subdirectory of the state directory that holds the
+	// snapshot records and their content-addressed blobs. It keeps the name the
+	// planner gave it (plan 5, task 8): the bytes under it are the same bytes,
+	// and an old factory item still seeds from them.
+	plannerDirName = "planners"
+	// plannerIDLength is 16 random bytes in lowercase hex.
+	plannerIDLength = 32
+	// plannerFileMode and plannerDirMode keep plan state private to the user
+	// who runs the bridge.
+	plannerFileMode = 0o600
+	plannerDirMode  = 0o700
+)
+
+// plannerIDPattern is the only shape a snapshot ID may take. A caller-supplied
+// ID is checked against it before it can become a path component, so no request
+// can name a file outside the snapshot directory.
+var plannerIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// validPlannerID reports whether id is an ID this bridge could have minted.
+func validPlannerID(id string) bool {
+	return len(id) == plannerIDLength && plannerIDPattern.MatchString(id)
+}
+
+// newPlannerID mints one snapshot ID: 16 bytes from crypto/rand in lowercase
+// hex. IDs are never derived from a caller's input.
+func newPlannerID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate snapshot id: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// The snapshot's wire shapes, declared in contract/plansnapshot.go and aliased
+// here so the capture, the review and the handoff read them by their own names.
+// EditSnapshot and SelectedFile stay in contract/factory.go: the factory's
+// approval carries the same hashed selection a review shows.
+type (
+	// PlannerSnapshotArtifact is one piece of text a snapshot froze.
+	PlannerSnapshotArtifact = contract.PlannerSnapshotArtifact
+	// PlannerSnapshotRequest is the capture's request body.
+	PlannerSnapshotRequest = contract.PlannerSnapshotRequest
+	// PlannerRejection names one path a capture refused and why.
+	PlannerRejection = contract.PlannerRejection
+	// PlannerSnapshotFile is one captured file as a review reports it.
+	PlannerSnapshotFile = contract.PlannerSnapshotFile
+	// PlannerSnapshotView is a snapshot as the routes report it.
+	PlannerSnapshotView = contract.PlannerSnapshotView
+	// PlannerSnapshotReply is what a capture answers.
+	PlannerSnapshotReply = contract.PlannerSnapshotReply
+
+	// EditSnapshot is the hashed core of a captured selection.
+	EditSnapshot = contract.EditSnapshot
+	// SelectedFile is one repository-relative file a snapshot captured.
+	SelectedFile = contract.SelectedFile
+)

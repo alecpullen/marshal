@@ -30,6 +30,9 @@ issues, and so does a route the client issues that has no row.
 | GET | `/api/agents/X/gate` | gate |  |
 | POST | `/api/agents/X/merge` | mergeAgent |  |
 | GET | `/api/agents/X/patch` | patch |  |
+| POST | `/api/agents/X/plan/snapshots` | freezePlan |  |
+| GET | `/api/agents/X/plan/snapshots/X` | planSnapshot |  |
+| POST | `/api/agents/X/plan/snapshots/X/handoff` | handOffPlan |  |
 | POST | `/api/agents/X/preview/X` | preview |  |
 | GET | `/api/agents/X/review/comments` | reviewComments |  |
 | POST | `/api/agents/X/review/comments` | addReviewComment |  |
@@ -145,15 +148,6 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/pending/X/approve` | approveIntake |  |
 | POST | `/api/pending/X/deny` | denyIntake |  |
 | POST | `/api/permissions/X` | answerPermission |  |
-| POST | `/api/planners` | createPlanner |  |
-| GET | `/api/planners/X` | planner |  |
-| POST | `/api/planners/X/cancel` | cancelPlanner |  |
-| GET | `/api/planners/X/events` | plannerEvents |  |
-| POST | `/api/planners/X/prompt` | promptPlanner |  |
-| POST | `/api/planners/X/requests/X` | answerPlanner |  |
-| POST | `/api/planners/X/snapshots` | createPlannerSnapshot |  |
-| GET | `/api/planners/X/snapshots/X` | plannerSnapshot |  |
-| POST | `/api/planners/X/snapshots/X/handoff` | handoffPlannerSnapshot |  |
 | DELETE | `/api/projects` | — | dropped: the Studio adds projects and never removes one |
 | GET | `/api/projects` | projects |  |
 | POST | `/api/projects` | — | dropped: the Studio adds a project through `POST /api/projects/new` ([new-project](new-project.md)) |

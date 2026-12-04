@@ -19,6 +19,9 @@ type SpawnRequest struct {
 	// absent value stays distinguishable from an explicit false.
 	Auto   *bool  `json:"auto,omitempty"`
 	Prompt string `json:"prompt,omitempty"`
+	// Plan starts a planning thread: the agent plans Prompt and changes
+	// nothing until the person says so. It needs a prompt.
+	Plan bool `json:"plan,omitempty"`
 	// Isolated is the default isolation; nil leaves the caller's default.
 	Isolated *bool           `json:"isolated,omitempty"`
 	Branch   string          `json:"branch,omitempty"`

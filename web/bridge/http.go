@@ -23,8 +23,8 @@ import (
 )
 
 // maxBodyBytes bounds inbound request bodies. Prompt and steer text dominate;
-// the bound is also above the largest planner body, a plan and a spec at their
-// per-document limits.
+// the bound is also above the largest plan capture's body, a plan and a spec at
+// their per-document limits.
 const maxBodyBytes = 2 << 20
 
 // maxAuditTail caps how many audit records a single feed request may
@@ -164,10 +164,7 @@ func NewServer(target any, args ...any) *Server {
 		relaysByToken: make(map[string]previewRelay),
 		relaysByAgent: make(map[string]previewRelay)}
 	s.routes()
-	// The planner API owns live backend sessions, so it exists only when this
-	// server has a fleet to hold them.
 	if fleet != nil {
-		s.plannerRoutes()
 		// Marshal's own destination is host-local state: it exists when this
 		// server has the fleet's state directory to keep it in.
 		s.coordinatorSetup(fleet)
@@ -378,6 +375,18 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/agents/{id}/discard", s.agentDiscard)
 	s.mux.HandleFunc("POST /api/agents/{id}/exit", s.agentExit)
 	s.mux.HandleFunc("GET /api/agents/{id}/patch", s.agentPatch)
+	// A planning thread's plan, frozen for the factory's review
+	// (external-agents plan 5): the capture reads the thread's own worktree,
+	// and a handoff drafts through the factory service this server serves. The
+	// factory is installed after the route table is built, so the service reads
+	// it from a source when a handoff runs.
+	// A server with no fleet has no agents and no state directory to keep a
+	// snapshot in, so it keeps answering 404 for these paths.
+	if s.fleet != nil {
+		plans := newPlanSnapshots(s.fleet, s.fleet.stateDir)
+		plans.factorySource = func() FactoryAPI { return s.factory }
+		plans.routes(s.mux)
+	}
 	s.mux.HandleFunc("GET /api/sessions", s.listSessions)
 	// The index is a literal segment, so it is more specific than
 	// GET /api/sessions/{id}/… and can never shadow a session id.
@@ -554,9 +563,9 @@ func writeErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrUnknownSession):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 	case errors.As(err, &owned):
-		// The session exists but belongs to the bridge — an agent's, the
-		// control agent's, a planner's — so opening it is a conflict with
-		// its owner, not a missing session (P7 D5).
+		// The session exists but belongs to the bridge — an agent's or the
+		// control agent's — so opening it is a conflict with its owner, not a
+		// missing session (P7 D5).
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 	case errors.Is(err, ErrGone):
 		writeJSON(w, http.StatusGone, map[string]string{"error": err.Error()})
@@ -792,6 +801,20 @@ func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// A planning thread is a start with plan: it asks for a plan and changes
+	// nothing until the person says so (external-agents plan 5). Its refusals
+	// are answered before any default is merged in, so an explicit mode is the
+	// person's own and never the project's.
+	if body.Plan {
+		if strings.TrimSpace(body.Prompt) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "A plan needs something to plan."})
+			return
+		}
+		if body.Mode != "" && !strings.EqualFold(strings.TrimSpace(body.Mode), "ask") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "A planning thread starts in Ask."})
+			return
+		}
+	}
 	// A request that leaves a field out takes the project's default.
 	defaults := s.fleet.ws.ProjectSettingsFor(body.Project)
 	isolated := defaults.Isolated != nil && *defaults.Isolated
@@ -803,6 +826,15 @@ func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Auto == nil {
 		body.Auto = defaults.Auto
+	}
+	if body.Plan {
+		// A plan starts in Ask with Auto off whatever the project's defaults
+		// are, and in its own worktree when the project can have one. The
+		// request settles isolation only when it names one.
+		body.Mode, body.Auto = "ask", boolPtr(false)
+		if body.Isolated == nil {
+			isolated = isolationSupport(body.Project) == "available"
+		}
 	}
 	if len(body.Routing) == 0 || string(body.Routing) == "null" {
 		body.Routing = defaults.Routing
@@ -831,7 +863,7 @@ func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {
 	// ID takes the path every caller had before it.
 	id, deliver, err := s.fleet.SpawnClaimed(r.Context(), body.Project, SpawnOptions{
 		Name: body.Name, Mode: body.Mode, Auto: body.Auto, Isolated: isolated, Branch: body.Branch, BaseRef: body.BaseRef,
-		Routing: body.Routing, Workspace: body.Workspace, Prompt: body.Prompt,
+		Routing: body.Routing, Workspace: body.Workspace, Prompt: body.Prompt, Planning: body.Plan,
 		Agent: body.Agent, AgentTitle: agentTitle,
 	}, body.RequestID)
 	if id == "" {
@@ -839,9 +871,15 @@ func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if deliver && body.Prompt != "" {
+		// The agent is titled by what the person typed; a planning thread is
+		// asked for a plan.
+		first := body.Prompt
+		if body.Plan {
+			first = planningPrompt(body.Prompt)
+		}
 		if rt, e := s.fleet.RuntimeForSession(id); e == nil {
 			go func() {
-				if e := rt.reg.Prompt(context.Background(), rt.sessionID, body.Prompt); e != nil {
+				if e := rt.reg.Prompt(context.Background(), rt.sessionID, first); e != nil {
 					slog.Default().Warn("webbridge: first prompt failed", "agent", id, "err", e)
 				}
 			}()

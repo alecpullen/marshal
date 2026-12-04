@@ -407,6 +407,87 @@ void main() {
     expect(sent.single['prompt'], contains('Plan how'));
   });
 
+  testWidgets('plan first opens its thread', (tester) async {
+    final fixture = await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/marshal')],
+          agents: [
+            agent(
+              id: 'a-1',
+              project: '/home/u/marshal',
+              name: 'The first thread',
+              status: AgentState.agentRunning,
+            ),
+            agent(
+              id: 'a-2',
+              project: '/home/u/marshal',
+              name: 'Plan the login redirect',
+              planning: true,
+            ),
+          ],
+        ),
+      ], now: now),
+    );
+    final bridge = fixture!.bridges['local']!;
+    await tester.runAsync(() => fixture.refresh());
+    bridge
+      ..reply('GET', '/api/prompts/recent', const FakeReply(200, body: '{}'))
+      ..reply('GET', '/api/recipes', const FakeReply(200, body: '[]'))
+      ..reply(
+        'POST',
+        '/api/agents',
+        const FakeReply(200, body: '{"agentId":"a-2"}'),
+      );
+
+    final inboxModel = inbox.InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+    );
+    addTearDown(inboxModel.dispose);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          store: fixture.store,
+          inbox: inboxModel,
+          threadStore: (thread) => StackStore.seeded(_snapshot(thread.id)),
+          newWorkFor: (host, root) => NewWorkModel.forProject(
+            project('/home/u/marshal'),
+            fixture.clientFor('local'),
+            host: 'local',
+          ),
+          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
+        ),
+      ),
+    );
+    await settleIo(tester);
+
+    // The explicit kind, chosen under Options: "Plan first" starts a planning
+    // thread with what was typed, and opens it the way a spawned agent's does.
+    await openComposer(tester, 'Plan the login redirect');
+    await tester.tap(find.text('Options'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('Plan first'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('Send'));
+    await settleIo(tester);
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final sent = spawns(bridge);
+    expect(sent, hasLength(1));
+    expect(sent.single['plan'], isTrue);
+    expect(sent.single['prompt'], 'Plan the login redirect');
+    expect(sent.single.containsKey('mode'), isFalse);
+
+    // The composer closed onto the thread it started, not the one it opened
+    // from.
+    expect(find.text('Start a new agent'), findsNothing);
+    expect(find.text('Step in the new thread'), findsOneWidget);
+    expect(find.text('Step in the first thread'), findsNothing);
+  });
+
   testWidgets('start posts the request and opens the thread', (tester) async {
     final fixture = await tester.runAsync(
       () => ModelFixture.start([

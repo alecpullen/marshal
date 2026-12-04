@@ -14,6 +14,7 @@ void main() {
     String headline = 'Removing the fixtures nobody reads',
     String title = 'Clean up the fixtures',
     String? agent,
+    bool planning = false,
   }) => model.ThreadRef(
     host: 'local',
     id: 'a-1',
@@ -23,6 +24,7 @@ void main() {
     status: status,
     headline: headline,
     agent: agent,
+    planning: planning,
     lastActive: DateTime.utc(2026, 11, 17, 4, 10),
   );
 
@@ -139,5 +141,49 @@ void main() {
           'the title needs ${drawn.getMaxIntrinsicWidth(double.infinity)} '
           'but was given ${drawn.size.width}',
     );
+  });
+
+  testWidgets('a narrow planning thread hands off only when nothing stands in '
+      'the way', (tester) async {
+    // Below Layout.narrow the control is a menu item, and the kit's menu has
+    // no disabled state: while a reason stands the item says it and does
+    // nothing, exactly as the wide button's null onTap does (external agents
+    // plan 5, task 7 step 1).
+    var opened = 0;
+    Future<void> pump({String? why}) async {
+      tester.view.physicalSize = const Size(390, 200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: ThreadHeader(
+            thread: thread(planning: true),
+            handToFactoryWhy: why,
+            onHandToFactory: () => opened++,
+          ),
+        ),
+      );
+    }
+
+    await pump(why: 'The agent is still writing');
+    await tester.tap(find.byTooltip('More actions'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('The agent is still writing'), findsOneWidget);
+    await tester.tap(find.text('Hand to the factory'));
+    await tester.pump();
+    await tester.pump();
+    expect(opened, 0, reason: 'a reason stood, so the item did nothing');
+
+    // Nothing stands: the same item opens the handoff.
+    await pump();
+    await tester.tap(find.byTooltip('More actions'));
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.text('Hand to the factory'));
+    await tester.pump();
+    await tester.pump();
+    expect(opened, 1);
   });
 }

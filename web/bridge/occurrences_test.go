@@ -223,7 +223,11 @@ func TestOccurrenceDeliveryIsDeliveredOnceAcrossARestart(t *testing.T) {
 	first.subscribe(rc.srv.URL)
 	first.askPending("s-1", "Ship the recovery fix")
 	occ := first.firstOccurrence()
-	waitFor(t, 5*time.Second, "the delivery", func() bool { return rc.hits.Load() == 1 })
+	waitFor(t, 5*time.Second, "the delivery", func() bool {
+		// The body is what the check needs, so wait for the recorded one: a
+		// hit is counted before the receiver has read and kept the request.
+		return len(rc.taken()) == 1
+	})
 	waitFor(t, 5*time.Second, "the receipt", func() bool {
 		held, _ := first.record("s-1")
 		target, ok := occurrenceTargetOf(held, contract.NotifyChannelWebhook, "w1")
@@ -487,7 +491,9 @@ func TestOccurrenceOnAnEnrolledHost(t *testing.T) {
 	if occ.Source != contract.CoordinatorSourceRemote {
 		t.Errorf("source = %q, want a remote source labelled as such", occ.Source)
 	}
-	waitFor(t, 5*time.Second, "the delivery", func() bool { return rc.hits.Load() == 1 })
+	waitFor(t, 5*time.Second, "the delivery", func() bool {
+		return len(rc.taken()) == 1
+	})
 	if got := rc.taken()[0].body.Host; got != "box" {
 		t.Errorf("notification host = %q, want the owning host", got)
 	}

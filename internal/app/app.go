@@ -25,6 +25,7 @@ import (
 	"marshal/internal/contextpack"
 	"marshal/internal/credentials"
 	"marshal/internal/db"
+	"marshal/internal/extagent"
 	"marshal/internal/filetrack"
 	"marshal/internal/hooks"
 	"marshal/internal/imagepayload"
@@ -158,6 +159,13 @@ type options struct {
 	// only by WithCoordinatorRole, so the TUI and every project session are
 	// unaffected.
 	coordinatorRole bool
+	// externalAgent is the external agent the new session's turns run on
+	// (WithExternalAgent); "" is Marshal's own. It binds a new session only:
+	// a resumed session keeps the agent its binding names.
+	externalAgent string
+	// externalDial starts an external agent's process. Nil is
+	// extagent.StartProcess; tests supply a scripted agent over a pipe.
+	externalDial extagent.Dial
 }
 
 type Option func(*options)

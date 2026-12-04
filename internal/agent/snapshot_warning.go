@@ -659,6 +659,15 @@ func (r *Runner) snapshotCaptureTimeout() time.Duration {
 	return snapshotCaptureDeadline
 }
 
+// CaptureTurnStart captures the workspace as a turn begins, as Run does at the
+// top of every turn. It is exported for a turn that runs elsewhere — an
+// external agent's — so that turn gets the same baseline rollback point and the
+// same visible warning when the capture is skipped or fails. It never returns
+// an error and never blocks on permissions; a nil Runner captures nothing.
+func (r *Runner) CaptureTurnStart(ctx context.Context) {
+	r.snapshotCapture(ctx, SnapshotPhaseTurnStart, nil)
+}
+
 func (r *Runner) snapshotCapture(ctx context.Context, phase SnapshotPhase, files []string) {
 	if r == nil || r.Snapshotter == nil {
 		return

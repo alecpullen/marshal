@@ -237,6 +237,7 @@ const settingsSections = [
   'notifications',
   'access',
   'general',
+  'factory',
 ];
 
 /// The section names [kind] accepts, or null for a place with no sections.

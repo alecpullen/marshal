@@ -31,6 +31,31 @@ func (g *gitRunner) Push(dir, branch string, cred Credential) (string, error) {
 	return string(out), nil
 }
 
+// PushLease sends the session's HEAD to a branch on origin, rewriting the
+// branch only while the remote still holds the exact commit the caller expects.
+//
+// It is the one forcing push the factory makes. The lease is what keeps a
+// rewrite safe: a remote that moved since the item published — someone else's
+// push, a merge, a hand edit — no longer matches the expected commit, and git
+// refuses the update instead of overwriting work the factory never saw. A
+// restack is the only caller: the item's own commits are replayed onto a new
+// base, so the published head must move, and it may only move from the head
+// this item published (spec §4.3).
+func (g *gitRunner) PushLease(dir, branch, expected string, cred Credential) (string, error) {
+	if strings.TrimSpace(branch) == "" {
+		return "", fmt.Errorf("bridge: push requires a branch name")
+	}
+	if strings.TrimSpace(expected) == "" {
+		return "", fmt.Errorf("bridge: a lease requires the expected remote commit")
+	}
+	lease := "--force-with-lease=refs/heads/" + branch + ":" + expected
+	out, err := g.run(dir, cred, "push", lease, "origin", "HEAD:refs/heads/"+branch)
+	if err != nil {
+		return string(out), fmt.Errorf("push %s: %w", branch, err)
+	}
+	return string(out), nil
+}
+
 // extractPRURL pulls a pull-request URL out of push output, or returns
 // "" when the forge printed none.
 //

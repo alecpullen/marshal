@@ -3,6 +3,8 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
+import 'package:marshal_app/src/model/queue_model.dart';
+import 'package:marshal_app/src/model/thread_ref.dart' show ThreadStatus;
 import 'package:marshal_app/src/model/work_item_model.dart';
 
 import 'support.dart';
@@ -155,5 +157,157 @@ void main() {
     expect(fallback.selectedOrder?.item.id, 'item-ask');
     expect(fallback.selectedOrder?.summaryLabel, 'Ship with warning?');
     expect(fallback.selectedNode?.id, 'review');
+  });
+
+  group('the queue', () {
+    /// One item with the queue's edges on it: needs and not-alongside travel
+    /// as the item carries them.
+    FactoryItem queued(
+      String id, {
+      String title = '',
+      String state = 'queued',
+      List<String> needs = const [],
+      List<String> notAlongside = const [],
+    }) {
+      final json = factoryItem(
+        id: id,
+        title: title.isEmpty ? 'The work of $id' : title,
+        state: state,
+      ).toJson();
+      if (needs.isNotEmpty) json['needs'] = needs;
+      if (notAlongside.isNotEmpty) json['notAlongside'] = notAlongside;
+      return FactoryItem.fromJson(json);
+    }
+
+    QueueRow row(
+      FactoryItem item, {
+      String? rank,
+      bool lane = false,
+      String? waiting,
+      List<String> on = const [],
+    }) {
+      final entry = <String, Object?>{
+        'itemId': item.id,
+        'rank': rank,
+        'lane': lane,
+        'waiting': waiting,
+        'on': on,
+      };
+      return QueueRow(
+        entry: FactoryQueueEntry.fromJson(entry),
+        item: item,
+        on: on,
+      );
+    }
+
+    FloorModel project(List<QueueRow> rows, {int lanes = 2, int held = 0}) =>
+        buildFloorModel(
+          items: [
+            for (final entry in rows)
+              if (entry.item != null) (host: 'local', item: entry.item!),
+          ],
+          independentAgents: const [],
+          hosts: [_host('local')],
+          needsYouCount: 0,
+          readyPullCount: 0,
+          queueRows: rows,
+          lanes: lanes,
+          held: held,
+          queueHost: 'local',
+        );
+
+    test('lanes fill the rack, and the ones nothing holds are empty', () {
+      final held = queued('item-1', title: 'Held order');
+      final model = project(
+        [
+          row(held, rank: 'a0', lane: true),
+          row(queued('item-2'), rank: 'a1', waiting: 'lane'),
+        ],
+        lanes: 3,
+        held: 1,
+      );
+
+      expect(model.lanes, hasLength(3));
+      expect(model.lanes.first.filled, isTrue);
+      expect(model.lanes.first.title, 'Held order');
+      expect(model.lanes.first.status, ThreadStatus.running);
+      expect(
+        [for (final lane in model.lanes.skip(1)) lane.filled],
+        [false, false],
+      );
+      expect(model.held, 1);
+      expect(model.queueHost, 'local');
+    });
+
+    test('each waiting order says why, in words', () {
+      final needed = queued('item-1', title: 'Prioritize intake queue labels');
+      final model = project([
+        row(needed, rank: 'a0', lane: true),
+        row(queued('item-2'), rank: 'a1', waiting: 'lane'),
+        row(queued('item-3'), rank: 'a2', waiting: 'need', on: [needed.id]),
+        row(
+          queued('item-4'),
+          rank: 'a3',
+          waiting: 'not_alongside',
+          on: [needed.id],
+        ),
+        row(queued('item-5'), rank: 'a4', waiting: 'ci'),
+        row(queued('item-6'), rank: 'a5', waiting: 'person'),
+      ]);
+
+      expect([for (final order in model.queue) order.rank], [1, 2, 3, 4, 5]);
+      expect(
+        [for (final order in model.queue) order.reason],
+        [
+          'Waiting for a lane',
+          'Waiting for Prioritize intake queue labels',
+          'Not alongside Prioritize intake queue labels',
+          'Waiting for CI',
+          'Waiting for you',
+        ],
+      );
+    });
+
+    test('the queue draws needs between orders, layered by what they need', () {
+      final base = queued('item-1', title: 'Base order', state: 'ready');
+      final stacked = queued('item-2', needs: ['item-1']);
+      final apart = queued('item-3', notAlongside: ['item-1']);
+      final model = project([
+        row(base, rank: 'a0', lane: true),
+        row(stacked, rank: 'a1', waiting: 'need', on: ['item-1']),
+        row(apart, rank: 'a2', waiting: 'not_alongside', on: ['item-1']),
+      ], held: 1);
+
+      expect(model.queueNodes.map((node) => node.itemID), [
+        'item-1',
+        'item-2',
+        'item-3',
+      ]);
+      // What an order needs is drawn before it, so the conduit runs forward.
+      final base1 = model.queueNodes.firstWhere((n) => n.itemID == 'item-1');
+      final stack = model.queueNodes.firstWhere((n) => n.itemID == 'item-2');
+      expect(stack.layer, base1.layer + 1);
+
+      final need = model.queueEdges.singleWhere((e) => !e.notAlongside);
+      expect((need.from, need.to), ('item-1', 'item-2'));
+      final alongside = model.queueEdges.singleWhere((e) => e.notAlongside);
+      expect({alongside.from, alongside.to}, {'item-1', 'item-3'});
+    });
+
+    test('a queue that was never read has no lanes and nothing waiting', () {
+      final model = buildFloorModel(
+        items: const [],
+        independentAgents: const [],
+        hosts: [_host('local')],
+        needsYouCount: 0,
+        readyPullCount: 0,
+      );
+
+      expect(model.lanes, isEmpty);
+      expect(model.queue, isEmpty);
+      expect(model.queueNodes, isEmpty);
+      expect(model.queueEdges, isEmpty);
+      expect(model.queueHost, isNull);
+    });
   });
 }

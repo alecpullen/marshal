@@ -30,7 +30,9 @@ void main() {
     candidates: candidates,
     onSave: onSave ?? (edges) async => null,
     state: state,
-    stateDetail: state == StateKind.error ? 'The edges could not be read.' : null,
+    stateDetail: state == StateKind.error
+        ? 'The edges could not be read.'
+        : null,
     staleAge: state == StateKind.stale ? '2m' : null,
     onRetry: () {},
   );
@@ -68,7 +70,10 @@ void main() {
   testWidgets('needs can be set before the work starts', (tester) async {
     await pumpKit(tester, sheet(), height: 900);
 
-    expect(needsChoices(tester).every((choice) => choice.onTap != null), isTrue);
+    expect(
+      needsChoices(tester).every((choice) => choice.onTap != null),
+      isTrue,
+    );
     expect(find.text(EdgesSheet.needsLockedReason), findsNothing);
   });
 

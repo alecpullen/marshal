@@ -218,19 +218,23 @@ void main() {
 
     test('lanes fill the rack, and the ones nothing holds are empty', () {
       final held = queued('item-1', title: 'Held order');
-      final model = project([
-        row(held, rank: 'a0', lane: true),
-        row(queued('item-2'), rank: 'a1', waiting: 'lane'),
-      ], lanes: 3, held: 1);
+      final model = project(
+        [
+          row(held, rank: 'a0', lane: true),
+          row(queued('item-2'), rank: 'a1', waiting: 'lane'),
+        ],
+        lanes: 3,
+        held: 1,
+      );
 
       expect(model.lanes, hasLength(3));
       expect(model.lanes.first.filled, isTrue);
       expect(model.lanes.first.title, 'Held order');
       expect(model.lanes.first.status, ThreadStatus.running);
-      expect([for (final lane in model.lanes.skip(1)) lane.filled], [
-        false,
-        false,
-      ]);
+      expect(
+        [for (final lane in model.lanes.skip(1)) lane.filled],
+        [false, false],
+      );
       expect(model.held, 1);
       expect(model.queueHost, 'local');
     });
@@ -252,13 +256,16 @@ void main() {
       ]);
 
       expect([for (final order in model.queue) order.rank], [1, 2, 3, 4, 5]);
-      expect([for (final order in model.queue) order.reason], [
-        'Waiting for a lane',
-        'Waiting for Prioritize intake queue labels',
-        'Not alongside Prioritize intake queue labels',
-        'Waiting for CI',
-        'Waiting for you',
-      ]);
+      expect(
+        [for (final order in model.queue) order.reason],
+        [
+          'Waiting for a lane',
+          'Waiting for Prioritize intake queue labels',
+          'Not alongside Prioritize intake queue labels',
+          'Waiting for CI',
+          'Waiting for you',
+        ],
+      );
     });
 
     test('the queue draws needs between orders, layered by what they need', () {

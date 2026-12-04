@@ -510,7 +510,11 @@ void main() {
         state: 'stacked',
         needs: [
           WorkItemNeed(id: 'item-2', title: 'The base', state: NeedState.ready),
-          WorkItemNeed(id: 'item-3', title: 'The other', state: NeedState.ready),
+          WorkItemNeed(
+            id: 'item-3',
+            title: 'The other',
+            state: NeedState.ready,
+          ),
         ],
       ).line,
       'Based on The base and The other',

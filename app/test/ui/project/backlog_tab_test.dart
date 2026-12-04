@@ -77,8 +77,7 @@ Map<String, Object?> draft() => {
 /// records what it was asked: an in-memory bridge, so a widget test needs no
 /// socket.
 class _Backlog implements Transport {
-  _Backlog({List<Map<String, Object?>>? entries})
-    : entries = [...?entries];
+  _Backlog({List<Map<String, Object?>>? entries}) : entries = [...?entries];
 
   /// The list the bridge holds, in its order.
   final List<Map<String, Object?>> entries;
@@ -159,11 +158,7 @@ Future<void> _pump(
 }) async {
   await pumpKit(
     tester,
-    BacklogTab(
-      backlog: model,
-      now: _now,
-      onOpenDraft: onOpenDraft,
-    ),
+    BacklogTab(backlog: model, now: _now, onOpenDraft: onOpenDraft),
     width: 900,
     height: 1400,
   );
@@ -254,7 +249,10 @@ void main() {
 
     // The bridge was asked to add it, and the answer is the last row.
     expect(bridge.calls, contains('POST /api/factory/backlog'));
-    expect((bridge.bodies.last! as BacklogEntryCreate).title, 'Ship the intake');
+    expect(
+      (bridge.bodies.last! as BacklogEntryCreate).title,
+      'Ship the intake',
+    );
     expect(_rows(tester), [
       'Tidy the docs',
       'Add a lint rule',
@@ -287,11 +285,7 @@ void main() {
   testWidgets('a started entry opens its draft', (tester) async {
     final bridge = _Backlog(
       entries: [
-        entry(
-          id: 'entry-1',
-          state: 'started',
-          started: {'draftId': 'draft-1'},
-        ),
+        entry(id: 'entry-1', state: 'started', started: {'draftId': 'draft-1'}),
       ],
     );
     final model = _model(bridge);
@@ -350,10 +344,7 @@ void main() {
     final body = bridge.bodies.last! as BacklogEntryCreate;
     expect(body.title, 'Name the finding in the row');
     expect(body.notes, contains('checks_tab.dart'));
-    expect(
-      [for (final link in body.links!) link.kind],
-      ['finding', 'item'],
-    );
+    expect([for (final link in body.links!) link.kind], ['finding', 'item']);
     // The finding's link names the item, the round the review came from and
     // the finding's index in it (spec §6.1).
     expect(
@@ -371,7 +362,12 @@ void main() {
     final bridge = _Backlog(
       entries: [
         entry(id: 'entry-1', title: 'Tidy the docs'),
-        entry(id: 'entry-2', title: 'Ship the intake', state: 'done', version: 2),
+        entry(
+          id: 'entry-2',
+          title: 'Ship the intake',
+          state: 'done',
+          version: 2,
+        ),
         entry(
           id: 'entry-3',
           title: 'Drop the old panel',

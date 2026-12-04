@@ -707,8 +707,7 @@ class WorkItemStack {
 /// succeeded (web/bridge/factory_queue.go's `factoryNeedStateOf`).
 NeedState needStateOf(FactoryItem? need, {bool merged = false}) {
   if (need == null) return merged ? NeedState.merged : NeedState.waiting;
-  if (merged ||
-      (need.pRs.isNotEmpty && need.pRs.last.state == 'merged')) {
+  if (merged || (need.pRs.isNotEmpty && need.pRs.last.state == 'merged')) {
     return NeedState.merged;
   }
   return switch (need.state) {
@@ -840,8 +839,7 @@ class WorkItemView {
       merge: mergeTargetOf(item),
       decisionNeedID: item.decision?.needID ?? '',
       needs: [
-        for (final id in item.needs ?? const <String>[])
-          _needOf(id, byID[id]),
+        for (final id in item.needs ?? const <String>[]) _needOf(id, byID[id]),
       ],
       neededBy: [
         for (final other in items)
@@ -883,9 +881,7 @@ class WorkItemView {
     bool merged = false,
   }) => WorkItemNeed(
     id: id,
-    title: need == null || need.title.trim().isEmpty
-        ? id
-        : need.title.trim(),
+    title: need == null || need.title.trim().isEmpty ? id : need.title.trim(),
     state: needStateOf(need, merged: merged),
     branch: need?.branch ?? '',
   );

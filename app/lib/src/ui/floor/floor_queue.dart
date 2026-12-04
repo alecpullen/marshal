@@ -142,9 +142,7 @@ class FloorQueue extends StatelessWidget {
         else ...[
           Row(
             children: [
-              Expanded(
-                child: Label('Waiting', count: waiting.length),
-              ),
+              Expanded(child: Label('Waiting', count: waiting.length)),
               if (onMove != null && waiting.length > 1)
                 Flexible(
                   child: Text(

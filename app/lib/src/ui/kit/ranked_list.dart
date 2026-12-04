@@ -145,10 +145,7 @@ class RankedList extends StatelessWidget {
               ],
             ),
           ),
-          if (movable) ...[
-            const SizedBox(width: Space.s8),
-            _arrows(index),
-          ],
+          if (movable) ...[const SizedBox(width: Space.s8), _arrows(index)],
         ],
       ),
     );
@@ -156,10 +153,8 @@ class RankedList extends StatelessWidget {
     return Press(
       onTap: item.onTap,
       ringInside: true,
-      builder: (context, state) => Container(
-        color: state.hovered ? e.hover : null,
-        child: content,
-      ),
+      builder: (context, state) =>
+          Container(color: state.hovered ? e.hover : null, child: content),
     );
   }
 

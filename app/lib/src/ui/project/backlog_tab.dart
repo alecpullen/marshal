@@ -713,6 +713,5 @@ class _EntrySheetState extends State<_EntrySheet> {
 
   /// When an entry was added, for the sheet's one line. A time this build
   /// cannot read is the moment the sheet opened rather than an epoch.
-  DateTime _addedAt(String createdAt) =>
-      DateTime.tryParse(createdAt) ?? _now;
+  DateTime _addedAt(String createdAt) => DateTime.tryParse(createdAt) ?? _now;
 }

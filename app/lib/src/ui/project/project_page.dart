@@ -126,7 +126,13 @@ class ProjectPage extends StatefulWidget {
 }
 
 class _ProjectPageState extends State<ProjectPage> {
-  static const _labels = ['Work', 'Backlog', 'Automations', 'Defaults', 'Health'];
+  static const _labels = [
+    'Work',
+    'Backlog',
+    'Automations',
+    'Defaults',
+    'Health',
+  ];
 
   /// What the line under the tab bar says about the section shown: one
   /// short line per label, in the design's own words (§8).

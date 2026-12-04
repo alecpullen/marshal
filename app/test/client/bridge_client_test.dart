@@ -1055,23 +1055,25 @@ void main() {
 
 /// One backlog entry as the bridge answers it: every field a screen reads, so
 /// the decoder is exercised rather than a stub of it.
-Map<String, dynamic> _backlogJson({required String id, String state = 'open'}) =>
-    {
-      'id': id,
-      'projectRoot': '/home/u/alpha',
-      'title': 'Tidy the docs',
-      'notes': 'The readme first.',
-      'tags': ['docs'],
-      'links': [
-        {'kind': 'url', 'ref': 'https://example.test/docs', 'title': 'Docs'},
-      ],
-      'rank': 'a0',
-      'state': state,
-      'source': {'kind': 'person'},
-      'version': 1,
-      'createdAt': '2026-11-17T04:00:00Z',
-      'updatedAt': '2026-11-17T04:00:00Z',
-    };
+Map<String, dynamic> _backlogJson({
+  required String id,
+  String state = 'open',
+}) => {
+  'id': id,
+  'projectRoot': '/home/u/alpha',
+  'title': 'Tidy the docs',
+  'notes': 'The readme first.',
+  'tags': ['docs'],
+  'links': [
+    {'kind': 'url', 'ref': 'https://example.test/docs', 'title': 'Docs'},
+  ],
+  'rank': 'a0',
+  'state': state,
+  'source': {'kind': 'person'},
+  'version': 1,
+  'createdAt': '2026-11-17T04:00:00Z',
+  'updatedAt': '2026-11-17T04:00:00Z',
+};
 
 /// One working draft as a start answers it.
 Map<String, dynamic> _draftJson() => {

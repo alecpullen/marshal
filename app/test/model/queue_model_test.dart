@@ -62,7 +62,10 @@ void main() {
       FixtureHost(
         name: 'local',
         projects: [project('/home/u/alpha')],
-        factoryItems: [item(id: 'item-1'), item(id: 'item-2')],
+        factoryItems: [
+          item(id: 'item-1'),
+          item(id: 'item-2'),
+        ],
       ),
     ]);
     final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
@@ -71,13 +74,10 @@ void main() {
     fixture.serve(
       'local',
       '/api/factory/queue',
-      queueStatus(
-        [
-          entry('item-1', rank: 'a0', lane: true),
-          entry('item-2', rank: 'a1', waiting: 'need', on: ['item-1']),
-        ],
-        held: 1,
-      ),
+      queueStatus([
+        entry('item-1', rank: 'a0', lane: true),
+        entry('item-2', rank: 'a1', waiting: 'need', on: ['item-1']),
+      ], held: 1),
     );
     final queue = QueueModel(
       fixture.registry,
@@ -106,7 +106,10 @@ void main() {
       FixtureHost(
         name: 'local',
         projects: [project('/home/u/alpha')],
-        factoryItems: [item(id: 'item-1'), item(id: 'item-2')],
+        factoryItems: [
+          item(id: 'item-1'),
+          item(id: 'item-2'),
+        ],
       ),
     ]);
     final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
@@ -161,7 +164,10 @@ void main() {
       FixtureHost(
         name: 'local',
         projects: [project('/home/u/alpha')],
-        factoryItems: [item(id: 'item-1'), item(id: 'item-2')],
+        factoryItems: [
+          item(id: 'item-1'),
+          item(id: 'item-2'),
+        ],
       ),
     ]);
     final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
@@ -181,20 +187,11 @@ void main() {
     );
     addTearDown(queue.dispose);
 
-    await queue.setEdges(
-      'item-2',
-      needs: ['item-1'],
-      notAlongside: ['item-3'],
-    );
+    await queue.setEdges('item-2', needs: ['item-1'], notAlongside: ['item-3']);
 
-    final body =
-        jsonDecode(
-              fixture
-                  .requests('local')
-                  .firstWhere((r) => r.method == 'POST')
-                  .body,
-            )
-            as Map<String, dynamic>;
+    final body = jsonDecode(
+      fixture.requests('local').firstWhere((r) => r.method == 'POST').body,
+    ) as Map<String, dynamic>;
     expect(body['kind'], 'set_edges');
     expect(body['queue'], {
       'needs': ['item-1'],
@@ -251,7 +248,8 @@ void main() {
       '/api/factory/items/item-2/commands',
     ]);
     final bodies = [
-      for (final request in sends) jsonDecode(request.body) as Map<String, dynamic>,
+      for (final request in sends)
+        jsonDecode(request.body) as Map<String, dynamic>,
     ];
     expect(bodies.map((body) => body['kind']), ['approve', 'approve']);
     // One request id per item, and it is the action's and the item's, so the
@@ -259,10 +257,10 @@ void main() {
     final action = queue.action!;
     expect(bodies.first['requestId'], '$action:item-1');
     expect(bodies.last['requestId'], '$action:item-2');
-    expect([for (final step in queue.steps) step.state], [
-      ProgrammeStepState.approved,
-      ProgrammeStepState.approved,
-    ]);
+    expect(
+      [for (final step in queue.steps) step.state],
+      [ProgrammeStepState.approved, ProgrammeStepState.approved],
+    );
   });
 
   test('approve together resumes after a refusal', () async {
@@ -316,11 +314,14 @@ void main() {
     expect(first.first.state, ProgrammeStepState.approved);
     expect(first.last.state, ProgrammeStepState.refused);
     expect(first.last.failure, contains('item-2 moved'));
-    expect([for (final step in queue.steps) step.state], [
-      ProgrammeStepState.approved,
-      ProgrammeStepState.refused,
-      ProgrammeStepState.waiting,
-    ]);
+    expect(
+      [for (final step in queue.steps) step.state],
+      [
+        ProgrammeStepState.approved,
+        ProgrammeStepState.refused,
+        ProgrammeStepState.waiting,
+      ],
+    );
 
     // Running the same programme again replays the approval it made and
     // continues: item-1's command is sent again verbatim, which is what the
@@ -331,11 +332,7 @@ void main() {
       'item-3',
     ]).toList();
 
-    expect(second.map((step) => step.itemID), [
-      'item-1',
-      'item-2',
-      'item-3',
-    ]);
+    expect(second.map((step) => step.itemID), ['item-1', 'item-2', 'item-3']);
     expect(
       second.map((step) => step.state),
       everyElement(ProgrammeStepState.approved),
@@ -362,10 +359,7 @@ void main() {
 
   test('a bridge with no queue route is unavailable, not an error', () async {
     final fixture = await ModelFixture.start([
-      FixtureHost(
-        name: 'local',
-        projects: [project('/home/u/alpha')],
-      ),
+      FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),
     ]);
     final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
     addTearDown(factory.dispose);

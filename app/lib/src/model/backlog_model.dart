@@ -403,7 +403,10 @@ class BacklogModel extends ChangeNotifier {
     final at = _entries.indexWhere((each) => each.id == entry.id);
     final next = at < 0
         ? [..._entries, entry]
-        : [for (var i = 0; i < _entries.length; i++) i == at ? entry : _entries[i]];
+        : [
+            for (var i = 0; i < _entries.length; i++)
+              i == at ? entry : _entries[i],
+          ];
     _entries = List.unmodifiable(next);
     _loaded = true;
   }

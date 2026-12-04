@@ -43,11 +43,7 @@ QueueRow row(
     'waiting': waiting,
     'on': on,
   };
-  return QueueRow(
-    entry: FactoryQueueEntry.fromJson(entry),
-    item: item,
-    on: on,
-  );
+  return QueueRow(entry: FactoryQueueEntry.fromJson(entry), item: item, on: on);
 }
 
 void main() {
@@ -80,15 +76,18 @@ void main() {
     queueHost: 'studio-box',
   );
 
-  Widget screen(FloorModel model, {VoidCallback? onRetryQueue, void Function(String, {String? before, String? after})? onMove}) =>
-      FloorScreen(
-        model: model,
-        now: now,
-        showQueue: true,
-        onSelectOrder: (_, _) {},
-        onRetryQueue: onRetryQueue,
-        onMoveQueueRow: onMove,
-      );
+  Widget screen(
+    FloorModel model, {
+    VoidCallback? onRetryQueue,
+    void Function(String, {String? before, String? after})? onMove,
+  }) => FloorScreen(
+    model: model,
+    now: now,
+    showQueue: true,
+    onSelectOrder: (_, _) {},
+    onRetryQueue: onRetryQueue,
+    onMoveQueueRow: onMove,
+  );
 
   testWidgets('lanes fill the rack', (tester) async {
     final model = floor(
@@ -220,10 +219,7 @@ void main() {
     expect(need.from, needed.id);
     expect(need.status, Status.ready);
     final alongside = canvas.edges.singleWhere((e) => e.status == Status.idle);
-    expect(
-      {alongside.from, alongside.to},
-      {needed.id, apart.id},
-    );
+    expect({alongside.from, alongside.to}, {needed.id, apart.id});
   });
 
   testWidgets('a host without the queue says so', (tester) async {

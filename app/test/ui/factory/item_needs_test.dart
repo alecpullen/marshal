@@ -20,8 +20,11 @@ void main() {
   /// A work item that builds on two others, with a fixed base, and one item
   /// that needs it back.
   FactoryItem stacked() => FactoryItem.fromJson({
-    ...factoryItem(id: 'item-1', title: 'The dependent', state: 'queued')
-        .toJson(),
+    ...factoryItem(
+      id: 'item-1',
+      title: 'The dependent',
+      state: 'queued',
+    ).toJson(),
     'needs': ['item-2', 'item-3'],
     'stack': {
       'baseBranch': 'factory/item-2',
@@ -104,7 +107,8 @@ void main() {
     expect(
       [for (final row in buildsOnRows(tester)) row.onTap],
       [null, null],
-      reason: 'no host to open an item with, so no control that would do '
+      reason:
+          'no host to open an item with, so no control that would do '
           'nothing',
     );
   });
@@ -118,11 +122,7 @@ void main() {
       stacked(),
       items: repo(),
       pulls: [
-        pullView(
-          number: 412,
-          factoryItem: 'item-1',
-          base: 'factory/item-2',
-        ),
+        pullView(number: 412, factoryItem: 'item-1', base: 'factory/item-2'),
       ],
       onOpenItem: opened.add,
     );
@@ -169,7 +169,10 @@ void main() {
     await pump(
       tester,
       item,
-      items: [item, factoryItem(id: 'item-2', title: 'The base')],
+      items: [
+        item,
+        factoryItem(id: 'item-2', title: 'The base'),
+      ],
       onDropNeed: (need) async => dropped.add(need),
       onStop: () async => stopped++,
     );

@@ -9,7 +9,11 @@ void main() {
   Widget list(List<RankedItem> items, {void Function(int, int)? onMove}) =>
       SizedBox(
         width: 600,
-        child: RankedList(items: items, onMove: onMove, empty: 'Nothing queued'),
+        child: RankedList(
+          items: items,
+          onMove: onMove,
+          empty: 'Nothing queued',
+        ),
       );
 
   const items = [
@@ -36,8 +40,10 @@ void main() {
     expect(find.text('1'), findsOneWidget);
     expect(find.text('Prioritize intake queue labels'), findsOneWidget);
     expect(find.text('Waiting for a lane'), findsOneWidget);
-    expect(styleOf(tester, 'Prioritize intake queue labels').fontWeight,
-        e.bodyStrong.fontWeight);
+    expect(
+      styleOf(tester, 'Prioritize intake queue labels').fontWeight,
+      e.bodyStrong.fontWeight,
+    );
     expect(styleOf(tester, 'Waiting for a lane').color, e.muted);
     // The rank is mono and faint.
     expect(styleOf(tester, '1').color, e.faint);
@@ -53,7 +59,10 @@ void main() {
     tester,
   ) async {
     final moves = <(int, int)>[];
-    await pumpKit(tester, list(items, onMove: (from, to) => moves.add((from, to))));
+    await pumpKit(
+      tester,
+      list(items, onMove: (from, to) => moves.add((from, to))),
+    );
 
     // Six arrows for three rows: the first row's Move up and the last row's
     // Move down are the two without a tap.
@@ -75,8 +84,10 @@ void main() {
 
   testWidgets('a move says why it cannot be done in a tooltip', (tester) async {
     await pumpKit(tester, list(items, onMove: (from, to) {}));
-    expect(hasTip(tester, find.byIcon(Glyphs.chevron_up).first, 'Move up'),
-        isTrue);
+    expect(
+      hasTip(tester, find.byIcon(Glyphs.chevron_up).first, 'Move up'),
+      isTrue,
+    );
     expect(
       hasTip(tester, find.byIcon(Glyphs.chevron_down).first, 'Move down'),
       isTrue,
@@ -85,7 +96,10 @@ void main() {
 
   testWidgets('dragging a row onto another reports the move', (tester) async {
     final moves = <(int, int)>[];
-    await pumpKit(tester, list(items, onMove: (from, to) => moves.add((from, to))));
+    await pumpKit(
+      tester,
+      list(items, onMove: (from, to) => moves.add((from, to))),
+    );
 
     final grip = find.byIcon(Glyphs.line_horizontal_3).first;
     final target = find.text('Worker rack TUI handoff');

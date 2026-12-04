@@ -401,14 +401,14 @@ _QueueProjection _projectQueue(
       if (!inGraph.contains(other)) continue;
       // A not-alongside pair has no direction: draw it once, from the earlier
       // of the two in queue order, so it is one conduit and not two.
-      final (from, to) =
-          _queueOrderOf(shown, row.itemID) <= _queueOrderOf(shown, other)
+      final (
+        from,
+        to,
+      ) = _queueOrderOf(shown, row.itemID) <= _queueOrderOf(shown, other)
           ? (row.itemID, other)
           : (other, row.itemID);
       if (seen.add('alongside:$from>$to')) {
-        edges.add(
-          FloorQueueEdge(from: from, to: to, notAlongside: true),
-        );
+        edges.add(FloorQueueEdge(from: from, to: to, notAlongside: true));
       }
     }
   }
@@ -437,9 +437,7 @@ String _queueReason(QueueRow row, String Function(String) title) {
   return switch ((row.waiting ?? '').trim()) {
     'lane' => 'Waiting for a lane',
     'need' =>
-      names.isEmpty
-          ? 'Waiting for a need'
-          : 'Waiting for ${names.join(', ')}',
+      names.isEmpty ? 'Waiting for a need' : 'Waiting for ${names.join(', ')}',
     'not_alongside' =>
       names.isEmpty
           ? 'Not alongside another order'

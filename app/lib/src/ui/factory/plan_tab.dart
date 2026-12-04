@@ -115,9 +115,7 @@ class PlanTab extends StatelessWidget {
                     ? 'This waits for it'
                     : 'Its work is in the base',
                 value: need.stateWords,
-                onTap: onOpenItem == null
-                    ? null
-                    : () => onOpenItem!(need.id),
+                onTap: onOpenItem == null ? null : () => onOpenItem!(need.id),
               ),
           ]),
         const SizedBox(height: Space.s6),

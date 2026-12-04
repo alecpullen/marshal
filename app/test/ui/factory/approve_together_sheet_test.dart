@@ -167,15 +167,16 @@ void main() {
         drafts: [
           draft('wo-3', title: 'Third plan', submission: submitted('sub-1', 3)),
           draft('wo-1', title: 'First plan', submission: submitted('sub-1', 1)),
-          draft('wo-2', title: 'Second plan', submission: submitted('sub-1', 2)),
+          draft(
+            'wo-2',
+            title: 'Second plan',
+            submission: submitted('sub-1', 2),
+          ),
           draft('wo-9', title: 'A plan on its own'),
         ],
         approve: (ids) async* {
           for (final id in ids) {
-            yield ProgrammeStep(
-              itemID: id,
-              state: ProgrammeStepState.approved,
-            );
+            yield ProgrammeStep(itemID: id, state: ProgrammeStepState.approved);
           }
         },
       ),

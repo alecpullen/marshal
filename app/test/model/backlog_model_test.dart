@@ -101,7 +101,10 @@ void main() {
     expect(backlog.entries.map((entry) => entry.id), ['entry-1', 'entry-2']);
     expect(backlog.entryOf('entry-2')?.state, 'started');
     expect(backlog.failure, isNull);
-    expect(fake.requests.single.uri, '/api/factory/backlog?project=%2Fhome%2Fu%2Falpha');
+    expect(
+      fake.requests.single.uri,
+      '/api/factory/backlog?project=%2Fhome%2Fu%2Falpha',
+    );
   });
 
   test('a stale backlog edit reloads and keeps the text', () async {
@@ -155,11 +158,11 @@ void main() {
     // The refusal is a reload, not a failure: the list is the bridge's again…
     expect(backlog.loaded, isTrue);
     expect(backlog.entryOf('entry-1')?.version, 9);
-    expect(backlog.entryOf('entry-1')?.title, 'Tidy the docs, as another device wrote it');
     expect(
-      fake.requests.where((r) => r.method == 'GET'),
-      hasLength(2),
+      backlog.entryOf('entry-1')?.title,
+      'Tidy the docs, as another device wrote it',
     );
+    expect(fake.requests.where((r) => r.method == 'GET'), hasLength(2));
     // …and what the person typed survives it.
     expect(backlog.kept?.entryID, 'entry-1');
     expect(backlog.kept?.notes, 'The readme, and then the guide.');
@@ -240,7 +243,9 @@ void main() {
     fake.reply(
       'PUT',
       '/api/factory/backlog/entry-2',
-      jsonReply({'entry': backlogJson(id: 'entry-2', version: 2, state: 'dropped')}),
+      jsonReply({
+        'entry': backlogJson(id: 'entry-2', version: 2, state: 'dropped'),
+      }),
     );
     await backlog.load();
 
@@ -254,29 +259,32 @@ void main() {
     expect(backlog.failure, isNull);
   });
 
-  test('a refusal that is not a conflict says so in the bridge\u2019s words', () async {
-    fake.reply(
-      'GET',
-      '/api/factory/backlog',
-      jsonReply({
-        'entries': [backlogJson(id: 'entry-1')],
-      }),
-    );
-    fake.reply(
-      'PUT',
-      '/api/factory/backlog/entry-1',
-      jsonReply({
-        'error': 'invalid backlog request: title required',
-        'code': 'invalid_input',
-      }, status: 400),
-    );
-    await backlog.load();
+  test(
+    'a refusal that is not a conflict says so in the bridge\u2019s words',
+    () async {
+      fake.reply(
+        'GET',
+        '/api/factory/backlog',
+        jsonReply({
+          'entries': [backlogJson(id: 'entry-1')],
+        }),
+      );
+      fake.reply(
+        'PUT',
+        '/api/factory/backlog/entry-1',
+        jsonReply({
+          'error': 'invalid backlog request: title required',
+          'code': 'invalid_input',
+        }, status: 400),
+      );
+      await backlog.load();
 
-    final answered = await backlog.edit('entry-1', title: '   ');
+      final answered = await backlog.edit('entry-1', title: '   ');
 
-    expect(answered, isNull);
-    expect(backlog.failure, 'invalid backlog request: title required');
-    // Nothing was reloaded: the list was not stale, the edit was refused.
-    expect(fake.requests.where((r) => r.method == 'GET'), hasLength(1));
-  });
+      expect(answered, isNull);
+      expect(backlog.failure, 'invalid backlog request: title required');
+      // Nothing was reloaded: the list was not stale, the edit was refused.
+      expect(fake.requests.where((r) => r.method == 'GET'), hasLength(1));
+    },
+  );
 }

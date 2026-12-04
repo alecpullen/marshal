@@ -17,11 +17,7 @@ import 'fleet_store.dart' show describeFailure;
 /// way that could disagree.
 @immutable
 class QueueRow {
-  const QueueRow({
-    required this.entry,
-    required this.item,
-    required this.on,
-  });
+  const QueueRow({required this.entry, required this.item, required this.on});
 
   /// The place in the queue the bridge reported, in rank order.
   final FactoryQueueEntry entry;
@@ -66,7 +62,11 @@ class QueueRow {
 /// What one item did in an "approve together" programme (spec §5.3).
 @immutable
 class ProgrammeStep {
-  const ProgrammeStep({required this.itemID, required this.state, this.failure});
+  const ProgrammeStep({
+    required this.itemID,
+    required this.state,
+    this.failure,
+  });
 
   /// The item the step is about.
   final String itemID;
@@ -361,7 +361,9 @@ class QueueModel extends ChangeNotifier {
       for (final id in selected) {
         if (placed.contains(id)) continue;
         final needs = _itemOf(id)?.needs ?? const <String>[];
-        if (needs.any((need) => within.contains(need) && !placed.contains(need))) {
+        if (needs.any(
+          (need) => within.contains(need) && !placed.contains(need),
+        )) {
           continue;
         }
         order.add(id);

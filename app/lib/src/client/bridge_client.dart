@@ -1329,8 +1329,10 @@ class BridgeClient {
   /// GET /api/factory/host-settings: the host's factory settings — how many
   /// work items it runs at once — with the host's agent-slot limit, the lanes
   /// actually in use and the ETag naming the stored bytes.
-  Future<FactoryHostSettingsState> factoryHostSettings() =>
-      _objectOf('/api/factory/host-settings', FactoryHostSettingsState.fromJson);
+  Future<FactoryHostSettingsState> factoryHostSettings() => _objectOf(
+    '/api/factory/host-settings',
+    FactoryHostSettingsState.fromJson,
+  );
 
   /// PUT /api/factory/host-settings: writes the settings over the version
   /// [etag] names. A stale write is refused with 412 and changes nothing, so
@@ -1390,7 +1392,10 @@ class BridgeClient {
   /// PUT /api/factory/backlog/{id}: one conditional edit — the fields given, a
   /// state change between open and dropped, or a move beside a neighbour. A
   /// stale version is refused with 409, which carries the entry as stored now.
-  Future<BacklogEntry> updateBacklogEntry(String id, BacklogEntryUpdate u) async {
+  Future<BacklogEntry> updateBacklogEntry(
+    String id,
+    BacklogEntryUpdate u,
+  ) async {
     final body = await _objectOf<Map<String, dynamic>>(
       '/api/factory/backlog/${Uri.encodeComponent(id)}',
       (json) => json,

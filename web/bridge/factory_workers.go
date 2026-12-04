@@ -164,19 +164,30 @@ func (f *Fleet) factoryFetchBase(ctx context.Context, item FactoryItem, ref stri
 	if _, err := f.git.runCtx(ctx, mirror, Credential{}, "cat-file", "-e", ref+"^{commit}"); err == nil {
 		return nil
 	}
+	// The checkout's ref is not always the item's base. A first round starts on
+	// the base, which for a stacked item is a need's head or an integration
+	// commit and lives on the branch the pull request targets; a later round and
+	// a reviewer start on the item's own candidate head, which lives on the
+	// item's branch. Fetch whichever one actually carries the commit, or the
+	// candidate is looked for on the base branch and never found.
 	branch := factoryPRBase(item)
+	if item.Branch != "" && ref != item.BaseSHA {
+		branch = item.Branch
+	}
 	if branch == "" {
-		return fmt.Errorf("factory: base %s is not in the repository", ref)
+		return fmt.Errorf("factory: %s is not in the repository", ref)
 	}
 	cred, err := f.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
 	if err != nil {
 		return err
 	}
-	if _, err := f.git.runCtx(ctx, mirror, cred, "fetch", "origin", "refs/heads/"+branch+":refs/heads/"+branch); err != nil {
+	// Forced because the item's branch is republished after a restack, which
+	// rewinds the mirror's copy as the mirror's own fetch --prune does.
+	if _, err := f.git.runCtx(ctx, mirror, cred, "fetch", "origin", "+refs/heads/"+branch+":refs/heads/"+branch); err != nil {
 		return fmt.Errorf("factory: fetch base branch %s: %w", branch, err)
 	}
 	if _, err := f.git.runCtx(ctx, mirror, Credential{}, "cat-file", "-e", ref+"^{commit}"); err != nil {
-		return fmt.Errorf("factory: base %s is not on %s", ref, branch)
+		return fmt.Errorf("factory: %s is not on %s", ref, branch)
 	}
 	return nil
 }

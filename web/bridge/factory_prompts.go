@@ -238,7 +238,7 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect) (string, error) 
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Use ask mode; do not edit files. Report inputsAccessible, baseSha, headSha, and findings (possibly []).\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
 	} else {
 		b.WriteString("Implement the approved scope, run relevant tests, and provide a concise engineering report. Do not push or merge. If blocked, return needs_input with a question and reason.\n")
-		b.WriteString("Narrate the change for the pull request description: the issue and the proposed solution, the approach, the existing behaviour it changes, the alternatives and trade-offs, the implementation choice, how you verified it, and its limitations — with optional code excerpts (path, lang, code).\n")
+		b.WriteString("Narrate the change for the pull request description: the issue and the proposed solution, the approach, the existing behaviour it changes, the alternatives and trade-offs, the implementation choice, how you verified it, and its limitations — with optional code excerpts (path, lang, code). The narration goes in the final JSON report's narration object, described below; prose outside the JSON block is not read.\n")
 		if effect.Round > 1 {
 			var prev FactoryRound
 			found := false
@@ -292,8 +292,10 @@ func factoryReportFieldsPrompt(kind, continuationID string) string {
 		b.WriteString("findings is an array with one object per finding, each with severity (blocking, should-fix or nit), title, and optionally path, line and body. Use [] when there are none. Never write a finding as a plain string.\n")
 		return b.String()
 	}
-	b.WriteString(".\n")
-	b.WriteString("A complete report must also include narration with issue, approach, existingBehaviour, alternatives, tradeoffs, choice, verification, limitations, and excerpts, each excerpt carrying path, lang and code.\n")
+	b.WriteString(", and narration.\n")
+	b.WriteString("narration is a JSON object inside that block, never prose outside it, shaped like ")
+	b.WriteString(`"narration": {"issue": "...", "approach": "...", "existingBehaviour": "...", "alternatives": "...", "tradeoffs": "...", "choice": "...", "verification": "...", "limitations": "...", "excerpts": [{"path": "repo/relative/path", "lang": "go", "code": "..."}]}`)
+	b.WriteString(". Every value is a string except excerpts, which is an array (use [] when there are none). A complete report without the narration object is rejected, even when the same narration is written above the block. A needs_input report may leave narration out.\n")
 	return b.String()
 }
 

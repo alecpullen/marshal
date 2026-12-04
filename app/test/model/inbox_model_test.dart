@@ -1333,4 +1333,200 @@ void main() {
     expect(answered, isEmpty);
     expect(inbox.asks.single.state, AskState.failed);
   });
+
+  /// One occurrence as the ledger reports one (plan 5 task 3).
+  Map<String, Object?> occurrence({
+    String id = 'inst-1:approval:tc-1',
+    String host = 'local',
+    String ask = 'git push',
+    bool resolved = false,
+    int? resolvedAt,
+    CoordinatorSourceState source = CoordinatorSourceState.coordinatorSourceFresh,
+    String? sourceReason,
+  }) => {
+    'id': id,
+    'ref': {'instanceId': 'inst-1', 'kind': 'approval', 'id': 'tc-1'},
+    'host': host,
+    'ask': ask,
+    'url':
+        'https://home.example/thread/$host/a-1?ask='
+        '${Uri.encodeQueryComponent(id)}',
+    'firstSeenAt': now.millisecondsSinceEpoch,
+    'updatedAt': now.millisecondsSinceEpoch,
+    if (resolved) 'resolved': true,
+    'resolvedAt': ?resolvedAt,
+    'source': source.wire,
+    'sourceReason': ?sourceReason,
+    'targets': const <Object?>[],
+  };
+
+  /// The route one occurrence is read by, as the fake bridge keys it: the
+  /// client percent-encodes the occurrence and the bridge compares the path as
+  /// it arrived.
+  const occurrencePath =
+      '/api/notifications/occurrences/inst-1%3Aapproval%3Atc-1';
+
+  /// A fixture with one parked approval on this daemon.
+  Future<ModelFixture> oneApproval() async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        agents: [
+          agent(
+            id: 'a-1',
+            status: AgentState.agentAwaitingApproval,
+            pending: approval(),
+          ),
+        ],
+      ),
+    ], now: now);
+    await fixture.refresh();
+    return fixture;
+  }
+
+  /// One model over [fixture], disposed with the test.
+  InboxModel inboxOver(ModelFixture fixture) {
+    final model = InboxModel(fixture.store, client: fixture.clientFor);
+    addTearDown(model.dispose);
+    return model;
+  }
+
+  test('a link parses the place a notification opens', () {
+    final thread = AskLink.parse(
+      Uri.parse(
+        'https://home.example/thread/box/a-1?ask='
+        '${Uri.encodeQueryComponent('inst-1:approval:tc-1')}',
+      ),
+    );
+    expect(thread, isNotNull);
+    expect(thread!.occurrence, 'inst-1:approval:tc-1');
+    // The occurrence names the request, the kind and the owner — which is what
+    // the card in this model is found by.
+    expect(thread.requestID, 'tc-1');
+    expect(thread.kind, 'approval');
+    expect(thread.host, 'box');
+    expect(thread.thread, 'a-1');
+
+    final intake = AskLink.parse(
+      Uri.parse('/inbox?ask=${Uri.encodeQueryComponent('inst-1:intake:s-1')}'),
+    );
+    expect(intake!.host, isNull);
+    expect(intake.requestID, 's-1');
+    expect(intake.thread, isNull);
+
+    // A place that names no ask is not a link to one.
+    expect(AskLink.parse(Uri.parse('/inbox')), isNull);
+  });
+
+  test('opening a link rechecks the ask and marks it, answering nothing', () async {
+    final fixture = await oneApproval();
+    final inbox = inboxOver(fixture);
+    fixture.serve('local', occurrencePath, occurrence());
+
+    final link = AskLink.parse(
+      Uri.parse(
+        '/thread/local/a-1?ask='
+        '${Uri.encodeQueryComponent('inst-1:approval:tc-1')}',
+      ),
+    );
+    final receipt = await inbox.openLink(link!);
+
+    expect(receipt.state, AskReceiptState.pending);
+    expect(receipt.host, 'local');
+    // The ask's own words, as the ledger recorded them, not a generic line.
+    expect(receipt.ask, 'git push');
+    // The card the link names is the one marked.
+    expect(inbox.linkedAsk?.id, 'tc-1');
+    expect(inbox.receipt, receipt);
+    // Opening a notification never answers anything.
+    expect(
+      fixture.requests('local').where((r) => r.method == 'POST'),
+      isEmpty,
+    );
+  });
+
+  test('an ask answered on the other device reads a receipt, not a second '
+      'answer', () async {
+    final fixture = await oneApproval();
+    final phone = inboxOver(fixture);
+    final laptop = inboxOver(fixture);
+    fixture.serve('local', occurrencePath, occurrence());
+    final link = AskLink.parse(
+      Uri.parse(
+        '/thread/local/a-1?ask='
+        '${Uri.encodeQueryComponent('inst-1:approval:tc-1')}',
+      ),
+    );
+    expect((await phone.openLink(link!)).state, AskReceiptState.pending);
+
+    // The laptop answers it. Both devices post to the host that owns the ask,
+    // so there is one settlement to reach.
+    fixture.bridges['local']!.reply(
+      'POST',
+      '/api/permissions/tc-1',
+      const FakeReply(200),
+    );
+    await laptop.answer(laptop.asks.single, laptop.asks.single.actions.first);
+    final answers = fixture
+        .requests('local')
+        .where((r) => r.method == 'POST' && r.uri.contains('/api/permissions'))
+        .toList();
+    expect(answers, hasLength(1), reason: 'one answer, one settlement');
+
+    // The owning host stops reporting the ask, and the ledger says it was
+    // answered.
+    fixture.serve('local', '/api/agents', [agent(id: 'a-1').toJson()]);
+    await fixture.refresh();
+    expect(phone.asks, isEmpty);
+
+    fixture.serve(
+      'local',
+      occurrencePath,
+      occurrence(resolved: true, resolvedAt: now.millisecondsSinceEpoch),
+    );
+    final receipt = await phone.openLink(link);
+    expect(receipt.state, AskReceiptState.resolved);
+    expect(receipt.at, now);
+    expect(receipt.ask, 'git push');
+    // There is no card to answer: the decision is already settled.
+    expect(phone.linkedAsk, isNull);
+  });
+
+  test('a host that is not answering is labelled, never an all-clear', () async {
+    final fixture = await oneApproval();
+    final inbox = inboxOver(fixture);
+    fixture.serve(
+      'local',
+      occurrencePath,
+      occurrence(
+        host: 'box',
+        source: CoordinatorSourceState.coordinatorSourceUnavailable,
+        sourceReason: 'box did not answer: connection refused',
+      ),
+    );
+
+    final receipt = await inbox.openLink(
+      AskLink(occurrence: 'inst-1:approval:tc-1', host: 'local'),
+    );
+
+    expect(receipt.state, AskReceiptState.stale);
+    expect(receipt.reason, contains('did not answer'));
+  });
+
+  test('an occurrence the daemon no longer holds cannot be read here', () async {
+    final fixture = await oneApproval();
+    final inbox = inboxOver(fixture);
+    // No route is served, so the daemon answers 404: the record has aged out.
+
+    final receipt = await inbox.openLink(
+      AskLink(occurrence: 'inst-1:approval:tc-1'),
+    );
+
+    expect(receipt.state, AskReceiptState.unknown);
+    expect(receipt.reason, isNotEmpty);
+    // The ask itself is still shown: what cannot be read is its outcome, not
+    // the inbox.
+    expect(inbox.asks, isNotEmpty);
+  });
 }

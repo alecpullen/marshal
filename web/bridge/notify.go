@@ -16,6 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // Notification event kinds a webhook can subscribe to.
@@ -161,6 +163,21 @@ type notification struct {
 	Title   string `json:"title"`
 	Text    string `json:"text"`
 	URL     string `json:"url"`
+
+	// Occurrence is the stable ID of the pending decision this notification is
+	// about (occurrences.go): the owner instance, the request kind and the
+	// request's own ID (contract.NotifyOccurrenceRef). It is the same on every
+	// retry and across a restart, and an external receiver deduplicates on it.
+	// It is empty for an event that is not an occurrence — a test, a run
+	// finishing, a budget cap.
+	Occurrence string `json:"occurrenceId,omitempty"`
+	// Owner is the daemon instance that owns the ask, and Host the name a
+	// person reads for it ("local", or an enrolled host's alias).
+	Owner string `json:"ownerInstance,omitempty"`
+	Host  string `json:"host,omitempty"`
+	// Ask is the pending decision in the ask's own words, unclipped by the
+	// title: a receiver shows its own line.
+	Ask string `json:"ask,omitempty"`
 }
 
 type notifier struct {
@@ -189,6 +206,12 @@ type notifier struct {
 	// queue and backoff, so a device delivery retries exactly as a webhook's
 	// does.
 	push *pushStore
+
+	// occurrences is the occurrence ledger (occurrences.go), when this daemon
+	// keeps one. It is set by the server that opened it, and while it is set it
+	// owns the delivery of a pending decision: a delta-derived needs_you event
+	// would be a second notification for the same ask.
+	occurrences *occurrenceLedger
 }
 
 // notifyTestTarget is one target of a test run: the webhook or device it went
@@ -240,6 +263,10 @@ type notifyJob struct {
 	// sent once and its outcome recorded, where an event retries until it
 	// lands.
 	test *notifyTestRun
+	// occurrence is the ledger entry this job settles (occurrences.go), when it
+	// is an occurrence delivery rather than an event: the destination's receipt
+	// is recorded where it got to.
+	occurrence *occurrenceDelivery
 }
 
 func newNotifier(f *Fleet) *notifier {
@@ -287,6 +314,14 @@ func (f *Fleet) emit(d any) {
 // consider maps a fleet delta to a notification event and queues it for
 // each webhook subscribed to it. It never blocks.
 func (n *notifier) consider(d any) {
+	// A pending decision is the occurrence ledger's business once this daemon
+	// keeps one (occurrences.go): the ledger records the ask by identity and
+	// delivers it once per destination, so a delta-derived needs_you event
+	// here would be a second notification for the same ask. The delta is a
+	// nudge to read the inbox now rather than at the next tick.
+	if n.occurrences != nil {
+		n.occurrences.nudge()
+	}
 	cfg := n.f.ws.Notifications()
 	// A daemon with no webhooks can still have devices (webpush.go): the two
 	// channels carry the same attention record and must be consulted together.
@@ -296,6 +331,9 @@ func (n *notifier) consider(d any) {
 	}
 	msg, ok := n.fromDelta(d)
 	if !ok {
+		return
+	}
+	if msg.Event == NotifyNeedsYou && n.occurrences != nil {
 		return
 	}
 	for _, h := range cfg.Webhooks {
@@ -451,6 +489,10 @@ func (n *notifier) deliver(job notifyJob) {
 		n.deliverTest(job)
 		return
 	}
+	if job.occurrence != nil {
+		n.deliverOccurrence(job)
+		return
+	}
 	body, err := json.Marshal(job.body)
 	if err != nil {
 		return
@@ -521,6 +563,60 @@ func testFailureDetail(err error) string {
 		return "the receiver did not answer in time"
 	}
 	return "the receiver could not be reached"
+}
+
+// deliverOccurrence posts one pending decision to one webhook, retrying a
+// transient failure, and settles the ledger entry when the attempt is over
+// (occurrences.go). Unlike an event it records how it ended, in the bridge's own
+// words: delivered, refused, or unconfirmed because the receiver may have taken
+// a message the bridge never got an answer for.
+func (n *notifier) deliverOccurrence(job notifyJob) {
+	body, err := json.Marshal(job.body)
+	if err != nil {
+		n.settleOccurrence(job, contract.NotifyDeliveryFailed, "the notification could not be encoded")
+		return
+	}
+	var sig string
+	if job.hook.SecretRef != "" {
+		s, err := n.sign(job.hook.SecretRef, body)
+		if err != nil {
+			// A reference is not a value, but a vault error can name the path
+			// it looked at: neither is repeated.
+			n.settleOccurrence(job, contract.NotifyDeliveryFailed, "the signing secret could not be read, so nothing was sent")
+			return
+		}
+		sig = s
+	}
+	var last error
+	for attempt := 0; ; attempt++ {
+		if last = n.post(job.hook.URL, body, sig); last == nil {
+			n.settleOccurrence(job, contract.NotifyDeliveryDelivered, "")
+			return
+		}
+		if attempt >= len(n.backoff) {
+			break
+		}
+		select {
+		case <-time.After(n.backoff[attempt]):
+		case <-n.f.done:
+			// Interrupted: the entry stays "delivering", and the next start
+			// retries it under the same occurrence ID.
+			return
+		}
+	}
+	state, detail := occurrenceReceiptDetail(last)
+	n.settleOccurrence(job, state, detail)
+	slog.Default().Warn("webbridge: occurrence delivery failed",
+		"webhook", job.hook.ID, "occurrence", job.body.Occurrence, "err", last)
+}
+
+// settleOccurrence records one destination's outcome on the ledger entry the
+// job carries, and does nothing for a job that settles no entry.
+func (n *notifier) settleOccurrence(job notifyJob, state contract.NotifyDeliveryState, detail string) {
+	if job.occurrence == nil || job.occurrence.ledger == nil {
+		return
+	}
+	job.occurrence.ledger.settle(job.occurrence, state, detail)
 }
 
 // dispatch hands each queued job to its own goroutine, bounded by sem.

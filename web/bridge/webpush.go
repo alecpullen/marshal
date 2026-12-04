@@ -619,6 +619,19 @@ func (p *pushStore) anySubscribers() bool {
 	return false
 }
 
+// needsYouDevices answers the devices that hear a pending decision: the
+// destinations the occurrence ledger delivers to (occurrences.go). A device that
+// must renew its subscription is left out, because a delivery to it cannot be
+// made (RFC 8292 §4.2).
+func (p *pushStore) needsYouDevices() []*pushDevice {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.sender == nil || p.loadLocked() != nil {
+		return nil
+	}
+	return append([]*pushDevice(nil), p.subscribedLocked(NotifyNeedsYou)...)
+}
+
 // pushPayload is what the service worker receives: the words a notification
 // shows, the place it opens, and the tag it replaces. It carries no request and
 // no token, so a notification can never answer anything.
@@ -654,15 +667,24 @@ func (p *pushStore) consider(msg notification, n *notifier) {
 
 // deliverPush sends one event to one device, retrying a transient failure and
 // removing a subscription the push service has forgotten.
+//
+// When the job carries an occurrence (occurrences.go) the outcome is recorded
+// per destination: a message the push service took is "delivered", a terminal
+// removal or a refusal is "failed", and a connection that failed after the
+// service may have taken it is "unconfirmed", with the occurrence ID as the
+// payload's tag so a repeat replaces the notification instead of stacking one.
 func (p *pushStore) deliverPush(n *notifier, job notifyJob) {
 	// A device made with an older application key cannot be delivered to
 	// (RFC 8292 §4.2): the push service would reject the message. It must
 	// enable notifications again first, which is what the Studio prompts for.
 	if job.device.NeedsRenewal {
+		n.settleOccurrence(job, contract.NotifyDeliveryFailed,
+			"the application key changed, so this device must enable notifications again")
 		return
 	}
 	sender, err := p.available()
 	if err != nil {
+		n.settleOccurrence(job, contract.NotifyDeliveryFailed, "this daemon cannot deliver Web Push")
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), notifyPostTimeout)
@@ -670,6 +692,7 @@ func (p *pushStore) deliverPush(n *notifier, job notifyJob) {
 	key, err := p.applicationKey(ctx, sender)
 	if err != nil {
 		slog.Default().Warn("webbridge: push not sent, the application key could not be read", "device", job.device.ID)
+		n.settleOccurrence(job, contract.NotifyDeliveryFailed, "the application key could not be read")
 		return
 	}
 	endpoint, p256dh, auth, err := p.credentials(ctx, job.device.ID)
@@ -678,12 +701,22 @@ func (p *pushStore) deliverPush(n *notifier, job notifyJob) {
 		// the row is removed rather than retried forever.
 		slog.Default().Warn("webbridge: push not sent, the subscription's credential could not be read", "device", job.device.ID)
 		_ = p.remove(context.Background(), job.device.ID)
+		n.settleOccurrence(job, contract.NotifyDeliveryFailed,
+			"the subscription's endpoint could not be read, so it was removed")
 		return
 	}
+	// The tag is the occurrence ID when there is one: it is stable across a
+	// retry, a restart and a second try from the other channel, so the browser
+	// replaces its notification rather than showing the same ask twice.
+	tag := job.body.Event
+	if job.body.Occurrence != "" {
+		tag = job.body.Occurrence
+	}
 	payload, err := json.Marshal(pushPayload{
-		Title: job.body.Title, Body: job.body.Text, URL: job.body.URL, Tag: job.body.Event,
+		Title: job.body.Title, Body: job.body.Text, URL: job.body.URL, Tag: tag,
 	})
 	if err != nil {
+		n.settleOccurrence(job, contract.NotifyDeliveryFailed, "the notification could not be encoded")
 		return
 	}
 	msg := PushMessage{
@@ -695,6 +728,7 @@ func (p *pushStore) deliverPush(n *notifier, job notifyJob) {
 	for attempt := 0; ; attempt++ {
 		last = sender.Send(ctx, msg)
 		if last == nil {
+			n.settleOccurrence(job, contract.NotifyDeliveryDelivered, "")
 			return
 		}
 		if sender.Expired(last) {
@@ -704,6 +738,8 @@ func (p *pushStore) deliverPush(n *notifier, job notifyJob) {
 			_ = p.remove(context.Background(), job.device.ID)
 			p.f.auditf(AuditEvent{Event: AuditNotificationsSaved, OwnerID: DefaultOwnerID,
 				Detail: "a push subscription expired and was removed"})
+			n.settleOccurrence(job, contract.NotifyDeliveryFailed,
+				"the push service no longer knows this subscription, so it was removed")
 			return
 		}
 		if !sender.Retryable(last) || attempt >= len(n.backoff) {
@@ -712,11 +748,31 @@ func (p *pushStore) deliverPush(n *notifier, job notifyJob) {
 		select {
 		case <-time.After(n.backoff[attempt]):
 		case <-p.f.done:
+			// Interrupted: the entry stays "delivering", and the next start
+			// retries it under the same occurrence ID.
 			return
 		}
 	}
 	// The error's words are the sender's; the endpoint is never logged.
 	slog.Default().Warn("webbridge: push delivery failed", "device", job.device.ID, "event", job.body.Event, "err", last)
+	state, detail := pushDeliveryOutcome(last)
+	n.settleOccurrence(job, state, detail)
+}
+
+// pushDeliveryOutcome words a failed push delivery for a receipt. The status
+// code is the bridge's to record; the push service's own text and body are its
+// own. A failure that is not an answer leaves the outcome unconfirmed: the
+// service may have taken the message.
+func pushDeliveryOutcome(err error) (contract.NotifyDeliveryState, string) {
+	var answered pushStatus
+	switch {
+	case errors.As(err, &answered):
+		return contract.NotifyDeliveryFailed, fmt.Sprintf("the push service answered %d", answered.PushStatus())
+	case errors.Is(err, context.DeadlineExceeded):
+		return contract.NotifyDeliveryUnconfirmed, "the push service did not answer in time, so it may have taken it"
+	default:
+		return contract.NotifyDeliveryUnconfirmed, "the push service could not be reached, so it may have taken it"
+	}
 }
 
 // credentials reads one subscription's endpoint and keys from the secret store.

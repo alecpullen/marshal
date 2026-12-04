@@ -294,6 +294,144 @@ func TestFactoryStoreReplaysNarrationItem(t *testing.T) {
 	}
 }
 
+// TestFactoryHostSettingsDefaultIsOneLane pins the host that never wrote a
+// setting: it runs one lane, its tag is the digest of the default's own bytes,
+// and reading it does not materialise a file.
+func TestFactoryHostSettingsDefaultIsOneLane(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got, etag, err := s.HostSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Lanes != 1 {
+		t.Fatalf("default lanes = %d, want 1", got.Lanes)
+	}
+	want := factoryDigest([]byte(`{"lanes":1}`))
+	if etag != want {
+		t.Fatalf("default etag = %q, want the digest of the default's bytes %q", etag, want)
+	}
+	// A default is not materialised by reading it: the host writes its settings
+	// only when a person does.
+	if _, err := os.Stat(filepath.Join(dir, "host-settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("reading the default wrote a settings file: %v", err)
+	}
+	// The default's tag conditions a first write, and that write is stored
+	// beside the journal exactly as it will be read back.
+	next, tag, err := s.PutHostSettings(FactoryHostSettings{Lanes: 3}, etag)
+	if err != nil {
+		t.Fatalf("first write with the default's tag: %v", err)
+	}
+	if next.Lanes != 3 || tag != factoryDigest([]byte(`{"lanes":3}`)) {
+		t.Fatalf("written = %+v %q", next, tag)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "host-settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != `{"lanes":3}` {
+		t.Fatalf("stored bytes = %q", raw)
+	}
+	again, againTag, err := s.HostSettings()
+	if err != nil || again.Lanes != 3 || againTag != tag {
+		t.Fatalf("re-read = %+v %q %v", again, againTag, err)
+	}
+	// The stored value survives a restart: it is a file, not a process's state.
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if restarted, restartedTag, err := reopened.HostSettings(); err != nil || restarted.Lanes != 3 || restartedTag != tag {
+		t.Fatalf("after restart = %+v %q %v", restarted, restartedTag, err)
+	}
+}
+
+// TestFactoryHostSettingsRefusesAStaleETag pins the conditional write: a tag
+// that no longer names the stored bytes is a conflict and changes nothing, and
+// a lane count below one is refused.
+func TestFactoryHostSettingsRefusesAStaleETag(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	_, first, err := s.HostSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = s.PutHostSettings(FactoryHostSettings{Lanes: 2}, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = s.PutHostSettings(FactoryHostSettings{Lanes: 5}, first); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("stale tag = %v, want ErrFactoryConflict", err)
+	}
+	kept, tag, err := s.HostSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept.Lanes != 2 {
+		t.Fatalf("the refused write changed the settings to %+v", kept)
+	}
+	// An empty If-Match is the unconditional write, as it is for the bridge's
+	// other settings.
+	if _, _, err = s.PutHostSettings(FactoryHostSettings{Lanes: 4}, ""); err != nil {
+		t.Fatalf("unconditional write: %v", err)
+	}
+	if _, _, err = s.PutHostSettings(FactoryHostSettings{Lanes: 0}, tag); err == nil {
+		t.Fatal("accepted zero lanes")
+	}
+	if now, _, err := s.HostSettings(); err != nil || now.Lanes != 4 {
+		t.Fatalf("settings after the refused zero = %+v %v", now, err)
+	}
+}
+
+// TestFactoryHostSettingsAboveTheSlotLimitIsCapped pins the cap: a stored lane
+// count above the host's agent-slot limit is honoured as the limit and reported
+// as such, and the stored value is kept, so raising the limit restores it.
+func TestFactoryHostSettingsAboveTheSlotLimitIsCapped(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	c := NewFactoryController(s, nil, nil)
+	c.SetSlotLimit(2)
+	settings, etag, err := s.PutHostSettings(FactoryHostSettings{Lanes: 6}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := c.factoryHostSettingsState(settings, etag)
+	if state.Settings.Lanes != 6 {
+		t.Fatalf("stored lanes = %d, want the written 6", state.Settings.Lanes)
+	}
+	if state.SlotLimit != 2 || state.Effective != 2 {
+		t.Fatalf("state = %+v, want slot limit 2 and 2 effective lanes", state)
+	}
+	if state.ETag != etag {
+		t.Fatalf("state etag = %q, want %q", state.ETag, etag)
+	}
+	// A value below the limit runs as it stands.
+	settings, etag, err = s.PutHostSettings(FactoryHostSettings{Lanes: 1}, etag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state = c.factoryHostSettingsState(settings, etag); state.Effective != 1 {
+		t.Fatalf("state = %+v, want 1 effective lane", state)
+	}
+	// A controller that was never told the limit reports the fleet's default.
+	if plain := NewFactoryController(s, nil, nil); plain.factoryHostSettingsState(FactoryHostSettings{Lanes: 9}, etag).Effective != factoryDefaultSlotLimit {
+		t.Fatalf("a controller with no slot limit did not default to %d", factoryDefaultSlotLimit)
+	}
+}
+
 func TestFactoryStoreReplaysPreSliceEntryWithoutNarration(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now().UTC()

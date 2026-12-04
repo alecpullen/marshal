@@ -16,6 +16,7 @@ import 'package:marshal_app/src/client/contract.g.dart'
         EnvResources,
         EnvSetup,
         EnvWorkspace,
+        FactoryItem,
         FileEntry,
         GateResult,
         ModelsConfig,
@@ -53,6 +54,7 @@ import 'package:marshal_app/src/model/clients_model.dart';
 import 'package:marshal_app/src/model/connections_model.dart';
 import 'package:marshal_app/src/model/environment_model.dart';
 import 'package:marshal_app/src/model/environments_model.dart';
+import 'package:marshal_app/src/model/factory_settings_model.dart';
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_model.dart';
@@ -75,6 +77,7 @@ import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/planning_model.dart';
+import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/run_model.dart';
 import 'package:marshal_app/src/model/recipes_model.dart';
 import 'package:marshal_app/src/model/schedules_model.dart';
@@ -104,6 +107,7 @@ import 'package:marshal_app/src/ui/library/skills_tab.dart';
 import 'package:marshal_app/src/ui/settings/connections_section.dart';
 import 'package:marshal_app/src/ui/settings/environment_designer.dart';
 import 'package:marshal_app/src/ui/settings/environments_section.dart';
+import 'package:marshal_app/src/ui/settings/factory_section.dart';
 import 'package:marshal_app/src/ui/settings/general_section.dart';
 import 'package:marshal_app/src/ui/settings/hosts_section.dart';
 import 'package:marshal_app/src/ui/settings/models_section.dart';
@@ -127,13 +131,18 @@ import 'package:marshal_app/src/ui/project/project_page.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
+import 'package:marshal_app/src/ui/factory/approve_together_sheet.dart';
+import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
 import 'package:marshal_app/src/ui/factory/planning_screen.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/client/bridge_client.dart'
-    show ProjectSettingsVersion;
+    show BridgeClient, ProjectSettingsVersion;
+import 'package:marshal_app/src/client/transport.dart'
+    show Request, Response, Transport;
+import 'package:marshal_app/src/model/backlog_model.dart';
 import 'package:marshal_app/src/model/project_model.dart';
 
 import '../model/support.dart'
@@ -1017,6 +1026,8 @@ Widget _settings({int section = 0, StateKind? state}) {
     daemon: _daemonInfo,
     now: () => shellNow,
   );
+  // The lanes this host runs, against the eight agent slots it has.
+  final factoryLanes = FactorySettingsModel.fixture(lanes: 3, slotLimit: 8);
   final connections = ConnectionsModel.fixture(
     repos: const [
       Repo(
@@ -1270,6 +1281,8 @@ Widget _settings({int section = 0, StateKind? state}) {
           NotificationsSection(model: notifications, state: state),
       SettingsSectionKind.access: (state) =>
           AccessSection(model: access, state: state),
+      SettingsSectionKind.factory: (state) =>
+          FactorySection(model: factoryLanes, state: state),
       SettingsSectionKind.general: (state) =>
           GeneralSection(model: general, state: state),
     },
@@ -1427,6 +1440,28 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'factory floor queue',
+    ready: () => _floorQueue(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorQueue(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'edges sheet',
+    ready: () => _edgesSheet(),
+    states: {
+      for (final kind in requiredStates) kind: () => _edgesSheet(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'approve drafts together',
+    ready: () => _approveTogetherSheet(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _approveTogetherSheet(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'pull requests',
     ready: () => _pullsPlace(),
     states: {
@@ -1482,7 +1517,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'project · automations',
+    name: 'project · backlog',
     ready: () => _projectScreen(tab: 1),
     states: {
       for (final kind in requiredStates)
@@ -1490,7 +1525,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'project · defaults',
+    name: 'project · automations',
     ready: () => _projectScreen(tab: 2),
     states: {
       for (final kind in requiredStates)
@@ -1498,11 +1533,19 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'project · health',
+    name: 'project · defaults',
     ready: () => _projectScreen(tab: 3),
     states: {
       for (final kind in requiredStates)
         kind: () => _projectScreen(tab: 3, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · health',
+    ready: () => _projectScreen(tab: 4),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _projectScreen(tab: 4, state: kind),
     },
   ),
   ScreenCase(
@@ -1661,6 +1704,14 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 10, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · factory',
+    ready: () => _settings(section: 11),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 11, state: kind),
     },
   ),
   ScreenCase(
@@ -2469,9 +2520,53 @@ ProjectModel _projectModel() => ProjectModel(
   }),
 );
 
+/// The bridge's answer for the fixture's backlog, as JSON: two entries the
+/// person and a client added, one started and one finished.
+const _backlogEntries =
+    '{"entries":['
+    '{"id":"entry-1","projectRoot":"/home/u/alpha","title":"Tidy the docs",'
+    '"notes":"The readme first.","tags":["docs"],"rank":"a0","state":"open",'
+    '"source":{"kind":"person"},"version":1,'
+    '"createdAt":"2026-11-16T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"},'
+    '{"id":"entry-2","projectRoot":"/home/u/alpha","title":"Add a lint rule",'
+    '"tags":["ci"],"rank":"a1","state":"open",'
+    '"source":{"kind":"client","clientId":"Claude Code"},"version":1,'
+    '"createdAt":"2026-11-16T05:00:00Z","updatedAt":"2026-11-16T05:00:00Z"},'
+    '{"id":"entry-3","projectRoot":"/home/u/alpha",'
+    '"title":"Drop the old panel","rank":"a2","state":"started",'
+    '"source":{"kind":"person"},"started":{"draftId":"draft-1"},"version":2,'
+    '"createdAt":"2026-11-15T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"},'
+    '{"id":"entry-4","projectRoot":"/home/u/alpha","title":"Ship the intake",'
+    '"rank":"a3","state":"done","source":{"kind":"person"},"version":3,'
+    '"createdAt":"2026-11-14T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"}'
+    ']}';
+
+/// A transport that answers the backlog route and nothing else: the fixture's
+/// list is the bridge's, so the tab draws the rows it would in the app.
+class _BacklogTransport implements Transport {
+  @override
+  Future<Response> send(Request request) async => const Response(
+    status: 200,
+    headers: {'content-type': 'application/json'},
+    body: _backlogEntries,
+  );
+
+  @override
+  Stream<String> lines(Request request) =>
+      throw StateError('the backlog opens no stream');
+}
+
+/// A project's backlog, as the project page lists it.
+BacklogModel _backlogModel() => BacklogModel(
+  BridgeClient(_BacklogTransport()),
+  projectRoot: '/home/u/alpha',
+  now: () => shellNow,
+);
+
 /// The project's page, or one of its §7 states, on one tab.
 Widget _projectScreen({int tab = 0, StateKind? state}) => ProjectPage(
   model: _projectModel(),
+  backlog: _backlogModel(),
   items: [
     for (final item in [
       factoryItem(id: 'item-1', title: 'Draft the intake', state: 'queued'),
@@ -2615,6 +2710,9 @@ FloorModel _floorModel() {
     state: 'reviewing',
     project: '/home/u/widgets',
     repo: 'acme/widgets',
+    // The queue's need edge (queue spec §4): this order waits for wo-12, so the
+    // Floor's canvas draws the conduit and the queue row says why it waits.
+    needs: const ['wo-12'],
     workers: [
       factoryWorker(
         agentId: 'ag-rev-1',
@@ -2629,6 +2727,9 @@ FloorModel _floorModel() {
     state: 'ready',
     project: '/home/u/widgets',
     repo: 'acme/widgets',
+    // The queue's not-alongside edge (queue spec §3.4): the canvas draws it too,
+    // and the row says it in words.
+    notAlongside: const ['wo-12'],
     workers: [
       factoryWorker(
         agentId: 'ag-impl-2',
@@ -2651,13 +2752,85 @@ FloorModel _floorModel() {
     ],
   );
 
+  // One submission's drafts, as the bridge reports a call that carried a
+  // feature's plans (queue spec §5.4): the Floor asks for them together.
+  final submittedFirst = _submittedDraft(
+    id: 'wo-20',
+    title: 'Reliable capture: the stream',
+    submission: const {
+      'id': 'sub-9',
+      'title': 'Reliable capture',
+      'position': 1,
+      'size': 3,
+    },
+  );
+  final submittedSecond = _submittedDraft(
+    id: 'wo-21',
+    title: 'Reliable capture: the recorder',
+    submission: const {
+      'id': 'sub-9',
+      'title': 'Reliable capture',
+      'position': 2,
+      'size': 3,
+    },
+    needs: const ['wo-20'],
+  );
+
   final floor = buildFloorModel(
     items: [
       (host: 'studio-box', item: planItem),
       (host: 'studio-box', item: multiPrItem),
       (host: 'mac-mini', item: reviewItem),
       (host: 'studio-box', item: readyItem),
+      (host: 'studio-box', item: submittedFirst),
+      (host: 'studio-box', item: submittedSecond),
     ],
+    queueRows: [
+      QueueRow(
+        entry: contract.FactoryQueueEntry.fromJson({
+          'itemId': multiPrItem.id,
+          'rank': 'a0',
+          'lane': true,
+        }),
+        item: multiPrItem,
+        on: const [],
+      ),
+      QueueRow(
+        entry: contract.FactoryQueueEntry.fromJson({
+          'itemId': planItem.id,
+          'rank': 'a1',
+          'lane': false,
+          'waiting': 'lane',
+        }),
+        item: planItem,
+        on: const [],
+      ),
+      QueueRow(
+        entry: contract.FactoryQueueEntry.fromJson({
+          'itemId': reviewItem.id,
+          'rank': 'a2',
+          'lane': false,
+          'waiting': 'need',
+          'on': [multiPrItem.id],
+        }),
+        item: reviewItem,
+        on: [multiPrItem.id],
+      ),
+      QueueRow(
+        entry: contract.FactoryQueueEntry.fromJson({
+          'itemId': readyItem.id,
+          'rank': 'a3',
+          'lane': false,
+          'waiting': 'not_alongside',
+          'on': [multiPrItem.id],
+        }),
+        item: readyItem,
+        on: [multiPrItem.id],
+      ),
+    ],
+    lanes: 2,
+    held: 1,
+    queueHost: 'studio-box',
     independentAgents: [
       model.threadFor(
         'mac-mini',
@@ -2707,6 +2880,26 @@ FloorModel _floorModel() {
   return floor;
 }
 
+/// One draft of a submission, as the bridge reports it: the submission's id,
+/// title and the draft's place in it, and the edges it was submitted with.
+FactoryItem _submittedDraft({
+  required String id,
+  required String title,
+  required Map<String, Object?> submission,
+  List<String> needs = const [],
+}) {
+  final json = factoryItem(
+    id: id,
+    title: title,
+    state: 'draft',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  ).toJson();
+  json['submission'] = submission;
+  if (needs.isNotEmpty) json['needs'] = needs;
+  return FactoryItem.fromJson(json);
+}
+
 Widget _floorScreen({StateKind? state}) => FloorScreen(
   model: _floorModel(),
   now: shellNow,
@@ -2720,4 +2913,109 @@ Widget _floorScreen({StateKind? state}) => FloorScreen(
   onSelectHost: (_) {},
   onAttachTui: (_) {},
   onOpenTranscript: (_, _) {},
+);
+
+/// The Floor with the queue open: a lane held, three orders waiting, and the
+/// needs and not-alongside edges between them.
+Widget _floorQueue({StateKind? state}) => FloorScreen(
+  model: _floorModel(),
+  now: shellNow,
+  showQueue: true,
+  queueState: state,
+  queueDetail: switch (state) {
+    StateKind.error => 'The queue could not be read.',
+    StateKind.empty => 'Nothing is queued',
+    _ => null,
+  },
+  queueStaleAge: state == StateKind.stale ? '2m' : null,
+  onRetry: () {},
+  onRetryQueue: () {},
+  onNewWorkOrder: () {},
+  onSelectOrder: (_, _) {},
+  onSelectNode: (_) {},
+  onSelectProject: (_) {},
+  onSelectHost: (_) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: (_, _) {},
+  onMoveQueueRow: (_, {before, after}) {},
+);
+
+/// The edges sheet's fixture: a draft setting its needs among the other orders
+/// of its repository (queue spec §5.1). It is wrapped in the vertical scroll
+/// the sheet's frame gives every body, so the fixture is sized as it is shown.
+Widget _edgesSheet({StateKind? state}) => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: EdgesSheet(
+    subject: const EdgesSubject(
+      id: 'wo-12',
+      title: 'Factory floor DAG & conduits',
+      needs: ['wo-15'],
+    ),
+    candidates: const [
+      EdgeCandidate(id: 'wo-15', title: 'Prioritize intake queue labels'),
+      EdgeCandidate(id: 'wo-13', title: 'Telemetry host reachability chips'),
+      EdgeCandidate(id: 'wo-14', title: 'Worker rack TUI attach handoff'),
+    ],
+    onSave: (edges) async => null,
+    state: state,
+    stateDetail: switch (state) {
+      StateKind.error => 'The other orders could not be read.',
+      StateKind.unavailable => 'studio-box',
+      StateKind.unauthorized => 'studio-box',
+      _ => null,
+    },
+    staleAge: state == StateKind.stale ? '3m' : null,
+    onRetry: () {},
+  ),
+);
+
+/// The approve-together sheet's fixture: one submission of two drafts and one
+/// draft made alone (queue spec §5.3, §5.4).
+Widget _approveTogetherSheet({StateKind? state}) => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: ApproveTogetherSheet(
+    drafts: const [
+      ApproveDraft(
+        id: 'wo-12',
+        title: 'Factory floor DAG & conduits',
+        needs: ['Prioritize intake queue labels'],
+        submission: ApproveSubmission(
+          id: 'sub-1',
+          title: 'Reliable capture',
+          position: 1,
+          size: 3,
+        ),
+      ),
+      ApproveDraft(
+        id: 'wo-13',
+        title: 'Telemetry host reachability chips',
+        submission: ApproveSubmission(
+          id: 'sub-1',
+          title: 'Reliable capture',
+          position: 2,
+          size: 3,
+        ),
+      ),
+      ApproveDraft(
+        id: 'wo-14',
+        title: 'Worker rack TUI attach handoff',
+        notAlongside: ['Factory floor DAG & conduits'],
+      ),
+    ],
+    approve: (ids) async* {
+      for (final id in ids) {
+        yield ProgrammeStep(itemID: id, state: ProgrammeStepState.approved);
+      }
+    },
+    onEditEdges: (id) async => null,
+    state: state,
+    stateDetail: switch (state) {
+      StateKind.error => 'The drafts could not be read.',
+      StateKind.unavailable => 'studio-box',
+      StateKind.unauthorized => 'studio-box',
+      _ => null,
+    },
+    staleAge: state == StateKind.stale ? '3m' : null,
+    onRetry: () {},
+  ),
 );

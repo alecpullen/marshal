@@ -392,6 +392,12 @@ class _ClientDetailState extends State<_ClientDetail> {
           grant.approveRoutineRevision ?? false,
           'approveRoutineRevision',
         ),
+        toggle(
+          'Backlog: add and edit entries',
+          'Add work to the project’s backlog and change what is in it',
+          grant.backlog ?? false,
+          'backlog',
+        ),
       ]),
       const SizedBox(height: Space.s16),
       Text(
@@ -446,6 +452,7 @@ class _ClientDetailState extends State<_ClientDetail> {
     approveRoutineRevision: key == 'approveRoutineRevision'
         ? !(grant.approveRoutineRevision ?? false)
         : grant.approveRoutineRevision,
+    backlog: key == 'backlog' ? !(grant.backlog ?? false) : grant.backlog,
   );
 
   static MCPFactoryProjectGrant _withAuthority(
@@ -461,6 +468,7 @@ class _ClientDetailState extends State<_ClientDetail> {
     approvalAuthority: authority,
     assessPlanChanges: grant.assessPlanChanges,
     approveRoutineRevision: grant.approveRoutineRevision,
+    backlog: grant.backlog,
   );
 
   static String _authorityName(ApprovalAuthority authority) =>

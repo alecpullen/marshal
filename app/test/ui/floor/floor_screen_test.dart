@@ -449,4 +449,103 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  /// One draft of a submission, as the bridge reports a call that carried a
+  /// feature's plans: the submission's id and title, and the draft's place.
+  FactoryItem submittedDraft(String id, String title, int position) {
+    final json = factoryItem(
+      id: id,
+      title: title,
+      state: 'draft',
+      project: '/home/u/marshal',
+    ).toJson();
+    json['submission'] = {
+      'id': 'sub-9',
+      'title': 'Reliable capture',
+      'position': position,
+      'size': 3,
+    };
+    return FactoryItem.fromJson(json);
+  }
+
+  /// A Floor whose only work is one submission's two drafts.
+  FloorModel draftFloor() {
+    return buildFloorModel(
+      items: [
+        (host: 'studio-box', item: submittedDraft('wo-a', 'First plan', 1)),
+        (host: 'studio-box', item: submittedDraft('wo-b', 'Second plan', 2)),
+      ],
+      independentAgents: const [],
+      hosts: [
+        HostCapacity(
+          host: 'studio-box',
+          reach: HostReach.live,
+          lastContact: now,
+          threads: 2,
+          needsYou: 0,
+        ),
+      ],
+      needsYouCount: 0,
+      readyPullCount: 0,
+      queueHost: 'studio-box',
+    );
+  }
+
+  testWidgets('two drafts offer approve together beside the work order', (
+    tester,
+  ) async {
+    final asked = <String?>[];
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: draftFloor(),
+        now: now,
+        onNewWorkOrder: () {},
+        onApproveTogether: asked.add,
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    // The entry hangs off the telemetry bar's work-order action, and names the
+    // drafts-together sheet (queue spec §8). The pumps are explicit: a running
+    // host chip pulses, so nothing here settles.
+    await tester.tap(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is IconBtn && widget.tooltip == 'More work order actions',
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.text('Approve drafts together'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    expect(asked, [null]);
+  });
+
+  testWidgets('a submission of drafts adds an ask on the Floor', (
+    tester,
+  ) async {
+    final asked = <String?>[];
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: draftFloor(),
+        now: now,
+        onNewWorkOrder: () {},
+        onApproveTogether: asked.add,
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(find.text('Reliable capture: 2 plans to approve'), findsOneWidget);
+    await tester.tap(find.text('Review the plans'));
+    await tester.pump();
+
+    // The ask opens the sheet on its own group, not on every draft.
+    expect(asked, ['sub-9']);
+  });
 }

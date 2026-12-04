@@ -83,6 +83,15 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/factory/items` | createFactoryItem |  |
 | GET | `/api/factory/items/X` | factoryItem |  |
 | POST | `/api/factory/items/X/commands` | factoryCommand |  |
+| GET | `/api/factory/backlog?project=X` | backlog | one project's entries, in rank order |
+| POST | `/api/factory/backlog` | createBacklogEntry |  |
+| GET | `/api/factory/backlog/X` | — | dropped: no screen reads one entry alone; the list carries every field it shows |
+| PUT | `/api/factory/backlog/X` | updateBacklogEntry |  |
+| DELETE | `/api/factory/backlog/X` | deleteBacklogEntry |  |
+| POST | `/api/factory/backlog/X/start` | startBacklogEntry | answers the entry and the working draft it became |
+| GET | `/api/factory/host-settings` | factoryHostSettings | the lanes and the host's slot limit, with the ETag |
+| PUT | `/api/factory/host-settings` | putFactoryHostSettings | `If-Match` carries the ETag |
+| GET | `/api/factory/queue` | factoryQueue | the lanes, and why each order waits |
 | GET | `/api/factory/settings-version` | factorySettingsVersion |  |
 | GET | `/api/factory/working-drafts` | workingDrafts |  |
 | POST | `/api/factory/working-drafts` | createWorkingDraft |  |

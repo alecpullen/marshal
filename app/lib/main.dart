@@ -13,12 +13,14 @@ import 'src/menu/desktop_stub.dart'
     if (dart.library.io) 'src/menu/desktop.dart';
 import 'src/model/access_model.dart';
 import 'src/model/agents_model.dart';
+import 'src/model/backlog_model.dart';
 import 'src/model/bots_model.dart';
 import 'src/model/clients_model.dart';
 import 'src/model/connections_model.dart';
 import 'src/model/environment_model.dart';
 import 'src/model/environments_model.dart';
 import 'src/model/factory_store.dart';
+import 'src/model/factory_settings_model.dart';
 import 'src/model/fleet_store.dart';
 import 'src/model/general_model.dart';
 import 'src/model/handoff_choices.dart';
@@ -31,6 +33,7 @@ import 'src/model/library_model.dart';
 import 'src/model/marshal_model.dart';
 import 'src/model/models_model.dart';
 import 'src/model/network_model.dart';
+import 'src/model/queue_model.dart';
 import 'src/model/notifications_model.dart';
 import 'src/model/new_project_model.dart';
 import 'src/model/new_work_model.dart';
@@ -74,6 +77,7 @@ import 'src/ui/settings/agents_section.dart';
 import 'src/ui/settings/connections_section.dart';
 import 'src/ui/settings/environment_designer.dart';
 import 'src/ui/settings/environments_section.dart';
+import 'src/ui/settings/factory_section.dart';
 import 'src/ui/settings/general_section.dart';
 import 'src/ui/settings/hosts_section.dart';
 import 'src/ui/settings/models_section.dart';
@@ -161,6 +165,11 @@ Future<void> main() async {
           inbox: inbox,
           pulls: pulls,
           factory: factory,
+          // The Floor's queue, one per host (queue spec §8): its lanes, the
+          // ranked waiting list and the edges the view draws and its ranking
+          // and approval actions write. The shell keeps the model for the
+          // screen's lifetime.
+          queueFor: (host) => QueueModel(hosts, factory, host: host),
           read: hosts.discover,
           // The Overview's activity feed: the newest audit events the first
           // host that answers reports. A read that fails leaves the card
@@ -457,6 +466,12 @@ Future<void> main() async {
               },
             );
           },
+          // A project's backlog (queue spec §8): the ranked work that is not a
+          // plan yet, read and written through the same host's client.
+          backlogFor: (host, root) => BacklogModel(
+            hosts.hosts.firstWhere((owner) => owner.name == host).client,
+            projectRoot: root,
+          ),
         ),
       ),
     ),
@@ -784,6 +799,8 @@ class _Sections {
             NotificationsSection(model: models.notifications, state: state),
         SettingsSectionKind.access: (state) =>
             AccessSection(model: models.access, state: state),
+        SettingsSectionKind.factory: (state) =>
+            FactorySection(model: models.factory, state: state),
         SettingsSectionKind.general: (state) =>
             GeneralSection(model: models.general, state: state),
       },
@@ -905,6 +922,7 @@ class _Settings {
        notifications = NotificationsModel(client),
        access = AccessModel(client),
        agents = AgentsModel(client),
+       factory = FactorySettingsModel(client),
        general = GeneralModel(
          preferences: preferences,
          keyboard: [for (final key in threadKeys) (key.key, key.description)],
@@ -925,6 +943,9 @@ class _Settings {
     ]) {
       unawaited(model.load());
     }
+    // The lanes are one setting, not a list of rows, so they load beside the
+    // sections rather than in their loop.
+    unawaited(factory.load());
   }
 
   final FleetStore store;
@@ -939,6 +960,7 @@ class _Settings {
   final NotificationsModel notifications;
   final AccessModel access;
   final AgentsModel agents;
+  final FactorySettingsModel factory;
   final GeneralModel general;
 
   /// Disposes the eleven models this set built, and nothing that is not its
@@ -959,5 +981,6 @@ class _Settings {
     ]) {
       model.dispose();
     }
+    factory.dispose();
   }
 }

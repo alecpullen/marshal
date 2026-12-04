@@ -116,6 +116,7 @@ class ClientsModel extends SectionModel<MCPClient> {
         approvalAuthority: ApprovalAuthority.approvalAuthorityNone,
         assessPlanChanges: grant.assessPlanChanges,
         approveRoutineRevision: grant.approveRoutineRevision,
+        backlog: grant.backlog,
       ),
     );
   }

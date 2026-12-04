@@ -421,4 +421,163 @@ void main() {
     );
     expect(asksOf('local', item), isEmpty);
   });
+
+  test('a need is read from the item it names', () {
+    // The dependent waits on two items: one that is ready and one that
+    // stopped. Neither state is on the dependent — both are read from the
+    // items themselves, so a need that moves is shown moving.
+    final item = FactoryItem.fromJson({
+      ...factoryItem(state: 'queued').toJson(),
+      'needs': ['item-2', 'item-3'],
+    });
+    final view = WorkItemView.of(
+      'local',
+      item,
+      items: [
+        item,
+        factoryItem(id: 'item-2', title: 'The base', state: 'ready'),
+        factoryItem(id: 'item-3', title: 'The other base', state: 'stopped'),
+        // A fourth item that needs this one, which is what "Needed by" names.
+        FactoryItem.fromJson({
+          ...factoryItem(id: 'item-4', title: 'The dependent').toJson(),
+          'needs': ['item-1'],
+        }),
+      ],
+    );
+
+    expect(view.needs.map((need) => need.id), ['item-2', 'item-3']);
+    expect(view.needs.first.title, 'The base');
+    expect(view.needs.first.state, NeedState.ready);
+    expect(view.needs.last.state, NeedState.failed);
+    expect(view.neededBy, ['The dependent']);
+    expect(view.targetBranch, 'main');
+  });
+
+  test('a need whose item is not read is waiting, never failed', () {
+    final item = FactoryItem.fromJson({
+      ...factoryItem(state: 'queued').toJson(),
+      'needs': ['item-9'],
+    });
+    // No repository list: nothing is known about the need, so it is not
+    // claimed to have failed.
+    expect(
+      WorkItemView.of('local', item).needs.single.state,
+      NeedState.waiting,
+    );
+    // It is in the list the caller was given and it is stopped: failed.
+    expect(
+      WorkItemView.of(
+        'local',
+        item,
+        items: [factoryItem(id: 'item-9', state: 'stopped')],
+      ).needs.single.state,
+      NeedState.failed,
+    );
+    // A merged delivery pull request is what closes an item that succeeded.
+    expect(
+      WorkItemView.of(
+        'local',
+        item,
+        items: [
+          factoryItem(
+            id: 'item-9',
+            state: 'closed',
+            prs: [factoryPR(state: 'merged')],
+          ),
+        ],
+      ).needs.single.state,
+      NeedState.merged,
+    );
+  });
+
+  test('the stack line says where the base stands', () {
+    WorkItemStack stack(String state) => WorkItemStack(
+      baseBranch: 'factory/item-2',
+      kind: 'need',
+      state: state,
+      needs: const [
+        WorkItemNeed(id: 'item-2', title: 'The base', state: NeedState.ready),
+      ],
+    );
+    expect(stack('stacked').line, 'Based on The base');
+    expect(stack('restacking').line, 'Restacking onto The base');
+    expect(stack('waiting').line, 'Waiting for The base to be ready');
+    // Several needs' heads are named, not just the first.
+    expect(
+      const WorkItemStack(
+        baseBranch: 'factory/integration/item-1',
+        kind: 'integration',
+        state: 'stacked',
+        needs: [
+          WorkItemNeed(id: 'item-2', title: 'The base', state: NeedState.ready),
+          WorkItemNeed(
+            id: 'item-3',
+            title: 'The other',
+            state: NeedState.ready,
+          ),
+        ],
+      ).line,
+      'Based on The base and The other',
+    );
+  });
+
+  test('a need decision reads in words and asks for a drop or a stop', () {
+    // The need's id comes from the decision's own field: nothing is parsed
+    // out of the prose.
+    final item = FactoryItem.fromJson({
+      ...factoryItem(state: 'needs_input').toJson(),
+      'needs': ['item-2'],
+      'decision': {
+        'id': 'decision-1',
+        'kind': 'need_failed',
+        'question': '',
+        'reason':
+            'need item-2 (The base) was stopped; drop the need or stop this '
+            'item to go on',
+        'effectId': '',
+        'needId': 'item-2',
+        'createdAt': '2026-11-17T09:30:00Z',
+      },
+    });
+    final ask = asksOf('local', item).single;
+    expect(ask.kind, AskKind.recovery);
+    expect(ask.title, needFailedAskTitle);
+    expect(ask.body, contains('item-2'));
+    expect(ask.actions, [
+      const AskAction(dropNeedLabel, primary: true),
+      const AskAction(stopLabel),
+    ]);
+    expect(
+      WorkItemView.of('local', item).decisionNeedID,
+      'item-2',
+      reason: 'the need the drop command takes',
+    );
+  });
+
+  test('a pull request based on a need waits for that need to merge', () {
+    final item = FactoryItem.fromJson({
+      ...factoryItem(state: 'ready').toJson(),
+      'needs': ['item-2'],
+      'prs': [factoryPR(baseRef: 'factory/item-2').toJson()],
+    });
+    final repo = [
+      item,
+      factoryItem(id: 'item-2', title: 'The base', state: 'ready'),
+    ];
+    expect(
+      WorkItemView.of('local', item, items: repo).mergeAfter()?.title,
+      'The base',
+    );
+
+    // A pull request that lands on the target branch waits for nothing.
+    final ordinary = FactoryItem.fromJson({
+      ...factoryItem(state: 'ready').toJson(),
+      'needs': ['item-2'],
+      'prs': [factoryPR().toJson()],
+    });
+    expect(
+      WorkItemView.of('local', ordinary, items: repo).mergeAfter(),
+      isNull,
+    );
+  });
 }

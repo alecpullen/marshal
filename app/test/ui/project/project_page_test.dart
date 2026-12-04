@@ -5,8 +5,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart'
     show ProjectSettingsVersion;
 import 'package:marshal_app/src/client/contract.g.dart' as contract;
+import 'package:marshal_app/src/model/drafts_model.dart' show DraftVersion;
 import 'package:marshal_app/src/model/expected_checks.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
+import 'package:marshal_app/src/model/handoff_choices.dart' show HandoffChoices;
+import 'package:marshal_app/src/model/handoff_model.dart'
+    show HandoffModel, ProjectDefaults;
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/project_model.dart';
@@ -118,7 +122,7 @@ Future<void> _openChecks(
     tester,
     ProjectPage(
       model: model,
-      initialTab: 2,
+      initialTab: 3,
       now: _now,
       observedChecks: observedChecks,
     ),
@@ -238,7 +242,7 @@ void main() {
     final model = _model();
     await _pumpTall(
       tester,
-      ProjectPage(model: model, initialTab: 3, now: _now),
+      ProjectPage(model: model, initialTab: 4, now: _now),
     );
     await tester.pump();
 
@@ -273,7 +277,7 @@ void main() {
                 child: ProjectPage(
                   model: model,
                   guard: guard,
-                  initialTab: 2,
+                  initialTab: 3,
                   now: _now,
                 ),
               ),
@@ -343,6 +347,82 @@ void main() {
         reason: 'the project page has a $label tab',
       );
     }
+  });
+
+  testWidgets('a backlog entry\u2019s draft opens its review', (tester) async {
+    // The shell is what supplies the page's draft review (queue spec §6.3): a
+    // backlog entry's Start creates a working draft, and the review it opens is
+    // the handoff review the composer's Drafts menu opens a draft into.
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          agents: [agent(id: 'a-1', project: '/home/u/alpha')],
+        ),
+      ]),
+    ))!;
+    await tester.runAsync(() => fixture.refresh());
+    final inbox = InboxModel(fixture.store, client: fixture.clientFor);
+    final recorded = <(String, String, String, String, String)>[];
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          store: fixture.store,
+          inbox: inbox,
+          projectFor: (host, root) => _model(),
+          handoffFor:
+              (host, project, title, plan, spec, {plannerID, snapshot}) async {
+                recorded.add((host, project, title, plan, spec));
+                return HandoffModel(
+                  defaults: const ProjectDefaults(),
+                  projectRoot: project,
+                  title: title,
+                  plan: plan,
+                  spec: spec,
+                  choices: const HandoffChoices(),
+                  create: (draft) async =>
+                      throw StateError('the review is not approved here'),
+                );
+              },
+          initialPlace: const Place(
+            PlaceKind.project,
+            host: 'local',
+            id: '/home/u/alpha',
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    // The shell hands the page a draft review rather than leaving Start with a
+    // note about where the draft went.
+    final page = tester.widget<ProjectPage>(find.byType(ProjectPage));
+    final open = page.onOpenDraft;
+    expect(open, isNotNull, reason: 'the shell wires the working draft');
+
+    open!(
+      const DraftVersion(
+        version: 1,
+        title: 'Tidy the docs',
+        plan: 'The readme first.',
+        spec: '',
+        state: 'editing',
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // It opens the draft's review, with the draft's own words.
+    expect(recorded, hasLength(1));
+    expect(recorded.single.$1, 'local');
+    expect(recorded.single.$2, '/home/u/alpha');
+    expect(recorded.single.$3, 'Tidy the docs');
+    expect(recorded.single.$4, 'The readme first.');
+    expect(find.text('Hand to the factory'), findsOneWidget);
   });
 
   testWidgets('suggestions come from the project\u2019s own repository', (
@@ -535,7 +615,7 @@ void main() {
     });
     await _pumpTall(
       tester,
-      ProjectPage(model: model, initialTab: 3, now: _now),
+      ProjectPage(model: model, initialTab: 4, now: _now),
     );
     await tester.pump();
     expect(find.text('Run discovery'), findsOneWidget);
@@ -679,7 +759,7 @@ void main() {
     final model = _model();
     await _pumpTall(
       tester,
-      ProjectPage(model: model, initialTab: 2, now: _now),
+      ProjectPage(model: model, initialTab: 3, now: _now),
     );
     await tester.pump();
 
@@ -736,7 +816,7 @@ void main() {
   testWidgets('the keyboard moves between sections', (tester) async {
     await _pumpTall(
       tester,
-      ProjectPage(model: _model(), initialTab: 3, now: _now),
+      ProjectPage(model: _model(), initialTab: 4, now: _now),
     );
     await tester.pump();
 
@@ -750,6 +830,17 @@ void main() {
       find.text('The project\'s work items, its agents and its plan runs'),
       findsOneWidget,
       reason: 'the line names the section the keyboard opened',
+    );
+
+    // The next stop is Backlog: Enter opens it too.
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(
+      find.text('The ranked work that is not a plan yet'),
+      findsOneWidget,
+      reason: 'the line follows the keyboard again',
     );
 
     // The next stop is Automations: Enter opens it too.
@@ -774,7 +865,7 @@ void main() {
     final model = _model();
     await _pumpTall(
       tester,
-      ProjectPage(model: model, initialTab: 2, now: _now),
+      ProjectPage(model: model, initialTab: 3, now: _now),
     );
     await tester.pump();
 
@@ -794,7 +885,7 @@ void main() {
     );
     await _pumpTall(
       tester,
-      ProjectPage(model: model, initialTab: 2, now: _now),
+      ProjectPage(model: model, initialTab: 3, now: _now),
     );
     await tester.pump();
 
@@ -833,7 +924,7 @@ void main() {
     );
     await _pumpTall(
       tester,
-      ProjectPage(model: model, initialTab: 2, now: _now),
+      ProjectPage(model: model, initialTab: 3, now: _now),
     );
     await tester.pump();
     expect(find.text('1 check'), findsOneWidget);
@@ -1287,7 +1378,7 @@ void main() {
       tester,
       ProjectPage(
         model: model,
-        initialTab: 1,
+        initialTab: 2,
         now: _now,
         onOpenAutomations: opened.add,
       ),
@@ -1346,7 +1437,7 @@ void main() {
       tester,
       ProjectPage(
         model: model,
-        initialTab: 1,
+        initialTab: 2,
         now: _now,
         onOpenAutomations: (_) {},
       ),

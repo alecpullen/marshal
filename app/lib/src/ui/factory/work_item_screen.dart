@@ -49,8 +49,12 @@ class WorkItemScreen extends StatefulWidget {
     this.onMergeAndComplete,
     this.onReopen,
     this.onStop,
+    this.onDropNeed,
+    this.onOpenItem,
     this.onOpenWorker,
     this.onProposeChange,
+    this.onSetEdges,
+    this.onAddToBacklog,
     this.pullActionsFor,
   });
 
@@ -112,11 +116,32 @@ class WorkItemScreen extends StatefulWidget {
   /// Stops the work, after the confirmation the header's menu opens.
   final Future<void> Function()? onStop;
 
+  /// Drops one of the item's needs: what a failed need, a base the needs no
+  /// longer share, or a pull request the forge cannot move is answered with
+  /// (factory-queue decision 3).
+  final Future<void> Function(String needID)? onDropNeed;
+
+  /// Opens another work item's thread: what a need ("Builds on") and a merge
+  /// that waits for one ("Merge *need* first") do.
+  final void Function(String itemID)? onOpenItem;
+
   /// Opens a worker's own conversation (F6 plan 1, task 5).
   final void Function(WorkItemWorker worker)? onOpenWorker;
 
   /// Opens the revision sheet (F6 plan 1, task 5).
   final VoidCallback? onProposeChange;
+
+  /// Opens the edges sheet: what this order needs, and what it may not run
+  /// alongside (queue spec §5.1). Null leaves the action off.
+  final VoidCallback? onSetEdges;
+
+  /// Sends one review finding to the project's backlog (queue spec §6.4), and
+  /// answers where it went in words. Null leaves the findings as facts.
+  final Future<({String words, bool ok})> Function(
+    WorkItemFinding finding,
+    int index,
+  )?
+  onAddToBacklog;
 
   /// What each pull request card's buttons do.
   final PrActions Function(BuildContext context, PullView pull)? pullActionsFor;
@@ -179,6 +204,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       title: item.title,
       subtitle: item.stageWords,
       actions: [
+        if (widget.onSetEdges != null)
+          Btn('Set needs', icon: Glyphs.arrow_branch, onTap: widget.onSetEdges),
         if (widget.onStop != null)
           Menu(
             choices: [
@@ -227,6 +254,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             onMergeAndComplete: widget.onMergeAndComplete,
             onReopen: widget.onReopen,
             onProposeChange: widget.onProposeChange,
+            onDropNeed: widget.onDropNeed,
+            // Stopping from an ask takes the same confirmation the header's
+            // menu does: it is destructive either way (§9).
+            onStop: widget.onStop == null ? null : () => _confirmStop(context),
           ),
         ],
         if (widget.pulls.isNotEmpty) ...[
@@ -292,9 +323,13 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   }
 
   Widget _tabContent(BuildContext context) => switch (_tab) {
-    0 => PlanTab(item: widget.item, onProposeChange: widget.onProposeChange),
+    0 => PlanTab(
+      item: widget.item,
+      onProposeChange: widget.onProposeChange,
+      onOpenItem: widget.onOpenItem,
+    ),
     1 => AgentsTab(item: widget.item, onOpen: widget.onOpenWorker),
-    2 => ChecksTab(item: widget.item),
+    2 => ChecksTab(item: widget.item, onAddToBacklog: widget.onAddToBacklog),
     3 =>
       widget.changes ??
           StateMessage.unavailable(
@@ -312,7 +347,9 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     _ => PullsTab(
       pulls: widget.pulls,
       now: _now,
+      item: widget.item,
       actionsFor: widget.pullActionsFor,
+      onOpenItem: widget.onOpenItem,
     ),
   };
 

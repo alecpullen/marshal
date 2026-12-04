@@ -1159,6 +1159,331 @@ class CIHistory {
   }
 }
 
+/// BacklogEntry is one ranked item of work that is not yet planned.
+class BacklogEntry {
+  const BacklogEntry({
+    required this.id,
+    required this.projectRoot,
+    required this.title,
+    this.notes,
+    this.tags,
+    this.links,
+    required this.rank,
+    required this.state,
+    required this.source,
+    this.started,
+    this.note,
+    required this.version,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  final String id;
+  final String projectRoot;
+  final String title;
+  final String? notes;
+  final List<String>? tags;
+  final List<BacklogLink>? links;
+  final String rank;
+  /// open | started | done | dropped
+  final String state;
+  final BacklogSource source;
+  final BacklogStart? started;
+  final String? note;
+  final int version;
+  final String createdAt;
+  final String updatedAt;
+
+  factory BacklogEntry.fromJson(Map<String, dynamic> json) {
+    return BacklogEntry(
+      id: json['id'] as String,
+      projectRoot: json['projectRoot'] as String,
+      title: json['title'] as String,
+      notes: json['notes'] as String?,
+      tags: _listOrNull(
+        json['tags'],
+        (value) => value as String,
+      ),
+      links: _listOrNull(
+        json['links'],
+        (value) => _object(value, BacklogLink.fromJson),
+      ),
+      rank: json['rank'] as String,
+      state: json['state'] as String,
+      source: _object(
+        json['source'],
+        BacklogSource.fromJson,
+      ),
+      started: _objectOrNull(
+        json['started'],
+        BacklogStart.fromJson,
+      ),
+      note: json['note'] as String?,
+      version: (json['version'] as num).toInt(),
+      createdAt: json['createdAt'] as String,
+      updatedAt: json['updatedAt'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['projectRoot'] = projectRoot;
+    json['title'] = title;
+    if (notes != null) {
+      json['notes'] = notes;
+    }
+    if (tags != null) {
+      json['tags'] = tags!;
+    }
+    if (links != null) {
+      json['links'] = [
+        for (final value in links!) value.toJson(),
+      ];
+    }
+    json['rank'] = rank;
+    json['state'] = state;
+    json['source'] = source.toJson();
+    if (started != null) {
+      json['started'] = started!.toJson();
+    }
+    if (note != null) {
+      json['note'] = note;
+    }
+    json['version'] = version;
+    json['createdAt'] = createdAt;
+    json['updatedAt'] = updatedAt;
+    return json;
+  }
+}
+
+/// BacklogLink is one reference an entry carries. A finding's reference is its
+/// item id, round number and finding index; a url's reference is an https URL.
+class BacklogLink {
+  const BacklogLink({
+    required this.kind,
+    required this.ref,
+    this.title,
+  });
+
+  /// issue | pr | item | finding | entry | url
+  final String kind;
+  final String ref;
+  final String? title;
+
+  factory BacklogLink.fromJson(Map<String, dynamic> json) {
+    return BacklogLink(
+      kind: json['kind'] as String,
+      ref: json['ref'] as String,
+      title: json['title'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = kind;
+    json['ref'] = ref;
+    if (title != null) {
+      json['title'] = title;
+    }
+    return json;
+  }
+}
+
+/// BacklogSource is who asked for an entry: the person, or an MCP client by its
+/// id.
+class BacklogSource {
+  const BacklogSource({
+    required this.kind,
+    this.clientID,
+  });
+
+  /// person | client
+  final String kind;
+  final String? clientID;
+
+  factory BacklogSource.fromJson(Map<String, dynamic> json) {
+    return BacklogSource(
+      kind: json['kind'] as String,
+      clientID: json['clientId'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = kind;
+    if (clientID != null) {
+      json['clientId'] = clientID;
+    }
+    return json;
+  }
+}
+
+/// BacklogStart is what a started entry became: a working draft id, a factory
+/// item id, or both while a converted draft is being followed.
+class BacklogStart {
+  const BacklogStart({
+    this.draftID,
+    this.itemID,
+  });
+
+  final String? draftID;
+  final String? itemID;
+
+  factory BacklogStart.fromJson(Map<String, dynamic> json) {
+    return BacklogStart(
+      draftID: json['draftId'] as String?,
+      itemID: json['itemId'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (draftID != null) {
+      json['draftId'] = draftID;
+    }
+    if (itemID != null) {
+      json['itemId'] = itemID;
+    }
+    return json;
+  }
+}
+
+/// BacklogEntryCreate is the body that adds one entry. The project root is the
+/// store's identity for the entry's project; the source is the caller's, never
+/// the body's.
+class BacklogEntryCreate {
+  const BacklogEntryCreate({
+    required this.requestID,
+    required this.projectRoot,
+    required this.title,
+    this.notes,
+    this.tags,
+    this.links,
+  });
+
+  final String requestID;
+  final String projectRoot;
+  final String title;
+  final String? notes;
+  final List<String>? tags;
+  final List<BacklogLink>? links;
+
+  factory BacklogEntryCreate.fromJson(Map<String, dynamic> json) {
+    return BacklogEntryCreate(
+      requestID: json['requestId'] as String,
+      projectRoot: json['projectRoot'] as String,
+      title: json['title'] as String,
+      notes: json['notes'] as String?,
+      tags: _listOrNull(
+        json['tags'],
+        (value) => value as String,
+      ),
+      links: _listOrNull(
+        json['links'],
+        (value) => _object(value, BacklogLink.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['requestId'] = requestID;
+    json['projectRoot'] = projectRoot;
+    json['title'] = title;
+    if (notes != null) {
+      json['notes'] = notes;
+    }
+    if (tags != null) {
+      json['tags'] = tags!;
+    }
+    if (links != null) {
+      json['links'] = [
+        for (final value in links!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// BacklogEntryUpdate is one conditional edit: the fields that are present are
+/// applied, the state changes only between open and dropped, and Before or After
+/// names a neighbour the entry moves beside.
+class BacklogEntryUpdate {
+  const BacklogEntryUpdate({
+    required this.requestID,
+    required this.expectedVersion,
+    this.title,
+    this.notes,
+    this.tags,
+    this.links,
+    this.state,
+    this.before,
+    this.after,
+  });
+
+  final String requestID;
+  final int expectedVersion;
+  final String? title;
+  final String? notes;
+  final List<String>? tags;
+  final List<BacklogLink>? links;
+  /// open | dropped
+  final String? state;
+  final String? before;
+  final String? after;
+
+  factory BacklogEntryUpdate.fromJson(Map<String, dynamic> json) {
+    return BacklogEntryUpdate(
+      requestID: json['requestId'] as String,
+      expectedVersion: (json['expectedVersion'] as num).toInt(),
+      title: json['title'] as String?,
+      notes: json['notes'] as String?,
+      tags: _listOrNull(
+        json['tags'],
+        (value) => value as String,
+      ),
+      links: _listOrNull(
+        json['links'],
+        (value) => _object(value, BacklogLink.fromJson),
+      ),
+      state: json['state'] as String?,
+      before: json['before'] as String?,
+      after: json['after'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['requestId'] = requestID;
+    json['expectedVersion'] = expectedVersion;
+    if (title != null) {
+      json['title'] = title;
+    }
+    if (notes != null) {
+      json['notes'] = notes;
+    }
+    if (tags != null) {
+      json['tags'] = tags!;
+    }
+    if (links != null) {
+      json['links'] = [
+        for (final value in links!) value.toJson(),
+      ];
+    }
+    if (state != null) {
+      json['state'] = state;
+    }
+    if (before != null) {
+      json['before'] = before;
+    }
+    if (after != null) {
+      json['after'] = after;
+    }
+    return json;
+  }
+}
+
 /// Budgets mirrors the engine's [budgets] section on the wire.
 class Budgets {
   const Budgets({
@@ -1484,6 +1809,7 @@ class MCPFactoryProjectGrant {
     required this.approvalAuthority,
     this.assessPlanChanges,
     this.approveRoutineRevision,
+    this.backlog,
     this.rawEnums = const {},
   });
 
@@ -1499,6 +1825,10 @@ class MCPFactoryProjectGrant {
   /// nothing.
   final bool? assessPlanChanges;
   final bool? approveRoutineRevision;
+  /// Backlog is the project's ranked list of work not yet planned. It is
+  /// optional for the same reason: a grant written before it existed round
+  /// trips unchanged, and absent grants nothing.
+  final bool? backlog;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -1521,6 +1851,7 @@ class MCPFactoryProjectGrant {
       approvalAuthority: approvalAuthority,
       assessPlanChanges: json['assessPlanChanges'] as bool?,
       approveRoutineRevision: json['approveRoutineRevision'] as bool?,
+      backlog: json['backlog'] as bool?,
       rawEnums: rawEnums,
     );
   }
@@ -1539,6 +1870,9 @@ class MCPFactoryProjectGrant {
     }
     if (approveRoutineRevision != null) {
       json['approveRoutineRevision'] = approveRoutineRevision;
+    }
+    if (backlog != null) {
+      json['backlog'] = backlog;
     }
     return json;
   }
@@ -3718,6 +4052,7 @@ class WorkingDraftContent {
     required this.nativeChosen,
     required this.implementerAuto,
     required this.noRequiredCIAcknowledged,
+    this.backlogEntryID,
   });
 
   final String title;
@@ -3738,6 +4073,12 @@ class WorkingDraftContent {
   final bool nativeChosen;
   final bool implementerAuto;
   final bool noRequiredCIAcknowledged;
+  /// BacklogEntryID names the backlog entry this draft was started from, so
+  /// the conversion can put the entry's id on the item it creates and the
+  /// entry can follow its work (backlog_reconcile.go). A draft saved by a
+  /// client that does not know the backlog has none, and converts as it
+  /// always did.
+  final String? backlogEntryID;
 
   factory WorkingDraftContent.fromJson(Map<String, dynamic> json) {
     return WorkingDraftContent(
@@ -3759,6 +4100,7 @@ class WorkingDraftContent {
       nativeChosen: json['nativeChosen'] as bool,
       implementerAuto: json['implementerAuto'] as bool,
       noRequiredCIAcknowledged: json['noRequiredCiAcknowledged'] as bool,
+      backlogEntryID: json['backlogEntryId'] as String?,
     );
   }
 
@@ -3782,6 +4124,9 @@ class WorkingDraftContent {
     json['nativeChosen'] = nativeChosen;
     json['implementerAuto'] = implementerAuto;
     json['noRequiredCiAcknowledged'] = noRequiredCIAcknowledged;
+    if (backlogEntryID != null) {
+      json['backlogEntryId'] = backlogEntryID;
+    }
     return json;
   }
 }
@@ -5718,6 +6063,9 @@ class FactoryCreate {
     required this.spec,
     required this.config,
     this.editSnapshot,
+    this.needs,
+    this.notAlongside,
+    this.backlogEntryID,
   });
 
   final String requestID;
@@ -5730,6 +6078,13 @@ class FactoryCreate {
   /// so those journals keep their bytes. The field is a pointer because
   /// "no selection" and "an empty selection" are different approvals.
   final EditSnapshot? editSnapshot;
+  /// Needs, NotAlongside and BacklogEntryID are the queue's edges and the
+  /// backlog entry a submission came from, carried on the draft so a create or
+  /// replace states them in one record. They are optional, so a draft written
+  /// before they existed keeps its bytes.
+  final List<String>? needs;
+  final List<String>? notAlongside;
+  final String? backlogEntryID;
 
   factory FactoryCreate.fromJson(Map<String, dynamic> json) {
     return FactoryCreate(
@@ -5745,6 +6100,15 @@ class FactoryCreate {
         json['editSnapshot'],
         EditSnapshot.fromJson,
       ),
+      needs: _listOrNull(
+        json['needs'],
+        (value) => value as String,
+      ),
+      notAlongside: _listOrNull(
+        json['notAlongside'],
+        (value) => value as String,
+      ),
+      backlogEntryID: json['backlogEntryId'] as String?,
     );
   }
 
@@ -5757,6 +6121,15 @@ class FactoryCreate {
     json['config'] = config.toJson();
     if (editSnapshot != null) {
       json['editSnapshot'] = editSnapshot!.toJson();
+    }
+    if (needs != null) {
+      json['needs'] = needs!;
+    }
+    if (notAlongside != null) {
+      json['notAlongside'] = notAlongside!;
+    }
+    if (backlogEntryID != null) {
+      json['backlogEntryId'] = backlogEntryID;
     }
     return json;
   }
@@ -6281,6 +6654,7 @@ class FactoryRound {
     this.review,
     required this.startedAt,
     required this.finishedAt,
+    this.carriedReviewFrom,
   });
 
   final int number;
@@ -6294,6 +6668,12 @@ class FactoryRound {
   final FactoryReport? review;
   final String startedAt;
   final String finishedAt;
+  /// CarriedReviewFrom is the head whose review this round carries: a restack
+  /// that rebased the same patch ids onto a new base keeps the review it
+  /// already had, and this names the head that review saw (queue spec §4.3).
+  /// It is empty for every round that was reviewed on its own head, so a
+  /// round journalled before carrying existed replays unchanged.
+  final String? carriedReviewFrom;
 
   factory FactoryRound.fromJson(Map<String, dynamic> json) {
     return FactoryRound(
@@ -6317,6 +6697,7 @@ class FactoryRound {
       ),
       startedAt: json['startedAt'] as String,
       finishedAt: json['finishedAt'] as String,
+      carriedReviewFrom: json['carriedReviewFrom'] as String?,
     );
   }
 
@@ -6333,6 +6714,9 @@ class FactoryRound {
     json['review'] = review?.toJson();
     json['startedAt'] = startedAt;
     json['finishedAt'] = finishedAt;
+    if (carriedReviewFrom != null) {
+      json['carriedReviewFrom'] = carriedReviewFrom;
+    }
     return json;
   }
 }
@@ -6407,6 +6791,7 @@ class FactoryEffect {
     required this.expectedBase,
     required this.createdAt,
     this.delegated,
+    this.resumeTo,
   });
 
   /// Outcome retains accepted stop reasons and confirmed adapter evidence.
@@ -6426,6 +6811,11 @@ class FactoryEffect {
   /// It is omitted when nil, so a record journalled before delegated turns
   /// existed keeps its bytes.
   final FactoryDelegatedTurn? delegated;
+  /// ResumeTo is the step a parked worker resumes into: the effect kind the
+  /// item's next step would have been had the decision it waited on been
+  /// resolved. It is empty on every other effect, and omitted then, so a
+  /// record journalled before it existed keeps its bytes.
+  final String? resumeTo;
 
   factory FactoryEffect.fromJson(Map<String, dynamic> json) {
     return FactoryEffect(
@@ -6450,6 +6840,7 @@ class FactoryEffect {
         json['delegated'],
         FactoryDelegatedTurn.fromJson,
       ),
+      resumeTo: json['resumeTo'] as String?,
     );
   }
 
@@ -6468,6 +6859,9 @@ class FactoryEffect {
     json['createdAt'] = createdAt;
     if (delegated != null) {
       json['delegated'] = delegated!.toJson();
+    }
+    if (resumeTo != null) {
+      json['resumeTo'] = resumeTo;
     }
     return json;
   }
@@ -6558,6 +6952,7 @@ class FactoryDecision {
     required this.question,
     required this.reason,
     required this.effectID,
+    this.needID,
     required this.createdAt,
   });
 
@@ -6566,6 +6961,12 @@ class FactoryDecision {
   final String question;
   final String reason;
   final String effectID;
+  /// NeedID names the need a `need_failed` decision is about: the item a
+  /// `drop_need` command takes. It is structured rather than read out of
+  /// Reason, so a client does not parse prose to find it. It is optional and
+  /// empty for every other kind, so a decision journalled before it existed
+  /// replays unchanged, and a reader that meets one falls back to Reason.
+  final String? needID;
   final String createdAt;
 
   factory FactoryDecision.fromJson(Map<String, dynamic> json) {
@@ -6575,6 +6976,7 @@ class FactoryDecision {
       question: json['question'] as String,
       reason: json['reason'] as String,
       effectID: json['effectId'] as String,
+      needID: json['needId'] as String?,
       createdAt: json['createdAt'] as String,
     );
   }
@@ -6586,6 +6988,9 @@ class FactoryDecision {
     json['question'] = question;
     json['reason'] = reason;
     json['effectId'] = effectID;
+    if (needID != null) {
+      json['needId'] = needID;
+    }
     json['createdAt'] = createdAt;
     return json;
   }
@@ -6728,6 +7133,128 @@ class FactoryEvent {
   }
 }
 
+/// FactorySubmissionRef is the submission a work item came from: the identity a
+/// client's call names, and the item's place in that call's list. It is what
+/// groups a feature's plans so a surface can show, order and approve them
+/// together, and Position — from 1 — is what that order is read from.
+///
+/// It is optional on the item: a draft created one at a time, and an item
+/// journalled before submissions existed, carries none.
+class FactorySubmissionRef {
+  const FactorySubmissionRef({
+    required this.id,
+    required this.title,
+    required this.position,
+    required this.size,
+  });
+
+  final String id;
+  final String title;
+  /// from 1
+  final int position;
+  final int size;
+
+  factory FactorySubmissionRef.fromJson(Map<String, dynamic> json) {
+    return FactorySubmissionRef(
+      id: json['id'] as String,
+      title: json['title'] as String,
+      position: (json['position'] as num).toInt(),
+      size: (json['size'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['title'] = title;
+    json['position'] = position;
+    json['size'] = size;
+    return json;
+  }
+}
+
+/// FactoryStack is the base a work item starts on and the branch its delivery
+/// pull request is based on (queue spec §4.2), for an item that needs other
+/// work. It is fixed once, before the item's first spawn, and every later
+/// decision — which need's branch the pull request merges into, and what a
+/// restack is measured against — reads it instead of re-deriving it.
+///
+/// Kind is one of need, integration or target: one unmerged need's ready head,
+/// a merge commit of several needs' heads, or the target branch itself when
+/// every need has merged. HeadSHA on each need is the head the base was made
+/// from, which is what a moved need is compared against.
+class FactoryStack {
+  const FactoryStack({
+    required this.baseBranch,
+    required this.kind,
+    required this.needs,
+    required this.state,
+  });
+
+  final String baseBranch;
+  /// need | integration | target
+  final String kind;
+  final List<FactoryStackNeed> needs;
+  /// stacked | restacking | waiting
+  final String state;
+
+  factory FactoryStack.fromJson(Map<String, dynamic> json) {
+    return FactoryStack(
+      baseBranch: json['baseBranch'] as String,
+      kind: json['kind'] as String,
+      needs: _list(
+        json['needs'],
+        (value) => _object(value, FactoryStackNeed.fromJson),
+      ),
+      state: json['state'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['baseBranch'] = baseBranch;
+    json['kind'] = kind;
+    json['needs'] = [
+      for (final value in needs) value.toJson(),
+    ];
+    json['state'] = state;
+    return json;
+  }
+}
+
+/// FactoryStackNeed is one need's contribution to the base: the item, the head
+/// it contributed, and whether it was already merged when the base was made.
+class FactoryStackNeed {
+  const FactoryStackNeed({
+    required this.itemID,
+    required this.headSHA,
+    this.merged,
+  });
+
+  final String itemID;
+  /// the need's head the base was made from
+  final String headSHA;
+  final bool? merged;
+
+  factory FactoryStackNeed.fromJson(Map<String, dynamic> json) {
+    return FactoryStackNeed(
+      itemID: json['itemId'] as String,
+      headSHA: json['headSha'] as String,
+      merged: json['merged'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['headSha'] = headSHA;
+    if (merged != null) {
+      json['merged'] = merged;
+    }
+    return json;
+  }
+}
+
 class FactoryItem {
   const FactoryItem({
     required this.id,
@@ -6754,6 +7281,12 @@ class FactoryItem {
     required this.createdAt,
     required this.approvedAt,
     required this.updatedAt,
+    this.rank,
+    this.needs,
+    this.notAlongside,
+    this.backlogEntryID,
+    this.submission,
+    this.stack,
   });
 
   final String id;
@@ -6788,6 +7321,28 @@ class FactoryItem {
   final String createdAt;
   final String approvedAt;
   final String updatedAt;
+  /// Rank places the item in its host's queue: a fractional-index string that
+  /// sorts bytewise, so a move rewrites the one item that moved. An item
+  /// without one sorts after every ranked item by ApprovedAt and id, which is
+  /// the order a journal written before ranks existed replays in.
+  final String? rank;
+  /// Needs and NotAlongside are the queue's edges, kept on the item because it
+  /// is the item the scheduler reads; BacklogEntryID names the backlog entry a
+  /// submission came from. All three are optional, so an item journalled
+  /// before they existed replays unchanged.
+  final List<String>? needs;
+  final List<String>? notAlongside;
+  final String? backlogEntryID;
+  /// Submission names the submission this item was created by and its place
+  /// in it. It is optional, so an item created one at a time — and one
+  /// journalled before submissions existed — replays unchanged.
+  final FactorySubmissionRef? submission;
+  /// Stack is the base this item started on, when it needs other work: the
+  /// branch its delivery pull request is based on and the heads the base was
+  /// made from (queue spec §4.2). It is optional, so an item journalled before
+  /// stacks existed replays unchanged, and an item with no needs never
+  /// carries one.
+  final FactoryStack? stack;
 
   factory FactoryItem.fromJson(Map<String, dynamic> json) {
     return FactoryItem(
@@ -6848,6 +7403,24 @@ class FactoryItem {
       createdAt: json['createdAt'] as String,
       approvedAt: json['approvedAt'] as String,
       updatedAt: json['updatedAt'] as String,
+      rank: json['rank'] as String?,
+      needs: _listOrNull(
+        json['needs'],
+        (value) => value as String,
+      ),
+      notAlongside: _listOrNull(
+        json['notAlongside'],
+        (value) => value as String,
+      ),
+      backlogEntryID: json['backlogEntryId'] as String?,
+      submission: _objectOrNull(
+        json['submission'],
+        FactorySubmissionRef.fromJson,
+      ),
+      stack: _objectOrNull(
+        json['stack'],
+        FactoryStack.fromJson,
+      ),
     );
   }
 
@@ -6897,6 +7470,24 @@ class FactoryItem {
     json['createdAt'] = createdAt;
     json['approvedAt'] = approvedAt;
     json['updatedAt'] = updatedAt;
+    if (rank != null) {
+      json['rank'] = rank;
+    }
+    if (needs != null) {
+      json['needs'] = needs!;
+    }
+    if (notAlongside != null) {
+      json['notAlongside'] = notAlongside!;
+    }
+    if (backlogEntryID != null) {
+      json['backlogEntryId'] = backlogEntryID;
+    }
+    if (submission != null) {
+      json['submission'] = submission!.toJson();
+    }
+    if (stack != null) {
+      json['stack'] = stack!.toJson();
+    }
     return json;
   }
 }
@@ -6916,6 +7507,7 @@ class FactoryCommand {
     required this.confirmPreviousWorkerStopped,
     this.revision,
     this.completion,
+    this.queue,
     this.settingsVersion,
   });
 
@@ -6944,6 +7536,11 @@ class FactoryCommand {
   /// leaves it nil, so a command those kinds do not carry marshals as it
   /// always did.
   final FactoryCompletionCommand? completion;
+  /// Queue is the structured payload of the `rank` command: the neighbour the
+  /// item is placed beside, or neither for the bottom of the queue. Every
+  /// other kind leaves it nil, so a command those kinds do not carry marshals
+  /// as it always did.
+  final FactoryQueueCommand? queue;
   /// SettingsVersion is the settings version the review surface displayed:
   /// the project's settings ETag and the session's reported defaults digest,
   /// as one string. An approval that carries it is refused when either side
@@ -6975,6 +7572,10 @@ class FactoryCommand {
         json['completion'],
         FactoryCompletionCommand.fromJson,
       ),
+      queue: _objectOrNull(
+        json['queue'],
+        FactoryQueueCommand.fromJson,
+      ),
       settingsVersion: json['settingsVersion'] as String?,
     );
   }
@@ -6998,8 +7599,68 @@ class FactoryCommand {
     if (completion != null) {
       json['completion'] = completion!.toJson();
     }
+    if (queue != null) {
+      json['queue'] = queue!.toJson();
+    }
     if (settingsVersion != null) {
       json['settingsVersion'] = settingsVersion;
+    }
+    return json;
+  }
+}
+
+/// FactoryQueueCommand is one queue movement's structured payload. Before or
+/// After names the neighbour the item is placed immediately before or
+/// immediately after, and neither means the bottom of the queue; naming both is
+/// refused. ItemID and the two edge lists belong to the commands that create,
+/// drop or set edges, and the rank command reads none of them.
+class FactoryQueueCommand {
+  const FactoryQueueCommand({
+    this.before,
+    this.after,
+    this.needs,
+    this.notAlongside,
+    this.itemID,
+  });
+
+  final String? before;
+  final String? after;
+  final List<String>? needs;
+  final List<String>? notAlongside;
+  final String? itemID;
+
+  factory FactoryQueueCommand.fromJson(Map<String, dynamic> json) {
+    return FactoryQueueCommand(
+      before: json['before'] as String?,
+      after: json['after'] as String?,
+      needs: _listOrNull(
+        json['needs'],
+        (value) => value as String,
+      ),
+      notAlongside: _listOrNull(
+        json['notAlongside'],
+        (value) => value as String,
+      ),
+      itemID: json['itemId'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (before != null) {
+      json['before'] = before;
+    }
+    if (after != null) {
+      json['after'] = after;
+    }
+    if (needs != null) {
+      json['needs'] = needs!;
+    }
+    if (notAlongside != null) {
+      json['notAlongside'] = notAlongside!;
+    }
+    if (itemID != null) {
+      json['itemId'] = itemID;
     }
     return json;
   }
@@ -7026,6 +7687,161 @@ class FactorySettingsVersion {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['settingsVersion'] = settingsVersion;
+    return json;
+  }
+}
+
+/// FactoryHostSettings is a host's factory settings: how many work items the
+/// host runs at once. It is kept by the factory store beside its journal, not
+/// in it, because it is not any one item's history.
+///
+/// Lanes may name more than the host has agent slots. A stored value above the
+/// slot limit is honoured as the slot limit and reported as such: the stored
+/// value is preserved, so lowering the slot limit and raising it again restores
+/// what the person asked for.
+class FactoryHostSettings {
+  const FactoryHostSettings({
+    required this.lanes,
+  });
+
+  final int lanes;
+
+  factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
+    return FactoryHostSettings(
+      lanes: (json['lanes'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['lanes'] = lanes;
+    return json;
+  }
+}
+
+/// FactoryHostSettingsState is GET /api/factory/host-settings's answer: the
+/// stored settings, the host's agent-slot limit, the lanes actually in use —
+/// min(lanes, slotLimit) — and the ETag naming the exact stored bytes.
+class FactoryHostSettingsState {
+  const FactoryHostSettingsState({
+    required this.settings,
+    required this.slotLimit,
+    required this.effective,
+    required this.eTag,
+  });
+
+  final FactoryHostSettings settings;
+  final int slotLimit;
+  /// min(lanes, slotLimit)
+  final int effective;
+  final String eTag;
+
+  factory FactoryHostSettingsState.fromJson(Map<String, dynamic> json) {
+    return FactoryHostSettingsState(
+      settings: _object(
+        json['settings'],
+        FactoryHostSettings.fromJson,
+      ),
+      slotLimit: (json['slotLimit'] as num).toInt(),
+      effective: (json['effective'] as num).toInt(),
+      eTag: json['etag'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['settings'] = settings.toJson();
+    json['slotLimit'] = slotLimit;
+    json['effective'] = effective;
+    json['etag'] = eTag;
+    return json;
+  }
+}
+
+/// FactoryQueueStatus is the host's factory queue: how many lanes it runs, how
+/// many of them an item holds now, and one entry per item the controller owns.
+class FactoryQueueStatus {
+  const FactoryQueueStatus({
+    required this.lanes,
+    required this.held,
+    required this.items,
+  });
+
+  final int lanes;
+  final int held;
+  final List<FactoryQueueEntry> items;
+
+  factory FactoryQueueStatus.fromJson(Map<String, dynamic> json) {
+    return FactoryQueueStatus(
+      lanes: (json['lanes'] as num).toInt(),
+      held: (json['held'] as num).toInt(),
+      items: _list(
+        json['items'],
+        (value) => _object(value, FactoryQueueEntry.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['lanes'] = lanes;
+    json['held'] = held;
+    json['items'] = [
+      for (final value in items) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryQueueEntry is one item's place in the queue: the rank it is ordered
+/// by, whether it holds a lane, and why it is waiting when it is not running.
+///
+/// Waiting is one of lane, need, not_alongside, ci or person, and empty when
+/// the item is not waiting. On names the items a need or a not_alongside wait
+/// refers to; every other reason names none.
+class FactoryQueueEntry {
+  const FactoryQueueEntry({
+    required this.itemID,
+    this.rank,
+    required this.lane,
+    this.waiting,
+    this.on,
+  });
+
+  final String itemID;
+  final String? rank;
+  final bool lane;
+  /// lane | need | not_alongside | ci | person
+  final String? waiting;
+  /// the items a need or not_alongside wait names
+  final List<String>? on;
+
+  factory FactoryQueueEntry.fromJson(Map<String, dynamic> json) {
+    return FactoryQueueEntry(
+      itemID: json['itemId'] as String,
+      rank: json['rank'] as String?,
+      lane: json['lane'] as bool,
+      waiting: json['waiting'] as String?,
+      on: _listOrNull(
+        json['on'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    if (rank != null) {
+      json['rank'] = rank;
+    }
+    json['lane'] = lane;
+    if (waiting != null) {
+      json['waiting'] = waiting;
+    }
+    if (on != null) {
+      json['on'] = on!;
+    }
     return json;
   }
 }

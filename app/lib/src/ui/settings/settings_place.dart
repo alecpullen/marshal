@@ -17,6 +17,11 @@ enum SettingsSectionKind {
   notifications,
   access,
   general,
+
+  /// The factory's lanes (queue plan 5, task 5): how many work items this host
+  /// works on at once. It comes after the design's ten, which keep their order
+  /// and their addresses.
+  factory,
 }
 
 /// What a section is called wherever it is named.
@@ -32,6 +37,7 @@ extension SettingsSectionName on SettingsSectionKind {
     SettingsSectionKind.usage => 'Usage and audit',
     SettingsSectionKind.notifications => 'Notifications',
     SettingsSectionKind.access => 'Access',
+    SettingsSectionKind.factory => 'Factory',
     SettingsSectionKind.general => 'General',
   };
 }

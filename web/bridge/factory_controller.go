@@ -831,6 +831,11 @@ type FactoryController struct {
 	// stored on an item, so the fleet's one index of pull requests knows it.
 	// A controller built without a fleet records nothing.
 	pulls func(item FactoryItem, pr FactoryPR)
+	// observeItem, when set, is told about an item after each update the
+	// controller stores, so the backlog entry that started the work can follow
+	// it (backlog_reconcile.go). A controller built without one observes
+	// nothing.
+	observeItem func(item FactoryItem)
 	// slotLimit is the host's agent-slot limit, the most lanes its factory can
 	// run. A host setting above it is honoured as the limit and reported as
 	// such, so the stored value is kept and the effective one is capped.
@@ -850,6 +855,27 @@ func (c *FactoryController) SetPullRecorder(fn func(item FactoryItem, pr Factory
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.pulls = fn
+}
+
+// SetItemObserver installs the observer the controller calls with an item after
+// each update it stores. It is called after the append, never instead of it,
+// and it is reconciling rather than exact: the backlog compares the item with
+// the entry that started from it (backlog_reconcile.go). A nil observer
+// observes nothing.
+func (c *FactoryController) SetItemObserver(fn func(item FactoryItem)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.observeItem = fn
+}
+
+// noteItem tells the observer about an item an update just stored. Like the
+// pull recorder, the observer is installed when the bridge is wired and before
+// the controller runs, so it is read without the controller's lock: several
+// update paths already hold it.
+func (c *FactoryController) noteItem(item FactoryItem) {
+	if c.observeItem != nil {
+		c.observeItem(item)
+	}
 }
 
 // SetSlotLimit installs the host's agent-slot limit: the most lanes its factory
@@ -1150,7 +1176,11 @@ func (c *FactoryController) pollDelay() time.Duration {
 }
 func (c *FactoryController) internalUpdate(i FactoryItem, tag string, mutate func(*FactoryItem) error) (FactoryItem, error) {
 	raw, _ := json.Marshal(map[string]any{"internal": tag, "version": i.Version})
-	return c.store.Update(i.ID, fmt.Sprintf("internal-%s-%s-%d", i.ID, tag, i.Version), i.Version, raw, mutate, c.now())
+	saved, err := c.store.Update(i.ID, fmt.Sprintf("internal-%s-%s-%d", i.ID, tag, i.Version), i.Version, raw, mutate, c.now())
+	if err == nil {
+		c.noteItem(saved)
+	}
+	return saved, err
 }
 
 // factoryEffectInFlight reports whether the item has an effect that was
@@ -1989,6 +2019,9 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 			return FactoryItem{}, err
 		}
 		saved, err := c.store.Update(itemID, cmd.RequestID, cmd.ExpectedVersion, raw, func(dst *FactoryItem) error { return nil }, c.now())
+		if err == nil {
+			c.noteItem(saved)
+		}
 		if err != nil || before.Version != cmd.ExpectedVersion {
 			return saved, err
 		}
@@ -2057,6 +2090,7 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 		return factoryApplyCommandFrom(i, cmd, p, autoAssess, evidence, view, items, c.now())
 	}, c.now())
 	if err == nil {
+		c.noteItem(i)
 		if cmd.Kind == "revision_follow_up_confirm" {
 			// The intent is durable before anything is created, and both the
 			// create and its association replay from the deterministic request

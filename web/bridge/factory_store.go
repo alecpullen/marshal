@@ -975,6 +975,10 @@ func (s *FactoryStore) createResolved(req, resolved FactoryCreate, p *factoryPri
 		return FactoryItem{}, e
 	}
 	i.Needs, i.NotAlongside = factoryEdges(resolved.Needs), factoryEdges(resolved.NotAlongside)
+	// The backlog entry that started this work is copied onto the item, as the
+	// edges are: the field is what a client reads the link from, and an item
+	// journalled before it existed replays with none (queue spec §2.1).
+	i.BacklogEntryID = resolved.BacklogEntryID
 	if p != nil {
 		// The attribution rides the append that creates the item, so a create
 		// that committed is never missing its provenance and a create that

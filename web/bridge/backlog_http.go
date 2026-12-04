@@ -71,7 +71,7 @@ func (s *Server) backlogSetup(f *Fleet, drafts *WorkingDraftStore) {
 	// pass repairs whatever moved while no bridge was running (decisions 1 and
 	// 5). A failed pass is not propagated: an entry left behind is repaired by
 	// the next item change or the next start, which is what reconciling means.
-	follow := newBacklogReconciler(store, drafts, f.backlogItem, nil)
+	follow := newBacklogReconciler(store, drafts, f.backlogItem, f.backlogItems, nil)
 	f.setBacklog(store, follow)
 	_ = follow.Reconcile()
 }
@@ -369,6 +369,17 @@ func (s *Server) backlogStart(w http.ResponseWriter, r *http.Request, store *Bac
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"entry": started, "draft": draft})
+}
+
+// backlogItems answers every factory item, for the reconciler's adoption pass:
+// an item that names an entry still open is the link a start that failed after
+// its item was written leaves behind, and only a listing of the journal finds
+// it. A fleet with no controller knows no items.
+func (f *Fleet) backlogItems() []FactoryItem {
+	if f == nil || f.factory == nil {
+		return nil
+	}
+	return f.factory.Items()
 }
 
 // backlogDraftRequestID derives the working draft's request ID from its start's,

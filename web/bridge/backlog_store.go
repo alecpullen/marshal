@@ -461,8 +461,18 @@ func (s *BacklogStore) apply(p backlogPayload) error {
 			return errBacklogCorrupt
 		}
 	case backlogOpSettle:
-		if !next() || old.State != backlogStarted || !(e.State == backlogDone || e.State == backlogOpen || e.State == backlogStarted) {
+		if !next() || !(e.State == backlogDone || e.State == backlogOpen || e.State == backlogStarted) {
 			return errBacklogCorrupt
+		}
+		// A started entry settles; an open one is adopted by the item that
+		// names it, which is the link a start that could not be recorded
+		// leaves behind (backlogStore.Settle). Adoption is the narrow case:
+		// the settle names an item and no draft, and it moves an entry that
+		// carries no start record.
+		if old.State != backlogStarted {
+			if old.State != backlogOpen || e.Started == nil || e.Started.ItemID == "" || e.Started.DraftID != "" {
+				return errBacklogCorrupt
+			}
 		}
 	default:
 		return errBacklogCorrupt
@@ -854,6 +864,15 @@ func (s *BacklogStore) Start(id, requestID string, expectedVersion uint64, start
 // its start record from the draft it became to the item, or returns it to open
 // with a note. It is idempotent — a repeat of an outcome the entry already
 // records writes nothing — so a reconciler that runs twice is harmless.
+//
+// It also adopts: an open entry an item names is settled to that item, which is
+// the one transition an entry that never recorded its start accepts. A create
+// writes its item and then records the start in the same admission, so a
+// backlog write that lands between the two leaves the item written and the
+// entry open; the item's own link is the durable record of what happened, and
+// adopting it is what keeps the entry from being stranded (the reconciler's
+// backlogAdopt). Adoption names an item and no draft, because a draft only
+// exists for work that has not become an item yet.
 func (s *BacklogStore) Settle(id string, start BacklogStart, state, note string) (BacklogEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -880,7 +899,10 @@ func (s *BacklogStore) Settle(id string, start BacklogStart, state, note string)
 	if old.State == state && backlogStartEqual(old.Started, &start) && old.Note == note {
 		return factoryCopy(old), nil
 	}
-	if old.State != backlogStarted {
+	// An open entry is adoptable by the item that names it and by nothing else:
+	// a settle that carries a draft is correcting work already started, so it
+	// refuses here rather than inventing a start.
+	if old.State != backlogStarted && !(old.State == backlogOpen && start.ItemID != "" && start.DraftID == "") {
 		return BacklogEntry{}, fmt.Errorf("%w: entry is %s, only a started entry settles", ErrFactoryConflict, old.State)
 	}
 	raw, e := json.Marshal(struct {

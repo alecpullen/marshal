@@ -820,6 +820,49 @@ func (s *Server) factoryToolUpdateDraft(w http.ResponseWriter, c MCPClient, id j
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
 	}
+	// A replacement that starts a backlog entry checks the entry before the
+	// draft moves, exactly as a create does: a started, deleted or missing
+	// entry refuses the request and leaves the draft as it was. The start is
+	// not a backlog capability — a client which may edit a draft may start an
+	// entry — and it is the same checked request a create's is: the replacement
+	// and the start carry one derived request identity, so a repeat replays
+	// both. The entry's own start record is the link the reconciler follows; a
+	// replacement moves a draft's content and leaves the item's identity alone.
+	var (
+		start BacklogEntry
+		store *BacklogStore
+	)
+	if entryID := strings.TrimSpace(a.BacklogEntryID); entryID != "" {
+		if s.fleet == nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
+			return
+		}
+		store = s.fleet.backlogStore()
+		if store == nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
+			return
+		}
+		entry, err := s.factoryToolStartBacklog(store, req.Config.ProjectRoot, entryID)
+		if err != nil {
+			// A repeat of a replacement that already started this entry finds
+			// it started by this very item: there is nothing left to start, and
+			// the replacement replays on the identity the first call wrote. An
+			// entry started by any other work still refuses.
+			current, getErr := store.Get(entryID)
+			if getErr != nil || current.ProjectRoot != req.Config.ProjectRoot ||
+				current.Started == nil || current.Started.ItemID != a.ItemID {
+				writeFactoryToolFailure(w, id, factoryFailureOf(err))
+				return
+			}
+			entry = current
+		}
+		// The entry rides the replacement's identity whether it is started here
+		// or already was, so a repeat hashes the candidate the first call did.
+		req.BacklogEntryID = entry.ID
+		if entry.State == backlogOpen {
+			start = entry
+		}
+	}
 	resolved, err := s.factory.PrepareDraft(req)
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
@@ -833,7 +876,20 @@ func (s *Server) factoryToolUpdateDraft(w http.ResponseWriter, c MCPClient, id j
 				return FactoryItem{}, err
 			}
 			p.RequestID = a.RequestID
-			return s.factory.ReplaceDraftAuthorized(a.ItemID, resolved, a.ExpectedVersion, p)
+			saved, err := s.factory.ReplaceDraftAuthorized(a.ItemID, resolved, a.ExpectedVersion, p)
+			if err != nil {
+				return FactoryItem{}, err
+			}
+			if start.ID == "" {
+				return saved, nil
+			}
+			// The start rides the same admission as the replacement, so the
+			// entry names this item the moment the draft it describes is the
+			// stored one, and a repeat replays it by the same derived identity.
+			if _, err := store.Start(start.ID, backlogItemStartRequestID(a.RequestID), start.Version, BacklogStart{ItemID: saved.ID}); err != nil {
+				return FactoryItem{}, err
+			}
+			return saved, nil
 		})
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
@@ -2251,6 +2307,11 @@ type factoryToolUpdateArgs struct {
 	Config          json.RawMessage `json:"config"`
 	Needs           []string        `json:"needs"`
 	NotAlongside    []string        `json:"notAlongside"`
+	// BacklogEntryID names the backlog entry this replacement starts, if any.
+	// It is the create's field, applied as a replacement applies its edges: the
+	// entry is checked first, and the start rides the same admission as the
+	// draft it describes (spec §7.2).
+	BacklogEntryID string `json:"backlogEntryId"`
 }
 
 type factoryToolRankArgs struct {
@@ -2660,7 +2721,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolUpdateDraft,
-			"description": "Replace an unapproved draft's content, edges included, after normal validation. Requires the editDraft capability. The item's identity, project and repository cannot move, and a queued item cannot be edited.",
+			"description": "Replace an unapproved draft's content, edges included, after normal validation. Requires the editDraft capability. The item's identity, project and repository cannot move, and a queued item cannot be edited. With backlogEntryId, the replacement starts that backlog entry: it must be this project's and still open, and the entry is marked started with the item in the same request.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -2668,7 +2729,8 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"expectedVersion": expectedVersion,
 					"title":           draftArgs["title"], "plan": draftArgs["plan"], "spec": draftArgs["spec"],
 					"needs": draftArgs["needs"], "notAlongside": draftArgs["notAlongside"],
-					"config": draftArgs["config"],
+					"config":         draftArgs["config"],
+					"backlogEntryId": map[string]any{"type": "string", "description": "Opaque backlog entry id from factory_backlog_list; the entry is marked started with this item"},
 				},
 				"required":             []string{"projectId", "itemId", "requestId", "expectedVersion", "title", "plan", "spec", "config"},
 				"additionalProperties": false,

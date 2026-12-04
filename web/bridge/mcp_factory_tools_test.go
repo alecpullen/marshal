@@ -1957,6 +1957,44 @@ func TestMCPFactorySubmitPlansStartsItsBacklogEntries(t *testing.T) {
 	}
 }
 
+// TestMCPFactorySubmitPlansRefusesTwoPlansOnOneEntry: one backlog entry becomes
+// one plan, so a call whose plans both start it is refused before anything is
+// written, naming the plan that repeats it — rather than writing the whole
+// submission and failing the second start.
+func TestMCPFactorySubmitPlansRefusesTwoPlansOnOneEntry(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, backlogGrant())
+
+	added := factoryToolOK(t, f.srv, f.token, factoryToolBacklogAdd, backlogAddBody(f.projectID, "submit-dup-1", "Ship it"))
+	entryID := backlogEntryID(t, added)
+	config := f.submitConfig()
+	before := len(f.api.List())
+
+	reply, value := runFactoryTool(t, f.srv, f.token, factoryToolSubmitPlans, f.submitArgs("feature-dup",
+		f.submittedPlan("api", map[string]any{"config": config, "backlogEntryId": entryID}),
+		f.submittedPlan("ui", map[string]any{"config": config, "backlogEntryId": entryID}),
+	))
+	if !reply.IsError {
+		t.Fatalf("two plans starting one entry were accepted: %v", value)
+	}
+	if code, _ := value["code"].(string); code != factoryCodeInvalidInput {
+		t.Fatalf("the refusal answered %q, want %q: %v", code, factoryCodeInvalidInput, value)
+	}
+	if message, _ := value["message"].(string); !strings.Contains(message, `"ui"`) {
+		t.Fatalf("the refusal does not name the plan that repeats the entry: %v", value)
+	}
+	// Nothing was written, and the entry is still open.
+	if after := len(f.api.List()); after != before {
+		t.Fatalf("a refused submission wrote %d items, want the %d it started with", after, before)
+	}
+	entry, err := f.fleet.backlogStore().Get(entryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.State != backlogOpen || entry.Started != nil {
+		t.Fatalf("the entry is %q with start %+v, want it untouched and open", entry.State, entry.Started)
+	}
+}
+
 // TestMCPFactorySubmitPlansApprovesInOrder: a submission that asks to approve is
 // approved in the order its list gives, after every draft is written, so the
 // items are queued in that order — and take their ranks in it — under the

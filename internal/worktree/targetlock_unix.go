@@ -41,3 +41,15 @@ func unlockTargetFile(f *os.File) error {
 	}
 	return nil
 }
+
+// processGroupGone reports whether neither pid nor the process group it leads
+// exists any more. Managed commands start as their own group, so a group that
+// is gone is a command whose every process has ended. Any other answer — the
+// process alive, alive under another user, or an error this cannot interpret —
+// is not proof, and the note stays.
+func processGroupGone(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	return errors.Is(unix.Kill(pid, 0), unix.ESRCH) && errors.Is(unix.Kill(-pid, 0), unix.ESRCH)
+}

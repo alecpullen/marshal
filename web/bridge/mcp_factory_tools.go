@@ -287,8 +287,12 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
 		return
 	}
-	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, a.Config)
+	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, a.Config, a.Needs, a.NotAlongside)
 	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	if err := s.factoryToolCheckEdges(FactoryItem{RepoID: req.Config.RepoID}, req.Needs, req.NotAlongside); err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
 	}
@@ -327,8 +331,18 @@ func (s *Server) factoryToolUpdateDraft(w http.ResponseWriter, c MCPClient, id j
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "expectedVersion is required"})
 		return
 	}
-	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, a.Config)
+	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, a.Config, a.Needs, a.NotAlongside)
 	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	// The item is resolved before its edges are answered, so an id this project
+	// does not hold stays not_found rather than becoming a rejected edge set.
+	if err := s.factoryToolOwned(a.ItemID, req.Config.ProjectRoot); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	if err := s.factoryToolCheckEdges(FactoryItem{ID: a.ItemID, RepoID: req.Config.RepoID}, req.Needs, req.NotAlongside); err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
 	}
@@ -788,8 +802,9 @@ func (s *Server) factoryToolMutationRoot(projectID string) (string, error) {
 	return root, nil
 }
 
-// factoryToolProposal assembles the draft a create or update proposes.
-func (s *Server) factoryToolProposal(projectID, requestID, title, plan, spec string, rawConfig json.RawMessage) (FactoryCreate, error) {
+// factoryToolProposal assembles the draft a create or update proposes, edges
+// included: they ride the same FactoryCreate the store checks and writes.
+func (s *Server) factoryToolProposal(projectID, requestID, title, plan, spec string, rawConfig json.RawMessage, needs, notAlongside []string) (FactoryCreate, error) {
 	root, err := s.factoryToolMutationRoot(projectID)
 	if err != nil {
 		return FactoryCreate{}, err
@@ -799,7 +814,41 @@ func (s *Server) factoryToolProposal(projectID, requestID, title, plan, spec str
 		return FactoryCreate{}, err
 	}
 	config.ProjectRoot = root
-	return FactoryCreate{RequestID: requestID, Title: title, Plan: plan, Spec: spec, Config: config}, nil
+	return FactoryCreate{
+		RequestID: requestID, Title: title, Plan: plan, Spec: spec, Config: config,
+		Needs: needs, NotAlongside: notAlongside,
+	}, nil
+}
+
+// factoryToolCheckEdges answers a draft's edges before the store does. The store
+// checks them again under its own lock with every item visible, and that check
+// is what admits them; this one only decides how a refusal is reported. An edge
+// the journal cannot carry is a rejected argument to this tool, so it answers
+// invalid_input rather than the conflict the store's ErrFactoryConflict would
+// map to — and, like every other rejection, it names no item.
+//
+// self carries the repository the draft belongs to and, for a replacement, the
+// id being edited, so a need may not be the item itself and no cycle may close.
+// The view is this bridge's journal, read outside the lock: a write racing this
+// check cannot slip an invalid edge in, because the store rechecks.
+func (s *Server) factoryToolCheckEdges(self FactoryItem, needs, notAlongside []string) error {
+	if len(needs) == 0 && len(notAlongside) == 0 {
+		return nil
+	}
+	held := map[string]FactoryItem{}
+	if s.factory != nil {
+		for _, item := range s.factory.List() {
+			held[item.ID] = item
+		}
+	}
+	view := func(id string) (FactoryItem, bool) {
+		item, ok := held[id]
+		return item, ok
+	}
+	if err := factoryCheckEdges(view, self, needs, notAlongside); err != nil {
+		return errFactoryToolInput
+	}
+	return nil
 }
 
 // factoryToolRead resolves one item the calling client may read.
@@ -919,22 +968,35 @@ type factoryToolOutcomeView struct {
 
 // factoryToolDetail is the get view of one item.
 type factoryToolDetail struct {
-	ProjectID string                   `json:"projectId"`
-	ItemID    string                   `json:"itemId"`
-	Title     string                   `json:"title"`
-	State     string                   `json:"state"`
-	Stage     string                   `json:"stage,omitempty"`
-	Version   uint64                   `json:"version"`
-	RepoID    string                   `json:"repoId"`
-	Branch    string                   `json:"branch,omitempty"`
-	Approvals int                      `json:"approvals"`
-	CreatedAt time.Time                `json:"createdAt"`
-	UpdatedAt time.Time                `json:"updatedAt"`
-	Draft     factoryToolDraftView     `json:"draft"`
-	Decision  *factoryToolDecisionView `json:"decision,omitempty"`
-	Outcome   *factoryToolOutcomeView  `json:"outcome,omitempty"`
-	History   []FactoryEvent           `json:"history"`
-	Link      string                   `json:"link"`
+	ProjectID string               `json:"projectId"`
+	ItemID    string               `json:"itemId"`
+	Title     string               `json:"title"`
+	State     string               `json:"state"`
+	Stage     string               `json:"stage,omitempty"`
+	Version   uint64               `json:"version"`
+	RepoID    string               `json:"repoId"`
+	Branch    string               `json:"branch,omitempty"`
+	Approvals int                  `json:"approvals"`
+	CreatedAt time.Time            `json:"createdAt"`
+	UpdatedAt time.Time            `json:"updatedAt"`
+	Draft     factoryToolDraftView `json:"draft"`
+	// Needs carries each need's id with the state derived from the item it
+	// names, and NotAlongside the ids this item never runs beside. Both are
+	// absent on an item with none, so a draft with no edges reads exactly as
+	// it always did.
+	Needs        []factoryToolNeedView    `json:"needs,omitempty"`
+	NotAlongside []string                 `json:"notAlongside,omitempty"`
+	Decision     *factoryToolDecisionView `json:"decision,omitempty"`
+	Outcome      *factoryToolOutcomeView  `json:"outcome,omitempty"`
+	History      []FactoryEvent           `json:"history"`
+	Link         string                   `json:"link"`
+}
+
+// factoryToolNeedView is one need as a client reads it: the item it names and
+// the state that item gives it — ready, merged, waiting or failed.
+type factoryToolNeedView struct {
+	ItemID string `json:"itemId"`
+	State  string `json:"state"`
 }
 
 // factoryToolStoredItem is the result of a mutation: what was stored, its id
@@ -965,13 +1027,55 @@ func (s *Server) factoryToolDetail(projectID string, item FactoryItem) factoryTo
 		ProjectID: projectID, ItemID: item.ID, Title: item.Title, State: item.State,
 		Stage: item.Stage, Version: item.Version, RepoID: item.RepoID, Branch: item.Branch,
 		Approvals: len(item.Approvals), CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt,
-		Draft:    factoryToolDraftView{Title: item.Draft.Title, Plan: item.Draft.Plan, Spec: item.Draft.Spec, Config: factoryToolConfigView(item.Draft.Config)},
-		Decision: factoryToolDecision(item.Decision),
-		Outcome:  factoryToolOutcome(item),
-		History:  factoryToolHistory(item.History),
-		Link:     s.factoryToolLink(item.ID),
+		Draft:        factoryToolDraftView{Title: item.Draft.Title, Plan: item.Draft.Plan, Spec: item.Draft.Spec, Config: factoryToolConfigView(item.Draft.Config)},
+		Needs:        s.factoryToolNeeds(item),
+		NotAlongside: factoryEdges(item.NotAlongside),
+		Decision:     factoryToolDecision(item.Decision),
+		Outcome:      factoryToolOutcome(item),
+		History:      factoryToolHistory(item.History),
+		Link:         s.factoryToolLink(item.ID),
 	}
 	return view
+}
+
+// factoryToolNeeds answers one item's needs with the state each derives from
+// the item it names (spec §4.1). Nothing is stored on this item, so a need that
+// reaches ready, or whose delivery pull request merges, answers so the moment it
+// does — and one this journal no longer holds is failed, because an item that
+// was deleted never becomes ready.
+func (s *Server) factoryToolNeeds(item FactoryItem) []factoryToolNeedView {
+	if len(item.Needs) == 0 {
+		return nil
+	}
+	needs := make([]factoryToolNeedView, 0, len(item.Needs))
+	for _, id := range factoryEdges(item.Needs) {
+		need, ok := FactoryItem{}, false
+		if s.factory != nil {
+			if got, err := s.factory.Get(id); err == nil {
+				need, ok = got, true
+			}
+		}
+		needs = append(needs, factoryToolNeedView{ItemID: id, State: factoryToolNeedState(need, ok)})
+	}
+	return needs
+}
+
+// factoryToolNeedState names one need's derived state in the words a client
+// reads. factoryNeedStateOf decides the three answers the scheduler acts on; a
+// met need is reported as merged when a delivery pull request is what closed
+// it, because that is the fact the person is looking for.
+func factoryToolNeedState(need FactoryItem, ok bool) string {
+	switch factoryNeedStateOf(need, ok) {
+	case factoryNeedMet:
+		if len(need.PRs) > 0 && need.PRs[len(need.PRs)-1].State == "merged" {
+			return "merged"
+		}
+		return "ready"
+	case factoryNeedFailed:
+		return "failed"
+	default:
+		return "waiting"
+	}
 }
 
 // factoryToolStored renders the mutation result for one item.
@@ -1158,6 +1262,11 @@ type factoryToolCreateArgs struct {
 	Plan      string          `json:"plan"`
 	Spec      string          `json:"spec"`
 	Config    json.RawMessage `json:"config"`
+	// Needs and NotAlongside are the queue's edges, named by item id from
+	// factory_list. They are optional, so a draft with no edges is exactly the
+	// request it always was.
+	Needs        []string `json:"needs"`
+	NotAlongside []string `json:"notAlongside"`
 }
 
 type factoryToolUpdateArgs struct {
@@ -1169,6 +1278,8 @@ type factoryToolUpdateArgs struct {
 	Plan            string          `json:"plan"`
 	Spec            string          `json:"spec"`
 	Config          json.RawMessage `json:"config"`
+	Needs           []string        `json:"needs"`
+	NotAlongside    []string        `json:"notAlongside"`
 }
 
 type factoryToolApproveArgs struct {
@@ -1314,6 +1425,14 @@ func factoryMCPToolDefinitions() []map[string]any {
 		"title": map[string]any{"type": "string"},
 		"plan":  map[string]any{"type": "string", "description": "Markdown plan (plan and spec together stay under 1 MiB)"},
 		"spec":  map[string]any{"type": "string"},
+		"needs": map[string]any{
+			"type": "array", "items": map[string]any{"type": "string"},
+			"description": "Item ids from factory_list: this item starts once each of them is ready and is built on its work",
+		},
+		"notAlongside": map[string]any{
+			"type": "array", "items": map[string]any{"type": "string"},
+			"description": "Item ids from factory_list this item never runs at the same time as, for contention that is not about code",
+		},
 		"config": map[string]any{
 			"type":                 "object",
 			"description":          "Execution choices; the project root is resolved server-side and may not be supplied",
@@ -1377,12 +1496,13 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolCreateDraft,
-			"description": "Create a draft work item from a plan and spec. Requires the createDraft capability. Returns the stored draft, its id and version, and a Studio link.",
+			"description": "Create a draft work item from a plan and spec, optionally naming the items it needs and the items it never runs beside. Requires the createDraft capability. Returns the stored draft, its id and version, and a Studio link.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"projectId": projectID, "requestId": requestID,
 					"title": draftArgs["title"], "plan": draftArgs["plan"], "spec": draftArgs["spec"],
+					"needs": draftArgs["needs"], "notAlongside": draftArgs["notAlongside"],
 					"config": draftArgs["config"],
 				},
 				"required":             []string{"projectId", "requestId", "title", "plan", "spec", "config"},
@@ -1391,13 +1511,14 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolUpdateDraft,
-			"description": "Replace an unapproved draft's content after normal validation. Requires the editDraft capability. The item's identity, project and repository cannot move, and a queued item cannot be edited.",
+			"description": "Replace an unapproved draft's content, edges included, after normal validation. Requires the editDraft capability. The item's identity, project and repository cannot move, and a queued item cannot be edited.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"projectId": projectID, "itemId": itemID, "requestId": requestID,
 					"expectedVersion": expectedVersion,
 					"title":           draftArgs["title"], "plan": draftArgs["plan"], "spec": draftArgs["spec"],
+					"needs": draftArgs["needs"], "notAlongside": draftArgs["notAlongside"],
 					"config": draftArgs["config"],
 				},
 				"required":             []string{"projectId", "itemId", "requestId", "expectedVersion", "title", "plan", "spec", "config"},

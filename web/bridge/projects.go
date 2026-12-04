@@ -326,15 +326,22 @@ func (f *Fleet) ProjectHealth(ctx context.Context, root string) (ProjectHealth, 
 		return ProjectHealth{}, err
 	}
 	ps := f.ws.ProjectSettingsFor(root)
-	h := ProjectHealth{GateRunnable: "unknown", MirrorFresh: []MirrorHealth{}, OrphanWorktrees: []string{}, Trust: projectTrust(root)}
+	h := ProjectHealth{GateRunnable: "unknown", MirrorFresh: []MirrorHealth{}, OrphanWorktrees: []string{}}
 
 	for _, st := range f.ProjectStatus() {
-		if st.Root == root {
-			h.Trust = string(st.Trust)
-			if st.OrphanWorktrees != nil {
-				h.OrphanWorktrees = st.OrphanWorktrees
-			}
+		if st.Root == root && st.OrphanWorktrees != nil {
+			h.OrphanWorktrees = st.OrphanWorktrees
 		}
+	}
+
+	// The trust the runtime will act on, asked of the engine (plan 6 task 1):
+	// the project list's badge can lag a config change, and health must not.
+	// An engine that cannot answer reports "unavailable" rather than claiming
+	// the project is untrusted.
+	if status, err := f.projectTrustStatus(ctx, root); err != nil {
+		h.Trust = TrustUnavailable
+	} else {
+		h.Trust = projectTrustState(status)
 	}
 
 	if h.Trust == "trusted" {

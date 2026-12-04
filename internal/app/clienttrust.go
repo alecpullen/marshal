@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
 	"marshal/internal/llm/provider"
@@ -35,13 +36,10 @@ func (rt *Runtime) applyClientTrust(ctx context.Context, decision trust.Decision
 
 	// Load the trusted layers first: a config that does not load fails the
 	// call before anything is recorded, so the session keeps its answer.
-	layers, err := config.LoadSessionLayers(rt.HomeDir, rt.WorkingDir, true)
+	layers, err := rt.loadTrustedLayers()
 	if err != nil {
 		return rt.trustNotApplied(fmt.Errorf("load the trusted config: %w", err))
 	}
-	// Same template-default rebind as the startup loader and the layer
-	// reloader, so an in-session reload cannot resurrect a stale false.
-	provider.RebindTemplateDefaults(&layers.Merged)
 
 	// A permanent trust is recorded exactly as embedded mode records it: the
 	// canonical directory, the config hash, and SetTrust. A session trust
@@ -54,25 +52,150 @@ func (rt *Runtime) applyClientTrust(ctx context.Context, decision trust.Decision
 		}
 	}
 
-	// Mark the session trusted so the layer reloader and the status read the
-	// new answer, then reload with the merged config.
+	note := "Project config trusted for this session; it is in force now."
+	if decision == trust.DecisionTrustPermanent {
+		note = "Project config trusted; it is in force now."
+	}
+	return rt.enterTrustedConfig(layers, note)
+}
+
+// projectTrustStatus reports the runtime's project trust as the engine decides
+// it: the effective decision, the revision a review is of, and the files that
+// revision covers.
+//
+// The project is the runtime's own working directory and the store is in the
+// configured data directory, so the answer is the one this session's runtime
+// acts on. A read that fails — an unreadable file, an unreadable store — is
+// returned rather than reported as "untrusted": the caller shows it as
+// unavailable, which is the truth.
+func (rt *Runtime) projectTrustStatus(ctx context.Context) (acpwire.TrustStatus, error) {
+	store := trust.NewStore(config.DataDir(rt.HomeDir))
+	status, err := trust.StatusFor(store, rt.WorkingDir)
+	if err != nil {
+		return acpwire.TrustStatus{}, err
+	}
+	return trustStatusWire(status), nil
+}
+
+// acceptProjectTrust is the owner action: it records a permanent trust bound
+// to the revision the operator reviewed, or leaves a decline unrecorded, and
+// puts a permanent trust in force in the running session.
+//
+// The revision is rechecked inside trust.Accept, before the record is written
+// and again after it is persisted. A project that changed since the review
+// records nothing and comes back with Changed and the new status, so the
+// client opens the new review instead of claiming a trust that does not hold.
+func (rt *Runtime) acceptProjectTrust(ctx context.Context, reviewed string, decision trust.Decision) (acpwire.TrustAcceptResult, error) {
+	switch decision {
+	case trust.DecisionTrustPermanent, trust.DecisionDontTrust:
+	default:
+		// A session trust belongs to the client's own conversation. Applying
+		// one here would extend a temporary answer past the session it was
+		// given for.
+		return acpwire.TrustAcceptResult{}, errNotATrust
+	}
+	if err := ctx.Err(); err != nil {
+		return acpwire.TrustAcceptResult{}, err
+	}
+
+	store := trust.NewStore(config.DataDir(rt.HomeDir))
+	if decision == trust.DecisionDontTrust {
+		// A decline records nothing: the project stays as it was, and the
+		// answer is what a later review would show.
+		status, err := rt.projectTrustStatus(ctx)
+		return acpwire.TrustAcceptResult{Status: status}, err
+	}
+
+	after, err := trust.Accept(store, rt.WorkingDir, reviewed)
+	result := acpwire.TrustAcceptResult{Status: trustStatusWire(after)}
+	switch {
+	case errors.Is(err, trust.ErrReviewChanged):
+		// The project moved under the review. Nothing was recorded; the
+		// caller shows the new revision.
+		result.Changed = true
+		return result, nil
+	case err != nil:
+		return result, rt.trustNotApplied(err)
+	}
+
+	if err := rt.putTrustInForce(ctx); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+// putTrustInForce loads the newly trusted layers and applies them to the
+// running session, without recording a trust of its own: the caller has
+// already recorded exactly the revision the operator reviewed.
+func (rt *Runtime) putTrustInForce(ctx context.Context) error {
+	layers, err := rt.loadTrustedLayers()
+	if err != nil {
+		return rt.trustNotApplied(fmt.Errorf("load the trusted config: %w", err))
+	}
+	return rt.enterTrustedConfig(layers, "Project config trusted; it is in force now.")
+}
+
+// ReloadTrustedConfig puts an already-recorded permanent trust in force in
+// this running session: it loads the trusted layers and applies them, without
+// recording a trust of its own.
+//
+// It is what a project child calls after an owner settled the project's trust
+// (plan 6 task 1): the engine recorded exactly the revision the operator
+// reviewed, and every live session of that project reloads rather than waiting
+// for a restart.
+func (rt *Runtime) ReloadTrustedConfig(ctx context.Context) error {
+	return rt.putTrustInForce(ctx)
+}
+
+// loadTrustedLayers loads the session's config with the project layer in
+// force, with the template defaults rebound as the startup loader and the
+// layer reloader rebind them.
+func (rt *Runtime) loadTrustedLayers() (config.Layers, error) {
+	layers, err := config.LoadSessionLayers(rt.HomeDir, rt.WorkingDir, true)
+	if err != nil {
+		return config.Layers{}, err
+	}
+	// Same template-default rebind as the startup loader and the layer
+	// reloader, so an in-session reload cannot resurrect a stale false.
+	provider.RebindTemplateDefaults(&layers.Merged)
+	return layers, nil
+}
+
+// enterTrustedConfig marks the session trusted, reloads with the merged
+// config, replaces the layers and writes note. A failed reload leaves the
+// session untrusted and its layers as they were.
+func (rt *Runtime) enterTrustedConfig(layers config.Layers, note string) error {
 	rt.State.SetTrusted(true)
 	if rt.ConfigReloader != nil {
 		if err := rt.ConfigReloader(layers.Merged); err != nil {
-			// The reload changed nothing; the recorded permanent trust stays
-			// recorded, and the session is untrusted again.
+			// The reload changed nothing; the session is untrusted again.
 			rt.State.SetTrusted(false)
 			return rt.trustNotApplied(err)
 		}
 	}
 	rt.State.SetLayers(layers)
-
-	note := "Project config trusted for this session; it is in force now."
-	if decision == trust.DecisionTrustPermanent {
-		note = "Project config trusted; it is in force now."
-	}
 	rt.State.AddMessage(session.RoleSystem, note, session.ContentTypePlain)
 	return nil
+}
+
+// trustStatusWire is the engine's status as the ACP seam carries it.
+func trustStatusWire(status trust.Status) acpwire.TrustStatus {
+	out := acpwire.TrustStatus{
+		Root:        status.Root,
+		DataDir:     status.DataDir,
+		HasConfig:   status.HasConfig,
+		Trusted:     status.Trusted,
+		NeedsPrompt: status.NeedsPrompt,
+		Fingerprint: status.Fingerprint,
+		Reviewed:    status.Reviewed,
+	}
+	if len(status.Files) > 0 {
+		out.Files = make([]acpwire.TrustFile, len(status.Files))
+		for i, f := range status.Files {
+			out.Files[i] = acpwire.TrustFile{Path: f.Path, Kind: f.Kind, SHA256: f.SHA256}
+		}
+	}
+	return out
 }
 
 // trustNotApplied writes the failure note D6's failures use, naming the

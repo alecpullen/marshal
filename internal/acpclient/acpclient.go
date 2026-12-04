@@ -68,6 +68,26 @@ type Host interface {
 	// ACP: trust/decide (exists).
 	DecideTrust(ctx context.Context, dir string, decision acpwire.TrustDecision) error
 
+	// ProjectTrust reports the session's project trust as the engine decides
+	// it: the effective decision, the revision a review is of, and the files
+	// that revision covers. It is read-only, and it always reports the
+	// session's own project — the runtime's working directory and its
+	// configured data directory — so no caller can point it at another
+	// checkout.
+	//
+	// ACP: trust/status (exists).
+	ProjectTrust(ctx context.Context) (acpwire.TrustStatus, error)
+
+	// AcceptProjectTrust settles the session's project trust from an owner
+	// client: a permanent trust bound to reviewed (the fingerprint
+	// ProjectTrust reported), or a decline, which records nothing. A reviewed
+	// revision that changed comes back with Changed and no error, and Status
+	// is the new review to show. A session trust is refused here: it belongs
+	// to the terminal session that made it.
+	//
+	// ACP: trust/accept (exists).
+	AcceptProjectTrust(ctx context.Context, reviewed string, decision acpwire.TrustDecision) (acpwire.TrustAcceptResult, error)
+
 	// ListSessions lists the stored sessions whose working directory is cwd,
 	// most recent first, at most limit. It fails with CodeNoDatabase when
 	// the agent has no database.

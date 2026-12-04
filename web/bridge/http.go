@@ -65,6 +65,12 @@ type Server struct {
 	// (SetStudioDir, one-daemon D12).
 	studioDir    string
 	studioLooked []string
+	// trustOwner enables the browser owner action that settles a project's
+	// trust on the network listener (SetTrustOwnerAction, plan 6 task 1). It
+	// is off by default: the action writes the host's trust store, so only a
+	// listener behind a proxy that authenticates the browser should serve it.
+	// The local socket always serves it.
+	trustOwner bool
 	// refresh, when set, is the daemon's refresh helper, reported per
 	// request by GET /api/daemon (see SetRefreshHelper).
 	refresh *Helper
@@ -340,6 +346,12 @@ func (s *Server) routes() {
 	s.mux.Handle(hostForwardPrefix, http.HandlerFunc(s.hostForward))
 	s.mux.HandleFunc("GET /api/config", s.config)
 	s.mux.HandleFunc("GET /api/projects", s.listProjects)
+	// A project's trust, and the owner action that settles it (plan 6 task
+	// 1). The network listener serves them only when provisioning enabled the
+	// owner action explicitly (SetTrustOwnerAction); the local socket always
+	// does, because the caller there is already the owner.
+	s.mux.HandleFunc("GET "+trustOwnerPath, s.gatedTrustOwner)
+	s.mux.HandleFunc("POST "+trustOwnerPath, s.gatedTrustOwner)
 	// A project's image upload: the ref it answers is what a prompt attaches.
 	s.mux.HandleFunc("POST /api/projects/images", s.uploadImage)
 	s.mux.HandleFunc("POST /api/projects", s.addProject)

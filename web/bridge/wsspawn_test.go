@@ -407,7 +407,7 @@ func gitRepoWithTemplate(t *testing.T) string {
 func TestSpawnRepoTemplateOnAGitAgentTakesTrustFromTheRegisteredProject(t *testing.T) {
 	for _, trusted := range []bool{true, false} {
 		e := newWSSpawnEnv(t)
-		home := fakeHome(t)
+		fakeHome(t)
 		e.f.git = testGitRunner(t)
 		e.builtTemplate(t, "svc", sampleDoc("svc"))
 		if err := e.f.ws.PutRepo(Repo{ID: "r1", URL: gitRepoWithTemplate(t), Branch: "main", OwnerID: DefaultOwnerID}); err != nil {
@@ -420,9 +420,7 @@ func TestSpawnRepoTemplateOnAGitAgentTakesTrustFromTheRegisteredProject(t *testi
 		if err := e.f.ws.PutProjectSettings(project, ProjectSettings{Intake: ProjectIntake{RepoID: "r1"}}); err != nil {
 			t.Fatal(err)
 		}
-		if trusted {
-			writeTrustStore(t, home, `{"`+project+`":{"trusted":true}}`)
-		}
+		scriptedTrust(e.f, func(string) bool { return trusted })
 		id, err := e.f.Spawn(context.Background(), "", SpawnOptions{RepoID: "r1", Workspace: "repo:ov", Prompt: "x"})
 		if !trusted {
 			if !errors.Is(err, ErrUntrustedRepoTemplate) {

@@ -835,6 +835,40 @@ class _GalleryState extends State<Gallery> {
       ),
       actions: PrActions(openOnForge: () {}, openSource: () {}),
     ),
+    // A pull request based on another item's branch: Merge is replaced by the
+    // item that has to land first, never drawn beside it as a button that
+    // would be refused.
+    PrCard(
+      pull: const PullRequestFacts(
+        number: 126,
+        title: 'Queue: rank and needs',
+        repo: 'alecpullen/marshal',
+        branch: 'factory/queue-ranks',
+        base: 'factory/queue-needs',
+        adds: 512,
+        dels: 74,
+        checks: [
+          Check('build', CheckState.passed),
+          Check('vet', CheckState.passed),
+          Check('unit', CheckState.passed),
+        ],
+        reviews: '1 review passed',
+        age: '12m',
+        state: PrState.ready,
+        checkSummary: '3 of 3 checks passed',
+        sourceKind: ThreadKind.workItem,
+        sourceTitle: 'Queue: rank and needs',
+      ),
+      actions: PrActions(
+        review: () {},
+        mergeFirst: PrMergeFirst(
+          label: 'Merge Queue: needs and edges first',
+          onOpen: () {},
+        ),
+        openOnForge: () {},
+        openSource: () {},
+      ),
+    ),
   ];
 
   List<Widget> _threads() => [

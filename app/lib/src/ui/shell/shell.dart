@@ -1477,6 +1477,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           now: widget.store.now,
           density: widget.density,
           onRetry: () => unawaited(factory.refresh(thread.host)),
+          // A need, and a merge that waits for one, open another item's
+          // thread: the item's screen is where a person decides about it.
+          onOpenItem: (id) => navigation.go(
+            Place(PlaceKind.thread, host: thread.host, id: id),
+          ),
           // The profiles a retry may route to are the host's, read once when
           // the item's screen opens (factory decision 7).
           readProfiles: () => retryProfiles(widget.inbox.client(thread.host)),
@@ -2843,12 +2848,17 @@ class _WorkItemPlace extends StatefulWidget {
     this.now,
     this.density = Density.comfortable,
     this.onRetry,
+    this.onOpenItem,
     this.readProfiles,
   });
 
   final model.ThreadRef thread;
   final FactoryStore factory;
   final PullsModel? pulls;
+
+  /// Opens another work item's thread, on this host: what a need and a merge
+  /// that waits for one do (factory-queue decision 6).
+  final void Function(String itemID)? onOpenItem;
 
   /// Reads the profiles the item's host serves, once, when the screen opens:
   /// what a retry may route the implementer to. Null leaves the current
@@ -2916,7 +2926,14 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
     final item = widget.factory.byId(host, widget.thread.id);
     if (item == null) return _missing(context, host);
     final pulls = widget.pulls?.forThread(widget.thread) ?? const <PullView>[];
-    final view = WorkItemView.of(host, item);
+    // The host's items go with the item, so a need's state and "Needed by" are
+    // read from the items themselves rather than guessed (factory-queue
+    // decision 7).
+    final view = WorkItemView.of(
+      host,
+      item,
+      items: widget.factory.items(host: host),
+    );
     final store = widget.factory;
     final worker = _worker;
     final build = widget.threadStore;
@@ -2952,6 +2969,9 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       pulls: pulls,
       conflict: _error ?? store.conflictOf(host, item.id),
       onRetry: widget.onRetry,
+      onOpenItem: widget.onOpenItem,
+      onDropNeed: (needID) =>
+          _command(() => store.dropNeed(host, item.id, needID)),
       onApprove: () => _command(() => store.approve(host, item.id)),
       onAnswer: (answer) => _command(
         () => store.answerDecision(

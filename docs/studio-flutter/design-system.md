@@ -496,6 +496,28 @@ Its numbers: every bar carries its own label and value as text, so the shape is
 never the only way to read the chart, and text scaled up wraps under the bar
 rather than being clipped.
 
+### A `PrCard`'s merge replacement (added for the factory queue)
+
+What it is: `PrActions.mergeFirst`, one labelled replacement for a `PrCard`'s
+Merge — the need whose merge lands first, named, and the control that opens
+that item.
+
+When to use it: a pull request whose recorded base is another item's branch,
+so merging it here would land the work under a branch that has not merged
+itself. The card then draws the replacement *instead of* Merge: "Merge *need*
+first", opening the need's thread.
+
+What it must not be used for:
+
+- A merge this build simply cannot perform yet, which is a disabled Merge with
+  `mergeNote` saying what supplies it (§7), or a merge that needs confirming,
+  which is `merge`.
+- Anything other than a merge. A second action beside Merge is another field on
+  `PrActions`, never a relabelled merge.
+
+Its one primary: Review stays the card's single primary. The replacement is a
+plain `Btn`, and Merge is not drawn beside it.
+
 ## 11. Enforcement
 
 These tests live in `app/test/` and run in CI. Each reads the source or the

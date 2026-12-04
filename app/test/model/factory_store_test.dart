@@ -177,6 +177,40 @@ void main() {
     expect(factory.conflictOf('local', 'item-1'), isNull);
   });
 
+  test('dropping a need names the need in the queue payload', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1')],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    fixture.bridges['local']!.reply(
+      'POST',
+      '/api/factory/items/item-1/commands',
+      FakeReply(
+        200,
+        headers: const {'content-type': 'application/json'},
+        body: jsonEncode({'item': factoryItem(id: 'item-1').toJson()}),
+      ),
+    );
+
+    await factory.dropNeed('local', 'item-1', 'item-2');
+
+    final post = fixture
+        .requests('local')
+        .lastWhere((request) => request.method == 'POST');
+    final body = jsonDecode(post.body) as Map<String, dynamic>;
+    // `drop_need` reads the need from the queue payload, which is where the
+    // bridge's factoryApplyDropNeed takes it (web/bridge/factory_queue.go).
+    expect(body['kind'], 'drop_need');
+    expect(body['queue'], {'itemId': 'item-2'});
+    expect(body['expectedVersion'], 1, reason: 'the version on screen');
+  });
+
   group('observedChecks', () {
     /// A store over one host whose bridge reports [items].
     Future<FactoryStore> storeOf(List<FactoryItem> items) async {

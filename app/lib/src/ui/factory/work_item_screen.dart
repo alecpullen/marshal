@@ -51,6 +51,7 @@ class WorkItemScreen extends StatefulWidget {
     this.onStop,
     this.onOpenWorker,
     this.onProposeChange,
+    this.onSetEdges,
     this.pullActionsFor,
   });
 
@@ -118,6 +119,10 @@ class WorkItemScreen extends StatefulWidget {
   /// Opens the revision sheet (F6 plan 1, task 5).
   final VoidCallback? onProposeChange;
 
+  /// Opens the edges sheet: what this order needs, and what it may not run
+  /// alongside (queue spec §5.1). Null leaves the action off.
+  final VoidCallback? onSetEdges;
+
   /// What each pull request card's buttons do.
   final PrActions Function(BuildContext context, PullView pull)? pullActionsFor;
 
@@ -179,6 +184,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       title: item.title,
       subtitle: item.stageWords,
       actions: [
+        if (widget.onSetEdges != null)
+          Btn('Set needs', icon: Glyphs.arrow_branch, onTap: widget.onSetEdges),
         if (widget.onStop != null)
           Menu(
             choices: [

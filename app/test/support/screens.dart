@@ -16,6 +16,7 @@ import 'package:marshal_app/src/client/contract.g.dart'
         EnvResources,
         EnvSetup,
         EnvWorkspace,
+        FactoryItem,
         FileEntry,
         GateResult,
         ModelsConfig,
@@ -126,6 +127,8 @@ import 'package:marshal_app/src/ui/project/project_page.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
+import 'package:marshal_app/src/ui/factory/approve_together_sheet.dart';
+import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
 import 'package:marshal_app/src/ui/factory/planning_screen.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
@@ -1358,6 +1361,21 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'edges sheet',
+    ready: () => _edgesSheet(),
+    states: {
+      for (final kind in requiredStates) kind: () => _edgesSheet(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'approve drafts together',
+    ready: () => _approveTogetherSheet(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _approveTogetherSheet(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'pull requests',
     ready: () => _pullsPlace(),
     states: {
@@ -2574,12 +2592,38 @@ FloorModel _floorModel() {
     ],
   );
 
+  // One submission's drafts, as the bridge reports a call that carried a
+  // feature's plans (queue spec §5.4): the Floor asks for them together.
+  final submittedFirst = _submittedDraft(
+    id: 'wo-20',
+    title: 'Reliable capture: the stream',
+    submission: const {
+      'id': 'sub-9',
+      'title': 'Reliable capture',
+      'position': 1,
+      'size': 3,
+    },
+  );
+  final submittedSecond = _submittedDraft(
+    id: 'wo-21',
+    title: 'Reliable capture: the recorder',
+    submission: const {
+      'id': 'sub-9',
+      'title': 'Reliable capture',
+      'position': 2,
+      'size': 3,
+    },
+    needs: const ['wo-20'],
+  );
+
   final floor = buildFloorModel(
     items: [
       (host: 'studio-box', item: planItem),
       (host: 'studio-box', item: multiPrItem),
       (host: 'mac-mini', item: reviewItem),
       (host: 'studio-box', item: readyItem),
+      (host: 'studio-box', item: submittedFirst),
+      (host: 'studio-box', item: submittedSecond),
     ],
     queueRows: [
       QueueRow(
@@ -2676,6 +2720,26 @@ FloorModel _floorModel() {
   return floor;
 }
 
+/// One draft of a submission, as the bridge reports it: the submission's id,
+/// title and the draft's place in it, and the edges it was submitted with.
+FactoryItem _submittedDraft({
+  required String id,
+  required String title,
+  required Map<String, Object?> submission,
+  List<String> needs = const [],
+}) {
+  final json = factoryItem(
+    id: id,
+    title: title,
+    state: 'draft',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  ).toJson();
+  json['submission'] = submission;
+  if (needs.isNotEmpty) json['needs'] = needs;
+  return FactoryItem.fromJson(json);
+}
+
 Widget _floorScreen({StateKind? state}) => FloorScreen(
   model: _floorModel(),
   now: shellNow,
@@ -2714,4 +2778,84 @@ Widget _floorQueue({StateKind? state}) => FloorScreen(
   onAttachTui: (_) {},
   onOpenTranscript: (_, _) {},
   onMoveQueueRow: (_, {before, after}) {},
+);
+
+/// The edges sheet's fixture: a draft setting its needs among the other orders
+/// of its repository (queue spec §5.1). It is wrapped in the vertical scroll
+/// the sheet's frame gives every body, so the fixture is sized as it is shown.
+Widget _edgesSheet({StateKind? state}) => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: EdgesSheet(
+    subject: const EdgesSubject(
+      id: 'wo-12',
+      title: 'Factory floor DAG & conduits',
+      needs: ['wo-15'],
+    ),
+    candidates: const [
+      EdgeCandidate(id: 'wo-15', title: 'Prioritize intake queue labels'),
+      EdgeCandidate(id: 'wo-13', title: 'Telemetry host reachability chips'),
+      EdgeCandidate(id: 'wo-14', title: 'Worker rack TUI attach handoff'),
+    ],
+    onSave: (edges) async => null,
+    state: state,
+    stateDetail: switch (state) {
+      StateKind.error => 'The other orders could not be read.',
+      StateKind.unavailable => 'studio-box',
+      StateKind.unauthorized => 'studio-box',
+      _ => null,
+    },
+    staleAge: state == StateKind.stale ? '3m' : null,
+    onRetry: () {},
+  ),
+);
+
+/// The approve-together sheet's fixture: one submission of two drafts and one
+/// draft made alone (queue spec §5.3, §5.4).
+Widget _approveTogetherSheet({StateKind? state}) => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: ApproveTogetherSheet(
+    drafts: const [
+      ApproveDraft(
+        id: 'wo-12',
+        title: 'Factory floor DAG & conduits',
+        needs: ['Prioritize intake queue labels'],
+        submission: ApproveSubmission(
+          id: 'sub-1',
+          title: 'Reliable capture',
+          position: 1,
+          size: 3,
+        ),
+      ),
+      ApproveDraft(
+        id: 'wo-13',
+        title: 'Telemetry host reachability chips',
+        submission: ApproveSubmission(
+          id: 'sub-1',
+          title: 'Reliable capture',
+          position: 2,
+          size: 3,
+        ),
+      ),
+      ApproveDraft(
+        id: 'wo-14',
+        title: 'Worker rack TUI attach handoff',
+        notAlongside: ['Factory floor DAG & conduits'],
+      ),
+    ],
+    approve: (ids) async* {
+      for (final id in ids) {
+        yield ProgrammeStep(itemID: id, state: ProgrammeStepState.approved);
+      }
+    },
+    onEditEdges: (id) async => null,
+    state: state,
+    stateDetail: switch (state) {
+      StateKind.error => 'The drafts could not be read.',
+      StateKind.unavailable => 'studio-box',
+      StateKind.unauthorized => 'studio-box',
+      _ => null,
+    },
+    staleAge: state == StateKind.stale ? '3m' : null,
+    onRetry: () {},
+  ),
 );

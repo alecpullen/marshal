@@ -30,6 +30,7 @@ import 'src/model/library_model.dart';
 import 'src/model/marshal_model.dart';
 import 'src/model/models_model.dart';
 import 'src/model/network_model.dart';
+import 'src/model/queue_model.dart';
 import 'src/model/notifications_model.dart';
 import 'src/model/new_project_model.dart';
 import 'src/model/new_work_model.dart';
@@ -159,6 +160,11 @@ Future<void> main() async {
           inbox: inbox,
           pulls: pulls,
           factory: factory,
+          // The Floor's queue, one per host (queue spec §8): its lanes, the
+          // ranked waiting list and the edges the view draws and its ranking
+          // and approval actions write. The shell keeps the model for the
+          // screen's lifetime.
+          queueFor: (host) => QueueModel(hosts, factory, host: host),
           read: hosts.discover,
           // The Overview's activity feed: the newest audit events the first
           // host that answers reports. A read that fails leaves the card

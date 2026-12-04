@@ -15,12 +15,35 @@ enum PlaceKind {
   /// (agent-first Studio, task 5). Its links name a task, so a reload and
   /// Back land on the conversation they were written for.
   marshal,
+
+  /// A planning session a link names by its planner id (plan 3.1). It is a
+  /// place of its own rather than a thread because a planner is none of the
+  /// things the fleet lists: a fresh window can only open one by asking the
+  /// bridge for that id, which is what the kind tells it to do.
+  planner,
+
+  /// A plan run a link names by its agent id (plan 3.1). Like a planner it is
+  /// work no fleet list carries, so the kind is what makes a cold open find it.
+  run,
   project,
   thread,
   automations,
   library,
   settings,
 }
+
+/// The path segment that names a planning session: `/planner/<id>` or
+/// `/planner/<host>/<id>`.
+///
+/// The second segment of a `/planner` link is a host, and a planner id is
+/// sixteen bytes of hex (`plannerIDLength`), so the two never collide.
+const plannerSegment = 'planner';
+
+/// The path segment that names a plan run: `/run/<id>` or `/run/<host>/<id>`.
+///
+/// The legacy Svelte route `#runs/<id>` is the plural and stays a thread link,
+/// so a bookmark written for the old Studio keeps opening the agent's thread.
+const runSegment = 'run';
 
 /// The path segment that names Marshal's destination: `/marshal`,
 /// `/marshal/<task>`, `/marshal/<host>/<task>`, or `/marshal/new/<draft>`.
@@ -72,6 +95,14 @@ class Place {
        assert(
          kind != PlaceKind.thread || id != null,
          'a thread place names its thread',
+       ),
+       assert(
+         kind != PlaceKind.planner || id != null,
+         'a planner place names its planner',
+       ),
+       assert(
+         kind != PlaceKind.run || id != null,
+         'a run place names the agent its run is on',
        ),
        assert(
          kind != PlaceKind.project || !conversation || section == null,
@@ -137,6 +168,22 @@ class Place {
   /// `/marshal/<host>/<task>`, and this link never resolves to one.
   const Place.marshalDraft(String draft)
     : this(PlaceKind.marshal, draft: draft);
+
+  /// A planning session a link names by its planner id (plan 3.1).
+  ///
+  /// [host] names the daemon that holds it, and is omitted by a link written
+  /// without knowing which one answers. A planner is none of the things the
+  /// fleet lists, so a place that names no host is resolved by asking the
+  /// hosts for the id — and only an unambiguous answer is opened.
+  const Place.planner({String? host, required String id})
+    : this(PlaceKind.planner, host: host, id: id);
+
+  /// A plan run a link names by its agent id (plan 3.1).
+  ///
+  /// A run is an agent's session, but a fresh window's fleet lists neither, so
+  /// the place names the run and lets the shell read it back.
+  const Place.run({String? host, required String id})
+    : this(PlaceKind.run, host: host, id: id);
 
   final PlaceKind kind;
 
@@ -365,6 +412,23 @@ Place _placeOf(List<String> parts) {
       return parts.length == 3
           ? Place.conversation(host: parts[1], id: parts[2])
           : _unknown;
+    case plannerSegment:
+      // `/planner/<id>` names a planning session and no host: a link written
+      // without knowing which daemon answers, which the shell resolves by
+      // asking the hosts — and opens only when exactly one claims it.
+      // `/planner/<host>/<id>` names the daemon too (plan 3.1).
+      if (parts.length == 2) return Place.planner(id: parts[1]);
+      return parts.length == 3
+          ? Place.planner(host: parts[1], id: parts[2])
+          : _unknown;
+    case runSegment:
+      // `/run/<id>` names a plan run by the agent it is on, and
+      // `/run/<host>/<id>` names the daemon as well (plan 3.1). The legacy
+      // `#runs/<id>` route is the plural and stays a thread link.
+      if (parts.length == 2) return Place.run(id: parts[1]);
+      return parts.length == 3
+          ? Place.run(host: parts[1], id: parts[2])
+          : _unknown;
     case 'thread':
       // `/thread/<id>` names a thread no host is named for: a link written
       // before the app knew which host answers for it (F8 decision 2), or one
@@ -412,6 +476,8 @@ String formatPlace(Place place) {
             : '/$segment/${Uri.encodeComponent(section)}')
       : switch (place.kind) {
           PlaceKind.marshal => _marshalPath(place),
+          PlaceKind.planner => _targetPath(plannerSegment, place),
+          PlaceKind.run => _targetPath(runSegment, place),
           PlaceKind.project when place.conversation => _conversationPath(place),
           PlaceKind.project => _projectPath(place),
           // A thread a link names without its host keeps that form: the path
@@ -442,6 +508,16 @@ String _projectPath(Place place) {
   final host = place.host;
   if (host == null) return '/project/$encoded';
   return '/project/${Uri.encodeComponent(host)}/$encoded';
+}
+
+/// `/planner/<id>`, `/planner/<host>/<id>`, `/run/<id>` or
+/// `/run/<host>/<id>`: the path [parsePlace] reads back as the same typed
+/// destination, naming the daemon that holds it when the place does (plan 3.1).
+String _targetPath(String segment, Place place) {
+  final encoded = Uri.encodeComponent(place.id ?? '');
+  final host = place.host;
+  if (host == null) return '/$segment/$encoded';
+  return '/$segment/${Uri.encodeComponent(host)}/$encoded';
 }
 
 /// `/conversation`, `/conversation/<root>` or `/conversation/<host>/<root>`:

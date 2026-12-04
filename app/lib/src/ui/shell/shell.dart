@@ -20,7 +20,8 @@ import '../../model/nav_model.dart';
 import '../../model/overview_model.dart'
     show FleetAudit, FleetUsage, buildOverview;
 import '../../model/place.dart';
-import '../../model/place_host.dart' show placeHost;
+import '../../model/place_host.dart'
+    show OwnerRead, OwnerResolution, OwnerState, placeHost, resolveOwner;
 import '../../model/planning_model.dart';
 import '../../model/project_model.dart';
 import '../../model/route_translation.dart';
@@ -765,6 +766,7 @@ class Studio extends StatefulWidget {
     this.runFor,
     this.answerRunFor,
     this.rosterFor,
+    this.ownerFor,
     this.projectFor,
     this.automationsFor,
     this.libraryFor,
@@ -887,6 +889,15 @@ class Studio extends StatefulWidget {
   /// and the models behind them (GET /api/sessions/{id}/roster). Null leaves
   /// the lanes without a roles strip rather than drawing bindings nobody read.
   final Future<Roster> Function(String host, String agentID)? rosterFor;
+
+  /// Reads whether one host holds the planner or plan run a typed link names
+  /// (plan 3.1). It is what lets a fresh window open work its fleet lists do
+  /// not carry: a planner is not an agent and a run outlives its agent's row,
+  /// so the only way to find either is to ask the hosts for the id.
+  ///
+  /// Null leaves a typed destination planned rather than guessed at: a link
+  /// this build cannot read is never drawn as a screen that would be empty.
+  final Future<OwnerRead> Function(String host, Place place)? ownerFor;
 
   /// Builds a project's page model for one host and root (F6 decision 12).
   /// Null leaves the project place planned, so a host that wires no settings
@@ -1549,6 +1560,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             : () => navigation.go(Place.conversation(host: host, id: root)),
       );
     }
+    if (place.kind == PlaceKind.planner || place.kind == PlaceKind.run) {
+      return _typedPlace(place, nav, navigation);
+    }
     if (place.kind == PlaceKind.thread) {
       final build = widget.threadStore;
       final thread = _threadRef(place);
@@ -1643,9 +1657,113 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           pulls: widget.pulls,
         );
       }
+      // A link that named a thread and no host — a legacy `/thread/<id>`, or
+      // the Svelte Studio's `#planner/<id>` and `#runs/<id>` — can name work
+      // no fleet list carries any more. It is opened as what exactly one host
+      // says it is, and nothing is opened when several or none say anything: a
+      // legacy link is resolved, never guessed at (plan 3.1).
+      if (widget.ownerFor != null && place.id != null) {
+        return _typedPlace(place, nav, navigation);
+      }
       return plannedPlace(place, nav);
     }
     return plannedPlace(place, nav);
+  }
+
+  /// A typed destination (plan 3.1): a planner or a plan run that a link names
+  /// by its id, and that no fleet list carries.
+  ///
+  /// A planner is not an agent, and a run outlives the agent row a fresh window
+  /// never read, so the only way to open either is to read the id from the
+  /// hosts that may hold it. The four answers are drawn as four different
+  /// things — the work, that no host holds it, that a host refused the read,
+  /// or that no host answered — because a person acts differently on each.
+  Widget _typedPlace(Place place, NavModel nav, PlaceNavigation navigation) {
+    final read = widget.ownerFor;
+    final id = place.id;
+    if (read == null || id == null) return plannedPlace(place, nav);
+    final named = place.host;
+    return _TypedPlace(
+      key: ValueKey('${place.kind.name}/$id/${named ?? ''}'),
+      place: place,
+      hosts: named != null
+          ? [named]
+          : [for (final host in widget.store.hosts) host.name],
+      read: read,
+      now: widget.store.now,
+      build: (host, found) => _typedContent(place, host, found, nav, navigation),
+    );
+  }
+
+  /// The screen a typed destination opens, once one host holds it.
+  ///
+  /// A planner's conversation reads its own journal and a run draws the digest
+  /// the read carried, so neither needs a second fetch of what was just read.
+  Widget _typedContent(
+    Place place,
+    String host,
+    OwnerRead found,
+    NavModel nav,
+    PlaceNavigation navigation,
+  ) {
+    final id = place.id;
+    if (id == null) return plannedPlace(place, nav);
+    // A link that named no kind — a legacy `/thread/<id>` — is opened as what
+    // the host said it is, which is the only thing that makes such a link
+    // resolvable at all without guessing.
+    final kind = found.kind ?? place.kind;
+    if (kind == PlaceKind.planner) {
+      final plan = widget.planningFor?.call(host, id);
+      if (plan == null) return plannedPlace(place, nav);
+      return _PlanningPlace(
+        key: ValueKey('planning/$host/$id'),
+        thread: model.ThreadRef(
+          host: host,
+          id: id,
+          project: found.project,
+          title: 'Planning',
+          kind: model.ThreadKind.agent,
+          status: model.ThreadStatus.running,
+          headline: '',
+          lastActive: widget.store.now,
+          planning: true,
+        ),
+        plan: plan,
+        handoffFor: widget.handoffFor,
+        now: widget.store.now,
+        onOpenItem: (itemID) => navigation.go(
+          Place(PlaceKind.thread, host: host, id: itemID),
+        ),
+      );
+    }
+    final digest = found.digest;
+    final build = widget.runFor;
+    if (digest == null && build == null) return plannedPlace(place, nav);
+    final answerRun = widget.answerRunFor;
+    return _RunPlace(
+      key: ValueKey('run/$host/$id'),
+      thread: model.ThreadRef(
+        host: host,
+        id: id,
+        project: found.project,
+        title: found.title.isEmpty ? 'Plan run' : found.title,
+        kind: model.ThreadKind.planRun,
+        status: found.live
+            ? model.ThreadStatus.running
+            : model.ThreadStatus.idle,
+        headline: '',
+        lastActive: widget.store.now,
+      ),
+      run: build?.call(host, id),
+      digest: digest,
+      answer: answerRun == null
+          ? null
+          : (words) => answerRun(host, id, words),
+      roster: widget.rosterFor == null
+          ? null
+          : () => widget.rosterFor!(host, id),
+      now: widget.store.now,
+    );
   }
 
   /// The thread a place names: a planning thread the person started, a work
@@ -3517,6 +3635,130 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
       return byTime != 0 ? byTime : a.id.compareTo(b.id);
     });
     return sessions;
+  }
+}
+
+/// A typed destination's place (plan 3.1): a planner or a plan run a link
+/// names, which the fleet's lists do not carry.
+///
+/// It reads every host that may hold the id and draws one of five things: a
+/// quiet placeholder while the read is in flight, the work, or that no host
+/// holds it, that a host refused the read, or that no host answered. It is
+/// never drawn as an empty screen, and never as another place's content: a
+/// fresh window that cannot find the work says so where the work would be.
+class _TypedPlace extends StatefulWidget {
+  const _TypedPlace({
+    super.key,
+    required this.place,
+    required this.hosts,
+    required this.read,
+    required this.build,
+    this.now,
+  });
+
+  final Place place;
+
+  /// The hosts to ask: the one the link named, or every host the fleet reports.
+  final List<String> hosts;
+
+  /// Reads one host's answer for this place's id.
+  final Future<OwnerRead> Function(String host, Place place) read;
+
+  /// Draws the screen once exactly one host holds it.
+  final Widget Function(String host, OwnerRead found) build;
+
+  final DateTime? now;
+
+  @override
+  State<_TypedPlace> createState() => _TypedPlaceState();
+}
+
+class _TypedPlaceState extends State<_TypedPlace> {
+  OwnerResolution? _resolution;
+  bool _reading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_resolve());
+  }
+
+  /// Asks every candidate host, then lets the fleet's answers decide.
+  ///
+  /// A read that throws is one host not answering, never the end of the
+  /// attempt: the other hosts are still asked, which is what makes a link to
+  /// an offline daemon say "offline" rather than "missing".
+  Future<void> _resolve() async {
+    final id = widget.place.id;
+    if (id == null) {
+      if (mounted) setState(() => _reading = false);
+      return;
+    }
+    final reads = <String, OwnerRead>{};
+    for (final host in widget.hosts) {
+      try {
+        reads[host] = await widget.read(host, widget.place);
+      } catch (_) {
+        reads[host] = const OwnerRead.unreachable();
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _resolution = resolveOwner(id, reads, named: widget.place.host);
+      _reading = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final resolution = _resolution;
+    if (_reading || resolution == null) {
+      return const Padding(
+        padding: EdgeInsets.all(Layout.pageSide),
+        child: StateMessage.loading(),
+      );
+    }
+    final host = resolution.host;
+    final found = resolution.read;
+    if (resolution.state == OwnerState.found && host != null && found != null) {
+      return widget.build(host, found);
+    }
+    return Padding(
+      padding: const EdgeInsets.all(Layout.pageSide),
+      child: _refusal(resolution),
+    );
+  }
+
+  /// What to say when the read found no one owner. Each answer is its own
+  /// state: absence, a refusal and a silence are acted on differently, and a
+  /// collision is a choice rather than a guess.
+  Widget _refusal(OwnerResolution resolution) {
+    final what = widget.place.kind == PlaceKind.run ? 'run' : 'planner';
+    final retry = StateAction(
+      'Read it again',
+      onTap: () => setState(() {
+        _reading = true;
+        _resolution = null;
+        unawaited(_resolve());
+      }),
+    );
+    return switch (resolution.state) {
+      OwnerState.inaccessible => const StateMessage.unauthorized(),
+      OwnerState.offline => StateMessage.unavailable(
+        host: widget.place.host ?? widget.hosts.join(', '),
+        action: retry,
+      ),
+      OwnerState.ambiguous => StateMessage.error(
+        message:
+            'More than one host holds work with that id, so opening one of '
+            'them would be a guess.',
+        retry: retry,
+      ),
+      _ => StateMessage.error(
+        message: 'No host in this fleet lists that $what.',
+        retry: retry,
+      ),
+    };
   }
 }
 

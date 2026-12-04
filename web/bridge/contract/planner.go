@@ -266,3 +266,57 @@ type PlannerContextView struct {
 	Unresolved []PlannerContextQuestion `json:"unresolved"`
 	Absent     []string                 `json:"absent"`
 }
+
+// PlannerWorkKind is what one item of a project's recent work is: a planner
+// this bridge owns, or a plan run one of its agents reports. The two are
+// separate routes for their content (GET /api/planners/{id} and its journal,
+// GET /api/runs/{agentId}), so a list entry carries only what a person needs
+// to choose one.
+type PlannerWorkKind string
+
+// The kinds a recent-work entry has.
+const (
+	PlannerWorkPlanner PlannerWorkKind = "planner"
+	PlannerWorkRun     PlannerWorkKind = "run"
+)
+
+// PlannerSummary is one item of a project's recent work: the id to open, what
+// state it is in, when it last changed and which project it belongs to.
+//
+// It is a summary on purpose. A planner's journal and a run's tasks are read
+// from their own routes when one is opened, so a window that lists a project's
+// work reads bytes proportional to how much work there is, never to how much
+// has happened in it.
+type PlannerSummary struct {
+	Kind PlannerWorkKind `json:"kind"`
+	// ID is the planner's id, or the agent id a run is on.
+	ID string `json:"id"`
+	// ProjectRoot is the project the work belongs to, as both hosts and places
+	// name it.
+	ProjectRoot string `json:"projectRoot"`
+	// State is the planner's lifecycle state, or the run's own phase.
+	State string `json:"state"`
+	// Live is true only when this bridge is driving the work now.
+	Live bool `json:"live"`
+	// Title is what the work calls itself: an agent's name for a run, and
+	// empty for a planner, which has none of its own.
+	Title     string    `json:"title,omitempty"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// PlannerList is GET /api/planners' answer: one bounded page of a project's
+// recent work, newest update first, with the cursor that continues it.
+//
+// Work is ordered by (UpdatedAt, Kind, ID) descending and the cursor names the
+// last entry a page returned, so a page boundary is stable: work added while a
+// person pages appears at the top, and is never slipped into a page already
+// read or dropped between two.
+type PlannerList struct {
+	// ProjectRoot echoes the scope the page was read under, and is empty when
+	// the page spans every project this bridge holds.
+	ProjectRoot string           `json:"projectRoot,omitempty"`
+	Work        []PlannerSummary `json:"work"`
+	// NextCursor is empty on the last page. It is opaque to a client, which
+	// passes it back unchanged.
+	NextCursor string `json:"nextCursor,omitempty"`
+}

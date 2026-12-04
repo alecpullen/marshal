@@ -107,6 +107,19 @@ type (
 	PlannerContextQuestion = contract.PlannerContextQuestion
 	// PlannerContextView is the bounded briefing a planner record supports.
 	PlannerContextView = contract.PlannerContextView
+	// PlannerWorkKind is what one item of a project's recent work is.
+	PlannerWorkKind = contract.PlannerWorkKind
+	// PlannerSummary is one item of a project's recent work.
+	PlannerSummary = contract.PlannerSummary
+	// PlannerList is GET /api/planners' answer.
+	PlannerList = contract.PlannerList
+)
+
+// The kinds a recent-work entry has, under the names the bridge's own code
+// reads them by.
+const (
+	plannerWorkPlanner = contract.PlannerWorkPlanner
+	plannerWorkRun     = contract.PlannerWorkRun
 )
 
 // The snapshot shapes below are what a planner handoff freezes for review. A

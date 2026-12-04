@@ -353,6 +353,11 @@ String _label(PlaceKind kind) => switch (kind) {
   // Marshal is the destination's own name: it is the conversation's
   // recipient, and the design doc names it in primary navigation.
   PlaceKind.marshal => 'Marshal',
+  // A planner and a run are threads a person reads, so the sidebar's word for
+  // them is the thread's own (plan 3.1). Neither is a fixed place: they are
+  // reached by a link, and the rows they light are the project's.
+  PlaceKind.planner => 'Planning',
+  PlaceKind.run => 'Plan run',
   PlaceKind.project => 'Project',
   PlaceKind.thread => 'Thread',
   PlaceKind.automations => 'Automations',

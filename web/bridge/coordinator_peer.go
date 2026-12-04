@@ -43,6 +43,11 @@ const (
 	// coordinatorPeerPrefix is the family's path prefix on the daemon's socket.
 	// It is also what socketOnly refuses on the forwarding surface.
 	coordinatorPeerPrefix = "/api/coordinator/peers/"
+	// coordinatorPeerHelloPath is the family's own advertisement: the instance
+	// that serves it and what it can be asked for. An origin reads it before it
+	// submits, so a destination that predates the interface is an unavailable
+	// target rather than a refusal to interpret (federation plan 4, task 4).
+	coordinatorPeerHelloPath = coordinatorPeerPrefix + "hello"
 	// The peer operations. One assignment at a time, keyed by the origin, the
 	// origin's task and the origin's assignment.
 	coordinatorPeerAssignmentsPath = coordinatorPeerPrefix + "assignments"
@@ -117,6 +122,7 @@ func (s *Server) coordinatorPeerSetup(fleet *Fleet) {
 
 // coordinatorPeerRoutes registers the peer operations on the service's own mux.
 func (s *Server) coordinatorPeerRoutes(svc *coordinatorPeerService) {
+	svc.mux.HandleFunc("GET "+coordinatorPeerHelloPath, s.coordinatorPeerHelloRoute)
 	svc.mux.HandleFunc("POST "+coordinatorPeerAssignmentsPath, s.coordinatorPeerSubmitRoute)
 	svc.mux.HandleFunc("GET "+coordinatorPeerAssignmentsPath+"/{task}/{assignment}", s.coordinatorPeerObserveRoute)
 	svc.mux.HandleFunc("POST "+coordinatorPeerAssignmentsPath+"/{task}/{assignment}/stop", s.coordinatorPeerStopRoute)
@@ -166,6 +172,25 @@ func coordinatorPeerToken(r *http.Request) string {
 		return ""
 	}
 	return strings.TrimSpace(r.Header.Get(contract.CoordinatorPeerTokenHeader))
+}
+
+// coordinatorPeerHelloRoute answers GET /api/coordinator/peers/hello: this
+// daemon names itself and what it can be asked for.
+//
+// It is the one peer operation that needs no credential, because it grants
+// nothing: it is the advertisement an origin reads before it submits, so a
+// destination that does not serve the interface — an older daemon, or one
+// behind a listener that is not this socket — yields an unavailable target
+// rather than a submission nobody can interpret.
+func (s *Server) coordinatorPeerHelloRoute(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.coordinatorPeerAvailable(); err != nil {
+		writeCoordinatorPeerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, contract.CoordinatorPeerHello{
+		Host:         s.instanceIdentity(),
+		Capabilities: []string{contract.CapabilityCoordinatorPeers},
+	})
 }
 
 // coordinatorPeerSubmitRoute answers POST /api/coordinator/peers/assignments:
@@ -364,6 +389,35 @@ func (s *Server) coordinatorPeerNamesProject(projectID string) bool {
 	}
 	_, ok := s.fleet.ws.ProjectRootByID(strings.TrimSpace(projectID))
 	return ok
+}
+
+// coordinatorPeerReady asks one destination whether it serves the assignment
+// interface, and returns the reason it does not when it does not.
+//
+// It is called before a submission rather than after a refusal: a target whose
+// daemon predates the interface is reported as unavailable — with that reason —
+// while the task's eligible siblings still dispatch. An answer that cannot be
+// read at all is an unavailable reason too; the assignment has not been sent, so
+// nothing at the destination can be waiting on it.
+func (s *Server) coordinatorPeerReady(ctx context.Context, endpoint coordinatorPeerEndpoint, host string) string {
+	var hello contract.CoordinatorPeerHello
+	status, refusal, err := s.coordinatorPeerCall(ctx, endpoint, http.MethodGet, coordinatorPeerHelloPath, "", nil, &hello)
+	switch {
+	case err != nil:
+		return "the destination did not answer: " + firstNonEmpty(endpoint.Host, host) + " is not reachable"
+	case status != http.StatusOK:
+		return "the destination does not serve coordinated assignments: " +
+			firstNonEmpty(refusal, fmt.Sprintf("status %d", status))
+	}
+	if hello.Host != "" && hello.Host != strings.TrimSpace(host) {
+		return "the host answered for another daemon"
+	}
+	for _, capability := range hello.Capabilities {
+		if capability == contract.CapabilityCoordinatorPeers {
+			return ""
+		}
+	}
+	return "the destination does not serve coordinated assignments"
 }
 
 // coordinatorPeerEndpoint is where one destination's peer interface answers.

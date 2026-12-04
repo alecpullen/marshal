@@ -53,6 +53,11 @@ type coordinatorService struct {
 	// run beside the second.
 	dispatchMu    sync.Mutex
 	dispatchLocks map[string]*sync.Mutex
+	// mu guards worker, the home's independently supervised pass
+	// (coordinator_supervise.go). It is nil on a bridge with no state directory
+	// to keep coordination in, and on a test fixture that drives passes itself.
+	mu     sync.Mutex
+	worker *coordinatorWorker
 }
 
 // lockAssignment serializes one assignment's dispatch attempts and returns the
@@ -121,6 +126,11 @@ func (s *Server) coordinatorSetup(fleet *Fleet) {
 	// the receipts it holds for an origin's assignments, and the credentials it
 	// holds as an origin (coordinator_peer.go, federation plan 4 task 3).
 	s.coordinatorPeerSetup(fleet)
+	// The home's own worker: observation, resumption and stop retries that do
+	// not depend on a browser being open (coordinator_supervise.go, federation
+	// plan 4 task 4). It reads durable state, so a restarted daemon resumes from
+	// the record rather than from what it last said.
+	s.coordinatorStartWorker(fleet)
 }
 
 // coordinatorRoutes registers the coordinator endpoints on the /api mux.

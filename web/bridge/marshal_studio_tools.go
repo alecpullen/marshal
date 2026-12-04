@@ -387,62 +387,14 @@ func (s *Server) coordinatorNow() time.Time {
 }
 
 // coordinatorAttention is the read-only attention summary for one task.
+//
+// The read itself is host-qualified and lives beside the destinations it reports
+// on (coordinator_attention.go): a target on another daemon is a decision that
+// daemon owns, so this home reports the last evidence it holds for that host and
+// never a verdict. Both surfaces that answer from it — the browser's route and
+// the coordinator's own tool — read this one function, so they cannot disagree.
 func (s *Server) coordinatorAttention(task contract.CoordinatorTask) contract.CoordinatorAttention {
-	now := s.coordinatorNow()
-	out := contract.CoordinatorAttention{
-		TaskID:     task.ID,
-		Host:       task.Host,
-		Entries:    []contract.CoordinatorAttentionEntry{},
-		Sources:    []contract.CoordinatorSource{},
-		ObservedAt: now,
-	}
-	if s.fleet == nil || s.fleet.ws == nil {
-		// There is no fleet to read, so no source was read: that is incomplete
-		// coverage, never an all-clear.
-		out.Partial = true
-		return out
-	}
-
-	byRoot, observed := s.coordinatorEvidence(now)
-	for _, projectID := range s.coordinatorScope(task) {
-		source := contract.CoordinatorSource{ProjectID: projectID, State: contract.CoordinatorSourceFresh}
-		root, ok := s.fleet.ws.ProjectRootByID(projectID)
-		if !ok {
-			source.State, source.Reason = contract.CoordinatorSourceUnavailable, "this host does not hold the project"
-			out.Sources = append(out.Sources, source)
-			out.Partial = true
-			continue
-		}
-		if !s.coordinatorReadAllowed(task, projectID) {
-			source.State, source.Reason = contract.CoordinatorSourceUnauthorized, "the task's read access to the project is not granted"
-			out.Sources = append(out.Sources, source)
-			out.Partial = true
-			continue
-		}
-		if at, ok := observed[root]; ok {
-			source.ObservedAt = at.UnixMilli()
-			if now.Sub(at) > coordinatorFreshWindow {
-				source.State, source.Reason = contract.CoordinatorSourceStale, "the newest evidence is older than the freshness window"
-				out.Partial = true
-			}
-		}
-		// An entry only reaches a caller whose read the policy still allows,
-		// and its destination is built here rather than by the caller: a link
-		// to a source this task cannot read would leak what it points at.
-		out.Entries = append(out.Entries, byRoot[root]...)
-		out.Sources = append(out.Sources, source)
-	}
-	// Oldest first, so the ask that has waited longest is what a reader sees
-	// first. The order is stable, so equal ages keep their source order.
-	sort.SliceStable(out.Entries, func(i, j int) bool {
-		return out.Entries[i].AgeSeconds > out.Entries[j].AgeSeconds
-	})
-	if len(out.Sources) == 0 {
-		// No project could be named: nothing was read, so nothing is clear.
-		out.Partial = true
-	}
-	out.AllClear = len(out.Entries) == 0 && !out.Partial
-	return out
+	return s.coordinatorAttentionScoped(task)
 }
 
 // coordinatorScope is the projects one task may read, whatever daemon owns them:

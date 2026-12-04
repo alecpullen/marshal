@@ -301,6 +301,11 @@ func (s *Server) SocketHandler() http.Handler {
 			// The tunnel helper's report is the socket's own: the network
 			// listener answers it 404 (one-daemon D7).
 			s.reportHosts(w, r)
+			// A host that turned live is the moment a coordinated task left
+			// stopping — or an assignment left dispatching — can be settled, so
+			// the home's worker is woken for one pass rather than waiting for
+			// its next tick (coordinator_supervise.go, federation plan 4 task 4).
+			s.coordinatorWake()
 			return
 		}
 		if r.URL.Path == marshalEnrollPath {

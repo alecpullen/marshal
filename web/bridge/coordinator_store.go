@@ -43,9 +43,10 @@ const (
 	// coordinatorVersion is the document's format. A document written by a
 	// newer build is refused rather than guessed at. Version 2 added
 	// assignments and their dispatch identity; version 3 added the delivery a
-	// task posts back to its source thread. Each addition is additive: an older
-	// document loads with none of what it predates.
-	coordinatorVersion = 3
+	// task posts back to its source thread; version 4 added the per-destination
+	// observation state reconciliation resumes from. Each addition is additive:
+	// an older document loads with none of what it predates.
+	coordinatorVersion = 4
 	// coordinatorDocumentLimit bounds the document this build will read, so a
 	// corrupt or hostile file cannot allocate without limit. It is also the
 	// bound a mutation is refused at (see persistLocked): a document this build
@@ -141,6 +142,44 @@ type coordinatorDispatchRecord struct {
 	AssignmentIDs []string `json:"assignmentIds"`
 }
 
+// coordinatorDestinationRecord is one destination's durable observation state:
+// what this home has read from that daemon, and where reconciliation resumes.
+//
+// It exists because the home's reconciliation must survive the loss of every
+// browser *and* of the home process. The assignment records say what each
+// assignment is; this says how far observation of the daemon that owns them got,
+// so a restarted worker continues from there rather than replaying a task's
+// whole history against a host that may still be unreachable.
+//
+// The key is the destination's instance identity, never an alias: two aliases
+// that reach one daemon are one destination, and a replacement daemon at an old
+// alias is another.
+type coordinatorDestinationRecord struct {
+	// Host is the destination daemon's instance identity.
+	Host string `json:"host"`
+	// LastObservedRevision is the newest assignment result revision this home
+	// has read from that destination. Zero means nothing was observed yet.
+	LastObservedRevision uint64 `json:"lastObservedRevision,omitempty"`
+	// Cursor is the last assignment this home finished reconciling on that
+	// destination, so a resumed pass continues after it. It is an ordering
+	// aid, never an authority: an assignment the cursor has passed is still
+	// observed when its own state says it is unresolved.
+	Cursor string `json:"cursor,omitempty"`
+	// ObservedAt is when this home last got an answer from the destination, and
+	// LastError why the last attempt did not. Together they are the recovery
+	// status a screen shows for an unreachable host: the last evidence and its
+	// age, never a current all-clear.
+	ObservedAt time.Time `json:"observedAt,omitempty"`
+	LastError  string    `json:"lastError,omitempty"`
+	// Attempts counts observations since the last confirmed answer, so a
+	// destination that keeps failing is visible as one rather than as silence.
+	Attempts int `json:"attempts,omitempty"`
+	// UnconfirmedAt is when a stop was last asked for at this destination and
+	// could not be confirmed. It keeps a stopping task's evidence honest: the
+	// stop is pending because a host did not answer, not because nothing tried.
+	UnconfirmedAt time.Time `json:"unconfirmedAt,omitempty"`
+}
+
 // coordinatorDocument is the store's file.
 type coordinatorDocument struct {
 	Version     int                           `json:"version"`
@@ -152,6 +191,11 @@ type coordinatorDocument struct {
 	// a retry or a reconnect updates this record instead of appending a second
 	// summary.
 	Deliveries []contract.CoordinatorDelivery `json:"deliveries,omitempty"`
+	// Destinations holds one record per destination instance: how far this
+	// home's observation of that daemon got, so reconciliation resumes from
+	// durable state after a restart. Additive: a version 3 document loads with
+	// none, which is a home that has observed nothing yet.
+	Destinations []coordinatorDestinationRecord `json:"destinations,omitempty"`
 }
 
 // coordinatorStore owns coordinated tasks on disk. Every mutation is serialized
@@ -172,7 +216,11 @@ type coordinatorStore struct {
 	// deliveries holds one record per task: the newest informational update the
 	// task posted to its source thread.
 	deliveries map[string]contract.CoordinatorDelivery
-	closed     bool
+	// destinations holds one record per destination instance: how far this
+	// home's observation of that daemon got, so reconciliation resumes from
+	// durable state.
+	destinations map[string]coordinatorDestinationRecord
+	closed       bool
 }
 
 // openCoordinatorStore opens or creates the store in dir. A missing directory
@@ -183,14 +231,15 @@ func openCoordinatorStore(dir string, now func() time.Time) (*coordinatorStore, 
 		now = time.Now
 	}
 	s := &coordinatorStore{
-		dir:         dir,
-		path:        filepath.Join(dir, coordinatorTasksName),
-		now:         now,
-		tasks:       map[string]coordinatorRecord{},
-		requests:    map[string]string{},
-		assignments: map[string]coordinatorAssignmentRecord{},
-		dispatches:  map[string]coordinatorDispatchRecord{},
-		deliveries:  map[string]contract.CoordinatorDelivery{},
+		dir:          dir,
+		path:         filepath.Join(dir, coordinatorTasksName),
+		now:          now,
+		tasks:        map[string]coordinatorRecord{},
+		requests:     map[string]string{},
+		assignments:  map[string]coordinatorAssignmentRecord{},
+		dispatches:   map[string]coordinatorDispatchRecord{},
+		deliveries:   map[string]contract.CoordinatorDelivery{},
+		destinations: map[string]coordinatorDestinationRecord{},
 	}
 	data, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -263,6 +312,19 @@ func openCoordinatorStore(dir string, now func() time.Time) (*coordinatorStore, 
 			return nil, fmt.Errorf("%w: coordinator delivery for task %s appears twice", ErrCoordinatorUnavailable, rec.TaskID)
 		}
 		s.deliveries[rec.TaskID] = rec
+	}
+	// Destination records are additive as well: a version 3 document holds none,
+	// which is a home that has observed no destination yet. One record per
+	// destination instance: two for one daemon would make the recovery cursor
+	// name two places.
+	for _, rec := range doc.Destinations {
+		if rec.Host == "" {
+			return nil, fmt.Errorf("%w: coordinator destination with no host", ErrCoordinatorUnavailable)
+		}
+		if _, dup := s.destinations[rec.Host]; dup {
+			return nil, fmt.Errorf("%w: coordinator destination %s appears twice", ErrCoordinatorUnavailable, rec.Host)
+		}
+		s.destinations[rec.Host] = rec
 	}
 	return s, nil
 }
@@ -918,6 +980,70 @@ func (s *coordinatorStore) Delivery(taskID string) (contract.CoordinatorDelivery
 	return rec, ok, nil
 }
 
+// Destination returns one destination's durable observation state.
+func (s *coordinatorStore) Destination(host string) (coordinatorDestinationRecord, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s == nil || s.closed {
+		return coordinatorDestinationRecord{}, false, ErrCoordinatorUnavailable
+	}
+	rec, ok := s.destinations[strings.TrimSpace(host)]
+	return rec, ok, nil
+}
+
+// Destinations returns every destination this home has observed, by host.
+func (s *coordinatorStore) Destinations() ([]coordinatorDestinationRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s == nil || s.closed {
+		return nil, ErrCoordinatorUnavailable
+	}
+	out := make([]coordinatorDestinationRecord, 0, len(s.destinations))
+	for _, rec := range s.destinations {
+		out = append(out, rec)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Host < out[j].Host })
+	return out, nil
+}
+
+// PutDestination applies mutate to one destination's observation state and
+// writes it atomically, reporting the record the store now holds.
+//
+// mutate reports whether it changed anything, so an observation that learned
+// nothing new costs no disk write — the home worker observes on every pass, and
+// a quiet destination must not make each pass a write.
+func (s *coordinatorStore) PutDestination(host string, mutate func(*coordinatorDestinationRecord) bool) (coordinatorDestinationRecord, error) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return coordinatorDestinationRecord{}, fmt.Errorf("%w: a destination record names a host", ErrCoordinatorInput)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.writable(); err != nil {
+		return coordinatorDestinationRecord{}, err
+	}
+	rec := s.destinations[host]
+	previous := rec
+	rec.Host = host
+	if mutate == nil || !mutate(&rec) {
+		return previous, nil
+	}
+	if err := s.persistLocked(func(doc *coordinatorDocument) bool {
+		for n := range doc.Destinations {
+			if doc.Destinations[n].Host == host {
+				doc.Destinations[n] = rec
+				return true
+			}
+		}
+		doc.Destinations = append(doc.Destinations, rec)
+		return true
+	}); err != nil {
+		return previous, err
+	}
+	s.destinations[host] = rec
+	return rec, nil
+}
+
 // SetTaskStatus writes one task's status and reports whether it changed.
 //
 // It is the durable half of a task stop (agent-first Studio, task 8): the
@@ -1023,6 +1149,10 @@ func (s *coordinatorStore) persistLocked(mutate func(doc *coordinatorDocument) b
 		doc.Deliveries = append(doc.Deliveries, rec)
 	}
 	sort.Slice(doc.Deliveries, func(i, j int) bool { return doc.Deliveries[i].TaskID < doc.Deliveries[j].TaskID })
+	for _, rec := range s.destinations {
+		doc.Destinations = append(doc.Destinations, rec)
+	}
+	sort.Slice(doc.Destinations, func(i, j int) bool { return doc.Destinations[i].Host < doc.Destinations[j].Host })
 	if !mutate(&doc) {
 		return nil
 	}

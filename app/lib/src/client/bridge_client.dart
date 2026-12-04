@@ -1670,6 +1670,92 @@ class BridgeClient {
     return WorkingDraft.fromJson(answer['draft'] as Map<String, dynamic>);
   }
 
+  // The operator's own state (remote Studio, plan 3 task 2). Ordinary composer
+  // drafts, the asks the operator dismissed and where they were working last,
+  // kept on the daemon so a second device reaching it sees the same text. It is
+  // private operator data: a draft is only ever ordinary typing, never a
+  // secret, and once a send has a receipt the bridge stores no second copy.
+
+  /// GET /api/operator/state?daemon=: everything the daemon keeps for this
+  /// operator, which is what a fresh device opens with.
+  Future<OperatorState> operatorState(String daemon) => _objectOf(
+    '/api/operator/state',
+    OperatorState.fromJson,
+    query: {'daemon': daemon},
+  );
+
+  /// PUT /api/operator/drafts: save one composer draft, conditionally on the
+  /// revision the editor read.
+  ///
+  /// [OperatorDraftSaveRequest.sentRequestID] names the send this text was
+  /// already posted under: when the bridge holds its receipt the words are not
+  /// stored again, and the answer's `sent` flag says so.
+  Future<OperatorDraftAnswer> saveOperatorDraft(
+    OperatorDraftSaveRequest request,
+  ) => _operatorAnswer('/api/operator/drafts', method: 'PUT', body: request);
+
+  /// DELETE /api/operator/drafts: record a tombstone, conditionally on the
+  /// revision the editor read.
+  Future<OperatorDraftAnswer> deleteOperatorDraft(
+    OperatorDraftDeleteRequest request,
+  ) => _operatorAnswer(
+    '/api/operator/drafts',
+    method: 'DELETE',
+    body: request,
+  );
+
+  /// PUT /api/operator/dismissals: close one ask occurrence, or undo one.
+  Future<OperatorDismissal> dismissOperatorAsk(
+    OperatorDismissalSaveRequest request,
+  ) async {
+    final answer = await _objectOf<Map<String, dynamic>>(
+      '/api/operator/dismissals',
+      (json) => json,
+      method: 'PUT',
+      body: request,
+    );
+    return OperatorDismissal.fromJson(
+      answer['dismissal'] as Map<String, dynamic>,
+    );
+  }
+
+  /// PUT /api/operator/destinations: remember where the operator just opened
+  /// work, answering the bounded list that daemon now holds.
+  Future<List<OperatorDestination>> rememberOperatorDestination(
+    OperatorDestinationSaveRequest request, {
+    required String requestID,
+  }) async {
+    final answer = await _objectOf<Map<String, dynamic>>(
+      '/api/operator/destinations',
+      (json) => json,
+      query: {'requestId': requestID},
+      method: 'PUT',
+      body: request,
+    );
+    return List.unmodifiable([
+      for (final value in (answer['destinations'] as List<dynamic>? ?? const []))
+        OperatorDestination.fromJson(value as Map<String, dynamic>),
+    ]);
+  }
+
+  /// The `{"draft": …, "sent": …}` envelope a draft write answers with.
+  Future<OperatorDraftAnswer> _operatorAnswer(
+    String path, {
+    required String method,
+    required Object body,
+  }) async {
+    final answer = await _objectOf<Map<String, dynamic>>(
+      path,
+      (json) => json,
+      method: method,
+      body: body,
+    );
+    return OperatorDraftAnswer(
+      draft: OperatorDraft.fromJson(answer['draft'] as Map<String, dynamic>),
+      sent: answer['sent'] == true,
+    );
+  }
+
   // The planner (F6). A planning thread is one of the bridge's own agent
   // sessions: its routes are `/api/planners`, and it is driven by prompts,
   // answers and a journal read back by sequence.
@@ -1938,6 +2024,22 @@ class ProjectDocument {
 
   static Map<String, dynamic> _keys(Object? value) =>
       value is Map<String, dynamic> ? value : const {};
+}
+
+/// One operator draft write's answer: the stored draft, and whether the daemon
+/// recognised the text as a send it already holds a receipt for.
+///
+/// `sent` is the answer that keeps a prompt out of the store twice. A client
+/// that reads it clears its local edit, because the words belong to the agent
+/// now rather than to the composer (remote Studio plan 3 task 2).
+class OperatorDraftAnswer {
+  const OperatorDraftAnswer({required this.draft, required this.sent});
+
+  final OperatorDraft draft;
+  final bool sent;
+
+  @override
+  String toString() => 'OperatorDraftAnswer(${draft.revision}, sent: $sent)';
 }
 
 /// One settings document and the ETag that names exactly it (F6 decision 12).

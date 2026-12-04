@@ -199,4 +199,42 @@ void main() {
     expect(view.draft, 'half a thought');
     second.dispose();
   });
+
+  test('a send clears the shared draft at the revision it actually read',
+      () async {
+    // The daemon holds this thread's draft at revision 3, as a device that has
+    // already synced it once would have read.
+    var daemonText = 'what was typed';
+    var daemonRevision = 3;
+    final cleared = <int>[];
+    await view.shareDraft(
+      SharedDraftRoutes(
+        debounce: Duration.zero,
+        read: () async =>
+            SharedDraft(text: daemonText, revision: daemonRevision),
+        save: (text, {required expectedRevision}) async {
+          daemonRevision++;
+          daemonText = text;
+          return SharedDraft(text: daemonText, revision: daemonRevision);
+        },
+        clear: ({required expectedRevision}) async {
+          cleared.add(expectedRevision);
+          daemonRevision++;
+          daemonText = '';
+          return SharedDraft(text: '', revision: daemonRevision);
+        },
+      ),
+    );
+    expect(view.sharedDraft!.revision, 3);
+
+    final model = routes.model(view);
+    await model.send('what was typed');
+    // The clear runs with the send rather than before it; one turn of the
+    // event loop is enough for the fake's future to settle.
+    await Future<void>.delayed(Duration.zero);
+
+    expect(cleared, [3], reason: 'only the revision this device read');
+    expect(view.draft, isEmpty);
+    model.dispose();
+  });
 }

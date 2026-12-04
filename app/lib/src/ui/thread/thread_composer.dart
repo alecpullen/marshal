@@ -2,6 +2,24 @@ import '../../model/composer_model.dart';
 import '../../model/thread_view_state.dart';
 import '../kit/kit.dart';
 
+/// Where a thread's draft stands besides this device, in one line, or null when
+/// the daemon keeps no copy at all (remote Studio plan 3 task 2).
+///
+/// A draft that is shared says nothing: it is the ordinary case, and narrating
+/// it would be noise above every field. A draft that is *not* shared says so,
+/// because that is the fact a person would otherwise be surprised by — they
+/// typed on one device and expected it on the other.
+///
+/// It is a free function rather than a widget so the words a test asserts and
+/// the words a screen draws are the same function.
+String? sharingWords(ThreadViewState view) => switch (view.sharing) {
+  DraftSharing.local => null,
+  DraftSharing.shared => null,
+  DraftSharing.saving => null,
+  DraftSharing.failed => 'This reply is on this device only — not saved yet.',
+  DraftSharing.conflict => 'Another device edited this reply.',
+};
+
 /// A thread's composer (design-system.md §5): the kit's `Composer`, bound to
 /// the thread's draft and to [ComposerModel]'s routes.
 ///
@@ -99,6 +117,10 @@ class _ThreadComposerState extends State<ThreadComposer> {
           final failure = model.failure;
           final recipient = widget.recipient;
           final pending = widget.view.pendingSend;
+          final sharing = sharingWords(widget.view);
+          final conflict = widget.view.sharing == DraftSharing.conflict
+              ? widget.view.draftConflict
+              : null;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -153,6 +175,57 @@ class _ThreadComposerState extends State<ThreadComposer> {
                   child: Text(
                     'Cancellation requested — waiting for the session to stop.',
                     style: e.small.tint(e.muted),
+                  ),
+                ),
+              // Where this draft is besides this device (remote Studio plan 3
+              // task 2). Quiet when the daemon holds it, so a shared draft is
+              // not an announcement; loud only when it is *not* shared, because
+              // that is the case a person would otherwise be surprised by.
+              if (sharing != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: Space.s4),
+                  child: Text(
+                    sharing,
+                    style: e.small.tint(e.muted),
+                  ),
+                ),
+              // Two devices edited the same reply. Both texts are shown and the
+              // person chooses; nothing is written over either until they do,
+              // which is the only arrangement where a conflict cannot silently
+              // lose someone's words.
+              if (conflict != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: Space.s4),
+                  child: Box(
+                    tone: BoxTone.attention,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          'This reply was edited on another device',
+                          style: e.small.tint(e.fg),
+                        ),
+                        const SizedBox(height: Space.s6),
+                        Text(
+                          'Elsewhere: ${conflict.text}',
+                          style: e.small.tint(e.muted),
+                        ),
+                        const SizedBox(height: Space.s8),
+                        Row(
+                          children: [
+                            Btn.primary(
+                              'Keep this text',
+                              onTap: () => widget.view.keepLocalDraft(),
+                            ),
+                            const SizedBox(width: Space.s8),
+                            Btn(
+                              'Use the other text',
+                              onTap: () => widget.view.useSharedDraft(),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               if (failure != null)

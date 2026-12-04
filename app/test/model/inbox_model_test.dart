@@ -869,7 +869,7 @@ void main() {
     },
   );
 
-  test('dismissing a pull request ask closes it here', () async {
+  test('dismissing a pull request ask closes it for the operator', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(
         name: 'local',
@@ -892,12 +892,100 @@ void main() {
 
     await inbox.answer(ask, ask.actions[2]);
 
-    expect(inbox.asks, isEmpty, reason: 'the bridge has no dismissal route');
+    expect(inbox.asks, isEmpty, reason: 'the ask is closed here at once');
+    // The dismissal is the operator's, not this window's: it is recorded on
+    // the daemon so the next device to open finds the same ask gone, keyed by
+    // the occurrence the person was shown (plan 3 task 2).
+    final posted = fixture.requests('local').where((r) => r.method == 'PUT');
+    expect(posted, hasLength(1));
+    expect(posted.single.uri, '/api/operator/dismissals');
     expect(
-      fixture.requests('local').where((r) => r.method != 'GET'),
-      isEmpty,
-      reason: 'nothing is posted for a dismissal',
+      posted.single.body,
+      contains('"occurrence":"local|acme/widgets#131|${now.millisecondsSinceEpoch}"'),
     );
+    expect(posted.single.body, contains('"dismissed":true'));
+  });
+
+  test('a dismissal recorded elsewhere hides the same occurrence here', () async {
+    final pull = PullAsk(
+      pull: 'acme/widgets#131',
+      check: 'unit',
+      outcome: 'gave_up',
+      at: now.millisecondsSinceEpoch,
+    );
+    InboxItem item(DateTime at) => InboxItem(
+      kind: InboxItemKind.inboxItemPull,
+      pull: pull,
+      at: at.toIso8601String(),
+    );
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        queue: [item(now.subtract(const Duration(minutes: 5)))],
+      ),
+    ], now: now);
+    final inbox = await inboxFor(fixture);
+    expect(inbox.asks, hasLength(1));
+
+    // Another device dismissed this exact occurrence. This one has dismissed
+    // nothing, and adopts what the operator's record holds.
+    inbox.adoptDismissals([
+      'local|acme/widgets#131|${now.millisecondsSinceEpoch}',
+    ]);
+    expect(inbox.asks, isEmpty, reason: 'the dismissal follows the operator');
+  });
+
+  test('a later occurrence of the same pull request stays visible', () async {
+    final pull = PullAsk(
+      pull: 'acme/widgets#131',
+      check: 'unit',
+      outcome: 'gave_up',
+      at: now.millisecondsSinceEpoch,
+    );
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        queue: [
+          InboxItem(
+            kind: InboxItemKind.inboxItemPull,
+            pull: pull,
+            at: now.subtract(const Duration(minutes: 5)).toIso8601String(),
+          ),
+        ],
+      ),
+    ], now: now);
+    final inbox = await inboxFor(fixture);
+    final ask = inbox.asks.single;
+    await inbox.answer(ask, ask.actions[2]);
+    expect(inbox.asks, isEmpty);
+
+    // The same pull request fails another check later: the bridge writes a new
+    // ask at a new time, which is a new occurrence and is not dismissed.
+    final later = now.add(const Duration(minutes: 30));
+    fixture.serve('local', '/api/inbox', {
+      'groups': const {
+        'needsYou': <Object>[],
+        'running': <Object>[],
+        'ready': <Object>[],
+        'earlier': <Object>[],
+      },
+      'queue': [
+        InboxItem(
+          kind: InboxItemKind.inboxItemPull,
+          pull: PullAsk(
+            pull: 'acme/widgets#131',
+            check: 'lint',
+            outcome: 'gave_up',
+            at: later.millisecondsSinceEpoch,
+          ),
+          at: later.toIso8601String(),
+        ).toJson(),
+      ],
+    });
+    await fixture.refresh();
+
+    expect(inbox.asks, hasLength(1), reason: 'a later occurrence waits again');
+    expect(inbox.asks.single.body, contains('lint'));
   });
 
   test('every ask names its source, project and scope', () async {

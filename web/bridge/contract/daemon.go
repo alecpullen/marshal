@@ -200,6 +200,12 @@ const (
 	// setup checks — DaemonInfo.Checks — so the Studio shows the setup surface
 	// only where the daemon fills it (plan 6 task 2).
 	CapabilityServerChecks = "serverChecks"
+	// CapabilityRecoveryControl is advertised by a daemon that serves the
+	// operator's explicit lifecycle control over a retained record:
+	// POST /api/agents/{id}/pause and POST /api/agents/{id}/resume. A client
+	// offers the control only where it is listed, so a daemon older than the
+	// routes hides it instead of serving a button that answers 404.
+	CapabilityRecoveryControl = "recoveryControl"
 )
 
 // HostIdentity is what this daemon knows about the identity behind a host

@@ -1387,6 +1387,28 @@ class BridgeClient {
   Future<void> discard(String agentId) =>
       _post('/api/agents/${Uri.encodeComponent(agentId)}/discard', null);
 
+  /// POST /api/agents/{id}/pause: parks a retained record. Its runtime is
+  /// released and its slot freed; the record, its session and its checkout
+  /// are kept, so a resume restores that same tree.
+  ///
+  /// It answers the agent as GET /api/agents reports it, so a caller replaces
+  /// its row rather than guessing what the action did. A daemon older than the
+  /// route answers 404: [daemonOffersRecoveryControl] is what says it exists.
+  Future<AgentStatus> pauseAgent(String agentId) => _objectOf(
+    '/api/agents/${Uri.encodeComponent(agentId)}/pause',
+    AgentStatus.fromJson,
+    method: 'POST',
+  );
+
+  /// POST /api/agents/{id}/resume: restores the original record, its session
+  /// id and its checkout. It never resends the prompt the record was started
+  /// with — that prompt is history, not a request to repeat.
+  Future<AgentStatus> resumeAgent(String agentId) => _objectOf(
+    '/api/agents/${Uri.encodeComponent(agentId)}/resume',
+    AgentStatus.fromJson,
+    method: 'POST',
+  );
+
   /// GET /api/agents/{id}/patch: the change set as a patch file's text.
   Future<String> patch(String agentId) async {
     final response = await _send(

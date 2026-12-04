@@ -57,7 +57,14 @@ import 'package:marshal_app/src/model/connections_model.dart';
 import 'package:marshal_app/src/model/environment_model.dart';
 import 'package:marshal_app/src/model/environments_model.dart';
 import 'package:marshal_app/src/model/fleet_recovery.dart'
-    show RecoveryAction, RecoveryCapacity, RecoveryRow, RecoveryState, TurnState;
+    show
+        RecoveryAction,
+        RecoveryCapacity,
+        RecoveryRow,
+        RecoverySend,
+        RecoverySendState,
+        RecoveryState,
+        TurnState;
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_model.dart';
@@ -1937,7 +1944,22 @@ Widget _recoveryPanel({StateKind? state}) => FleetRecoveryPanel(
   staleAge: state == StateKind.stale ? '4m' : null,
   host: 'studio-box',
   lastSeen: state == StateKind.unavailable ? '4m' : null,
+  // The daemon advertises the control, and the last resume it answered is a
+  // refusal in its own words: the case that shows every line the card has.
+  canControl: true,
+  send: state == StateKind.stale
+      ? const RecoverySend(
+          agentId: 'a-1',
+          pause: false,
+          state: RecoverySendState.conflict,
+          detail:
+              'bridge: the lifecycle action does not apply to this agent: '
+              'agent a-1 is waiting for a capacity slot, and the fleet admits '
+              'it when one frees',
+        )
+      : null,
   onResume: (_) {},
+  onPause: (_) {},
   onRetry: () {},
   onOpen: (_) {},
 );

@@ -368,6 +368,66 @@ func TestFactoryMergedNeedsStartFromTheTarget(t *testing.T) {
 	}
 }
 
+// TestFactoryMergedAndUnmergedNeedsStandOnTheTarget covers spec §4.3: a merged
+// need contributes the target branch's head, because its work is only there. A
+// dependent waiting on one merged need and one unmerged need therefore stands on
+// an integration of the unmerged head on the target's, not on the surviving
+// need's branch — which would leave the merged need's work out of its base.
+func TestFactoryMergedAndUnmergedNeedsStandOnTheTarget(t *testing.T) {
+	f := newStackFixture(t)
+	first := f.queue("first")
+	second := f.queue("second")
+	dependent := f.queue("dependent", first.ID, second.ID)
+	firstHead := f.branch(first, "docs/first.md", "the first need\n")
+	secondHead := f.branch(second, "docs/second.md", "the second need\n")
+	// The person merges the first need's pull request into the target branch.
+	gitText(t, f.work, "checkout", "main")
+	gitText(t, f.work, "merge", "--no-ff", "-m", "merge the first need", firstHead)
+	gitText(t, f.work, "push", "origin", "main")
+	target := gitText(t, f.work, "rev-parse", "HEAD")
+	first = f.merged(first, firstHead)
+	second = f.ready(second, secondHead)
+
+	stacked := f.schedule(dependent)
+	branch := factoryIntegrationBranch(dependent.ID)
+	if stacked.Stack == nil || stacked.Stack.Kind != factoryStackIntegration || stacked.Stack.BaseBranch != branch {
+		t.Fatalf("stack is %+v, want an integration base on %s", stacked.Stack, branch)
+	}
+	// The base contains the merged need's work: it stands on the target head,
+	// and the file the merged need added is in it.
+	if !gitSucceeds(f.bare, "merge-base", "--is-ancestor", target, stacked.BaseSHA) {
+		t.Fatalf("the base %s does not descend from the target head %s", stacked.BaseSHA, target)
+	}
+	if out, err := exec.Command("git", "-C", f.bare, "cat-file", "-e", stacked.BaseSHA+":docs/first.md").CombinedOutput(); err != nil {
+		t.Fatalf("the base lacks the merged need's work: %v: %s", err, out)
+	}
+	parents := f.parents(stacked.BaseSHA)
+	if len(parents) != 2 || parents[0] != target || parents[1] != secondHead {
+		t.Fatalf("the base %s has parents %v, want the target head %s and the unmerged need %s", stacked.BaseSHA, parents, target, secondHead)
+	}
+	// The stack's recorded needs carry each contribution: the merged need says
+	// so, and the unmerged one names its head.
+	if len(stacked.Stack.Needs) != 2 || !stacked.Stack.Needs[0].Merged || stacked.Stack.Needs[1].Merged || stacked.Stack.Needs[1].HeadSHA != secondHead {
+		t.Fatalf("stack needs %+v, want %s merged and %s at %s", stacked.Stack.Needs, first.ID, second.ID, secondHead)
+	}
+	if factoryPRBase(stacked) != branch {
+		t.Fatalf("the PR base is %q, want the integration branch %q", factoryPRBase(stacked), branch)
+	}
+	if got := f.pushed(branch); got != stacked.BaseSHA {
+		t.Fatalf("the integration branch is at %q, want %q", got, stacked.BaseSHA)
+	}
+
+	// The dependent's delivery pull request is created against that branch.
+	forge := &stackForge{}
+	effects := &factoryEffects{openForge: openForgeWith(forge, forge)}
+	if _, err := effects.Execute(context.Background(), stacked, FactoryEffect{ID: "pr", Kind: "create_pr"}); err != nil {
+		t.Fatalf("create_pr: %v", err)
+	}
+	if forge.created.Base != branch || forge.findBase != branch {
+		t.Fatalf("the PR was created against %q (found %q), want %s", forge.created.Base, forge.findBase, branch)
+	}
+}
+
 // TestFactoryLegacyItemNeverStacks proves an item with no needs starts exactly
 // as it always did: it derives a spawn, never a stack, and the journal it writes
 // carries no stack field, so a record written before stacks existed replays byte

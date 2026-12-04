@@ -24,6 +24,11 @@ type restackEffects struct {
 	// request. A stacked pull request's base is its need's branch, so this is
 	// the need's head as the forge last read it.
 	observedBase string
+	// fixedBase models a forge that reports a pull request's base as the branch
+	// stood when the pull request was opened and never moves it
+	// (factoryRoundPRBase): every answer keeps naming observedBase, whatever the
+	// factory has moved the item onto since.
+	fixedBase bool
 	// mergeable is what the forge says about merging the delivery pull request.
 	mergeable string
 	seen      []string
@@ -51,7 +56,7 @@ func (e *restackEffects) Observe(_ context.Context, i FactoryItem) (FactoryObser
 func (e *restackEffects) Execute(ctx context.Context, i FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
 	e.seen = append(e.seen, effect.Kind)
 	switch effect.Kind {
-	case "restack":
+	case "restack", "stack":
 		return e.real.Execute(ctx, i, effect)
 	case "park", "resume":
 		a, ok := e.fleet.ws.Agent(effect.Worker.AgentID)
@@ -74,6 +79,10 @@ func (e *restackEffects) Execute(ctx context.Context, i FactoryItem, effect Fact
 		pr.Draft = effect.Kind == "set_draft"
 		pr.HeadSHA = effect.ExpectedHead
 		pr.BaseSHA = effect.ExpectedBase
+		if e.fixedBase {
+			// The forge answers with the base it has always reported.
+			pr.BaseSHA = e.observedBase
+		}
 		return FactoryOutcome{EffectID: effect.ID, Confirmed: true, PR: &pr}, nil
 	}
 	return FactoryOutcome{EffectID: effect.ID, Confirmed: true}, nil
@@ -110,13 +119,20 @@ type restackFixture struct {
 // Both sides change f.txt, one line each, so a test says exactly which line the
 // need moves next — which is what decides whether the rebase is clean, clean
 // with different patches, or a conflict.
-func newRestackFixture(t *testing.T) *restackFixture {
+// newRestackJournal builds the repositories and the journal one restack test
+// needs, with no items in it yet: a bare repository, a clone where a need's
+// branch is made, a store, and the controller whose effects seam runs the real
+// restack.
+func newRestackJournal(t *testing.T) *restackFixture {
 	t.Helper()
 	bare := newBareRepoFixture(t)
 	work := filepath.Join(t.TempDir(), "checkout")
 	gitText(t, "", "clone", bare, work)
 	gitText(t, work, "config", "user.email", "test@example.com")
 	gitText(t, work, "config", "user.name", "Test")
+	// Both sides change f.txt, one line each, so a test says exactly which line
+	// the need moves next — which is what decides whether the rebase is clean,
+	// clean with different patches, or a conflict.
 	writeLines(t, work, "f.txt", numberedLines(20))
 	gitText(t, work, "add", "f.txt")
 	gitText(t, work, "commit", "-m", "the file both sides change")
@@ -140,25 +156,53 @@ func newRestackFixture(t *testing.T) *restackFixture {
 	c := NewFactoryController(store, effects, func() time.Time { return now })
 	c.admitAfterRecovery()
 	t.Cleanup(func() { _ = c.Quiesce() })
-	f := &restackFixture{t: t, fleet: fleet, store: store, ctrl: c, effects: effects, bare: bare, work: work, base: base, now: now}
+	return &restackFixture{t: t, fleet: fleet, store: store, ctrl: c, effects: effects, bare: bare, work: work, base: base, now: now}
+}
+
+// attachImplementer registers the worker whose checkout the dependent's restack
+// runs in: the journal's agent, its checkout, and the runtime both name.
+func (f *restackFixture) attachImplementer(t *testing.T) {
+	t.Helper()
+	worker := FactoryWorker{AgentID: "agent-dep", SessionID: "session-dep", Role: "implementer", SpawnEffectID: "spawn-dep"}
+	if err := f.fleet.ws.PutAgent(Agent{ID: worker.AgentID, SessionID: worker.SessionID, Project: f.depWork, SourceKind: "git", SourceRef: "repo", FactoryItemID: f.dep.ID, FactoryRole: worker.Role, FactorySpawnEffectID: worker.SpawnEffectID}); err != nil {
+		t.Fatal(err)
+	}
+	f.fleet.runtimes[worker.AgentID] = &agentRuntime{id: worker.AgentID, root: f.depWork, sessionID: worker.SessionID, sourceKind: "git"}
+	f.fleet.sessionAgent[worker.SessionID] = worker.AgentID
+}
+
+// stackJournal is the journal a published first round leaves: the spawn, the
+// implement, the publish and the park of one implementer.
+func stackJournal(worker FactoryWorker, head, tree string) []FactoryEffect {
+	return []FactoryEffect{
+		{ID: "spawn-dep", Kind: "spawn", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "spawn-dep", Confirmed: true, Worker: &worker}},
+		{ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "implement-1", Confirmed: true}},
+		{ID: "publish-1", Kind: "publish", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "publish-1", Confirmed: true, HeadSHA: head, TreeSHA: tree}},
+		{ID: "park-1", Kind: "park", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Worker: &worker, Outcome: &FactoryOutcome{EffectID: "park-1", Confirmed: true}},
+	}
+}
+
+func newRestackFixture(t *testing.T) *restackFixture {
+	t.Helper()
+	f := newRestackJournal(t)
 
 	f.need = f.queue("need")
 	f.dep = f.queue("dependent")
 
 	// The need's ready work: one line changed on a branch of its own.
-	gitText(t, work, "checkout", "-b", f.need.Branch, "main")
-	setLine(t, work, "line 12", "line 12 need")
-	gitText(t, work, "add", "-A")
-	gitText(t, work, "commit", "-m", "need work")
-	gitText(t, work, "push", "origin", f.need.Branch)
-	f.needAt = gitText(t, work, "rev-parse", "HEAD")
-	gitText(t, work, "checkout", "main")
+	gitText(t, f.work, "checkout", "-b", f.need.Branch, "main")
+	setLine(t, f.work, "line 12", "line 12 need")
+	gitText(t, f.work, "add", "-A")
+	gitText(t, f.work, "commit", "-m", "need work")
+	gitText(t, f.work, "push", "origin", f.need.Branch)
+	f.needAt = gitText(t, f.work, "rev-parse", "HEAD")
+	gitText(t, f.work, "checkout", "main")
 	f.need = f.readyNeed(f.needAt)
 
 	// The dependent's own work: one commit on top of the need's head, published
 	// to its own branch, in the checkout its implementer holds.
 	depWork := filepath.Join(t.TempDir(), "dependent")
-	gitText(t, "", "clone", bare, depWork)
+	gitText(t, "", "clone", f.bare, depWork)
 	gitText(t, depWork, "config", "user.email", "test@example.com")
 	gitText(t, depWork, "config", "user.name", "Test")
 	gitText(t, depWork, "checkout", "-B", f.dep.Branch, f.needAt)
@@ -170,13 +214,7 @@ func newRestackFixture(t *testing.T) *restackFixture {
 	f.depAt = gitText(t, depWork, "rev-parse", "HEAD")
 	tree := gitText(t, depWork, "rev-parse", "HEAD^{tree}")
 	f.dep = f.stackedDependent(f.depAt, tree)
-
-	worker := FactoryWorker{AgentID: "agent-dep", SessionID: "session-dep", Role: "implementer", SpawnEffectID: "spawn-dep"}
-	if err := ws.PutAgent(Agent{ID: worker.AgentID, SessionID: worker.SessionID, Project: depWork, SourceKind: "git", SourceRef: "repo", FactoryItemID: f.dep.ID, FactoryRole: worker.Role, FactorySpawnEffectID: worker.SpawnEffectID}); err != nil {
-		t.Fatal(err)
-	}
-	fleet.runtimes[worker.AgentID] = &agentRuntime{id: worker.AgentID, root: depWork, sessionID: worker.SessionID, sourceKind: "git"}
-	fleet.sessionAgent[worker.SessionID] = worker.AgentID
+	f.attachImplementer(t)
 
 	f.effects.observedBase = f.needAt
 	return f
@@ -185,10 +223,17 @@ func newRestackFixture(t *testing.T) *restackFixture {
 // queue creates and approves one item, which puts it at the bottom of the queue.
 func (f *restackFixture) queue(name string) FactoryItem {
 	f.t.Helper()
+	return f.queueNeeding(name)
+}
+
+// queueNeeding creates and approves one item that needs the given items.
+func (f *restackFixture) queueNeeding(name string, needs ...string) FactoryItem {
+	f.t.Helper()
 	req := factoryReq()
 	req.RequestID = "create-" + name
 	req.Title = name
 	req.Config.TargetBranch = "main"
+	req.Needs = needs
 	// One round of allowance, so a round derived past it is one the allowance
 	// would otherwise refuse: the conflicted-restack test rests on that.
 	req.Config.MaxRounds = 1
@@ -208,11 +253,18 @@ func (f *restackFixture) queue(name string) FactoryItem {
 // commit a dependent was built on stays in its history.
 func (f *restackFixture) onNeedBranch(edit func()) string {
 	f.t.Helper()
-	gitText(f.t, f.work, "checkout", f.need.Branch)
+	return f.commitOnBranch(f.need, edit)
+}
+
+// commitOnBranch makes one commit on the item's branch, pushes it, and answers
+// the new head.
+func (f *restackFixture) commitOnBranch(item FactoryItem, edit func()) string {
+	f.t.Helper()
+	gitText(f.t, f.work, "checkout", item.Branch)
 	edit()
 	gitText(f.t, f.work, "add", "-A")
-	gitText(f.t, f.work, "commit", "-m", "need work")
-	gitText(f.t, f.work, "push", "origin", f.need.Branch)
+	gitText(f.t, f.work, "commit", "-m", "work for "+item.Title)
+	gitText(f.t, f.work, "push", "origin", item.Branch)
 	head := gitText(f.t, f.work, "rev-parse", "HEAD")
 	gitText(f.t, f.work, "checkout", "main")
 	return head
@@ -225,6 +277,18 @@ func (f *restackFixture) repairNeed(edit func()) string {
 	head := f.onNeedBranch(edit)
 	f.need = f.readyNeed(head)
 	f.effects.observedBase = head
+	return head
+}
+
+// repairNeedOnAFixedBase moves the need the way a repair round does on a forge
+// that reports a pull request's base as the branch stood when the pull request
+// was opened and never moves it (factoryRoundPRBase): the observation keeps
+// naming the head the pull request was opened with, so only the journal's own
+// record of the need's head can say the need moved.
+func (f *restackFixture) repairNeedOnAFixedBase(edit func()) string {
+	f.t.Helper()
+	head := f.onNeedBranch(edit)
+	f.need = f.readyNeed(head)
 	return head
 }
 
@@ -244,27 +308,47 @@ func (f *restackFixture) readyNeed(head string) FactoryItem {
 	return saved
 }
 
+// branchFromMain creates the item's branch from the target branch, commits what
+// edit wrote, pushes it, and answers the head the item's ready work stands on.
+func (f *restackFixture) branchFromMain(item FactoryItem, edit func()) string {
+	f.t.Helper()
+	gitText(f.t, f.work, "checkout", "-B", item.Branch, "main")
+	edit()
+	gitText(f.t, f.work, "add", "-A")
+	gitText(f.t, f.work, "commit", "-m", "work for "+item.Title)
+	gitText(f.t, f.work, "push", "origin", item.Branch)
+	head := gitText(f.t, f.work, "rev-parse", "HEAD")
+	gitText(f.t, f.work, "checkout", "main")
+	return head
+}
+
 // stackedDependent shapes the dependent as the journal holds it once its first
 // round is published: stacked on the need, the delivery pull request open on the
 // need's branch, the implementer parked and the item waiting for CI.
 func (f *restackFixture) stackedDependent(head, tree string) FactoryItem {
 	f.t.Helper()
+	return f.stackedOn(f.needAt, &FactoryStack{BaseBranch: f.need.Branch, Kind: factoryStackNeed, State: factoryStackStacked, Needs: []FactoryStackNeed{{ItemID: f.need.ID, HeadSHA: f.needAt}}}, head, tree)
+}
+
+// stackedOn shapes the dependent as the journal holds it once its first round is
+// published on base, with the stack the plan recorded and its delivery pull
+// request open on that stack's branch.
+func (f *restackFixture) stackedOn(base string, stack *FactoryStack, head, tree string) FactoryItem {
+	f.t.Helper()
 	worker := FactoryWorker{AgentID: "agent-dep", SessionID: "session-dep", Role: "implementer", SpawnEffectID: "spawn-dep"}
+	needs := make([]string, 0, len(stack.Needs))
+	for _, need := range stack.Needs {
+		needs = append(needs, need.ItemID)
+	}
 	saved, err := f.store.Update(f.dep.ID, "stacked", f.dep.Version, json.RawMessage(`{"stacked":true}`), func(dst *FactoryItem) error {
-		needAt := f.needAt
 		dst.State = "checking"
-		dst.BaseSHA = needAt
-		dst.Needs = []string{f.need.ID}
-		dst.Stack = &FactoryStack{BaseBranch: f.need.Branch, Kind: factoryStackNeed, State: factoryStackStacked, Needs: []FactoryStackNeed{{ItemID: f.need.ID, HeadSHA: needAt}}}
-		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: needAt, HeadSHA: head, TreeSHA: tree, StartedAt: f.now}}
-		dst.PRs = []FactoryPR{{Number: 2, NodeID: "node-dep", HeadRef: dst.Branch, BaseRef: f.need.Branch, HeadSHA: head, BaseSHA: needAt, State: "open", Draft: true}}
+		dst.BaseSHA = base
+		dst.Needs = needs
+		dst.Stack = stack
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: base, HeadSHA: head, TreeSHA: tree, StartedAt: f.now}}
+		dst.PRs = []FactoryPR{{Number: 2, NodeID: "node-dep", HeadRef: dst.Branch, BaseRef: stack.BaseBranch, HeadSHA: head, BaseSHA: base, State: "open", Draft: true}}
 		dst.Workers = []FactoryWorker{worker}
-		dst.Effects = []FactoryEffect{
-			{ID: "spawn-dep", Kind: "spawn", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "spawn-dep", Confirmed: true, Worker: &worker}},
-			{ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "implement-1", Confirmed: true}},
-			{ID: "publish-1", Kind: "publish", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "publish-1", Confirmed: true, HeadSHA: head, TreeSHA: tree}},
-			{ID: "park-1", Kind: "park", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Worker: &worker, Outcome: &FactoryOutcome{EffectID: "park-1", Confirmed: true}},
-		}
+		dst.Effects = stackJournal(worker, head, tree)
 		return nil
 	}, f.now)
 	if err != nil {
@@ -702,4 +786,227 @@ func (f *restackFixture) advancePastPark() FactoryItem {
 		item = f.schedule()
 	}
 	return item
+}
+
+// TestFactoryNeedRepairRestacksItsDependentOnAFixedBaseForge is the same goal as
+// TestFactoryNeedRepairRestacksItsDependent on the forge factoryRoundPRBase
+// describes and factory_conflict_test.go's fixed-base observation models: one
+// that reports a pull request's base as the branch stood when the pull request
+// was opened and never moves it. The need still moved, and the stack's own
+// record of its head is what says so — the forge's report is not the trigger.
+func TestFactoryNeedRepairRestacksItsDependentOnAFixedBaseForge(t *testing.T) {
+	f := newRestackFixture(t)
+	f.effects.fixedBase = true
+	oldHead := f.needAt
+	newHead := f.repairNeedOnAFixedBase(func() { setLine(t, f.work, "line 12 need", "line 12 need repaired") })
+	if newHead == oldHead {
+		t.Fatal("the need did not move")
+	}
+	// The forge keeps naming the base the pull request was opened with.
+	if f.effects.observedBase != oldHead {
+		t.Fatalf("the observation reports base %q, want the one the pull request was opened with %q", f.effects.observedBase, oldHead)
+	}
+
+	item := f.restacked()
+	if item.Decision != nil {
+		t.Fatalf("a moved need raised %+v", item.Decision)
+	}
+	if item.Stack == nil || len(item.Stack.Needs) != 1 || item.Stack.Needs[0].HeadSHA != newHead || item.Stack.State != factoryStackStacked {
+		t.Fatalf("the stack records %+v, want the need at %s", item.Stack, newHead)
+	}
+	if item.BaseSHA != newHead {
+		t.Fatalf("base sha is %q, want the need's new head %q", item.BaseSHA, newHead)
+	}
+	r := item.Rounds[len(item.Rounds)-1]
+	if r.BaseSHA != newHead || r.HeadSHA == f.depAt {
+		t.Fatalf("the round stands on base %q and head %q, want the rebased work on %q", r.BaseSHA, r.HeadSHA, newHead)
+	}
+	if parents := strings.Fields(gitText(t, f.bare, "rev-list", "--parents", "-n", "1", r.HeadSHA)); len(parents) != 2 || parents[1] != newHead {
+		t.Fatalf("the rebased head %s has parents %v, want %s alone", r.HeadSHA, parents, newHead)
+	}
+	if got := f.pushed(item.Branch); got != r.HeadSHA {
+		t.Fatalf("the remote branch is at %q, want the rebased head %q", got, r.HeadSHA)
+	}
+}
+
+// TestFactoryCleanRestackOnAFixedBaseForgeReachesReady covers the bookkeeping the
+// restack leaves behind: the journal now records the new base, while the forge
+// keeps reporting the base the pull request was opened on. That difference is
+// the stack's own history, not a revision somebody else made, so it must raise
+// no conflict — and the carried review still takes the item to ready.
+func TestFactoryCleanRestackOnAFixedBaseForgeReachesReady(t *testing.T) {
+	f := newRestackFixture(t)
+	f.effects.fixedBase = true
+	reviewed := f.reviewed()
+	oldHead := reviewed.Rounds[len(reviewed.Rounds)-1].HeadSHA
+	// The need moves a file the dependent never touched, so the item's own patch
+	// is replayed unchanged and its review is carried.
+	newHead := f.repairNeedOnAFixedBase(func() {
+		writeLines(t, f.work, "notes.md", []string{"the need's own notes"})
+	})
+
+	item := f.restacked()
+	if item.Decision != nil {
+		t.Fatalf("the restack raised %+v", item.Decision)
+	}
+	if got := item.Rounds[len(item.Rounds)-1].CarriedReviewFrom; got != oldHead {
+		t.Fatalf("carried review is %q, want the head the review saw %q", got, oldHead)
+	}
+	// The tick after the restack must not read the forge's unchanged base as a
+	// change outside factory ownership.
+	item = f.schedule()
+	if f.lastEffect(item).Kind == "park" {
+		item = f.schedule()
+	}
+	if item.Decision != nil {
+		t.Fatalf("the tick after a clean restack raised %+v, want the stack's move read as its own", item.Decision)
+	}
+	for _, ev := range item.History {
+		if ev.Kind == "conflict" {
+			t.Fatalf("a clean restack on a fixed-base forge raised a conflict: %+v", item.History)
+		}
+	}
+	e := f.lastEffect(item)
+	if e.Kind != "set_ready" || e.Status != "completed" {
+		t.Fatalf("the carried review derived %+v (decision %+v), want set_ready", e, item.Decision)
+	}
+	if item.State != "ready" {
+		t.Fatalf("state is %q, want the carried review to have reached ready", item.State)
+	}
+	if item.BaseSHA != newHead {
+		t.Fatalf("base sha is %q, want the restacked base %q", item.BaseSHA, newHead)
+	}
+}
+
+// TestFactoryIntegrationBaseRestacksOntoNewNeedHeads covers the other half of
+// spec §4.3: an integration base is a branch of the item's own, and a restack
+// makes a commit that does not descend from the one it published before. The
+// re-publish must therefore be leased rather than refused as a non-fast-forward,
+// and the item must follow the base it made.
+func TestFactoryIntegrationBaseRestacksOntoNewNeedHeads(t *testing.T) {
+	ctx := context.Background()
+	f := newRestackJournal(t)
+	first := f.queue("need")
+	second := f.queue("second-need")
+	f.dep = f.queueNeeding("dependent", first.ID, second.ID)
+
+	// Two needs, each ready on a branch of its own and changing a different file,
+	// so their heads merge into one base cleanly.
+	firstHead := f.branchFromMain(first, func() { writeLines(t, f.work, "one.md", []string{"the first need"}) })
+	secondHead := f.branchFromMain(second, func() { writeLines(t, f.work, "two.md", []string{"the second need"}) })
+	first = readyAs(t, f, first, 1, firstHead)
+	second = readyAs(t, f, second, 3, secondHead)
+
+	integration := factoryIntegrationBranch(f.dep.ID)
+	plan := &FactoryStack{
+		BaseBranch: integration,
+		Kind:       factoryStackIntegration,
+		State:      factoryStackStacked,
+		Needs:      []FactoryStackNeed{{ItemID: first.ID, HeadSHA: firstHead}, {ItemID: second.ID, HeadSHA: secondHead}},
+	}
+	stacked := f.dep
+	stacked.Needs = []string{first.ID, second.ID}
+	stacked.Stack = plan
+	stacked.PRs = []FactoryPR{{Number: 2, NodeID: "node-dep", HeadRef: stacked.Branch, BaseRef: integration, HeadSHA: "head", BaseSHA: firstHead, State: "open", Draft: true}}
+
+	g := newFactoryGit(f.fleet)
+	worker := FactoryWorker{AgentID: "agent-dep", SessionID: "session-dep", Role: "implementer", SpawnEffectID: "spawn-dep"}
+
+	// The stack the factory makes of them, published to the integration branch.
+	oldBase, conflict, err := g.MakeIntegrationBase(ctx, stacked, worker, []string{firstHead, secondHead})
+	if err != nil || len(conflict) > 0 {
+		t.Fatalf("the integration base: %v (conflict %v)", err, conflict)
+	}
+	if got := f.pushed(integration); got != oldBase {
+		t.Fatalf("the integration branch is at %q, want the base the stack recorded %q", got, oldBase)
+	}
+	stacked.BaseSHA = oldBase
+	stacked.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: oldBase, HeadSHA: "head", TreeSHA: "tree", StartedAt: f.now}}
+
+	// The first need takes a repair round: the base has to be made again on its
+	// new head, and the push that publishes it must not be refused as a
+	// non-fast-forward over the base this item published before.
+	newFirstHead := f.commitOnBranch(first, func() { writeLines(t, f.work, "one.md", []string{"the first need, repaired"}) })
+	first = readyAs(t, f, first, 1, newFirstHead)
+	restackPlan := &FactoryStack{
+		BaseBranch: integration,
+		Kind:       factoryStackIntegration,
+		State:      factoryStackRestacking,
+		Needs:      []FactoryStackNeed{{ItemID: first.ID, HeadSHA: newFirstHead}, {ItemID: second.ID, HeadSHA: secondHead}},
+	}
+	restacking := stacked
+	restacking.Stack = restackPlan
+
+	newBase, conflict, err := f.effects.real.stackBase(ctx, restacking)
+	if err != nil {
+		t.Fatalf("the restack's integration base was not published: %v", err)
+	}
+	if len(conflict) > 0 {
+		t.Fatalf("the needs conflicted into %v", conflict)
+	}
+	if newBase == oldBase {
+		t.Fatal("the restack made no new base")
+	}
+	if got := f.pushed(integration); got != newBase {
+		t.Fatalf("the integration branch is at %q, want the restacked base %q", got, newBase)
+	}
+	// The new base is the merge of the moved need's head and the other need's.
+	parents := strings.Fields(gitText(t, f.bare, "rev-list", "--parents", "-n", "1", newBase))[1:]
+	if len(parents) != 2 || parents[0] != newFirstHead || parents[1] != secondHead {
+		t.Fatalf("the base %s has parents %v, want %s and %s", newBase, parents, newFirstHead, secondHead)
+	}
+
+	// The item follows it: completing the restack journals the new base as the
+	// one it stands on and the one its delivery pull request merges into.
+	restacking.Effects = append(restacking.Effects, FactoryEffect{ID: "restack-1", Kind: "restack", Status: "dispatched", WorkerRole: "implementer"})
+	item, err := CompleteFactoryEffect(restacking, "restack-1", FactoryOutcome{EffectID: "restack-1", Confirmed: true, BaseSHA: newBase, HeadSHA: "rebased", TreeSHA: "tree"}, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.BaseSHA != newBase {
+		t.Fatalf("base sha is %q, want the restacked base %q", item.BaseSHA, newBase)
+	}
+	if r := item.Rounds[len(item.Rounds)-1]; r.BaseSHA != newBase || r.HeadSHA != "rebased" {
+		t.Fatalf("the round stands on base %q and head %q, want %q and the rebased head", r.BaseSHA, r.HeadSHA, newBase)
+	}
+	if p := item.PRs[len(item.PRs)-1]; p.BaseSHA != newBase || p.BaseRef != integration {
+		t.Fatalf("the delivery pull request records %+v, want base %s at %q", p, newBase, integration)
+	}
+}
+
+// TestFactoryRestackReportsPathWithASpace proves a conflicting path is reported
+// whole: a name with a space in it is one file the implementer must resolve, not
+// two the rebase never mentioned.
+func TestFactoryRestackReportsPathWithASpace(t *testing.T) {
+	ctx := context.Background()
+	f := newRestackFixture(t)
+	g := newFactoryGit(f.fleet)
+	worker := FactoryWorker{AgentID: "agent-dep", SessionID: "session-dep", Role: "implementer", SpawnEffectID: "spawn-dep"}
+
+	// The dependent's own work adds a file whose name holds a space.
+	spaced := filepath.Join(f.depWork, "with space.txt")
+	if err := os.WriteFile(spaced, []byte("the dependent's line\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitText(t, f.depWork, "add", "with space.txt")
+	gitText(t, f.depWork, "commit", "-m", "the dependent's file")
+
+	// The need adds the same file with other content, so the rebase conflicts on
+	// it.
+	newBase := f.onNeedBranch(func() {
+		if err := os.WriteFile(filepath.Join(f.work, "with space.txt"), []byte("the need's line\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	head, tree, conflicts, err := g.Restack(ctx, f.dep, worker, f.needAt, newBase)
+	if err != nil {
+		t.Fatalf("a conflicted rebase: %v", err)
+	}
+	if head != "" || tree != "" {
+		t.Fatalf("a conflicted rebase published %q/%q", head, tree)
+	}
+	if len(conflicts) != 1 || conflicts[0] != "with space.txt" {
+		t.Fatalf("conflicts are %q, want the one path %q", conflicts, "with space.txt")
+	}
 }

@@ -403,7 +403,11 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 			return i, nil, nil
 		}
 		p := i.PRs[len(i.PRs)-1]
-		moved := observed.PR.BaseSHA != "" && observed.PR.BaseSHA != p.BaseSHA
+		// A stacked item's base is a branch its needs move, and the forge never
+		// moves the base it reported, so a difference the stack itself explains
+		// — a restack the journal made, or a head the stack records — is not a
+		// change outside factory ownership (spec §4.3).
+		moved := observed.PR.BaseSHA != "" && observed.PR.BaseSHA != p.BaseSHA && !factoryStackExplainsBase(i, observed.PR.BaseSHA)
 		if !factoryPRMatches(i, *observed.PR) || observed.PR.State != "open" || moved || observed.RemoteHead != "" && observed.RemoteHead != observed.PR.HeadSHA || i.State != "ready" && observed.PR.HeadSHA != p.HeadSHA {
 			if i.State == "ready" {
 				e := factoryNext(&i, "set_draft", "", 0, now)
@@ -913,7 +917,7 @@ func factoryReadyEvidence(i FactoryItem, o FactoryObservation) bool {
 	r := i.Rounds[len(i.Rounds)-1]
 	p := o.PR
 	conf := i.Approvals[len(i.Approvals)-1].Config
-	if !factoryPRMatches(i, *p) || p.State != "open" || !p.Draft || p.HeadSHA == "" || p.BaseSHA == "" || p.HeadSHA != r.HeadSHA || p.BaseSHA != factoryRoundPRBase(i, r) || o.CI.HeadSHA != r.HeadSHA || !factoryRoundReviewed(i, r) {
+	if !factoryPRMatches(i, *p) || p.State != "open" || !p.Draft || p.HeadSHA == "" || p.BaseSHA == "" || p.HeadSHA != r.HeadSHA || !factoryPRBaseSeen(i, r, p.BaseSHA) || o.CI.HeadSHA != r.HeadSHA || !factoryRoundReviewed(i, r) {
 		return false
 	}
 	status, _ := EvaluateFactoryCI(*o.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
@@ -1077,7 +1081,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			}
 		}
 	case "set_ready":
-		if outcome.PR == nil || !factoryPRMatches(i, *outcome.PR) || outcome.PR.Draft || outcome.PR.HeadSHA != e.ExpectedHead || outcome.PR.BaseSHA != e.ExpectedBase {
+		if outcome.PR == nil || !factoryPRMatches(i, *outcome.PR) || outcome.PR.Draft || outcome.PR.HeadSHA != e.ExpectedHead || !factoryReadyBaseSeen(i, outcome.PR.BaseSHA, e.ExpectedBase) {
 			return item, fmt.Errorf("factory: ready confirmation mismatched")
 		}
 		i.PRs[len(i.PRs)-1] = *outcome.PR

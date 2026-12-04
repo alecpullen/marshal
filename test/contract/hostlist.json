@@ -7,8 +7,23 @@
         "state": "live",
         "socket": "/home/u/.local/share/marshal/daemon/hosts/box.sock",
         "since": 1763300000000,
+        "enrolledAt": 1763200000000,
         "instanceId": "5f1c9a4e0b7d43c2a1e6f8b90d3c7a51",
         "identity": "pinned"
+      },
+      {
+        "name": "loft",
+        "ssh": "me@loft",
+        "state": "down",
+        "socket": "/home/u/.local/share/marshal/daemon/hosts/loft.sock",
+        "lastError": "Permission denied (publickey).",
+        "since": 1763300001000,
+        "enrolledAt": 1763200001000,
+        "problem": {
+          "kind": "authentication",
+          "detail": "Permission denied (publickey).",
+          "remedy": "Accept me@loft's host key, and its login, for the home daemon's service account: `ssh -o BatchMode=yes me@loft true` must succeed as that account."
+        }
       }
     ],
     "instances": [
@@ -19,7 +34,30 @@
         ],
         "state": "live"
       }
+    ],
+    "preview": {
+      "available": true,
+      "local": true,
+      "origin": "https://p{token}.preview.example.com",
+      "templated": true
+    },
+    "capabilities": [
+      "hostProblem",
+      "hostEnrollment",
+      "previewCapability"
     ]
+  },
+  "HostProblem": {
+    "kind": "daemonDown",
+    "detail": "the daemon on me@box is not answering; start it there with marshal daemon start",
+    "remedy": "Start marshal's daemon on me@box as the account that runs it there."
+  },
+  "HostProblemKind": "daemonDown",
+  "PreviewCapability": {
+    "available": false,
+    "local": true,
+    "reason": "no public preview origin is configured, so a preview link would name a port this device cannot reach",
+    "action": "Set [daemon] preview_url to the origin your proxy publishes previews on."
   },
   "HostInstance": {
     "instanceId": "5f1c9a4e0b7d43c2a1e6f8b90d3c7a51",

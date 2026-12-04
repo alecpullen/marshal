@@ -31,9 +31,16 @@ type previewEnv struct {
 }
 
 // previewPublished is the address the preview env's bridge publishes. These
-// tests send their requests there, so the guard answers them, and the preview
-// origin — built from the request's host — is "example.com:<preview port>".
+// tests send their requests there, so the guard answers them.
 const previewPublished = "http://example.com:7700"
+
+// previewPublishedOrigin is the origin the published env publishes previews
+// on. A published daemon must have one: without it, a link it issues names a
+// port the proxy does not publish, so the issue route refuses instead of
+// handing one out (see TestAPublishedPreviewWithoutAnOriginIsRefused). The
+// host matches the request's, so these tests read the issued link exactly as
+// they did before the origin became a configured one.
+const previewPublishedOrigin = "http://example.com:9911"
 
 // previewHost is the Host header the published env's requests carry.
 const previewHost = "example.com:7700"
@@ -51,7 +58,26 @@ func newPreviewEnvOnLoopback(t *testing.T, port int) *previewEnv {
 	return newPreviewEnvAt(t, port, "", "localhost:7700")
 }
 
+// newPreviewEnvWithoutAnOrigin is a published daemon that publishes no preview
+// origin: the case in which a link it could issue names a port the caller's
+// device cannot reach, so it must refuse before emitting one.
+func newPreviewEnvWithoutAnOrigin(t *testing.T, port int) *previewEnv {
+	t.Helper()
+	return newPreviewEnvNaming(t, port, previewPublished, previewHost, "")
+}
+
 func newPreviewEnvAt(t *testing.T, port int, publicURL, host string) *previewEnv {
+	t.Helper()
+	origin := previewPublishedOrigin
+	if publicURL == "" {
+		origin = ""
+	}
+	return newPreviewEnvNaming(t, port, publicURL, host, origin)
+}
+
+// newPreviewEnvNaming is the env builder: the bridge publishes publicURL, the
+// requests carry host, and preview links name origin unless it is "".
+func newPreviewEnvNaming(t *testing.T, port int, publicURL, host, origin string) *previewEnv {
 	t.Helper()
 	e := newWSSpawnEnv(t)
 	doc := sampleDoc("svc")
@@ -63,6 +89,14 @@ func newPreviewEnvAt(t *testing.T, port int, publicURL, host string) *previewEnv
 	}
 	srv := NewServer(e.f, publicURL)
 	srv.SetPreviewPort(9911)
+	if origin != "" {
+		// A published daemon that serves previews off this machine publishes
+		// an origin for them: without one the issue route refuses, because a
+		// link naming this machine's loopback port opens nowhere else.
+		if err := srv.SetPreviewURL(origin); err != nil {
+			t.Fatal(err)
+		}
+	}
 	pe := &previewEnv{wsSpawnEnv: e, srv: srv, id: id, port: port, now: time.Unix(1_800_000_000, 0), host: host}
 	e.f.clock = func() time.Time { return pe.now }
 	return pe
@@ -1350,5 +1384,146 @@ func TestPreviewRefusesOddAgentIDs(t *testing.T) {
 	}
 	if _, err := p.f.IssuePreview(ctlContext(t), "a;b", 3000); err == nil {
 		t.Fatal("issued a token for an odd agent id")
+	}
+}
+
+// TestAPublishedPreviewWithoutAnOriginIsRefused: a published Studio, reached
+// from a device that is not this machine, gets an unavailable reason and the
+// setup action before any link, and no token is minted for a link that could
+// not open where it asked (plan 2, task 2).
+func TestAPublishedPreviewWithoutAnOriginIsRefused(t *testing.T) {
+	p := newPreviewEnvWithoutAnOrigin(t, 3000)
+
+	rec := p.do("POST", "/api/agents/"+p.id+"/preview/3000", nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("issue = %d %s, want 409", rec.Code, rec.Body)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body.String(), err)
+	}
+	if body["code"] != "preview_unavailable" {
+		t.Fatalf("code = %q, want preview_unavailable", body["code"])
+	}
+	if !strings.Contains(body["reason"], "no public preview origin") {
+		t.Fatalf("reason = %q, want it to name the missing origin", body["reason"])
+	}
+	if !strings.Contains(body["action"], "preview_url") {
+		t.Fatalf("action = %q, want the setup step", body["action"])
+	}
+	if _, ok := body["url"]; ok {
+		t.Fatalf("a link was emitted for a device that cannot open it: %s", rec.Body)
+	}
+
+	// Nothing was minted: the refusal is not a link with a token hidden in it.
+	tokens := p.f.previewTokens()
+	tokens.mu.Lock()
+	n := len(tokens.tokens)
+	tokens.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d preview token(s) were minted for a refused link", n)
+	}
+}
+
+// TestThePreviewCapabilitySaysWhatADeviceCanOpen: the hosts document answers
+// what a preview link would name for the caller that asked — a published
+// origin where there is one, a loopback origin on this machine, and the reason
+// and setup step where there is neither (plan 2, task 2).
+func TestThePreviewCapabilitySaysWhatADeviceCanOpen(t *testing.T) {
+	t.Run("a published origin", func(t *testing.T) {
+		p := newPreviewEnv(t, 3000)
+		if err := p.srv.SetPreviewURL("https://p{token}.preview.example.com"); err != nil {
+			t.Fatal(err)
+		}
+		capability := p.srv.previewCapability(p.request(t))
+		if !capability.Available || !capability.Templated {
+			t.Fatalf("capability = %+v, want an available templated origin", capability)
+		}
+		if capability.Origin != "https://p{token}.preview.example.com" {
+			t.Fatalf("origin = %q, want the configured one", capability.Origin)
+		}
+	})
+
+	t.Run("a caller on this machine", func(t *testing.T) {
+		p := newPreviewEnvOnLoopback(t, 3000)
+		capability := p.srv.previewCapability(p.request(t))
+		if !capability.Available || !capability.Local {
+			t.Fatalf("capability = %+v, want a local loopback preview", capability)
+		}
+		if capability.Reason != "" || capability.Action != "" {
+			t.Fatalf("capability = %+v, want no refusal for a loopback caller", capability)
+		}
+	})
+
+	t.Run("no origin at all", func(t *testing.T) {
+		p := newPreviewEnvWithoutAnOrigin(t, 3000)
+		capability := p.srv.previewCapability(p.request(t))
+		if capability.Available {
+			t.Fatalf("capability = %+v, want it unavailable", capability)
+		}
+		if !capability.Local {
+			t.Fatal("a daemon with a preview listener still serves this machine")
+		}
+		if !strings.Contains(capability.Action, "preview_url") {
+			t.Fatalf("action = %q, want the setup step", capability.Action)
+		}
+	})
+
+	t.Run("no preview listener", func(t *testing.T) {
+		s := NewServer(testFleet(t))
+		capability := s.previewCapability(nil)
+		if capability.Available || capability.Local {
+			t.Fatalf("capability = %+v, want none at all", capability)
+		}
+		if !strings.Contains(capability.Action, "preview_listen") {
+			t.Fatalf("action = %q, want the setup step", capability.Action)
+		}
+	})
+}
+
+// request is one request as the env's caller makes it, for the helpers that
+// take an *http.Request rather than serving one.
+func (p *previewEnv) request(t *testing.T) *http.Request {
+	t.Helper()
+	req := httptest.NewRequest("POST", "/api/agents/"+p.id+"/preview/3000", nil)
+	req.Host = p.host
+	return req
+}
+
+// TestARelayedPreviewFollowsTheHostsNewTunnelPort: a forwarded host's preview
+// is reached by this daemon's loopback port for that host, and the tunnel
+// helper allocates a new one when it reconnects. The recorded link must follow
+// the port the report names now — never the one it named when the link was
+// issued, which nothing is listening on any more (plan 2, task 2).
+func TestARelayedPreviewFollowsTheHostsNewTunnelPort(t *testing.T) {
+	s := NewServer(testFleet(t))
+	if err := s.SetPreviewURL("https://p{token}.preview.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	tok := strings.Repeat("ab", 24)
+	first := remotePreviewAt(t, "box", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "the first tunnel's page")
+	}))
+	reportHosts(t, s, first)
+	s.recordPreviewRelay("box", "https://p"+tok+".preview.example.com/preview/a1/3000/")
+
+	host := "p" + tok + ".preview.example.com"
+	if rec := previewAs(s, host, "/preview/a1/3000/", nil); rec.Code != http.StatusOK ||
+		rec.Body.String() != "the first tunnel's page" {
+		t.Fatalf("the relay = %d %q, want the first tunnel's page", rec.Code, rec.Body.String())
+	}
+
+	// The tunnel reconnects on a port of its own, and the report says so.
+	second := remotePreviewAt(t, "box", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "the second tunnel's page")
+	}))
+	if second.PreviewPort == first.PreviewPort {
+		t.Skip("the fixture allocated one port twice")
+	}
+	reportHosts(t, s, second)
+
+	if rec := previewAs(s, host, "/preview/a1/3000/", nil); rec.Code != http.StatusOK ||
+		rec.Body.String() != "the second tunnel's page" {
+		t.Fatalf("the relay = %d %q, want the port the report names now", rec.Code, rec.Body.String())
 	}
 }

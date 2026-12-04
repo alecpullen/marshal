@@ -945,7 +945,9 @@ Widget _hostsAdd() => Sheet(
 );
 
 /// An SSH host whose tunnel is down: the detail says the destination, the
-/// tunnel's state and what ssh last said (D7).
+/// tunnel's state and what ssh last said (D7), and — with the daemon's own
+/// answer — when the profile was enrolled, why it is not carrying traffic, and
+/// what preview reach this device has (plan 2, task 2).
 Widget _hostsDown() {
   final box = HostView(
     name: 'box',
@@ -959,15 +961,70 @@ Widget _hostsDown() {
       since: shellNow.subtract(const Duration(minutes: 4)),
     ),
   );
-  return HostDetail(
-    model: HostsModel.fixture([
-      shellHosts.first,
-      box,
-    ], profiles: const _FixtureFleetProfiles()),
-    host: box,
-    now: shellNow,
+  return SingleChildScrollView(
+    // The section always opens a detail in a sheet, which scrolls its body
+    // (kit/sheet.dart): the fixture does the same, so a taller detail — the
+    // enrollment, the reason and its remedy — is judged as it is presented.
+    child: HostDetail(
+      model: HostsModel.fixture([
+        shellHosts.first,
+        box,
+      ], profiles: const _FixtureFleetProfiles(), document: _hostsDocument),
+      host: box,
+      now: shellNow,
+    ),
   );
 }
+
+/// The daemon's answer about the fixture's hosts: enrolled profiles, one whose
+/// tunnel is refused, and a preview reach that names no public origin — the
+/// states Settings › Hosts has to say something useful about.
+final _hostsDocument = contract.HostList(
+  hosts: [
+    contract.DaemonHost(
+      name: 'box',
+      ssh: 'me@box',
+      state: contract.HostState.hostDown,
+      socket: '/home/u/.local/share/marshal/daemon/hosts/box.sock',
+      since: shellNow.subtract(const Duration(minutes: 4)).millisecondsSinceEpoch,
+      enrolledAt: shellNow
+          .subtract(const Duration(days: 2))
+          .millisecondsSinceEpoch,
+      problem: const contract.HostProblem(
+        kind: contract.HostProblemKind.hostProblemAuthentication,
+        detail: 'Permission denied (publickey).',
+        remedy: 'Accept me@box\'s host key, and its login, for the home '
+            'daemon\'s service account: `ssh -o BatchMode=yes me@box true` '
+            'must succeed as that account.',
+      ),
+    ),
+    contract.DaemonHost(
+      name: 'studio',
+      ssh: 'me@studio',
+      state: contract.HostState.hostDown,
+      socket: '/home/u/.local/share/marshal/daemon/hosts/studio.sock',
+      since: shellNow.subtract(const Duration(minutes: 4)).millisecondsSinceEpoch,
+      enrolledAt: shellNow
+          .subtract(const Duration(hours: 3))
+          .millisecondsSinceEpoch,
+      problem: const contract.HostProblem(
+        kind: contract.HostProblemKind.hostProblemDaemonDown,
+        detail: 'the daemon on me@studio is not answering; start it there '
+            'with marshal daemon start',
+        remedy: 'Start marshal\'s daemon on me@studio as the account that runs '
+            'it there, or run `marshal daemon start` on that machine.',
+      ),
+    ),
+  ],
+  preview: const contract.PreviewCapability(
+    available: false,
+    local: true,
+    reason: 'no public preview origin is configured, so a preview link would '
+        'name a port this device cannot reach',
+    action: 'Set [daemon] preview_url to the origin your proxy publishes '
+        'previews on.',
+  ),
+);
 
 /// A host the daemon forwards to: the detail says where it is reached through,
 /// and where to it (spec D23, one-daemon D10).
@@ -1008,7 +1065,7 @@ Widget _settings({int section = 0, StateKind? state}) {
       lastContact: shellNow.subtract(const Duration(minutes: 4)),
       destination: 'me@studio',
     ),
-  ], profiles: const _FixtureFleetProfiles());
+  ], profiles: const _FixtureFleetProfiles(), document: _hostsDocument);
   final general = GeneralModel.fixture(
     preferences: preferences,
     keyboard: [for (final key in threadKeys) (key.key, key.description)],

@@ -58,9 +58,14 @@ type MCPFactoryProjectGrant struct {
 	// a claim on one proposal's assessment and the result its claimant
 	// delivers, and the second is one of the facts rechecked under the policy
 	// lock before a routine clarification is authorized.
-	AssessPlanChanges      bool   `json:"assessPlanChanges,omitempty"`
-	ApproveRoutineRevision bool   `json:"approveRoutineRevision,omitempty"`
-	ApprovalAuthority      string `json:"approvalAuthority"` // none, user_directed, standing
+	AssessPlanChanges      bool `json:"assessPlanChanges,omitempty"`
+	ApproveRoutineRevision bool `json:"approveRoutineRevision,omitempty"`
+	// Backlog admits reading and writing this project's backlog entries: the
+	// ranked list of work that is not a plan yet. It is optional and zero
+	// grants nothing, so a grant written before it existed marshals exactly as
+	// it always did and round trips unchanged.
+	Backlog           bool   `json:"backlog,omitempty"`
+	ApprovalAuthority string `json:"approvalAuthority"` // none, user_directed, standing
 }
 
 // FactoryGrantState is one client/project pair's stored grant and the

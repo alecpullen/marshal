@@ -29,6 +29,10 @@ const (
 	// the policy lock, before a routine clarification is authorized.
 	factoryCapabilityAssessPlanChanges      = "assessPlanChanges"
 	factoryCapabilityApproveRoutineRevision = "approveRoutineRevision"
+	// backlog admits reading and writing a project's backlog entries. A
+	// backlog entry belongs to a project and names no repository, so this is
+	// the one capability checked against the project alone (AuthorizeBacklog).
+	factoryCapabilityBacklog = "backlog"
 )
 
 // factoryAuthorityRoutineRevision is the authority an assessment result is
@@ -177,6 +181,38 @@ func (a *factoryMCPAuthorizer) AuthorizeAssessPlanChanges(clientID, projectID, r
 	return a.AuthorizeCapability(clientID, projectID, repoID, factoryCapabilityAssessPlanChanges)
 }
 
+// AuthorizeBacklog checks the backlog capability for one client and project.
+// A backlog entry belongs to a project and names no repository, so this is the
+// one capability that does not also name a repo: the grant and the project it
+// was written for are the whole check, and the repository allowlist has
+// nothing to scope. Every other rule is authorizeLocked's — the policy lock,
+// the project-id mapping, and a client this workspace holds — so a revocation
+// lands entirely before an admission or entirely after it.
+func (a *factoryMCPAuthorizer) AuthorizeBacklog(clientID, projectID string) error {
+	if a == nil {
+		return fmt.Errorf("%w: no workspace", ErrFactoryUnavailable)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.validCapability(factoryCapabilityBacklog); err != nil {
+		return err
+	}
+	if a.ws == nil {
+		return fmt.Errorf("%w: no workspace", ErrFactoryUnavailable)
+	}
+	if _, ok := a.ws.ProjectRootByID(projectID); !ok {
+		return errFactoryDenied
+	}
+	if _, ok := a.ws.Client(clientID); !ok {
+		return errFactoryDenied
+	}
+	state, ok := a.ws.FactoryGrant(clientID, projectID)
+	if !ok || !a.grantAllows(state.Grant, factoryCapabilityBacklog) {
+		return errFactoryDenied
+	}
+	return nil
+}
+
 // AuthorizeCapability checks one capability under the policy lock, so a grant
 // change that arrives first is respected and one that arrives second waits.
 func (a *factoryMCPAuthorizer) AuthorizeCapability(clientID, projectID, repoID, capability string) error {
@@ -242,7 +278,8 @@ func (a *factoryMCPAuthorizer) validCapability(capability string) error {
 	switch capability {
 	case factoryCapabilityRead, factoryCapabilityCreateDraft, factoryCapabilityEditDraft,
 		factoryCapabilityAnswerQuestion, factoryCapabilityDelegatedAnswer, factoryCapabilityApproveAndQueue,
-		factoryCapabilityAssessPlanChanges, factoryCapabilityApproveRoutineRevision:
+		factoryCapabilityAssessPlanChanges, factoryCapabilityApproveRoutineRevision,
+		factoryCapabilityBacklog:
 		return nil
 	}
 	return fmt.Errorf("%w: %q", errFactoryCapabilityUnsupported, capability)
@@ -272,6 +309,8 @@ func (a *factoryMCPAuthorizer) grantAllows(g MCPFactoryProjectGrant, capability 
 		return g.AssessPlanChanges
 	case factoryCapabilityApproveRoutineRevision:
 		return g.ApproveRoutineRevision
+	case factoryCapabilityBacklog:
+		return g.Backlog
 	}
 	return false
 }

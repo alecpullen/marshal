@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -30,6 +31,13 @@ const (
 	factoryToolRevisionPending = "factory_revision_pending"
 	factoryToolRevisionClaim   = "factory_revision_claim"
 	factoryToolRevisionAssess  = "factory_revision_assess"
+	// The backlog tools. They are the one part of the surface that is not
+	// about an item: an entry is work that is not a plan yet, and the project
+	// it belongs to is the whole scope. No tool deletes: a tombstone is the
+	// person's, through the Studio's routes.
+	factoryToolBacklogList   = "factory_backlog_list"
+	factoryToolBacklogAdd    = "factory_backlog_add"
+	factoryToolBacklogUpdate = "factory_backlog_update"
 )
 
 // factoryAuthorityDelegated is the one answer authority that is not a stored
@@ -128,7 +136,8 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 	switch name {
 	case factoryToolProjects, factoryToolList, factoryToolGet, factoryToolCreateDraft,
 		factoryToolUpdateDraft, factoryToolApproveAndQueue, factoryToolAnswerQuestion,
-		factoryToolRevisionPending, factoryToolRevisionClaim, factoryToolRevisionAssess:
+		factoryToolRevisionPending, factoryToolRevisionClaim, factoryToolRevisionAssess,
+		factoryToolBacklogList, factoryToolBacklogAdd, factoryToolBacklogUpdate:
 	default:
 		return false
 	}
@@ -159,6 +168,12 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		s.factoryToolRevisionClaim(w, r, c, id, args)
 	case factoryToolRevisionAssess:
 		s.factoryToolRevisionAssess(w, r, c, id, args)
+	case factoryToolBacklogList:
+		s.factoryToolBacklogList(w, c, id, args)
+	case factoryToolBacklogAdd:
+		s.factoryToolBacklogAdd(w, c, id, args)
+	case factoryToolBacklogUpdate:
+		s.factoryToolBacklogUpdate(w, c, id, args)
 	}
 	return true
 }
@@ -189,6 +204,7 @@ func (s *Server) factoryToolProjects(w http.ResponseWriter, c MCPClient, id json
 		for _, capability := range []string{
 			factoryCapabilityRead, factoryCapabilityCreateDraft, factoryCapabilityEditDraft,
 			factoryCapabilityAnswerQuestion, factoryCapabilityApproveAndQueue,
+			factoryCapabilityBacklog,
 		} {
 			if s.factoryAuth.grantAllows(grant, capability) {
 				capabilities = append(capabilities, capability)
@@ -292,6 +308,33 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
 	}
+	// A create that starts a backlog entry checks the entry before the draft is
+	// made, so a started, deleted or missing entry refuses the request and
+	// leaves nothing behind. The start is not a backlog capability: the plan's
+	// rule is that a client which may create a draft may start an entry, and
+	// the entry is only reachable through the draft's own project.
+	var (
+		start BacklogEntry
+		store *BacklogStore
+	)
+	if entryID := strings.TrimSpace(a.BacklogEntryID); entryID != "" {
+		if s.fleet == nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
+			return
+		}
+		store = s.fleet.backlogStore()
+		if store == nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
+			return
+		}
+		if start, err = s.factoryToolStartBacklog(store, req.Config.ProjectRoot, entryID); err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return
+		}
+		// The item carries the entry it came from, exactly as a conversion
+		// does, so the link survives the request that made it.
+		req.BacklogEntryID = start.ID
+	}
 	resolved, err := s.factory.PrepareDraft(req)
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
@@ -300,7 +343,22 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 	item, err := s.withAuthorizedToolMutation(c, a.ProjectID, req.Config.RepoID, factoryCapabilityCreateDraft, a.RequestID, "",
 		func(p factoryPrincipal) (FactoryItem, error) {
 			p.RequestID = a.RequestID
-			return s.factory.CreateDraftAuthorized(req, resolved, p)
+			created, err := s.factory.CreateDraftAuthorized(req, resolved, p)
+			if err != nil {
+				return FactoryItem{}, err
+			}
+			if start.ID == "" {
+				return created, nil
+			}
+			// The start rides the same admission as the draft, so a client
+			// that may create the draft may mark the entry started with it —
+			// and a start that cannot be recorded reports the failure rather
+			// than a draft the entry does not name. A retry replays both: the
+			// create by its request id and the start by the one derived here.
+			if _, err := store.Start(start.ID, backlogItemStartRequestID(a.RequestID), start.Version, BacklogStart{ItemID: created.ID}); err != nil {
+				return FactoryItem{}, err
+			}
+			return created, nil
 		})
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
@@ -669,6 +727,185 @@ func (s *Server) factoryToolRevisionAssess(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeFactoryToolResult(w, id, factoryToolRevisionAssessed(a.ProjectID, s.factoryToolLink(saved.ID), saved, a.ProposalID))
+}
+
+// factoryToolBacklogList returns one project's backlog entries in rank order.
+// It is the only read of an entry a client has: a list is what a planner scans
+// before deciding what to start, so it carries the notes as well as the title.
+func (s *Server) factoryToolBacklogList(w http.ResponseWriter, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolProjectArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	root, store, err := s.factoryToolBacklogScope(c.ID, a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	entries, err := store.List(root)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	views := make([]factoryToolBacklogEntry, 0, len(entries))
+	for _, entry := range entries {
+		views = append(views, factoryToolBacklogView(entry))
+	}
+	result := map[string]any{"projectId": a.ProjectID, "entries": views, "total": len(views)}
+	if len(views) > factoryToolListLimit {
+		// A rank order is what the caller asked for, so the cut is taken from
+		// the top and named: without the total and the marker a client cannot
+		// tell a truncated list from a short one.
+		result["entries"] = views[:factoryToolListLimit]
+		result["truncated"] = true
+	}
+	writeFactoryToolResult(w, id, result)
+}
+
+// factoryToolBacklogAdd records a new entry at the bottom of the project's
+// list. The source is the calling client, never an argument: an entry says who
+// asked for the work.
+func (s *Server) factoryToolBacklogAdd(w http.ResponseWriter, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolBacklogAddArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	if strings.TrimSpace(a.RequestID) == "" {
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
+		return
+	}
+	root, store, err := s.factoryToolBacklogScope(c.ID, a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	entry, err := store.Create(BacklogEntryCreate{
+		RequestID: a.RequestID, ProjectRoot: root,
+		Title: a.Title, Notes: a.Notes, Tags: a.Tags, Links: a.Links,
+	}, BacklogSource{Kind: backlogSourceClient, ClientID: c.ID})
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	writeFactoryToolResult(w, id, map[string]any{"projectId": a.ProjectID, "entry": factoryToolBacklogView(entry)})
+}
+
+// factoryToolBacklogUpdate conditionally edits one entry: the fields it names,
+// the state open or dropped, and a move beside a neighbour. It cannot delete —
+// there is no tombstone here at all — and it may not start an entry: starting
+// is factory_create_draft's, so that the work a start makes is one operation.
+func (s *Server) factoryToolBacklogUpdate(w http.ResponseWriter, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolBacklogUpdateArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	switch {
+	case strings.TrimSpace(a.EntryID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "entryId is required"})
+		return
+	case strings.TrimSpace(a.RequestID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
+		return
+	case a.ExpectedVersion == 0:
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "expectedVersion is required"})
+		return
+	}
+	root, store, err := s.factoryToolBacklogScope(c.ID, a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	// The entry's own project is the only scope: another project's entry and a
+	// missing one are one answer, so an entry id can never be used to learn
+	// what else this bridge holds.
+	if err := s.factoryToolBacklogOwned(store, a.EntryID, root); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	entry, err := store.Update(a.EntryID, BacklogEntryUpdate{
+		RequestID: a.RequestID, ExpectedVersion: a.ExpectedVersion,
+		Title: a.Title, Notes: a.Notes, Tags: a.Tags, Links: a.Links,
+		State: a.State, Before: a.Before, After: a.After,
+	})
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	writeFactoryToolResult(w, id, map[string]any{"projectId": a.ProjectID, "entry": factoryToolBacklogView(entry)})
+}
+
+// factoryToolBacklogScope resolves the project a backlog tool names, checks the
+// backlog capability on it, and answers the store the entries live in. An
+// unknown project, a project this client holds nothing on and a project whose
+// grant carries no backlog are one answer, and no project root leaves this
+// function: an entry's project is the store's own identity for it.
+func (s *Server) factoryToolBacklogScope(clientID, projectID string) (string, *BacklogStore, error) {
+	if strings.TrimSpace(projectID) == "" {
+		return "", nil, errFactoryToolInput
+	}
+	if s.factoryAuth == nil || s.fleet == nil || s.fleet.ws == nil {
+		return "", nil, ErrFactoryUnavailable
+	}
+	if err := s.factoryAuth.AuthorizeBacklog(clientID, projectID); err != nil {
+		return "", nil, err
+	}
+	root, ok := s.fleet.ws.ProjectRootByID(projectID)
+	if !ok {
+		return "", nil, errFactoryDenied
+	}
+	store := s.fleet.backlogStore()
+	if store == nil {
+		// A bridge whose backlog never opened answers explicitly rather than
+		// taking a second path to the journal.
+		return "", nil, ErrFactoryUnavailable
+	}
+	return root, store, nil
+}
+
+// factoryToolBacklogOwned reports whether entryID names an entry of the
+// authorized project. A missing entry and another project's entry are the same
+// answer.
+func (s *Server) factoryToolBacklogOwned(store *BacklogStore, entryID, root string) error {
+	if strings.TrimSpace(entryID) == "" {
+		return errFactoryToolInput
+	}
+	entry, err := store.Get(entryID)
+	if err != nil || entry.ProjectRoot != root {
+		return ErrFactoryNotFound
+	}
+	return nil
+}
+
+// factoryToolStartBacklog resolves the entry a draft creation names and
+// requires it to be this project's and still open. It is called under the
+// policy lock and before the draft is made, so a started, deleted or missing
+// entry refuses the draft and leaves nothing behind. The root is the one the
+// create resolved server-side, never the client's.
+func (s *Server) factoryToolStartBacklog(store *BacklogStore, root, entryID string) (BacklogEntry, error) {
+	if strings.TrimSpace(entryID) == "" {
+		return BacklogEntry{}, errFactoryToolInput
+	}
+	entry, err := store.Get(entryID)
+	if err != nil {
+		return BacklogEntry{}, err
+	}
+	if entry.ProjectRoot != root || entry.State == backlogDeleted {
+		return BacklogEntry{}, ErrFactoryNotFound
+	}
+	if entry.State != backlogOpen {
+		return BacklogEntry{}, fmt.Errorf("%w: entry is %s, and only an open entry can start a draft", ErrFactoryConflict, entry.State)
+	}
+	return entry, nil
+}
+
+// backlogItemStartRequestID derives the start's request identity from the
+// create's, so one factory create is one start: a start whose response was
+// lost replays with the create that made its item.
+func backlogItemStartRequestID(requestID string) string {
+	return "factory-draft:" + requestID
 }
 
 // factoryToolRevisionRoot resolves the project a plan-revision read names and
@@ -1050,6 +1287,36 @@ func factoryToolConfigView(c FactoryConfig) FactoryConfig {
 	return c
 }
 
+// factoryToolBacklogEntry is one backlog entry as a client reads it. It is the
+// stored record with every field a client acts on: the rank it was listed in,
+// the state, who asked for the work, and what it became when it started. The
+// project root is not here — it is a host path, exactly as it is not in
+// factoryToolConfigView.
+type factoryToolBacklogEntry struct {
+	EntryID   string        `json:"entryId"`
+	Title     string        `json:"title"`
+	Notes     string        `json:"notes,omitempty"`
+	Tags      []string      `json:"tags,omitempty"`
+	Links     []BacklogLink `json:"links,omitempty"`
+	Rank      string        `json:"rank"`
+	State     string        `json:"state"`
+	Source    BacklogSource `json:"source"`
+	Started   *BacklogStart `json:"started,omitempty"`
+	Note      string        `json:"note,omitempty"`
+	Version   uint64        `json:"version"`
+	CreatedAt time.Time     `json:"createdAt"`
+	UpdatedAt time.Time     `json:"updatedAt"`
+}
+
+// factoryToolBacklogView renders one entry for a client.
+func factoryToolBacklogView(e BacklogEntry) factoryToolBacklogEntry {
+	return factoryToolBacklogEntry{
+		EntryID: e.ID, Title: e.Title, Notes: e.Notes, Tags: e.Tags, Links: e.Links,
+		Rank: e.Rank, State: e.State, Source: e.Source, Started: e.Started, Note: e.Note,
+		Version: e.Version, CreatedAt: e.CreatedAt, UpdatedAt: e.UpdatedAt,
+	}
+}
+
 // factoryToolDecision bounds the open decision. Its question and reason are
 // authored by a worker or a runtime failure, so they get the same clip as
 // every other reported string rather than being passed through whole.
@@ -1158,6 +1425,11 @@ type factoryToolCreateArgs struct {
 	Plan      string          `json:"plan"`
 	Spec      string          `json:"spec"`
 	Config    json.RawMessage `json:"config"`
+	// BacklogEntryID names the backlog entry this draft starts, if any. It is
+	// optional, so every create written before the backlog existed decodes
+	// exactly as it did, and a create that names one starts it in the same
+	// request (plan 4, decision 2).
+	BacklogEntryID string `json:"backlogEntryId"`
 }
 
 type factoryToolUpdateArgs struct {
@@ -1177,6 +1449,36 @@ type factoryToolApproveArgs struct {
 	RequestID       string `json:"requestId"`
 	ExpectedVersion uint64 `json:"expectedVersion"`
 	Authority       string `json:"authority"`
+}
+
+// factoryToolBacklogAddArgs is the argument shape factory_backlog_add takes. A
+// backlog entry carries no item and no configuration, so this is the content
+// the person and the client both author, plus the request identity a replay is
+// answered from.
+type factoryToolBacklogAddArgs struct {
+	ProjectID string        `json:"projectId"`
+	RequestID string        `json:"requestId"`
+	Title     string        `json:"title"`
+	Notes     string        `json:"notes"`
+	Tags      []string      `json:"tags"`
+	Links     []BacklogLink `json:"links"`
+}
+
+// factoryToolBacklogUpdateArgs is the argument shape factory_backlog_update
+// takes. The editable fields are pointers because "absent" and "set to empty"
+// are different edits: an update names only what it changes.
+type factoryToolBacklogUpdateArgs struct {
+	ProjectID       string         `json:"projectId"`
+	EntryID         string         `json:"entryId"`
+	RequestID       string         `json:"requestId"`
+	ExpectedVersion uint64         `json:"expectedVersion"`
+	Title           *string        `json:"title"`
+	Notes           *string        `json:"notes"`
+	Tags            *[]string      `json:"tags"`
+	Links           *[]BacklogLink `json:"links"`
+	State           string         `json:"state"`
+	Before          string         `json:"before"`
+	After           string         `json:"after"`
 }
 
 type factoryToolAnswerArgs struct {
@@ -1344,6 +1646,20 @@ func factoryMCPToolDefinitions() []map[string]any {
 		"proposalVersion": map[string]any{"type": "integer", "minimum": 1, "description": "The proposal version this request was made against"},
 		"attemptId":       map[string]any{"type": "string", "description": "The assessment attempt the journal recorded, as factory_revision_pending or the claim reported it"},
 	}
+	backlogLinkArgs := map[string]any{
+		"type":        "array",
+		"description": "References the entry carries; an issue or a url is the common case",
+		"items": map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"kind":  map[string]any{"type": "string", "enum": []string{backlogLinkIssue, backlogLinkPR, backlogLinkItem, backlogLinkFinding, backlogLinkEntry, backlogLinkURL}},
+				"ref":   map[string]any{"type": "string", "description": "An issue or item reference, or an https URL for kind url"},
+				"title": map[string]any{"type": "string"},
+			},
+			"required": []string{"kind", "ref"},
+		},
+	}
 	revisionRequired := []string{"projectId", "itemId", "requestId", "expectedVersion", "proposalId", "proposalVersion", "attemptId"}
 	return []map[string]any{
 		{
@@ -1377,13 +1693,14 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolCreateDraft,
-			"description": "Create a draft work item from a plan and spec. Requires the createDraft capability. Returns the stored draft, its id and version, and a Studio link.",
+			"description": "Create a draft work item from a plan and spec. Requires the createDraft capability. Returns the stored draft, its id and version, and a Studio link. With backlogEntryId, the draft starts that backlog entry: it must be this project's and still open, and the entry is marked started with the item in the same request.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"projectId": projectID, "requestId": requestID,
 					"title": draftArgs["title"], "plan": draftArgs["plan"], "spec": draftArgs["spec"],
-					"config": draftArgs["config"],
+					"config":         draftArgs["config"],
+					"backlogEntryId": map[string]any{"type": "string", "description": "Opaque backlog entry id from factory_backlog_list; the entry is marked started with this item"},
 				},
 				"required":             []string{"projectId", "requestId", "title", "plan", "spec", "config"},
 				"additionalProperties": false,
@@ -1484,6 +1801,53 @@ func factoryMCPToolDefinitions() []map[string]any {
 					},
 				},
 				"required": append(append([]string{}, revisionRequired...), "assessment"),
+			},
+		},
+		{
+			"name":        factoryToolBacklogList,
+			"description": "List one project's backlog entries in rank order: work that is not a plan yet. Requires the backlog capability.",
+			"inputSchema": map[string]any{
+				"type":                 "object",
+				"properties":           map[string]any{"projectId": projectID},
+				"required":             []string{"projectId"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        factoryToolBacklogAdd,
+			"description": "Add an entry to the bottom of one project's backlog, recorded as this client's. Requires the backlog capability.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"projectId": projectID, "requestId": requestID,
+					"title": map[string]any{"type": "string", "description": "At most 200 runes"},
+					"notes": map[string]any{"type": "string", "description": "Markdown, at most 64 KiB"},
+					"tags":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"links": backlogLinkArgs,
+				},
+				"required":             []string{"projectId", "requestId", "title"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        factoryToolBacklogUpdate,
+			"description": "Edit, drop or reopen one backlog entry, or move it beside a neighbour. Only the fields it names change, and it cannot delete. Requires the backlog capability; use factory_create_draft with backlogEntryId to start it.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"projectId": projectID, "requestId": requestID,
+					"entryId":         map[string]any{"type": "string", "description": "Opaque backlog entry id"},
+					"expectedVersion": map[string]any{"type": "integer", "minimum": 1, "description": "The entry version this request was made against"},
+					"title":           map[string]any{"type": "string"},
+					"notes":           map[string]any{"type": "string"},
+					"tags":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"links":           backlogLinkArgs,
+					"state":           map[string]any{"type": "string", "enum": []string{backlogOpen, backlogDropped}, "description": "Drop or reopen; a start is factory_create_draft's"},
+					"before":          map[string]any{"type": "string", "description": "Move above this entry id"},
+					"after":           map[string]any{"type": "string", "description": "Move below this entry id"},
+				},
+				"required":             []string{"projectId", "entryId", "requestId", "expectedVersion"},
+				"additionalProperties": false,
 			},
 		},
 	}

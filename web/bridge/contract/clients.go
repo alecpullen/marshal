@@ -62,6 +62,10 @@ type MCPFactoryProjectGrant struct {
 	// nothing.
 	AssessPlanChanges      bool `json:"assessPlanChanges,omitempty"`
 	ApproveRoutineRevision bool `json:"approveRoutineRevision,omitempty"`
+	// Backlog is the project's ranked list of work not yet planned. It is
+	// optional for the same reason: a grant written before it existed round
+	// trips unchanged, and absent grants nothing.
+	Backlog bool `json:"backlog,omitempty"`
 }
 
 // FactoryGrantState is one (client, project) pair's stored grant and the

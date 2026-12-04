@@ -51,6 +51,11 @@ type Layers struct {
 	// before merge so a repository cannot choose which copy of a skill the
 	// user runs.
 	ProjectPreferSharedIgnored bool
+	// ProjectExternalAgentsIgnored reports that the project file carried an
+	// [external_agents] table, which is user-global only. The table is
+	// stripped before merge so a repository cannot point the agent at a
+	// program of its own choosing.
+	ProjectExternalAgentsIgnored bool
 	// BudgetFixes lists the dotted paths of [budgets] values that were
 	// invalid and replaced by their defaults.
 	BudgetFixes    []string
@@ -156,6 +161,7 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 	projectBudgetsIgnored := false
 	projectSnapshotGlobalIgnored := false
 	projectPreferSharedIgnored := false
+	projectExternalAgentsIgnored := false
 	if applyProject {
 		var err error
 		projectFile, err = loadFile(projectPath)
@@ -188,6 +194,16 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 			withoutPreference := *projectFile.Skills
 			withoutPreference.PreferShared = nil
 			mergeProject.Skills = &withoutPreference
+		}
+		// [external_agents] is user-global only: which programs the agent may
+		// run is the user's choice, not the repository's. Only the copy the
+		// merge reads is stripped, for the same reason as prefer_shared
+		// above: the hoist rewrites the project file from the raw mirror, and
+		// a table that is merely ignored must stay on disk where its author
+		// put it.
+		if mergeProject.ExternalAgents != nil {
+			projectExternalAgentsIgnored = true
+			mergeProject.ExternalAgents = nil
 		}
 		projectNorm, projectNotices, nerr := normalizeInteractionFile(mergeProject, LayerProject.String())
 		if nerr != nil {
@@ -247,6 +263,7 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 		ProjectBudgetsIgnored:        projectBudgetsIgnored,
 		ProjectSnapshotGlobalIgnored: projectSnapshotGlobalIgnored,
 		ProjectPreferSharedIgnored:   projectPreferSharedIgnored,
+		ProjectExternalAgentsIgnored: projectExternalAgentsIgnored,
 		BudgetFixes:                  budgetFixes,
 		Default:                      def, User: user, Merged: cfg, Migrated: migrated,
 		SubtaskIterationsSet:      subtaskSet,

@@ -2,6 +2,9 @@ package config
 
 import (
 	"fmt"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
 
 	"marshal/internal/imagepayload"
@@ -11,41 +14,44 @@ import (
 )
 
 type Config struct {
-	Project       ProjectConfig                         `toml:"project"`
-	Commands      CommandsConfig                        `toml:"commands"`
-	Profile       ProfileConfig                         `toml:"profile"`
-	Agent         AgentConfig                           `toml:"agent"`
-	Privacy       PrivacyConfig                         `toml:"privacy"`
-	Indexing      IndexingConfig                        `toml:"indexing"`
-	Providers     map[string]ProviderConfig             `toml:"providers"`
-	Models        ModelsConfig                          `toml:"models"`
-	AgentProfiles map[string]routing.AgentProfile       `toml:"agent_profiles"`
-	CustomAgents  map[string]routing.CustomAgent        `toml:"custom_agents"`
-	Agents        map[routing.AgentRole]AgentRoleConfig `toml:"agents"`
-	Tools         ToolsConfig                           `toml:"tools"`
-	Web           WebConfig                             `toml:"web"`
-	Desktop       DesktopConfig                         `toml:"desktop"`
-	Capture       CaptureConfig                         `toml:"capture"`
-	Daemon        DaemonConfig                          `toml:"daemon"`
-	Swarm         SwarmConfig                           `toml:"swarm"`
-	SDD           SDDConfig                             `toml:"sdd"`
-	Worktree      WorktreeConfig                        `toml:"worktree"`
-	MCP           MCPConfig                             `toml:"mcp"`
-	Snapshots     SnapshotsConfig                       `toml:"snapshots"`
-	Titling       TitlingConfig                         `toml:"titling"`
-	Watch         WatchConfig                           `toml:"watch"`
-	Postmortem    PostmortemConfig                      `toml:"postmortem"`
-	History       HistoryConfig                         `toml:"history"`
-	TUI           TUIConfig                             `toml:"tui"`
-	Permissions   PermissionsConfig                     `toml:"permissions"`
-	Diagnostics   DiagnosticsConfig                     `toml:"diagnostics"`
-	Hooks         HooksConfig                           `toml:"hooks"`
-	Session       SessionConfig                         `toml:"session"`
-	Skills        SkillsConfig                          `toml:"skills"`
-	LSP           LSPConfig                             `toml:"lsp"`
-	Scratchpad    ScratchpadConfig                      `toml:"scratchpad"`
-	Budgets       BudgetsConfig                         `toml:"budgets"`
-	Images        ImagesConfig                          `toml:"images"`
+	Project       ProjectConfig                   `toml:"project"`
+	Commands      CommandsConfig                  `toml:"commands"`
+	Profile       ProfileConfig                   `toml:"profile"`
+	Agent         AgentConfig                     `toml:"agent"`
+	Privacy       PrivacyConfig                   `toml:"privacy"`
+	Indexing      IndexingConfig                  `toml:"indexing"`
+	Providers     map[string]ProviderConfig       `toml:"providers"`
+	Models        ModelsConfig                    `toml:"models"`
+	AgentProfiles map[string]routing.AgentProfile `toml:"agent_profiles"`
+	CustomAgents  map[string]routing.CustomAgent  `toml:"custom_agents"`
+	// ExternalAgents is user-global only: a project config can never point
+	// the agent at a program of its own choosing.
+	ExternalAgents map[string]ExternalAgentConfig        `toml:"external_agents"`
+	Agents         map[routing.AgentRole]AgentRoleConfig `toml:"agents"`
+	Tools          ToolsConfig                           `toml:"tools"`
+	Web            WebConfig                             `toml:"web"`
+	Desktop        DesktopConfig                         `toml:"desktop"`
+	Capture        CaptureConfig                         `toml:"capture"`
+	Daemon         DaemonConfig                          `toml:"daemon"`
+	Swarm          SwarmConfig                           `toml:"swarm"`
+	SDD            SDDConfig                             `toml:"sdd"`
+	Worktree       WorktreeConfig                        `toml:"worktree"`
+	MCP            MCPConfig                             `toml:"mcp"`
+	Snapshots      SnapshotsConfig                       `toml:"snapshots"`
+	Titling        TitlingConfig                         `toml:"titling"`
+	Watch          WatchConfig                           `toml:"watch"`
+	Postmortem     PostmortemConfig                      `toml:"postmortem"`
+	History        HistoryConfig                         `toml:"history"`
+	TUI            TUIConfig                             `toml:"tui"`
+	Permissions    PermissionsConfig                     `toml:"permissions"`
+	Diagnostics    DiagnosticsConfig                     `toml:"diagnostics"`
+	Hooks          HooksConfig                           `toml:"hooks"`
+	Session        SessionConfig                         `toml:"session"`
+	Skills         SkillsConfig                          `toml:"skills"`
+	LSP            LSPConfig                             `toml:"lsp"`
+	Scratchpad     ScratchpadConfig                      `toml:"scratchpad"`
+	Budgets        BudgetsConfig                         `toml:"budgets"`
+	Images         ImagesConfig                          `toml:"images"`
 	// SessionRouting is a per-session routing choice supplied by the host
 	// (ACP session/new). It is never read from or written to a config file.
 	SessionRouting SessionRouting `toml:"-"`
@@ -866,6 +872,82 @@ type ProviderConfig struct {
 	// credential-only inheritance, so a project-level entry that redefines a
 	// global provider without this flag resets it to false.
 	TemperatureLocked bool `toml:"temperature_locked"`
+}
+
+// ExternalAgentConfig is one [external_agents.<name>] table: a program that
+// speaks ACP v1 on its standard input and output. User-global only.
+type ExternalAgentConfig struct {
+	Label   string            `toml:"label,omitempty" json:"label,omitempty"`
+	Command string            `toml:"command" json:"command"`
+	Args    []string          `toml:"args,omitempty" json:"args,omitempty"`
+	Env     map[string]string `toml:"env,omitempty" json:"-"`
+	EnvPass []string          `toml:"env_pass,omitempty" json:"envPass,omitempty"`
+	// Program is a program of the user's own that the command needs, and
+	// ProgramEnv the variable that hands the command its absolute path. Both
+	// are set or neither is.
+	Program    string `toml:"program,omitempty" json:"program,omitempty"`
+	ProgramEnv string `toml:"program_env,omitempty" json:"programEnv,omitempty"`
+	AskMode    string `toml:"ask_mode,omitempty" json:"askMode,omitempty"`
+	ActMode    string `toml:"act_mode,omitempty" json:"actMode,omitempty"`
+}
+
+// externalAgentName is the accepted shape of an [external_agents.<name>] key.
+var externalAgentName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// ExternalAgent is the named agent, when it is configured and usable: the
+// error says what is wrong with it.
+func (c Config) ExternalAgent(name string) (ExternalAgentConfig, error) {
+	if !externalAgentName.MatchString(name) {
+		return ExternalAgentConfig{}, fmt.Errorf("external agent name %q must be lower-case letters, digits and dashes", name)
+	}
+	a, ok := c.ExternalAgents[name]
+	if !ok {
+		return ExternalAgentConfig{}, fmt.Errorf("external agent %q is not configured", name)
+	}
+	if a.Command == "" {
+		return ExternalAgentConfig{}, fmt.Errorf("external agent %q has no command", name)
+	}
+	if err := checkExternalAgentPath(name, "command", a.Command); err != nil {
+		return ExternalAgentConfig{}, err
+	}
+	if a.Program == "" && a.ProgramEnv != "" {
+		return ExternalAgentConfig{}, fmt.Errorf("external agent %q sets program_env without program", name)
+	}
+	if a.Program != "" && a.ProgramEnv == "" {
+		return ExternalAgentConfig{}, fmt.Errorf("external agent %q sets program without program_env", name)
+	}
+	if a.Program != "" {
+		if err := checkExternalAgentPath(name, "program", a.Program); err != nil {
+			return ExternalAgentConfig{}, err
+		}
+		if _, twice := a.Env[a.ProgramEnv]; twice {
+			return ExternalAgentConfig{}, fmt.Errorf("external agent %q sets %s twice", name, a.ProgramEnv)
+		}
+		for _, pass := range a.EnvPass {
+			if pass == a.ProgramEnv {
+				return ExternalAgentConfig{}, fmt.Errorf("external agent %q sets %s twice", name, a.ProgramEnv)
+			}
+		}
+	}
+	return a, nil
+}
+
+// checkExternalAgentPath refuses a relative path that carries a directory
+// separator: a command and a program are either a name to find on PATH or an
+// absolute path, so a bare "./agent" cannot depend on the launch directory.
+func checkExternalAgentPath(name, field, value string) error {
+	if filepath.IsAbs(value) || !strings.ContainsRune(value, filepath.Separator) {
+		return nil
+	}
+	return fmt.Errorf("external agent %q: %s must be a name or an absolute path", name, field)
+}
+
+// Title is the agent's label, or its name when it has none.
+func (a ExternalAgentConfig) Title(name string) string {
+	if a.Label != "" {
+		return a.Label
+	}
+	return name
 }
 
 type LoadOptions struct {

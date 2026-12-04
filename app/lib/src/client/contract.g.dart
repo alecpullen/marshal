@@ -6099,6 +6099,7 @@ class FactoryRound {
     this.review,
     required this.startedAt,
     required this.finishedAt,
+    this.carriedReviewFrom,
   });
 
   final int number;
@@ -6112,6 +6113,12 @@ class FactoryRound {
   final FactoryReport? review;
   final String startedAt;
   final String finishedAt;
+  /// CarriedReviewFrom is the head whose review this round carries: a restack
+  /// that rebased the same patch ids onto a new base keeps the review it
+  /// already had, and this names the head that review saw (queue spec §4.3).
+  /// It is empty for every round that was reviewed on its own head, so a
+  /// round journalled before carrying existed replays unchanged.
+  final String? carriedReviewFrom;
 
   factory FactoryRound.fromJson(Map<String, dynamic> json) {
     return FactoryRound(
@@ -6135,6 +6142,7 @@ class FactoryRound {
       ),
       startedAt: json['startedAt'] as String,
       finishedAt: json['finishedAt'] as String,
+      carriedReviewFrom: json['carriedReviewFrom'] as String?,
     );
   }
 
@@ -6151,6 +6159,9 @@ class FactoryRound {
     json['review'] = review?.toJson();
     json['startedAt'] = startedAt;
     json['finishedAt'] = finishedAt;
+    if (carriedReviewFrom != null) {
+      json['carriedReviewFrom'] = carriedReviewFrom;
+    }
     return json;
   }
 }
@@ -6556,6 +6567,88 @@ class FactoryEvent {
   }
 }
 
+/// FactoryStack is the base a work item starts on and the branch its delivery
+/// pull request is based on (queue spec §4.2), for an item that needs other
+/// work. It is fixed once, before the item's first spawn, and every later
+/// decision — which need's branch the pull request merges into, and what a
+/// restack is measured against — reads it instead of re-deriving it.
+///
+/// Kind is one of need, integration or target: one unmerged need's ready head,
+/// a merge commit of several needs' heads, or the target branch itself when
+/// every need has merged. HeadSHA on each need is the head the base was made
+/// from, which is what a moved need is compared against.
+class FactoryStack {
+  const FactoryStack({
+    required this.baseBranch,
+    required this.kind,
+    required this.needs,
+    required this.state,
+  });
+
+  final String baseBranch;
+  /// need | integration | target
+  final String kind;
+  final List<FactoryStackNeed> needs;
+  /// stacked | restacking | waiting
+  final String state;
+
+  factory FactoryStack.fromJson(Map<String, dynamic> json) {
+    return FactoryStack(
+      baseBranch: json['baseBranch'] as String,
+      kind: json['kind'] as String,
+      needs: _list(
+        json['needs'],
+        (value) => _object(value, FactoryStackNeed.fromJson),
+      ),
+      state: json['state'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['baseBranch'] = baseBranch;
+    json['kind'] = kind;
+    json['needs'] = [
+      for (final value in needs) value.toJson(),
+    ];
+    json['state'] = state;
+    return json;
+  }
+}
+
+/// FactoryStackNeed is one need's contribution to the base: the item, the head
+/// it contributed, and whether it was already merged when the base was made.
+class FactoryStackNeed {
+  const FactoryStackNeed({
+    required this.itemID,
+    required this.headSHA,
+    this.merged,
+  });
+
+  final String itemID;
+  /// the need's head the base was made from
+  final String headSHA;
+  final bool? merged;
+
+  factory FactoryStackNeed.fromJson(Map<String, dynamic> json) {
+    return FactoryStackNeed(
+      itemID: json['itemId'] as String,
+      headSHA: json['headSha'] as String,
+      merged: json['merged'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['headSha'] = headSHA;
+    if (merged != null) {
+      json['merged'] = merged;
+    }
+    return json;
+  }
+}
+
 class FactoryItem {
   const FactoryItem({
     required this.id,
@@ -6586,6 +6679,7 @@ class FactoryItem {
     this.needs,
     this.notAlongside,
     this.backlogEntryID,
+    this.stack,
   });
 
   final String id;
@@ -6632,6 +6726,12 @@ class FactoryItem {
   final List<String>? needs;
   final List<String>? notAlongside;
   final String? backlogEntryID;
+  /// Stack is the base this item started on, when it needs other work: the
+  /// branch its delivery pull request is based on and the heads the base was
+  /// made from (queue spec §4.2). It is optional, so an item journalled before
+  /// stacks existed replays unchanged, and an item with no needs never
+  /// carries one.
+  final FactoryStack? stack;
 
   factory FactoryItem.fromJson(Map<String, dynamic> json) {
     return FactoryItem(
@@ -6702,6 +6802,10 @@ class FactoryItem {
         (value) => value as String,
       ),
       backlogEntryID: json['backlogEntryId'] as String?,
+      stack: _objectOrNull(
+        json['stack'],
+        FactoryStack.fromJson,
+      ),
     );
   }
 
@@ -6762,6 +6866,9 @@ class FactoryItem {
     }
     if (backlogEntryID != null) {
       json['backlogEntryId'] = backlogEntryID;
+    }
+    if (stack != null) {
+      json['stack'] = stack!.toJson();
     }
     return json;
   }

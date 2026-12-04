@@ -339,6 +339,12 @@ type FactoryRound struct {
 	Review            *FactoryReport `json:"review"`
 	StartedAt         time.Time      `json:"startedAt"`
 	FinishedAt        time.Time      `json:"finishedAt"`
+	// CarriedReviewFrom is the head whose review this round carries: a restack
+	// that rebased the same patch ids onto a new base keeps the review it
+	// already had, and this names the head that review saw (queue spec §4.3).
+	// It is empty for every round that was reviewed on its own head, so a
+	// round journalled before carrying existed replays unchanged.
+	CarriedReviewFrom string `json:"carriedReviewFrom,omitempty"`
 }
 
 // FactoryDelegatedTurn is one worker turn's delegated child work: the children
@@ -455,6 +461,31 @@ type FactoryEvent struct {
 	Provenance *FactoryProvenance `json:"provenance,omitempty"`
 }
 
+// FactoryStack is the base a work item starts on and the branch its delivery
+// pull request is based on (queue spec §4.2), for an item that needs other
+// work. It is fixed once, before the item's first spawn, and every later
+// decision — which need's branch the pull request merges into, and what a
+// restack is measured against — reads it instead of re-deriving it.
+//
+// Kind is one of need, integration or target: one unmerged need's ready head,
+// a merge commit of several needs' heads, or the target branch itself when
+// every need has merged. HeadSHA on each need is the head the base was made
+// from, which is what a moved need is compared against.
+type FactoryStack struct {
+	BaseBranch string             `json:"baseBranch"`
+	Kind       string             `json:"kind"` // need | integration | target
+	Needs      []FactoryStackNeed `json:"needs"`
+	State      string             `json:"state"` // stacked | restacking | waiting
+}
+
+// FactoryStackNeed is one need's contribution to the base: the item, the head
+// it contributed, and whether it was already merged when the base was made.
+type FactoryStackNeed struct {
+	ItemID  string `json:"itemId"`
+	HeadSHA string `json:"headSha"` // the need's head the base was made from
+	Merged  bool   `json:"merged,omitempty"`
+}
+
 type FactoryItem struct {
 	ID          string            `json:"id"`
 	Title       string            `json:"title"`
@@ -500,6 +531,12 @@ type FactoryItem struct {
 	Needs          []string `json:"needs,omitempty"`
 	NotAlongside   []string `json:"notAlongside,omitempty"`
 	BacklogEntryID string   `json:"backlogEntryId,omitempty"`
+	// Stack is the base this item started on, when it needs other work: the
+	// branch its delivery pull request is based on and the heads the base was
+	// made from (queue spec §4.2). It is optional, so an item journalled before
+	// stacks existed replays unchanged, and an item with no needs never
+	// carries one.
+	Stack *FactoryStack `json:"stack,omitempty"`
 }
 
 type FactoryCommand struct {

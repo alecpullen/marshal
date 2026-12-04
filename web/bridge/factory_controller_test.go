@@ -415,6 +415,11 @@ func (f *loopEffects) Execute(_ context.Context, i FactoryItem, e FactoryEffect)
 	if e.Kind == "spawn" {
 		o.Worker = &FactoryWorker{AgentID: "worker", SessionID: "session", Role: e.WorkerRole, SpawnEffectID: e.ID}
 	}
+	if e.Kind == "stack" {
+		// The stack's base is the commit the fake observation answers, so an
+		// item whose needs are met starts on something a spawn can stand on.
+		o.BaseSHA = f.observation.BaseSHA
+	}
 	return o, nil
 }
 func TestFactoryLoopDurableIntentAndRecoveryGate(t *testing.T) {
@@ -2339,14 +2344,15 @@ func TestFactoryPollDelayIsTheSmallest(t *testing.T) {
 
 // shapeNeed stores the state a need's rules read (spec §4.1): the item's own
 // state and, when prState is set, the state of the delivery pull request it
-// stands on.
+// stands on. A ready need's pull request carries the head its work is published
+// at, which is what a dependent stacks on (spec §4.2).
 func shapeNeed(t *testing.T, s *FactoryStore, item FactoryItem, state, prState string, now time.Time) FactoryItem {
 	t.Helper()
 	saved, err := s.Update(item.ID, "shape-need-"+item.ID+"-"+state+"-"+prState, item.Version, json.RawMessage(`{"shape":"need"}`), func(dst *FactoryItem) error {
 		dst.State = state
 		dst.PRs = nil
 		if prState != "" {
-			dst.PRs = []FactoryPR{{Number: 1, NodeID: "node-" + dst.ID, HeadRef: dst.Branch, BaseRef: "main", State: prState}}
+			dst.PRs = []FactoryPR{{Number: 1, NodeID: "node-" + dst.ID, HeadRef: dst.Branch, BaseRef: "main", State: prState, HeadSHA: "head-" + dst.ID, BaseSHA: "base"}}
 		}
 		return nil
 	}, now)
@@ -2417,11 +2423,16 @@ func TestFactoryNeedWaitsForReady(t *testing.T) {
 		t.Fatalf("the gated item was rewritten: version %d, want %d", waiting.Version, dependent.Version)
 	}
 
-	// Ready is what a need gives, so the dependent starts once the need is.
+	// Ready is what a need gives, so the dependent starts once the need is: its
+	// base first (spec §4.2), and then the spawn that stands on it.
 	shapeNeed(t, s, need, "ready", "open", now)
+	stacked := startScheduled(t, c, s, dependent.ID)
+	if len(stacked.Effects) != 1 || stacked.Effects[0].Kind != "stack" || stacked.Stack == nil {
+		t.Fatalf("the dependent did not fix its base on a ready need: %+v", stacked.Effects)
+	}
 	started := startScheduled(t, c, s, dependent.ID)
-	if len(started.Effects) != 1 || started.Effects[0].Kind != "spawn" {
-		t.Fatalf("the dependent did not start on a ready need: %+v", started.Effects)
+	if len(started.Effects) != 2 || started.Effects[1].Kind != "spawn" {
+		t.Fatalf("the dependent did not start on its stacked base: %+v", started.Effects)
 	}
 }
 
@@ -2443,8 +2454,12 @@ func TestFactoryNeedMetByMerge(t *testing.T) {
 	c.admitAfterRecovery()
 
 	shapeNeed(t, s, need, "closed", "merged", now)
+	stacked := startScheduled(t, c, s, dependent.ID)
+	if len(stacked.Effects) != 1 || stacked.Effects[0].Kind != "stack" || stacked.Stack == nil || stacked.Decision != nil {
+		t.Fatalf("the dependent did not fix its base on a merged need: effects %+v, decision %+v", stacked.Effects, stacked.Decision)
+	}
 	started := startScheduled(t, c, s, dependent.ID)
-	if len(started.Effects) != 1 || started.Effects[0].Kind != "spawn" || started.Decision != nil {
+	if len(started.Effects) != 2 || started.Effects[1].Kind != "spawn" || started.Decision != nil {
 		t.Fatalf("the dependent did not start on a merged need: effects %+v, decision %+v", started.Effects, started.Decision)
 	}
 
@@ -2591,10 +2606,15 @@ func TestFactoryUnapprovedNeedWaits(t *testing.T) {
 		t.Fatalf("the dependent started on a queued need: effects %+v, decision %+v", stillWaiting.Effects, stillWaiting.Decision)
 	}
 
-	// The rest of the programme completes the need, and the dependent goes.
+	// The rest of the programme completes the need, and the dependent goes: its
+	// base first (spec §4.2), then the spawn that stands on it.
 	shapeNeed(t, s, approved, "ready", "open", now)
+	stacked := startScheduled(t, c, s, dependent.ID)
+	if len(stacked.Effects) != 1 || stacked.Effects[0].Kind != "stack" || stacked.Stack == nil {
+		t.Fatalf("the dependent did not fix its base once its need was ready: %+v", stacked.Effects)
+	}
 	started := startScheduled(t, c, s, dependent.ID)
-	if len(started.Effects) != 1 || started.Effects[0].Kind != "spawn" {
+	if len(started.Effects) != 2 || started.Effects[1].Kind != "spawn" {
 		t.Fatalf("the dependent did not start once its need was ready: %+v", started.Effects)
 	}
 }

@@ -220,8 +220,11 @@ func factoryPRMatches(i FactoryItem, p FactoryPR) bool {
 		return false
 	}
 	saved := i.PRs[len(i.PRs)-1]
-	target := i.Approvals[len(i.Approvals)-1].Config.TargetBranch
-	return p.Number == saved.Number && p.NodeID == saved.NodeID && p.HeadRef == i.Branch && p.BaseRef == target && saved.HeadRef == i.Branch && saved.BaseRef == target
+	// The base is the stack's branch for a stacked item and the target branch
+	// for a legacy one, so a stacked pull request is recognised as the item's
+	// own by the base the factory made it against (spec §4.2, decision 7).
+	base := factoryPRBase(i)
+	return p.Number == saved.Number && p.NodeID == saved.NodeID && p.HeadRef == i.Branch && p.BaseRef == base && saved.HeadRef == i.Branch && saved.BaseRef == base
 }
 
 // factoryDeliveryMergeContinued reports whether the run was explicitly
@@ -381,10 +384,24 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 		if i.State != "queued" {
 			return i, nil, nil
 		}
+		if len(i.Needs) > 0 && i.Stack == nil {
+			// A queued item with needs starts on a base its needs decide, and
+			// the scheduler fixes that base first (spec §4.2): nothing is
+			// derived here until it exists.
+			return i, nil, nil
+		}
 		kind = "spawn"
 		role = "implementer"
 	} else {
 		switch last.Kind {
+		case "stack":
+			if last.Outcome != nil && last.Outcome.Error != "" {
+				// A base that could not be made is a question for the person:
+				// the item starts nothing until it is answered.
+				return i, nil, nil
+			}
+			kind = "spawn"
+			role = "implementer"
 		case "spawn":
 			if last.Outcome != nil && last.Outcome.Error != "" {
 				// A failed spawn made no worker, so the retry spawns again:
@@ -711,10 +728,25 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		if e.Kind == "set_ready" {
 			kind = "conflict"
 		}
+		if e.Kind == "stack" {
+			// A base the needs cannot share is a question naming the two needs
+			// that conflict. Nothing was pushed, so the plan goes with it and
+			// the item plans again once the person answers (spec §4.2).
+			kind = "need_conflict"
+			i.Stack = nil
+		}
 		factoryDecision(&i, kind, outcome.Error, now)
 		return i, nil
 	}
 	switch e.Kind {
+	case "stack":
+		if i.Stack == nil || outcome.BaseSHA == "" {
+			return item, fmt.Errorf("factory: missing stack base")
+		}
+		// The base is fixed: what the plan named is now the commit every later
+		// step reads, and the stack says so is stacked (spec §4.2).
+		i.Stack.State = factoryStackStacked
+		i.BaseSHA = outcome.BaseSHA
 	case "spawn":
 		if outcome.Worker == nil || outcome.Worker.Role != e.WorkerRole {
 			return item, fmt.Errorf("factory: missing spawned worker")
@@ -1515,6 +1547,12 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 				}
 			}
 			return nil
+		}
+		if i.Stack == nil && len(i.Effects) == 0 {
+			// The base is fixed once, before anything runs on the item
+			// (spec §4.2): one effect records it, and makes the merge commit
+			// several needs have to share.
+			return c.stackQueued(ctx, i, view)
 		}
 	}
 	if i.State == "stopping" {

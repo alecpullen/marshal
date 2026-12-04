@@ -537,3 +537,79 @@ func (g *factoryGit) Publish(ctx context.Context, item FactoryItem, worker Facto
 	}
 	return "", "", fmt.Errorf("factory: remote did not reach expected head")
 }
+
+// MakeIntegrationBase makes one commit that merges heads, in the order given, on
+// a scratch worktree of the repository's clone, pushes it as the item's
+// integration branch, and answers the merge commit. A merge that conflicts
+// answers the two heads that could not be merged and pushes nothing
+// (spec §4.2).
+//
+// It runs in a scratch worktree of the repository's clone rather than in a
+// worker's checkout: a stack is fixed before any worker exists, and the clone is
+// the one place every need's published head is already present. worker is
+// therefore the zero value here; a restack (spec §4.3) makes its base with the
+// same helper beside the implementer whose checkout it moves.
+func (g *factoryGit) MakeIntegrationBase(ctx context.Context, item FactoryItem, worker FactoryWorker, heads []string) (string, []string, error) {
+	if !factorySafeID.MatchString(item.ID) || len(heads) < 2 {
+		return "", nil, fmt.Errorf("factory: an integration base needs a safe item ID and at least two heads")
+	}
+	if g.fleet.git == nil {
+		return "", nil, fmt.Errorf("factory: git unavailable")
+	}
+	repo, ok := g.fleet.ws.Repo(item.RepoID)
+	if !ok {
+		return "", nil, ErrUnknownRepo
+	}
+	cred, err := g.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
+	if err != nil {
+		return "", nil, err
+	}
+	mirror, err := g.fleet.git.EnsureMirrorCapped(ctx, g.fleet.stateDir, repo.URL, cred, g.fleet.limits.MaxCloneMB<<20)
+	if err != nil {
+		return "", nil, err
+	}
+	dir, err := os.MkdirTemp(g.fleet.stateDir, "integration-"+item.ID+"-")
+	if err != nil {
+		return "", nil, err
+	}
+	defer os.RemoveAll(dir)
+	// cloneTree repoints origin at the repository, so the push below reaches it
+	// and not the mirror the tree was cut from.
+	if _, err := g.fleet.git.cloneTree(dir, mirror, repo.URL, heads[0], false); err != nil {
+		return "", nil, err
+	}
+	// A merge commit needs an identity, and it must not depend on the machine's
+	// git config: the factory's own says what made the commit.
+	identity := []string{"-c", "user.name=Marshal Factory", "-c", "user.email=factory@marshal.invalid"}
+	merged := heads[0]
+	for _, head := range heads[1:] {
+		args := append(append([]string{}, identity...), "merge", "--no-ff", "-m", "Integrate factory needs for "+item.ID, head)
+		if _, err := g.git(ctx, dir, args...); err != nil {
+			unmerged, _ := g.git(ctx, dir, "diff", "--name-only", "--diff-filter=U")
+			_, _ = g.git(ctx, dir, "merge", "--abort")
+			if strings.TrimSpace(unmerged) == "" {
+				return "", nil, err
+			}
+			// The two heads that could not share one tree: the one merged last
+			// and the one that would not go on top of it.
+			return "", []string{merged, head}, nil
+		}
+		merged = head
+	}
+	sha, err := g.git(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		return "", nil, err
+	}
+	branch := factoryIntegrationBranch(item.ID)
+	if _, err := g.fleet.git.Push(dir, branch, cred); err != nil {
+		return "", nil, err
+	}
+	remote, err := g.remoteHead(ctx, dir, branch, cred)
+	if err != nil {
+		return "", nil, err
+	}
+	if remote != sha {
+		return "", nil, fmt.Errorf("factory: integration base did not reach the remote")
+	}
+	return sha, nil, nil
+}

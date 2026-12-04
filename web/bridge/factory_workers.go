@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -96,6 +98,13 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 		}
 		snapshot = &subagents
 	}
+	// The clone a checkout is cut from must contain the commit it starts on: a
+	// stacked item's base is a need's head or an integration commit, which
+	// lives on a branch of its own, and a clone that fetched before that branch
+	// existed cannot check it out (spec §4.2).
+	if err := f.factoryFetchBase(ctx, item, ref); err != nil {
+		return FactoryWorker{}, err
+	}
 	opts := SpawnOptions{Name: "Factory " + role + " " + item.ID, Mode: mode, Auto: &auto, RepoID: conf.RepoID, Ref: ref, Routing: routing, Subagents: snapshot, Workspace: conf.Workspace}
 	id, err := f.spawn(ctx, conf.ProjectRoot, opts, &factorySpawnTag{itemID: item.ID, role: role, effectID: effectID, native: conf.Native})
 	if err != nil {
@@ -106,6 +115,49 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 		return FactoryWorker{}, fmt.Errorf("factory: spawned worker has no saved session")
 	}
 	return FactoryWorker{AgentID: id, SessionID: a.SessionID, Role: role, SpawnEffectID: effectID, ApprovalRevision: approval.Revision, Subagents: subagents}, nil
+}
+
+// factoryFetchBase makes the base commit a spawn will check out visible to the
+// clone it is cut from. A stacked item's base is a need's published head or an
+// integration commit, and an older mirror that fetched before that branch
+// existed cannot check it out (spec §4.2). Nothing is fetched when the clone
+// already has the commit, or when there is no clone yet: a fresh one carries
+// every branch.
+func (f *Fleet) factoryFetchBase(ctx context.Context, item FactoryItem, ref string) error {
+	if ref == "" || item.RepoID == "" || f.git == nil {
+		return nil
+	}
+	repo, ok := f.ws.Repo(item.RepoID)
+	if !ok {
+		return nil
+	}
+	mirror := f.mirrorDirForSource(item.RepoID)
+	if _, err := os.Stat(filepath.Join(mirror, "HEAD")); err != nil {
+		return nil
+	}
+	// The same lock EnsureMirrorCapped holds, so two spawns cannot fetch the one
+	// mirror at the same time.
+	mu := f.git.mirrorMutex(mirror)
+	mu.Lock()
+	defer mu.Unlock()
+	if _, err := f.git.runCtx(ctx, mirror, Credential{}, "cat-file", "-e", ref+"^{commit}"); err == nil {
+		return nil
+	}
+	branch := factoryPRBase(item)
+	if branch == "" {
+		return fmt.Errorf("factory: base %s is not in the repository", ref)
+	}
+	cred, err := f.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
+	if err != nil {
+		return err
+	}
+	if _, err := f.git.runCtx(ctx, mirror, cred, "fetch", "origin", "refs/heads/"+branch+":refs/heads/"+branch); err != nil {
+		return fmt.Errorf("factory: fetch base branch %s: %w", branch, err)
+	}
+	if _, err := f.git.runCtx(ctx, mirror, Credential{}, "cat-file", "-e", ref+"^{commit}"); err != nil {
+		return fmt.Errorf("factory: base %s is not on %s", ref, branch)
+	}
+	return nil
 }
 
 func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect FactoryEffect) (result FactoryOutcome, err error) {

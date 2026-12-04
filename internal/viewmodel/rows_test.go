@@ -71,6 +71,39 @@ func TestCallSubject(t *testing.T) {
 	}
 }
 
+// An external agent's calls read as the kinds the agent reported: the verb
+// leads the row, the display name says what the call did, and the subject is
+// its path, its command, or — when it names neither — the agent's own title.
+func TestExternalToolNamesRead(t *testing.T) {
+	cases := []struct {
+		name, verb, display, args, subject string
+	}{
+		{"ext.read", "read", "Read file", `{"title":"Read a file","path":"a.go"}`, "a.go"},
+		{"ext.edit", "edit", "Edit file", `{"title":"Edit a file","path":"a.go"}`, "a.go"},
+		{"ext.delete", "edit", "Delete file", `{"title":"Delete a file","path":"a.go"}`, "a.go"},
+		{"ext.move", "edit", "Move file", `{"title":"Move a file","path":"a.go"}`, "a.go"},
+		{"ext.search", "search", "Search", `{"title":"Find the parser"}`, "Find the parser"},
+		{"ext.execute", "shell", "Run command", `{"title":"Run the tests","command":"go test ./..."}`, "go test ./..."},
+		{"ext.fetch", "web", "Fetch page", `{"title":"Fetch the docs"}`, "Fetch the docs"},
+		{"ext.think", "tool", "Think", `{"title":"Weigh the options"}`, "Weigh the options"},
+		{"ext.other", "tool", "Use tool", `{"title":"Use the skill"}`, "Use the skill"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := CallVerb(c.name); got != c.verb {
+				t.Errorf("CallVerb = %q, want %q", got, c.verb)
+			}
+			if got := DisplayToolName(c.name); got != c.display {
+				t.Errorf("DisplayToolName = %q, want %q", got, c.display)
+			}
+			ev := registry.AuditEvent{ToolName: c.name, Args: json.RawMessage(c.args)}
+			if got := CallSubject(ev, "/w"); got != c.subject {
+				t.Errorf("CallSubject = %q, want %q", got, c.subject)
+			}
+		})
+	}
+}
+
 // A running call names its path, else the first line of its arguments, else
 // the rest of its tool name, and never carries a control sequence.
 func TestRunningSubject(t *testing.T) {

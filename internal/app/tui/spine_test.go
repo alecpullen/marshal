@@ -620,7 +620,7 @@ func TestToolBodyTakesTheWholeTextFromTheDetail(t *testing.T) {
 // equal: a divergence shows a row without its exit code, or a subject that
 // repeats the path the row already implies.
 func TestShellFamilyMatchesTheProjection(t *testing.T) {
-	for _, name := range []string{"shell.run", "test.run", "file.read", "file.edit", "repo.search", "agent.run", "git.diff", ""} {
+	for _, name := range []string{"shell.run", "test.run", "ext.execute", "file.read", "file.edit", "repo.search", "agent.run", "git.diff", "ext.read", ""} {
 		if got, want := isShellFamily(name), viewmodel.IsShellFamily(name); got != want {
 			t.Errorf("isShellFamily(%q) = %v, want %v", name, got, want)
 		}

@@ -113,6 +113,13 @@ func ToolTarget(event registry.AuditEvent) string {
 			return s
 		}
 	}
+	// An external agent's call may name itself in no other way: what it does
+	// is what the agent titled it as.
+	if strings.HasPrefix(event.ToolName, "ext.") {
+		if s, ok := args["title"].(string); ok && s != "" {
+			return s
+		}
+	}
 	return ""
 }
 
@@ -186,6 +193,16 @@ var toolDisplayNames = map[string]string{
 	// agent.await is multipurpose (subagents and background jobs), so the
 	// transcript row describes the action, not the target class.
 	"agent.await": "Waiting…",
+	// An external agent's calls are named after the kind it reported.
+	"ext.read":    "Read file",
+	"ext.edit":    "Edit file",
+	"ext.delete":  "Delete file",
+	"ext.move":    "Move file",
+	"ext.search":  "Search",
+	"ext.execute": "Run command",
+	"ext.fetch":   "Fetch page",
+	"ext.think":   "Think",
+	"ext.other":   "Use tool",
 }
 
 // DisplayToolName returns a human-readable label for a tool. Unknown tools

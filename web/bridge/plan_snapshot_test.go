@@ -16,13 +16,22 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
-// The snapshot tests drive the real routes, the real service and real git — but
+// The snapshot tests drive the real routes, the real capture and real git — but
 // everything they touch is a t.TempDir(): no adapter process, no network, no
 // user file. A capture that must see a concurrent edit, or be cancelled
 // mid-write, is steered through the service's injected seams instead of a
 // sleep.
+//
+// An agent's capture is taken from a real `git worktree` of its project, so the
+// base commit, its contents and the repository's ignore rules are git's own
+// answers rather than a fake this test invented.
+//
+// The planner's own capture — the fixtures below that take a *plannerTestEnv —
+// is still served until the planner is removed, and those helpers are shared
+// with its handoff tests.
 
 // snapshotWorkspace creates a planner whose workspace is a real checkout with
 // one commit, so the base commit, its contents and the repository's ignore
@@ -101,11 +110,11 @@ func (e *plannerTestEnv) getSnapshot(id, snapshotID string) *httptest.ResponseRe
 	return e.do(http.MethodGet, "/api/planners/"+id+"/snapshots/"+snapshotID, "")
 }
 
-// blobDigests lists the content-addressed store, so a test can prove that a
+// snapshotBlobs lists the content-addressed store, so a test can prove that a
 // refused path wrote nothing.
-func (e *plannerTestEnv) blobDigests(t *testing.T) []string {
+func snapshotBlobs(t *testing.T, stateDir string) []string {
 	t.Helper()
-	entries, err := os.ReadDir(filepath.Join(e.stateDir, plannerDirName, plannerBlobDirName))
+	entries, err := os.ReadDir(filepath.Join(stateDir, plannerDirName, plannerBlobDirName))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -123,10 +132,10 @@ func (e *plannerTestEnv) blobDigests(t *testing.T) []string {
 	return out
 }
 
-// snapshotRecordIDs lists the durable snapshot records.
-func (e *plannerTestEnv) snapshotRecordIDs(t *testing.T) []string {
+// snapshotRecords lists the durable snapshot records.
+func snapshotRecords(t *testing.T, stateDir string) []string {
 	t.Helper()
-	entries, err := os.ReadDir(filepath.Join(e.stateDir, plannerDirName, plannerSnapshotDirName))
+	entries, err := os.ReadDir(filepath.Join(stateDir, plannerDirName, plannerSnapshotDirName))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -171,18 +180,137 @@ func snapshotArtifactOfKind(t *testing.T, reply PlannerSnapshotReply, kind strin
 	return PlannerSnapshotArtifact{}
 }
 
-// TestPlannerSnapshotSelectedOnly: a capture freezes exactly the selected
-// files and the approved text, and reports nothing a caller did not send.
-func TestPlannerSnapshotSelectedOnly(t *testing.T) {
-	env := newPlannerTestEnv(t)
-	view, dir := snapshotWorkspace(t, env)
+// planCaptureEnv is one bridge state directory, one project that is a real git
+// repository, and one planning agent whose worktree is a real `git worktree` of
+// it. It is the shape a planning thread has: an agent record in the bridge's
+// workspace, a worktree under the project's worktrees, and the commit that
+// worktree started from.
+type planCaptureEnv struct {
+	t        *testing.T
+	fleet    *Fleet
+	stateDir string
+	project  string // the project root: a real git repository
+	dir      string // the agent's worktree
+	base     string // the commit the worktree started from
+	agent    Agent
+	mux      *http.ServeMux
+	svc      *PlanSnapshots
+}
+
+func newPlanCaptureEnv(t *testing.T) *planCaptureEnv {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "state")
+	project := filepath.Join(root, "project")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	mustGit(t, project, "init", "--initial-branch=main")
+	mustGit(t, project, "config", "user.email", "test@example.com")
+	mustGit(t, project, "config", "user.name", "Test")
+	snapshotWriteFile(t, project, "a.txt", "one\ntwo\n", 0o644)
+	snapshotWriteFile(t, project, "sub/b.txt", "bee\n", 0o644)
+	snapshotWriteFile(t, project, ".gitignore", "*.log\nbuild/\n", 0o644)
+	mustGit(t, project, "add", "-A")
+	mustGit(t, project, "commit", "-m", "base")
+	base := snapshotGitOut(t, project, "rev-parse", "HEAD")
+
+	// The thread's worktree: where every capture reads from, and where an agent
+	// commits without moving the base a capture is held to.
+	dir := filepath.Join(project, planWorktreesDir, "wt-1")
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		t.Fatalf("create worktrees directory: %v", err)
+	}
+	mustGit(t, project, "worktree", "add", "-b", "agent/wt-1", dir, base)
+
+	ws := NewWorkspace(filepath.Join(root, "workspace.json"))
+	if _, err := ws.Load(); err != nil {
+		t.Fatalf("load workspace: %v", err)
+	}
+	if err := ws.AddProject(project); err != nil {
+		t.Fatalf("register project: %v", err)
+	}
+	fleet := NewFleet(ws, "unused", nil, stateDir, Limits{}, "")
+	t.Cleanup(fleet.Close)
+
+	agent := Agent{
+		ID: "a-plan", Name: "plan", Project: project, Mode: "ask",
+		Planning: true, Isolated: true, Root: dir, BaseSHA: base,
+		OwnerID: DefaultOwnerID, Origin: OriginUI,
+	}
+	if err := ws.PutAgent(agent); err != nil {
+		t.Fatalf("record agent: %v", err)
+	}
+
+	svc := newPlanSnapshots(fleet, stateDir)
+	mux := http.NewServeMux()
+	svc.routes(mux)
+	return &planCaptureEnv{t: t, fleet: fleet, stateDir: stateDir, project: project,
+		dir: dir, base: base, agent: agent, mux: mux, svc: svc}
+}
+
+// plans is the capture service this environment's routes drive.
+func (e *planCaptureEnv) plans() *PlanSnapshots { return e.svc }
+
+func (e *planCaptureEnv) do(method, path, body string) *httptest.ResponseRecorder {
+	e.t.Helper()
+	var r *http.Request
+	if body == "" {
+		r = httptest.NewRequest(method, path, nil)
+	} else {
+		r = httptest.NewRequest(method, path, strings.NewReader(body))
+	}
+	w := httptest.NewRecorder()
+	e.mux.ServeHTTP(w, r)
+	return w
+}
+
+func (e *planCaptureEnv) capture(agentID string, req PlannerSnapshotRequest) *httptest.ResponseRecorder {
+	e.t.Helper()
+	raw, err := json.Marshal(req)
+	if err != nil {
+		e.t.Fatalf("encode snapshot body: %v", err)
+	}
+	return e.do(http.MethodPost, "/api/agents/"+agentID+"/plan/snapshots", string(raw))
+}
+
+func (e *planCaptureEnv) mustCapture(req PlannerSnapshotRequest) PlannerSnapshotReply {
+	e.t.Helper()
+	return decodeSnapshotReply(e.t, e.capture(e.agent.ID, req))
+}
+
+func (e *planCaptureEnv) getSnapshot(agentID, snapshotID string) *httptest.ResponseRecorder {
+	e.t.Helper()
+	return e.do(http.MethodGet, "/api/agents/"+agentID+"/plan/snapshots/"+snapshotID, "")
+}
+
+// addAgent records another agent on the same project, so a test can prove a
+// snapshot answers only the thread that took it.
+func (e *planCaptureEnv) addAgent(t *testing.T, id string, planning bool) Agent {
+	t.Helper()
+	a := e.agent
+	a.ID, a.Name, a.Planning = id, id, planning
+	if err := e.fleet.ws.PutAgent(a); err != nil {
+		t.Fatalf("record agent %s: %v", id, err)
+	}
+	return a
+}
+
+// TestAPlanCaptureSelectsOnlyTheChosenFiles: a capture freezes exactly the
+// selected files against the worktree's base and the approved text, and
+// reports nothing a caller did not send.
+func TestAPlanCaptureSelectsOnlyTheChosenFiles(t *testing.T) {
+	env := newPlanCaptureEnv(t)
 
 	// The worktree moves after the base commit: one tracked file edited, one
 	// untracked file added, one tracked file left alone and unselected.
-	snapshotWriteFile(t, dir, "a.txt", "one\nTWO\n", 0o644)
-	snapshotWriteFile(t, dir, "new.txt", "fresh\n", 0o644)
+	snapshotWriteFile(t, env.dir, "a.txt", "one\nTWO\n", 0o644)
+	snapshotWriteFile(t, env.dir, "new.txt", "fresh\n", 0o644)
 
-	w := env.captureSnapshot(view.ID, PlannerSnapshotRequest{
+	w := env.capture(env.agent.ID, PlannerSnapshotRequest{
 		Plan:  "the plan",
 		Spec:  "the spec",
 		Paths: []string{"a.txt", "new.txt"},
@@ -192,8 +320,8 @@ func TestPlannerSnapshotSelectedOnly(t *testing.T) {
 	if !validPlannerID(reply.ID) {
 		t.Fatalf("snapshot id %q is not bridge-minted", reply.ID)
 	}
-	if head := snapshotGitOut(t, dir, "rev-parse", "HEAD"); reply.BaseCommit != head {
-		t.Errorf("base commit = %q, want the workspace HEAD %q", reply.BaseCommit, head)
+	if reply.BaseCommit != env.base {
+		t.Errorf("base commit = %q, want the worktree's base %q", reply.BaseCommit, env.base)
 	}
 	if len(reply.Files) != 2 {
 		t.Fatalf("captured %d files, want 2: %v", len(reply.Files), reply.Files)
@@ -275,7 +403,7 @@ func TestPlannerSnapshotSelectedOnly(t *testing.T) {
 	}
 
 	// Bytes live in the bridge's own store, private, keyed by their hash.
-	blobs := env.blobDigests(t)
+	blobs := snapshotBlobs(t, env.stateDir)
 	if len(blobs) != 2 {
 		t.Fatalf("blob store holds %v, want the two captured files", blobs)
 	}
@@ -295,7 +423,7 @@ func TestPlannerSnapshotSelectedOnly(t *testing.T) {
 	if mode := snapshotMode(t, filepath.Join(env.stateDir, plannerDirName, plannerBlobDirName)); mode != plannerDirMode {
 		t.Errorf("blob directory mode = %o, want %o", mode, plannerDirMode)
 	}
-	records := env.snapshotRecordIDs(t)
+	records := snapshotRecords(t, env.stateDir)
 	if len(records) != 1 || records[0] != reply.ID+".json" {
 		t.Fatalf("snapshot records = %v, want just %s.json", records, reply.ID)
 	}
@@ -305,14 +433,14 @@ func TestPlannerSnapshotSelectedOnly(t *testing.T) {
 
 	// No host path is reported for review.
 	body := w.Body.String()
-	for _, hostPath := range []string{dir, env.stateDir, env.root} {
+	for _, hostPath := range []string{env.dir, env.project, env.stateDir} {
 		if strings.Contains(body, hostPath) {
 			t.Errorf("snapshot response leaks the host path %q: %s", hostPath, body)
 		}
 	}
 
 	// The review is the same handoff, read back through the route.
-	review := env.getSnapshot(view.ID, reply.ID)
+	review := env.getSnapshot(env.agent.ID, reply.ID)
 	if review.Code != http.StatusOK {
 		t.Fatalf("GET snapshot status = %d, want 200 (body %s)", review.Code, review.Body.String())
 	}
@@ -328,36 +456,63 @@ func TestPlannerSnapshotSelectedOnly(t *testing.T) {
 			t.Errorf("%s has no diff in the review", file.Path)
 		}
 	}
-	for _, hostPath := range []string{dir, env.stateDir, env.root} {
+	for _, hostPath := range []string{env.dir, env.project, env.stateDir} {
 		if strings.Contains(review.Body.String(), hostPath) {
 			t.Errorf("snapshot review leaks the host path %q: %s", hostPath, review.Body.String())
 		}
 	}
+}
 
-	// Capturing a handoff is not a factory action: the planner's own record is
-	// untouched.
-	after, err := env.svc.Get(view.ID)
-	if err != nil {
-		t.Fatalf("get planner after capture: %v", err)
+// TestACaptureUsesTheWorktreesBase: the agent commits in its own worktree, and
+// the capture's diff is still taken from the commit that worktree started from.
+// Reading HEAD instead would call the agent's own work the base.
+func TestACaptureUsesTheWorktreesBase(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+
+	// The agent changes a file and commits it, which moves the worktree's HEAD.
+	snapshotWriteFile(t, env.dir, "a.txt", "one\ncommitted\n", 0o644)
+	mustGit(t, env.dir, "commit", "-am", "the agent's own work")
+	if head := snapshotGitOut(t, env.dir, "rev-parse", "HEAD"); head == env.base {
+		t.Fatalf("the worktree's HEAD did not move off the base: %q", head)
 	}
-	if len(after.Turns) != 0 || len(after.Artifacts) != 0 {
-		t.Errorf("capture changed the planner record: turns %v artifacts %v", after.Turns, after.Artifacts)
+	// And it changes the file again, uncommitted: what a capture sees now is a
+	// mix of its committed and uncommitted work.
+	snapshotWriteFile(t, env.dir, "a.txt", "one\ncommitted\nworking\n", 0o644)
+
+	reply := env.mustCapture(PlannerSnapshotRequest{Plan: "the plan", Paths: []string{"a.txt"}})
+	if reply.BaseCommit != env.base {
+		t.Fatalf("base commit = %q, want the worktree's starting commit %q", reply.BaseCommit, env.base)
+	}
+	file, ok := snapshotFilesByPath(reply)["a.txt"]
+	if !ok {
+		t.Fatalf("a.txt was not captured: %v", reply.Files)
+	}
+	// The base side is the starting commit's bytes, not the agent's commit.
+	if want := plannerDigest([]byte("one\ntwo\n")); file.BaseSHA256 != want {
+		t.Fatalf("a.txt base hash = %q, want the starting commit's bytes %q", file.BaseSHA256, want)
+	}
+	if file.Operation != plannerFileModify {
+		t.Fatalf("a.txt operation = %q, want %q", file.Operation, plannerFileModify)
+	}
+	for _, want := range []string{"-two", "+committed", "+working"} {
+		if !strings.Contains(file.Diff, want) {
+			t.Errorf("a.txt diff is missing %q:\n%s", want, file.Diff)
+		}
 	}
 }
 
-// TestPlannerSnapshotUntrackedAndDelete: a delete is a tracked file removed from
+// TestAPlanCaptureUntrackedAndDelete: a delete is a tracked file removed from
 // the worktree, an untracked file is a create, and a delete stores no content
 // blob because the worktree no longer has one.
-func TestPlannerSnapshotUntrackedAndDelete(t *testing.T) {
-	env := newPlannerTestEnv(t)
-	view, dir := snapshotWorkspace(t, env)
+func TestAPlanCaptureUntrackedAndDelete(t *testing.T) {
+	env := newPlanCaptureEnv(t)
 
-	if err := os.Remove(filepath.Join(dir, "a.txt")); err != nil {
+	if err := os.Remove(filepath.Join(env.dir, "a.txt")); err != nil {
 		t.Fatalf("remove tracked file: %v", err)
 	}
-	snapshotWriteFile(t, dir, "u.txt", "untracked\n", 0o640)
+	snapshotWriteFile(t, env.dir, "u.txt", "untracked\n", 0o640)
 
-	reply := env.mustCapture(view.ID, PlannerSnapshotRequest{Paths: []string{"a.txt", "u.txt"}})
+	reply := env.mustCapture(PlannerSnapshotRequest{Plan: "the plan", Paths: []string{"a.txt", "u.txt"}})
 	files := snapshotFilesByPath(reply)
 
 	deleted, ok := files["a.txt"]
@@ -394,36 +549,35 @@ func TestPlannerSnapshotUntrackedAndDelete(t *testing.T) {
 	}
 
 	// Only the created file has bytes to store.
-	blobs := env.blobDigests(t)
+	blobs := snapshotBlobs(t, env.stateDir)
 	if len(blobs) != 1 || blobs[0] != added.ContentSHA256 {
 		t.Fatalf("blob store = %v, want just %s", blobs, added.ContentSHA256)
 	}
 
-	review := env.getSnapshot(view.ID, reply.ID)
+	review := env.getSnapshot(env.agent.ID, reply.ID)
 	if review.Code != http.StatusOK {
 		t.Fatalf("GET snapshot status = %d, want 200 (body %s)", review.Code, review.Body.String())
 	}
 }
 
-// TestPlannerSnapshotRejectsUnsafePathsAndSymlinks: every path a handoff must
-// not capture is refused with a reason, never silently dropped, and nothing is
+// TestAPlanCaptureRejectsUnsafePathsAndSymlinks: every path a handoff must not
+// capture is refused with a reason, never silently dropped, and nothing is
 // written for it.
-func TestPlannerSnapshotRejectsUnsafePathsAndSymlinks(t *testing.T) {
-	env := newPlannerTestEnv(t)
-	view, dir := snapshotWorkspace(t, env)
+func TestAPlanCaptureRejectsUnsafePathsAndSymlinks(t *testing.T) {
+	env := newPlanCaptureEnv(t)
 
-	snapshotWriteFile(t, dir, ".env", "SECRET=one\n", 0o600)
-	snapshotWriteFile(t, dir, ".env.local", "SECRET=two\n", 0o600)
-	snapshotWriteFile(t, dir, "key.pem", "pem\n", 0o600)
-	snapshotWriteFile(t, dir, "id.key", "key\n", 0o600)
-	snapshotWriteFile(t, dir, "ignored.log", "log\n", 0o600)
-	snapshotWriteFile(t, dir, ".marshal/config.toml", "x\n", 0o600)
-	if err := os.Symlink("a.txt", filepath.Join(dir, "link.txt")); err != nil {
+	snapshotWriteFile(t, env.dir, ".env", "SECRET=one\n", 0o600)
+	snapshotWriteFile(t, env.dir, ".env.local", "SECRET=two\n", 0o600)
+	snapshotWriteFile(t, env.dir, "key.pem", "pem\n", 0o600)
+	snapshotWriteFile(t, env.dir, "id.key", "key\n", 0o600)
+	snapshotWriteFile(t, env.dir, "ignored.log", "log\n", 0o600)
+	snapshotWriteFile(t, env.dir, ".marshal/config.toml", "x\n", 0o600)
+	if err := os.Symlink("a.txt", filepath.Join(env.dir, "link.txt")); err != nil {
 		t.Fatalf("create symlink: %v", err)
 	}
-	snapshotWriteFile(t, dir, "a.txt", "one\nTWO\n", 0o644)
+	snapshotWriteFile(t, env.dir, "a.txt", "one\nTWO\n", 0o644)
 
-	w := env.captureSnapshot(view.ID, PlannerSnapshotRequest{
+	w := env.capture(env.agent.ID, PlannerSnapshotRequest{
 		Plan: "a plan",
 		Paths: []string{
 			"/etc/passwd", "../escape.txt", ".git/config", ".marshal/config.toml",
@@ -465,34 +619,33 @@ func TestPlannerSnapshotRejectsUnsafePathsAndSymlinks(t *testing.T) {
 	}
 
 	// Nothing was stored for a refused path.
-	if blobs := env.blobDigests(t); len(blobs) != 1 {
+	if blobs := snapshotBlobs(t, env.stateDir); len(blobs) != 1 {
 		t.Errorf("blob store = %v, want just the captured file", blobs)
 	}
-	if records := env.snapshotRecordIDs(t); len(records) != 1 {
+	if records := snapshotRecords(t, env.stateDir); len(records) != 1 {
 		t.Errorf("snapshot records = %v, want one", records)
 	}
-	for _, hostPath := range []string{dir, env.stateDir} {
+	for _, hostPath := range []string{env.dir, env.project, env.stateDir} {
 		if strings.Contains(w.Body.String(), hostPath) {
 			t.Errorf("snapshot response leaks the host path %q", hostPath)
 		}
 	}
 
-	// A selection that captures nothing and carries no text is the caller's
-	// mistake, not an empty snapshot.
-	w = env.captureSnapshot(view.ID, PlannerSnapshotRequest{Paths: []string{"link.txt"}})
+	// A capture that carries no plan text is the caller's mistake, not an
+	// empty snapshot.
+	w = env.capture(env.agent.ID, PlannerSnapshotRequest{Paths: []string{"link.txt"}})
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("empty capture status = %d, want 400 (body %s)", w.Code, w.Body.String())
 	}
 }
 
-// TestPlannerSnapshotLimits: the text, per-file, total, file-count and diff
-// bounds are enforced before a blob is written.
-func TestPlannerSnapshotLimits(t *testing.T) {
-	env := newPlannerTestEnv(t)
-	view, dir := snapshotWorkspace(t, env)
+// TestAPlanCaptureLimits: the text, per-file, total, file-count and diff bounds
+// are enforced before a blob is written.
+func TestAPlanCaptureLimits(t *testing.T) {
+	env := newPlanCaptureEnv(t)
 
 	t.Run("plan text", func(t *testing.T) {
-		w := env.captureSnapshot(view.ID, PlannerSnapshotRequest{Plan: strings.Repeat("p", plannerSnapshotPlanLimit+1)})
+		w := env.capture(env.agent.ID, PlannerSnapshotRequest{Plan: strings.Repeat("p", plannerSnapshotPlanLimit+1)})
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("oversize plan status = %d, want 400 (body %s)", w.Code, w.Body.String())
 		}
@@ -501,15 +654,16 @@ func TestPlannerSnapshotLimits(t *testing.T) {
 	t.Run("spec text", func(t *testing.T) {
 		// Both documents at their bound together do not fit one request body,
 		// so the spec bound is exercised through the service the route calls.
-		_, err := env.svc.CreateSnapshot(context.Background(), view.ID, PlannerSnapshotRequest{Spec: strings.Repeat("s", plannerSnapshotSpecLimit+1)})
+		_, err := env.plans().Create(context.Background(), env.agent.ID,
+			PlannerSnapshotRequest{Plan: "p", Spec: strings.Repeat("s", plannerSnapshotSpecLimit+1)})
 		if !errors.Is(err, errPlannerInvalid) {
 			t.Fatalf("oversize spec error = %v, want %v", err, errPlannerInvalid)
 		}
 	})
 
 	t.Run("one file over 1 MiB", func(t *testing.T) {
-		snapshotWriteFile(t, dir, "big.txt", strings.Repeat("x", plannerSnapshotFileLimit+1), 0o644)
-		reply := decodeSnapshotReply(t, env.captureSnapshot(view.ID, PlannerSnapshotRequest{Plan: "p", Paths: []string{"big.txt"}}))
+		snapshotWriteFile(t, env.dir, "big.txt", strings.Repeat("x", plannerSnapshotFileLimit+1), 0o644)
+		reply := env.mustCapture(PlannerSnapshotRequest{Plan: "p", Paths: []string{"big.txt"}})
 		if len(reply.Files) != 0 {
 			t.Fatalf("captured %v, want the oversize file refused", reply.Files)
 		}
@@ -522,10 +676,10 @@ func TestPlannerSnapshotLimits(t *testing.T) {
 		paths := make([]string, 0, 11)
 		for i := 0; i < 11; i++ {
 			rel := "total/f" + strconv.Itoa(i) + ".bin"
-			snapshotWriteFile(t, dir, rel, strings.Repeat("t", plannerSnapshotFileLimit), 0o644)
+			snapshotWriteFile(t, env.dir, rel, strings.Repeat("t", plannerSnapshotFileLimit), 0o644)
 			paths = append(paths, rel)
 		}
-		reply := decodeSnapshotReply(t, env.captureSnapshot(view.ID, PlannerSnapshotRequest{Plan: "p", Paths: paths}))
+		reply := env.mustCapture(PlannerSnapshotRequest{Plan: "p", Paths: paths})
 		if len(reply.Files) != 10 {
 			t.Fatalf("captured %d files, want 10 within the total bound", len(reply.Files))
 		}
@@ -538,10 +692,10 @@ func TestPlannerSnapshotLimits(t *testing.T) {
 		paths := make([]string, 0, plannerSnapshotFileCount+1)
 		for i := 0; i <= plannerSnapshotFileCount; i++ {
 			rel := "many/f" + strconv.Itoa(i) + ".txt"
-			snapshotWriteFile(t, dir, rel, "x\n", 0o644)
+			snapshotWriteFile(t, env.dir, rel, "x\n", 0o644)
 			paths = append(paths, rel)
 		}
-		reply := decodeSnapshotReply(t, env.captureSnapshot(view.ID, PlannerSnapshotRequest{Plan: "p", Paths: paths}))
+		reply := env.mustCapture(PlannerSnapshotRequest{Plan: "p", Paths: paths})
 		if len(reply.Files) != plannerSnapshotFileCount {
 			t.Fatalf("captured %d files, want %d", len(reply.Files), plannerSnapshotFileCount)
 		}
@@ -557,8 +711,8 @@ func TestPlannerSnapshotLimits(t *testing.T) {
 			big.WriteString(strconv.Itoa(i))
 			big.WriteString("\n")
 		}
-		snapshotWriteFile(t, dir, "long.txt", big.String(), 0o644)
-		reply := decodeSnapshotReply(t, env.captureSnapshot(view.ID, PlannerSnapshotRequest{Plan: "p", Paths: []string{"long.txt"}}))
+		snapshotWriteFile(t, env.dir, "long.txt", big.String(), 0o644)
+		reply := env.mustCapture(PlannerSnapshotRequest{Plan: "p", Paths: []string{"long.txt"}})
 		if len(reply.Files) != 1 {
 			t.Fatalf("captured %v, want long.txt", reply.Files)
 		}
@@ -572,16 +726,16 @@ func TestPlannerSnapshotLimits(t *testing.T) {
 	})
 }
 
-// TestPlannerSnapshotChangingFileRejected: a file that changes between the two
+// TestAPlanCaptureChangingFileRejected: a file that changes between the two
 // reads is refused, and a capture the caller cancelled writes no snapshot.
-func TestPlannerSnapshotChangingFileRejected(t *testing.T) {
-	env := newPlannerTestEnv(t)
-	view, dir := snapshotWorkspace(t, env)
-	snapshotWriteFile(t, dir, "a.txt", "one\nTWO\n", 0o644)
+func TestAPlanCaptureChangingFileRejected(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+	snapshotWriteFile(t, env.dir, "a.txt", "one\nTWO\n", 0o644)
 
+	plans := env.plans()
 	var mu sync.Mutex
 	reads := 0
-	env.svc.readFile = func(path string) ([]byte, os.FileInfo, error) {
+	plans.readFile = func(path string) ([]byte, os.FileInfo, error) {
 		mu.Lock()
 		reads++
 		count := reads
@@ -596,48 +750,46 @@ func TestPlannerSnapshotChangingFileRejected(t *testing.T) {
 		}
 		return data, info, nil
 	}
-	w := env.captureSnapshot(view.ID, PlannerSnapshotRequest{Plan: "p", Paths: []string{"a.txt"}})
-	if w.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409 (body %s)", w.Code, w.Body.String())
+	reply, err := plans.Create(context.Background(), env.agent.ID,
+		PlannerSnapshotRequest{Plan: "p", Paths: []string{"a.txt"}})
+	if !errors.Is(err, errPlannerFileChanged) {
+		t.Fatalf("capture of a changing file = %+v, %v; want %v", reply, err, errPlannerFileChanged)
 	}
-	if !strings.Contains(w.Body.String(), "file changed during capture; retry") {
-		t.Errorf("body does not ask the user to retry: %s", w.Body.String())
-	}
-	if records := env.snapshotRecordIDs(t); len(records) != 0 {
+	if records := snapshotRecords(t, env.stateDir); len(records) != 0 {
 		t.Fatalf("a refused capture wrote %v", records)
 	}
 
 	t.Run("a cancelled capture writes no snapshot", func(t *testing.T) {
-		env.svc.readFile = plannerSnapshotReadFile
+		plans := env.plans()
+		plans.readFile = plannerSnapshotReadFile
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		env.svc.beforeBlobWrite = cancel
+		plans.beforeBlobWrite = cancel
 		body, err := json.Marshal(PlannerSnapshotRequest{Plan: "p", Paths: []string{"a.txt"}})
 		if err != nil {
 			t.Fatalf("encode body: %v", err)
 		}
-		r := httptest.NewRequest(http.MethodPost, "/api/planners/"+view.ID+"/snapshots", bytes.NewReader(body)).WithContext(ctx)
+		r := httptest.NewRequest(http.MethodPost, "/api/agents/"+env.agent.ID+"/plan/snapshots", bytes.NewReader(body)).WithContext(ctx)
 		rec := httptest.NewRecorder()
 		env.mux.ServeHTTP(rec, r)
 		if rec.Code < 400 {
 			t.Fatalf("cancelled capture status = %d, want a failure (body %s)", rec.Code, rec.Body.String())
 		}
-		if records := env.snapshotRecordIDs(t); len(records) != 0 {
+		if records := snapshotRecords(t, env.stateDir); len(records) != 0 {
 			t.Fatalf("a cancelled capture wrote %v", records)
 		}
 	})
 }
 
-// TestPlannerSnapshotPersistsAfterWorkspaceRemoval: the review is served from
-// the bridge's own store, so deleting the planner's workspace changes nothing.
-func TestPlannerSnapshotPersistsAfterWorkspaceRemoval(t *testing.T) {
-	env := newPlannerTestEnv(t)
-	view, dir := snapshotWorkspace(t, env)
-	snapshotWriteFile(t, dir, "a.txt", "one\nTWO\n", 0o644)
-	snapshotWriteFile(t, dir, "new.txt", "fresh\n", 0o644)
+// TestAPlanCaptureOutlivesItsWorktree: the review is served from the bridge's
+// own store, so deleting the thread's worktree changes nothing.
+func TestAPlanCaptureOutlivesItsWorktree(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+	snapshotWriteFile(t, env.dir, "a.txt", "one\nTWO\n", 0o644)
+	snapshotWriteFile(t, env.dir, "new.txt", "fresh\n", 0o644)
 
-	reply := env.mustCapture(view.ID, PlannerSnapshotRequest{Plan: "the plan", Paths: []string{"a.txt", "new.txt"}})
-	before := env.getSnapshot(view.ID, reply.ID)
+	reply := env.mustCapture(PlannerSnapshotRequest{Plan: "the plan", Paths: []string{"a.txt", "new.txt"}})
+	before := env.getSnapshot(env.agent.ID, reply.ID)
 	if before.Code != http.StatusOK {
 		t.Fatalf("GET snapshot status = %d, want 200 (body %s)", before.Code, before.Body.String())
 	}
@@ -646,24 +798,24 @@ func TestPlannerSnapshotPersistsAfterWorkspaceRemoval(t *testing.T) {
 		t.Fatalf("decode snapshot view: %v", err)
 	}
 
-	if err := os.RemoveAll(dir); err != nil {
-		t.Fatalf("remove workspace: %v", err)
+	if err := os.RemoveAll(env.dir); err != nil {
+		t.Fatalf("remove worktree: %v", err)
 	}
 
-	after := env.getSnapshot(view.ID, reply.ID)
+	after := env.getSnapshot(env.agent.ID, reply.ID)
 	if after.Code != http.StatusOK {
-		t.Fatalf("GET snapshot after workspace removal = %d, want 200 (body %s)", after.Code, after.Body.String())
+		t.Fatalf("GET snapshot after worktree removal = %d, want 200 (body %s)", after.Code, after.Body.String())
 	}
 	var reread PlannerSnapshotView
 	if err := json.Unmarshal(after.Body.Bytes(), &reread); err != nil {
 		t.Fatalf("decode snapshot view: %v", err)
 	}
 	if !reflect.DeepEqual(reviewed, reread) {
-		t.Errorf("the review changed after the workspace was removed:\n%+v\n%+v", reviewed, reread)
+		t.Errorf("the review changed after the worktree was removed:\n%+v\n%+v", reviewed, reread)
 	}
 	for _, file := range reread.Files {
 		if file.Diff == "" {
-			t.Errorf("%s has no diff after the workspace was removed", file.Path)
+			t.Errorf("%s has no diff after the worktree was removed", file.Path)
 		}
 	}
 	if reread.BaseCommit != reply.BaseCommit || reread.SHA256 != reply.SHA256 {
@@ -671,20 +823,19 @@ func TestPlannerSnapshotPersistsAfterWorkspaceRemoval(t *testing.T) {
 	}
 }
 
-// TestPlannerSnapshotBinaryAndExecutable: binary bytes are retained and
-// reported as binary, and the executable bit survives capture.
-func TestPlannerSnapshotBinaryAndExecutable(t *testing.T) {
-	env := newPlannerTestEnv(t)
-	view, dir := snapshotWorkspace(t, env)
+// TestAPlanCaptureBinaryAndExecutable: binary bytes are retained and reported
+// as binary, and the executable bit survives capture.
+func TestAPlanCaptureBinaryAndExecutable(t *testing.T) {
+	env := newPlanCaptureEnv(t)
 
 	binary := []byte("head\x00\x01\x02tail")
-	if err := os.WriteFile(filepath.Join(dir, "bin.dat"), binary, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(env.dir, "bin.dat"), binary, 0o644); err != nil {
 		t.Fatalf("write binary file: %v", err)
 	}
-	snapshotWriteFile(t, dir, "run.sh", "#!/bin/sh\necho hi\n", 0o755)
-	snapshotWriteFile(t, dir, "run64.sh", "#!/bin/sh\necho hi\n", 0o644)
+	snapshotWriteFile(t, env.dir, "run.sh", "#!/bin/sh\necho hi\n", 0o755)
+	snapshotWriteFile(t, env.dir, "run64.sh", "#!/bin/sh\necho hi\n", 0o644)
 
-	reply := env.mustCapture(view.ID, PlannerSnapshotRequest{Paths: []string{"bin.dat", "run.sh", "run64.sh"}})
+	reply := env.mustCapture(PlannerSnapshotRequest{Plan: "p", Paths: []string{"bin.dat", "run.sh", "run64.sh"}})
 	files := snapshotFilesByPath(reply)
 
 	bin, ok := files["bin.dat"]
@@ -718,14 +869,13 @@ func TestPlannerSnapshotBinaryAndExecutable(t *testing.T) {
 	}
 }
 
-// TestPlannerSnapshotCorruptionDetected: a snapshot whose stored bytes no
-// longer hash to what it recorded is reported, never repaired.
-func TestPlannerSnapshotCorruptionDetected(t *testing.T) {
-	env := newPlannerTestEnv(t)
-	view, dir := snapshotWorkspace(t, env)
-	snapshotWriteFile(t, dir, "a.txt", "one\nTWO\n", 0o644)
+// TestAPlanCaptureCorruptionDetected: a snapshot whose stored bytes no longer
+// hash to what it recorded is reported, never repaired.
+func TestAPlanCaptureCorruptionDetected(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+	snapshotWriteFile(t, env.dir, "a.txt", "one\nTWO\n", 0o644)
 
-	reply := env.mustCapture(view.ID, PlannerSnapshotRequest{Plan: "p", Paths: []string{"a.txt"}})
+	reply := env.mustCapture(PlannerSnapshotRequest{Plan: "p", Paths: []string{"a.txt"}})
 	if len(reply.Files) != 1 || reply.Files[0].ContentSHA256 == "" {
 		t.Fatalf("captured %v, want one file with stored bytes", reply.Files)
 	}
@@ -738,7 +888,7 @@ func TestPlannerSnapshotCorruptionDetected(t *testing.T) {
 		if err := os.WriteFile(blobPath, []byte("tampered\n"), 0o600); err != nil {
 			t.Fatalf("tamper with blob: %v", err)
 		}
-		w := env.getSnapshot(view.ID, reply.ID)
+		w := env.getSnapshot(env.agent.ID, reply.ID)
 		if w.Code != http.StatusInternalServerError {
 			t.Fatalf("status = %d, want 500 (body %s)", w.Code, w.Body.String())
 		}
@@ -751,7 +901,7 @@ func TestPlannerSnapshotCorruptionDetected(t *testing.T) {
 		if err := os.Remove(blobPath); err != nil {
 			t.Fatalf("remove blob: %v", err)
 		}
-		w := env.getSnapshot(view.ID, reply.ID)
+		w := env.getSnapshot(env.agent.ID, reply.ID)
 		if w.Code != http.StatusInternalServerError {
 			t.Fatalf("status = %d, want 500 (body %s)", w.Code, w.Body.String())
 		}
@@ -761,204 +911,170 @@ func TestPlannerSnapshotCorruptionDetected(t *testing.T) {
 	})
 
 	t.Run("unknown snapshot", func(t *testing.T) {
-		w := env.getSnapshot(view.ID, strings.Repeat("b", plannerIDLength))
+		w := env.getSnapshot(env.agent.ID, strings.Repeat("b", plannerIDLength))
 		if w.Code != http.StatusNotFound {
 			t.Fatalf("status = %d, want 404 (body %s)", w.Code, w.Body.String())
 		}
 		// A snapshot ID never becomes a path.
-		if _, err := env.svc.snapshotPath("../../etc/passwd"); err == nil {
+		if _, err := env.plans().snapshotPath("../../etc/passwd"); err == nil {
 			t.Fatal("a traversal string was accepted as a snapshot id")
 		}
 	})
 }
 
-func decodePlannerContext(t *testing.T, w *httptest.ResponseRecorder) PlannerContextView {
-	t.Helper()
-	if w.Code != http.StatusOK {
-		t.Fatalf("context status = %d, want 200 (body %s)", w.Code, w.Body.String())
+// TestDocumentsNeedNoWorktree: a thread with no worktree freezes a plan of text
+// alone, and nothing reads a file or asks git anything.
+func TestDocumentsNeedNoWorktree(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+
+	// A project that cannot have a worktree plans in place: the agent is not
+	// isolated, so it has no tree to take files from. A capture of documents
+	// alone never touches git, so the seams that would prove otherwise fail the
+	// test if they are called at all.
+	a := env.agent
+	a.ID, a.Name, a.Isolated, a.Root, a.BaseSHA = "a-plain", "plain", false, "", ""
+	if err := env.fleet.ws.PutAgent(a); err != nil {
+		t.Fatalf("record agent: %v", err)
 	}
-	var view PlannerContextView
-	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
-		t.Fatalf("decode context: %v (body %s)", err, w.Body.String())
+	plans := env.plans()
+	plans.gitBaseFile = func(context.Context, string, string, string) ([]byte, bool, error) {
+		t.Error("a documents-only capture asked git for a base file")
+		return nil, false, nil
 	}
-	return view
+	plans.gitIgnored = func(context.Context, string, string) (bool, error) {
+		t.Error("a documents-only capture asked git for ignore rules")
+		return false, nil
+	}
+
+	reply, err := plans.Create(context.Background(), a.ID, PlannerSnapshotRequest{Plan: "the plan"})
+	if err != nil {
+		t.Fatalf("documents-only capture: %v", err)
+	}
+	if len(reply.Files) != 0 {
+		t.Fatalf("captured %v, want no files", reply.Files)
+	}
+	if reply.BaseCommit != "" {
+		t.Fatalf("base commit = %q, want none for a thread with no worktree", reply.BaseCommit)
+	}
+	plan := snapshotArtifactOfKind(t, reply, plannerArtifactPlan)
+	if plan.Content != "the plan" {
+		t.Fatalf("plan artifact = %+v, want the supplied text", plan)
+	}
+	if records := snapshotRecords(t, env.stateDir); len(records) != 1 {
+		t.Fatalf("snapshot records = %v, want one", records)
+	}
+	if review := env.getSnapshot(a.ID, reply.ID); review.Code != http.StatusOK {
+		t.Fatalf("GET snapshot status = %d, want 200 (body %s)", review.Code, review.Body.String())
+	}
 }
 
-func plannerContextAbsent(view PlannerContextView, name string) bool {
-	for _, absent := range view.Absent {
-		if absent == name {
-			return true
-		}
+// TestFilesNeedAWorktree: a thread that cannot take files says so, rather than
+// reading them from wherever its project happens to be.
+func TestFilesNeedAWorktree(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+
+	a := env.agent
+	a.ID, a.Name, a.Isolated, a.Root, a.BaseSHA = "a-plain", "plain", false, "", ""
+	if err := env.fleet.ws.PutAgent(a); err != nil {
+		t.Fatalf("record agent: %v", err)
 	}
-	return false
+
+	w := env.capture(a.ID, PlannerSnapshotRequest{Plan: "the plan", Paths: []string{"a.txt"}})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (body %s)", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "this thread has no worktree to take files from") {
+		t.Fatalf("refusal = %s, want it to say the thread has no worktree", w.Body.String())
+	}
+	if records := snapshotRecords(t, env.stateDir); len(records) != 0 {
+		t.Fatalf("a refused capture wrote %v", records)
+	}
 }
 
-func plannerContextArtifact(t *testing.T, view PlannerContextView, kind string) PlannerContextArtifact {
-	t.Helper()
-	for _, artifact := range view.Artifacts {
-		if artifact.Kind == kind {
-			return artifact
-		}
+// TestOnlyAPlanningThreadIsFrozen: a capture answers a thread that was started
+// to plan, and refuses one that was not.
+func TestOnlyAPlanningThreadIsFrozen(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+
+	acting := env.addAgent(t, "a-acting", false)
+	w := env.capture(acting.ID, PlannerSnapshotRequest{Plan: "not a plan I wrote"})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (body %s)", w.Code, w.Body.String())
 	}
-	t.Fatalf("context has no %q artifact: %v", kind, view.Artifacts)
-	return PlannerContextArtifact{}
+	if !strings.Contains(w.Body.String(), "only a planning thread can be handed off") {
+		t.Fatalf("refusal = %s, want it to say only a planning thread can be handed off", w.Body.String())
+	}
+	if records := snapshotRecords(t, env.stateDir); len(records) != 0 {
+		t.Fatalf("a refused capture wrote %v", records)
+	}
+
+	// And an agent this bridge does not know is not found at all.
+	w = env.capture("no-such-agent", PlannerSnapshotRequest{Plan: "the plan"})
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("unknown agent status = %d, want 404 (body %s)", w.Code, w.Body.String())
+	}
 }
 
-// TestPlannerContextDistinguishesApprovedAndProposal: the briefing reports an
-// approved artifact and an unapproved proposal as different things, names the
-// sources it used, and names the ones it does not have.
-func TestPlannerContextDistinguishesApprovedAndProposal(t *testing.T) {
-	env := newPlannerTestEnv(t)
-	view, _ := snapshotWorkspace(t, env)
+// TestAnOldPlannersSnapshotIsNoAgents: a record written before plan 5 names a
+// planner, and answers no agent at all.
+func TestAnOldPlannersSnapshotIsNoAgents(t *testing.T) {
+	env := newPlanCaptureEnv(t)
 
-	// Nothing is invented for an empty record.
-	empty := decodePlannerContext(t, env.do(http.MethodGet, "/api/planners/"+view.ID+"/context", ""))
-	if len(empty.Artifacts) != 0 || len(empty.Decisions) != 0 || len(empty.Unresolved) != 0 {
-		t.Fatalf("empty briefing = %+v, want no artifacts, decisions or questions", empty)
+	plans := env.plans()
+	id, err := newPlannerID()
+	if err != nil {
+		t.Fatalf("mint snapshot id: %v", err)
 	}
-	for _, source := range []string{plannerArtifactPlan, plannerArtifactSpec, "decisions", "unresolved"} {
-		if !plannerContextAbsent(empty, source) {
-			t.Errorf("an empty record does not report %q as absent: %v", source, empty.Absent)
-		}
+	old := plannerSnapshotRecord{
+		ID: id, PlannerID: "p-old", ProjectRoot: env.project,
+		EditSnapshot: EditSnapshot{BaseCommit: env.base, Files: []SelectedFile{}},
+		Artifacts:    []PlannerSnapshotArtifact{},
+		CreatedAt:    time.Now().UTC(),
 	}
-
-	// A captured plan is approved: it carries the snapshot it was frozen in.
-	reply := env.mustCapture(view.ID, PlannerSnapshotRequest{Plan: "the approved plan"})
-	context := decodePlannerContext(t, env.do(http.MethodGet, "/api/planners/"+view.ID+"/context", ""))
-	approved := plannerContextArtifact(t, context, plannerArtifactPlan)
-	if !approved.Approved {
-		t.Errorf("a captured plan is not reported as approved: %+v", approved)
-	}
-	if approved.SnapshotID != reply.ID || approved.Source != "snapshot:"+reply.ID {
-		t.Errorf("approved plan source = %q snapshot %q, want snapshot:%s", approved.Source, approved.SnapshotID, reply.ID)
-	}
-	if approved.SHA256 != plannerDigest([]byte("the approved plan")) {
-		t.Errorf("approved plan hash = %q, want the captured artifact's", approved.SHA256)
-	}
-	if !plannerContextAbsent(context, plannerArtifactSpec) {
-		t.Errorf("a record with no spec does not report it absent: %v", context.Absent)
+	if err := plans.writeSnapshot(context.Background(), old); err != nil {
+		t.Fatalf("write an old planner's record: %v", err)
 	}
 
-	// A reference the planner produced on its own is a proposal: unapproved,
-	// with no captured content and no hash this bridge can vouch for.
-	inst, ok := env.svc.live(view.ID)
-	if !ok {
-		t.Fatal("the planner is not live")
+	w := env.getSnapshot(env.agent.ID, id)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404: an old planner's snapshot is no agent's (body %s)", w.Code, w.Body.String())
 	}
-	inst.mu.Lock()
-	inst.rec.Artifacts = append(inst.rec.Artifacts, PlannerArtifact{Kind: "proposal", Ref: "proposal-1", Label: "an idea"})
-	persistErr := inst.persistLocked()
-	inst.mu.Unlock()
-	if persistErr != nil {
-		t.Fatalf("persist planner record: %v", persistErr)
-	}
+}
 
-	raw := env.do(http.MethodGet, "/api/planners/"+view.ID+"/context", "")
-	context = decodePlannerContext(t, raw)
-	proposal := plannerContextArtifact(t, context, "proposal")
-	if proposal.Approved {
-		t.Errorf("an unapproved proposal is reported as approved: %+v", proposal)
-	}
-	if proposal.Ref != "proposal-1" || proposal.Source != "planner:"+view.ID {
-		t.Errorf("proposal = %+v, want the record's own reference", proposal)
-	}
-	if proposal.SHA256 != "" {
-		t.Errorf("a proposal reports hash %q, want none", proposal.SHA256)
-	}
-	if strings.Contains(raw.Body.String(), `"content"`) {
-		t.Errorf("the briefing carries artifact content: %s", raw.Body.String())
-	}
+// TestAnotherAgentsSnapshotIsNotThisOnes: a snapshot answers only the thread
+// that took it.
+func TestAnotherAgentsSnapshotIsNotThisOnes(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+	other := env.addAgent(t, "a-other", true)
 
-	// A recorded question is unresolved until it is answered, and both carry
-	// the request they came from as their source.
-	env.backend.requestOnPrompt = true
-	env.backend.requestID = "req-ctx"
-	if w := env.prompt(view.ID, "turn-ctx", "do the thing"); w.Code != http.StatusAccepted {
-		t.Fatalf("prompt status = %d, want 202 (body %s)", w.Code, w.Body.String())
-	}
-	plannerWaitFor(t, "the request to be recorded as pending", func() bool {
-		current, err := env.svc.Get(view.ID)
-		if err != nil {
-			return false
-		}
-		for _, decision := range current.Requests {
-			if decision.RequestID == "req-ctx" && decision.State == plannerDecisionPending {
-				return true
-			}
-		}
-		return false
-	})
-	context = decodePlannerContext(t, env.do(http.MethodGet, "/api/planners/"+view.ID+"/context", ""))
-	if len(context.Unresolved) != 1 || context.Unresolved[0].Source != "request:req-ctx" {
-		t.Fatalf("unresolved = %+v, want req-ctx with its source", context.Unresolved)
-	}
-	if len(context.Decisions) != 0 || !plannerContextAbsent(context, "decisions") {
-		t.Errorf("a pending question is reported as a decision: %+v", context.Decisions)
-	}
+	reply := env.mustCapture(PlannerSnapshotRequest{Plan: "the plan"})
 
-	if w := env.do(http.MethodPost, "/api/planners/"+view.ID+"/requests/req-ctx", `{"response":{"allow":true}}`); w.Code != http.StatusOK {
-		t.Fatalf("answer status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	w := env.getSnapshot(other.ID, reply.ID)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404: the snapshot is the capture thread's (body %s)", w.Code, w.Body.String())
 	}
-	context = decodePlannerContext(t, env.do(http.MethodGet, "/api/planners/"+view.ID+"/context", ""))
-	if len(context.Decisions) != 1 || context.Decisions[0].Source != "request:req-ctx" || context.Decisions[0].State != plannerDecisionAnswered {
-		t.Fatalf("decisions = %+v, want the answered request with its source", context.Decisions)
+	if w := env.getSnapshot(env.agent.ID, reply.ID); w.Code != http.StatusOK {
+		t.Fatalf("the capture thread's own review = %d, want 200 (body %s)", w.Code, w.Body.String())
 	}
-	if len(context.Unresolved) != 0 || !plannerContextAbsent(context, "unresolved") {
-		t.Errorf("an answered request is still unresolved: %+v", context.Unresolved)
+}
+
+// TestAStoppedAgentCanBeFrozen: a thread that stopped is still a record with a
+// worktree, so its plan can be frozen after it is gone.
+func TestAStoppedAgentCanBeFrozen(t *testing.T) {
+	env := newPlanCaptureEnv(t)
+	if _, err := env.fleet.runtimeForAgent(env.agent.ID); err == nil {
+		t.Fatal("the fixture agent is running; a stopped agent has no live runtime")
 	}
-	plannerWaitFor(t, "the turn to finish", func() bool { return env.turnState(view.ID, "turn-ctx") == plannerTurnDone })
+	snapshotWriteFile(t, env.dir, "a.txt", "one\nTWO\n", 0o644)
 
-	t.Run("additional prompt context is bounded and never journaled raw", func(t *testing.T) {
-		env.backend.requestOnPrompt = false
-		long, err := json.Marshal(map[string]any{
-			"requestId": "turn-long",
-			"text":      "the prompt",
-			"context":   strings.Repeat("c", plannerSnapshotContextLimit+1),
-		})
-		if err != nil {
-			t.Fatalf("encode prompt body: %v", err)
-		}
-		w := env.do(http.MethodPost, "/api/planners/"+view.ID+"/prompt", string(long))
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("oversize context status = %d, want 400 (body %s)", w.Code, w.Body.String())
-		}
-
-		const extra = "context marker only in the prompt"
-		small, err := json.Marshal(map[string]any{"requestId": "turn-ctx2", "text": "the prompt", "context": extra})
-		if err != nil {
-			t.Fatalf("encode prompt body: %v", err)
-		}
-		w = env.do(http.MethodPost, "/api/planners/"+view.ID+"/prompt", string(small))
-		if w.Code != http.StatusAccepted {
-			t.Fatalf("prompt status = %d, want 202 (body %s)", w.Code, w.Body.String())
-		}
-		plannerWaitFor(t, "the turn with context to finish", func() bool { return env.turnState(view.ID, "turn-ctx2") == plannerTurnDone })
-
-		prompts := env.backend.promptTexts()
-		if len(prompts) == 0 {
-			t.Fatal("the backend saw no prompt")
-		}
-		if want := "the prompt\n\n" + extra; prompts[len(prompts)-1] != want {
-			t.Errorf("dispatched text = %q, want the context after the prompt", prompts[len(prompts)-1])
-		}
-
-		journalPath, err := env.svc.store.journalPath(view.ID)
-		if err != nil {
-			t.Fatalf("journal path: %v", err)
-		}
-		journal, err := os.ReadFile(journalPath)
-		if err != nil {
-			t.Fatalf("read journal: %v", err)
-		}
-		if strings.Contains(string(journal), extra) {
-			t.Errorf("the journal holds the raw context: %s", journal)
-		}
-		if !strings.Contains(string(journal), plannerTextHash(extra)) {
-			t.Errorf("the journal does not record the context's hash: %s", journal)
-		}
-		// The briefing itself never carries prompt text either.
-		if strings.Contains(raw.Body.String(), extra) {
-			t.Errorf("the briefing carries prompt text: %s", raw.Body.String())
-		}
-	})
+	reply := env.mustCapture(PlannerSnapshotRequest{Plan: "the plan", Paths: []string{"a.txt"}})
+	if len(reply.Files) != 1 || reply.Files[0].Path != "a.txt" {
+		t.Fatalf("captured %v, want a.txt", reply.Files)
+	}
+	if reply.BaseCommit != env.base {
+		t.Fatalf("base commit = %q, want the worktree's base %q", reply.BaseCommit, env.base)
+	}
+	if w := env.getSnapshot(env.agent.ID, reply.ID); w.Code != http.StatusOK {
+		t.Fatalf("review of a stopped agent's snapshot = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
 }

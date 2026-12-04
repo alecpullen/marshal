@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -56,8 +57,20 @@ func main() {
 	procenv.ScrubMallocDebugEnv()
 	if err := run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "marshal: %v\n", err)
-		os.Exit(1)
+		os.Exit(exitCode(err))
 	}
+}
+
+// exitCode is the status run()'s error ends the process with: 2 when the error
+// asks for it (a usage error, such as an unknown verb), 1 otherwise.
+func exitCode(err error) int {
+	var coded interface{ ExitCode() int }
+	if errors.As(err, &coded) {
+		if code := coded.ExitCode(); code > 0 {
+			return code
+		}
+	}
+	return 1
 }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -159,6 +172,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	if len(args) > 0 && args[0] == "snapshots" {
 		return snapshotsRunner(ctx, args[1:], stdin, stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "agents" {
+		return runAgents(args[1:], stdout)
 	}
 	if len(args) > 0 && args[0] == "daemon" {
 		return daemonRunner(ctx, args[1:], stdin, stdout, stderr)

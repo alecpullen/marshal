@@ -218,6 +218,11 @@ func runAttach(ctx context.Context, args []string, stdout, stderr io.Writer, emb
 		}
 	}
 
+	inst, args, err := instanceSelector("attach", args)
+	if err != nil {
+		return err
+	}
+
 	host := ""
 	rest := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
@@ -261,13 +266,16 @@ func runAttach(ctx context.Context, args []string, stdout, stderr io.Writer, emb
 		return fmt.Errorf("marshal attach: find home directory: %w", err)
 	}
 	if host == "" {
-		return attachAt(ctx, stdout, config.DaemonSocketPath(home), sessionID, notifyOption(localNotify(home, stderr)))
+		return attachAt(ctx, stdout, daemon.PathsForInstance(home, inst).Socket, sessionID, notifyOption(localNotifyFor(inst, home, stderr)))
+	}
+	if !inst.IsDefault() {
+		return fmt.Errorf("marshal attach: --instance selects this machine's daemon, and --host %s names a remote one; the remote daemon is named in its fleet.toml table (instance = \"NAME\")", host)
 	}
 
 	// Decision 9: a named host is a profile this machine's fleet.toml holds.
 	// A browser names its home daemon by the page's hostname, which is no
 	// profile anywhere, so it is refused here rather than guessed at.
-	file, err := fleetprofile.Load(fleetprofile.Path(home))
+	file, err := fleetprofile.Load(inst.FleetFile(home))
 	if err != nil {
 		return fmt.Errorf("marshal attach: %w", err)
 	}
@@ -275,11 +283,26 @@ func runAttach(ctx context.Context, args []string, stdout, stderr io.Writer, emb
 	if err != nil {
 		return fmt.Errorf("marshal attach: %w", err)
 	}
-	tunnel, err := hostTunnel(ctx, home, host, "marshal attach")
+	if err := daemonHostInstanceReachable(h); err != nil {
+		return fmt.Errorf("marshal attach: %w", err)
+	}
+	tunnel, err := hostTunnel(ctx, daemon.PathsForInstance(home, inst).Socket, host, "marshal attach")
 	if err != nil {
 		return err
 	}
 	return attachAt(ctx, stdout, tunnel.Socket, sessionID, hostOption(host), notifyOption(h.Notify))
+}
+
+// daemonHostInstanceReachable refuses a host whose table names a named daemon
+// on the far machine. The local daemon's tunnel reaches that machine's default
+// daemon, so attaching through it would open the wrong daemon's session; the
+// alias has to name the daemon the tunnel actually reaches until the tunnel
+// helper can carry an instance.
+func daemonHostInstanceReachable(h fleetprofile.Host) error {
+	if h.Instance == "" || h.Instance == "default" {
+		return nil
+	}
+	return fmt.Errorf("host %s reaches daemon instance %q on %s, and this machine's tunnel reaches that machine's default daemon; point the alias at the default daemon, or reach %q directly with `ssh %s marshal attach`", h.Name, h.Instance, h.SSH, h.Instance, h.SSH)
 }
 
 // attachAt runs the attach on the daemon at socket. An id the daemon there
@@ -329,6 +352,7 @@ func runFleet(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	}
 
 	host := ""
+	localInstance := ""
 	rest := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		switch {
@@ -358,13 +382,33 @@ func runFleet(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 				return fmt.Errorf("marshal fleet: --host requires a host name")
 			}
 		case len(rest) > 0 && rest[0] == "add" &&
-			(args[i] == "--marshal" || strings.HasPrefix(args[i], "--marshal=") || args[i] == "--no-notify"):
+			(args[i] == "--marshal" || strings.HasPrefix(args[i], "--marshal=") || args[i] == "--no-notify" ||
+				args[i] == "--instance" || strings.HasPrefix(args[i], "--instance=")):
 			// add is the one subcommand with flags of its own, and they follow
-			// the name, so they are handed to runFleetAdd rather than read here.
+			// the name, so they are handed to runFleetAdd rather than read
+			// here. After add, --instance names the daemon on the far machine;
+			// everywhere else it selects this machine's daemon.
 			rest = append(rest, args[i])
-			if args[i] == "--marshal" && i+1 < len(args) {
+			if (args[i] == "--marshal" || args[i] == "--instance") && i+1 < len(args) {
 				rest = append(rest, args[i+1])
 				i++
+			}
+		case args[i] == "--instance":
+			if i+1 >= len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "-") {
+				return fmt.Errorf("marshal fleet: --instance requires a name")
+			}
+			if localInstance != "" {
+				return fmt.Errorf("marshal fleet: --instance given more than once")
+			}
+			localInstance = args[i+1]
+			i++
+		case strings.HasPrefix(args[i], "--instance="):
+			if localInstance != "" {
+				return fmt.Errorf("marshal fleet: --instance given more than once")
+			}
+			localInstance = strings.TrimPrefix(args[i], "--instance=")
+			if localInstance == "" {
+				return fmt.Errorf("marshal fleet: --instance requires a name")
 			}
 		case strings.HasPrefix(args[i], "-"):
 			return fmt.Errorf("marshal fleet: unexpected flag %q", args[i])
@@ -372,11 +416,16 @@ func runFleet(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 			rest = append(rest, args[i])
 		}
 	}
+	inst, err := daemon.ParseInstance(localInstance)
+	if err != nil {
+		return fmt.Errorf("marshal fleet: %w", err)
+	}
 
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("marshal fleet: find home directory: %w", err)
 	}
+	localSocket := daemon.PathsForInstance(home, inst).Socket
 
 	// The subcommands name a host and act on its table; anything else is
 	// refused.
@@ -392,30 +441,36 @@ func runFleet(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 			if host != "" {
 				return fmt.Errorf("marshal fleet: --host cannot be combined with add: add writes the file")
 			}
-			return runFleetAdd(ctx, rest[1:], stderr, home)
+			return runFleetAdd(ctx, rest[1:], stderr, inst.FleetFile(home), localSocket)
 		case "remove":
 			if host != "" {
 				return fmt.Errorf("marshal fleet: --host cannot be combined with remove: remove names its host")
 			}
-			return runFleetRemove(ctx, rest[1:], stderr, home)
+			return runFleetRemove(ctx, rest[1:], stderr, inst.FleetFile(home), localSocket)
 		}
 		return fmt.Errorf("marshal fleet: unexpected argument %q", rest[0])
 	}
 
 	// Decision 9: the file is read once per invocation, and a file that cannot
 	// be loaded stops the fleet screen rather than being ignored.
-	file, err := fleetprofile.Load(fleetprofile.Path(home))
+	file, err := fleetprofile.Load(inst.FleetFile(home))
 	if err != nil {
 		return fmt.Errorf("marshal fleet: %w", err)
 	}
 	if host == "" {
-		return fleetRunner(ctx, stdout, config.DaemonSocketPath(home), notifyOption(file.Local.Notify))
+		return fleetRunner(ctx, stdout, localSocket, notifyOption(file.Local.Notify))
+	}
+	if !inst.IsDefault() {
+		return fmt.Errorf("marshal fleet: --instance selects this machine's daemon, and --host %s names a remote one; the remote daemon is named in its fleet.toml table (instance = \"NAME\")", host)
 	}
 	h, err := file.LookupHost(host)
 	if err != nil {
 		return fmt.Errorf("marshal fleet: %w", err)
 	}
-	tunnel, err := hostTunnel(ctx, home, host, "marshal fleet")
+	if err := daemonHostInstanceReachable(h); err != nil {
+		return fmt.Errorf("marshal fleet: %w", err)
+	}
+	tunnel, err := hostTunnel(ctx, localSocket, host, "marshal fleet")
 	if err != nil {
 		return err
 	}
@@ -424,9 +479,9 @@ func runFleet(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 
 // hostTunnel reads the local daemon's report of the host name (D7): the host
 // is reached through the tunnel that daemon keeps, so its socket is the one to
-// run command on.
-func hostTunnel(ctx context.Context, home, name, command string) (daemon.HostInfo, error) {
-	socket := config.DaemonSocketPath(home)
+// run command on. socket is the local daemon's — the default instance's, or
+// the one --instance selected.
+func hostTunnel(ctx context.Context, socket, name, command string) (daemon.HostInfo, error) {
 	infoCtx, cancel := context.WithTimeout(ctx, daemonStatusTimeout)
 	defer cancel()
 	info, err := daemonClientFor(socket).Info(infoCtx)
@@ -456,11 +511,10 @@ func hostTunnel(ctx context.Context, home, name, command string) (daemon.HostInf
 // name (present) or not list it, and returns silently either way: add and
 // remove have already written the file, and the tunnel helper catches up on
 // its own schedule.
-func waitForHost(ctx context.Context, home, name string, present bool) {
+func waitForHost(ctx context.Context, socket, name string, present bool) {
 	if fleetHostWait <= 0 {
 		return
 	}
-	socket := config.DaemonSocketPath(home)
 	deadline := time.Now().Add(fleetHostWait)
 	for {
 		infoCtx, cancel := context.WithTimeout(ctx, daemonStatusTimeout)
@@ -495,15 +549,17 @@ func waitForHost(ctx context.Context, home, name string, present bool) {
 // runFleetAdd is `marshal fleet add NAME DEST [--marshal PATH] [--no-notify]`
 // (D6, D8): it writes the host's table to the fleet file, which keeps its
 // comments, and waits for the local daemon's report to pick it up.
-func runFleetAdd(ctx context.Context, args []string, stderr io.Writer, home string) error {
+func runFleetAdd(ctx context.Context, args []string, stderr io.Writer, fleetFile, socket string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
 	var marshalPath string
+	instance := ""
 	notify := true
-	// A path may follow --marshal, so the flags are read by position and the
-	// rest are the name and the ssh destination.
+	// A path may follow --marshal and a name may follow --instance, so the
+	// flags are read by position and the rest are the name and the ssh
+	// destination.
 	positionals := make([]string, 0, 2)
 	for i := 0; i < len(args); i++ {
 		switch {
@@ -525,6 +581,23 @@ func runFleetAdd(ctx context.Context, args []string, stderr io.Writer, home stri
 			if marshalPath == "" || strings.HasPrefix(marshalPath, "-") {
 				return fmt.Errorf("marshal fleet add: --marshal requires a path")
 			}
+		case args[i] == "--instance":
+			if i+1 >= len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "-") {
+				return fmt.Errorf("marshal fleet add: --instance requires a name")
+			}
+			if instance != "" {
+				return fmt.Errorf("marshal fleet add: --instance given more than once")
+			}
+			instance = args[i+1]
+			i++
+		case strings.HasPrefix(args[i], "--instance="):
+			if instance != "" {
+				return fmt.Errorf("marshal fleet add: --instance given more than once")
+			}
+			instance = strings.TrimPrefix(args[i], "--instance=")
+			if instance == "" || strings.HasPrefix(instance, "-") {
+				return fmt.Errorf("marshal fleet add: --instance requires a name")
+			}
 		case args[i] == "--no-notify":
 			notify = false
 		case strings.HasPrefix(args[i], "-"):
@@ -543,11 +616,11 @@ func runFleetAdd(ctx context.Context, args []string, stderr io.Writer, home stri
 
 	// Notify is a bool that reads as on when the file omits it, so the absent
 	// flag writes nothing and --no-notify writes notify = false.
-	h := fleetprofile.Host{Name: name, SSH: dest, Marshal: marshalPath, Notify: notify}
-	if err := fleetprofile.AddHost(fleetprofile.Path(home), h); err != nil {
+	h := fleetprofile.Host{Name: name, SSH: dest, Marshal: marshalPath, Instance: instance, Notify: notify}
+	if err := fleetprofile.AddHost(fleetFile, h); err != nil {
 		return fmt.Errorf("marshal fleet add: %w", err)
 	}
-	waitForHost(ctx, home, name, true)
+	waitForHost(ctx, socket, name, true)
 	fmt.Fprintf(stderr, "Added %s. marshal fleet --host %s opens its fleet once its tunnel is live; marshal daemon status shows it.\n", name, name)
 	return nil
 }
@@ -555,7 +628,7 @@ func runFleetAdd(ctx context.Context, args []string, stderr io.Writer, home stri
 // runFleetRemove is `marshal fleet remove NAME`: it deletes the host's table
 // from the fleet file, keeping the file's comments, and waits for the local
 // daemon's report to drop it.
-func runFleetRemove(ctx context.Context, args []string, stderr io.Writer, home string) error {
+func runFleetRemove(ctx context.Context, args []string, stderr io.Writer, fleetFile, socket string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -569,20 +642,26 @@ func runFleetRemove(ctx context.Context, args []string, stderr io.Writer, home s
 	}
 	name := args[0]
 
-	if err := fleetprofile.RemoveHost(fleetprofile.Path(home), name); err != nil {
+	if err := fleetprofile.RemoveHost(fleetFile, name); err != nil {
 		return fmt.Errorf("marshal fleet remove: %w", err)
 	}
-	waitForHost(ctx, home, name, false)
+	waitForHost(ctx, socket, name, false)
 	fmt.Fprintf(stderr, "Removed %s.\n", name)
 	return nil
 }
 
-// localNotify is local.notify for plain marshal and marshal attach, printing
-// why on stderr when the file cannot be loaded (decision 9). A fleet file must
-// not stop the session screen, so a file that cannot be loaded keeps
-// notifications on.
+// localNotify is local.notify for plain marshal, printing why on stderr when
+// the file cannot be loaded (decision 9). A fleet file must not stop the
+// session screen, so a file that cannot be loaded keeps notifications on.
 func localNotify(home string, stderr io.Writer) bool {
-	file, err := fleetprofile.Load(fleetprofile.Path(home))
+	return localNotifyFor(daemon.DefaultInstance, home, stderr)
+}
+
+// localNotifyFor is localNotify for one instance, reading that instance's
+// fleet.toml: a named instance is told which hosts it reaches, and its
+// [local] notify setting is its own.
+func localNotifyFor(inst daemon.Instance, home string, stderr io.Writer) bool {
+	file, err := fleetprofile.Load(inst.FleetFile(home))
 	if err != nil {
 		fmt.Fprintf(stderr, "marshal: %v; notifications stay on\n", err)
 		return true

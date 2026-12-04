@@ -34,7 +34,12 @@ type Host struct {
 	Name    string
 	SSH     string // the destination, exactly as ssh takes it
 	Marshal string // the remote binary: absolute or "~/"-relative; "" is marshal on the remote PATH
-	Notify  bool
+	// Instance is the named daemon on that destination this host reaches, as
+	// `marshal daemon install --instance NAME` names it there. "" is that
+	// destination's default daemon. Two aliases may share one SSH
+	// destination only when they name different instances.
+	Instance string
+	Notify   bool
 }
 
 // Local is the file's [local] table.
@@ -67,6 +72,7 @@ type rawFile struct {
 type rawHost struct {
 	SSH      string  `toml:"ssh"`
 	Marshal  string  `toml:"marshal"`
+	Instance *string `toml:"instance"`
 	Notify   *bool   `toml:"notify"`
 	URL      *string `toml:"url"`
 	Relay    *string `toml:"relay"`
@@ -228,10 +234,118 @@ func buildHost(name string, raw rawHost) (Host, error) {
 	}
 
 	h := Host{Name: name, SSH: raw.SSH, Marshal: raw.Marshal, Notify: true}
+	if raw.Instance != nil {
+		if err := checkHostInstance(name, *raw.Instance); err != nil {
+			return Host{}, err
+		}
+		h.Instance = *raw.Instance
+	}
 	if raw.Notify != nil {
 		h.Notify = *raw.Notify
 	}
 	return h, nil
+}
+
+// hostInstanceRe is what a host's instance may hold: the same character set a
+// local --instance selector takes, so a name written on the laptop is the one
+// the remote `marshal daemon install --instance` accepted.
+var hostInstanceRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// checkHostInstance checks the instance a [hosts.<name>] table names. "" is
+// that destination's default daemon, and "default" names it explicitly, which
+// is what a second alias for one destination writes.
+func checkHostInstance(host, instance string) error {
+	if instance == "" || instance == "default" {
+		return nil
+	}
+	if len(instance) > 32 {
+		return fmt.Errorf("fleet.toml: hosts.%s.instance: %q is longer than 32 characters", host, instance)
+	}
+	if !hostInstanceRe.MatchString(instance) || instance == "." || instance == ".." || strings.HasSuffix(instance, ".") {
+		return fmt.Errorf("fleet.toml: hosts.%s.instance: %q may hold only letters, digits, '.', '_' and '-', and must start with a letter or digit", host, instance)
+	}
+	return nil
+}
+
+// instanceKey is the daemon a host names, with the unnamed default spelt out,
+// so two aliases can be compared for ambiguity.
+func (h Host) instanceKey() string {
+	if h.Instance == "" {
+		return "default"
+	}
+	return h.Instance
+}
+
+// HostsForDestination answers every alias that reaches ssh, in name order.
+func (f File) HostsForDestination(ssh string) []Host {
+	var hosts []Host
+	for _, name := range sortedNames(f.Hosts) {
+		if f.Hosts[name].SSH == ssh {
+			hosts = append(hosts, f.Hosts[name])
+		}
+	}
+	return hosts
+}
+
+// Resolve answers the one host a destination selects, rejecting an ambiguous
+// selection. Two aliases for one SSH destination reach two daemons on that
+// machine, and which one a probe means cannot be guessed: the caller names the
+// instance (or the alias) instead.
+func (f File) Resolve(ssh, instance string) (Host, error) {
+	candidates := f.HostsForDestination(ssh)
+	if len(candidates) == 0 {
+		names := sortedNames(f.Hosts)
+		if len(names) == 0 {
+			return Host{}, fmt.Errorf("fleet.toml at %s names no hosts; add one:\n\n[hosts.%s]\nssh = %q\n", f.Path, ssh, ssh)
+		}
+		return Host{}, fmt.Errorf("fleet.toml at %s has no host reaching %s; it names %s", f.Path, ssh, strings.Join(names, ", "))
+	}
+	want := instance
+	if want == "" {
+		if len(candidates) == 1 && candidates[0].Instance == "" {
+			return candidates[0], nil
+		}
+		return Host{}, f.ambiguous(ssh, candidates)
+	}
+	for _, h := range candidates {
+		if h.instanceKey() == want {
+			return h, nil
+		}
+	}
+	return Host{}, fmt.Errorf("fleet.toml at %s has no host reaching %s as daemon instance %q; it names %s", f.Path, ssh, want, describeHosts(candidates))
+}
+
+// ambiguous is the refusal for a destination two aliases reach and the caller
+// named no instance.
+func (f File) ambiguous(ssh string, candidates []Host) error {
+	return fmt.Errorf("fleet.toml at %s reaches %s more than once (%s); name the daemon: set instance = \"NAME\" on the table, or select the alias with --host NAME", f.Path, ssh, describeHosts(candidates))
+}
+
+// describeHosts names each alias and the daemon it reaches.
+func describeHosts(hosts []Host) string {
+	parts := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		parts = append(parts, fmt.Sprintf("%s (instance %s)", h.Name, h.instanceKey()))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// CheckAliasUnambiguous refuses a host that would make the file select the
+// same daemon twice over one SSH destination. The first alias for a
+// destination may leave instance unset; every later one must name a different
+// instance, as `marshal fleet add box2 you@box --instance staging` does.
+func (f File) CheckAliasUnambiguous(h Host) error {
+	for _, name := range sortedNames(f.Hosts) {
+		existing := f.Hosts[name]
+		if existing.SSH != h.SSH {
+			continue
+		}
+		if existing.instanceKey() != h.instanceKey() {
+			continue
+		}
+		return fmt.Errorf("fleet.toml already reaches %s as daemon instance %s (host %s); add --instance NAME to name the second daemon there", h.SSH, h.instanceKey(), existing.Name)
+	}
+	return nil
 }
 
 // LookupHost answers the named host, or an error naming the file and the

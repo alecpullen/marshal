@@ -15,7 +15,7 @@ func LaunchdPlist(u UnitSpec) []byte {
 	b.WriteString(`<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">` + "\n")
 	b.WriteString(`<plist version="1.0">` + "\n<dict>\n")
 
-	b.WriteString("\t<key>Label</key>\n\t<string>" + xmlEscape(Label) + "</string>\n")
+	b.WriteString("\t<key>Label</key>\n\t<string>" + xmlEscape(u.instance().Label()) + "</string>\n")
 
 	b.WriteString("\t<key>ProgramArguments</key>\n\t<array>\n")
 	for _, arg := range append([]string{u.Webbridge}, u.Args()...) {
@@ -48,7 +48,14 @@ func LaunchdPlist(u UnitSpec) []byte {
 func SystemdUnit(u UnitSpec) []byte {
 	var b strings.Builder
 	b.WriteString("[Unit]\n")
-	b.WriteString("Description=Marshal daemon\n")
+	description := "Marshal daemon"
+	if !u.instance().IsDefault() {
+		// A named instance's unit and the default's are both installed as
+		// plain files, so the description is what tells an operator which
+		// one this is in `systemctl --user list-units`.
+		description += " (" + u.instance().String() + ")"
+	}
+	b.WriteString("Description=" + description + "\n")
 
 	b.WriteString("\n[Service]\n")
 	argv := append([]string{u.Webbridge}, u.Args()...)

@@ -63,6 +63,38 @@ Widget _card(
 );
 
 void main() {
+  testWidgets('on a narrow layout the owning host is drawn above the actions', (
+    tester,
+  ) async {
+    // 390 pixels is the width F13 measured: the card's source line is gone by
+    // then, and the owner is the fact an answer must not lose.
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      _card(_ask(), onAnswer: (ask, action, {reply, answers}) {}),
+    );
+
+    final host = find.text('On local');
+    expect(host, findsOneWidget);
+    // It sits above the approval's actions, not below them.
+    expect(
+      tester.getTopLeft(host).dy,
+      lessThan(tester.getTopLeft(find.text('Approve once')).dy),
+    );
+  });
+
+  testWidgets('a wide layout keeps the host in the card, not above it', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_card(_ask()));
+
+    expect(find.text('On local'), findsNothing);
+  });
+
   testWidgets('Reply opens a field and posts its words', (tester) async {
     String? postedReply;
     model.AskAction? withAction;

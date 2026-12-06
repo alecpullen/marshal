@@ -4,6 +4,8 @@
 
 import 'package:flutter/foundation.dart';
 
+import '../client/bridge_client.dart';
+import '../client/contract.g.dart';
 import 'stack_store.dart';
 
 /// One end of a selection: a row's node, and a character offset into that
@@ -189,6 +191,109 @@ class TranscriptSelection extends ChangeNotifier {
   static bool _isSpace(String ch) => ch == ' ' || ch == '\n' || ch == '\t';
 }
 
+/// One place the operator was working, as the daemon keeps it (contract
+/// `OperatorDestination`, remote Studio plan 3 task 2).
+///
+/// It names a place — the host, the kind of work and the id — and the project
+/// and title a row can draw. It never carries the work itself: opening it
+/// re-reads the thread, so a stale destination opens stale work rather than a
+/// stale copy of it.
+@immutable
+class SharedPlace {
+  const SharedPlace({
+    required this.host,
+    required this.kind,
+    required this.id,
+    this.project = '',
+    this.title = '',
+    this.at,
+  });
+
+  final String host;
+
+  /// What kind of work: `session`, `planner` or `agent` (the contract's own
+  /// names for what a composer draft belongs to).
+  final String kind;
+
+  /// The thread's id.
+  final String id;
+
+  /// The project it belongs to, as the daemon named it.
+  final String project;
+
+  /// What the thread is called, when the daemon reported a title.
+  final String title;
+
+  /// When the operator was last here, which orders a Continue offer.
+  final DateTime? at;
+
+  @override
+  String toString() => 'SharedPlace($host/$kind/$id)';
+}
+
+/// The routes the daemon keeps the operator's recent places through.
+///
+/// They are functions rather than a client, so `model/` holds no socket and a
+/// test keeps its daemon in a list (model/README.md).
+class SharedPlaces {
+  const SharedPlaces({required this.read, required this.remember});
+
+  /// The places the daemon remembers for this operator, newest first.
+  final Future<List<SharedPlace>> Function() read;
+
+  /// Records [place] as where the operator just was.
+  final Future<void> Function(SharedPlace place) remember;
+
+  /// The routes over the hosts' operator state (remote Studio plan 3 task 2).
+  ///
+  /// A destination belongs to the daemon that served the thread, so
+  /// [clientFor] is asked for that host's own client rather than one being
+  /// shared: the same thread id on two daemons is different work. [home] names
+  /// the daemon this Studio opens on, which is the one whose recent places a
+  /// cold start offers.
+  factory SharedPlaces.forHosts(
+    BridgeClient Function(String host) clientFor, {
+    required String Function() home,
+  }) {
+    var sequence = 0;
+    String nextRequestID() =>
+        'dest-${DateTime.now().microsecondsSinceEpoch.toRadixString(16)}-${sequence++}';
+
+    return SharedPlaces(
+      read: () async {
+        final daemon = home();
+        if (daemon.isEmpty) return const [];
+        final state = await clientFor(daemon).operatorState(daemon);
+        return [
+          for (final place in state.destinations)
+            SharedPlace(
+              host: place.daemon,
+              kind: place.kind,
+              id: place.id,
+              project: place.project,
+              title: place.title,
+              at: DateTime.tryParse(place.at),
+            ),
+        ];
+      },
+      remember: (place) async {
+        final daemon = place.host.isEmpty ? home() : place.host;
+        if (daemon.isEmpty) return;
+        await clientFor(daemon).rememberOperatorDestination(
+          OperatorDestinationSaveRequest(
+            daemon: daemon,
+            kind: place.kind,
+            id: place.id,
+            project: place.project,
+            title: place.title,
+          ),
+          requestID: nextRequestID(),
+        );
+      },
+    );
+  }
+}
+
 /// What the Studio remembers about where a person was working: the project
 /// they selected last, and the last thread they read in each project on each
 /// host (agent-first Studio, task 2).
@@ -208,8 +313,15 @@ class ProjectMemory {
   ProjectMemory({
     String? Function(String key)? read,
     void Function(String key, String value)? save,
+    SharedPlaces? shared,
   }) : _read = read,
-       _save = save;
+       _save = save,
+       _shared = shared;
+
+  /// The daemon's own record of where the operator was working, when this
+  /// Studio has one. Its presence is what makes a destination follow the person
+  /// to a device that has never opened this project (remote Studio F04).
+  final SharedPlaces? _shared;
 
   /// The preference key the project selected last is kept under: its host and
   /// its root, each percent-encoded so one cannot be read as the other.
@@ -266,4 +378,105 @@ class ProjectMemory {
   /// host lists it any more, so it is not what selecting the project resumes.
   void forgetThread(String host, String project) =>
       _save?.call(threadKey(host, project), '');
+
+  // ---------------------------------------------------------------------
+  // The daemon's record of where the operator was working (remote Studio plan 3
+  // task 2).
+  //
+  // The device's own memory above is what a reload uses, and it is exactly
+  // right on the machine that chose it. This is the copy that follows the
+  // person: a phone that has never opened this Studio can still be told the
+  // laptop was last in a particular thread. The two are not merged blindly —
+  // a device's local last place is imported only when the daemon holds nothing,
+  // because a stale local value must never replace a newer shared one.
+
+  /// The place a fresh device offers as Continue: the daemon's most recent
+  /// destination, or null when it remembers none.
+  ///
+  /// It survives the tab that wrote it. A destination is a place, so this is
+  /// offered whether or not the window that recorded it is still open — an
+  /// operator who closed the laptop's tab on a train can still resume the same
+  /// thread from a phone.
+  Future<SharedPlace?> continueTo() async {
+    final shared = _shared;
+    if (shared == null) return null;
+    final List<SharedPlace> places;
+    try {
+      places = await shared.read();
+    } catch (_) {
+      // A daemon that cannot answer remembers nothing this device may claim.
+      return null;
+    }
+    if (places.isEmpty) return null;
+    // Newest first is the read's own order; a place with no time at all sorts
+    // last so the newest timestamped one is still what Continue offers.
+    final ordered = [...places];
+    ordered.sort((a, b) {
+      final at = a.at;
+      final bt = b.at;
+      if (at == null && bt == null) return 0;
+      if (at == null) return 1;
+      if (bt == null) return -1;
+      return bt.compareTo(at);
+    });
+    return ordered.first;
+  }
+
+  /// Imports this device's last place into the daemon's record, but only when
+  /// the daemon holds none: a stale local value never replaces a shared one.
+  ///
+  /// It answers whether anything was written, which is what a caller reports
+  /// when it is told the shared record already existed.
+  Future<bool> importLastPlace() async {
+    final shared = _shared;
+    if (shared == null) return false;
+    final last = lastProject;
+    if (last == null) return false;
+    final thread = threadFor(last.host, last.project);
+    try {
+      final existing = await shared.read();
+      if (existing.isNotEmpty) return false;
+      await shared.remember(
+        SharedPlace(
+          host: last.host,
+          kind: 'session',
+          id: thread ?? '',
+          project: last.project,
+        ),
+      );
+      return true;
+    } catch (_) {
+      // Nothing is lost: the local memory above still opens the same place on
+      // this device, and the next successful read imports it.
+      return false;
+    }
+  }
+
+  /// Records where the operator just was, for the daemon's own memory.
+  ///
+  /// A failure is not retried here: the device's local memory already answered
+  /// the reload, and a destination is a convenience rather than work.
+  Future<void> rememberDestination({
+    required String host,
+    required String project,
+    required String thread,
+    String kind = 'session',
+    String title = '',
+  }) async {
+    final shared = _shared;
+    if (shared == null) return;
+    try {
+      await shared.remember(
+        SharedPlace(
+          host: host,
+          kind: kind,
+          id: thread,
+          project: project,
+          title: title,
+        ),
+      );
+    } catch (_) {
+      // The local memory stands; nothing the operator can see changes.
+    }
+  }
 }

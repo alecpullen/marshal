@@ -128,6 +128,38 @@ func (m *SettingsManager) TrustDecide(ctx context.Context, params json.RawMessag
 	return struct{}{}, nil
 }
 
+// ProjectTrust handles trust/status: the session project's effective trust,
+// the revision a review is of, and the files it covers.
+//
+// The answer is the session's own project, built from its runtime's working
+// directory and configured data directory. The params name a session and
+// nothing else, so a caller cannot ask about a checkout it is not attached to.
+func (m *SettingsManager) ProjectTrust(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.HostCallParams
+	if err := decodeParams(params, &p, acpwire.MethodTrustStatus); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	host, err := m.host(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	return host.ProjectTrust(ctx)
+}
+
+// TrustAccept handles trust/accept: an owner client's permanent trust or
+// decline for the session's project, bound to the revision it reviewed.
+func (m *SettingsManager) TrustAccept(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.TrustAcceptParams
+	if err := decodeParams(params, &p, acpwire.MethodTrustAccept); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	host, err := m.host(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	return host.AcceptProjectTrust(ctx, p.Fingerprint, p.Decision)
+}
+
 // ProbeProvider handles config/probe_provider for a marshal client: it asks
 // the endpoint pc names for its model list. p.Provider may carry a literal key
 // (P3 R8), so nothing here logs the params or quotes them in an error.
@@ -906,6 +938,18 @@ func registerSettings(srv *Server, settings *SettingsManager, others map[string]
 		marshalOr(srv.marshalClient, settings.TrustPrompt, trustPromptForOthers))
 	srv.Handle(acpwire.MethodTrustDecide,
 		settingsFailureOf(marshalOr(srv.marshalClient, settings.TrustDecide, trustDecideForOthers)))
+	// A registered project's effective trust and its owner action. Both are
+	// session-scoped: the params name a session and nothing else, so the call
+	// acts on that session's own project and no arbitrary path. trust/accept
+	// writes the host's trust store, so it is the owner action rather than a
+	// general host read.
+	//
+	// The container allowlist refuses both: trust/* is off
+	// contract.ContainerViewerMethods, so a containerized viewer can neither
+	// read nor settle trust, and the browser's own owner gate is the bridge's
+	// authenticated route. Nothing here reaches a model tool.
+	srv.Handle(acpwire.MethodTrustStatus, settingsFailureOf(settings.ProjectTrust))
+	srv.Handle(acpwire.MethodTrustAccept, settingsFailureOf(settings.TrustAccept))
 	srv.Handle(acpwire.MethodSessionConfig, settings.SessionConfig)
 	srv.Handle(acpwire.MethodApplyConfig, settingsFailureOf(settings.ApplyConfig))
 	srv.Handle(acpwire.MethodReloadConfig, settings.ReloadConfig)

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"marshal/internal/app/config"
 	"marshal/internal/app/tui/mcpauth"
 	"marshal/internal/daemon"
 )
@@ -67,6 +66,10 @@ var studioOpenURL = mcpauth.OpenBrowser
 //
 // Usage: marshal studio [--print]
 func runStudio(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	inst, args, err := instanceSelector("studio", args)
+	if err != nil {
+		return err
+	}
 	fs := flag.NewFlagSet("studio", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	printOnly := fs.Bool("print", false, "print the web Studio's address instead of opening it")
@@ -75,6 +78,11 @@ func runStudio(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	}
 	if rest := fs.Args(); len(rest) != 0 {
 		return fmt.Errorf("marshal studio: unexpected argument %q", rest[0])
+	}
+
+	home, err := daemonHome()
+	if err != nil {
+		return err
 	}
 
 	// The app is tried only when the command will not be printing an
@@ -93,11 +101,9 @@ func runStudio(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		}
 	}
 
-	home, err := daemonHome()
-	if err != nil {
-		return err
-	}
-	cfg, err := config.Load(config.LoadOptions{HomeDir: home, SkipProjectConfig: true})
+	// The web Studio's address is the instance's: a named instance publishes
+	// its page where its own config says, and its listener is its own socket.
+	cfg, err := daemonLoadConfig(inst, home)
 	if err != nil {
 		return fmt.Errorf("marshal studio: read the user config: %w", err)
 	}
@@ -106,7 +112,7 @@ func runStudio(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		return errors.New("marshal studio: neither the Marshal app nor a web Studio is set up: install the app, or set daemon.web_listen and daemon.web_url and run marshal daemon install (docs/one-daemon/design.md D10, D14)")
 	}
 
-	if line := studioListenerWarning(ctx, home); line != "" {
+	if line := studioListenerWarning(ctx, daemon.PathsForInstance(home, inst).Socket); line != "" {
 		fmt.Fprintln(stderr, line)
 	}
 

@@ -112,6 +112,19 @@ type Deps struct {
 	// takes effect through the app's restart, which DecideTrust asks for
 	// (embedded mode).
 	ApplyTrust func(ctx context.Context, decision trust.Decision) error
+	// ProjectTrust reports the session's project trust from the engine: the
+	// effective decision, the revision a review is of, and the files it covers
+	// (plan 6 task 1). It is built from the runtime's own working directory and
+	// configured data directory, so no caller can point it at a checkout the
+	// session is not attached to. Nil means the session serves no project
+	// trust, and ProjectTrust answers errNoProjectTrust.
+	ProjectTrust func(ctx context.Context) (acpwire.TrustStatus, error)
+	// AcceptProjectTrust records a permanent trust bound to reviewed, or a
+	// decline, and applies a permanent trust to the running session in place
+	// through the same reload path ApplyTrust uses. A reviewed revision that
+	// no longer matches comes back with Changed and no error. Nil means the
+	// session serves no project trust.
+	AcceptProjectTrust func(ctx context.Context, reviewed string, decision trust.Decision) (acpwire.TrustAcceptResult, error)
 	// Tools reads the runtime's current tool names; false while the runtime
 	// has no runner or no registry. Nil means the session has no tools.
 	Tools func() ([]string, bool)

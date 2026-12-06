@@ -1,10 +1,21 @@
 package bridge
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
+	"time"
 
 	"marshal/web/bridge/contract"
+	checkspkg "marshal/web/bridge/contract/checks"
 )
 
 // DaemonInfo is contract.DaemonInfo; see that declaration.
@@ -25,6 +36,16 @@ type DaemonRestartRequest = contract.DaemonRestartRequest
 // DaemonRestartProgress is contract.DaemonRestartProgress; see that declaration.
 type DaemonRestartProgress = contract.DaemonRestartProgress
 
+// instanceIDSubpath is where a daemon keeps its instance identity, under its
+// private state directory.
+const instanceIDSubpath = "instance-id"
+
+// instanceIDBytes is the entropy in an instance ID: 128 bits, hex encoded, so
+// one instance's ID cannot be guessed from another's. It is the same width as
+// a project ID, and opaque for the same reason: it names an owner, it does not
+// describe one.
+const instanceIDBytes = 16
+
 // SetDaemonInfo makes GET /api/daemon answer info; without it the route
 // answers 404 (decision 8).
 func (s *Server) SetDaemonInfo(info DaemonInfo) {
@@ -34,6 +55,147 @@ func (s *Server) SetDaemonInfo(info DaemonInfo) {
 // SetRefreshHelper makes GET /api/daemon report h.
 func (s *Server) SetRefreshHelper(h *Helper) {
 	s.refresh = h
+}
+
+// instanceIdentity is this daemon's stable instance identity: minted once in
+// its private state directory and read back on every later start. A relabeled
+// host alias, a new public URL and a moved socket all keep pointing at the
+// same daemon, because none of them is part of it; a replacement daemon at the
+// same alias is a different identity.
+//
+// It is empty for a bridge with no private state to keep it in, and for one
+// that could not mint it. Both are reported as "no identity to name" rather
+// than as an identity, so a caller never binds to something this daemon cannot
+// keep.
+func (s *Server) instanceIdentity() string {
+	s.instanceOnce.Do(func() {
+		if s.instanceID != "" {
+			return
+		}
+		dir := ""
+		if s.fleet != nil {
+			dir = s.fleet.stateDir
+		}
+		s.instanceID, s.instanceErr = loadOrCreateInstanceID(dir)
+		if s.instanceErr != nil {
+			// A daemon that cannot name itself still serves everything it
+			// served before: it omits the identity and advertises no
+			// capability that depends on one, so no caller binds to something
+			// this daemon cannot keep.
+			slog.Default().Error("webbridge: instance identity unavailable", "err", s.instanceErr)
+		}
+	})
+	return s.instanceID
+}
+
+// capabilities are the additive operations this daemon serves right now. A
+// client uses one only where it is listed, so an absent capability means the
+// behaviour that predates it.
+//
+// A daemon that cannot name itself cannot resolve a work reference either: a
+// reference names an instance, and "local" is an instance too. Such a daemon
+// therefore advertises neither, and every caller keeps its scoped local
+// operations.
+//
+// Recording ordinary sends under their request IDs (receipts.go) is listed
+// only where the receipts are durable, because that is the promise the
+// capability makes: a caller relies on it to hide a safe retry, and a bridge
+// that kept receipts in memory alone could not answer for one after a restart.
+func (s *Server) capabilities() []string {
+	caps := []string{}
+	if s.receipts.durable() {
+		caps = append(caps, contract.CapabilitySendReceipts)
+	}
+	if s.fleet != nil {
+		// The operator's explicit pause and resume over a retained record
+		// (recovery.go's lifecycleConflict and http.go's two routes). It is a
+		// property of this daemon, not of its instance identity, so it is
+		// listed before the identity check below: a client shows the control
+		// only where the routes exist, rather than offering a button that
+		// would answer 404.
+		caps = append(caps, contract.CapabilityRecoveryControl)
+	}
+	if s.instanceIdentity() == "" {
+		return caps
+	}
+	return append(caps, contract.CapabilityInstanceIdentity, contract.CapabilityWorkRefs)
+}
+
+// loadOrCreateInstanceID loads the instance ID at dir/instance-id, minting it
+// on first use. The create is atomic: the fresh ID is written to a private
+// temporary file and linked into place, and link fails if another process got
+// there first. Two daemons starting at once therefore agree on one identity
+// instead of overwriting each other's, and a reader never sees a half-written
+// ID.
+func loadOrCreateInstanceID(dir string) (string, error) {
+	if dir == "" {
+		return "", nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("bridge: instance state directory: %w", err)
+	}
+	path := filepath.Join(dir, instanceIDSubpath)
+	id, err := readInstanceID(path)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+
+	fresh, err := newInstanceID()
+	if err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(dir, ".instance-id-")
+	if err != nil {
+		return "", fmt.Errorf("bridge: instance identity: %w", err)
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.WriteString(fresh + "\n"); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("bridge: instance identity: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("bridge: instance identity: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", fmt.Errorf("bridge: instance identity: %w", err)
+	}
+	if err := os.Link(tmp.Name(), path); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			// Another process minted it first; its ID is the daemon's.
+			return readInstanceID(path)
+		}
+		return "", fmt.Errorf("bridge: instance identity: %w", err)
+	}
+	return fresh, nil
+}
+
+// readInstanceID reads the instance ID at path. A missing file is
+// fs.ErrNotExist; an empty or malformed one is a fault, not a missing
+// identity, because minting a second ID over it would silently orphan
+// everything the first one named.
+func readInstanceID(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(data))
+	if len(id) != 2*instanceIDBytes {
+		return "", fmt.Errorf("bridge: %s does not hold an instance id", path)
+	}
+	return id, nil
+}
+
+// newInstanceID mints a fresh instance ID.
+func newInstanceID() (string, error) {
+	var b [instanceIDBytes]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("bridge: generate instance id: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
 }
 
 // daemon answers what this daemon is. The info is copied and its projects
@@ -47,12 +209,25 @@ func (s *Server) daemon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := *s.daemonInfo
+	// The instance identity and the capabilities that follow from it are the
+	// server's own, read from its private state: a caller cannot set them by
+	// describing this daemon, and a daemon that cannot keep one says so by
+	// omitting it.
+	if id := s.instanceIdentity(); id != "" {
+		out.InstanceID = id
+		out.Capabilities = s.capabilities()
+	}
 	out.Projects = s.projectRoots()
 	out.Pinned = s.pinnedRoots()
 	out.Children = s.projectChildren()
 	out.Restart = nil
 	if s.fleet != nil {
 		out.Restart = s.fleet.ownRestart()
+		// The fleet's start-up recovery: the capacity agents are admitted
+		// with, and how much retained work stands in each state. Absent when
+		// the fleet holds none, so a daemon that never restarted with work
+		// retained does not grow the field (F02).
+		out.Recovery = s.fleet.RecoverySummary()
 	}
 	out.Refresh = nil
 	if s.refresh != nil {
@@ -71,7 +246,87 @@ func (s *Server) daemon(w http.ResponseWriter, r *http.Request) {
 	if addr := s.previewAddr.Load(); addr != nil {
 		out.PreviewAddr = *addr
 	}
+	// The server setup report (plan 6 task 2): the checks this daemon can
+	// answer about itself, each sanitized and each with the operator's next
+	// step. The two it cannot answer — the installed service's boot policy,
+	// and the credential store the CLI's own account can open — are reported
+	// as unobservable here rather than asserted, and name the command that
+	// can.
+	out.Checks = s.setupChecks()
+	if len(out.Checks) > 0 && out.InstanceID != "" {
+		out.Capabilities = append(out.Capabilities, contract.CapabilityServerChecks)
+	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// setupChecks is this daemon's server setup report: the checks it can answer
+// from its own state, in runbook order.
+//
+// It answers six of the eight. The service's identity and boot policy belong to
+// the service manager, and a subscription's credential store belongs to the
+// account a terminal runs as: neither is this process's to read, so both are
+// reported as unobservable with the command that does read them, rather than
+// guessed at. Everything here is sanitized — no host, path, tunnel or store
+// entry carries a credential.
+func (s *Server) setupChecks() []contract.DaemonCheck {
+	checks := []contract.DaemonCheck{
+		checkspkg.Unobservable(checkspkg.CheckIDService,
+			"the installed service's identity and boot policy are the service manager's, not this daemon's",
+			"run `marshal daemon check` on the host as the account that runs the daemon: it reports the unit, Linux's linger bit, and the macOS LaunchAgent's GUI-login dependency"),
+	}
+
+	listen, webErr := "", ""
+	if s.daemonInfo != nil {
+		listen, webErr = s.daemonInfo.WebListen, s.daemonInfo.WebError
+	}
+	checks = append(checks, checkspkg.Listener(listen, webErr, nil))
+
+	// The origin answer is the daemon's own rule, so it is exact: the listener
+	// answers the published host when that host is the one it allows.
+	origin := checkspkg.OriginProbe{}
+	if host, ok := publicHostName(s.publicURLBase); ok {
+		origin.Host = host
+		if !s.allowedHost(host) {
+			origin.Refusal = "this daemon does not answer to host " + host
+		}
+	}
+	checks = append(checks, checkspkg.Origin(s.publicURLBase, listen, origin))
+	checks = append(checks, checkspkg.ProxyLogin(s.publicURLBase))
+	checks = append(checks, checkspkg.Stream(s.streamHeartbeat(), nil))
+
+	previewAddr := ""
+	if addr := s.previewAddr.Load(); addr != nil {
+		previewAddr = *addr
+	}
+	_, templated, tErr := parsePreviewTemplate(s.previewURL)
+	if tErr != nil {
+		templated = false
+	}
+	checks = append(checks, checkspkg.Preview(previewAddr, s.previewURL, s.publicURLBase, templated))
+
+	hosts := s.reportedHosts()
+	for i := range hosts {
+		hosts[i].Problem = hostProblem(hosts[i])
+	}
+	checks = append(checks, checkspkg.SSH(hosts))
+
+	checks = append(checks, checkspkg.Unobservable(checkspkg.CheckIDProvider,
+		"provider readiness is the host's: which providers are configured, and whether the daemon's account can open a credential store, are read from that account's config and keyring",
+		"run `marshal daemon check` on the host as the account that runs the daemon: it reports each provider's endpoint, whether a key or token is present, and an unreachable keyring"))
+	return checks
+}
+
+// streamHeartbeat is the interval this daemon's event streams send their
+// keepalive comment on, so a check can name the proxy idle timeout it needs.
+func (s *Server) streamHeartbeat() time.Duration {
+	log := s.log
+	if log == nil && s.fleet != nil {
+		log = s.fleet.FleetLog()
+	}
+	if log != nil && log.HeartbeatInterval > 0 {
+		return log.HeartbeatInterval
+	}
+	return checkspkg.StreamHeartbeat
 }
 
 // projectRoots is the workspace's projects, sorted and never nil so the

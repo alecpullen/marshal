@@ -1,0 +1,365 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/main.dart'
+    show readMarshalTargets, studioHostsModel, studioMarshalModel, studioMemory;
+import 'package:marshal_app/src/client/contract.g.dart' as contract;
+import 'package:marshal_app/src/client/bridge_client.dart';
+import 'package:marshal_app/src/client/host.dart'
+    show HostKind, HostRegistry, HostSpec;
+import 'package:marshal_app/src/client/transport.dart';
+import 'package:marshal_app/src/model/fleet_store.dart';
+import 'package:marshal_app/src/model/inbox_model.dart';
+import 'package:marshal_app/src/model/new_work_model.dart';
+import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/selection.dart' show ProjectMemory;
+import 'package:marshal_app/src/model/stack_store.dart';
+import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
+import 'package:marshal_app/src/ui/shell/shell.dart';
+import 'package:marshal_app/src/ui/thread/thread_screen.dart';
+
+import '../model/support.dart';
+import '../support/fake_bridge.dart';
+
+/// A transport that answers nothing: the settings proof asks which reader the
+/// composition root wired, not what a daemon says through it.
+class _DeadTransport implements Transport {
+  @override
+  Future<Response> send(Request request) async =>
+      throw StateError('the wiring proof sends nothing');
+
+  @override
+  Stream<String> lines(Request request) =>
+      throw StateError('the wiring proof opens no stream');
+}
+
+/// The composition root's four wirings (remote Studio plans 2.2, 3.2 and 4.4):
+/// each plan shipped a tested model with no production call site, so these
+/// tests drive the real screens through the factories `main.dart` builds them
+/// with — not through a model a test wired for itself.
+void main() {
+  final now = DateTime.utc(2026, 11, 17, 4);
+
+  /// Lets the real round trips run: a pump advances the widget-side futures,
+  /// and the delay gives the in-process bridges their time.
+  Future<void> settle(WidgetTester tester) async {
+    for (var i = 0; i < 8; i++) {
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 30)),
+      );
+    }
+    await tester.pump();
+  }
+
+  /// One host as the fixture serves it, with the sessions its index lists.
+  Future<ModelFixture> fixtureWithSession(
+    WidgetTester tester, {
+    String root = '/home/u/marshal',
+  }) async {
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project(root)],
+          agents: [agent(id: 'a-1', project: root)],
+        ),
+      ]),
+    ))!;
+    fixture.serve(
+      'local',
+      '/api/sessions/all',
+      contract.SessionIndex(
+        projects: [
+          contract.ProjectSessions(
+            root: root,
+            sessions: const [
+              contract.SessionRow(
+                sessionID: 'sess_1',
+                title: 'Fix the login bug',
+                updatedAt: 1763300000000,
+                messageCount: 3,
+                open: true,
+                viewers: 0,
+                busy: false,
+              ),
+            ],
+          ),
+        ],
+      ).toJson(),
+    );
+    await tester.runAsync(() => fixture.refresh());
+    return fixture;
+  }
+
+  /// The daemon's record of where the operator was last: a session in this
+  /// project, kept for a device that has never opened it.
+  Map<String, Object?> operatorState({String root = '/home/u/marshal'}) => {
+    'daemon': 'local',
+    'drafts': const [],
+    'dismissals': const [],
+    'destinations': [
+      {
+        'daemon': 'local',
+        'kind': 'session',
+        'id': 'sess_1',
+        'project': root,
+        'title': 'Fix the login bug',
+        'at': '2026-11-17T03:00:00.000Z',
+      },
+    ],
+  };
+
+  /// The Studio over one host, with the memory and composer `main.dart` builds.
+  Widget studio(
+    ModelFixture fixture, {
+    required ProjectMemory memory,
+    Place place = const Place.conversation(),
+  }) {
+    final inbox = InboxModel(fixture.store, client: fixture.clientFor);
+    addTearDown(inbox.dispose);
+    return EmberApp(
+      brightness: Brightness.light,
+      home: Studio(
+        store: fixture.store,
+        inbox: inbox,
+        memory: memory,
+        initialPlace: place,
+        newWorkFor: (host, root) => NewWorkModel.forProject(
+          project(root),
+          fixture.clientFor(host),
+          host: host,
+        ),
+        threadStore: (thread) => StackStore.seeded(
+          contract.StackSnapshot(
+            sessionID: thread.id,
+            rev: 0,
+            roots: const [],
+            nodes: const [],
+          ),
+        ),
+      ),
+    );
+  }
+
+  test('Settings \u203a Hosts is given the daemon\u2019s host document by the '
+      'composition root', () {
+    // The panel used to render only the fleet's rows, because nothing passed
+    // the daemon's own host document to the model. The document is what says
+    // why a host is not carrying traffic, since when it was enrolled, and what
+    // preview links this device can open (plan 2, task 2). What the panel draws
+    // from it is held by test/ui/settings_hosts_test.dart; this is the reader.
+    final registry = HostRegistry(discovery: () async => const <HostSpec>[]);
+    addTearDown(registry.dispose);
+    final store = FleetStore(registry);
+    addTearDown(store.dispose);
+    final client = BridgeClient(_DeadTransport());
+
+    final model = studioHostsModel(
+      store: store,
+      registry: registry,
+      client: client,
+    );
+    expect(
+      model.hosts,
+      isNotNull,
+      reason: 'the composition root passes the daemon\u2019s host document',
+    );
+    expect(
+      model.hosts,
+      equals(client.hosts),
+      reason: 'and it is the daemon\u2019s own read, not another',
+    );
+  });
+
+  testWidgets('a fresh device is offered Continue, and lands on the shared '
+      'place', (tester) async {
+    // Nothing on this device remembers a project: the shell used to open the
+    // one project it found. Now the daemon's own record is offered first, and
+    // taking it opens the thread the person was reading (plan 3, task 2).
+    final fixture = await fixtureWithSession(tester);
+    fixture.serve('local', '/api/operator/state', operatorState());
+
+    final memory = studioMemory(hosts: fixture.registry, store: fixture.store);
+
+    await tester.pumpWidget(studio(fixture, memory: memory));
+    await settle(tester);
+
+    expect(
+      find.textContaining('Continue: Fix the login bug'),
+      findsOneWidget,
+      reason: 'the daemon’s destination is offered on a fresh device',
+    );
+
+    await tester.tap(find.textContaining('Continue: Fix the login bug'));
+    await settle(tester);
+
+    expect(
+      find.byType(ThreadScreen),
+      findsOneWidget,
+      reason: 'Continue opens the thread the daemon remembered',
+    );
+    expect(find.text('Fix the login bug'), findsWidgets);
+  });
+
+  testWidgets('a daemon that answers nothing leaves the entry as it was', (
+    tester,
+  ) async {
+    // Degrading quietly: no operator route and no recorded place. The entry is
+    // what it was before the record existed, so an older daemon loses nothing.
+    final fixture = await fixtureWithSession(tester);
+    fixture.serve('local', '/api/operator/state', const {
+      'daemon': 'local',
+      'drafts': [],
+      'dismissals': [],
+      'destinations': [],
+    });
+
+    final memory = studioMemory(hosts: fixture.registry, store: fixture.store);
+
+    await tester.pumpWidget(studio(fixture, memory: memory));
+    await settle(tester);
+
+    expect(find.textContaining('Continue:'), findsNothing);
+  });
+
+  testWidgets('the marshal catalogue reaches the model, and the picker '
+      'appears', (tester) async {
+    // One task may name projects on more than one daemon (plan 4, task 4).
+    // The catalogue is read through the composition root's own reader, which
+    // is what `marshalFor` hands the model.
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(name: 'local', projects: [project('/srv/alpha')]),
+        FixtureHost(
+          name: 'box',
+          kind: HostKind.server,
+          projects: [project('/srv/beta')],
+        ),
+      ]),
+    ))!;
+    fixture.serve('local', '/api/projects', [
+      contract.ProjectStatus(
+        root: '/srv/alpha',
+        available: true,
+        trust: contract.TrustState.trustTrusted,
+        isolation: 'available',
+        mcpProjectID: 'p-alpha',
+      ).toJson(),
+    ]);
+    fixture.serve('box', '/api/projects', [
+      contract.ProjectStatus(
+        root: '/srv/beta',
+        available: true,
+        trust: contract.TrustState.trustTrusted,
+        isolation: 'available',
+        mcpProjectID: 'p-beta',
+      ).toJson(),
+    ]);
+    fixture.serve(
+      'box',
+      '/api/daemon',
+      contract.DaemonInfo(
+        version: '1.0.0',
+        profile: 'local',
+        pid: 1,
+        startedAt: 0,
+        socket: '/tmp/box.sock',
+        instanceID: 'box-1',
+        projects: const [],
+        pinned: const [],
+        children: const [],
+        hosts: const [],
+      ).toJson(),
+    );
+    await tester.runAsync(() => fixture.refresh());
+
+    final targets = (await tester.runAsync(
+      () => readMarshalTargets(fixture.registry, serving: 'local'),
+    ))!;
+    expect(
+      targets.map((target) => '${target.host}/${target.projectId}'),
+      containsAll(<String>['/p-alpha', 'box-1/p-beta']),
+      reason: 'the reader names each project by the daemon that owns it',
+    );
+
+    final model = studioMarshalModel(hosts: fixture.registry, host: 'local');
+    addTearDown(model.dispose);
+    await tester.runAsync(() => model.open(draft: 'draft-1'));
+    await tester.runAsync(() => model.readTargets());
+
+    expect(model.offersTargets, isTrue);
+    expect(model.availableTargets, hasLength(2));
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: MarshalPlace(model: model, host: 'local', now: now),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.text('PROJECTS IN THIS TASK'), findsOneWidget);
+    expect(find.text('alpha'), findsOneWidget);
+    expect(find.text('beta'), findsOneWidget);
+    expect(find.text('on box-1'), findsOneWidget);
+  });
+
+  testWidgets('opening a thread posts its destination to the daemon', (
+    tester,
+  ) async {
+    // The device's own memory already opened it on a reload; this is the copy
+    // that follows the person to a second device (plan 3, task 2).
+    tester.view.physicalSize = const Size(600, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final fixture = await fixtureWithSession(tester);
+    fixture.serve('local', '/api/operator/state', operatorState());
+    fixture.bridges['local']!.reply(
+      'PUT',
+      '/api/operator/destinations',
+      FakeReply(200, body: jsonEncode({'destinations': []})),
+    );
+
+    final memory = studioMemory(hosts: fixture.registry, store: fixture.store);
+
+    await tester.pumpWidget(
+      studio(
+        fixture,
+        memory: memory,
+        place: const Place(PlaceKind.thread, host: 'local', id: 'sess_1'),
+      ),
+    );
+    await settle(tester);
+
+    // Opening the thread is a navigation, and the shell remembers a
+    // destination there: the row opens the place it is already showing, which
+    // is the place it records. A narrow window keeps the navigation panel
+    // behind its control, so the row is reached the way a person reaches it.
+    await tester.tap(find.byTooltip('Projects and threads'));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(ThreadRow, 'Fix the login bug'));
+    await settle(tester);
+
+    final posted = fixture
+        .requests('local')
+        .where(
+          (request) =>
+              request.method == 'PUT' &&
+              request.uri.startsWith('/api/operator/destinations'),
+        )
+        .toList();
+    expect(
+      posted,
+      isNotEmpty,
+      reason: 'opening a thread posts where the person is',
+    );
+    final body = jsonDecode(posted.last.body) as Map<String, dynamic>;
+    expect(body['id'], 'sess_1');
+    expect(body['project'], '/home/u/marshal');
+    expect(body['daemon'], 'local');
+  });
+}

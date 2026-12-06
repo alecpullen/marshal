@@ -399,6 +399,112 @@ func writeUpgradeFor(w io.Writer, session, agent, stream string) error {
 	return err
 }
 
+// TestFleetAgentNamesTheAgentTheDaemonRuns: the ID kind is the owning
+// daemon's own answer, read from GET /api/agents, so a caller can tell a fleet
+// agent from a session before it claims an attachment (F11).
+func TestFleetAgentNamesTheAgentTheDaemonRuns(t *testing.T) {
+	const body = `[{"id":"ag-1","project":"/work/root","name":"Implementer",` +
+		`"status":"running","updatedAt":"2026-11-17T12:00:00Z"},` +
+		`{"id":"ag-2","project":"/work/root","status":"idle",` +
+		`"updatedAt":"2026-11-17T12:00:00Z"}]`
+
+	for _, tc := range []struct {
+		name    string
+		id      string
+		wantOK  bool
+		wantNam string
+	}{
+		{name: "an agent the daemon runs", id: "ag-1", wantOK: true, wantNam: "Implementer"},
+		{name: "an agent it does not", id: "ag-missing"},
+		{name: "a session ID", id: "sess-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := make(chan *http.Request, 1)
+			socket := unixServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- r
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, body)
+			}))
+
+			agent, ok, err := NewClient(socket).FleetAgent(context.Background(), tc.id)
+			if err != nil {
+				t.Fatalf("FleetAgent(): %v", err)
+			}
+			if ok != tc.wantOK {
+				t.Fatalf("FleetAgent(%q) ok = %t, want %t", tc.id, ok, tc.wantOK)
+			}
+			if ok && agent.ID != tc.id {
+				t.Errorf("FleetAgent(%q) answered agent %q", tc.id, agent.ID)
+			}
+			if ok && agent.Name != tc.wantNam {
+				t.Errorf("agent name = %q, want %q", agent.Name, tc.wantNam)
+			}
+
+			req := <-requests
+			if req.Method != http.MethodGet {
+				t.Errorf("method = %q, want GET", req.Method)
+			}
+			if req.URL.Path != "/api/agents" {
+				t.Errorf("path = %q, want /api/agents", req.URL.Path)
+			}
+		})
+	}
+}
+
+// TestFleetAgentOnADaemonWithNoFleet: a daemon that does not serve the route —
+// a bridge older than the fleet — names no agents, so every ID stays the
+// session it always was rather than the read failing.
+func TestFleetAgentOnADaemonWithNoFleet(t *testing.T) {
+	socket := unixServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.NotFound(w, nil)
+	}))
+
+	agent, ok, err := NewClient(socket).FleetAgent(context.Background(), "ag-1")
+	if err != nil {
+		t.Fatalf("FleetAgent() on a daemon with no fleet: %v", err)
+	}
+	if ok {
+		t.Errorf("FleetAgent() named %+v on a daemon that serves no fleet", agent)
+	}
+}
+
+// TestFleetAgentRefusalIsAnError: a daemon that answers and refuses is an
+// error carrying its own sentence, not a silent "no such agent".
+func TestFleetAgentRefusalIsAnError(t *testing.T) {
+	const sentence = "this bridge has no fleet"
+
+	socket := unixServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": sentence})
+	}))
+
+	if _, _, err := NewClient(socket).FleetAgent(context.Background(), "ag-1"); err == nil {
+		t.Fatal("FleetAgent() on a refusing daemon returned no error")
+	} else if !strings.Contains(err.Error(), sentence) {
+		t.Errorf("error = %q, want it to carry %q", err, sentence)
+	}
+}
+
+// TestFleetAgentAsksNothingForAnEmptyID: no ID names no agent, without a
+// request the daemon would have to answer.
+func TestFleetAgentAsksNothingForAnEmptyID(t *testing.T) {
+	asked := make(chan struct{}, 1)
+	socket := unixServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked <- struct{}{}
+		_, _ = io.WriteString(w, `[]`)
+	}))
+
+	if _, ok, err := NewClient(socket).FleetAgent(context.Background(), "  "); err != nil || ok {
+		t.Fatalf("FleetAgent(empty) = %t, %v; want no agent and no error", ok, err)
+	}
+	select {
+	case <-asked:
+		t.Error("FleetAgent(empty) asked the daemon about an empty ID")
+	default:
+	}
+}
+
 func TestAttachReturnsTheStream(t *testing.T) {
 	const first = "the stream's first bytes"
 	socket := attachStub(t, func(conn net.Conn, req *http.Request) {

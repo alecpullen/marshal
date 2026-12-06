@@ -136,10 +136,11 @@ func TestWorkspacesHTTPPublishRefusesErrorDiagnostics(t *testing.T) {
 
 func TestWorkspacesHTTPListIncludesTrustedRepoTemplates(t *testing.T) {
 	s, e := wsServer(t)
-	home := fakeHome(t)
+	fakeHome(t)
 	publishDoc(t, e.f, "svc", sampleDoc("svc"))
 	trusted, untrusted := projectWithConfig(t), projectWithConfig(t)
-	writeTrustStore(t, home, `{"`+trusted+`":{"trusted":true}}`)
+	// The engine's answer per project, scripted: one trusted, one not.
+	scriptedTrust(e.f, func(root string) bool { return root == trusted })
 	writeRepoTemplate(t, trusted, "mine", []byte("x"))
 	writeRepoTemplate(t, untrusted, "theirs", []byte("x"))
 	e.f.ws.AddProject(trusted)

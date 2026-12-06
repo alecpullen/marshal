@@ -47,6 +47,23 @@ const (
 	CoordinatorTaskStopped CoordinatorTaskStatus = "stopped"
 )
 
+// CoordinatorScopeEntry is one project a task's scope names, together with the
+// daemon instance that owns it: the qualified form of a scope.
+//
+// An entry that names no host is the daemon serving the request — the legacy
+// reading of a scope — and never "every enrolled host". A remote destination is
+// therefore always named explicitly, and a task whose scope is empty stays
+// host-local: it expands to the projects the serving daemon registered, and to
+// nothing else.
+type CoordinatorScopeEntry struct {
+	// Host is the owning daemon's instance identity (DaemonInfo.InstanceID).
+	// Empty means the daemon serving the request.
+	Host string `json:"host,omitempty"`
+	// ProjectID is the opaque project ID that daemon minted. A path is never a
+	// project identity: two daemons can hold the same path.
+	ProjectID string `json:"projectId"`
+}
+
 // CoordinatorTask is one host-local coordinated task: a durable task ID, the
 // coordinator conversation's session, an optional source thread, a title, a
 // status and a revision.
@@ -63,6 +80,11 @@ type CoordinatorTask struct {
 	// the host-local scope: every project registered on the serving daemon,
 	// checked per read.
 	Projects []string `json:"projects"`
+	// Scope is the explicit, qualified scope: one entry per project together
+	// with the daemon that owns it. It is what a task that delegates to another
+	// host says; a task that states none keeps the host-local reading of
+	// Projects, and an empty scope never expands to an enrolled remote host.
+	Scope []CoordinatorScopeEntry `json:"scope,omitempty"`
 	// Host is the serving daemon's identity (its socket path), so a client can
 	// tell this task apart from one with the same ID on another host.
 	Host      string    `json:"host,omitempty"`
@@ -84,6 +106,10 @@ type CoordinatorCreateRequest struct {
 	Title     string                `json:"title,omitempty"`
 	Source    *CoordinatorThreadRef `json:"source,omitempty"`
 	Projects  []string              `json:"projects,omitempty"`
+	// Scope is the qualified scope: the projects this task may act on, each with
+	// the daemon instance that owns it. A destination on another host is named
+	// here explicitly; naming none is the host-local scope and stays one.
+	Scope []CoordinatorScopeEntry `json:"scope,omitempty"`
 }
 
 // CoordinatorCreateResult is POST /api/coordinator/tasks's answer. Created is
@@ -185,6 +211,11 @@ type CoordinatorWorkerRef struct {
 type CoordinatorAssignment struct {
 	ID     string `json:"id"`
 	TaskID string `json:"taskId"`
+	// Host is the instance identity of the daemon that owns the target project:
+	// where this assignment's work runs. It is empty when that daemon is the one
+	// serving the read — the host-local case — and names another instance when
+	// the assignment was submitted there over the peer interface.
+	Host string `json:"host,omitempty"`
 	// ProjectID is the target project's canonical daemon ID, never a display
 	// name or a path.
 	ProjectID string `json:"projectId"`
@@ -222,6 +253,11 @@ type CoordinatorAssignment struct {
 // names, what that project should do, and — optionally — an existing thread to
 // link instead of starting a worker.
 type CoordinatorAssignTarget struct {
+	// Host is the instance identity of the daemon that owns the project. Empty
+	// means the daemon serving the request — the legacy reading — and never
+	// "every joined host": a target on another daemon names it explicitly, and
+	// that daemon makes its own decision about the assignment.
+	Host string `json:"host,omitempty"`
 	// ProjectID is the project's canonical daemon ID.
 	ProjectID   string `json:"projectId"`
 	Instruction string `json:"instruction,omitempty"`
@@ -447,6 +483,12 @@ const (
 	// CoordinatorSourceUnauthorized means the read was refused: the task's
 	// access to that project is revoked or was never granted.
 	CoordinatorSourceUnauthorized CoordinatorSourceState = "unauthorized"
+	// CoordinatorSourceRemote means the project is owned by another daemon.
+	// This read cannot see that daemon's decisions — they stay with the host
+	// that owns them — so the source reports the last evidence this home
+	// observed there instead of a verdict. It is never fresh, so a disconnected
+	// host can never contribute a current all-clear.
+	CoordinatorSourceRemote CoordinatorSourceState = "remote"
 )
 
 // CoordinatorSource is one project's contribution to an attention read, with
@@ -455,6 +497,11 @@ type CoordinatorSource struct {
 	ProjectID string                 `json:"projectId"`
 	State     CoordinatorSourceState `json:"state"`
 	Reason    string                 `json:"reason,omitempty"`
+	// Host is the instance identity of the daemon that owns the project. It is
+	// empty when that daemon is the one serving the read, and names the owning
+	// host for a project this task delegated to. It is what makes two projects
+	// with one ID on two daemons two sources rather than one.
+	Host string `json:"host,omitempty"`
 	// ObservedAt is the newest evidence this source contributed, in Unix
 	// millis. Zero when it contributed none.
 	ObservedAt int64 `json:"observedAt,omitempty"`
@@ -474,4 +521,222 @@ type CoordinatorAttention struct {
 	// answer covers less than the task's scope.
 	Partial    bool      `json:"partial"`
 	ObservedAt time.Time `json:"observedAt"`
+}
+
+// The daemon-to-daemon assignment interface: one origin daemon's work handed to
+// one destination daemon, which owns the receipt, the policy, the runtime, the
+// checkout and the approvals for it.
+//
+// Nothing here is on the browser's surface. These routes are served on the
+// daemon's own socket, which is what a tunnel terminates at, so a browser
+// forwarding surface refuses them and a containerized agent's viewer never
+// reaches them (contract.ContainerViewerMethods).
+const (
+	// CapabilityCoordinatorPeers is advertised by a daemon that serves the peer
+	// assignment interface, so an origin submits to a destination that has it
+	// and reports an unavailable target where it does not.
+	CapabilityCoordinatorPeers = "coordinatorPeers"
+	// CoordinatorPeerTokenHeader carries the destination-issued grant a peer
+	// request presents. It is a credential: it never travels in a URL, and a
+	// claimed origin in a request body carries no authority by itself.
+	CoordinatorPeerTokenHeader = "X-Marshal-Coordinator-Grant"
+)
+
+// CoordinatorPeerAssignment is one origin daemon's request that a destination
+// daemon own exactly one assignment. It is keyed by (Origin, TaskID,
+// AssignmentID): the same key with the same payload is one assignment however
+// many times it is sent, and the same key with different content is a conflict.
+//
+// Origin is a claim, not a grant. The destination authenticates the request by
+// the grant its own owner issued for that origin and project; a body that names
+// an origin the grant does not cover is refused, whatever it says.
+type CoordinatorPeerAssignment struct {
+	// Origin is the origin daemon's instance identity.
+	Origin string `json:"origin"`
+	// Host is the destination daemon's instance identity, as the origin believes
+	// it. A destination that is not that instance refuses the request rather
+	// than taking work meant for another daemon.
+	Host string `json:"host"`
+	// TaskID and AssignmentID are the origin's own identities for the task and
+	// the assignment. Two origins may reuse both: the receipt is keyed by the
+	// origin as well.
+	TaskID       string `json:"taskId"`
+	AssignmentID string `json:"assignmentId"`
+	// ProjectID is the target project's ID on the destination daemon.
+	ProjectID   string `json:"projectId"`
+	Instruction string `json:"instruction,omitempty"`
+	// Relationship is what the assignment asks for: a worker the destination
+	// starts, or an existing thread it links instead. The three authorities a
+	// grant can carry — create a worker, link a thread, direct a thread — are
+	// checked separately, and the destination's own approval decision is what
+	// decides whether a worker starts now or waits for its operator.
+	Relationship CoordinatorAssignmentRelationship `json:"relationship"`
+	// ThreadID is the existing thread a linked assignment names; it must belong
+	// to the named project on this daemon.
+	ThreadID string `json:"threadId,omitempty"`
+	// Steer asks that a linked thread be given the instruction. It is admitted
+	// only when the grant carries the steering authority; without it the
+	// request is refused rather than observed.
+	Steer bool `json:"steer,omitempty"`
+}
+
+// CoordinatorPeerReceipt is the destination daemon's durable answer for one
+// owned assignment: what it decided, what that became, and where it stands.
+//
+// The receipt is written before the assignment has any side effect, so a
+// repeated request answers with the receipt the first one wrote — the same
+// status and the same worker — instead of starting a second one. It carries the
+// origin's own identities back, so an origin resolves the answer to the
+// assignment it owns.
+type CoordinatorPeerReceipt struct {
+	// Origin and Host are the two instances the receipt binds: the origin the
+	// grant was issued to, and the destination that answered.
+	Origin string `json:"origin"`
+	Host   string `json:"host"`
+	// TaskID and AssignmentID are the origin's identities, echoed so a receipt
+	// is resolvable without a second request.
+	TaskID       string `json:"taskId"`
+	AssignmentID string `json:"assignmentId"`
+	ProjectID    string `json:"projectId"`
+	// ProjectName is the destination's display name for the project.
+	ProjectName  string                            `json:"projectName,omitempty"`
+	Relationship CoordinatorAssignmentRelationship `json:"relationship"`
+	State        CoordinatorAssignmentState        `json:"state"`
+	// IntakeID is the destination's own pending submission an unconfirmed
+	// assignment awaits. It names a decision the destination's operator makes;
+	// the origin cannot confirm it.
+	IntakeID string `json:"intakeId,omitempty"`
+	// Worker is the agent and session the destination started, once one exists.
+	Worker *CoordinatorWorkerRef `json:"worker,omitempty"`
+	// Thread is the existing thread a link observes.
+	Thread *CoordinatorThreadRef `json:"thread,omitempty"`
+	// ResultRevision advances when the destination observes a different result.
+	ResultRevision uint64 `json:"resultRevision,omitempty"`
+	// Failure is the machine-readable reason when the state is failed.
+	Failure string `json:"failure,omitempty"`
+	// Reason explains a failed, expired or stopped receipt in words meant for a
+	// person.
+	Reason    string    `json:"reason,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// CoordinatorPeerStop is POST .../stop's body: the origin asks the destination
+// to settle one assignment it owns.
+//
+// The destination decides what that means. A worker it created for this
+// assignment is cancelled; a submission this assignment stored is withdrawn; a
+// linked thread keeps its own Stop, because the assignment did not start it.
+type CoordinatorPeerStop struct {
+	// Reason is display text the destination keeps on the receipt.
+	Reason string `json:"reason,omitempty"`
+}
+
+// CoordinatorPeerGrant is one destination-issued grant: the authority an origin
+// daemon holds over one project on the destination.
+//
+// The grant is bound to one origin instance and one project, is issued by the
+// destination's owner over the owner-managed enrollment path, and is stored
+// privately. Its capabilities are separate on purpose: creating a worker, linking
+// an existing thread and directing a thread are three authorities, and a grant
+// that carries one does not carry another.
+type CoordinatorPeerGrant struct {
+	ID string `json:"id"`
+	// Host is the issuing daemon's instance identity; Origin is the instance the
+	// grant is bound to.
+	Host   string `json:"host"`
+	Origin string `json:"origin"`
+	// ProjectID is the one project this grant covers.
+	ProjectID string `json:"projectId"`
+	// CreateWorker admits a worker the destination starts.
+	CreateWorker bool `json:"createWorker,omitempty"`
+	// LinkThread admits linking an existing thread for observation.
+	LinkThread bool `json:"linkThread,omitempty"`
+	// SteerThread admits giving a linked thread the assignment's instruction.
+	SteerThread bool `json:"steerThread,omitempty"`
+	// ApprovalAuthority is whether the destination starts an authorised worker
+	// at once ("standing") or stores it for its own operator ("user_directed",
+	// "none"). It is the destination's decision, not the origin's.
+	ApprovalAuthority ApprovalAuthority `json:"approvalAuthority"`
+	// TokenHash is the SHA-256 of the credential; the credential itself is
+	// shown once, when the grant is issued.
+	TokenHash string    `json:"tokenHash,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	// Revoked is set once the destination's owner revokes the grant: no new
+	// dispatch and no detail read is admitted for it afterwards.
+	Revoked bool `json:"revoked,omitempty"`
+}
+
+// CoordinatorPeerGrantRequest is POST /api/coordinator/peers/grants's body: the
+// authority the destination's owner issues to one origin over one project.
+type CoordinatorPeerGrantRequest struct {
+	Origin            string            `json:"origin"`
+	ProjectID         string            `json:"projectId"`
+	CreateWorker      bool              `json:"createWorker,omitempty"`
+	LinkThread        bool              `json:"linkThread,omitempty"`
+	SteerThread       bool              `json:"steerThread,omitempty"`
+	ApprovalAuthority ApprovalAuthority `json:"approvalAuthority"`
+}
+
+// CoordinatorPeerGrantIssued is the answer to issuing a grant: the grant and the
+// credential, which is shown once and stored privately by the origin.
+type CoordinatorPeerGrantIssued struct {
+	Grant CoordinatorPeerGrant `json:"grant"`
+	Token string               `json:"token"`
+}
+
+// CoordinatorPeerGrantList is GET /api/coordinator/peers/grants's answer: the
+// grants this daemon issued, without their credentials.
+type CoordinatorPeerGrantList struct {
+	Grants []CoordinatorPeerGrant `json:"grants"`
+	// Capabilities are the additive operations this daemon serves, so a caller
+	// uses one only where it is listed.
+	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+// CoordinatorPeerHello is GET /api/coordinator/peers's answer: the daemon
+// instance that serves the peer assignment interface, and the additive
+// operations it supports.
+//
+// It is what an origin reads before it submits anything to a destination, so a
+// daemon that predates the interface — or one that serves it only partly — is an
+// unavailable target rather than a submission whose refusal the person has to
+// interpret. It carries no credential and no grant: it names the instance and
+// what it can be asked for, which is what enrollment already learns.
+type CoordinatorPeerHello struct {
+	// Host is the answering daemon's instance identity. An origin that believed
+	// it was calling another daemon sees the difference here rather than in a
+	// receipt for work that was never meant for it.
+	Host string `json:"host"`
+	// Capabilities are the operations this daemon serves; CapabilityCoordinatorPeers
+	// is what makes it a valid destination at all.
+	Capabilities []string `json:"capabilities"`
+}
+
+// CoordinatorPeerCredential is one credential this daemon holds as an origin for
+// a destination: the grant's identity and where it points, never the credential
+// itself.
+type CoordinatorPeerCredential struct {
+	// Host is the destination daemon's instance identity and ProjectID the
+	// project on it the grant covers.
+	Host      string `json:"host"`
+	ProjectID string `json:"projectId"`
+	// CreatedAt is when this origin first recorded a credential for the pair, in
+	// words a screen can show: the grant may have been re-copied since.
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// CoordinatorPeerCredentialRequest is POST /api/coordinator/peers/credentials's
+// body: the credential a destination issued to this daemon, recorded privately so
+// a dispatch to that destination can present it.
+type CoordinatorPeerCredentialRequest struct {
+	Host      string `json:"host"`
+	ProjectID string `json:"projectId"`
+	Token     string `json:"token"`
+}
+
+// CoordinatorPeerCredentialList is GET /api/coordinator/peers/credentials's
+// answer: the credentials this daemon holds, without them.
+type CoordinatorPeerCredentialList struct {
+	Credentials []CoordinatorPeerCredential `json:"credentials"`
 }

@@ -9,14 +9,20 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+	"time"
 
 	"marshal/internal/buildinfo"
+	"marshal/internal/testenv"
 	"marshal/web/bridge"
 )
 
 // TestMain lets this test binary stand in for webbridge: the restart test
 // starts a copy of this executable and expects a daemon, not a test run. The
 // variable is how the copy knows which it is.
+//
+// The tests here run a real daemon, so the package default environment is
+// isolated first: the developer's own config, data dir and provider keys must
+// not reach a daemon the suite starts.
 func TestMain(m *testing.M) {
 	if os.Getenv(testAsBinaryEnv) == "1" {
 		// The copy's arguments are webbridge's, so main serves until it is
@@ -24,7 +30,7 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	os.Exit(testenv.Run(m))
 }
 
 func TestParseConfigDefaults(t *testing.T) {
@@ -599,5 +605,113 @@ func TestTheLocalResolverPrintsWithThisBinary(t *testing.T) {
 	want := []string{exe, "print-env"}
 	if len(env.PrintEnv) != len(want) || env.PrintEnv[0] != want[0] || env.PrintEnv[1] != want[1] {
 		t.Fatalf("PrintEnv = %q, want %q", env.PrintEnv, want)
+	}
+}
+
+// TestStartupServesWhileARestoreIsBlocked: the daemon answers its status
+// routes while a retained agent's restore is still in flight, and shuts down
+// cleanly with work still queued. F02's symptom was the opposite — a restore
+// that blocked kept the Studio from answering at all, so the operator could
+// neither see the fleet nor settle it.
+func TestStartupServesWhileARestoreIsBlocked(t *testing.T) {
+	isolateWebbridgeEnv(t)
+	root := t.TempDir()
+	t.Setenv("MARSHAL_DATA_DIR", filepath.Join(root, "data"))
+	socket := localSocketPath(t)
+	state := filepath.Join(root, "state")
+	workspace := filepath.Join(root, "fleet.json")
+
+	// A fake marshal that starts and then never answers. Its handshake is what
+	// keeps the first restore blocked; the marker file proves the restore
+	// really did start, so the API is not being asked before recovery began.
+	marker := filepath.Join(root, "restore-started")
+	bin := filepath.Join(root, "blocking-marshal")
+	script := "#!/bin/sh\n: > '" + marker + "'\nexec sleep 60\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Two retained ordinary records competing for one slot, plus a record the
+	// operator paused. A git-sourced record with no workspace runs on a child of
+	// its own, so recovery starts the fake marshal above.
+	ws := bridge.NewWorkspace(workspace)
+	if _, err := ws.Load(); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for _, id := range []string{"a1", "a2"} {
+		if err := ws.PutAgent(bridge.Agent{
+			ID: id, Project: root, OwnerID: bridge.DefaultOwnerID, Origin: bridge.OriginUI,
+			SourceKind: "git", CreatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ws.PutAgent(bridge.Agent{
+		ID: "p1", Project: root, OwnerID: bridge.DefaultOwnerID, Origin: bridge.OriginUI,
+		SourceKind: "git", CreatedAt: now, DesiredLifecycle: bridge.DesiredPaused,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{
+			"--socket", socket,
+			"--workspace", workspace,
+			"--state-dir", state,
+			"--marshal-bin", bin,
+			"--max-concurrent", "1",
+			"--egress", "off",
+			"--preview-addr", "off",
+		}, io.Discard, io.Discard)
+	}()
+
+	// The listener answers first, and the agent list answers with every record
+	// while the restore is still blocked.
+	client := socketClient(socket)
+	waitForDaemon(t, client)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no restore ever started; the test is not exercising a blocked recovery")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	resp, err := client.Get("http://daemon/api/agents")
+	if err != nil {
+		t.Fatalf("the agent list did not answer while a restore was blocked: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET /api/agents = %d while a restore was blocked: %s", resp.StatusCode, body)
+	}
+	for _, id := range []string{`"id":"a1"`, `"id":"a2"`, `"id":"p1"`} {
+		if !strings.Contains(string(body), id) {
+			t.Fatalf("status while blocked omits %s: %s", id, body)
+		}
+	}
+
+	// A clean shutdown with work still queued: the blocked restore and the
+	// record behind it must not hold the process open.
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("run returned %v after its context was cancelled; want nil", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("run did not return after its context was cancelled with work queued")
 	}
 }

@@ -68,6 +68,12 @@ String placeTitle(Place place, NavModel nav) => _about(place, nav).$1;
         name,
         'A project’s own page arrives in F3; its threads are in the sidebar',
       );
+    case PlaceKind.run:
+      return (
+        place.id ?? 'Plan run',
+        'The run screen is built; it opens once the shell wires the host’s '
+            'bridge',
+      );
     case PlaceKind.thread:
       final thread = _thread(place, nav);
       // The thread screen is built (F3), so a place this screen cannot open is

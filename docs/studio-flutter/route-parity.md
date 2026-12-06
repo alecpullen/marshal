@@ -30,10 +30,12 @@ issues, and so does a route the client issues that has no row.
 | GET | `/api/agents/X/gate` | gate |  |
 | POST | `/api/agents/X/merge` | mergeAgent |  |
 | GET | `/api/agents/X/patch` | patch |  |
+| POST | `/api/agents/X/pause` | pauseAgent |  |
 | POST | `/api/agents/X/plan/snapshots` | freezePlan |  |
 | GET | `/api/agents/X/plan/snapshots/X` | planSnapshot |  |
 | POST | `/api/agents/X/plan/snapshots/X/handoff` | handOffPlan |  |
 | POST | `/api/agents/X/preview/X` | preview |  |
+| POST | `/api/agents/X/resume` | resumeAgent |  |
 | GET | `/api/agents/X/review/comments` | reviewComments |  |
 | POST | `/api/agents/X/review/comments` | addReviewComment |  |
 | POST | `/api/agents/X/review/comments/X/resolve` | resolveReviewComment |  |
@@ -144,6 +146,20 @@ issues, and so does a route the client issues that has no row.
 | GET | `/api/notifications` | notifications |  |
 | PUT | `/api/notifications` | saveNotifications |  |
 | POST | `/api/notifications/test` | testNotifications |  |
+| GET | `/api/notifications/tests/X` | notificationTest |  |
+| GET | `/api/notifications/occurrences` | notificationOccurrences | the pending decisions this daemon tracks for a device with no Studio open (plan 5.3) |
+| GET | `/api/notifications/occurrences/X` | notificationOccurrence | what a notification's link rechecks after sign-in: resolved, stale or gone (plan 5.3) |
+| GET | `/api/push` | pushConfig | the device this Studio is open on, and whether the daemon can deliver to it |
+| POST | `/api/push/subscriptions` | subscribePush | the browser's subscription is a credential: it goes in the body and never comes back |
+| PUT | `/api/push/subscriptions/X` | savePushDevice | a device's name and event filters |
+| DELETE | `/api/push/subscriptions/X` | removePushDevice | disables only that subscription |
+| POST | `/api/push/subscriptions/X/test` | testPushDevice | a test to one device, recorded like a webhook's |
+| POST | `/api/push/key/rotate` | rotatePushKey | every device must enable notifications again afterwards |
+| GET | `/api/operator/state` | operatorState |  |
+| PUT | `/api/operator/destinations` | rememberOperatorDestination |  |
+| PUT | `/api/operator/dismissals` | dismissOperatorAsk |  |
+| PUT | `/api/operator/drafts` | saveOperatorDraft |  |
+| DELETE | `/api/operator/drafts` | deleteOperatorDraft |  |
 | GET | `/api/pending` | pending |  |
 | POST | `/api/pending/X/approve` | approveIntake |  |
 | POST | `/api/pending/X/deny` | denyIntake |  |

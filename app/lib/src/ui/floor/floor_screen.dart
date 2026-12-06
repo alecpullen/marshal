@@ -24,6 +24,7 @@ class FloorScreen extends StatefulWidget {
     this.onSelectNode,
     this.onSelectProject,
     this.onSelectHost,
+    this.hostFilter,
     this.onAttachTui,
     this.onOpenTranscript,
     this.inspectorBuilder,
@@ -46,7 +47,15 @@ class FloorScreen extends StatefulWidget {
   final void Function(String host, String itemId)? onSelectOrder;
   final void Function(String nodeId)? onSelectNode;
   final void Function(String? project)? onSelectProject;
-  final void Function(String host)? onSelectHost;
+
+  /// Chooses which host's orders the floor shows, or every host when it is
+  /// null (remote-studio F06): two daemons can hold work whose project roots
+  /// look the same, and the floor says which one it is showing.
+  final void Function(String? host)? onSelectHost;
+
+  /// The host whose orders are showing, or null for every host. The narrow
+  /// layout names it on the switcher, so the selection is never invisible.
+  final String? hostFilter;
   final void Function(String command)? onAttachTui;
   final void Function(String host, String id)? onOpenTranscript;
   final Widget Function(FloorOrderSummary order, FloorDagNode node)?
@@ -105,7 +114,7 @@ class _FloorScreenState extends State<FloorScreen> {
               (state == null && model.allOrders.isEmpty);
 
           final bar = isNarrow
-              ? _narrowStatusStrip(context, model)
+              ? _narrowStatusStrip(context, model, showPrimaryAction: !isEmpty)
               : _telemetryBar(model, showPrimaryAction: !isEmpty);
 
           if (state == StateKind.loading ||
@@ -469,8 +478,13 @@ class _FloorScreenState extends State<FloorScreen> {
               lanes: h.host == model.queueHost ? model.lanes.length : null,
               held: h.host == model.queueHost ? model.held : null,
             ),
+            // A chip already showing narrows back to every host: the wide bar
+            // is the host selection here, and it must offer the way back
+            // (remote-studio F06).
             onTap: widget.onSelectHost != null
-                ? () => widget.onSelectHost!(h.host)
+                ? () => widget.onSelectHost!(
+                    widget.hostFilter == h.host ? null : h.host,
+                  )
                 : null,
           ),
       ],
@@ -578,11 +592,16 @@ class _FloorScreenState extends State<FloorScreen> {
     return relativeAge(parsed, widget.now);
   }
 
-  Widget _narrowStatusStrip(BuildContext context, FloorModel model) {
+  Widget _narrowStatusStrip(
+    BuildContext context,
+    FloorModel model, {
+    required bool showPrimaryAction,
+  }) {
     final e = Ember.of(context);
     final count = model.allOrders.length;
     final runningCount = _runningCount(model);
     final filterMenu = _filterMenu(model);
+    final hostMenu = _hostMenu(model);
     final summary = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -609,6 +628,16 @@ class _FloorScreenState extends State<FloorScreen> {
         ],
       ],
     );
+    // The controls the wide bar keeps in its row: the host whose orders show
+    // (remote-studio F06), the project filter, and the one primary action. A
+    // populated floor keeps all three at 390 as well, and they wrap rather
+    // than overflow when the window is narrow or the text is large.
+    final controls = <Widget>[
+      ?hostMenu,
+      ?filterMenu,
+      if (showPrimaryAction && widget.onNewWorkOrder != null)
+        Btn.primary('New work order', onTap: widget.onNewWorkOrder),
+    ];
 
     return Surface.flush(
       level: SurfaceLevel.surface,
@@ -622,24 +651,53 @@ class _FloorScreenState extends State<FloorScreen> {
               horizontal: Space.s16,
               vertical: Space.s8,
             ),
-            child: filterMenu == null
-                ? Row(children: [Expanded(child: summary)])
-                : Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(child: summary),
-                      const SizedBox(width: Space.s12),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(
-                          maxWidth: Layout.dagNodeWidth,
-                        ),
-                        child: filterMenu,
-                      ),
-                    ],
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                summary,
+                if (controls.isNotEmpty) ...[
+                  const SizedBox(height: Space.s8),
+                  Wrap(
+                    spacing: Space.s8,
+                    runSpacing: Space.s8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: controls,
                   ),
+                ],
+              ],
+            ),
           ),
           const Hairline(),
         ],
+      ),
+    );
+  }
+
+  /// The host selector the narrow layout needs (remote-studio F06): a floor
+  /// showing one daemon says which, and choosing another is one tap away.
+  /// Null when the fleet lists no host to choose between, because a menu of
+  /// one answer is noise.
+  Widget? _hostMenu(FloorModel model) {
+    if (model.hosts.length < 2 || widget.onSelectHost == null) return null;
+    return Menu(
+      choices: [
+        MenuChoice(
+          'All hosts',
+          'Show orders from every host',
+          onSelect: () => widget.onSelectHost!(null),
+        ),
+        for (final host in model.hosts)
+          MenuChoice(
+            host.host,
+            _hostTooltip(host),
+            onSelect: () => widget.onSelectHost!(host.host),
+          ),
+      ],
+      anchor: (context, toggle) => Btn(
+        widget.hostFilter ?? 'All hosts',
+        icon: Glyphs.chevron_down,
+        onTap: toggle,
       ),
     );
   }
@@ -784,7 +842,11 @@ class _FloorScreenState extends State<FloorScreen> {
         for (final order in orders)
           OrderCard(
             code: order.code,
-            project: order.projectName,
+            // The owner is part of the card's identity, not decoration
+            // (remote-studio F06): two daemons can hold work whose project
+            // roots read the same, and a decision card must say which one it
+            // is asking about.
+            project: '${order.projectName} · ${order.host}',
             title: order.item.title.trim().isEmpty
                 ? order.item.id
                 : order.item.title.trim(),

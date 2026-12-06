@@ -80,9 +80,23 @@ class _AnswerableAskState extends State<AnswerableAsk> {
     final ask = _ask;
     final sending = ask.state == model.AskState.sending;
     final failed = ask.state == model.AskState.failed;
+    // On a narrow layout the card's source line is the first thing ellipsized
+    // away, and the host that owns the ask is the one fact an answer must not
+    // lose (F13). It is drawn above the card, and so above the approval's
+    // actions, rather than inside them.
+    final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (narrow)
+          Padding(
+            padding: const EdgeInsets.only(left: Space.s4, bottom: Space.s4),
+            child: Text(
+              'On ${ask.host}',
+              key: const ValueKey('ask-host'),
+              style: Ember.of(context).small.tint(Ember.of(context).muted),
+            ),
+          ),
         AskCard(
           kind: _kind(ask.kind),
           title: ask.title,

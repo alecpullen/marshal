@@ -96,8 +96,10 @@ class _Routes {
     bool assignments = false,
     bool retry = false,
     bool stop = false,
+    List<MarshalTarget>? targets,
   }) => MarshalModel(
     host: 'local',
+    targets: targets == null ? null : () async => targets,
     tasks: () async => CoordinatorTaskList(tasks: tasks),
     attention: (taskId) {
       attentionCalls.add(taskId);
@@ -506,4 +508,224 @@ void main() {
     await resumed;
     model.dispose();
   });
+
+  test(
+    'the scope a person picks is the scope the first send carries',
+    () async {
+      final routes = _Routes();
+      final model = routes.model(
+        targets: [
+          const MarshalTarget(
+            host: 'box',
+            projectId: 'p-box',
+            projectName: 'alpha',
+          ),
+          const MarshalTarget(
+            host: '',
+            projectId: 'p-local',
+            projectName: 'beta',
+          ),
+        ],
+      );
+      await model.open(draft: 'd-1');
+      await model.readTargets();
+      expect(model.offersTargets, isTrue);
+      expect(model.availableTargets, hasLength(2));
+      expect(model.targetsFailure, isNull);
+      // Nothing is chosen until a person chooses it.
+      expect(model.chosenTargets, isEmpty);
+      expect(model.scopeSpansHosts, isFalse);
+
+      model.toggleTarget(model.availableTargets[0]);
+      model.toggleTarget(model.availableTargets[1]);
+      expect(model.chosenTargets, hasLength(2));
+      expect(model.scopeSpansHosts, isTrue);
+
+      final first = model.start('d-1', 'Coordinate the flange fix');
+      final request = routes.creates.single;
+      expect(request.scope, hasLength(2));
+      expect(request.scope!.first.host, 'box');
+      expect(request.scope!.first.projectID, 'p-box');
+      // A project on the serving daemon names no host: empty is that daemon.
+      expect(request.scope!.last.host, isNull);
+      expect(request.scope!.last.projectID, 'p-local');
+      routes.createJobs.single.complete(
+        CoordinatorCreateResult(task: task('t-1'), created: true),
+      );
+      await pumpEventQueue();
+      routes.attentionJobs.single.complete(attention('t-1', 't-1'));
+      await first;
+      expect(model.task!.id, 't-1');
+    },
+  );
+
+  test('a host-local first send carries no scope at all', () async {
+    final routes = _Routes();
+    final model = routes.model(targets: const []);
+    await model.open(draft: 'd-1');
+    final first = model.start('d-1', 'Just this host');
+    expect(routes.creates.single.scope, isNull);
+    routes.createJobs.single.complete(
+      CoordinatorCreateResult(task: task('t-1'), created: true),
+    );
+    await pumpEventQueue();
+    routes.attentionJobs.single.complete(attention('t-1', 't-1'));
+    await first;
+  });
+
+  test('a catalogue that cannot be read leaves the task host-local', () async {
+    final model = MarshalModel(
+      host: 'local',
+      tasks: () async => const CoordinatorTaskList(tasks: []),
+      attention: (taskId) async => attention(taskId, taskId),
+      create: (request) async =>
+          CoordinatorCreateResult(task: task('t-1'), created: true),
+      targets: () async => throw BridgeFailure(503, 'down'),
+      now: () => DateTime(2026, 11, 21, 10),
+    );
+    await model.open(draft: 'd-1');
+    await model.readTargets();
+    expect(model.availableTargets, isEmpty);
+    expect(model.targetsFailure, 'down');
+    await model.start('d-1', 'Still works');
+    expect(model.task!.id, 't-1');
+    model.dispose();
+  });
+
+  test('an assignment names its owner and how current its evidence is', () {
+    final remote = MarshalModel.assignmentOf(
+      CoordinatorAssignment(
+        id: 'x',
+        taskID: 'a',
+        host: 'box',
+        projectID: 'p-box',
+        projectName: 'alpha',
+        relationship: CoordinatorAssignmentRelationship.fromWire('worker'),
+        state: CoordinatorAssignmentState.fromWire('running'),
+        resultRevision: 0,
+        createdAt: '2026-11-21T10:00:00Z',
+        updatedAt: '2026-11-21T09:55:00Z',
+      ),
+    );
+    expect(remote.host, 'box');
+    expect(remote.remote, isTrue);
+    // Nothing has been observed of this row, so what a screen shows is the last
+    // evidence rather than a current verdict.
+    expect(remote.recovery, MarshalRecovery.lastEvidence);
+    expect(remote.recoveryWords, 'Last evidence only');
+
+    final observed = MarshalModel.assignmentOf(
+      CoordinatorAssignment(
+        id: 'y',
+        taskID: 'a',
+        projectID: 'p-local',
+        relationship: CoordinatorAssignmentRelationship.fromWire('worker'),
+        state: CoordinatorAssignmentState.fromWire('running'),
+        resultRevision: 3,
+        createdAt: '2026-11-21T10:00:00Z',
+        updatedAt: '2026-11-21T10:00:00Z',
+      ),
+    );
+    expect(observed.host, '');
+    expect(observed.remote, isFalse);
+    expect(observed.recovery, MarshalRecovery.current);
+    expect(observed.recoveryWords, isNull);
+  });
+
+  test('a remote target is a decision its owner keeps', () async {
+    final routes = _Routes();
+    final model = routes.model(tasks: [task('a')]);
+    final opening = model.open(taskId: 'a');
+    await pumpEventQueue();
+    routes.attentionJobs.single.complete(
+      CoordinatorAttention(
+        taskID: 'a',
+        entries: const [],
+        sources: const [
+          CoordinatorSource(
+            projectID: 'p-box',
+            host: 'box',
+            state: CoordinatorSourceState.coordinatorSourceRemote,
+            reason: 'decisions for this project stay on that host',
+            observedAt: 1700000000000,
+          ),
+        ],
+        allClear: false,
+        partial: true,
+        observedAt: '2026-11-21T10:00:00Z',
+      ),
+    );
+    await opening;
+    final source = model.read!.sources.single;
+    expect(source.freshness, MarshalFreshness.remote);
+    expect(source.host, 'box');
+    expect(source.projectId, 'p-box');
+    expect(source.fresh, isFalse);
+    expect(source.words, 'Decisions stay on that host');
+    // A remote source never reads as an all-clear.
+    expect(model.cleared, isFalse);
+    expect(model.read!.limits, hasLength(1));
+  });
+
+  test('a second device reopens the same task and the same result', () async {
+    // The first device starts a task and reads what it dispatched.
+    final routes = _Routes();
+    final first = routes.model(tasks: [], assignments: true);
+    await first.open(draft: 'd-1');
+    final started = first.start('d-1', 'Coordinate the flange fix');
+    routes.createJobs.single.complete(
+      CoordinatorCreateResult(task: task('t-1'), created: true),
+    );
+    await pumpEventQueue();
+    routes.attentionJobs.single.complete(attention('t-1', 't-1'));
+    await pumpEventQueue();
+    routes.assignmentJobs.single.complete(_remoteHandoff());
+    await started;
+    expect(first.assignments.single.host, 'box');
+    first.dispose();
+
+    // The second device holds nothing locally: it opens the durable link and
+    // reads the same task, rows and result from the host.
+    final second = MarshalModel(
+      host: 'local',
+      tasks: () async => CoordinatorTaskList(
+        tasks: [task('t-1', title: 'Coordinate the flange fix')],
+      ),
+      attention: (taskId) async => attention(taskId, taskId),
+      create: (request) async =>
+          CoordinatorCreateResult(task: task('t-1'), created: true),
+      assignments: (taskId) async => _remoteHandoff(),
+      now: () => DateTime(2026, 11, 21, 10),
+    );
+    await second.open(taskId: 't-1');
+    expect(second.task!.id, 't-1');
+    expect(second.assignments.single.id, 'x');
+    expect(second.assignments.single.host, 'box');
+    expect(second.resultText, 'Marshal: 1 assignment. alpha: running.');
+    // The row the second device reads names the host that owns the work, which
+    // is the same durable link the first device built.
+    expect(second.assignments.single.remote, isTrue);
+    second.dispose();
+  });
 }
+
+/// One handoff read with a worker on another daemon, and the result the task
+/// reported back into its source thread.
+CoordinatorAssignmentList _remoteHandoff() => handoff(
+  [
+    CoordinatorAssignment(
+      id: 'x',
+      taskID: 't-1',
+      host: 'box',
+      projectID: 'p-box',
+      projectName: 'alpha',
+      relationship: CoordinatorAssignmentRelationship.fromWire('worker'),
+      state: CoordinatorAssignmentState.fromWire('running'),
+      resultRevision: 2,
+      createdAt: '2026-11-21T10:00:00Z',
+      updatedAt: '2026-11-21T10:00:00Z',
+    ),
+  ],
+  taskId: 't-1',
+  delivery: delivery('Marshal: 1 assignment. alpha: running.'),
+);

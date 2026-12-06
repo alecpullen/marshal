@@ -240,6 +240,10 @@ type occurrenceLedger struct {
 	wake chan struct{}
 	// started guards the one loop.
 	started bool
+	// wg joins the loop, so a caller that has stopped the fleet can reclaim the
+	// state directory the loop writes in without racing a pass already in
+	// flight.
+	wg sync.WaitGroup
 }
 
 // newOccurrenceLedger builds a ledger over this server's state directory.
@@ -305,7 +309,21 @@ func (l *occurrenceLedger) start() {
 	l.started = true
 	tick := l.tick
 	l.mu.Unlock()
-	go l.run(tick)
+	l.wg.Add(1)
+	go func() {
+		defer l.wg.Done()
+		l.run(tick)
+	}()
+}
+
+// wait blocks until the loop has returned, for a caller that has stopped the
+// fleet and is about to reclaim the state directory the loop writes in. A
+// ledger that never started, or was never built, returns at once.
+func (l *occurrenceLedger) wait() {
+	if l == nil {
+		return
+	}
+	l.wg.Wait()
 }
 
 // run reconciles at once, then on every wake and tick, until the daemon stops.

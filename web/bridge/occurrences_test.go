@@ -78,7 +78,14 @@ func startOccurrenceRig(t *testing.T, stateDir, wsPath, publicBase string) *occu
 
 // stop ends this daemon's loop. It is idempotent, so a test that restarts may
 // call it early and the cleanup calls it again.
-func (r *occurrenceRig) stop() { r.f.Close() }
+func (r *occurrenceRig) stop() {
+	r.f.Close()
+	// The loop reads this daemon's sources and writes beside them, and its
+	// first pass runs whether or not the close arrived first. Joining it here
+	// keeps a pass in flight from landing a file in the state directory while
+	// the test's t.TempDir is removing it.
+	r.s.occurrences.wait()
+}
 
 // askPending stores one unconfirmed submission: the simplest pending decision a
 // test can make without starting an agent.

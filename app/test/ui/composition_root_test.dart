@@ -2,11 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/main.dart'
-    show
-        readMarshalTargets,
-        studioHostsModel,
-        studioMarshalModel,
-        studioMemory;
+    show readMarshalTargets, studioHostsModel, studioMarshalModel, studioMemory;
 import 'package:marshal_app/src/client/contract.g.dart' as contract;
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/host.dart'

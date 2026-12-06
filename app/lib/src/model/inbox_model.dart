@@ -604,9 +604,8 @@ class InboxModel extends ChangeNotifier {
     final host = link.host ?? localHost;
     AskReceipt receipt;
     try {
-      final occurrence = await client(host).notificationOccurrence(
-        link.occurrence,
-      );
+      final occurrence = await client(host)
+          .notificationOccurrence(link.occurrence);
       receipt = AskReceipt.fromOccurrence(occurrence);
     } on BridgeFailure catch (e) {
       receipt = AskReceipt(

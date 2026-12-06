@@ -242,11 +242,8 @@ class BridgeClient {
 
   /// POST /api/push/key/rotate: replaces the application server key. Every
   /// device must then subscribe again, so the answer marks them.
-  Future<PushConfig> rotatePushKey() => _objectOf(
-    '/api/push/key/rotate',
-    PushConfig.fromJson,
-    method: 'POST',
-  );
+  Future<PushConfig> rotatePushKey() =>
+      _objectOf('/api/push/key/rotate', PushConfig.fromJson, method: 'POST');
 
   /// GET /api/status-links: every link, revoked ones included. The token is
   /// never listed.
@@ -2036,11 +2033,7 @@ class BridgeClient {
   /// revision the editor read.
   Future<OperatorDraftAnswer> deleteOperatorDraft(
     OperatorDraftDeleteRequest request,
-  ) => _operatorAnswer(
-    '/api/operator/drafts',
-    method: 'DELETE',
-    body: request,
-  );
+  ) => _operatorAnswer('/api/operator/drafts', method: 'DELETE', body: request);
 
   /// PUT /api/operator/dismissals: close one ask occurrence, or undo one.
   Future<OperatorDismissal> dismissOperatorAsk(
@@ -2071,7 +2064,8 @@ class BridgeClient {
       body: request,
     );
     return List.unmodifiable([
-      for (final value in (answer['destinations'] as List<dynamic>? ?? const []))
+      for (final value
+          in (answer['destinations'] as List<dynamic>? ?? const []))
         OperatorDestination.fromJson(value as Map<String, dynamic>),
     ]);
   }

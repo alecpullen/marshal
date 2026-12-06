@@ -134,8 +134,7 @@ void main() {
     c.dispose();
   });
 
-  test('a device that loses its connection keeps its text and says it is not saved',
-      () async {
+  test('a device that loses its connection keeps its text and says it is not saved', () async {
     final daemon = _FakeDaemon();
     final a = await _profile(daemon);
 
@@ -162,35 +161,37 @@ void main() {
     a.dispose();
   });
 
-  test('clearing names the revision actually read, and never drops newer text',
-      () async {
-    final daemon = _FakeDaemon();
-    final a = await _profile(daemon, text: 'what was sent');
-    await a.flushDraft();
-    expect(a.sharedDraft!.revision, 1);
+  test(
+    'clearing names the revision actually read, and never drops newer text',
+    () async {
+      final daemon = _FakeDaemon();
+      final a = await _profile(daemon, text: 'what was sent');
+      await a.flushDraft();
+      expect(a.sharedDraft!.revision, 1);
 
-    // Another device types something after the send but before the clear.
-    final b = await _profile(daemon);
-    b.draft = 'not sent by anyone';
-    await b.flushDraft();
-    expect(daemon.text, 'not sent by anyone');
+      // Another device types something after the send but before the clear.
+      final b = await _profile(daemon);
+      b.draft = 'not sent by anyone';
+      await b.flushDraft();
+      expect(daemon.text, 'not sent by anyone');
 
-    // A's clear names revision 1 and is refused: the newer text is adopted,
-    // not deleted, because clearing a sent draft must not lose unsent words.
-    await a.clearSharedDraft();
-    expect(daemon.text, 'not sent by anyone');
-    expect(a.draft, 'not sent by anyone');
-    expect(a.sharing, DraftSharing.shared);
+      // A's clear names revision 1 and is refused: the newer text is adopted,
+      // not deleted, because clearing a sent draft must not lose unsent words.
+      await a.clearSharedDraft();
+      expect(daemon.text, 'not sent by anyone');
+      expect(a.draft, 'not sent by anyone');
+      expect(a.sharing, DraftSharing.shared);
 
-    // With nobody else typing, the clear lands on the revision it read.
-    await b.clearSharedDraft();
-    expect(daemon.text, isEmpty);
-    expect(daemon.clears, [2]);
-    expect(b.sharing, DraftSharing.local);
+      // With nobody else typing, the clear lands on the revision it read.
+      await b.clearSharedDraft();
+      expect(daemon.text, isEmpty);
+      expect(daemon.clears, [2]);
+      expect(b.sharing, DraftSharing.local);
 
-    a.dispose();
-    b.dispose();
-  });
+      a.dispose();
+      b.dispose();
+    },
+  );
 
   test('a secret field is never shared', () async {
     final daemon = _FakeDaemon();
@@ -224,21 +225,23 @@ void main() {
     view.dispose();
   });
 
-  test('a daemon holding a different text is a conflict, never an overwrite',
-      () async {
-    final daemon = _FakeDaemon();
-    // The local device has text the daemon has never seen, and the daemon has
-    // its own: opening must not pick one silently.
-    daemon.text = 'from the other device';
-    daemon.revision = 4;
-    final view = await _profile(daemon, text: 'from this device');
+  test(
+    'a daemon holding a different text is a conflict, never an overwrite',
+    () async {
+      final daemon = _FakeDaemon();
+      // The local device has text the daemon has never seen, and the daemon has
+      // its own: opening must not pick one silently.
+      daemon.text = 'from the other device';
+      daemon.revision = 4;
+      final view = await _profile(daemon, text: 'from this device');
 
-    expect(view.sharing, DraftSharing.conflict);
-    expect(view.draft, 'from this device');
-    expect(view.draftConflict!.text, 'from the other device');
-    expect(view.draftConflict!.revision, 4);
-    expect(daemon.saves, isEmpty, reason: 'nothing was written over either');
+      expect(view.sharing, DraftSharing.conflict);
+      expect(view.draft, 'from this device');
+      expect(view.draftConflict!.text, 'from the other device');
+      expect(view.draftConflict!.revision, 4);
+      expect(daemon.saves, isEmpty, reason: 'nothing was written over either');
 
-    view.dispose();
-  });
+      view.dispose();
+    },
+  );
 }

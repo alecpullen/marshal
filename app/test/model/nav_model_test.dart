@@ -496,28 +496,39 @@ void main() {
     // daemons listing one path are two projects, and each row carries the key
     // a selection, a new-work dialog and a bookmark need.
     final rows = buildNavModel(const Place.overview(), fixture.store).projects;
-    expect([for (final row in rows) row.id], ['/home/u/alpha', '/home/u/alpha']);
-    expect([for (final row in rows) row.host], ['local', 'studio']);
-    expect([for (final row in rows) row.key], [
-      'local//home/u/alpha',
-      'studio//home/u/alpha',
-    ]);
     expect(
-      [for (final row in rows) [for (final t in row.current) t.host]],
+      [for (final row in rows) row.id],
+      ['/home/u/alpha', '/home/u/alpha'],
+    );
+    expect([for (final row in rows) row.host], ['local', 'studio']);
+    expect(
+      [for (final row in rows) row.key],
+      ['local//home/u/alpha', 'studio//home/u/alpha'],
+    );
+    expect(
+      [
+        for (final row in rows) [for (final t in row.current) t.host],
+      ],
       [
         ['local'],
         ['studio'],
       ],
       reason: 'each row lists the threads of the daemon it names',
     );
-    expect([for (final row in rows) row.board], [
-      const Place.project(host: 'local', id: '/home/u/alpha'),
-      const Place.project(host: 'studio', id: '/home/u/alpha'),
-    ]);
-    expect([for (final row in rows) row.conversation], [
-      const Place.conversation(host: 'local', id: '/home/u/alpha'),
-      const Place.conversation(host: 'studio', id: '/home/u/alpha'),
-    ]);
+    expect(
+      [for (final row in rows) row.board],
+      [
+        const Place.project(host: 'local', id: '/home/u/alpha'),
+        const Place.project(host: 'studio', id: '/home/u/alpha'),
+      ],
+    );
+    expect(
+      [for (final row in rows) row.conversation],
+      [
+        const Place.conversation(host: 'local', id: '/home/u/alpha'),
+        const Place.conversation(host: 'studio', id: '/home/u/alpha'),
+      ],
+    );
   });
 
   test('grouping two hosts under one row is presentation only', () async {

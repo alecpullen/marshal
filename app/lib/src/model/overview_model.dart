@@ -696,8 +696,10 @@ OverviewModel buildOverview(
           keyOf(reading.host, point.key): point.costUSD,
   };
   final summaries = [
-    for (final MapEntry(key: key, value: threads)
-        in _byName(store, projects).entries)
+    for (final MapEntry(key: key, value: threads) in _byName(
+      store,
+      projects,
+    ).entries)
       _summary(
         _split(key).$2,
         threads,
@@ -762,9 +764,9 @@ Map<String, List<ThreadRef>> _byName(
     ..sort((a, b) {
       final (hostA, rootA) = _split(a);
       final (hostB, rootB) = _split(b);
-      final byName = projectName(
-        rootA,
-      ).toLowerCase().compareTo(projectName(rootB).toLowerCase());
+      final byName = projectName(rootA)
+          .toLowerCase()
+          .compareTo(projectName(rootB).toLowerCase());
       if (byName != 0) return byName;
       final byHost = hostA.compareTo(hostB);
       return byHost != 0 ? byHost : rootA.compareTo(rootB);
@@ -797,12 +799,11 @@ ProjectSummary _summary(
     final pullHost = pull.thread?.host;
     return pullHost == null || pullHost == host;
   }
+
   int countPulls(PullGroup group) => pulls
       .where(
         (pull) =>
-            onThisHost(pull) &&
-            pull.projectRoot == id &&
-            pull.group == group,
+            onThisHost(pull) && pull.projectRoot == id && pull.group == group,
       )
       .length;
   return ProjectSummary(

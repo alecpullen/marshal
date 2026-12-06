@@ -201,8 +201,7 @@ class _InboxState extends State<Inbox> {
         else
           'Answered on ${receipt.host}.',
       ].join(' · '),
-      model.AskReceiptState.stale ||
-      model.AskReceiptState.unknown =>
+      model.AskReceiptState.stale || model.AskReceiptState.unknown =>
         receipt.reason.isEmpty ? 'On ${receipt.host}.' : receipt.reason,
     };
     return Box(

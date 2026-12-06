@@ -72,7 +72,9 @@ class PushWebAdapter implements PushAdapter {
   @override
   Future<PushSubscriptionData?> current() async {
     final registration = await _registration();
-    final subscription = await registration.pushManager.getSubscription().toDart;
+    final subscription = await registration.pushManager
+        .getSubscription()
+        .toDart;
     if (subscription == null) return null;
     return _dataOf(subscription);
   }
@@ -85,7 +87,9 @@ class PushWebAdapter implements PushAdapter {
       userVisibleOnly: true,
       applicationServerKey: key.toJS,
     );
-    final subscription = await registration.pushManager.subscribe(options).toDart;
+    final subscription = await registration.pushManager
+        .subscribe(options)
+        .toDart;
     return _dataOf(subscription);
   }
 
@@ -95,7 +99,9 @@ class PushWebAdapter implements PushAdapter {
       final registration = await web.window.navigator.serviceWorker
           .getRegistration(_scopeURL())
           .toDart;
-      final subscription = await registration?.pushManager.getSubscription().toDart;
+      final subscription = await registration?.pushManager
+          .getSubscription()
+          .toDart;
       await subscription?.unsubscribe().toDart;
     } catch (_) {
       // A browser that refuses to reach its own registration has nothing
@@ -132,7 +138,9 @@ class PushWebAdapter implements PushAdapter {
     final scope = _scopeURL();
     final held = await container.getRegistration(scope).toDart;
     if (held != null) return held;
-    final script = Uri.parse(web.document.baseURI).resolve(_workerPath).toString();
+    final script = Uri.parse(web.document.baseURI)
+        .resolve(_workerPath)
+        .toString();
     return container
         .register(script.toJS, web.RegistrationOptions(scope: scope))
         .toDart;
@@ -148,7 +156,8 @@ class PushWebAdapter implements PushAdapter {
   bool get _needsHomeScreenInstall {
     final navigator = web.window.navigator;
     final agent = navigator.userAgent;
-    final ios = agent.contains('iPhone') ||
+    final ios =
+        agent.contains('iPhone') ||
         agent.contains('iPad') ||
         agent.contains('iPod') ||
         // iPadOS 13 and later report themselves as a Mac with touch.
@@ -177,16 +186,19 @@ class PushWebAdapter implements PushAdapter {
   Uint8List _decodeKey(String applicationServerKey) {
     final padded = applicationServerKey.replaceAll('=', '');
     final remainder = padded.length % 4;
-    final complete = remainder == 0 ? padded : padded.padRight(padded.length + 4 - remainder, '=');
+    final complete = remainder == 0
+        ? padded
+        : padded.padRight(padded.length + 4 - remainder, '=');
     return base64Url.decode(complete);
   }
 
-  static PushPermission _permissionOf(String permission) => switch (permission) {
-    'granted' => PushPermission.granted,
-    'denied' => PushPermission.denied,
-    'default' => PushPermission.prompt,
-    _ => PushPermission.unknown,
-  };
+  static PushPermission _permissionOf(String permission) =>
+      switch (permission) {
+        'granted' => PushPermission.granted,
+        'denied' => PushPermission.denied,
+        'default' => PushPermission.prompt,
+        _ => PushPermission.unknown,
+      };
 }
 
 /// base64url without padding, which is the form the daemon stores.

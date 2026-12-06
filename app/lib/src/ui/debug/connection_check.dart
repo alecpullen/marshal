@@ -174,7 +174,10 @@ class ConnectionCheck extends StatelessWidget {
             value: _agents(host.agentCount),
           ),
       ]),
-      if (checks.isNotEmpty) ...[const SizedBox(height: Space.s16), ..._setup()],
+      if (checks.isNotEmpty) ...[
+        const SizedBox(height: Space.s16),
+        ..._setup(),
+      ],
     ];
   }
 

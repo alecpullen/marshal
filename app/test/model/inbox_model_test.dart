@@ -901,39 +901,44 @@ void main() {
     expect(posted.single.uri, '/api/operator/dismissals');
     expect(
       posted.single.body,
-      contains('"occurrence":"local|acme/widgets#131|${now.millisecondsSinceEpoch}"'),
+      contains(
+        '"occurrence":"local|acme/widgets#131|${now.millisecondsSinceEpoch}"',
+      ),
     );
     expect(posted.single.body, contains('"dismissed":true'));
   });
 
-  test('a dismissal recorded elsewhere hides the same occurrence here', () async {
-    final pull = PullAsk(
-      pull: 'acme/widgets#131',
-      check: 'unit',
-      outcome: 'gave_up',
-      at: now.millisecondsSinceEpoch,
-    );
-    InboxItem item(DateTime at) => InboxItem(
-      kind: InboxItemKind.inboxItemPull,
-      pull: pull,
-      at: at.toIso8601String(),
-    );
-    final fixture = await ModelFixture.start([
-      FixtureHost(
-        name: 'local',
-        queue: [item(now.subtract(const Duration(minutes: 5)))],
-      ),
-    ], now: now);
-    final inbox = await inboxFor(fixture);
-    expect(inbox.asks, hasLength(1));
+  test(
+    'a dismissal recorded elsewhere hides the same occurrence here',
+    () async {
+      final pull = PullAsk(
+        pull: 'acme/widgets#131',
+        check: 'unit',
+        outcome: 'gave_up',
+        at: now.millisecondsSinceEpoch,
+      );
+      InboxItem item(DateTime at) => InboxItem(
+        kind: InboxItemKind.inboxItemPull,
+        pull: pull,
+        at: at.toIso8601String(),
+      );
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          queue: [item(now.subtract(const Duration(minutes: 5)))],
+        ),
+      ], now: now);
+      final inbox = await inboxFor(fixture);
+      expect(inbox.asks, hasLength(1));
 
-    // Another device dismissed this exact occurrence. This one has dismissed
-    // nothing, and adopts what the operator's record holds.
-    inbox.adoptDismissals([
-      'local|acme/widgets#131|${now.millisecondsSinceEpoch}',
-    ]);
-    expect(inbox.asks, isEmpty, reason: 'the dismissal follows the operator');
-  });
+      // Another device dismissed this exact occurrence. This one has dismissed
+      // nothing, and adopts what the operator's record holds.
+      inbox.adoptDismissals([
+        'local|acme/widgets#131|${now.millisecondsSinceEpoch}',
+      ]);
+      expect(inbox.asks, isEmpty, reason: 'the dismissal follows the operator');
+    },
+  );
 
   test('a later occurrence of the same pull request stays visible', () async {
     final pull = PullAsk(
@@ -1341,7 +1346,8 @@ void main() {
     String ask = 'git push',
     bool resolved = false,
     int? resolvedAt,
-    CoordinatorSourceState source = CoordinatorSourceState.coordinatorSourceFresh,
+    CoordinatorSourceState source =
+        CoordinatorSourceState.coordinatorSourceFresh,
     String? sourceReason,
   }) => {
     'id': id,
@@ -1419,32 +1425,35 @@ void main() {
     expect(AskLink.parse(Uri.parse('/inbox')), isNull);
   });
 
-  test('opening a link rechecks the ask and marks it, answering nothing', () async {
-    final fixture = await oneApproval();
-    final inbox = inboxOver(fixture);
-    fixture.serve('local', occurrencePath, occurrence());
+  test(
+    'opening a link rechecks the ask and marks it, answering nothing',
+    () async {
+      final fixture = await oneApproval();
+      final inbox = inboxOver(fixture);
+      fixture.serve('local', occurrencePath, occurrence());
 
-    final link = AskLink.parse(
-      Uri.parse(
-        '/thread/local/a-1?ask='
-        '${Uri.encodeQueryComponent('inst-1:approval:tc-1')}',
-      ),
-    );
-    final receipt = await inbox.openLink(link!);
+      final link = AskLink.parse(
+        Uri.parse(
+          '/thread/local/a-1?ask='
+          '${Uri.encodeQueryComponent('inst-1:approval:tc-1')}',
+        ),
+      );
+      final receipt = await inbox.openLink(link!);
 
-    expect(receipt.state, AskReceiptState.pending);
-    expect(receipt.host, 'local');
-    // The ask's own words, as the ledger recorded them, not a generic line.
-    expect(receipt.ask, 'git push');
-    // The card the link names is the one marked.
-    expect(inbox.linkedAsk?.id, 'tc-1');
-    expect(inbox.receipt, receipt);
-    // Opening a notification never answers anything.
-    expect(
-      fixture.requests('local').where((r) => r.method == 'POST'),
-      isEmpty,
-    );
-  });
+      expect(receipt.state, AskReceiptState.pending);
+      expect(receipt.host, 'local');
+      // The ask's own words, as the ledger recorded them, not a generic line.
+      expect(receipt.ask, 'git push');
+      // The card the link names is the one marked.
+      expect(inbox.linkedAsk?.id, 'tc-1');
+      expect(inbox.receipt, receipt);
+      // Opening a notification never answers anything.
+      expect(
+        fixture.requests('local').where((r) => r.method == 'POST'),
+        isEmpty,
+      );
+    },
+  );
 
   test('an ask answered on the other device reads a receipt, not a second '
       'answer', () async {
@@ -1493,40 +1502,46 @@ void main() {
     expect(phone.linkedAsk, isNull);
   });
 
-  test('a host that is not answering is labelled, never an all-clear', () async {
-    final fixture = await oneApproval();
-    final inbox = inboxOver(fixture);
-    fixture.serve(
-      'local',
-      occurrencePath,
-      occurrence(
-        host: 'box',
-        source: CoordinatorSourceState.coordinatorSourceUnavailable,
-        sourceReason: 'box did not answer: connection refused',
-      ),
-    );
+  test(
+    'a host that is not answering is labelled, never an all-clear',
+    () async {
+      final fixture = await oneApproval();
+      final inbox = inboxOver(fixture);
+      fixture.serve(
+        'local',
+        occurrencePath,
+        occurrence(
+          host: 'box',
+          source: CoordinatorSourceState.coordinatorSourceUnavailable,
+          sourceReason: 'box did not answer: connection refused',
+        ),
+      );
 
-    final receipt = await inbox.openLink(
-      AskLink(occurrence: 'inst-1:approval:tc-1', host: 'local'),
-    );
+      final receipt = await inbox.openLink(
+        AskLink(occurrence: 'inst-1:approval:tc-1', host: 'local'),
+      );
 
-    expect(receipt.state, AskReceiptState.stale);
-    expect(receipt.reason, contains('did not answer'));
-  });
+      expect(receipt.state, AskReceiptState.stale);
+      expect(receipt.reason, contains('did not answer'));
+    },
+  );
 
-  test('an occurrence the daemon no longer holds cannot be read here', () async {
-    final fixture = await oneApproval();
-    final inbox = inboxOver(fixture);
-    // No route is served, so the daemon answers 404: the record has aged out.
+  test(
+    'an occurrence the daemon no longer holds cannot be read here',
+    () async {
+      final fixture = await oneApproval();
+      final inbox = inboxOver(fixture);
+      // No route is served, so the daemon answers 404: the record has aged out.
 
-    final receipt = await inbox.openLink(
-      AskLink(occurrence: 'inst-1:approval:tc-1'),
-    );
+      final receipt = await inbox.openLink(
+        AskLink(occurrence: 'inst-1:approval:tc-1'),
+      );
 
-    expect(receipt.state, AskReceiptState.unknown);
-    expect(receipt.reason, isNotEmpty);
-    // The ask itself is still shown: what cannot be read is its outcome, not
-    // the inbox.
-    expect(inbox.asks, isNotEmpty);
-  });
+      expect(receipt.state, AskReceiptState.unknown);
+      expect(receipt.reason, isNotEmpty);
+      // The ask itself is still shown: what cannot be read is its outcome, not
+      // the inbox.
+      expect(inbox.asks, isNotEmpty);
+    },
+  );
 }

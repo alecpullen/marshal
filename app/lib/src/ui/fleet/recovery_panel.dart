@@ -274,7 +274,8 @@ class _RecoveryCard extends StatelessWidget {
                     busy && send?.pause == true ? 'Pausing…' : 'Pause',
                     onTap: busy ? null : () => onPause(row.agentId),
                   ),
-                if (onOpen != null) Btn('Open', onTap: () => onOpen(row.agentId)),
+                if (onOpen != null)
+                  Btn('Open', onTap: () => onOpen(row.agentId)),
               ],
             ),
           ],

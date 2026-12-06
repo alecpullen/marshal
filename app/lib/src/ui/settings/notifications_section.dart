@@ -228,7 +228,10 @@ class _ThisDeviceState extends State<_ThisDevice> {
                   model.pushBusy ? 'Sending' : 'Send a test to this device',
                   onTap: model.pushBusy ? null : _test,
                 ),
-                Btn('Turn off on this device', onTap: model.pushBusy ? null : _disable),
+                Btn(
+                  'Turn off on this device',
+                  onTap: model.pushBusy ? null : _disable,
+                ),
               ],
               if (model.pushDevices.isNotEmpty)
                 Btn(
@@ -262,7 +265,9 @@ class _ThisDeviceState extends State<_ThisDevice> {
                 RowItem(
                   name: held.name,
                   description: _deviceNote(model, held),
-                  value: held.needsRenewal ?? false ? 'Enable again' : 'Subscribed',
+                  value: held.needsRenewal ?? false
+                      ? 'Enable again'
+                      : 'Subscribed',
                 ),
             ]),
           ],
@@ -306,10 +311,11 @@ class _ThisDeviceState extends State<_ThisDevice> {
     DeviceNotificationsState.ready =>
       'Notifications are off on this device. Enabling asks the browser for '
           'permission and registers this browser with the daemon.',
-    DeviceNotificationsState.enabled => model.thisDeviceNeedsRenewal
-        ? 'The application key changed, so this device has to enable '
-              'notifications again before anything is delivered to it.'
-        : 'Notifications are on for this device.',
+    DeviceNotificationsState.enabled =>
+      model.thisDeviceNeedsRenewal
+          ? 'The application key changed, so this device has to enable '
+                'notifications again before anything is delivered to it.'
+          : 'Notifications are on for this device.',
   };
 
   /// One held device's row note: what it hears, and whether it must be enabled

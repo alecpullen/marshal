@@ -184,10 +184,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
               if (sharing != null)
                 Padding(
                   padding: const EdgeInsets.only(top: Space.s4),
-                  child: Text(
-                    sharing,
-                    style: e.small.tint(e.muted),
-                  ),
+                  child: Text(sharing, style: e.small.tint(e.muted)),
                 ),
               // Two devices edited the same reply. Both texts are shown and the
               // person chooses; nothing is written over either until they do,

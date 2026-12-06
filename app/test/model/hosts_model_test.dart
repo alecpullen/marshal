@@ -208,47 +208,49 @@ void main() {
     );
   });
 
-  test('the daemon’s hosts document gives a host its problem and enrollment',
-      () async {
-    final enrolled = DateTime.utc(2026, 11, 15, 9, 0);
-    final model = HostsModel(
-      () => [_host('box', destination: 'me@box')],
-      hosts: () async => contract.HostList(
-        hosts: [
-          contract.DaemonHost(
-            name: 'box',
-            ssh: 'me@box',
-            state: contract.HostState.hostDown,
-            socket: '/tmp/box.sock',
-            since: 1763300000000,
-            enrolledAt: enrolled.millisecondsSinceEpoch,
-            problem: const contract.HostProblem(
-              kind: contract.HostProblemKind.hostProblemAuthentication,
-              detail: 'Permission denied (publickey).',
-              remedy: 'Accept me@box’s host key for the service account.',
+  test(
+    'the daemon’s hosts document gives a host its problem and enrollment',
+    () async {
+      final enrolled = DateTime.utc(2026, 11, 15, 9, 0);
+      final model = HostsModel(
+        () => [_host('box', destination: 'me@box')],
+        hosts: () async => contract.HostList(
+          hosts: [
+            contract.DaemonHost(
+              name: 'box',
+              ssh: 'me@box',
+              state: contract.HostState.hostDown,
+              socket: '/tmp/box.sock',
+              since: 1763300000000,
+              enrolledAt: enrolled.millisecondsSinceEpoch,
+              problem: const contract.HostProblem(
+                kind: contract.HostProblemKind.hostProblemAuthentication,
+                detail: 'Permission denied (publickey).',
+                remedy: 'Accept me@box’s host key for the service account.',
+              ),
             ),
-          ),
-        ],
-      ),
-    );
+          ],
+        ),
+      );
 
-    await model.load();
+      await model.load();
 
-    expect(model.reported, isTrue);
-    expect(
-      model.enrolledAtFor('box'),
-      enrolled,
-      reason: 'the profile’s enrollment is a fact of its own',
-    );
-    final problem = model.problemFor('box');
-    expect(problem?.kind, contract.HostProblemKind.hostProblemAuthentication);
-    expect(problem?.remedy, contains('service account'));
-    expect(
-      model.problemFor('elsewhere'),
-      isNull,
-      reason: 'a host with no problem carries none',
-    );
-  });
+      expect(model.reported, isTrue);
+      expect(
+        model.enrolledAtFor('box'),
+        enrolled,
+        reason: 'the profile’s enrollment is a fact of its own',
+      );
+      final problem = model.problemFor('box');
+      expect(problem?.kind, contract.HostProblemKind.hostProblemAuthentication);
+      expect(problem?.remedy, contains('service account'));
+      expect(
+        model.problemFor('elsewhere'),
+        isNull,
+        reason: 'a host with no problem carries none',
+      );
+    },
+  );
 
   test('the preview reach the daemon reports is the model’s', () async {
     final model = HostsModel(
@@ -278,7 +280,8 @@ void main() {
     final model = HostsModel(
       () => [_host('box')],
       hosts: () async {
-        if (fail) throw const FleetProfileFailure('the daemon is not answering');
+        if (fail)
+          throw const FleetProfileFailure('the daemon is not answering');
         return const contract.HostList(
           hosts: [
             contract.DaemonHost(
@@ -310,25 +313,27 @@ void main() {
     expect(model.error, isNull, reason: 'the hosts are still the list');
   });
 
-  test('add passes the remote marshal path where the runner can carry it',
-      () async {
-    final runner = _MarshalRunner();
-    final model = HostsModel(
-      () => const <HostView>[],
-      profiles: runner,
-      rediscover: () async => runner.calls.add('discover'),
-    );
+  test(
+    'add passes the remote marshal path where the runner can carry it',
+    () async {
+      final runner = _MarshalRunner();
+      final model = HostsModel(
+        () => const <HostView>[],
+        profiles: runner,
+        rediscover: () async => runner.calls.add('discover'),
+      );
 
-    await model.add(
-      const HostDraft(
-        name: 'box',
-        destination: 'me@box',
-        marshal: '/opt/marshal',
-      ),
-    );
+      await model.add(
+        const HostDraft(
+          name: 'box',
+          destination: 'me@box',
+          marshal: '/opt/marshal',
+        ),
+      );
 
-    expect(runner.calls, ['add box me@box /opt/marshal', 'discover']);
-  });
+      expect(runner.calls, ['add box me@box /opt/marshal', 'discover']);
+    },
+  );
 
   test('add without a marshal path keeps the two-field command', () async {
     final runner = _MarshalRunner();
@@ -343,28 +348,32 @@ void main() {
     expect(runner.calls, ['add box me@box', 'discover']);
   });
 
-  test('add names a marshal path a build cannot carry, rather than dropping it',
-      () async {
-    final runner = _Runner();
-    final model = HostsModel(() => const <HostView>[], profiles: runner);
+  test(
+    'add names a marshal path a build cannot carry, rather than dropping it',
+    () async {
+      final runner = _Runner();
+      final model = HostsModel(() => const <HostView>[], profiles: runner);
 
-    await expectLater(
-      model.add(
-        const HostDraft(
-          name: 'box',
-          destination: 'me@box',
-          marshal: '/opt/marshal',
+      await expectLater(
+        model.add(
+          const HostDraft(
+            name: 'box',
+            destination: 'me@box',
+            marshal: '/opt/marshal',
+          ),
         ),
-      ),
-      throwsA(
-        isA<FleetProfileFailure>().having(
-          (failure) => failure.message,
-          'words',
-          allOf(contains('cannot name the remote marshal binary'),
-              contains('fleet.toml')),
+        throwsA(
+          isA<FleetProfileFailure>().having(
+            (failure) => failure.message,
+            'words',
+            allOf(
+              contains('cannot name the remote marshal binary'),
+              contains('fleet.toml'),
+            ),
+          ),
         ),
-      ),
-    );
-    expect(runner.calls, isEmpty, reason: 'nothing is written');
-  });
+      );
+      expect(runner.calls, isEmpty, reason: 'nothing is written');
+    },
+  );
 }

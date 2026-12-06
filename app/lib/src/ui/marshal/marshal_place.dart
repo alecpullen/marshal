@@ -77,14 +77,13 @@ class MarshalPlace extends StatelessWidget {
   /// Whether the project scope band says anything here: a task whose recorded
   /// scope names more than the serving host, or a person picking projects for
   /// the task they are about to start.
-  bool get _offersScope =>
-      model.draftId != null
-          ? model.offersTargets &&
-                (model.availableTargets.isNotEmpty ||
-                    model.chosenTargets.isNotEmpty ||
-                    model.readingTargets)
-          : (model.task?.scope.isNotEmpty ?? false) ||
-                (model.task != null && model.assignments.any((a) => a.remote));
+  bool get _offersScope => model.draftId != null
+      ? model.offersTargets &&
+            (model.availableTargets.isNotEmpty ||
+                model.chosenTargets.isNotEmpty ||
+                model.readingTargets)
+      : (model.task?.scope.isNotEmpty ?? false) ||
+            (model.task != null && model.assignments.any((a) => a.remote));
 
   /// The assignments whose work runs on another daemon: each one needs its
   /// owning host beside it, which the handoff band below cannot carry.
@@ -122,12 +121,7 @@ class MarshalPlace extends StatelessWidget {
         // The projects this task is over, host-qualified: what a person picked
         // before the first send, and what the daemon recorded afterwards. It is
         // drawn only where it says something a host-local task does not.
-        if (_offersScope)
-          _ScopeBand(
-            model: model,
-            host: host,
-            onOpen: onOpen,
-          ),
+        if (_offersScope) _ScopeBand(model: model, host: host, onOpen: onOpen),
         // The work that runs on another daemon, with the owner of each row: the
         // handoff band below cannot carry a host, and a coordinated task's rows
         // are exactly the ones whose owner matters.
@@ -437,10 +431,7 @@ class _ScopeBandState extends State<_ScopeBand> {
                     onTap: () => setState(() => model.toggleTarget(target)),
                   )
                 else
-                  RowItem(
-                    name: target.name,
-                    description: _ownerLabel(target),
-                  ),
+                  RowItem(name: target.name, description: _ownerLabel(target)),
             ]),
           if (draft && chosen.isNotEmpty)
             Padding(

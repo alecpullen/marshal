@@ -509,44 +509,55 @@ void main() {
     model.dispose();
   });
 
-  test('the scope a person picks is the scope the first send carries', () async {
-    final routes = _Routes();
-    final model = routes.model(
-      targets: [
-        const MarshalTarget(host: 'box', projectId: 'p-box', projectName: 'alpha'),
-        const MarshalTarget(host: '', projectId: 'p-local', projectName: 'beta'),
-      ],
-    );
-    await model.open(draft: 'd-1');
-    await model.readTargets();
-    expect(model.offersTargets, isTrue);
-    expect(model.availableTargets, hasLength(2));
-    expect(model.targetsFailure, isNull);
-    // Nothing is chosen until a person chooses it.
-    expect(model.chosenTargets, isEmpty);
-    expect(model.scopeSpansHosts, isFalse);
+  test(
+    'the scope a person picks is the scope the first send carries',
+    () async {
+      final routes = _Routes();
+      final model = routes.model(
+        targets: [
+          const MarshalTarget(
+            host: 'box',
+            projectId: 'p-box',
+            projectName: 'alpha',
+          ),
+          const MarshalTarget(
+            host: '',
+            projectId: 'p-local',
+            projectName: 'beta',
+          ),
+        ],
+      );
+      await model.open(draft: 'd-1');
+      await model.readTargets();
+      expect(model.offersTargets, isTrue);
+      expect(model.availableTargets, hasLength(2));
+      expect(model.targetsFailure, isNull);
+      // Nothing is chosen until a person chooses it.
+      expect(model.chosenTargets, isEmpty);
+      expect(model.scopeSpansHosts, isFalse);
 
-    model.toggleTarget(model.availableTargets[0]);
-    model.toggleTarget(model.availableTargets[1]);
-    expect(model.chosenTargets, hasLength(2));
-    expect(model.scopeSpansHosts, isTrue);
+      model.toggleTarget(model.availableTargets[0]);
+      model.toggleTarget(model.availableTargets[1]);
+      expect(model.chosenTargets, hasLength(2));
+      expect(model.scopeSpansHosts, isTrue);
 
-    final first = model.start('d-1', 'Coordinate the flange fix');
-    final request = routes.creates.single;
-    expect(request.scope, hasLength(2));
-    expect(request.scope!.first.host, 'box');
-    expect(request.scope!.first.projectID, 'p-box');
-    // A project on the serving daemon names no host: empty is that daemon.
-    expect(request.scope!.last.host, isNull);
-    expect(request.scope!.last.projectID, 'p-local');
-    routes.createJobs.single.complete(
-      CoordinatorCreateResult(task: task('t-1'), created: true),
-    );
-    await pumpEventQueue();
-    routes.attentionJobs.single.complete(attention('t-1', 't-1'));
-    await first;
-    expect(model.task!.id, 't-1');
-  });
+      final first = model.start('d-1', 'Coordinate the flange fix');
+      final request = routes.creates.single;
+      expect(request.scope, hasLength(2));
+      expect(request.scope!.first.host, 'box');
+      expect(request.scope!.first.projectID, 'p-box');
+      // A project on the serving daemon names no host: empty is that daemon.
+      expect(request.scope!.last.host, isNull);
+      expect(request.scope!.last.projectID, 'p-local');
+      routes.createJobs.single.complete(
+        CoordinatorCreateResult(task: task('t-1'), created: true),
+      );
+      await pumpEventQueue();
+      routes.attentionJobs.single.complete(attention('t-1', 't-1'));
+      await first;
+      expect(model.task!.id, 't-1');
+    },
+  );
 
   test('a host-local first send carries no scope at all', () async {
     final routes = _Routes();
@@ -567,10 +578,8 @@ void main() {
       host: 'local',
       tasks: () async => const CoordinatorTaskList(tasks: []),
       attention: (taskId) async => attention(taskId, taskId),
-      create: (request) async => CoordinatorCreateResult(
-        task: task('t-1'),
-        created: true,
-      ),
+      create: (request) async =>
+          CoordinatorCreateResult(task: task('t-1'), created: true),
       targets: () async => throw BridgeFailure(503, 'down'),
       now: () => DateTime(2026, 11, 21, 10),
     );
@@ -679,13 +688,12 @@ void main() {
     // reads the same task, rows and result from the host.
     final second = MarshalModel(
       host: 'local',
-      tasks: () async =>
-          CoordinatorTaskList(tasks: [task('t-1', title: 'Coordinate the flange fix')]),
-      attention: (taskId) async => attention(taskId, taskId),
-      create: (request) async => CoordinatorCreateResult(
-        task: task('t-1'),
-        created: true,
+      tasks: () async => CoordinatorTaskList(
+        tasks: [task('t-1', title: 'Coordinate the flange fix')],
       ),
+      attention: (taskId) async => attention(taskId, taskId),
+      create: (request) async =>
+          CoordinatorCreateResult(task: task('t-1'), created: true),
       assignments: (taskId) async => _remoteHandoff(),
       now: () => DateTime(2026, 11, 21, 10),
     );

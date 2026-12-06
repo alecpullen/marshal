@@ -114,11 +114,7 @@ class _FloorScreenState extends State<FloorScreen> {
               (state == null && model.allOrders.isEmpty);
 
           final bar = isNarrow
-              ? _narrowStatusStrip(
-                  context,
-                  model,
-                  showPrimaryAction: !isEmpty,
-                )
+              ? _narrowStatusStrip(context, model, showPrimaryAction: !isEmpty)
               : _telemetryBar(model, showPrimaryAction: !isEmpty);
 
           if (state == StateKind.loading ||

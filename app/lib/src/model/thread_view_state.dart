@@ -393,7 +393,8 @@ class SharedDraftRoutes {
         final state = await client.operatorState('');
         for (final draft in state.drafts) {
           if (draft.workKind != workKind || draft.workID != workID) continue;
-          if (draft.deleted == true) return SharedDraft(text: '', revision: draft.revision);
+          if (draft.deleted == true)
+            return SharedDraft(text: '', revision: draft.revision);
           return fromWire(draft);
         }
         return null;
@@ -702,13 +703,18 @@ class ThreadViewState extends ChangeNotifier {
     _draftDirty = false;
     notifyListeners();
     try {
-      final saved = await routes.save(text, expectedRevision: _shared?.revision ?? 0);
+      final saved = await routes.save(
+        text,
+        expectedRevision: _shared?.revision ?? 0,
+      );
       if (_closed) return;
       _shared = saved;
       _conflict = null;
       // Text typed while the save was in flight is still this device's to
       // send: the draft is shared up to what the daemon holds.
-      _sharing = _draft == saved.text ? DraftSharing.shared : DraftSharing.local;
+      _sharing = _draft == saved.text
+          ? DraftSharing.shared
+          : DraftSharing.local;
       if (_draft != saved.text) _draftDirty = true;
     } on SharedDraftConflict catch (refused) {
       if (_closed) return;

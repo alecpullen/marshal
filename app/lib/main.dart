@@ -151,6 +151,7 @@ Future<void> main() async {
     await hosts.discover();
     await inbox.adoptSharedDismissals();
   }
+
   // The pull requests read the same hosts, follow the same fleet streams, and
   // post through the same clients (F5).
   final pulls = PullsModel(

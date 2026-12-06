@@ -197,10 +197,7 @@ void main() {
         ]),
         isFalse,
       );
-      expect(
-        daemonOffersRecoveryControl(const ['recoveryControl']),
-        isTrue,
-      );
+      expect(daemonOffersRecoveryControl(const ['recoveryControl']), isTrue);
       expect(
         daemonOffersRecoveryControl(const [
           'instanceIdentity',
@@ -325,10 +322,7 @@ void main() {
       final transport = _ScriptedTransport();
       final client = BridgeClient(transport);
       await tester.pumpWidget(
-        panel(
-          canControl: true,
-          onResume: (id) => client.resumeAgent(id),
-        ),
+        panel(canControl: true, onResume: (id) => client.resumeAgent(id)),
       );
 
       await tester.tap(find.text('Resume'));
@@ -422,10 +416,7 @@ void main() {
         ),
       );
 
-      expect(
-        find.textContaining('agent a-1 is not paused'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('agent a-1 is not paused'), findsOneWidget);
     });
 
     testWidgets('retries a still-recovering send after the hinted delay', (

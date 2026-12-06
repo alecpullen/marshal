@@ -763,7 +763,10 @@ void main() {
     // the row says the host did not report it, so the remedy is the host.
     await _pumpTall(
       tester,
-      ProjectPage(model: _model(trust: 'unavailable'), now: _now),
+      ProjectPage(
+        model: _model(trust: 'unavailable'),
+        now: _now,
+      ),
     );
     await tester.pump();
     await tester.tap(find.text('Health'));

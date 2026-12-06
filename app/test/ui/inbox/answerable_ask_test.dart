@@ -72,10 +72,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
-      _card(
-        _ask(),
-        onAnswer: (ask, action, {reply, answers}) {},
-      ),
+      _card(_ask(), onAnswer: (ask, action, {reply, answers}) {}),
     );
 
     final host = find.text('On local');

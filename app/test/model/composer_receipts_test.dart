@@ -43,30 +43,41 @@ class _Ledger {
     prompts.add([text, requestID]);
     if (failure != null) throw failure!;
     if (answer != null) return answer!(text, requestID);
-    return SendReply(receipt: _receipt(SendOperation.sendOperationPrompt, requestID));
+    return SendReply(
+      receipt: _receipt(SendOperation.sendOperationPrompt, requestID),
+    );
   }
 
   Future<SendReply> recordSteer(String text, String requestID) async {
     steers.add([text, requestID]);
     if (failure != null) throw failure!;
     if (answer != null) return answer!(text, requestID);
-    return SendReply(receipt: _receipt(SendOperation.sendOperationSteer, requestID));
+    return SendReply(
+      receipt: _receipt(SendOperation.sendOperationSteer, requestID),
+    );
   }
 
-  Future<SendReceipt?> lookup(SendOperation operation, String requestID) async =>
-      looked?.call(operation, requestID) ?? held['${operation.wire}/$requestID'];
+  Future<SendReceipt?> lookup(
+    SendOperation operation,
+    String requestID,
+  ) async =>
+      looked?.call(operation, requestID) ??
+      held['${operation.wire}/$requestID'];
 
   /// A receipt for one send, as the given state.
-  SendReceipt receipt(SendOperation operation, String requestID, SendReceiptState state,
-          {String? reason}) =>
-      SendReceipt(
-        sessionID: 's-1',
-        operation: operation,
-        requestID: requestID,
-        fingerprint: 'fp',
-        state: state,
-        reason: reason,
-      );
+  SendReceipt receipt(
+    SendOperation operation,
+    String requestID,
+    SendReceiptState state, {
+    String? reason,
+  }) => SendReceipt(
+    sessionID: 's-1',
+    operation: operation,
+    requestID: requestID,
+    fingerprint: 'fp',
+    state: state,
+    reason: reason,
+  );
 
   SendReceipt _receipt(SendOperation operation, String requestID) =>
       held['${operation.wire}/$requestID'] ??
@@ -314,11 +325,8 @@ void main() {
     expect(view.pendingSend?.standing, SendStanding.unknown);
 
     // The reconnect finds the bridge had admitted it after all.
-    ledger.looked = (operation, requestID) => ledger.receipt(
-      operation,
-      requestID,
-      SendReceiptState.sendCompleted,
-    );
+    ledger.looked = (operation, requestID) =>
+        ledger.receipt(operation, requestID, SendReceiptState.sendCompleted);
     await model.reconcile();
 
     expect(view.pendingSend?.standing, SendStanding.accepted);

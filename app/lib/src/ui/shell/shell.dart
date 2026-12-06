@@ -450,7 +450,10 @@ class _ShellState extends State<Shell> {
         widget.onSelect(Place.project(id: place.id!));
         return;
       }
-      open(place.id!, host: place.host ?? (hosts.length == 1 ? hosts.single : null));
+      open(
+        place.id!,
+        host: place.host ?? (hosts.length == 1 ? hosts.single : null),
+      );
       return;
     }
     widget.onSelect(place);
@@ -1836,7 +1839,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             root: root,
             hosts: hosts,
             subtitle: 'Choose the host whose project this is.',
-            onOpen: (host) => navigation.go(Place.project(host: host, id: root)),
+            onOpen: (host) =>
+                navigation.go(Place.project(host: host, id: root)),
           );
         }
       }
@@ -2010,7 +2014,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           : [for (final host in widget.store.hosts) host.name],
       read: read,
       now: widget.store.now,
-      build: (host, found) => _typedContent(place, host, found, nav, navigation),
+      build: (host, found) =>
+          _typedContent(place, host, found, nav, navigation),
     );
   }
 
@@ -2053,9 +2058,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       ),
       run: build?.call(host, id),
       digest: digest,
-      answer: answerRun == null
-          ? null
-          : (words) => answerRun(host, id, words),
+      answer: answerRun == null ? null : (words) => answerRun(host, id, words),
       roster: widget.rosterFor == null
           ? null
           : () => widget.rosterFor!(host, id),
@@ -2124,9 +2127,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// (remote-studio F06).
   List<String> _hostsOf(String root) => [
     for (final host in widget.store.hosts)
-      if (widget.store.projects(
-        host: host.name,
-      ).any((project) => project.root == root))
+      if (widget.store
+          .projects(host: host.name)
+          .any((project) => project.root == root))
         host.name,
   ];
 
@@ -2317,12 +2320,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           );
         }
       }
-      return _composer(
-        named ?? _hostOfProject(root),
-        root,
-        build,
-        navigation,
-      );
+      return _composer(named ?? _hostOfProject(root), root, build, navigation);
     }
     // The entry with no project named: the one selected last when the fleet
     // still serves it, a selector when several could be meant, and Connect

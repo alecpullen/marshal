@@ -101,8 +101,10 @@ class ComposerModel extends ChangeNotifier {
         sessionId,
         PromptRequest(text: text, requestID: requestID),
       ),
-      recordSteer: (text, requestID) =>
-          client.recordSteer(sessionId, SteerRequest(text: text, requestID: requestID)),
+      recordSteer: (text, requestID) => client.recordSteer(
+        sessionId,
+        SteerRequest(text: text, requestID: requestID),
+      ),
       receipt: (operation, requestID) =>
           client.sendReceipt(sessionId, operation, requestID),
       recordsSends: client.recordsSends,
@@ -123,11 +125,15 @@ class ComposerModel extends ChangeNotifier {
   /// The routes that record a send under a request ID, or null on a bridge
   /// built without receipts. They are separate from [_prompt] and [_steer] so
   /// the plain pair keeps working exactly as it did.
-  final Future<SendReply> Function(String text, String requestID)? _recordPrompt;
+  final Future<SendReply> Function(String text, String requestID)?
+  _recordPrompt;
   final Future<SendReply> Function(String text, String requestID)? _recordSteer;
 
   /// The lookup a reconnect reconciles a pending send with.
-  final Future<SendReceipt?> Function(SendOperation operation, String requestID)?
+  final Future<SendReceipt?> Function(
+    SendOperation operation,
+    String requestID,
+  )?
   _receipt;
 
   /// Whether the daemon advertises receipt support, asked once. Null while it

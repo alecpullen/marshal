@@ -258,8 +258,7 @@ final _codecs = <String, _Codec>{
   // session.json — an ordinary send recorded under its request ID (F12).
   'SendOperation': (json) => SendOperation.fromWire(json! as String).wire,
   'SendReceipt': (json) => SendReceipt.fromJson(_object(json)).toJson(),
-  'SendReceiptState': (json) =>
-      SendReceiptState.fromWire(json! as String).wire,
+  'SendReceiptState': (json) => SendReceiptState.fromWire(json! as String).wire,
   'SendAnswer': (json) => SendAnswer.fromJson(_object(json)).toJson(),
   'Roster': (json) => Roster.fromJson(_object(json)).toJson(),
   'RosterRole': (json) => RosterRole.fromJson(_object(json)).toJson(),
@@ -392,8 +391,7 @@ final _codecs = <String, _Codec>{
   'NotifyEvent': (json) => NotifyEvent.fromWire(json! as String).wire,
   'NotifyTestResult': (json) =>
       NotifyTestResult.fromJson(_object(json)).toJson(),
-  'NotifyTestState': (json) =>
-      NotifyTestState.fromWire(json! as String).wire,
+  'NotifyTestState': (json) => NotifyTestState.fromWire(json! as String).wire,
   'NotifyTestTarget': (json) =>
       NotifyTestTarget.fromJson(_object(json)).toJson(),
   'NotifyWebhook': (json) => NotifyWebhook.fromJson(_object(json)).toJson(),

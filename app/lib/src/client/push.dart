@@ -33,12 +33,7 @@ enum PushSupport {
 }
 
 /// The permission the person has given this site.
-enum PushPermission {
-  granted,
-  denied,
-  prompt,
-  unknown,
-}
+enum PushPermission { granted, denied, prompt, unknown }
 
 /// One subscription this browser made: its push resource and the two keys the
 /// daemon encrypts to. These are credentials; they are handed to the daemon

@@ -87,7 +87,12 @@ void main() {
     tester,
   ) async {
     final model = HostsModel.fixture(
-      [host('box', tunnel: HostTunnel(state: 'live', since: now))],
+      [
+        host(
+          'box',
+          tunnel: HostTunnel(state: 'live', since: now),
+        ),
+      ],
       document: const contract.HostList(
         hosts: [
           contract.DaemonHost(

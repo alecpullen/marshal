@@ -233,11 +233,7 @@ void main() {
 
     group('the daemon’s own record of where the operator was', () {
       /// One daemon's recent places, as the operator's devices write them.
-      ({
-        List<SharedPlace> places,
-        SharedPlaces routes,
-      })
-      daemon() {
+      ({List<SharedPlace> places, SharedPlaces routes}) daemon() {
         final places = <SharedPlace>[];
         return (
           places: places,
@@ -278,61 +274,66 @@ void main() {
         expect(continueTo.title, 'Clean up the fixtures');
       });
 
-      test('Continue offers the most recent place, not the first written',
-          () async {
-        final shared = daemon();
-        final memory = ProjectMemory(shared: shared.routes);
-        shared.places.addAll([
-          SharedPlace(
-            host: 'central',
-            kind: 'session',
-            id: 'older',
-            at: DateTime.utc(2026, 12, 4, 8),
-          ),
-          SharedPlace(
-            host: 'central',
-            kind: 'session',
-            id: 'newer',
-            at: DateTime.utc(2026, 12, 4, 11),
-          ),
-        ]);
+      test(
+        'Continue offers the most recent place, not the first written',
+        () async {
+          final shared = daemon();
+          final memory = ProjectMemory(shared: shared.routes);
+          shared.places.addAll([
+            SharedPlace(
+              host: 'central',
+              kind: 'session',
+              id: 'older',
+              at: DateTime.utc(2026, 12, 4, 8),
+            ),
+            SharedPlace(
+              host: 'central',
+              kind: 'session',
+              id: 'newer',
+              at: DateTime.utc(2026, 12, 4, 11),
+            ),
+          ]);
 
-        expect((await memory.continueTo())!.id, 'newer');
-      });
+          expect((await memory.continueTo())!.id, 'newer');
+        },
+      );
 
-      test('a local last place is imported only when the daemon holds none',
-          () async {
-        final store = <String, String>{};
-        final shared = daemon();
-        final memory = ProjectMemory(
-          read: (key) => store[key],
-          save: (key, value) => store[key] = value,
-          shared: shared.routes,
-        );
-        memory.rememberProject('laptop', '/home/u/alpha');
-        memory.rememberThread('laptop', '/home/u/alpha', 'a-2');
+      test(
+        'a local last place is imported only when the daemon holds none',
+        () async {
+          final store = <String, String>{};
+          final shared = daemon();
+          final memory = ProjectMemory(
+            read: (key) => store[key],
+            save: (key, value) => store[key] = value,
+            shared: shared.routes,
+          );
+          memory.rememberProject('laptop', '/home/u/alpha');
+          memory.rememberThread('laptop', '/home/u/alpha', 'a-2');
 
-        // Nothing shared yet: this device's own last place is the import.
-        expect(await memory.importLastPlace(), isTrue);
-        expect(shared.places.single.id, 'a-2');
-        expect(shared.places.single.host, 'laptop');
+          // Nothing shared yet: this device's own last place is the import.
+          expect(await memory.importLastPlace(), isTrue);
+          expect(shared.places.single.id, 'a-2');
+          expect(shared.places.single.host, 'laptop');
 
-        // A daemon that already holds a place is not overwritten by a stale
-        // local value: the shared record wins.
-        shared.places
-          ..clear()
-          ..add(const SharedPlace(
-            host: 'central',
-            kind: 'session',
-            id: 'newer-than-this-device',
-            at: null,
-          ));
-        expect(await memory.importLastPlace(), isFalse);
-        expect(shared.places.single.id, 'newer-than-this-device');
-      });
+          // A daemon that already holds a place is not overwritten by a stale
+          // local value: the shared record wins.
+          shared.places
+            ..clear()
+            ..add(
+              const SharedPlace(
+                host: 'central',
+                kind: 'session',
+                id: 'newer-than-this-device',
+                at: null,
+              ),
+            );
+          expect(await memory.importLastPlace(), isFalse);
+          expect(shared.places.single.id, 'newer-than-this-device');
+        },
+      );
 
-      test('a daemon that cannot answer offers no Continue and throws nothing',
-          () async {
+      test('a daemon that cannot answer offers no Continue and throws nothing', () async {
         final memory = ProjectMemory(
           shared: SharedPlaces(
             read: () async => throw StateError('unreachable'),

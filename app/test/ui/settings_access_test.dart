@@ -59,13 +59,11 @@ void main() {
       'GET /api/secrets': const Response(status: 200, body: '{"refs":[]}'),
       'POST /api/notifications/test': const Response(
         status: 202,
-        body:
-            '{"sent":1,"id":"test-1","targets":[{"webhookId":"wh-1","state":"queued"}]}',
+        body: '{"sent":1,"id":"test-1","targets":[{"webhookId":"wh-1","state":"queued"}]}',
       ),
       'GET /api/notifications/tests/test-1': const Response(
         status: 200,
-        body:
-            '{"sent":1,"id":"test-1","targets":[{"webhookId":"wh-1","state":"accepted"}]}',
+        body: '{"sent":1,"id":"test-1","targets":[{"webhookId":"wh-1","state":"accepted"}]}',
       ),
     });
     final model = NotificationsModel(BridgeClient(transport));

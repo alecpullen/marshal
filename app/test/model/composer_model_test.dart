@@ -200,8 +200,7 @@ void main() {
     second.dispose();
   });
 
-  test('a send clears the shared draft at the revision it actually read',
-      () async {
+  test('a send clears the shared draft at the revision it actually read', () async {
     // The daemon holds this thread's draft at revision 3, as a device that has
     // already synced it once would have read.
     var daemonText = 'what was typed';

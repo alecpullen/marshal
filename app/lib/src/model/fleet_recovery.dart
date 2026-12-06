@@ -116,15 +116,19 @@ const recoveryRetryHint = Duration(seconds: 2);
 enum RecoverySendState {
   /// The request is in flight, and nothing has come back yet.
   sending,
+
   /// The daemon accepted it. Its answer is the agent's new row.
   accepted,
+
   /// The daemon refused it: the action does not apply to this agent's state,
   /// and its own words say why.
   conflict,
+
   /// The record's start-up recovery is still driving it. The same request
   /// succeeds once the attempt settles, so it is worth sending again after
   /// [RecoverySend.retryAfter].
   stillRecovering,
+
   /// The daemon could not be asked: it predates the routes, or answered
   /// something the control cannot read.
   unavailable,
@@ -204,14 +208,13 @@ class RecoverySend {
     RecoverySendState.sending => pause ? 'Pausing…' : 'Resuming…',
     RecoverySendState.accepted => '',
     RecoverySendState.conflict =>
-      detail.isNotEmpty ? detail : 'The daemon will not do that to this record now.',
+      detail.isNotEmpty
+          ? detail
+          : 'The daemon will not do that to this record now.',
     RecoverySendState.stillRecovering =>
       'Still recovering — the daemon asks to try again in '
           '${retryAfter?.inSeconds ?? recoveryRetryHint.inSeconds}s.',
-    RecoverySendState.unavailable =>
-      detail.isNotEmpty
-          ? detail
-          : 'This daemon has no pause or resume; update it to control recovery.',
+    RecoverySendState.unavailable => detail.isNotEmpty ? detail : 'This daemon has no pause or resume; update it to control recovery.',
   };
 }
 

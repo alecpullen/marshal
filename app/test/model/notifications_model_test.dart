@@ -595,9 +595,11 @@ void main() {
       await model.enableThisDevice('phone');
 
       expect(model.pushFailure, isNull);
-      final written =
-          bodyOf(transport, 'POST', '/api/push/subscriptions')
-              as Map<String, dynamic>;
+      final written = bodyOf(
+        transport,
+        'POST',
+        '/api/push/subscriptions',
+      ) as Map<String, dynamic>;
       expect(written['name'], 'phone');
       final subscription = written['subscription'] as Map<String, dynamic>;
       expect(

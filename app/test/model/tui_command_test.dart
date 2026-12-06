@@ -8,41 +8,42 @@ import 'package:marshal_app/src/model/tui_command.dart';
 /// Each row names the ID's kind (an agent) and the daemon that owns it, so a
 /// command is only claimed as an exact attachment when the host is the daemon
 /// the agent runs on or a profile that resolves to it (F11).
-const examples = <
-  ({
-    String name,
-    String agentId,
-    String host,
-    bool hostIsProfile,
-    String command,
-    TuiAttachScope scope,
-  })
->[
-  (
-    name: 'an agent on the home daemon',
-    agentId: 'ag-home',
-    host: 'local',
-    hostIsProfile: false,
-    command: 'marshal attach ag-home',
-    scope: TuiAttachScope.owningHost,
-  ),
-  (
-    name: 'a named remote host',
-    agentId: 'ag-box',
-    host: 'studio-box',
-    hostIsProfile: true,
-    command: 'marshal attach ag-box --host studio-box',
-    scope: TuiAttachScope.matchingProfile,
-  ),
-  (
-    name: 'a browser hostname with no matching local profile',
-    agentId: 'ag-web',
-    host: 'studio.example.com',
-    hostIsProfile: false,
-    command: 'marshal attach ag-web',
-    scope: TuiAttachScope.owningHost,
-  ),
-];
+const examples =
+    <
+      ({
+        String name,
+        String agentId,
+        String host,
+        bool hostIsProfile,
+        String command,
+        TuiAttachScope scope,
+      })
+    >[
+      (
+        name: 'an agent on the home daemon',
+        agentId: 'ag-home',
+        host: 'local',
+        hostIsProfile: false,
+        command: 'marshal attach ag-home',
+        scope: TuiAttachScope.owningHost,
+      ),
+      (
+        name: 'a named remote host',
+        agentId: 'ag-box',
+        host: 'studio-box',
+        hostIsProfile: true,
+        command: 'marshal attach ag-box --host studio-box',
+        scope: TuiAttachScope.matchingProfile,
+      ),
+      (
+        name: 'a browser hostname with no matching local profile',
+        agentId: 'ag-web',
+        host: 'studio.example.com',
+        hostIsProfile: false,
+        command: 'marshal attach ag-web',
+        scope: TuiAttachScope.owningHost,
+      ),
+    ];
 
 void main() {
   test('tuiAttachCommand omits --host for local or empty host', () {

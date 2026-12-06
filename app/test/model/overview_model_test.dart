@@ -422,9 +422,7 @@ void main() {
       fixture.store,
       inbox,
       audit: FleetAudit(
-        readings: [
-          HostReading(host: 'local', at: now, value: audit),
-        ],
+        readings: [HostReading(host: 'local', at: now, value: audit)],
       ),
     );
 
@@ -631,11 +629,7 @@ void main() {
                 pRsShipped: 0,
               ),
               series: [
-                UsagePoint(
-                  key: '/home/u/marshal',
-                  costUSD: 5.92,
-                  tokens: 2000,
-                ),
+                UsagePoint(key: '/home/u/marshal', costUSD: 5.92, tokens: 2000),
               ],
             ),
           ),

@@ -7,6 +7,7 @@ import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/notifications_model.dart';
 
 import '../support/fake_push.dart';
+
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/settings/notifications_section.dart';
 
@@ -327,9 +328,15 @@ void main() {
       final transport = Scripted({
         'GET /api/notifications': configReply([]),
         'GET /api/secrets': const Response(status: 200, body: '{"refs":[]}'),
-        'GET /api/push': pushConfigReply(devices: [
-          {'id': 'd1', 'name': 'phone', 'events': ['needs_you']},
-        ]),
+        'GET /api/push': pushConfigReply(
+          devices: [
+            {
+              'id': 'd1',
+              'name': 'phone',
+              'events': ['needs_you'],
+            },
+          ],
+        ),
         'POST /api/push/subscriptions': Response(
           status: 200,
           body: jsonEncode({
@@ -355,11 +362,13 @@ void main() {
       await tester.pumpAndSettle();
 
       final written =
-          transport.requests.lastWhere(
-                (request) =>
-                    request.method == 'POST' &&
-                    request.path == '/api/push/subscriptions',
-              ).body
+          transport.requests
+                  .lastWhere(
+                    (request) =>
+                        request.method == 'POST' &&
+                        request.path == '/api/push/subscriptions',
+                  )
+                  .body
               as PushRegistration;
       expect(written.name, 'phone');
       expect(written.subscription.endpoint, isNotEmpty);

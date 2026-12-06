@@ -25,7 +25,8 @@ import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
-import 'package:marshal_app/src/model/place_host.dart' show OwnerRead, readOwner;
+import 'package:marshal_app/src/model/place_host.dart'
+    show OwnerRead, readOwner;
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/ui/kit/kit.dart';

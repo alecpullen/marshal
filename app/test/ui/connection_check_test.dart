@@ -99,7 +99,9 @@ void main() {
     expect(find.text('Proxy login'), findsOneWidget);
     expect(find.textContaining('served behind your proxy'), findsOneWidget);
     expect(
-      find.textContaining('Next: open it in a private window on another device'),
+      find.textContaining(
+        'Next: open it in a private window on another device',
+      ),
       findsOneWidget,
     );
     // A browser-only check says so rather than reading as a pass.

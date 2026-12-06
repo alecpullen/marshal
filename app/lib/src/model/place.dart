@@ -379,7 +379,9 @@ Place _placeOf(List<String> parts) {
       // carries; `/project/<host>/<root>` is the same board with the daemon
       // that owns it (remote-studio F06).
       if (parts.length == 2) return Place.project(id: parts[1]);
-      return parts.length == 3 ? Place.project(host: parts[1], id: parts[2]) : _unknown;
+      return parts.length == 3
+          ? Place.project(host: parts[1], id: parts[2])
+          : _unknown;
     case conversationSegment:
       // `/conversation` names no project yet: it offers the last one, a
       // selector, or Add a project. `/conversation/<root>` names one, and

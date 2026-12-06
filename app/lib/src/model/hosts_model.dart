@@ -15,11 +15,7 @@ export '../client/contract.g.dart'
 /// (contract.HostAdd.Marshal).
 @immutable
 class HostDraft {
-  const HostDraft({
-    this.name = '',
-    this.destination = '',
-    this.marshal = '',
-  });
+  const HostDraft({this.name = '', this.destination = '', this.marshal = ''});
 
   final String name, destination, marshal;
 }
@@ -33,11 +29,7 @@ class HostDraft {
 abstract interface class MarshalProfiles implements FleetProfiles {
   /// Adds the host [name], reached at [destination], whose profile runs
   /// [marshal] on that machine.
-  Future<void> addWithMarshal(
-    String name,
-    String destination,
-    String marshal,
-  );
+  Future<void> addWithMarshal(String name, String destination, String marshal);
 }
 
 /// Settings' Hosts section (F7 decision 7): every host discovery found, with

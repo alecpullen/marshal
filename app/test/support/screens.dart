@@ -1077,10 +1077,11 @@ Widget _hostsDown() {
     // (kit/sheet.dart): the fixture does the same, so a taller detail — the
     // enrollment, the reason and its remedy — is judged as it is presented.
     child: HostDetail(
-      model: HostsModel.fixture([
-        shellHosts.first,
-        box,
-      ], profiles: const _FixtureFleetProfiles(), document: _hostsDocument),
+      model: HostsModel.fixture(
+        [shellHosts.first, box],
+        profiles: const _FixtureFleetProfiles(),
+        document: _hostsDocument,
+      ),
       host: box,
       now: shellNow,
     ),
@@ -1097,14 +1098,17 @@ final _hostsDocument = contract.HostList(
       ssh: 'me@box',
       state: contract.HostState.hostDown,
       socket: '/home/u/.local/share/marshal/daemon/hosts/box.sock',
-      since: shellNow.subtract(const Duration(minutes: 4)).millisecondsSinceEpoch,
+      since: shellNow
+          .subtract(const Duration(minutes: 4))
+          .millisecondsSinceEpoch,
       enrolledAt: shellNow
           .subtract(const Duration(days: 2))
           .millisecondsSinceEpoch,
       problem: const contract.HostProblem(
         kind: contract.HostProblemKind.hostProblemAuthentication,
         detail: 'Permission denied (publickey).',
-        remedy: 'Accept me@box\'s host key, and its login, for the home '
+        remedy:
+            'Accept me@box\'s host key, and its login, for the home '
             'daemon\'s service account: `ssh -o BatchMode=yes me@box true` '
             'must succeed as that account.',
       ),
@@ -1114,15 +1118,19 @@ final _hostsDocument = contract.HostList(
       ssh: 'me@studio',
       state: contract.HostState.hostDown,
       socket: '/home/u/.local/share/marshal/daemon/hosts/studio.sock',
-      since: shellNow.subtract(const Duration(minutes: 4)).millisecondsSinceEpoch,
+      since: shellNow
+          .subtract(const Duration(minutes: 4))
+          .millisecondsSinceEpoch,
       enrolledAt: shellNow
           .subtract(const Duration(hours: 3))
           .millisecondsSinceEpoch,
       problem: const contract.HostProblem(
         kind: contract.HostProblemKind.hostProblemDaemonDown,
-        detail: 'the daemon on me@studio is not answering; start it there '
+        detail:
+            'the daemon on me@studio is not answering; start it there '
             'with marshal daemon start',
-        remedy: 'Start marshal\'s daemon on me@studio as the account that runs '
+        remedy:
+            'Start marshal\'s daemon on me@studio as the account that runs '
             'it there, or run `marshal daemon start` on that machine.',
       ),
     ),
@@ -1130,9 +1138,11 @@ final _hostsDocument = contract.HostList(
   preview: const contract.PreviewCapability(
     available: false,
     local: true,
-    reason: 'no public preview origin is configured, so a preview link would '
+    reason:
+        'no public preview origin is configured, so a preview link would '
         'name a port this device cannot reach',
-    action: 'Set [daemon] preview_url to the origin your proxy publishes '
+    action:
+        'Set [daemon] preview_url to the origin your proxy publishes '
         'previews on.',
   ),
 );
@@ -1335,21 +1345,25 @@ RegistryInstall _installIn(String state) => switch (state) {
 /// [section] is the index in the design's order: 0 Hosts … 9 General.
 Widget _settings({int section = 0, StateKind? state}) {
   final preferences = GeneralPreferences();
-  final hosts = HostsModel.fixture([
-    HostView(
-      name: 'local',
-      kind: HostKind.local,
-      reach: HostReach.live,
-      lastContact: shellNow,
-    ),
-    HostView(
-      name: 'studio',
-      kind: HostKind.server,
-      reach: HostReach.unreachable,
-      lastContact: shellNow.subtract(const Duration(minutes: 4)),
-      destination: 'me@studio',
-    ),
-  ], profiles: const _FixtureFleetProfiles(), document: _hostsDocument);
+  final hosts = HostsModel.fixture(
+    [
+      HostView(
+        name: 'local',
+        kind: HostKind.local,
+        reach: HostReach.live,
+        lastContact: shellNow,
+      ),
+      HostView(
+        name: 'studio',
+        kind: HostKind.server,
+        reach: HostReach.unreachable,
+        lastContact: shellNow.subtract(const Duration(minutes: 4)),
+        destination: 'me@studio',
+      ),
+    ],
+    profiles: const _FixtureFleetProfiles(),
+    document: _hostsDocument,
+  );
   final general = GeneralModel.fixture(
     preferences: preferences,
     keyboard: [for (final key in threadKeys) (key.key, key.description)],

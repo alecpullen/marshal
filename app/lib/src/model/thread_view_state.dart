@@ -393,8 +393,9 @@ class SharedDraftRoutes {
         final state = await client.operatorState('');
         for (final draft in state.drafts) {
           if (draft.workKind != workKind || draft.workID != workID) continue;
-          if (draft.deleted == true)
+          if (draft.deleted == true) {
             return SharedDraft(text: '', revision: draft.revision);
+          }
           return fromWire(draft);
         }
         return null;

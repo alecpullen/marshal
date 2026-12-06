@@ -280,8 +280,9 @@ void main() {
     final model = HostsModel(
       () => [_host('box')],
       hosts: () async {
-        if (fail)
+        if (fail) {
           throw const FleetProfileFailure('the daemon is not answering');
+        }
         return const contract.HostList(
           hosts: [
             contract.DaemonHost(

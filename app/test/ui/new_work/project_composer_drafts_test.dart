@@ -111,12 +111,32 @@ void main() {
   });
 
   testWidgets('a project with no drafts says so', (tester) async {
-    await tester.pumpWidget(_composer(drafts: const []));
+    await tester.pumpWidget(_composer(drafts: const [], onOpenDraft: (_) {}));
     await tester.pump();
 
     await _openDrafts(tester);
 
     expect(find.text('No unfinished drafts'), findsOneWidget);
+  });
+
+  testWidgets('a host that keeps no drafts draws no Drafts menu', (
+    tester,
+  ) async {
+    // The menu is only where a list can be opened: a composer built with no
+    // `onOpenDraft` — a host whose `draftsFor` is null, and the new-work dialog
+    // — offers no entry whose choices would silently go nowhere.
+    await tester.pumpWidget(_composer(drafts: const []));
+    await tester.pump();
+
+    await tester.tap(find.text(ProjectComposer.optionsLabel).last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Drafts'), findsNothing);
+    expect(
+      find.text('Recipes'),
+      findsOneWidget,
+      reason: 'the other prompt lists are still offered',
+    );
   });
 
   // The drafts belong to one project on one host, so either chip moving has to

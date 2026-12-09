@@ -69,6 +69,12 @@ func (a *factoryAPI) factoryResolveDefaults(req FactoryCreate) (FactoryCreate, e
 	// stores what its person chose leaves this blank for a repository it did
 	// not choose (working-drafts spec §2), so a draft is not frozen into the
 	// repository that happened to be displayed when it was written.
+	//
+	// This is the create route as well as a draft's conversion: a handoff that
+	// names no repository is now accepted and inherits, where validation used
+	// to refuse it. The blank has to mean "the project decides" on both routes,
+	// or a blank repository would be convertible only by a caller that filled
+	// it in first.
 	if strings.TrimSpace(req.Config.RepoID) == "" {
 		req.Config.RepoID = strings.TrimSpace(settings.Intake.RepoID)
 	}

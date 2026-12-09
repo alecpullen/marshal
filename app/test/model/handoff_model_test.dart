@@ -1346,6 +1346,29 @@ void main() {
     expect(model.draftContent.checksMode, 'inherit');
   });
 
+  test('a draft identical to the review notifies nothing', () {
+    // `restore` states what the review is, so a version saying what the form
+    // already shows is not a change. The checks override is a list, which
+    // compares by identity, so without a value comparison every reopening of a
+    // draft with stated checks would notify — and "take theirs" on an identical
+    // version would redraw the form for nothing.
+    final model = _handoff(defaults: _approvable());
+    addTearDown(model.dispose);
+    model.setChecksText('commit_status:ci:lint');
+    expect(model.draftContent.checksMode, 'custom');
+
+    final content = model.draftContent;
+    // The first restore states the draft's choices; the second applies the same
+    // version again, so nothing about the review moves.
+    model.restore(content);
+    var notified = 0;
+    model.addListener(() => notified++);
+
+    model.restore(content);
+
+    expect(notified, 0);
+  });
+
   test('a draft saved in a workspace reopens in it', () {
     // A project with an agent workspace offers both environments. A draft the
     // person saved "In a workspace" stores that choice, and reopening it must

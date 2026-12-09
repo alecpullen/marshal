@@ -3033,6 +3033,7 @@ class _ComposerPlaceState extends State<_ComposerPlace> {
   @override
   void dispose() {
     _model.removeListener(_projectChanged);
+    _drafts?.removeListener(_draftsChanged);
     _drafts?.dispose();
     _model.dispose();
     super.dispose();
@@ -3065,12 +3066,26 @@ class _ComposerPlaceState extends State<_ComposerPlace> {
     final build = widget.draftsFor;
     if (build == null) return;
     final root = _project;
-    _drafts?.dispose();
+    final previous = _drafts;
+    previous?.removeListener(_draftsChanged);
+    previous?.dispose();
     final drafts = build(_model.host, root);
     _drafts = drafts;
     _draftsRoot = root;
     _draftsHost = _model.host;
+    // The list is what the bridge answers, so the place has to hear it arrive:
+    // `load()` notifying its own listeners cannot rebuild a widget that never
+    // subscribed, which would leave the menu showing the empty list the first
+    // build captured until some unrelated rebuild re-read it.
+    drafts.addListener(_draftsChanged);
     unawaited(drafts.load());
+  }
+
+  /// Draws what the drafts now hold: the list a read returned, or the failure
+  /// that explains why it is empty.
+  void _draftsChanged() {
+    if (!mounted) return;
+    setState(() {});
   }
 
   /// Opens one draft the menu listed: its full state is read by id, so the

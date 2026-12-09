@@ -638,6 +638,15 @@ class HandoffModel extends ChangeNotifier {
   bool _applyStored(WorkingDraftContent content) {
     var changed = false;
 
+    /// Whether [current] and [next] say the same thing. The checks override is
+    /// a list, which compares by identity, so restoring a draft whose checks
+    /// the review already shows would otherwise look like a change and notify
+    /// over an identical form.
+    bool sameOverride(Object? current, Object? next) =>
+        current is List<ExpectedCheck> && next is List<ExpectedCheck>
+        ? listEquals(current, next)
+        : current == next;
+
     /// Sets [field] to [value], or puts it back to inherited when [value] is
     /// null. Restoring states what the review *is*, so a blank field is a
     /// choice to follow the project, not a field to leave as it was.
@@ -650,7 +659,7 @@ class HandoffModel extends ChangeNotifier {
         }
         return;
       }
-      if (!had || _overrides[field] != value) {
+      if (!had || !sameOverride(_overrides[field], value)) {
         _overrides[field] = value;
         changed = true;
       }

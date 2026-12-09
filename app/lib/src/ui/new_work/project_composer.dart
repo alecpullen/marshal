@@ -344,19 +344,25 @@ class _ProjectComposerState extends State<ProjectComposer> {
                 onSelect: () => model.prefill(prompt),
               ),
           ], empty: 'No recent prompts'),
-          _fillMenu('Drafts', [
-            for (final draft in widget.drafts)
-              MenuChoice(
-                draft.title.trim().isEmpty
-                    ? 'Untitled work'
-                    : draft.title.trim(),
-                // Where the draft stands, in the same words the sheet uses: a
-                // draft whose conversion the bridge has not finished says so
-                // rather than offering the time it was last saved.
-                draft.state == 'converting' ? 'Converting' : _savedWords(draft),
-                onSelect: () => widget.onOpenDraft?.call(draft),
-              ),
-          ], empty: 'No unfinished drafts'),
+          // Only where a host keeps drafts: a host whose `draftsFor` is null
+          // has no list to offer, and the menu's entries would no-op through a
+          // callback nobody gave. Such a composer looks as it did before.
+          if (widget.onOpenDraft != null)
+            _fillMenu('Drafts', [
+              for (final draft in widget.drafts)
+                MenuChoice(
+                  draft.title.trim().isEmpty
+                      ? 'Untitled work'
+                      : draft.title.trim(),
+                  // Where the draft stands, in the same words the sheet uses: a
+                  // draft whose conversion the bridge has not finished says so
+                  // rather than offering the time it was last saved.
+                  draft.state == 'converting'
+                      ? 'Converting'
+                      : _savedWords(draft),
+                  onSelect: () => widget.onOpenDraft?.call(draft),
+                ),
+            ], empty: 'No unfinished drafts'),
           _fillMenu('Recipes', [
             for (final recipe in model.recipes)
               MenuChoice(

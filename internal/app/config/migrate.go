@@ -97,8 +97,24 @@ func MigrateLegacyRouting(cfg *Config) bool {
 	changed := false
 
 	defaultProfile := cfg.AgentProfiles[cfg.Profile.Default]
+	// boundPreset reads the default profile's binding for role *explicitly*.
+	//
+	// It must not go through EffectiveBinding: that resolves the inheritance
+	// chain, and every chat role falls back to RoleImplementer there. An
+	// unbound fast or reviewer slot would then look exactly like one bound to
+	// the implementer preset, and migration would copy the implementer model
+	// into [models] fast/reviewer. That state is reachable in practice —
+	// MigrateLegacyAgentModel persists a profile bound to the old model, a
+	// later /models or /connect switch changes active_preset, and the stale
+	// bindings remain — so copying the fallback would silently pin background
+	// (title/router/summarizer/repo_scout) and reviewer work to the model the
+	// user just moved away from, because the filled slots bypass the profile
+	// chain that used to keep them current.
+	//
+	// A CustomAgent binding contributes nothing here: a flat slot can only
+	// name a model reference, and Diagnose reports the binding it shadows.
 	boundPreset := func(role routing.AgentRole) string {
-		binding, _, ok := defaultProfile.EffectiveBinding(role)
+		binding, ok := defaultProfile.Roles[role]
 		if !ok {
 			return ""
 		}

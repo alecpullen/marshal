@@ -549,3 +549,229 @@ func writeOverridesFile(t *testing.T, path string, overrides map[string]routing.
 		t.Fatalf("seed overrides: %v", err)
 	}
 }
+
+// TestMigrateLegacyFastReviewerNeedExplicitBinding: fast and reviewer come
+// only from bindings the profile spells out. Reading them through the
+// inheritance chain instead would hand an unbound slot the implementer
+// binding, and because the filled slots bypass the profile chain, background
+// and reviewer work would silently run on the old model after a switch.
+func TestMigrateLegacyFastReviewerNeedExplicitBinding(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	// The shape MigrateLegacyAgentModel leaves behind when /models or
+	// /connect later switches active_preset: the profile still binds the
+	// implementer to the old model, and nothing binds fast or reviewer.
+	writeFile(t, UserConfigPath(home), `
+[profile]
+default = "balanced"
+active_preset = "ollama/current"
+
+[providers.ollama]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+
+[models.presets."ollama/current"]
+
+[models.presets."ollama/stale"]
+
+[agent_profiles.balanced]
+implementer = "ollama/stale"
+`)
+
+	l, err := LoadLayers(LoadOptions{HomeDir: home, WorkingDir: work})
+	if err != nil {
+		t.Fatalf("LoadLayers: %v", err)
+	}
+	cfg := l.Merged
+	if cfg.Models.Default != "ollama/current" {
+		t.Fatalf("models.default = %q, want the active preset ollama/current", cfg.Models.Default)
+	}
+	if cfg.Models.Fast != "" {
+		t.Fatalf("models.fast = %q, want empty: the profile never bound fast", cfg.Models.Fast)
+	}
+	if cfg.Models.Reviewer != "" {
+		t.Fatalf("models.reviewer = %q, want empty: the profile never bound reviewer", cfg.Models.Reviewer)
+	}
+
+	// Background work follows the active model, as it did through the profile
+	// chain before the slots were filled.
+	r := routing.NewStaticRouter(cfg.RoutingConfig())
+	route, err := r.ResolveRole(routing.RoleTitle)
+	if err != nil {
+		t.Fatalf("ResolveRole(title): %v", err)
+	}
+	if route.Preset.Model != "current" {
+		t.Fatalf("title resolved %q, want the active ollama/current", route.Preset.Model)
+	}
+}
+
+// TestSaveProjectConfigPreservesProjectModels: a project save adds nothing to
+// [models], but it must not delete what is already there either. The loader
+// keeps ignored slot values and unresolved hoist conflicts on disk so the
+// diagnostics that report them stay actionable.
+func TestSaveProjectConfigPreservesProjectModels(t *testing.T) {
+	path := ProjectConfigPath(t.TempDir())
+	writeFile(t, path, `
+[models]
+default = "ollama/pinned-by-repo"
+
+[models.overrides."ollama/tuned"]
+thinking = "high"
+`)
+
+	cfg := Default()
+	cfg.Project.Name = "pinned"
+	if err := SaveProjectConfig(path, cfg, Layers{}); err != nil {
+		t.Fatalf("SaveProjectConfig: %v", err)
+	}
+	file, err := loadFile(path)
+	if err != nil {
+		t.Fatalf("loadFile: %v", err)
+	}
+	if file.Models == nil {
+		t.Fatal("the project's [models] section must survive a project save")
+	}
+	if file.Models.Default == nil || *file.Models.Default != "ollama/pinned-by-repo" {
+		t.Fatalf("models.default = %v, want the repository's own value preserved", file.Models.Default)
+	}
+	if file.Models.Overrides["ollama/tuned"].Thinking != "high" {
+		t.Fatalf("the project's override must survive: %+v", file.Models.Overrides)
+	}
+
+	// A save over a project file with no [models] adds none.
+	bare := ProjectConfigPath(t.TempDir())
+	if err := SaveProjectConfig(bare, cfg, Layers{}); err != nil {
+		t.Fatalf("SaveProjectConfig: %v", err)
+	}
+	data, err := os.ReadFile(bare)
+	if err != nil {
+		t.Fatalf("read project config: %v", err)
+	}
+	if strings.Contains(string(data), "[models") {
+		t.Fatalf("a project save must not emit [models]:\n%s", data)
+	}
+}
+
+// TestDiagnoseReportsShadowedCustomAgentBinding: the flat slots bypass the
+// profile chain, so a role bound to a custom agent stops using it. Silent
+// loss is the problem; the binding gets a warning naming the role.
+func TestDiagnoseReportsShadowedCustomAgentBinding(t *testing.T) {
+	cfg := Default()
+	cfg.Providers = map[string]ProviderConfig{
+		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
+	}
+	cfg.Models.Default = "ollama/big"
+	cfg.CustomAgents = map[string]routing.CustomAgent{
+		"auditor": {Name: "auditor", Model: "ollama/big"},
+	}
+	cfg.AgentProfiles = map[string]routing.AgentProfile{
+		cfg.Profile.Default: {
+			Name: cfg.Profile.Default,
+			Roles: map[routing.AgentRole]routing.RoleBinding{
+				routing.RoleImplementer: {Preset: "ollama/big"},
+				routing.RoleReviewer:    {CustomAgent: "auditor"},
+			},
+		},
+	}
+
+	found := false
+	for _, d := range Diagnose(cfg, Layers{}) {
+		if d.Path != "agent_profiles."+cfg.Profile.Default || d.Severity != SeverityWarning {
+			continue
+		}
+		if !strings.Contains(d.Message, "reviewer") || !strings.Contains(d.Message, "custom_agent") {
+			t.Fatalf("diagnostic does not name the shadowed role: %q", d.Message)
+		}
+		found = true
+	}
+	if !found {
+		t.Fatalf("expected a warning about the shadowed custom_agent binding, got %v", Diagnose(cfg, Layers{}))
+	}
+
+	// With no slot set the profile chain is in charge and there is nothing to
+	// report.
+	cfg.Models.Default = ""
+	for _, d := range Diagnose(cfg, Layers{}) {
+		if d.Path == "agent_profiles."+cfg.Profile.Default && d.Severity == SeverityWarning {
+			t.Fatalf("unexpected warning without direct-model routing: %q", d.Message)
+		}
+	}
+}
+
+// TestSaveUserConfigModelsKeepsLegacyEmbeddingPreset: clearing the embedding
+// slot must not delete the legacy embedding_preset key. A caller that changes
+// only the chat slots passes "" because it never read [indexing] at all, and a
+// working embedding configuration must survive that.
+func TestSaveUserConfigModelsKeepsLegacyEmbeddingPreset(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	writeFile(t, path, `
+[indexing]
+embedding_preset = "ollama/legacy-embed"
+use_embeddings = true
+`)
+
+	if err := SaveUserConfigModels(path, ModelsConfig{Default: "ollama/big"}, ""); err != nil {
+		t.Fatalf("SaveUserConfigModels: %v", err)
+	}
+	file, err := loadFile(path)
+	if err != nil {
+		t.Fatalf("loadFile: %v", err)
+	}
+	if file.Indexing == nil || file.Indexing.EmbeddingPreset == nil ||
+		*file.Indexing.EmbeddingPreset != "ollama/legacy-embed" {
+		t.Fatalf("the legacy embedding_preset was deleted: %+v", file.Indexing)
+	}
+	if file.Indexing.EmbeddingModel != nil {
+		t.Fatalf("embedding_model = %v, want it cleared when no model is written", file.Indexing.EmbeddingModel)
+	}
+
+	// Writing a model retires the legacy key, which it now supersedes.
+	if err := SaveUserConfigModels(path, ModelsConfig{Default: "ollama/big"}, "ollama/new-embed"); err != nil {
+		t.Fatalf("SaveUserConfigModels: %v", err)
+	}
+	file, err = loadFile(path)
+	if err != nil {
+		t.Fatalf("loadFile: %v", err)
+	}
+	if file.Indexing.EmbeddingModel == nil || *file.Indexing.EmbeddingModel != "ollama/new-embed" {
+		t.Fatalf("embedding_model = %v, want ollama/new-embed", file.Indexing.EmbeddingModel)
+	}
+	if file.Indexing.EmbeddingPreset != nil {
+		t.Fatalf("embedding_preset = %v, want it retired by the slot", *file.Indexing.EmbeddingPreset)
+	}
+}
+
+// TestDiagnoseModelOverrideProvenanceWithDottedModelID: an override key is a
+// model reference and routinely contains dots, so the dotted-path walk cannot
+// address it — the diagnostic must still name the layer that set it.
+func TestDiagnoseModelOverrideProvenanceWithDottedModelID(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	writeFile(t, UserConfigPath(home), `
+[providers.ollama]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+
+[models.overrides."ghost/deepseek-v4.1-flash"]
+thinking = "high"
+`)
+
+	l, err := LoadLayers(LoadOptions{HomeDir: home, WorkingDir: work})
+	if err != nil {
+		t.Fatalf("LoadLayers: %v", err)
+	}
+	const path = "models.overrides.ghost/deepseek-v4.1-flash"
+	for _, d := range Diagnose(l.Merged, l) {
+		if d.Path != path {
+			continue
+		}
+		if d.Severity != SeverityError {
+			t.Fatalf("%s severity = %v, want an error for the unconfigured provider", path, d.Severity)
+		}
+		if d.Source != LayerUser.String() {
+			t.Fatalf("%s source = %q, want %q", path, d.Source, LayerUser.String())
+		}
+		return
+	}
+	t.Fatalf("no diagnostic at %s: %v", path, Diagnose(l.Merged, l))
+}

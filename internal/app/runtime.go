@@ -1187,10 +1187,21 @@ func (rt *Runtime) modelThinking(cfg config.Config, active session.RouteInfo, mo
 // the legacy [models.presets] entry. The two shapes carry the same fields, so
 // the caller reads one struct either way.
 func (rt *Runtime) modelOverrideField(cfg config.Config, active session.RouteInfo, modelKey string) routing.ModelOverride {
+	return modelOverrideField(cfg, modelKey, active.Preset)
+}
+
+// modelOverrideField is the session-independent form of the lookup above:
+// the sparse [models.overrides] entry for modelKey, else the legacy
+// [models.presets] entry named by presetName. Startup validation and the
+// interactive effort path share it so a level either accepts is the level the
+// other enforces — reading only the override table would let a config whose
+// thinking_options still live in a legacy preset validate with nil options,
+// where ValidEffortLevel accepts anything.
+func modelOverrideField(cfg config.Config, modelKey, presetName string) routing.ModelOverride {
 	if ov, ok := cfg.Models.Overrides[modelKey]; ok {
 		return ov
 	}
-	if preset, ok := cfg.Models.Presets[active.Preset]; ok {
+	if preset, ok := cfg.Models.Presets[presetName]; ok {
 		return routing.ModelOverride{
 			ContextWindow:    preset.ContextWindow,
 			MaxOutputTokens:  preset.MaxOutputTokens,
@@ -1834,13 +1845,18 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 		// An effort level the target model does not advertise is refused here
 		// rather than silently ignored on the first turn. With no known
 		// controls (nil options) any well-formed level is the provider's call.
+		//
+		// The tuning comes from the same lookup the interactive effort path
+		// uses, so a level validated here is one /effort will accept later: a
+		// config whose thinking_options still live in a legacy preset entry
+		// must not validate against nil options, which accept anything.
 		if level := runOpts.sessionRouting.Thinking; level != "" {
 			modelRef := runOpts.sessionRouting.Model
 			if modelRef == "" {
 				modelRef = cfg.Models.Default
 			}
 			if providerName, model, ok := routing.ParseModelRef(modelRef); ok {
-				ov := cfg.Models.Overrides[modelRef]
+				ov := modelOverrideField(cfg, modelRef, modelRef)
 				opts := provider.ThinkingOptionsFor(dataDir, providerName, cfg.Providers[providerName], model, ov.ThinkingOptions)
 				if !provider.ValidEffortLevel(opts, level) {
 					return nil, fmt.Errorf("%w: effort %q is not supported by %s (valid: %s)",

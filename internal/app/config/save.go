@@ -20,8 +20,11 @@ import (
 // already present in the file.
 //
 // [models] is never written here: its slots, sparse overrides and legacy
-// presets are user-global only, and a project file that still carries the
-// section is hoisted at load.
+// presets are user-global only, so this save adds nothing to the section. A
+// section the file already carries is preserved verbatim rather than
+// dropped — the loader deliberately keeps ignored slot values and unresolved
+// hoist conflicts on disk, and erasing them here would remove the evidence
+// their diagnostics point at.
 //
 // layers carries the load-time snapshots (config.LoadLayers). Only values
 // the project layer itself contributes are persisted: a section whose
@@ -41,15 +44,20 @@ func SaveProjectConfig(path string, cfg Config, layers Layers) error {
 		}
 	}
 
-	// [providers] and [models.presets] are user-global only: writeSections
-	// never emits them, so API keys cannot land in this shared,
-	// often-committed file (they live in the user config; see
-	// SaveUserConfigProviderAPIKey and writeGlobalSections). The flat model
-	// slots and sparse overrides are user-global for the same reason, so a
-	// [models] section already in the file is dropped rather than carried
-	// through this save.
+	// [providers] is user-global only: writeSections never emits it, so API
+	// keys cannot land in this shared, often-committed file (they live in the
+	// user config; see SaveUserConfigProviderAPIKey and writeGlobalSections).
+	//
+	// [models] is user-global only too, and writeSections never emits it, so
+	// a project save adds nothing to the section. It is deliberately NOT
+	// cleared here: the loader strips the ignored slot values from the copy
+	// it merges while leaving the raw mirror intact ("a value that is merely
+	// ignored must stay on disk where its author put it"), and the hoist
+	// leaves a conflicting [models.overrides]/[models.presets] entry in the
+	// project file precisely so its HoistConflicts diagnostic can be acted
+	// on. Dropping the section here would erase both before the user ever saw
+	// them, so the loaded section is written back as-is.
 	writeSections(&file, cfg, Default())
-	file.Models = nil
 	// snapshots.global_max_bytes is user-global only: strip it before the
 	// layer diff so it is never emitted into the project file, regardless of
 	// whether a layer snapshot was supplied.
@@ -1057,7 +1065,11 @@ func SaveUserConfigModelOverrides(path string, overrides map[string]routing.Mode
 // The override table is reconciled against the baseline like the other
 // user-global sections, so a concurrent writer's entries survive. Writing
 // embedding_model retires the legacy embedding_preset key, because the new
-// slot supersedes it and leaving both would make the file ambiguous.
+// slot supersedes it and leaving both would make the file ambiguous; an empty
+// embeddingModel clears the slot only and leaves that legacy key alone. The
+// models.Presets field of the models argument is ignored: this writer owns the
+// slots and the override table, and the legacy preset map has its own
+// SaveUserConfigPresets.
 func SaveUserConfigModels(path string, models ModelsConfig, embeddingModel string, baseline ...map[string]routing.ModelOverride) error {
 	saveUserConfigValueMu.Lock()
 	defer saveUserConfigValueMu.Unlock()
@@ -1098,13 +1110,20 @@ func SaveUserConfigModels(path string, models ModelsConfig, embeddingModel strin
 		file.Models.Overrides = merged
 	}
 
+	// Writing an embedding model retires the legacy embedding_preset key: the
+	// slot supersedes it, and leaving both would make the file ambiguous.
+	// An empty embeddingModel clears only the slot. It says nothing about the
+	// legacy key, and deleting that would discard a working embedding
+	// configuration from a caller that meant to change the chat slots and
+	// passed "" because it never read [indexing] at all. The legacy key keeps
+	// resolving, and the next load re-derives the slot from it.
 	if file.Indexing == nil {
 		file.Indexing = &fileIndexing{}
 	}
 	file.Indexing.EmbeddingModel = nil
-	file.Indexing.EmbeddingPreset = nil
 	if embeddingModel != "" {
 		file.Indexing.EmbeddingModel = strutil.Ptr(embeddingModel)
+		file.Indexing.EmbeddingPreset = nil
 	}
 
 	if fileModelsIsEmpty(file.Models) {

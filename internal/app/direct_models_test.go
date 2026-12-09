@@ -5,11 +5,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
+	"marshal/internal/llm/provider"
 	"marshal/internal/llm/routing"
 	"marshal/internal/llm/schema"
 	"marshal/internal/pubsub"
@@ -212,6 +214,86 @@ default = "ollama/big"
 				t.Fatalf("error = %v, want ErrInvalidSessionRouting", err)
 			}
 		})
+	}
+}
+
+// TestModelOverrideFieldFallsBackToLegacyPreset pins that startup validation
+// and the interactive effort path read model tuning through one lookup. The
+// startup check used to read [models.overrides] alone, so a config whose
+// thinking_options still lived in a legacy [models.presets] entry validated
+// against nil options — which accept any level — while /effort enforced the
+// advertised set on the very next call.
+func TestModelOverrideFieldFallsBackToLegacyPreset(t *testing.T) {
+	opts := &schema.ThinkingOptions{Levels: []string{"low", "high"}}
+
+	// Tuning carried only by the legacy preset: the lookup must find it.
+	cfg := config.Default()
+	cfg.Models.Presets = map[string]routing.ModelPreset{
+		"ollama/big": {Provider: "ollama", Model: "big", Thinking: "high", ThinkingOptions: opts},
+	}
+	got := modelOverrideField(cfg, "ollama/big", "ollama/big")
+	if got.ThinkingOptions == nil || !provider.ValidEffortLevel(got.ThinkingOptions, "high") {
+		t.Fatalf("tuning = %+v, want the legacy preset's thinking_options", got)
+	}
+	if provider.ValidEffortLevel(got.ThinkingOptions, "max") {
+		t.Fatal("the preset's advertised levels should reject an unlisted one")
+	}
+
+	// A sparse override wins over the preset for the same model.
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"ollama/big": {Thinking: "low"},
+	}
+	got = modelOverrideField(cfg, "ollama/big", "ollama/big")
+	if got.Thinking != "low" {
+		t.Fatalf("thinking = %q, want the override's low", got.Thinking)
+	}
+
+	// Neither: no tuning at all.
+	if got := modelOverrideField(config.Default(), "ollama/big", "ollama/big"); !got.IsZero() {
+		t.Fatalf("tuning = %+v, want a zero value when nothing configures the model", got)
+	}
+}
+
+// TestStartRuntimeRejectsUnadvertisedThinking pins the end-to-end behaviour the
+// shared lookup serves: a level the target model does not advertise is refused
+// at start, not silently ignored until /effort complains.
+func TestStartRuntimeRejectsUnadvertisedThinking(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".marshal"), 0755); err != nil {
+		t.Fatalf("mkdir .marshal: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".marshal", "config.toml"), []byte(`[project]
+name = "advertised-effort"
+
+[providers.ollama]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+
+[models]
+default = "ollama/big"
+
+[models.presets."ollama/big"]
+thinking_options = { levels = ["low", "high"] }
+`), 0644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err := StartRuntime(ctx,
+		WithWorkingDir(dir),
+		WithHomeDir(t.TempDir()),
+		WithTrustResolver(&fakeTrustResolver{decision: trust.DecisionTrustPermanent}),
+		WithSessionModelRouting("", "max"),
+	)
+	if err == nil {
+		t.Fatal("StartRuntime accepted an effort level the model does not advertise")
+	}
+	if !errors.Is(err, ErrInvalidSessionRouting) {
+		t.Fatalf("error = %v, want ErrInvalidSessionRouting", err)
+	}
+	if !strings.Contains(err.Error(), "low, high") {
+		t.Fatalf("error %q does not list the advertised levels", err)
 	}
 }
 

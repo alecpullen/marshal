@@ -457,7 +457,8 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 		{"models.reviewer", cfg.Models.Reviewer},
 		{"indexing.embedding_model", cfg.Indexing.EmbeddingModel},
 	} {
-		ds = append(ds, directModelDiagnostic(ref.path, ref.value, cfg, layers)...)
+		ds = append(ds, directModelDiagnostic(ref.path, ref.value, cfg,
+			layers.ProvenanceOf(ref.path).SetBy.String())...)
 	}
 	agentNames := make([]string, 0, len(cfg.CustomAgents))
 	for name := range cfg.CustomAgents {
@@ -466,7 +467,9 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 	sort.Strings(agentNames)
 	for _, name := range agentNames {
 		agent := cfg.CustomAgents[name]
-		ds = append(ds, directModelDiagnostic("custom_agents."+name+".model", agent.Model, cfg, layers)...)
+		path := "custom_agents." + name + ".model"
+		ds = append(ds, directModelDiagnostic(path, agent.Model, cfg,
+			layers.ProvenanceOf(path).SetBy.String())...)
 	}
 	overrideRefs := make([]string, 0, len(cfg.Models.Overrides))
 	for ref := range cfg.Models.Overrides {
@@ -474,7 +477,40 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 	}
 	sort.Strings(overrideRefs)
 	for _, ref := range overrideRefs {
-		ds = append(ds, directModelDiagnostic("models.overrides."+ref, ref, cfg, layers)...)
+		// The dotted-path walk cannot express this entry: a model reference
+		// routinely contains dots ("deepseek-v4.1-flash"), which the path
+		// splitter would read as further map keys. Look the map entry up
+		// directly so the diagnostic names the layer that set it.
+		ds = append(ds, directModelDiagnostic("models.overrides."+ref, ref, cfg,
+			layers.ProvenanceOfModelOverride(ref).SetBy.String())...)
+	}
+
+	// 18: the flat slots bypass the profile chain, so a role the default
+	// profile bound to a custom agent stops using that agent once
+	// models.default/fast/reviewer are set — and load-time migration sets
+	// models.default for essentially every legacy config. The binding is not
+	// wrong, it is simply no longer consulted, so report it instead of
+	// letting the agent quietly fall out of use.
+	if cfg.Models.Default != "" || cfg.Models.Fast != "" || cfg.Models.Reviewer != "" {
+		if profile, ok := cfg.AgentProfiles[cfg.Profile.Default]; ok {
+			var roles []string
+			for role, binding := range profile.Roles {
+				if binding.CustomAgent != "" {
+					roles = append(roles, string(role))
+				}
+			}
+			if len(roles) > 0 {
+				sort.Strings(roles)
+				path := "agent_profiles." + cfg.Profile.Default
+				ds = append(ds, Diagnostic{
+					Severity: SeverityWarning,
+					Path:     path,
+					Message: "profile " + cfg.Profile.Default + " binds " + strings.Join(roles, ", ") +
+						" to a custom_agent, but models.default/fast/reviewer select the model directly, so the binding is not used; set the agent's model on the slot, or run the agent by name",
+					Source: layers.ProvenanceOf(path).SetBy.String(),
+				})
+			}
+		}
 	}
 
 	// Sort: errors before warnings, then by Path within each group.
@@ -492,11 +528,15 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 // reference from the flat model schema. An empty reference is fine (the slot
 // is simply unset); a malformed one or an unconfigured provider is an error,
 // because neither can ever resolve.
-func directModelDiagnostic(path, ref string, cfg Config, layers Layers) []Diagnostic {
+//
+// source is the layer attribution, passed in rather than derived from path so
+// callers whose path is not a walkable dotted path — [models.overrides] keys
+// are model references and routinely contain dots — can supply the layer they
+// looked up themselves.
+func directModelDiagnostic(path, ref string, cfg Config, source string) []Diagnostic {
 	if ref == "" {
 		return nil
 	}
-	source := layers.ProvenanceOf(path).SetBy.String()
 	provider, _, ok := routing.ParseModelRef(ref)
 	if !ok {
 		return []Diagnostic{{

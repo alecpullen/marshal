@@ -479,6 +479,41 @@ func (l Layers) ProjectApplied() bool {
 	return !reflect.DeepEqual(l.Merged, l.User)
 }
 
+// ProvenanceOfModelOverride compares the snapshots for one
+// [models.overrides] entry.
+//
+// It cannot reuse ProvenanceOf: that walks a dotted TOML path, and an
+// override key is a model reference that routinely contains dots
+// ("deepseek-v4.1-flash"). The path splitter would read the tail as further
+// map keys, the lookup would miss, and every override diagnostic would be
+// attributed to the default layer. The entry is looked up directly in each
+// layer instead, with an absent entry standing in for the path walk's
+// not-found result.
+func (l Layers) ProvenanceOfModelOverride(ref string) Provenance {
+	lookup := func(c Config) any {
+		if ov, ok := c.Models.Overrides[ref]; ok {
+			return ov
+		}
+		return nil
+	}
+	merged := lookup(l.Merged)
+	if merged == nil {
+		return Provenance{SetBy: LayerDefault, Overrides: LayerDefault}
+	}
+	user, def := lookup(l.User), lookup(l.Default)
+	if !valuesEqual(merged, user) {
+		p := Provenance{SetBy: LayerProject, Overrides: LayerDefault}
+		if !valuesEqual(user, def) {
+			p.Overrides = LayerUser
+		}
+		return p
+	}
+	if !valuesEqual(user, def) {
+		return Provenance{SetBy: LayerUser, Overrides: LayerDefault}
+	}
+	return Provenance{SetBy: LayerDefault, Overrides: LayerDefault}
+}
+
 // valuesEqual compares two any values. For the common scalar types
 // (string, int, bool, float64) it uses direct == comparison, which is exact
 // and avoids reflect.DeepEqual's reflection overhead. Other values —

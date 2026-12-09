@@ -22,6 +22,7 @@ var fixtureFiles = []string{
 	"drafts.json",
 	"environments.json",
 	"factory.json",
+	"factoryprogress.json",
 	"files.json",
 	"finish.json",
 	"hostlist.json",
@@ -321,6 +322,8 @@ var fixtureTypes = map[string]reflect.Type{
 	"NotifyTestState":  reflect.TypeOf(NotifyTestState("")),
 	"NotifyTestTarget": reflect.TypeOf(NotifyTestTarget{}),
 	"NotifyWebhook":    reflect.TypeOf(NotifyWebhook{}),
+	// factory_progress.go — how many plan tasks an implementer has committed.
+	"FactoryWorkerProgress": reflect.TypeOf(FactoryWorkerProgress{}),
 	// statuslinks.go — one agent's revocable public link.
 	"StatusLink":        reflect.TypeOf(StatusLink{}),
 	"StatusLinkCreate":  reflect.TypeOf(StatusLinkCreate{}),

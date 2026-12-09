@@ -10605,6 +10605,57 @@ class FactoryCompletion {
   }
 }
 
+/// FactoryWorkerProgress is how far a work item's implementer has got through
+/// the plan's tasks, as its retained checkout's own commits say.
+///
+/// The factory asks an implementer to commit once per task, titled
+/// "...: task &lt;n&gt; — &lt;title&gt;", so the task numbers named by the commits since the
+/// item's base are the tasks it has finished. The read is local and read-only:
+/// it starts no runtime and asks no forge.
+class FactoryWorkerProgress {
+  const FactoryWorkerProgress({
+    required this.itemID,
+    required this.known,
+    this.tasksDone,
+    this.reason,
+  });
+
+  final String itemID;
+  /// Known is false when the commits could not be read — no implementer, no
+  /// retained checkout, or git could not answer — and a client then says the
+  /// plan's progress is unknown rather than showing zero.
+  final bool known;
+  /// TasksDone is the task numbers the commits name, ascending and distinct.
+  final List<int>? tasksDone;
+  /// Reason says why Known is false, in the bridge's words.
+  final String? reason;
+
+  factory FactoryWorkerProgress.fromJson(Map<String, dynamic> json) {
+    return FactoryWorkerProgress(
+      itemID: json['itemId'] as String,
+      known: json['known'] as bool,
+      tasksDone: _listOrNull(
+        json['tasksDone'],
+        (value) => (value as num).toInt(),
+      ),
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['known'] = known;
+    if (tasksDone != null) {
+      json['tasksDone'] = tasksDone!;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
 /// FileEntry is one directory entry.
 class FileEntry {
   const FileEntry({

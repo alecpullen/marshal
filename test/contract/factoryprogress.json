@@ -1,0 +1,7 @@
+{
+  "FactoryWorkerProgress": {
+    "itemId": "item-1",
+    "known": true,
+    "tasksDone": [1, 2]
+  }
+}

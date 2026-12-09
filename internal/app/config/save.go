@@ -161,7 +161,12 @@ func SaveUserConfigSection(path string, cfg Config, baseline ...Config) error {
 	writeSections(&file, cfg, Default())
 	// [providers] and [models.presets] are user-global only — SaveProjectConfig
 	// deliberately never calls writeGlobalSections.
-	writeGlobalSections(&file, cfg, baseline...)
+	//
+	// writeModelSlots is false: this is the general-purpose section save
+	// (config/set_routing, config/set_budgets, the config.* tools), not a
+	// models write. It must not persist a flat slot the load-time migration
+	// derived from profile.active_preset — see writeGlobalSections.
+	writeGlobalSections(&file, cfg, false, baseline...)
 	data, err := toml.Marshal(&file)
 	if err != nil {
 		return fmt.Errorf("marshal user config: %w", err)
@@ -631,10 +636,25 @@ func writeSections(file *configFile, cfg Config, def Config) {
 }
 
 // writeGlobalSections applies the user-global-only sections of cfg onto file
-// in place: [providers] and [models.presets]. Only SaveUserConfigSection and
-// the targeted SaveUserConfig* writers may persist these — project saves
+// in place: [providers], [models.presets], [models.overrides] and — when
+// writeModelSlots is true — the flat chat slots. Only SaveUserConfigSection
+// and the targeted SaveUserConfig* writers may persist these — project saves
 // never emit them, so credentials cannot leak into a shared, often-committed
 // project file.
+//
+// writeModelSlots decides whether the flat slots may be *authored* from cfg.
+// It is false for the general-purpose section save and true for an explicit
+// models write. The distinction exists because load-time migration fills the
+// slots from profile.active_preset: persisting that derived value would pin
+// the old model, and since migration only fills empty slots every later load
+// would keep the pin — so a legacy writer that switches profile.active_preset
+// (the TUI's /models and /connect paths until they write the new schema, and
+// config/set_routing) would silently stop changing the model, and that save
+// would re-pin the stale value. Left unwritten, the slot is re-derived from
+// whatever active_preset says on each load, which is exactly the legacy
+// behaviour those paths expect. A slot the file already carries is preserved
+// either way: once models.default is on disk the user (or an explicit models
+// save) wrote it, and it outranks the legacy pointer.
 //
 // Provider entries are persisted including API keys. This is intentional:
 // the TUI /settings flow needs to save provider configuration to disk so it
@@ -643,7 +663,7 @@ func writeSections(file *configFile, cfg Config, def Config) {
 // owner-only 0600 permissions. If a user does not want keys persisted, they
 // should use api_key_env to reference an environment variable instead of
 // embedding the key directly.
-func writeGlobalSections(file *configFile, cfg Config, baseline ...Config) {
+func writeGlobalSections(file *configFile, cfg Config, writeModelSlots bool, baseline ...Config) {
 	// [budgets] is user-global only. A section equal to the defaults is
 	// removed so resetting a cap does not leave the old value on disk.
 	if cfg.Budgets == Default().Budgets {
@@ -678,20 +698,36 @@ func writeGlobalSections(file *configFile, cfg Config, baseline ...Config) {
 	// table are written alongside the legacy preset map: an empty slot is
 	// removed from the file rather than written as "", and a zero-value
 	// override is pruned so the file stays minimal.
+	//
+	// The slots are carried over from the file as they are unless
+	// writeModelSlots authorizes authoring them from cfg. The migration fills
+	// them from profile.active_preset on every load, so writing that derived
+	// value from a general-purpose save would pin the model the user has
+	// since switched away from — see the function comment.
 	writeModels := len(cfg.Models.Presets) > 0 ||
 		len(cfg.Models.Overrides) > 0 ||
-		cfg.Models.Default != "" || cfg.Models.Fast != "" || cfg.Models.Reviewer != "" ||
+		writeModelSlots ||
 		(len(baseline) > 0 && (baseline[0].Models.Presets != nil || baseline[0].Models.Overrides != nil))
 	if writeModels {
 		models := &fileModels{}
-		if cfg.Models.Default != "" {
-			models.Default = strutil.Ptr(cfg.Models.Default)
+		if file.Models != nil {
+			models.Default = file.Models.Default
+			models.Fast = file.Models.Fast
+			models.Reviewer = file.Models.Reviewer
 		}
-		if cfg.Models.Fast != "" {
-			models.Fast = strutil.Ptr(cfg.Models.Fast)
-		}
-		if cfg.Models.Reviewer != "" {
-			models.Reviewer = strutil.Ptr(cfg.Models.Reviewer)
+		if writeModelSlots {
+			models.Default = nil
+			if cfg.Models.Default != "" {
+				models.Default = strutil.Ptr(cfg.Models.Default)
+			}
+			models.Fast = nil
+			if cfg.Models.Fast != "" {
+				models.Fast = strutil.Ptr(cfg.Models.Fast)
+			}
+			models.Reviewer = nil
+			if cfg.Models.Reviewer != "" {
+				models.Reviewer = strutil.Ptr(cfg.Models.Reviewer)
+			}
 		}
 		if len(cfg.Models.Presets) > 0 || (len(baseline) > 0 && baseline[0].Models.Presets != nil) {
 			var diskPresets map[string]routing.ModelPreset
@@ -995,23 +1031,27 @@ func SaveUserConfigPresets(path string, presets map[string]routing.ModelPreset, 
 	if err != nil {
 		return fmt.Errorf("load user config: %w", err)
 	}
+	var diskPresets map[string]routing.ModelPreset
+	if file.Models != nil {
+		diskPresets = file.Models.Presets
+	}
+	var next map[string]routing.ModelPreset
 	if len(baseline) == 0 {
-		if len(presets) == 0 {
-			file.Models = nil
-		} else {
-			file.Models = &fileModels{Presets: normalizedPresets(presets)}
-		}
+		next = normalizedPresets(presets)
 	} else {
-		var diskPresets map[string]routing.ModelPreset
-		if file.Models != nil {
-			diskPresets = file.Models.Presets
-		}
-		merged := mergeMap(diskPresets, presets, baseline)
-		if len(merged) == 0 {
-			file.Models = nil
-		} else {
-			file.Models = &fileModels{Presets: normalizedPresets(merged)}
-		}
+		next = normalizedPresets(mergeMap(diskPresets, presets, baseline))
+	}
+	// This writer owns the legacy preset map only. The rest of [models] — the
+	// flat slots and the sparse override table — is left exactly as the file
+	// carries it: replacing the section wholesale used to erase a slot the
+	// user authored (or a models save wrote) whenever a legacy
+	// config/set_presets call happened to save no presets.
+	if file.Models == nil {
+		file.Models = &fileModels{}
+	}
+	file.Models.Presets = next
+	if fileModelsIsEmpty(file.Models) {
+		file.Models = nil
 	}
 	return writeUserConfig(path, &file)
 }

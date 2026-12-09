@@ -339,49 +339,206 @@ func TestDirectSessionThinkingReachesCustomAgentAndExplicitModel(t *testing.T) {
 	}
 }
 
-// TestDirectOverrideOverlaysLegacyPreset: a transitional file carrying both a
-// legacy preset and a sparse override resolves to the union of the two, not to
-// the override applied over synthesized defaults — so limits the override does
-// not mention survive.
-func TestDirectOverrideOverlaysLegacyPreset(t *testing.T) {
+// TestDirectOverrideIsAuthoritativeOverLegacyPreset: a transitional file
+// carrying both a legacy preset and a sparse [models.overrides] entry resolves
+// from the override over synthesized defaults. The override owns that model's
+// tuning, so a field it leaves unset means "automatic" — which is the only
+// way resetting one field (or deleting the entry) can take effect while the
+// preset still exists. Migration derives each override from its preset, so a
+// migrated config loses nothing; a hand-written disagreement is reported by
+// Diagnose.
+func TestDirectOverrideIsAuthoritativeOverLegacyPreset(t *testing.T) {
 	temp := 0.3
-	r := directRouter(Config{
+	preset := ModelPreset{
+		Name:            "ollama/big",
+		Provider:        "ollama",
+		Model:           "big",
+		ContextWindow:   32768,
+		MaxOutputTokens: 4096,
+		ToolCalling:     "native",
+		Temperature:     &temp,
+	}
+
+	withOverride := directRouter(Config{
 		DefaultModel: "ollama/big",
-		Presets: map[string]ModelPreset{
-			"ollama/big": {
-				Name:            "ollama/big",
-				Provider:        "ollama",
-				Model:           "big",
-				ContextWindow:   32768,
-				MaxOutputTokens: 4096,
-				ToolCalling:     "native",
-				Temperature:     &temp,
-			},
-		},
-		Overrides: map[string]ModelOverride{
-			"ollama/big": {Thinking: "medium"},
-		},
+		Presets:      map[string]ModelPreset{"ollama/big": preset},
+		Overrides:    map[string]ModelOverride{"ollama/big": {Thinking: "medium"}},
 	})
-	route, err := r.ResolveRole(RoleImplementer)
+	route, err := withOverride.ResolveRole(RoleImplementer)
 	if err != nil {
 		t.Fatalf("ResolveRole: %v", err)
-	}
-	if route.Preset.ContextWindow != 32768 || route.Preset.MaxOutputTokens != 4096 {
-		t.Fatalf("limits = %d/%d, want the preset's 32768/4096 (the override only set thinking)",
-			route.Preset.ContextWindow, route.Preset.MaxOutputTokens)
-	}
-	if route.Preset.ToolCalling != "native" {
-		t.Fatalf("tool calling = %q, want the preset's native", route.Preset.ToolCalling)
 	}
 	if route.Preset.Thinking != "medium" {
 		t.Fatalf("thinking = %q, want the override's medium", route.Preset.Thinking)
 	}
-	if route.Preset.Temperature == nil || *route.Preset.Temperature != temp {
-		t.Fatalf("temperature = %v, want the preset's 0.3", route.Preset.Temperature)
+	defCtx, defOut := DefaultModelLimits(true)
+	if route.Preset.ContextWindow != defCtx || route.Preset.MaxOutputTokens != defOut {
+		t.Fatalf("limits = %d/%d, want the synthesized defaults %d/%d: the override entry is authoritative, so the preset's values are not inherited",
+			route.Preset.ContextWindow, route.Preset.MaxOutputTokens, defCtx, defOut)
 	}
-	// Locality stays derived from the provider URL even with a stored preset.
+	if route.Preset.ToolCalling != "" {
+		t.Fatalf("tool calling = %q, want empty (the override does not set it)", route.Preset.ToolCalling)
+	}
+	// Locality is derived from the provider URL in every case.
 	if !route.Preset.LocalOnly {
-		t.Fatal("the local provider must stay LocalOnly despite the stored preset")
+		t.Fatal("the local provider must stay LocalOnly")
+	}
+	// RoleDefaultTemperature applies when the authoritative override sets none:
+	// the preset's explicit 0.3 must not leak through.
+	got, want := route.Preset.Temperature, RoleDefaultTemperature(RoleImplementer)
+	if (got == nil) != (want == nil) || (got != nil && *got != *want) {
+		t.Fatalf("temperature = %v, want the role default %v", got, want)
+	}
+
+	// Without an override entry the preset is the baseline, as before.
+	withoutOverride := directRouter(Config{
+		DefaultModel: "ollama/big",
+		Presets:      map[string]ModelPreset{"ollama/big": preset},
+	})
+	route, err = withoutOverride.ResolveRole(RoleImplementer)
+	if err != nil {
+		t.Fatalf("ResolveRole without override: %v", err)
+	}
+	if route.Preset.ContextWindow != 32768 || route.Preset.ToolCalling != "native" {
+		t.Fatalf("limits/tool calling = %d/%q, want the preset's 32768/native when there is no override entry",
+			route.Preset.ContextWindow, route.Preset.ToolCalling)
+	}
+}
+
+// TestDirectLegacyFallbackDerivesLocality: the legacy preset paths must derive
+// LocalOnly whenever the provider is configured, or a stale local_only = true
+// in the file would widen the remote gate. A provider with no configured entry
+// has no base URL to derive from, so there the stored flag stands — the
+// documented exception: such a route has no provider to run on either.
+func TestDirectLegacyFallbackDerivesLocality(t *testing.T) {
+	t.Run("non-canonical name, configured remote provider", func(t *testing.T) {
+		r := directRouter(Config{
+			DefaultModel: "fast",
+			Presets: map[string]ModelPreset{
+				// The stored flag claims local; the provider URL says remote.
+				"fast": {Name: "fast", Provider: "anthropic", Model: "claude", LocalOnly: true},
+			},
+		})
+		_, err := r.ResolveRole(RoleImplementer)
+		if !errors.Is(err, ErrRemoteProviderBlocked) {
+			t.Fatalf("ResolveRole error = %v, want ErrRemoteProviderBlocked from the derived (remote) locality", err)
+		}
+	})
+
+	t.Run("canonical ref, configured remote provider, stale local flag", func(t *testing.T) {
+		r := directRouter(Config{
+			DefaultModel: "anthropic/claude",
+			Presets: map[string]ModelPreset{
+				"anthropic/claude": {Name: "anthropic/claude", Provider: "anthropic", Model: "claude", LocalOnly: true},
+			},
+		})
+		if _, err := r.ResolveRole(RoleImplementer); !errors.Is(err, ErrRemoteProviderBlocked) {
+			t.Fatalf("ResolveRole error = %v, want ErrRemoteProviderBlocked: the URL decides, not the stored flag", err)
+		}
+	})
+
+	t.Run("configured local provider, stale remote flag", func(t *testing.T) {
+		r := directRouter(Config{
+			DefaultModel: "ollama/big",
+			Presets: map[string]ModelPreset{
+				"ollama/big": {Name: "ollama/big", Provider: "ollama", Model: "big", LocalOnly: false},
+			},
+		})
+		route, err := r.ResolveRole(RoleImplementer)
+		if err != nil {
+			t.Fatalf("ResolveRole: %v", err)
+		}
+		if !route.Preset.LocalOnly {
+			t.Fatal("a localhost provider must resolve as LocalOnly whatever the stored flag says")
+		}
+	})
+
+	t.Run("unconfigured provider keeps the stored description", func(t *testing.T) {
+		// No ProviderBaseURLs entry: there is no URL to derive from, so the
+		// preset is the only description of the model and is used as it is.
+		r := directRouter(Config{
+			DefaultModel:     "ollama/big",
+			ProviderBaseURLs: map[string]string{},
+			Presets: map[string]ModelPreset{
+				"gone/model": {Name: "gone/model", Provider: "gone", Model: "model", LocalOnly: true},
+			},
+			RemoteAllowed: true,
+		})
+		route, err := r.ResolveExplicitModel("gone/model", RoleImplementer)
+		if err != nil {
+			t.Fatalf("ResolveExplicitModel: %v", err)
+		}
+		if route.Preset.Model != "model" {
+			t.Fatalf("model = %q, want the stored preset's model", route.Preset.Model)
+		}
+	})
+}
+
+// TestRunRoleOverrideReachesSlots: a per-run override (swarm castlist, pipeline
+// dispatch) has to select a model on a loaded config, which is in direct-model
+// mode and never reads profile bindings.
+func TestRunRoleOverrideReachesSlots(t *testing.T) {
+	base := Config{
+		DefaultProfile:   "local_balanced",
+		ProviderBaseURLs: map[string]string{"ollama": "http://localhost:11434/v1"},
+		DefaultModel:     "ollama/big",
+	}
+	r := NewStaticRouter(base.WithRunRoleOverride(RoleImplementer, "ollama/tuned"))
+	route, err := r.ResolveRole(RoleImplementer)
+	if err != nil {
+		t.Fatalf("ResolveRole: %v", err)
+	}
+	if route.Preset.Model != "tuned" {
+		t.Fatalf("model = %q, want the per-run override's tuned", route.Preset.Model)
+	}
+
+	// A reviewer override sets the reviewer slot, which reviewer roles read.
+	r = NewStaticRouter(base.WithRunRoleOverride(RoleReviewer, "ollama/critic"))
+	route, err = r.ResolveRole(RoleReviewer)
+	if err != nil {
+		t.Fatalf("ResolveRole(reviewer): %v", err)
+	}
+	if route.Preset.Model != "critic" {
+		t.Fatalf("reviewer model = %q, want the override's critic", route.Preset.Model)
+	}
+	// A fast-role override sets the fast slot, leaving the default alone.
+	r = NewStaticRouter(base.WithRunRoleOverride(RoleTitle, "ollama/tiny"))
+	if route, err = r.ResolveRole(RoleTitle); err != nil {
+		t.Fatalf("ResolveRole(title): %v", err)
+	}
+	if route.Preset.Model != "tiny" {
+		t.Fatalf("title model = %q, want the override's tiny", route.Preset.Model)
+	}
+	if route, err = r.ResolveRole(RoleImplementer); err != nil {
+		t.Fatalf("ResolveRole(implementer): %v", err)
+	}
+	if route.Preset.Model != "big" {
+		t.Fatalf("implementer model = %q, want the untouched default big", route.Preset.Model)
+	}
+
+	// In profile mode the override must NOT touch a slot: setting one would
+	// flip the router into direct-model mode and bypass the profile chain.
+	profileMode := Config{
+		DefaultProfile:   "p",
+		ProviderBaseURLs: map[string]string{"ollama": "http://localhost:11434/v1"},
+		Presets: map[string]ModelPreset{
+			"ollama/big":   {Provider: "ollama", Model: "big", LocalOnly: true},
+			"ollama/tuned": {Provider: "ollama", Model: "tuned", LocalOnly: true},
+		},
+		Profiles: map[string]AgentProfile{
+			"p": {Name: "p", Roles: map[AgentRole]RoleBinding{RoleImplementer: {Preset: "ollama/big"}}},
+		},
+	}
+	overridden := profileMode.WithRunRoleOverride(RoleImplementer, "ollama/tuned")
+	if overridden.DefaultModel != "" {
+		t.Fatalf("DefaultModel = %q, want empty in profile mode", overridden.DefaultModel)
+	}
+	route, err = NewStaticRouter(overridden).ResolveRole(RoleImplementer)
+	if err != nil {
+		t.Fatalf("ResolveRole in profile mode: %v", err)
+	}
+	if route.Preset.Name != "ollama/tuned" {
+		t.Fatalf("profile-mode model = %q, want the overridden binding", route.Preset.Name)
 	}
 }
 

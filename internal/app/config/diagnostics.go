@@ -513,6 +513,33 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 		}
 	}
 
+	// 19: a legacy [models.presets] entry and a [models.overrides] entry for
+	// the same model. The override is authoritative (buildModelPreset), so
+	// tuning the preset sets and the override leaves automatic is not used —
+	// it is the price of "unset in the override means automatic", which is
+	// what makes a reset in the override editor take effect. Migration derives
+	// each override from its preset, so a migrated config never trips this; it
+	// fires for a hand-written pair, and again when a field is reset in the
+	// override while the preset still carries it.
+	for _, ref := range overrideRefs {
+		preset, ok := cfg.Models.Presets[ref]
+		if !ok {
+			continue
+		}
+		shadowed := shadowedPresetFields(&cfg, ref, preset, cfg.Models.Overrides[ref])
+		if len(shadowed) == 0 {
+			continue
+		}
+		ds = append(ds, Diagnostic{
+			Severity: SeverityWarning,
+			Path:     "models.presets." + ref,
+			Message: "models.overrides." + ref + " is authoritative, so the preset's " +
+				strings.Join(shadowed, ", ") +
+				" is not used; set the value on the override entry or delete the override",
+			Source: layers.ProvenanceOfModelOverride(ref).SetBy.String(),
+		})
+	}
+
 	// Sort: errors before warnings, then by Path within each group.
 	sort.SliceStable(ds, func(i, j int) bool {
 		if ds[i].Severity != ds[j].Severity {
@@ -555,4 +582,36 @@ func directModelDiagnostic(path, ref string, cfg Config, source string) []Diagno
 		}}
 	}
 	return nil
+}
+
+// shadowedPresetFields names the tuning a legacy [models.presets] entry sets
+// that the model's (authoritative) [models.overrides] entry leaves automatic,
+// and which resolution therefore ignores.
+//
+// It compares against presetOverride, the same projection the load-time
+// migration writes into [models.overrides], so a config migration produced
+// reports nothing: every field the preset really differs by is already on the
+// override.
+func shadowedPresetFields(cfg *Config, ref string, preset routing.ModelPreset, override routing.ModelOverride) []string {
+	fromPreset, differs := presetOverride(cfg, ref, preset)
+	if !differs {
+		return nil
+	}
+	var out []string
+	add := func(name string, presetSets, overrideSets bool) {
+		if presetSets && !overrideSets {
+			out = append(out, name)
+		}
+	}
+	add("context_window", fromPreset.ContextWindow > 0, override.ContextWindow > 0)
+	add("max_output_tokens", fromPreset.MaxOutputTokens > 0, override.MaxOutputTokens > 0)
+	add("tool_calling", fromPreset.ToolCalling != "", override.ToolCalling != "")
+	add("vision", fromPreset.Vision != "", override.Vision != "")
+	add("thinking", fromPreset.Thinking != "", override.Thinking != "")
+	add("thinking_options", fromPreset.ThinkingOptions != nil, override.ThinkingOptions != nil)
+	add("reasoning_history", fromPreset.ReasoningHistory != "", override.ReasoningHistory != "")
+	add("temperature", fromPreset.Temperature != nil, override.Temperature != nil)
+	add("verification_gate", fromPreset.VerificationGate != nil, override.VerificationGate != nil)
+	add("pricing", fromPreset.Pricing != nil, override.Pricing != nil)
+	return out
 }

@@ -775,3 +775,221 @@ thinking = "high"
 	}
 	t.Fatalf("no diagnostic at %s: %v", path, Diagnose(l.Merged, l))
 }
+
+// TestLegacyActivePresetSwitchSurvivesSave is the round-5 blocking case: the
+// load-time migration fills models.default from profile.active_preset, and a
+// general-purpose section save (config/set_routing, config/set_budgets, the
+// TUI's /models and /connect paths until they write the new schema) must not
+// persist that derived value. If it does, the slot pins the old model, a later
+// active_preset switch changes nothing because migration only fills empty
+// slots, and every role keeps resolving to the model the user moved away from.
+func TestLegacyActivePresetSwitchSurvivesSave(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	path := UserConfigPath(home)
+	writeFile(t, path, `
+[profile]
+active_preset = "ollama/old"
+
+[providers.ollama]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+
+[models.presets."ollama/old"]
+
+[models.presets."ollama/new"]
+`)
+
+	l, err := LoadLayers(LoadOptions{HomeDir: home, WorkingDir: work})
+	if err != nil {
+		t.Fatalf("LoadLayers: %v", err)
+	}
+	if got := l.Merged.Models.Default; got != "ollama/old" {
+		t.Fatalf("models.default = %q, want the active preset ollama/old", got)
+	}
+
+	// The legacy switch: active_preset changes, nothing else does.
+	cfg := l.Merged
+	cfg.Profile.ActivePreset = "ollama/new"
+	if err := SaveUserConfigSection(path, cfg, l.Merged); err != nil {
+		t.Fatalf("SaveUserConfigSection: %v", err)
+	}
+
+	file, err := loadFile(path)
+	if err != nil {
+		t.Fatalf("loadFile: %v", err)
+	}
+	if file.Models != nil && file.Models.Default != nil {
+		t.Fatalf("the save pinned models.default = %q; a derived slot must stay off disk or the next active_preset switch is silently ignored",
+			*file.Models.Default)
+	}
+
+	l, err = LoadLayers(LoadOptions{HomeDir: home, WorkingDir: work})
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got := l.Merged.Models.Default; got != "ollama/new" {
+		t.Fatalf("models.default = %q after the switch, want ollama/new", got)
+	}
+	route, err := routing.NewStaticRouter(l.Merged.RoutingConfig()).ResolveRole(routing.RoleImplementer)
+	if err != nil {
+		t.Fatalf("ResolveRole: %v", err)
+	}
+	if route.Preset.Name != "ollama/new" {
+		t.Fatalf("implementer resolved to %q, want the switched model ollama/new", route.Preset.Name)
+	}
+}
+
+// TestSaveUserConfigSectionPreservesAuthoredSlots is the other side of the same
+// rule: a slot an explicit models save (or the user) put on disk is not
+// disturbed by a general-purpose section save.
+func TestSaveUserConfigSectionPreservesAuthoredSlots(t *testing.T) {
+	path := UserConfigPath(t.TempDir())
+	if err := SaveUserConfigModels(path, ModelsConfig{
+		Default:   "ollama/big",
+		Fast:      "ollama/small",
+		Overrides: map[string]routing.ModelOverride{"ollama/big": {Thinking: "high"}},
+	}, "ollama/embed"); err != nil {
+		t.Fatalf("SaveUserConfigModels: %v", err)
+	}
+
+	cfg := Default()
+	cfg.Providers = map[string]ProviderConfig{
+		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
+	}
+	cfg.Models.Default = "ollama/big"
+	cfg.Models.Fast = "ollama/small"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{"ollama/big": {Thinking: "high"}}
+	cfg.Indexing.EmbeddingModel = "ollama/embed"
+	cfg.Budgets.DailyUSD = 12
+	if err := SaveUserConfigSection(path, cfg); err != nil {
+		t.Fatalf("SaveUserConfigSection: %v", err)
+	}
+
+	file, err := loadFile(path)
+	if err != nil {
+		t.Fatalf("loadFile: %v", err)
+	}
+	if file.Models == nil || file.Models.Default == nil || *file.Models.Default != "ollama/big" {
+		t.Fatalf("models.default was lost by the section save: %+v", file.Models)
+	}
+	if file.Models.Fast == nil || *file.Models.Fast != "ollama/small" {
+		t.Fatalf("models.fast was lost by the section save: %+v", file.Models)
+	}
+	if ov, ok := file.Models.Overrides["ollama/big"]; !ok || ov.Thinking != "high" {
+		t.Fatalf("the override entry was lost by the section save: %+v", file.Models.Overrides)
+	}
+	if file.Indexing == nil || file.Indexing.EmbeddingModel == nil || *file.Indexing.EmbeddingModel != "ollama/embed" {
+		t.Fatalf("embedding_model was lost by the section save: %+v", file.Indexing)
+	}
+	if file.Budgets == nil || file.Budgets.DailyUSD == nil || *file.Budgets.DailyUSD != 12 {
+		t.Fatalf("the budget change did not reach the file: %+v", file.Budgets)
+	}
+}
+
+// TestSaveUserConfigPresetsPreservesSlots: the legacy preset writer owns the
+// preset map only. A config/set_presets call that saves no presets used to
+// replace the whole [models] section, erasing the flat slots and the override
+// table along with it.
+func TestSaveUserConfigPresetsPreservesSlots(t *testing.T) {
+	path := UserConfigPath(t.TempDir())
+	if err := SaveUserConfigModels(path, ModelsConfig{
+		Default:   "ollama/big",
+		Reviewer:  "ollama/critic",
+		Overrides: map[string]routing.ModelOverride{"ollama/big": {Thinking: "high"}},
+	}, ""); err != nil {
+		t.Fatalf("SaveUserConfigModels: %v", err)
+	}
+	if err := SaveUserConfigPresets(path, nil); err != nil {
+		t.Fatalf("SaveUserConfigPresets: %v", err)
+	}
+	file, err := loadFile(path)
+	if err != nil {
+		t.Fatalf("loadFile: %v", err)
+	}
+	if file.Models == nil || file.Models.Default == nil || *file.Models.Default != "ollama/big" {
+		t.Fatalf("models.default was erased by the preset save: %+v", file.Models)
+	}
+	if file.Models.Reviewer == nil || *file.Models.Reviewer != "ollama/critic" {
+		t.Fatalf("models.reviewer was erased by the preset save: %+v", file.Models)
+	}
+	if _, ok := file.Models.Overrides["ollama/big"]; !ok {
+		t.Fatalf("the override entry was erased by the preset save: %+v", file.Models.Overrides)
+	}
+	if len(file.Models.Presets) != 0 {
+		t.Fatalf("presets = %v, want the section's preset map cleared", file.Models.Presets)
+	}
+}
+
+// TestDiagnoseReportsShadowedPresetFields: an override entry is authoritative,
+// so tuning a legacy preset sets and the override leaves automatic is dropped.
+// Migration derives the override from the preset, so a migrated config reports
+// nothing; a hand-written pair that disagrees is called out instead of silently
+// resolving to something the file does not appear to say.
+func TestDiagnoseReportsShadowedPresetFields(t *testing.T) {
+	newCfg := func() Config {
+		cfg := Default()
+		cfg.Providers = map[string]ProviderConfig{
+			"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
+		}
+		cfg.Models.Default = "ollama/big"
+		cfg.Models.Presets = map[string]routing.ModelPreset{
+			"ollama/big": {Name: "ollama/big", Provider: "ollama", Model: "big", ContextWindow: 32768, ToolCalling: "native"},
+		}
+		return cfg
+	}
+
+	t.Run("hand-written pair", func(t *testing.T) {
+		cfg := newCfg()
+		cfg.Models.Overrides = map[string]routing.ModelOverride{"ollama/big": {Thinking: "high"}}
+
+		var found bool
+		for _, d := range Diagnose(cfg, Layers{}) {
+			if d.Path != "models.presets.ollama/big" {
+				continue
+			}
+			if d.Severity != SeverityWarning {
+				t.Fatalf("severity = %v, want a warning", d.Severity)
+			}
+			if !strings.Contains(d.Message, "context_window") || !strings.Contains(d.Message, "tool_calling") {
+				t.Fatalf("diagnostic does not name the shadowed fields: %q", d.Message)
+			}
+			if strings.Contains(d.Message, "thinking") {
+				t.Fatalf("diagnostic names thinking, which the override sets: %q", d.Message)
+			}
+			found = true
+		}
+		if !found {
+			t.Fatalf("expected a warning about the shadowed preset fields, got %v", Diagnose(cfg, Layers{}))
+		}
+	})
+
+	t.Run("migrated config stays quiet", func(t *testing.T) {
+		home, work := t.TempDir(), t.TempDir()
+		writeFile(t, UserConfigPath(home), `
+[profile]
+active_preset = "ollama/big"
+
+[providers.ollama]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+
+[models.presets."ollama/big"]
+context_window = 32768
+tool_calling = "native"
+thinking = "high"
+`)
+		l, err := LoadLayers(LoadOptions{HomeDir: home, WorkingDir: work})
+		if err != nil {
+			t.Fatalf("LoadLayers: %v", err)
+		}
+		if _, ok := l.Merged.Models.Overrides["ollama/big"]; !ok {
+			t.Fatal("migration should have derived an override entry from the tuned preset")
+		}
+		for _, d := range Diagnose(l.Merged, l) {
+			if strings.HasPrefix(d.Path, "models.presets.") {
+				t.Fatalf("a migrated config reports shadowed preset fields: %s: %s", d.Path, d.Message)
+			}
+		}
+	})
+}

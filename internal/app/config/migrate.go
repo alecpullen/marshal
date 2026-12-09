@@ -257,6 +257,16 @@ func uniformFastPreset(profile routing.AgentProfile) string {
 // presetOverride expresses the parts of a legacy preset that differ from the
 // synthesized default as a sparse ModelOverride. differs is false when the
 // preset says nothing beyond what the provider and locality already imply.
+//
+// "Differs" is judged against the synthesized default, not against where the
+// value came from, so a preset that /connect materialized from a provider
+// probe keeps the probed limits, tool calling and pricing as an override
+// entry: they genuinely differ from DefaultModelLimits, and dropping them
+// would make the next resolution re-guess them. Such an entry is not
+// boilerplate, but it is also not user intent — spec §3.5 step 5 asks for
+// exactly this comparison, and the file converges on minimal once presets
+// themselves are gone (M6), because a model with no entry falls back to the
+// probe and the catalog anyway.
 func presetOverride(cfg *Config, ref string, preset routing.ModelPreset) (ov routing.ModelOverride, differs bool) {
 	provider := preset.Provider
 	if provider == "" {

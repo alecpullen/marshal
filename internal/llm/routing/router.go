@@ -337,10 +337,25 @@ func (r *StaticRouter) presetProviderBaseURL(providerName string) string {
 // a ModelPreset without requiring it to be pre-registered.
 //
 // The result starts as the synthesized default — locality from the provider's
-// BaseURL, limits from DefaultModelLimits — and is then refined by, in order
-// of preference: a sparse [models.overrides] entry, or else a legacy
-// [models.presets] entry. LocalOnly is always recomputed from the provider's
-// BaseURL, so a stale stored flag can never widen the remote privacy gate.
+// BaseURL, limits from DefaultModelLimits — and is then refined by either a
+// sparse [models.overrides] entry or, when there is none, a legacy
+// [models.presets] entry. An override entry is authoritative: a field it
+// leaves unset means "automatic", so resolution falls back to the synthesized
+// default rather than to whatever the legacy preset happens to carry. That is
+// what makes resetting one field in the override editor (or deleting the
+// whole entry) take effect while a preset for the same model still exists;
+// overlaying the override onto the preset instead would keep the preset's
+// value alive through a reset. Migration derives every override from its
+// preset, so a migrated config loses nothing — a *hand-written* pair that
+// disagrees is reported by Diagnose rather than silently honoured.
+//
+// LocalOnly is derived from the provider's BaseURL whenever that provider is
+// configured, never trusted from the file: a stale local_only = true must not
+// widen the remote privacy gate. A provider with no configured entry has no
+// base URL to derive from, so there the preset's own flag stands — such a
+// route cannot be constructed anyway (there is no provider to send it to), and
+// refusing it here would turn a deleted provider entry into a routing failure
+// for a config that used to work.
 func (r *StaticRouter) buildModelPreset(ref string) (ModelPreset, error) {
 	provider, model, ok := ParseModelRef(ref)
 	if !ok {
@@ -348,8 +363,8 @@ func (r *StaticRouter) buildModelPreset(ref string) (ModelPreset, error) {
 		// valid reference as long as the preset table carries it; only an
 		// unknown name is an error.
 		if preset, exists := r.config.Presets[ref]; exists {
-			if baseURL, known := r.config.ProviderBaseURLs[preset.Provider]; known {
-				preset.LocalOnly = IsLocalProvider(baseURL)
+			if local, known := r.derivedLocalOnly(preset.Provider); known {
+				preset.LocalOnly = local
 			}
 			preset.Name = ref
 			return preset, nil
@@ -358,8 +373,9 @@ func (r *StaticRouter) buildModelPreset(ref string) (ModelPreset, error) {
 	}
 	baseURL, known := r.config.ProviderBaseURLs[provider]
 	if !known {
-		// A legacy preset entry can still name a provider that is no longer
-		// configured; honour it so an unmigrated config keeps resolving.
+		// No configured provider: a stored preset is the only thing that can
+		// describe this model, so honour it (its own locality flag included —
+		// see the note above).
 		if preset, ok := r.config.Presets[ref]; ok {
 			preset.Name = ref
 			return preset, nil
@@ -367,6 +383,9 @@ func (r *StaticRouter) buildModelPreset(ref string) (ModelPreset, error) {
 		return ModelPreset{}, fmt.Errorf("%w: %q", ErrUnknownProvider, ref)
 	}
 	preset := defaultPreset(provider, model, baseURL)
+	if override, hasOverride := r.config.Overrides[ref]; hasOverride {
+		return override.Apply(preset), nil
+	}
 	if stored, ok := r.config.Presets[ref]; ok {
 		// Legacy preset: its explicit limits and tuning are the baseline, but
 		// locality stays derived from the provider URL and the identity stays
@@ -377,14 +396,18 @@ func (r *StaticRouter) buildModelPreset(ref string) (ModelPreset, error) {
 		stored.LocalOnly = preset.LocalOnly
 		preset = stored
 	}
-	if override, ok := r.config.Overrides[ref]; ok {
-		// Overlay rather than replace: during the transitional window a file
-		// can carry both a legacy preset and a sparse override, and the
-		// override normally only restates the fields the user changed. The
-		// stored limits the override does not mention therefore survive.
-		preset = override.Apply(preset)
-	}
 	return preset, nil
+}
+
+// derivedLocalOnly answers "is this provider on the local machine" from the
+// configured base URL, and whether it could be answered at all: a provider with
+// no configured entry has no base URL to derive from.
+func (r *StaticRouter) derivedLocalOnly(provider string) (local, known bool) {
+	baseURL, ok := r.config.ProviderBaseURLs[provider]
+	if !ok {
+		return false, false
+	}
+	return IsLocalProvider(baseURL), true
 }
 
 func (r *StaticRouter) resolvePresetBinding(presetName string, role AgentRole, profileName string) (Route, error) {
@@ -565,6 +588,35 @@ func (c Config) WithRoleOverride(role AgentRole, preset string) Config {
 			p.Roles[role] = RoleBinding{Preset: preset}
 		}
 		out.Profiles[name] = p
+	}
+	return out
+}
+
+// WithRunRoleOverride returns a copy of the config in which role resolves to
+// ref for one run — a swarm castlist confirmation or a pipeline dispatch.
+//
+// In direct-model mode the flat slots decide every role and the profile
+// bindings are inert, so the override has to land on the role's slot
+// (RoleSlot) or it would select nothing at all. Several roles share a slot:
+// overriding the planner and the implementer both set the default slot, and
+// the last one wins, which is exactly the collapse the flat-slot schema
+// describes — per-role selection is a profile-era feature. In profile mode
+// the slot is left alone: setting it would flip the router into direct-model
+// mode and bypass the very profile chain the override binds into.
+func (c Config) WithRunRoleOverride(role AgentRole, ref string) Config {
+	out := c.WithRoleOverride(role, ref)
+	if !out.directChatModel() {
+		return out
+	}
+	switch RoleSlot(role) {
+	case SlotFast:
+		out.FastModel = ref
+	case SlotReviewer:
+		out.ReviewerModel = ref
+	case SlotEmbedding:
+		out.EmbeddingModel = ref
+	default:
+		out.DefaultModel = ref
 	}
 	return out
 }

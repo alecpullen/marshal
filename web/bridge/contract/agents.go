@@ -144,8 +144,17 @@ type AgentStatus struct {
 	// StepsDone is how many steps the current turn has taken. A turn's steps
 	// are discovered as the model narrates, so there is no total while it
 	// runs: a client shows a step number, never a fraction.
-	StepsDone   int  `json:"stepsDone,omitempty"`
-	Interrupted bool `json:"interrupted,omitempty"`
+	StepsDone int `json:"stepsDone,omitempty"`
+	// TodosDone and TodosTotal are how many of the session's todos are
+	// completed and how many it holds, as the agent last reported its list.
+	// Both are zero when it has no list (or has not reported one): a client
+	// shows a progress row only for a non-zero total, never "0 of 0".
+	TodosDone  int `json:"todosDone,omitempty"`
+	TodosTotal int `json:"todosTotal,omitempty"`
+	// TodoCurrent is the content of the first todo in progress, in one line,
+	// or empty when none is.
+	TodoCurrent string `json:"todoCurrent,omitempty"`
+	Interrupted bool   `json:"interrupted,omitempty"`
 	// VersionWarning, when non-empty, says the agent runs a marshal other
 	// than the daemon's, in the daemon's own words: "agent runs marshal
 	// <theirs>; the daemon is <ours>". It is empty when the versions agree,

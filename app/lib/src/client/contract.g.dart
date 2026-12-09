@@ -608,6 +608,9 @@ class AgentStatus {
     this.contextPct,
     this.changedFiles,
     this.stepsDone,
+    this.todosDone,
+    this.todosTotal,
+    this.todoCurrent,
     this.interrupted,
     this.versionWarning,
     this.held,
@@ -655,6 +658,15 @@ class AgentStatus {
   /// are discovered as the model narrates, so there is no total while it
   /// runs: a client shows a step number, never a fraction.
   final int? stepsDone;
+  /// TodosDone and TodosTotal are how many of the session's todos are
+  /// completed and how many it holds, as the agent last reported its list.
+  /// Both are zero when it has no list (or has not reported one): a client
+  /// shows a progress row only for a non-zero total, never "0 of 0".
+  final int? todosDone;
+  final int? todosTotal;
+  /// TodoCurrent is the content of the first todo in progress, in one line,
+  /// or empty when none is.
+  final String? todoCurrent;
   final bool? interrupted;
   /// VersionWarning, when non-empty, says the agent runs a marshal other
   /// than the daemon's, in the daemon's own words: "agent runs marshal
@@ -727,6 +739,9 @@ class AgentStatus {
       contextPct: (json['contextPct'] as num?)?.toInt(),
       changedFiles: (json['changedFiles'] as num?)?.toInt(),
       stepsDone: (json['stepsDone'] as num?)?.toInt(),
+      todosDone: (json['todosDone'] as num?)?.toInt(),
+      todosTotal: (json['todosTotal'] as num?)?.toInt(),
+      todoCurrent: json['todoCurrent'] as String?,
       interrupted: json['interrupted'] as bool?,
       versionWarning: json['versionWarning'] as String?,
       held: json['held'] as bool?,
@@ -794,6 +809,15 @@ class AgentStatus {
     }
     if (stepsDone != null) {
       json['stepsDone'] = stepsDone;
+    }
+    if (todosDone != null) {
+      json['todosDone'] = todosDone;
+    }
+    if (todosTotal != null) {
+      json['todosTotal'] = todosTotal;
+    }
+    if (todoCurrent != null) {
+      json['todoCurrent'] = todoCurrent;
     }
     if (interrupted != null) {
       json['interrupted'] = interrupted;
@@ -20488,6 +20512,7 @@ enum DeltaKind {
   deltaActivity('activity'),
   deltaMode('mode'),
   deltaTelemetry('telemetry'),
+  deltaTodos('todos'),
   deltaWatch('watch'),
   deltaRun('run'),
   deltaPending('pending'),
@@ -20528,6 +20553,9 @@ class FleetDelta {
     this.contextPct,
     this.changedFiles,
     this.stepsDone,
+    this.todosDone,
+    this.todosTotal,
+    this.todoCurrent,
     this.pendingKind,
     this.gate,
     this.agentID,
@@ -20548,6 +20576,12 @@ class FleetDelta {
   final int? contextPct;
   final int? changedFiles;
   final int? stepsDone;
+  /// TodosDone, TodosTotal and TodoCurrent are the agent's todo summary. A
+  /// delta that carries them replaces all three: a cleared list is reported as
+  /// a zero total and an empty current todo, not by leaving them out.
+  final int? todosDone;
+  final int? todosTotal;
+  final String? todoCurrent;
   final PendingKind? pendingKind;
   final GateRecord? gate;
   final String? agentID;
@@ -20586,6 +20620,9 @@ class FleetDelta {
       contextPct: (json['contextPct'] as num?)?.toInt(),
       changedFiles: (json['changedFiles'] as num?)?.toInt(),
       stepsDone: (json['stepsDone'] as num?)?.toInt(),
+      todosDone: (json['todosDone'] as num?)?.toInt(),
+      todosTotal: (json['todosTotal'] as num?)?.toInt(),
+      todoCurrent: json['todoCurrent'] as String?,
       pendingKind: pendingKind,
       gate: _objectOrNull(
         json['gate'],
@@ -20621,6 +20658,15 @@ class FleetDelta {
     }
     if (stepsDone != null) {
       json['stepsDone'] = stepsDone;
+    }
+    if (todosDone != null) {
+      json['todosDone'] = todosDone;
+    }
+    if (todosTotal != null) {
+      json['todosTotal'] = todosTotal;
+    }
+    if (todoCurrent != null) {
+      json['todoCurrent'] = todoCurrent;
     }
     if (pendingKind != null) {
       json['pendingKind'] = rawEnums['pendingKind'] ?? pendingKind!.wire;

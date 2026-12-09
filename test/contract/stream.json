@@ -43,6 +43,9 @@
       "step": 1
     },
     "sessionId": "s-1",
+    "todoCurrent": "Write the failing test",
+    "todosDone": 3,
+    "todosTotal": 7,
     "toolStats": {
       "calls": 12
     }

@@ -1,0 +1,55 @@
+package acp
+
+import (
+	"marshal/internal/db"
+	"marshal/internal/strutil"
+)
+
+// todoCurrentRunes bounds the in-progress todo's text on the wire: it is one
+// line beside a progress count, not the todo's whole body.
+const todoCurrentRunes = 160
+
+// todoSummary is the session's todo list reduced to what a fleet row shows: how
+// many are done, how many there are, and what the first one in progress says.
+type todoSummary struct {
+	done, total int
+	current     string
+}
+
+// summarizeTodos reduces a todo list. A status other than "completed" or
+// "in_progress" is waiting, as the transcript's plan line reads it.
+func summarizeTodos(todos []db.TodoItem) todoSummary {
+	s := todoSummary{total: len(todos)}
+	for _, t := range todos {
+		switch t.Status {
+		case "completed":
+			s.done++
+		case "in_progress":
+			if s.current == "" {
+				s.current = strutil.Truncate(strutil.ScrubText(t.Content), todoCurrentRunes, true)
+			}
+		}
+	}
+	return s
+}
+
+// wire is the summary as a session/update body or a telemetry section. The
+// counts are always present — a list that was cleared reports zero, which is
+// what lets a client drop a progress row it showed — and the current todo only
+// when there is one.
+func (s todoSummary) wire() map[string]any {
+	out := map[string]any{"done": s.done, "total": s.total}
+	if s.current != "" {
+		out["current"] = s.current
+	}
+	return out
+}
+
+// todosUpdate is the "todos" session/update: the list's summary, sent when it
+// changes while a turn runs so a fleet row follows the work mid-turn instead of
+// at the turn's end.
+func todosUpdate(s todoSummary) map[string]any {
+	update := s.wire()
+	update["kind"] = "todos"
+	return update
+}

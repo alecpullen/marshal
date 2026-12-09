@@ -30,6 +30,12 @@ func contextPct(usedPct, used, max int) int {
 	return min(100, used*100/max)
 }
 
+// setTodos records the agent's todo summary on the delta. The three fields
+// travel together so a client replaces its summary whole.
+func (d *fleetDelta) setTodos(done, total int, current string) {
+	d.TodosDone, d.TodosTotal, d.TodoCurrent = &done, &total, &current
+}
+
 func classifyNotification(method string, params json.RawMessage) (fleetDelta, bool) {
 	if method != "session/update" {
 		return fleetDelta{}, false
@@ -56,6 +62,17 @@ func classifyNotification(method string, params json.RawMessage) (fleetDelta, bo
 			Steps *struct {
 				Done int `json:"done"`
 			} `json:"steps"`
+			// Todos is a pointer for the same reason as Steps: a payload with
+			// no todos key says nothing about the list.
+			Todos *struct {
+				Done    int    `json:"done"`
+				Total   int    `json:"total"`
+				Current string `json:"current"`
+			} `json:"todos"`
+			// Done, Total and Current are the todos update's own fields.
+			Done      int             `json:"done"`
+			Total     int             `json:"total"`
+			Current   string          `json:"current"`
 			ToolStats json.RawMessage `json:"toolStats"`
 			Rules     json.RawMessage `json:"rules"`
 			Run       json.RawMessage `json:"run"`
@@ -98,8 +115,14 @@ func classifyNotification(method string, params json.RawMessage) (fleetDelta, bo
 			done := p.Update.Steps.Done
 			d.StepsDone = &done
 		}
+		if t := p.Update.Todos; t != nil {
+			d.setTodos(t.Done, t.Total, t.Current)
+		}
 		d.ToolStats, d.Rules = p.Update.ToolStats, p.Update.Rules
 		d.usage = p.Update.Usage
+	case "todos":
+		d.Kind = contract.DeltaTodos
+		d.setTodos(p.Update.Done, p.Update.Total, p.Update.Current)
 	case "watch":
 		if len(p.Update.Event) == 0 {
 			return fleetDelta{}, false
@@ -137,6 +160,8 @@ type agentLive struct {
 	activity                 string
 	contextPct, changedFiles int
 	stepsDone                int
+	todosDone, todosTotal    int
+	todoCurrent              string
 	updatedAt                time.Time
 	pending                  *observedPending
 	// access is the session's last committed interaction state, and
@@ -188,10 +213,25 @@ func (s *liveState) apply(d fleetDelta) {
 		if d.StepsDone != nil {
 			a.stepsDone = *d.StepsDone
 		}
+		a.applyTodos(d.FleetDelta)
+	case "todos":
+		a.applyTodos(d.FleetDelta)
 	case "run":
 		a.run, a.runAt = d.Run, time.Now().UTC()
 	}
 	a.updatedAt = time.Now().UTC()
+}
+
+// applyTodos replaces the todo summary when the delta carries one.
+func (a *agentLive) applyTodos(d contract.FleetDelta) {
+	if d.TodosDone == nil || d.TodosTotal == nil {
+		return
+	}
+	a.todosDone, a.todosTotal = *d.TodosDone, *d.TodosTotal
+	a.todoCurrent = ""
+	if d.TodoCurrent != nil {
+		a.todoCurrent = *d.TodoCurrent
+	}
 }
 
 // applyAccess replaces the whole committed state atomically. A report from a

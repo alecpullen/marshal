@@ -1901,6 +1901,38 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 			}
 			externalAgent = binding.Agent
 		}
+		// A resumed session keeps the routing it began with. The routing a
+		// client names at session/new is a property of the session, not of
+		// the runtime that happened to be built for it: the runtime is built
+		// again on every restore (a restarted child, a parked worker coming
+		// back), and a restore that forgot the routing would run the session
+		// on the host's defaults instead.
+		if !runOpts.sessionRouting.Empty() {
+			// A client that names the routing again (the start above has
+			// already validated it) replaces what was recorded: it is how a
+			// session started before routing was recorded gets its route.
+			if serr := database.SaveSessionRouting(sessionID, storedSessionRouting(cfg.SessionRouting)); serr != nil {
+				_ = database.Close()
+				return nil, serr
+			}
+		} else {
+			stored, ok, rerr := database.LoadSessionRouting(sessionID)
+			if rerr != nil {
+				_ = database.Close()
+				return nil, rerr
+			}
+			if ok {
+				restored := sessionRoutingFromStored(stored)
+				// Unlike a start, a restore is not refused for routing the
+				// config no longer honours: the session must open so its
+				// history can be read, and a turn on a preset that is gone
+				// reports it as a route error.
+				if verr := cfg.ValidateSessionRouting(restored); verr != nil {
+					slog.Warn("restored session routing no longer matches the config", "session", sessionID, "error", verr)
+				}
+				cfg.SessionRouting = restored
+			}
+		}
 	} else {
 		// ── New-session mode ────────────────────────────────────────
 		var err error
@@ -1928,6 +1960,15 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 			}
 			externalAgent = runOpts.externalAgent
 		}
+		// Written with the row, for the same reason: the session's routing
+		// outlives this runtime, and a restore reads it back.
+		if !cfg.SessionRouting.Empty() {
+			if serr := database.SaveSessionRouting(sessionID, storedSessionRouting(cfg.SessionRouting)); serr != nil {
+				_, _ = database.DeleteSession(context.Background(), sessionID)
+				_ = database.Close()
+				return nil, serr
+			}
+		}
 	}
 
 	logWriter := io.Discard
@@ -1942,6 +1983,7 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 	// (lsp, db, sandbox, tools, …) land in the log file instead of on stderr,
 	// where they would garble the TUI frame (no alt-screen mode is used).
 	slog.SetDefault(logger)
+	logSessionRouting(logger, cfg, sessionID, runOpts.existingSessionID != "")
 
 	globalSkillsDir := filepath.Join(config.UserDir(homeDir), "skills")
 	projectSkillsDir := filepath.Join(workingDir, ".marshal", "skills")
@@ -2673,6 +2715,16 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 		if err := db.SaveExternalAgentSession(sessionID, newExternalBinding(externalAgent)); err != nil {
 			_, _ = db.DeleteSession(context.Background(), sessionID)
 			return nil, fmt.Errorf("save external agent binding: %w", err)
+		}
+	}
+
+	// The replacement is a new conversation in the same runtime, which runs
+	// under the routing the runtime's session was started with; it records
+	// that for its own restore, as a session started in a runtime does.
+	if !rt.Config.SessionRouting.Empty() {
+		if err := db.SaveSessionRouting(sessionID, storedSessionRouting(rt.Config.SessionRouting)); err != nil {
+			_, _ = db.DeleteSession(context.Background(), sessionID)
+			return nil, err
 		}
 	}
 

@@ -767,7 +767,7 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 				kind = "set_ready"
 				role = ""
 				round = 0
-			} else if prev.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && len(i.Rounds) > 1 && prev.TreeSHA != "" && prev.TreeSHA == i.Rounds[len(i.Rounds)-2].TreeSHA && prev.Review != nil && len(prev.Review.Findings) > 0 && (len(i.Grants) < 2 || !i.Grants[len(i.Grants)-1].At.After(prev.FinishedAt)) {
+			} else if prev.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && len(i.Rounds) > 1 && prev.TreeSHA != "" && prev.TreeSHA == i.Rounds[len(i.Rounds)-2].TreeSHA && prev.Review != nil && len(prev.Review.Findings) > 0 && factoryNoRoundGrantSince(i, prev.FinishedAt) {
 				factoryDecision(&i, "no_progress", "repair did not change the tracked tree", now)
 				return i, nil, nil
 			}
@@ -3122,7 +3122,16 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 	case "drop_need":
 		return factoryApplyDropNeed(i, c, now)
 	case "retry":
-		if i.Decision == nil || i.Decision.ID != c.DecisionID || c.AdditionalRounds <= 0 || strings.TrimSpace(c.Reason) == "" {
+		// A retry that grants no rounds is the one-click form (legibility spec
+		// D4): it is admitted whenever the allowance is not spent, because the
+		// step it continues into is already allowed. Rounds are only demanded
+		// when there is nothing left to run, which is what retryNeedsRounds
+		// says. The grant is journalled either way, so a zero-round retry is
+		// still recorded as what the person did.
+		if i.Decision == nil || i.Decision.ID != c.DecisionID || c.AdditionalRounds < 0 || strings.TrimSpace(c.Reason) == "" {
+			return ErrFactoryConflict
+		}
+		if c.AdditionalRounds == 0 && factoryRetryNeedsRounds(*i, factoryResumeTo(*i, now)) {
 			return ErrFactoryConflict
 		}
 		if n, pending := factoryRevisionActivationPending(*i); pending {

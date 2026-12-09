@@ -1,6 +1,9 @@
 package bridge
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // Why a factory item stopped, as the Studio words it (legibility spec D2).
 //
@@ -77,6 +80,36 @@ func factoryStopCause(i FactoryItem) string {
 		}
 	}
 	return i.Decision.Kind
+}
+
+// factoryLastRoundGrant is the newest grant that adds rounds to the item's
+// allowance, beyond the initial one. The initial grant is the first in the
+// journal: it is how many rounds the approval allowed, so it is the allowance
+// itself rather than an extension of it.
+//
+// It exists because a retry may grant no rounds (legibility spec D4). Such a
+// grant is journalled — the person's action is recorded — but it must never be
+// read as "the allowance was extended", which is the question the no_progress
+// rule asks of the grants when it decides whether a repair was attempted after
+// the round it is looking at.
+func factoryLastRoundGrant(i FactoryItem) (FactoryGrant, bool) {
+	for n := len(i.Grants) - 1; n >= 1; n-- {
+		if i.Grants[n].AdditionalRounds > 0 {
+			return i.Grants[n], true
+		}
+	}
+	return FactoryGrant{}, false
+}
+
+// factoryNoRoundGrantSince reports whether no grant has extended the item's
+// allowance since t. It is the no_progress rule's question: a repair round that
+// changed nothing is only worth stopping for when nobody has since granted
+// more rounds. A zero-round retry grants nothing, so it never answers yes here
+// — which is exactly why the rule reads the grants this way and not the newest
+// one.
+func factoryNoRoundGrantSince(i FactoryItem, t time.Time) bool {
+	g, ok := factoryLastRoundGrant(i)
+	return !ok || !g.At.After(t)
 }
 
 // factoryNextRound is the round number a `next` of `implement` would run, and 0

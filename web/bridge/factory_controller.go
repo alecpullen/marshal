@@ -2814,7 +2814,13 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			// The retry resumes the worker the attestation released, which is
 			// the wait a park handed to the person ending: the event the tick
 			// derives for a resume is journalled here too (spec §3.3).
-			e := factoryNext(i, "resume", "implementer", 0, now)
+			role := "implementer"
+			if last := factoryLastEffect(*i); last != nil && last.Kind == "park" && last.Worker != nil && last.Worker.Role != "" {
+				// An attestation recorded as the worker's park names the worker
+				// it released, which is not always the implementer.
+				role = last.Worker.Role
+			}
+			e := factoryNext(i, "resume", role, 0, now)
 			factoryJournalsResumedAfterWaiting(i, e, now)
 		}
 	case "complete", "reopen":

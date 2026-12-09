@@ -567,6 +567,57 @@ void main() {
     );
   });
 
+  test("a forgotten host's statuses go", () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1')],
+        factoryStatuses: {
+          'item-1': FactoryItemStatus(
+            itemID: 'item-1',
+            cause: 'report_rejected',
+            retryNeedsRounds: false,
+            unpushed: 0,
+            unpushedKnown: false,
+            observedAt: '2026-11-17T09:45:00Z',
+          ),
+        },
+      ),
+      FixtureHost(
+        name: 'studio',
+        kind: HostKind.server,
+        projects: [project('/home/u/beta')],
+        factoryItems: [factoryItem(id: 'item-2', project: '/home/u/beta')],
+        factoryStatuses: {
+          'item-2': FactoryItemStatus(
+            itemID: 'item-2',
+            cause: 'checks_blocked',
+            retryNeedsRounds: false,
+            unpushed: 0,
+            unpushedKnown: false,
+            observedAt: '2026-11-17T09:46:00Z',
+          ),
+        },
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh();
+    expect(factory.statusOf('local', 'item-1')?.cause, 'report_rejected');
+    expect(factory.statusOf('studio', 'item-2')?.cause, 'checks_blocked');
+
+    fixture.registry.forget('local');
+    await settle();
+
+    // A status describes one item of one host, so what the host that is gone
+    // had derived describes nothing now. It must not outlive the host either:
+    // a host added again under the same name would open on the previous host's
+    // cause and unpushed work until its own statuses read landed.
+    expect(factory.statusOf('local', 'item-1'), isNull);
+    expect(factory.statusOf('studio', 'item-2')?.cause, 'checks_blocked');
+  });
+
   test('statusOf returns the status the bridge served', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(

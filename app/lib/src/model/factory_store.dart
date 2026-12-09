@@ -591,6 +591,11 @@ class FactoryStore extends ChangeNotifier {
       _failure.remove(name);
       _generations.remove(name);
       _conflicts.removeWhere((key, _) => key.startsWith('$name|'));
+      // A status describes one item of one host, so a host that is added again
+      // must not open on what the host it replaced derived: an id that repeats
+      // — the same repository, the same worker — would otherwise draw another
+      // host's cause and unpushed work until the next statuses read.
+      _statuses.remove(name);
       dropped = true;
     }
     var added = false;

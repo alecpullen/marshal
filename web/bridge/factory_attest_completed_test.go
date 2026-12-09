@@ -37,8 +37,13 @@ func settledWorkerItem(t *testing.T, runtimeLive bool) (*Fleet, *FactoryStore, F
 		f.mu.Unlock()
 		f.slots.release()
 	}
-	// A host worker cannot be reattached: only a container can.
-	f.newRuntime = func(Agent) (*Child, error) { return &Child{Transport: &captureTransport{}}, nil }
+	// The worker's process is gone with the old daemon and cannot be brought
+	// back: a restart restores an idle host worker's saved session, but here
+	// the runtime does not start, so the restore fails, keeps the checkout and
+	// leaves the item on its recovery decision (factory_restart_reattach_test.go
+	// covers the restore that succeeds). The tests that go on to a fresh resume
+	// install a runtime that does start.
+	f.newRuntime = func(Agent) (*Child, error) { return nil, errors.New("the host worker's runtime cannot be started") }
 	s, err := OpenFactoryStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

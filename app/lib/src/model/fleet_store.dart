@@ -374,6 +374,35 @@ class FleetStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The todo summary a delta carries, as the fields of an agent row. The three
+  /// travel together, so a cleared list (a zero total, no current todo)
+  /// replaces what was shown rather than leaving it; a delta that names no
+  /// summary changes nothing.
+  static Map<String, Object?> _todoPatch(FleetDelta delta) {
+    final done = delta.todosDone;
+    final total = delta.todosTotal;
+    if (done == null || total == null) return const {};
+    return {
+      'todosDone': done,
+      'todosTotal': total,
+      'todoCurrent': delta.todoCurrent ?? '',
+    };
+  }
+
+  /// The route a delta carries, as the fields of an agent row. A delta that
+  /// names a model replaces the whole route, so a preset the new route lacks is
+  /// cleared rather than left beside the new model; one that names none
+  /// changes nothing.
+  static Map<String, Object?> _routePatch(FleetDelta delta) {
+    final model = delta.model ?? '';
+    if (model.isEmpty) return const {};
+    return {
+      'model': model,
+      'provider': delta.provider ?? '',
+      'preset': delta.preset ?? '',
+    };
+  }
+
   /// The in-turn deltas: what one agent's session reports as it works.
   void _applyFleetDelta(String host, _HostState state, FleetDelta delta) {
     final index = state.agents.indexWhere(
@@ -393,7 +422,17 @@ class FleetStore extends ChangeNotifier {
         next = _patched(agent, {
           if (delta.contextPct != null) 'contextPct': delta.contextPct,
           if (delta.changedFiles != null) 'changedFiles': delta.changedFiles,
+          ..._todoPatch(delta),
+          ..._routePatch(delta),
         });
+      case DeltaKind.deltaRoute:
+        final patch = _routePatch(delta);
+        if (patch.isEmpty) return;
+        next = _patched(agent, patch);
+      case DeltaKind.deltaTodos:
+        final patch = _todoPatch(delta);
+        if (patch.isEmpty) return;
+        next = _patched(agent, patch);
       case DeltaKind.deltaHold:
         next = _patched(agent, {'held': delta.held ?? false});
       case DeltaKind.deltaPending:

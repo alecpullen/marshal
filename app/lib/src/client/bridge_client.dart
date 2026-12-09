@@ -1667,6 +1667,15 @@ class BridgeClient {
   Future<FactoryQueueStatus> factoryQueue() =>
       _objectOf('/api/factory/queue', FactoryQueueStatus.fromJson);
 
+  /// GET /api/factory/items/{id}/progress: which plan tasks the item's
+  /// implementer has committed, read from its retained checkout. The bridge
+  /// answers `known: false` when it cannot read them, and a Studio then says
+  /// the progress is unknown.
+  Future<FactoryWorkerProgress> factoryWorkerProgress(String id) => _objectOf(
+    '/api/factory/items/${Uri.encodeComponent(id)}/progress',
+    FactoryWorkerProgress.fromJson,
+  );
+
   // A project's backlog (queue spec §7.1): ranked work that is not a plan yet.
   // Every by-id route names a request and the version the caller saw, so a lost
   // answer is replayed and a stale edit is refused rather than overwriting one

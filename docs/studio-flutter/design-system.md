@@ -167,6 +167,7 @@ Rules:
 | Telemetry bar | 48 tall |
 | DAG node | 200 × 84 |
 | Worker rack | 96 tall |
+| Worker rack slot | 240 wide maximum |
 | Inspector | 400 wide docked |
 | Floor inspector | 360 wide docked |
 | Reading column | 760 maximum |
@@ -233,7 +234,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `PipelineBay` | A numbered assembly-line station column | Ordinal, label, count, `SurfaceLevel.surface`, vertical stack of children, and empty placeholder |
 | `OrderCard` | A selectable work-order card | `SurfaceLevel.card`, accent selection border, code/project mono header, status `Dot`, title, `Segments` progress strip, and footer facts |
 | `DagCanvas` | An interactive layered DAG on the `canvasDot` grid | Cubic Bezier status conduits and clickable node cards; fits columns on wide/medium and stacks vertically on narrow with no horizontal scroll |
-| `WorkerRack` | A horizontal strip of live worker slot tiles | Shows host, role, status `Dot`, task detail, and tap callback across wrapped cards |
+| `WorkerRack` | A horizontal strip of worker slot tiles | Shows host, role, status `Dot`, task detail, and tap callback across wrapped cards. A slot may also carry the model route it answers on as one faint mono line under its item (left out when none was reported), a one-line summary of what the worker is doing now (cut with an ellipsis, whole in its tooltip) with its age at the right, and one progress row for each thing counted — `RackProgressData`: the label and "3 of 7" in words with a `Segments` bar, or the label and a word when the count cannot be read, and never a row for a total of zero |
 | `TuiAttachBtn` | A standardized `Open in TUI` handoff button | Required tooltip naming the exact `marshal attach …` command |
 
 Added in F2: `NavRow`, the sidebar's row (an icon or a disclosure chevron, a

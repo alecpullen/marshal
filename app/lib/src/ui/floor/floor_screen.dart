@@ -2,6 +2,7 @@ import '../../model/age.dart';
 import '../../model/dag_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/overview_model.dart' show HostCapacity;
+import '../../model/rack_model.dart' show RackSlot;
 import '../../model/thread_ref.dart';
 import '../../model/tui_command.dart';
 import '../../model/work_item_model.dart';
@@ -142,7 +143,16 @@ class _FloorScreenState extends State<FloorScreen> {
                 children: [
                   bar,
                   Expanded(child: _centeredState(emptyMessage)),
-                  ?rack,
+                  // The rack grows with its workers' lines and the text size,
+                  // so it scrolls inside a share of the screen rather than
+                  // pushing the message out of it.
+                  if (rack != null)
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: constraints.maxHeight * 0.5,
+                      ),
+                      child: SingleChildScrollView(child: rack),
+                    ),
                 ],
               );
             }
@@ -1037,10 +1047,21 @@ class _FloorScreenState extends State<FloorScreen> {
             role: slot.parked ? '${slot.role} · parked' : slot.role,
             detail: slot.detail,
             status: _status(slot.status),
-            tooltip: slot.parked
-                ? '${slot.role} on ${slot.host} · ${slot.detail} · parked: '
-                      'its session is saved and its order resumes it'
-                : '${slot.role} on ${slot.host} · ${slot.detail}',
+            tooltip: _slotTooltip(slot),
+            summary: slot.summary,
+            route: slot.route,
+            // A parked worker is not changing, so it carries no age.
+            age: slot.parked || slot.activityAt == null
+                ? ''
+                : relativeAge(slot.activityAt!, widget.now),
+            progress: [
+              for (final row in slot.progress)
+                RackProgressData(
+                  label: row.label,
+                  total: row.total,
+                  done: row.done,
+                ),
+            ],
             onTap: widget.onOpenTranscript != null
                 ? () => widget.onOpenTranscript!(slot.host, slot.agentId)
                 : widget.onAttachTui != null
@@ -1051,6 +1072,21 @@ class _FloorScreenState extends State<FloorScreen> {
           ),
       ],
     );
+  }
+
+  /// What a worker's slot says on hover: who it is and where, what it is doing
+  /// in full, and the todo in progress. A parked worker says so.
+  String _slotTooltip(RackSlot slot) {
+    final parts = [
+      '${slot.role} on ${slot.host} · ${slot.detail}',
+      if (slot.parked)
+        'parked: its session is saved and its order resumes it'
+      else if (slot.summary.isNotEmpty)
+        slot.summary,
+      if (slot.route.isNotEmpty) 'Model: ${slot.route}',
+      if (slot.todoCurrent.isNotEmpty) 'Todo: ${slot.todoCurrent}',
+    ];
+    return parts.join(' · ');
   }
 
   Widget _buildInspector(FloorOrderSummary order, FloorDagNode node) {

@@ -26,6 +26,7 @@ import '../../model/place_host.dart'
     show OwnerRead, OwnerResolution, OwnerState, placeHost, resolveOwner;
 import '../../model/per_host.dart';
 import '../../model/plan_handoff_model.dart';
+import '../../model/plan_progress.dart';
 import '../../model/plan_snapshot.dart';
 import '../../model/project_model.dart';
 import '../../model/queue_model.dart';
@@ -2552,6 +2553,22 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             if (!workerIds.contains(agent.id))
               model.threadFor(host.name, agent),
     ];
+    // The agents that are factory workers carry what each is doing and its
+    // todos; the item's plan-task count is the bridge's read of the
+    // implementer's commits against the plan's own headings.
+    final workerAgents = [
+      for (final host in store.hosts)
+        if (hostFilter == null || host.name == hostFilter)
+          for (final agent in store.agents(host: host.name))
+            if (workerIds.contains(agent.id)) model.threadFor(host.name, agent),
+    ];
+    final planProgress = <(String, String), PlanTaskProgress>{
+      for (final entry in items)
+        (entry.host, entry.item.id): ?planTaskProgressOf(
+          entry.item,
+          widget.factory?.progressOf(entry.host, entry.item.id),
+        ),
+    };
     final queueHost = _floorQueueHost(store);
     final queue = queueHost == null ? null : _queueFor(queueHost);
 
@@ -2562,6 +2579,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       final floorModel = buildFloorModel(
         items: items,
         independentAgents: independentAgents,
+        workerAgents: workerAgents,
+        planProgress: planProgress,
         hosts: overview.capacity,
         needsYouCount: widget.inbox.asks.length,
         readyPullCount: widget.pulls?.readyCount ?? 0,

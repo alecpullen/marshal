@@ -611,6 +611,9 @@ class AgentStatus {
     this.todosDone,
     this.todosTotal,
     this.todoCurrent,
+    this.model,
+    this.provider,
+    this.preset,
     this.interrupted,
     this.versionWarning,
     this.held,
@@ -667,6 +670,15 @@ class AgentStatus {
   /// TodoCurrent is the content of the first todo in progress, in one line,
   /// or empty when none is.
   final String? todoCurrent;
+  /// Model, Provider and Preset are the route the session last reported it
+  /// answers on: the model, the provider serving it, and the preset that
+  /// resolved to them. A preset id can differ from the bare model name
+  /// ("ollama-cloud/deepseek-v4.1-flash:1017"), so it is kept apart. All are
+  /// empty until the agent has resolved a route; a client leaves the route
+  /// out rather than guessing one.
+  final String? model;
+  final String? provider;
+  final String? preset;
   final bool? interrupted;
   /// VersionWarning, when non-empty, says the agent runs a marshal other
   /// than the daemon's, in the daemon's own words: "agent runs marshal
@@ -742,6 +754,9 @@ class AgentStatus {
       todosDone: (json['todosDone'] as num?)?.toInt(),
       todosTotal: (json['todosTotal'] as num?)?.toInt(),
       todoCurrent: json['todoCurrent'] as String?,
+      model: json['model'] as String?,
+      provider: json['provider'] as String?,
+      preset: json['preset'] as String?,
       interrupted: json['interrupted'] as bool?,
       versionWarning: json['versionWarning'] as String?,
       held: json['held'] as bool?,
@@ -818,6 +833,15 @@ class AgentStatus {
     }
     if (todoCurrent != null) {
       json['todoCurrent'] = todoCurrent;
+    }
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (provider != null) {
+      json['provider'] = provider;
+    }
+    if (preset != null) {
+      json['preset'] = preset;
     }
     if (interrupted != null) {
       json['interrupted'] = interrupted;
@@ -20564,6 +20588,7 @@ enum DeltaKind {
   deltaMode('mode'),
   deltaTelemetry('telemetry'),
   deltaTodos('todos'),
+  deltaRoute('route'),
   deltaWatch('watch'),
   deltaRun('run'),
   deltaPending('pending'),
@@ -20607,6 +20632,9 @@ class FleetDelta {
     this.todosDone,
     this.todosTotal,
     this.todoCurrent,
+    this.model,
+    this.provider,
+    this.preset,
     this.pendingKind,
     this.gate,
     this.agentID,
@@ -20633,6 +20661,11 @@ class FleetDelta {
   final int? todosDone;
   final int? todosTotal;
   final String? todoCurrent;
+  /// Model, Provider and Preset are the route the session answers on. A delta
+  /// that carries a Model replaces all three.
+  final String? model;
+  final String? provider;
+  final String? preset;
   final PendingKind? pendingKind;
   final GateRecord? gate;
   final String? agentID;
@@ -20674,6 +20707,9 @@ class FleetDelta {
       todosDone: (json['todosDone'] as num?)?.toInt(),
       todosTotal: (json['todosTotal'] as num?)?.toInt(),
       todoCurrent: json['todoCurrent'] as String?,
+      model: json['model'] as String?,
+      provider: json['provider'] as String?,
+      preset: json['preset'] as String?,
       pendingKind: pendingKind,
       gate: _objectOrNull(
         json['gate'],
@@ -20718,6 +20754,15 @@ class FleetDelta {
     }
     if (todoCurrent != null) {
       json['todoCurrent'] = todoCurrent;
+    }
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (provider != null) {
+      json['provider'] = provider;
+    }
+    if (preset != null) {
+      json['preset'] = preset;
     }
     if (pendingKind != null) {
       json['pendingKind'] = rawEnums['pendingKind'] ?? pendingKind!.wire;

@@ -27,6 +27,12 @@ AgentStatus agent({
   String? externalAgent,
   bool? planning,
   DateTime? lastActive,
+  int? todosDone,
+  int? todosTotal,
+  String? todoCurrent,
+  String? model,
+  String? provider,
+  String? preset,
 }) => AgentStatus(
   id: id,
   project: project,
@@ -38,6 +44,12 @@ AgentStatus agent({
   activity: activity,
   externalAgent: externalAgent,
   planning: planning,
+  todosDone: todosDone,
+  todosTotal: todosTotal,
+  todoCurrent: todoCurrent,
+  model: model,
+  provider: provider,
+  preset: preset,
   updatedAt: (lastActive ?? DateTime.utc(2026, 11, 17, 4)).toIso8601String(),
 );
 

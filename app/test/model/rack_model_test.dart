@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/plan_progress.dart';
 import 'package:marshal_app/src/model/rack_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
 
@@ -13,6 +14,13 @@ ThreadRef _agentThread({
   String headline = '',
   ThreadStatus status = ThreadStatus.running,
   bool planning = false,
+  int? todosDone,
+  int? todosTotal,
+  String? todoCurrent,
+  String? model,
+  String? provider,
+  String? preset,
+  DateTime? lastActive,
 }) => ThreadRef(
   host: host,
   id: id,
@@ -21,8 +29,14 @@ ThreadRef _agentThread({
   kind: ThreadKind.agent,
   status: status,
   headline: headline,
-  lastActive: DateTime.utc(2026, 11, 17, 10),
+  lastActive: lastActive ?? DateTime.utc(2026, 11, 17, 10),
   planning: planning,
+  todosDone: todosDone,
+  todosTotal: todosTotal,
+  todoCurrent: todoCurrent,
+  model: model,
+  provider: provider,
+  preset: preset,
 );
 
 void main() {
@@ -225,5 +239,183 @@ void main() {
       'agent-run',
     ]);
     expect(rack[0].role, 'Planner');
+  });
+
+  group('what a worker is doing and how far along it is', () {
+    final item = factoryItem(
+      id: 'item-1',
+      state: 'implementing',
+      workers: [
+        factoryWorker(agentId: 'a-impl', role: 'implementer'),
+        factoryWorker(agentId: 'a-rev', role: 'reviewer', parked: true),
+      ],
+    );
+    final items = [(host: 'local', item: item)];
+
+    test('a live worker shows its activity, its age and its todos', () {
+      final rack = buildWorkerRack(
+        items: items,
+        independentAgents: const [],
+        workerAgents: [
+          _agentThread(
+            id: 'a-impl',
+            headline: 'file.edit',
+            todosDone: 3,
+            todosTotal: 7,
+            todoCurrent: 'Write the failing test',
+            lastActive: DateTime.utc(2026, 11, 17, 11, 58),
+          ),
+        ],
+        planProgress: {
+          ('local', 'item-1'): const PlanTaskProgress(total: 5, done: 2),
+        },
+      );
+
+      final impl = rack.firstWhere((s) => s.agentId == 'a-impl');
+      expect(impl.summary, 'file.edit');
+      expect(impl.activityAt, DateTime.utc(2026, 11, 17, 11, 58));
+      expect(impl.todoCurrent, 'Write the failing test');
+      expect(impl.progress, const [
+        RackProgress(label: 'Todos', total: 7, done: 3),
+        RackProgress(label: 'Plan tasks', total: 5, done: 2),
+      ]);
+    });
+
+    test('plan tasks are for the implementer alone', () {
+      final reviewing = factoryItem(
+        id: 'item-2',
+        workers: [factoryWorker(agentId: 'a-live-rev', role: 'reviewer')],
+      );
+
+      final rack = buildWorkerRack(
+        items: [(host: 'local', item: reviewing)],
+        independentAgents: const [],
+        planProgress: {
+          ('local', 'item-2'): const PlanTaskProgress(total: 5, done: 2),
+        },
+      );
+
+      expect(rack.single.progress, isEmpty);
+    });
+
+    test('plan tasks the bridge could not read say unknown, not zero', () {
+      final rack = buildWorkerRack(
+        items: items,
+        independentAgents: const [],
+        planProgress: {('local', 'item-1'): const PlanTaskProgress(total: 5)},
+      );
+
+      final impl = rack.firstWhere((s) => s.agentId == 'a-impl');
+      expect(impl.progress.single.label, 'Plan tasks');
+      expect(impl.progress.single.total, 5);
+      expect(impl.progress.single.done, isNull);
+    });
+
+    test('a total of zero is no progress row', () {
+      final rack = buildWorkerRack(
+        items: items,
+        independentAgents: const [],
+        workerAgents: [_agentThread(id: 'a-impl', todosDone: 0, todosTotal: 0)],
+      );
+
+      expect(rack.firstWhere((s) => s.agentId == 'a-impl').progress, isEmpty);
+    });
+
+    test(
+      'an agent with nothing to say is idle in a word, and unheard is blank',
+      () {
+        final heard = buildWorkerRack(
+          items: items,
+          independentAgents: const [],
+          workerAgents: [_agentThread(id: 'a-impl')],
+        );
+        expect(
+          heard.firstWhere((s) => s.agentId == 'a-impl').summary,
+          'Working',
+        );
+
+        final unheard = buildWorkerRack(
+          items: items,
+          independentAgents: const [],
+        );
+        final impl = unheard.firstWhere((s) => s.agentId == 'a-impl');
+        expect(impl.summary, isEmpty);
+        expect(impl.activityAt, isNull);
+      },
+    );
+
+    test('a parked worker says it is parked, whatever its agent last did', () {
+      final rack = buildWorkerRack(
+        items: items,
+        independentAgents: const [],
+        workerAgents: [_agentThread(id: 'a-rev', headline: 'file.read')],
+      );
+
+      final reviewer = rack.firstWhere((s) => s.agentId == 'a-rev');
+      expect(reviewer.parked, isTrue);
+      expect(reviewer.summary, 'Parked · session saved');
+      expect(reviewer.activityAt, isNull);
+    });
+
+    test('an agent that never reported an update time has no age', () {
+      final rack = buildWorkerRack(
+        items: items,
+        independentAgents: const [],
+        workerAgents: [_agentThread(id: 'a-impl', lastActive: DateTime.utc(1))],
+      );
+
+      expect(rack.firstWhere((s) => s.agentId == 'a-impl').activityAt, isNull);
+    });
+
+    test('the route line prefers the preset id, else model and provider', () {
+      String routeOf(ThreadRef agent) => buildWorkerRack(
+        items: items,
+        independentAgents: const [],
+        workerAgents: [agent],
+      ).firstWhere((s) => s.agentId == 'a-impl').route;
+
+      expect(
+        routeOf(
+          _agentThread(
+            id: 'a-impl',
+            model: 'deepseek-v4.1-flash:1017',
+            provider: 'ollama-cloud',
+            preset: 'ollama-cloud/deepseek-v4.1-flash:1017',
+          ),
+        ),
+        'ollama-cloud/deepseek-v4.1-flash:1017',
+      );
+      expect(
+        routeOf(_agentThread(id: 'a-impl', model: 'gpt-x', provider: 'openai')),
+        'gpt-x · openai',
+      );
+      expect(routeOf(_agentThread(id: 'a-impl', model: 'gpt-x')), 'gpt-x');
+    });
+
+    test('an agent that reported no model has no route line', () {
+      final rack = buildWorkerRack(
+        items: items,
+        independentAgents: const [],
+        // A provider and a preset without a model are not a route to name.
+        workerAgents: [
+          _agentThread(id: 'a-impl', provider: 'openai', preset: 'p'),
+        ],
+      );
+      expect(rack.firstWhere((s) => s.agentId == 'a-impl').route, isEmpty);
+      final unheard = buildWorkerRack(
+        items: items,
+        independentAgents: const [],
+      );
+      expect(unheard.firstWhere((s) => s.agentId == 'a-impl').route, isEmpty);
+    });
+
+    test('a parked worker keeps the route its agent last reported', () {
+      final rack = buildWorkerRack(
+        items: items,
+        independentAgents: const [],
+        workerAgents: [_agentThread(id: 'a-rev', model: 'm', provider: 'p')],
+      );
+      expect(rack.firstWhere((s) => s.agentId == 'a-rev').route, 'm · p');
+    });
   });
 }

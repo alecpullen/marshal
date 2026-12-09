@@ -476,6 +476,9 @@ abstract final class Layout {
   /// Bottom live worker rack strip height.
   static const double rackHeight = 96;
 
+  /// The widest a worker slot grows: a summary line is cut to it.
+  static const double rackSlotMax = 240;
+
   /// Docked Factory Floor station inspector drawer width.
   static const double inspectorFloor = 360;
 }

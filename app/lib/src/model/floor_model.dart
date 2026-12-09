@@ -4,6 +4,7 @@ import '../client/contract.g.dart';
 import 'dag_model.dart';
 import 'nav_model.dart' show projectName;
 import 'overview_model.dart' show HostCapacity, SpendSummary;
+import 'plan_progress.dart' show PlanTaskProgress;
 import 'queue_model.dart' show QueueRow;
 import 'rack_model.dart';
 import 'thread_ref.dart';
@@ -205,6 +206,10 @@ class FloorModel {
 /// [lanes] and [held] its lane count and how many an order holds now. Every
 /// one is optional, so a host that has not been read has no lanes and nothing
 /// waiting, and the Floor says so rather than claiming an empty queue.
+///
+/// [workerAgents] are the agents that are factory workers and [planProgress]
+/// each item's plan-task progress by host and id; they give the rack's slots
+/// what the worker is doing and how far along it is.
 FloorModel buildFloorModel({
   required List<({String host, FactoryItem item})> items,
   required List<ThreadRef> independentAgents,
@@ -219,6 +224,8 @@ FloorModel buildFloorModel({
   String? projectFilter,
   String? selectedItemId,
   String? selectedNodeId,
+  List<ThreadRef> workerAgents = const [],
+  Map<(String, String), PlanTaskProgress> planProgress = const {},
 }) {
   final activeItems = [
     for (final entry in items)
@@ -276,6 +283,8 @@ FloorModel buildFloorModel({
     rack: buildWorkerRack(
       items: activeItems,
       independentAgents: independentAgents,
+      workerAgents: workerAgents,
+      planProgress: planProgress,
     ),
     lanes: queueProjection.lanes,
     held: held,

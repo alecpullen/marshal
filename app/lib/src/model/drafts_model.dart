@@ -85,6 +85,10 @@ enum DraftPersistence {
 /// One draft version as a screen draws it (F6 decision 10): the version, the
 /// title and the plan, without the wire type. `ui/` reads `model/` and never
 /// `client/` (F1's boundary), so the projection lives here.
+///
+/// Every one of these is a draft the bridge holds: [DraftsModel.drafts] is read
+/// from `GET …/working-drafts`, so there is no unsaved case for a caller to
+/// handle.
 @immutable
 class DraftVersion {
   const DraftVersion({
@@ -108,10 +112,11 @@ class DraftVersion {
     updatedAt: draft.updatedAt,
   );
 
-  /// The draft's id: what a menu entry opens it by. Empty when there is none.
+  /// The draft's id: what the menu entry opens it by.
   final String id;
 
-  /// The version this is, or null for a draft that was never saved.
+  /// The version the bridge last answered: the number this draft's next write
+  /// must name.
   final int? version;
   final String title;
   final String plan;
@@ -519,9 +524,15 @@ class DraftsModel extends ChangeNotifier {
         case 'converting':
           _conversion = DraftConversion.uncertain;
           _failure = message;
-        default:
+        case 'editing':
           _conversion = DraftConversion.refused;
           _failure = _nonEmpty(draft.error) ?? message;
+        default:
+          // A state this build does not describe — a tombstone, or a lifecycle
+          // state added after it — says nothing about whether an item was made,
+          // so it is not worded as a refusal carrying a reason it never gave.
+          _conversion = DraftConversion.uncertain;
+          _failure = message;
       }
     } catch (error) {
       _conversion = DraftConversion.uncertain;

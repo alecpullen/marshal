@@ -204,13 +204,24 @@ func (a *factoryAPI) factorySettingsVersion(ctx context.Context, root string) (s
 	return a.factorySettingsVersionOf(root, a.factorySessionSubagents(ctx))
 }
 
+// factorySettingsRecheckTimeout bounds the version recheck a conversion makes
+// after it has reserved the draft.
+//
+// The seam takes no caller's context — a conversion rechecks the version its
+// own preflight read, not whatever the request has left — so without a bound a
+// control session that stopped answering would hold the handler, and the
+// draft's conversion lock, until it recovered.
+const factorySettingsRecheckTimeout = 30 * time.Second
+
 // FactorySettingsVersion is the composed version a review displays and an
 // approval echoes back, read without a caller's context: the project's ETag
 // together with the control session's reported subagent digest. It is the
 // settingsVersionSource a working-draft conversion rechecks through, so a
 // conversion compares exactly the version its preflight returned.
 func (a *factoryAPI) FactorySettingsVersion(root string) (string, error) {
-	return a.factorySettingsVersion(context.Background(), root)
+	ctx, cancel := context.WithTimeout(context.Background(), factorySettingsRecheckTimeout)
+	defer cancel()
+	return a.factorySettingsVersion(ctx, root)
 }
 
 // factorySettingsVersionOf composes the version from an already-read runtime

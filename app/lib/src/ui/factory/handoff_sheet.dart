@@ -101,6 +101,13 @@ class _ApproveAction extends StatelessWidget {
   );
 
   Widget _build(BuildContext context) {
+    // An unknown outcome is finished by asking the bridge again, not by
+    // creating: the primary would send the same request under a second label,
+    // and two controls for one replay invite a double press of what the model
+    // treats as a deliberate retry. "Check again" is that one action.
+    if (model.conversionOutcome == DraftConversion.uncertain) {
+      return const SizedBox.shrink();
+    }
     final blocker = model.blockers.isEmpty ? null : model.blockers.first;
     final approve = Btn.primary(
       // Creating a factory item is not starting work: the item runs when it is
@@ -248,10 +255,7 @@ class _HandoffFormState extends State<HandoffForm> {
       mainAxisSize: MainAxisSize.min,
       children: [
         if (state == StateKind.stale) ...[
-          const StateMessage.stale(
-            age: '4m',
-            detail: 'The project may have moved since this review was read',
-          ),
+          _staleNote(),
           const SizedBox(height: Space.s16),
         ],
         Text('Scope', style: e.strong),
@@ -702,6 +706,16 @@ class _HandoffFormState extends State<HandoffForm> {
     return '$tasks ${tasks == 1 ? 'task' : 'tasks'}';
   }
 
+  /// The note a stale review draws above fields it can still use, or the whole
+  /// message when a fixture asks for that state.
+  ///
+  /// One description, drawn from both places: a stale review is usable and a
+  /// stale state is that same note, so there is no second wording to drift.
+  Widget _staleNote() => const StateMessage.stale(
+    age: '4m',
+    detail: 'The project may have moved since this review was read',
+  );
+
   /// One §7 state, shown where the fields would be: a review whose project,
   /// host or choices could not be read has nothing to fill in, and a fixture
   /// pumps it here rather than inventing fields.
@@ -716,7 +730,7 @@ class _HandoffFormState extends State<HandoffForm> {
         message: 'This project has nothing to hand off yet.',
         action: back,
       ),
-      StateKind.stale => const StateMessage.stale(age: '4m'),
+      StateKind.stale => _staleNote(),
       StateKind.error => StateMessage.error(
         message: widget.model.failure ?? 'The review could not be read.',
         retry: StateAction('Read it again', onTap: widget.model.checkSettings),
@@ -753,9 +767,28 @@ class _DiscardDraft extends StatefulWidget {
 class _DiscardDraftState extends State<_DiscardDraft> {
   bool _confirming = false;
 
+  /// Why the bridge refused the last delete, or null while none has been
+  /// refused.
+  String? _refusal;
+
   Future<void> _discard() async {
-    await widget.model.drafts?.delete();
+    final drafts = widget.model.drafts;
+    await drafts?.delete();
     if (!mounted) return;
+    // A delete the bridge refused leaves the draft where it was: the model
+    // records the reason rather than throwing, so the draft is still held. The
+    // confirmation closes and the reason is drawn here, beside the control the
+    // person just used. Closing the sheet would report a destructive action as
+    // done that was not (design-system.md §9) and take away the words that
+    // explained it.
+    if (drafts?.draft != null) {
+      setState(() {
+        _confirming = false;
+        _refusal =
+            drafts?.failure ?? 'The bridge refused to delete this draft.';
+      });
+      return;
+    }
     await widget.model.flush();
     if (!mounted) return;
     Navigator.of(context).maybePop();
@@ -763,18 +796,34 @@ class _DiscardDraftState extends State<_DiscardDraft> {
 
   @override
   Widget build(BuildContext context) {
-    if (!_confirming) {
-      return Btn(
-        'Discard draft',
-        onTap: () => setState(() => _confirming = true),
-      );
-    }
-    return ConfirmAction(
-      question: 'Discard this draft?',
-      loss: 'The plan and its settings are deleted from the bridge.',
-      confirmLabel: 'Discard draft',
-      onConfirm: () => unawaited(_discard()),
-      onCancel: () => setState(() => _confirming = false),
+    final controls = _confirming
+        ? ConfirmAction(
+            question: 'Discard this draft?',
+            loss: 'The plan and its settings are deleted from the bridge.',
+            confirmLabel: 'Discard draft',
+            onConfirm: () => unawaited(_discard()),
+            onCancel: () => setState(() {
+              _confirming = false;
+              _refusal = null;
+            }),
+          )
+        : Btn(
+            'Discard draft',
+            onTap: () => setState(() {
+              _confirming = true;
+              _refusal = null;
+            }),
+          );
+    final refusal = _refusal;
+    if (refusal == null) return controls;
+    final e = Ember.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        controls,
+        const SizedBox(height: Space.s6),
+        Text(refusal, style: e.small.tint(e.err)),
+      ],
     );
   }
 }

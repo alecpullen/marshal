@@ -1463,7 +1463,7 @@ void main() {
       expect(creates, hasLength(1), reason: 'the review became a draft');
       expect(conversions, hasLength(1), reason: 'and that draft converted');
       expect(conversions.single.expectedVersion, 1);
-      expect(model.convertedItemID, 'item-9');
+      expect(model.approvedItemID, 'item-9');
       expect(model.failure, isNull);
       expect(item, isNull, reason: 'the bridge answered an id, not an item');
     });
@@ -1489,7 +1489,6 @@ void main() {
       expect(sent, hasLength(1));
       expect(sent.single.expectedVersion, 2);
       expect(sent.single.factoryRequest, isNull);
-      expect(model.convertedItemID, 'item-9');
       expect(model.conversionOutcome, DraftConversion.converted);
       expect(drafts.conversion, DraftConversion.converted);
       // The bridge answered an id, not an item, so approving answers no item —
@@ -1511,7 +1510,7 @@ void main() {
 
         expect(model.conversionOutcome, DraftConversion.refused);
         expect(model.failure, 'the factory refused it');
-        expect(model.convertedItemID, isNull);
+        expect(model.approvedItemID, isNull);
         expect(model.canApprove, isTrue, reason: 'the review can be fixed');
       },
     );

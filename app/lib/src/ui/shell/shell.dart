@@ -2461,11 +2461,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     String prompt, {
     WorkingDraft? draft,
   }) async {
-    final build = widget.handoffFor;
-    if (build == null) return;
     // A draft the menu reopened brings its own title, plan and spec; a prompt
     // typed here brings the text that is the plan.
-    final model = await build(
+    await _openReview(
+      navigation,
       host,
       project,
       draft?.content.title ?? _titleOf(prompt),
@@ -2473,27 +2472,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       draft?.content.spec ?? '',
       draft: draft,
     );
-    // The project's settings are read before the sheet opens, so the place may
-    // be gone by now; the review is disposed rather than opened on a dead
-    // context.
-    if (!mounted) {
-      model.drafts?.dispose();
-      model.dispose();
-      return;
-    }
-    final item = await showHandoffSheet(context, model);
-    // The form flushes as it closes, and the store is disposed only after that
-    // write has landed: a draft disposed mid-save would lose the last edit.
-    await model.flush();
-    final drafts = model.drafts;
-    // What approving produced: the created item's id, or the one a kept draft
-    // converted into — a conversion answers an id, not a whole item.
-    final opened = item ?? model.approvedItemID;
-    model.dispose();
-    drafts?.dispose();
-    if (opened != null) {
-      navigation.go(Place(PlaceKind.thread, host: host, id: opened));
-    }
   }
 
   /// Opens the review of a working draft a backlog entry was started as (queue
@@ -2515,8 +2493,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     String project,
     DraftVersion listed,
   ) async {
-    final build = widget.handoffFor;
-    if (build == null) return;
     // The full version, not the menu's summary: its title, plan and spec are
     // what the review shows, and handing it to the builder is what makes the
     // review's edits go back to this draft.
@@ -2535,7 +2511,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       }
     }
     if (!mounted) return;
-    final model = await build(
+    await _openReview(
+      navigation,
       host,
       project,
       draft?.content.title ?? listed.title,
@@ -2543,6 +2520,28 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       draft?.content.spec ?? listed.spec,
       draft: draft,
     );
+  }
+
+  /// Opens one review and, once it closes, the place its item belongs.
+  ///
+  /// Both ways in — the composer's prompt, and a draft a menu or a backlog
+  /// entry listed — end here, because the ordering below is what keeps the
+  /// review's work: the sheet's last write is flushed while its store is still
+  /// alive, and the store is disposed only after that write has landed. Keeping
+  /// it in one place is what stops an edit being lost to a timer that fires
+  /// after its owner is gone.
+  Future<void> _openReview(
+    PlaceNavigation navigation,
+    String host,
+    String project,
+    String title,
+    String plan,
+    String spec, {
+    WorkingDraft? draft,
+  }) async {
+    final build = widget.handoffFor;
+    if (build == null) return;
+    final model = await build(host, project, title, plan, spec, draft: draft);
     // The project's settings are read before the sheet opens, so the place may
     // be gone by now; the review is disposed rather than opened on a dead
     // context.
@@ -2553,9 +2552,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     }
     final item = await showHandoffSheet(context, model);
     // The form flushes as it closes, and the store is disposed only after that
-    // write has landed.
+    // write has landed: a draft disposed mid-save would lose the last edit.
     await model.flush();
     final drafts = model.drafts;
+    // What approving produced: the created item's id, or the one a kept draft
+    // converted into — a conversion answers an id, not a whole item.
     final opened = item ?? model.approvedItemID;
     model.dispose();
     drafts?.dispose();

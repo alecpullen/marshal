@@ -168,10 +168,7 @@ class _ProjectComposerState extends State<ProjectComposer> {
             : 'Describe the work in a sentence or two';
         final children = <Widget>[
           if (state == StateKind.stale) ...[
-            const StateMessage.stale(
-              age: '4m',
-              detail: 'The lists that fill the prompt may have moved',
-            ),
+            _staleNote(),
             const SizedBox(height: Space.s16),
           ],
           _identity(e, root, host: widget.inSheet ? activeHost : null),
@@ -409,6 +406,16 @@ class _ProjectComposerState extends State<ProjectComposer> {
     return 'Saved ${relativeAge(at, widget.now ?? DateTime.now())}';
   }
 
+  /// The note a stale composer draws above what it can still start, or the
+  /// whole message when a fixture asks for that state.
+  ///
+  /// One description, drawn from both places: a stale composer is usable and a
+  /// stale state is that same note, so there is no second wording to drift.
+  Widget _staleNote() => const StateMessage.stale(
+    age: '4m',
+    detail: 'The lists that fill the prompt may have moved',
+  );
+
   /// One §7 state, shown where the composer would be: a project that could not
   /// be read has nothing to start in, and a fixture pumps it here rather than
   /// inventing a prompt.
@@ -427,7 +434,7 @@ class _ProjectComposerState extends State<ProjectComposer> {
             message: 'This project has nothing to start from yet.',
             action: back,
           ),
-          StateKind.stale => const StateMessage.stale(age: '4m'),
+          StateKind.stale => _staleNote(),
           StateKind.error => StateMessage.error(
             message: widget.model.failure ?? 'The project could not be read.',
             retry: StateAction(

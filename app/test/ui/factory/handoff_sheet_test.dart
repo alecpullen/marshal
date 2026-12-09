@@ -900,6 +900,46 @@ void main() {
       expect(popped, [null]);
     });
 
+    testWidgets('a refused discard keeps the sheet open and says why', (
+      tester,
+    ) async {
+      final store = _DraftStore(held: true, deleteFails: true);
+      final popped = <String?>[];
+      final model = _handoff(
+        defaults: const ProjectDefaults(
+          repoID: 'repo-1',
+          expectedChecks: _checks,
+        ),
+        drafts: store.adopted(),
+      );
+      addTearDown(model.dispose);
+      await _pumpWithRoute(tester, model, popped);
+
+      final discard = find.text('Discard draft');
+      await tester.ensureVisible(discard);
+      await tester.pumpAndSettle();
+      await tester.tap(discard);
+      await tester.pumpAndSettle();
+
+      final confirm = find.widgetWithText(Btn, 'Discard draft').last;
+      await tester.ensureVisible(confirm);
+      await tester.pumpAndSettle();
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+
+      // The delete reached the bridge and was refused, so nothing was deleted
+      // and the sheet stays open with the bridge's reason beside the control.
+      // Closing here would report a destructive action as done that was not.
+      expect(store.deletes, ['d-1']);
+      expect(
+        model.drafts!.draft,
+        isNotNull,
+        reason: 'the draft is still there',
+      );
+      expect(popped, isEmpty);
+      expect(find.text('the bridge refused to delete it'), findsOneWidget);
+    });
+
     testWidgets('approving a draft opens its item', (tester) async {
       final store = _DraftStore(held: true);
       final popped = <String?>[];
@@ -944,6 +984,10 @@ void main() {
       expect(popped, isEmpty);
       expect(find.textContaining('has not said whether'), findsOneWidget);
       expect(find.text('Check again'), findsOneWidget);
+      // One action replays the conversion: the primary would send the same
+      // request under a second label, and two controls for one replay invite a
+      // double press of what the model treats as a deliberate retry.
+      expect(find.text('Create the factory draft'), findsNothing);
 
       await tester.tap(find.text('Check again'));
       await tester.pumpAndSettle();
@@ -960,38 +1004,44 @@ void main() {
 /// A drafts store that records every write and holds one editing draft, so the
 /// sheet can be driven without a bridge.
 class _DraftStore {
-  _DraftStore({bool held = false, this.outcome = DraftConversion.converted})
-    : _held = held
-          ? WorkingDraft(
-              id: 'd-1',
-              projectRoot: '/home/u/marshal',
-              version: 2,
-              state: 'editing',
-              content: WorkingDraftContent.fromJson(const {
-                'title': 'Work item thread',
-                'plan': '## Task 1\nRead the item.\n',
-                'spec': '',
-                'repoId': 'repo-1',
-                'targetBranchOverride': '',
-                'workspaceOverride': '',
-                'implementerOverride': '',
-                'reviewerOverride': '',
-                'reviewerInstructions': '',
-                'maxRoundsOverride': '',
-                'ciPollOverride': '',
-                'ciWaitOverride': '',
-                'checksMode': 'inherit',
-                'expectedChecksText': '',
-                'native': true,
-                'nativeChosen': true,
-                'implementerAuto': true,
-                'noRequiredCiAcknowledged': false,
-              }),
-              updatedAt: '2026-11-17T04:00:00Z',
-            )
-          : null;
+  _DraftStore({
+    bool held = false,
+    this.outcome = DraftConversion.converted,
+    this.deleteFails = false,
+  }) : _held = held
+           ? WorkingDraft(
+               id: 'd-1',
+               projectRoot: '/home/u/marshal',
+               version: 2,
+               state: 'editing',
+               content: WorkingDraftContent.fromJson(const {
+                 'title': 'Work item thread',
+                 'plan': '## Task 1\nRead the item.\n',
+                 'spec': '',
+                 'repoId': 'repo-1',
+                 'targetBranchOverride': '',
+                 'workspaceOverride': '',
+                 'implementerOverride': '',
+                 'reviewerOverride': '',
+                 'reviewerInstructions': '',
+                 'maxRoundsOverride': '',
+                 'ciPollOverride': '',
+                 'ciWaitOverride': '',
+                 'checksMode': 'inherit',
+                 'expectedChecksText': '',
+                 'native': true,
+                 'nativeChosen': true,
+                 'implementerAuto': true,
+                 'noRequiredCiAcknowledged': false,
+               }),
+               updatedAt: '2026-11-17T04:00:00Z',
+             )
+           : null;
 
   final DraftConversion outcome;
+
+  /// Whether the bridge refuses a delete, which leaves the draft where it was.
+  final bool deleteFails;
   final creates = <WorkingDraftCreateRequest>[];
   final deletes = <String>[];
   final converts = <WorkingDraftConvertRequest>[];
@@ -1027,7 +1077,12 @@ class _DraftStore {
         },
         read: (id) async => _held!,
         list: (root) async => [?_held],
-        remove: (id, request) async => deletes.add(id),
+        remove: (id, request) async {
+          deletes.add(id);
+          if (deleteFails) {
+            throw BridgeFailure(409, 'the bridge refused to delete it');
+          }
+        },
         convert: (id, request) async {
           converts.add(request);
           final held = _held!;

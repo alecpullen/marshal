@@ -882,7 +882,7 @@ class HandoffModel extends ChangeNotifier {
   /// A refusal leaves the draft editable with the bridge's reason in
   /// [failure]; an unknown outcome says so and leaves approving available, so
   /// pressing again replays the same conversion rather than starting a second
-  /// one. The item the conversion names is [convertedItemID]: the bridge
+  /// one. The item the conversion names is [approvedItemID]: the bridge
   /// answers an id, and inventing a whole item here would say more than the
   /// bridge did.
   Future<FactoryItem?> _convertKeptDraft() async {
@@ -921,10 +921,6 @@ class HandoffModel extends ChangeNotifier {
     notifyListeners();
     return _created;
   }
-
-  /// The item a kept draft became, once approving converted it. Null when
-  /// nothing has converted.
-  String? get convertedItemID => _convertedItemID;
 
   /// Where the last conversion of a kept draft stands.
   DraftConversion get conversionOutcome => _conversionOutcome;

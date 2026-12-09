@@ -139,6 +139,33 @@ func TestSetSessionEffortReadsModelOverrideAndSessionThinking(t *testing.T) {
 	}
 }
 
+// TestStoredSessionRoutingCarriesModelAndThinking pins that the record a
+// session's routing is kept as carries {model, thinking} alongside the legacy
+// profile fields, so a restore re-runs the session on the route it started
+// with instead of the host's default slot.
+func TestStoredSessionRoutingCarriesModelAndThinking(t *testing.T) {
+	want := config.SessionRouting{Model: "ollama/big", Thinking: "high"}
+	got := sessionRoutingFromStored(storedSessionRouting(want))
+	if got.Model != want.Model || got.Thinking != want.Thinking {
+		t.Fatalf("round trip = %+v, want %+v", got, want)
+	}
+
+	// The legacy fields still round-trip with them.
+	mixed := config.SessionRouting{
+		Model:     "ollama/big",
+		Thinking:  "low",
+		Profile:   "single",
+		Role:      routing.RoleReviewer,
+		Overrides: map[routing.AgentRole]string{routing.RoleTitle: "ollama/small"},
+	}
+	got = sessionRoutingFromStored(storedSessionRouting(mixed))
+	if got.Model != mixed.Model || got.Thinking != mixed.Thinking ||
+		got.Profile != mixed.Profile || got.Role != mixed.Role ||
+		got.Overrides[routing.RoleTitle] != "ollama/small" {
+		t.Fatalf("round trip = %+v, want %+v", got, mixed)
+	}
+}
+
 // TestStartRuntimeRejectsInvalidSessionModelOrThinking pins that a bad session
 // model reference or thinking token is refused at start with
 // ErrInvalidSessionRouting, before any session row exists.

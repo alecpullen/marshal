@@ -62,6 +62,47 @@ func factoryUnsetRoute(route json.RawMessage) json.RawMessage {
 	return route
 }
 
+// factoryWorkerRoute is the routing a worker's session is started or restored
+// with: the role's approved route, with the worker's role named.
+//
+// A session's turns resolve a role of the engine's choosing, by task class: an
+// editing turn the implementer, a question turn (every turn of a read-only
+// reviewer) the repo scout. A profile that binds those roles itself, as the
+// implicit default profile does for every role, leaves the approved route's
+// binding for the worker's own role unused, whichever other roles the route
+// overrides. Naming the role asks the engine to run the session's turns on
+// that role's binding, which is the one the route was approved for and
+// validated against (factoryValidateRoutes). A route that is not an object, or
+// absent, is returned as it is: nothing was approved to name a role in.
+func factoryWorkerRoute(route json.RawMessage, role string) json.RawMessage {
+	route = factoryUnsetRoute(route)
+	if len(route) == 0 || (role != "implementer" && role != "reviewer") {
+		return route
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(route, &fields) != nil || fields == nil {
+		return route
+	}
+	named, err := json.Marshal(role)
+	if err != nil {
+		return route
+	}
+	fields["role"] = named
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return route
+	}
+	return out
+}
+
+// factoryApprovedRoute is the route an approval froze for one worker role.
+func factoryApprovedRoute(conf FactoryConfig, role string) json.RawMessage {
+	if role == "reviewer" {
+		return conf.ReviewerRouting
+	}
+	return conf.ImplementerRouting
+}
+
 // factoryImplicitDefaultBindings synthesises the profile a configuration's
 // default names but does not store: every role bound to the active preset, or
 // — when no preset is active — to the only preset there is. That is the

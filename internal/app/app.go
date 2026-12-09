@@ -231,13 +231,25 @@ func WithSubagentSettings(settings session.SubagentSettings) Option {
 // WithSessionRouting gives the runtime's session its own routing: profile
 // (when non-empty) replaces the configured default profile, and overrides
 // rebind roles to presets. Both apply for the life of the session, including
-// across config reloads.
+// across config reloads, and the session keeps them when it is restored: the
+// runtime records them with the session. The TUI path never sets it.
 //
 // Deprecated: profile routing is transitional; new callers use
 // WithSessionModelRouting, which needs no preset or profile.
 func WithSessionRouting(profile string, overrides map[routing.AgentRole]string) Option {
 	return func(opts *options) {
-		opts.sessionRouting = config.SessionRouting{Profile: profile, Overrides: overrides}
+		opts.sessionRouting.Profile = profile
+		opts.sessionRouting.Overrides = overrides
+	}
+}
+
+// WithSessionRole names the role the session's own turns run as, so they use
+// that role's binding whatever task class a turn falls in (see
+// config.SessionRouting.Role). It composes with WithSessionRouting in either
+// order.
+func WithSessionRole(role routing.AgentRole) Option {
+	return func(opts *options) {
+		opts.sessionRouting.Role = role
 	}
 }
 
@@ -246,10 +258,12 @@ func WithSessionRouting(profile string, overrides map[routing.AgentRole]string) 
 // reference that replaces models.default for this session's turns, and
 // thinking ("off", "low", "medium", "high", …; "" for none) sets the effort
 // the session starts at. Both survive a config reload. Neither needs a preset
-// or an override entry to exist.
+// or an override entry to exist. It sets those two fields only, so it composes
+// with WithSessionRole and WithSessionRouting in either order.
 func WithSessionModelRouting(model, thinking string) Option {
 	return func(opts *options) {
-		opts.sessionRouting = config.SessionRouting{Model: model, Thinking: thinking}
+		opts.sessionRouting.Model = model
+		opts.sessionRouting.Thinking = thinking
 	}
 }
 

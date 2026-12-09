@@ -2929,7 +2929,7 @@ func (f *Fleet) restoreSession(ctx context.Context, rt *agentRuntime, a Agent) e
 		rt.sessionID = a.SessionID
 		f.sessionAgent[a.SessionID] = a.ID
 		f.mu.Unlock()
-		if err := rt.reg.LoadFleet(ctx, cwd, a.SessionID); err != nil {
+		if err := rt.reg.LoadFleetRouted(ctx, cwd, a.SessionID, f.factoryRestoreRoute(a)); err != nil {
 			f.mu.Lock()
 			delete(f.sessionAgent, a.SessionID)
 			rt.sessionID = ""
@@ -2940,7 +2940,7 @@ func (f *Fleet) restoreSession(ctx context.Context, rt *agentRuntime, a Agent) e
 		// this child never heard the follow the last one did (P5 4c).
 		f.followAgentSession(ctx, rt, a.SessionID)
 	} else {
-		if err := rt.reg.Load(ctx, cwd, a.SessionID); err != nil {
+		if err := rt.reg.LoadRouted(ctx, cwd, a.SessionID, f.factoryRestoreRoute(a)); err != nil {
 			return fmt.Errorf("restore session %s for agent %s: %w", a.SessionID, a.ID, err)
 		}
 		f.mu.Lock()

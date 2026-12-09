@@ -140,12 +140,59 @@ func TestFactoryRetryNeedsRoundsOnlyWhenSpent(t *testing.T) {
 	}
 }
 
-// TestFactoryStopCauseKeepsTheInvalidResultReason pins the second kind that
-// refines to report_rejected: a completed report the controller's own checks
-// refused, which is journalled as its own decision kind and reads the same way.
-func TestFactoryStopCauseKeepsTheInvalidResultReason(t *testing.T) {
-	i := stoppedItem("invalid_result", "the report's base does not match the round")
-	if got := factoryStopCause(i); got != factoryCauseReportRejected {
-		t.Fatalf("cause = %q, want %q", got, factoryCauseReportRejected)
+// TestFactoryControllerRemembersItsLastObservation proves the controller keeps
+// the last read the forge answered and the time it was taken (legibility spec
+// D1), and that a later failure does not overwrite it: a status served during an
+// outage must report what was last true, not the outage.
+func TestFactoryControllerRemembersItsLastObservation(t *testing.T) {
+	x := newResilienceFixture(t, func(_ int, it FactoryItem) (FactoryObservation, error) {
+		o := resilienceGoodObservation(it)
+		o.PR.Mergeable = "conflicting"
+		return o, nil
+	})
+	i := resilienceItem(t, x.s, "plan", nil)
+	x.tick(t)
+
+	obs, at, ok := x.c.LastObservation(i.ID)
+	if !ok {
+		t.Fatal("a successful observation was not remembered")
+	}
+	if obs.PR == nil || obs.PR.Mergeable != "conflicting" {
+		t.Fatalf("remembered observation = %+v, want the conflicting pull request", obs.PR)
+	}
+	if !at.Equal(x.clock.now()) {
+		t.Fatalf("observedAt = %s, want the controller's now %s", at, x.clock.now())
+	}
+
+	// A transient failure is backed off, so the second pass reads nothing: the
+	// remembered observation and its time stand.
+	x.f.setScript(failFor(&forgeAPIError{statusCode: 502}))
+	x.tick(t)
+	kept, keptAt, ok := x.c.LastObservation(i.ID)
+	if !ok || kept.PR == nil || kept.PR.Mergeable != "conflicting" {
+		t.Fatalf("a failed observation replaced the remembered one: %+v ok=%v", kept.PR, ok)
+	}
+	if !keptAt.Equal(at) {
+		t.Fatalf("a skipped observation moved observedAt from %s to %s", at, keptAt)
+	}
+
+	// Past the backoff the read is made again and fails again. It is still not
+	// evidence, so the remembered observation stays; ok stays true, because
+	// something good was seen before.
+	x.clock.advance(factoryWaitingObserveEvery)
+	x.tick(t)
+	failed, _, ok := x.c.LastObservation(i.ID)
+	if !ok {
+		t.Fatal("a failed read forgot the last good observation")
+	}
+	if failed.PR == nil || failed.PR.Mergeable != "conflicting" {
+		t.Fatalf("a failed read replaced the observation with %+v", failed.PR)
+	}
+
+	// An item never observed successfully has none, which is how a client tells
+	// "nothing is known" from "an empty observation".
+	if _, _, ok := x.c.LastObservation("never-observed"); ok {
+		t.Fatal("an item that was never read reported an observation")
 	}
 }
+

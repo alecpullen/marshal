@@ -2047,6 +2047,22 @@ func (c *FactoryController) observedWithin(i FactoryItem, d time.Duration) bool 
 	return ok && c.now().Sub(at) < d
 }
 
+// LastObservation is the last observation of one item that the forge answered
+// without error, and when it was taken. It is served beside the journal record
+// so a client can say what the forge last said about an item's pull request
+// without asking the forge again (legibility spec D1). ok is false when the
+// item has never been observed successfully, so a client can tell "nothing is
+// known" from an observation that happened to carry nothing.
+func (c *FactoryController) LastObservation(id string) (FactoryObservation, time.Time, bool) {
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	obs, ok := c.obs.last[id]
+	if !ok {
+		return FactoryObservation{}, time.Time{}, false
+	}
+	return obs, c.obs.observed[id], true
+}
+
 // observeFor reads an item for the scheduler: at most once per tick, and not
 // at all while the forge is rate limited, the item's reads are backing off
 // after a failure, or the item waits on a person and was read recently.
@@ -2083,6 +2099,15 @@ func (c *FactoryController) observeFor(ctx context.Context, i FactoryItem) facto
 			c.obs.observed = map[string]time.Time{}
 		}
 		c.obs.observed[i.ID] = now
+	}
+	if r.class == observeOK && r.err == nil {
+		// Only a read the forge answered is remembered: a failure leaves the
+		// last good observation in place, so a status served during an outage
+		// reports what was last true rather than nothing or an error.
+		if c.obs.last == nil {
+			c.obs.last = map[string]FactoryObservation{}
+		}
+		c.obs.last[i.ID] = r.obs
 	}
 	switch r.class {
 	case observeOK, observePermanent:

@@ -218,6 +218,12 @@ type factoryObserveState struct {
 	// leaves the last good read in place rather than replacing it with the
 	// failure.
 	last map[string]FactoryObservation
+	// lastAt is when each item's remembered observation was taken: the time
+	// that goes with last. It is written with last and only with it, so a
+	// served observation and its time always describe the same read. It is
+	// deliberately not `observed`, which moves on every attempt, failures
+	// included: that would date the evidence to an outage.
+	lastAt map[string]time.Time
 	// pauseUntil is the time a forge rate limit lifts; no observation reaches
 	// the forge before it.
 	pauseUntil time.Time

@@ -10629,7 +10629,10 @@ class FactoryItemStatus {
   /// Mergeable is the forge's last word on merging the pull request, or
   /// empty when the controller has never observed it.
   final String? mergeable;
-  /// ObservedAt is when the controller last observed the item, or zero.
+  /// ObservedAt is when the observation behind Mergeable was taken, or zero
+  /// when the controller has never read the item successfully. It is that
+  /// read's time and not the item's last attempt, so a failed read during an
+  /// outage does not make stale evidence look freshly confirmed.
   final String observedAt;
 
   factory FactoryItemStatus.fromJson(Map<String, dynamic> json) {

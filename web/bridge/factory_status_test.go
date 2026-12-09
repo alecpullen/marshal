@@ -215,12 +215,26 @@ func TestFactoryControllerRemembersItsLastObservation(t *testing.T) {
 	// something good was seen before.
 	x.clock.advance(factoryWaitingObserveEvery)
 	x.tick(t)
-	failed, _, ok := x.c.LastObservation(i.ID)
+	failed, failedAt, ok := x.c.LastObservation(i.ID)
 	if !ok {
 		t.Fatal("a failed read forgot the last good observation")
 	}
 	if failed.PR == nil || failed.PR.Mergeable != "conflicting" {
 		t.Fatalf("a failed read replaced the observation with %+v", failed.PR)
+	}
+	// The time travels with the evidence, not with the attempt: the forge was
+	// read again and failed, so serving that attempt would date "conflicts with
+	// main" to an outage that confirmed nothing.
+	if !failedAt.Equal(at) {
+		t.Fatalf("a failed read moved observedAt from %s to %s", at, failedAt)
+	}
+	// The attempt itself did move, which is what the two times are for: backoff
+	// and waiting-on-a-person scheduling read it.
+	x.c.obsMu.Lock()
+	attempted, seen := x.c.obs.observed[i.ID]
+	x.c.obsMu.Unlock()
+	if !seen || !attempted.After(at) {
+		t.Fatalf("the failed read was not recorded as an attempt: %s, want after %s", attempted, at)
 	}
 
 	// An item never observed successfully has none, which is how a client tells

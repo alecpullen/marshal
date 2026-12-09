@@ -1,7 +1,8 @@
 # Factory legibility 1: the item status projection
 
-**Spec:** [factory-legibility.md](../factory-legibility.md), decisions D1, D2
-and D4.
+**Spec:** [spec.md](spec.md) — the seeded copy of
+`docs/studio-flutter/factory-legibility.md` (branch `docs/factory-legibility`,
+draft PR #250) — decisions D1, D2 and D4.
 **Authored against:** `main` at `59140ebd`.
 **Runs after:** the forge-resilience pull request, #249 (branch
 `fix/factory-forge-resilience`) has merged. That PR changes where

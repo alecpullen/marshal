@@ -36,7 +36,10 @@ type FactoryItemStatus struct {
 	// Mergeable is the forge's last word on merging the pull request, or
 	// empty when the controller has never observed it.
 	Mergeable string `json:"mergeable,omitempty"`
-	// ObservedAt is when the controller last observed the item, or zero.
+	// ObservedAt is when the observation behind Mergeable was taken, or zero
+	// when the controller has never read the item successfully. It is that
+	// read's time and not the item's last attempt, so a failed read during an
+	// outage does not make stale evidence look freshly confirmed.
 	ObservedAt time.Time `json:"observedAt"`
 }
 

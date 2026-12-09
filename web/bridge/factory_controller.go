@@ -2052,11 +2052,15 @@ func (c *FactoryController) observedWithin(i FactoryItem, d time.Duration) bool 
 }
 
 // LastObservation is the last observation of one item that the forge answered
-// without error, and when it was taken. It is served beside the journal record
-// so a client can say what the forge last said about an item's pull request
-// without asking the forge again (legibility spec D1). ok is false when the
-// item has never been observed successfully, so a client can tell "nothing is
-// known" from an observation that happened to carry nothing.
+// without error, and when that read was taken. It is served beside the journal
+// record so a client can say what the forge last said about an item's pull
+// request without asking the forge again (legibility spec D1). ok is false when
+// the item has never been observed successfully, so a client can tell "nothing
+// is known" from an observation that happened to carry nothing.
+//
+// The time is the one stored with that observation, not the item's last
+// attempt: a read that failed leaves the evidence where it was, and dating it
+// to the failure would tell a client its old mergeability was just confirmed.
 func (c *FactoryController) LastObservation(id string) (FactoryObservation, time.Time, bool) {
 	c.obsMu.Lock()
 	defer c.obsMu.Unlock()
@@ -2064,7 +2068,13 @@ func (c *FactoryController) LastObservation(id string) (FactoryObservation, time
 	if !ok {
 		return FactoryObservation{}, time.Time{}, false
 	}
-	return obs, c.obs.observed[id], true
+	at, ok := c.obs.lastAt[id]
+	if !ok {
+		// A remembered observation always has its time; falling back to the
+		// attempt keeps a zero out of a served status if that ever changes.
+		at = c.obs.observed[id]
+	}
+	return obs, at, true
 }
 
 // observeFor reads an item for the scheduler: at most once per tick, and not
@@ -2115,7 +2125,15 @@ func (c *FactoryController) observeFor(ctx context.Context, i FactoryItem) facto
 		if c.obs.last == nil {
 			c.obs.last = map[string]FactoryObservation{}
 		}
+		if c.obs.lastAt == nil {
+			c.obs.lastAt = map[string]time.Time{}
+		}
 		c.obs.last[i.ID] = r.obs
+		// The time goes with the read, not with the attempt: `observed` above
+		// moves on every try, failures included, so serving it beside this
+		// observation would date an old mergeability to an outage that taught
+		// the controller nothing.
+		c.obs.lastAt[i.ID] = now
 	}
 	switch r.class {
 	case observeOK, observePermanent:

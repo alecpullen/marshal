@@ -1,6 +1,8 @@
 package bridge
 
 import (
+	"context"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -135,4 +137,76 @@ func factoryRetryNeedsRounds(i FactoryItem, next string) bool {
 		return true
 	}
 	return next == "implement" && factoryNextRound(i, next) > factoryAllowance(i)
+}
+
+// factoryWorkerFacts reports the item's newest worker as the fleet holds it, and
+// what the retained checkout of its newest implementer contains (legibility spec
+// D1).
+//
+// It reads local state only: the fleet's in-memory runtimes, the agent record and
+// git in the checkout that record names. It never starts a runtime — a status
+// read must not bring an agent up, and must not depend on the guard that path has
+// for factory workers — and it never fetches, so a Studio poll costs no network
+// and no forge quota.
+//
+// Any git failure leaves head and known at their zero values: "the checkout
+// could not be read" is a fact a client can show, and it is never spelled as a
+// head of "" with zero unpushed commits that looks settled.
+func (f *Fleet) factoryWorkerFacts(ctx context.Context, i FactoryItem) (worker *FactoryWorkerStatus, head string, unpushed int, known bool) {
+	if f == nil || len(i.Workers) == 0 {
+		return nil, "", 0, false
+	}
+	newest := i.Workers[len(i.Workers)-1]
+	state := factoryWorkerStopped
+	if rt, err := f.runtimeForAgent(newest.AgentID); err == nil && rt != nil {
+		// A runtime is the only thing that makes a worker live: a parked worker
+		// whose resume failed and whose stop was not confirmed still has one, and
+		// it is running whether or not the park was journalled.
+		state = factoryWorkerLive
+	} else if newest.Parked {
+		state = factoryWorkerParked
+	}
+	worker = &FactoryWorkerStatus{AgentID: newest.AgentID, Role: newest.Role, State: state}
+
+	if f.ws == nil || f.git == nil {
+		return worker, "", 0, false
+	}
+	impl := factoryWorker(i, "implementer")
+	if impl == nil {
+		return worker, "", 0, false
+	}
+	a, ok := f.ws.Agent(impl.AgentID)
+	if !ok || a.Project == "" {
+		// The worker's record is gone, so the checkout cannot be named: the item
+		// keeps its worker facts and says nothing about a tree it cannot find.
+		return worker, "", 0, false
+	}
+	out, err := f.git.runCtx(ctx, a.Project, Credential{}, "rev-parse", "HEAD")
+	if err != nil {
+		return worker, "", 0, false
+	}
+	head = strings.TrimSpace(string(out))
+
+	// Unpushed is measured against the head the delivery pull request carries: a
+	// commit in the checkout that the pull request does not have is work the
+	// person would otherwise not know was kept.
+	prHead := ""
+	for n := len(i.PRs) - 1; n >= 0; n-- {
+		if i.PRs[n].HeadSHA != "" {
+			prHead = i.PRs[n].HeadSHA
+			break
+		}
+	}
+	if prHead == "" {
+		return worker, head, 0, false
+	}
+	out, err = f.git.runCtx(ctx, a.Project, Credential{}, "rev-list", "--count", prHead+"..HEAD")
+	if err != nil {
+		return worker, head, 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return worker, head, 0, false
+	}
+	return worker, head, n, true
 }

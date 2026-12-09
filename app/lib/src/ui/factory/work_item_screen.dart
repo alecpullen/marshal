@@ -233,7 +233,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           const SizedBox(height: Space.s16),
         ],
         StageStrip(
-          labels: const ['Plan', 'Implement', 'Review', 'Ready'],
+          labels: const ['Plan', 'Implement', 'Checks', 'Review', 'Ready'],
           current: item.stage.index,
           status: _status(item),
           endWord: item.endWord,

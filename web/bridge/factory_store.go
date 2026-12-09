@@ -57,8 +57,14 @@ type FactoryStore struct {
 	seq         uint64
 	unavailable bool
 	closed      bool
-	write       func([]byte) (int, error)
-	sync        func() error
+	// size is the journal's length after the last append that was written and
+	// synced, or after replay: the only length the in-memory state describes.
+	size int64
+	// attempt is the record the last failed append tried to write, kept so a
+	// partial tail can be recognised as that record's own bytes before it is cut.
+	attempt []byte
+	write   func([]byte) (int, error)
+	sync    func() error
 }
 
 func factoryCopy[T any](v T) T      { b, _ := json.Marshal(v); var c T; _ = json.Unmarshal(b, &c); return c }
@@ -272,7 +278,7 @@ func OpenFactoryStore(dir string) (*FactoryStore, error) {
 	if e = s.replay(); e != nil {
 		return fail(e)
 	}
-	if _, e = s.file.Seek(0, io.SeekEnd); e != nil {
+	if s.size, e = s.file.Seek(0, io.SeekEnd); e != nil {
 		return fail(e)
 	}
 	// Persist the journal directory entry before acknowledging any mutation.
@@ -292,6 +298,70 @@ func OpenFactoryStore(dir string) (*FactoryStore, error) {
 	s.sync = s.file.Sync
 	return s, nil
 }
+
+// refused reports whether the store cannot take a write now. A store that
+// failed an append is unavailable only until the journal is shown to be as the
+// last good append left it; the caller holds s.mu.
+func (s *FactoryStore) refused() bool {
+	if s.closed {
+		return true
+	}
+	if s.unavailable && s.recover() != nil {
+		return true
+	}
+	return s.unavailable
+}
+
+// recover clears a failed append when the journal can be made to match the
+// state in memory, and otherwise leaves the store unavailable.
+//
+// A failed append may have left nothing, a partial record, or a whole record
+// whose sync failed; none of them was acknowledged, so none may stay. The file
+// must be the one the store opened, no shorter than the last good append, and
+// anything beyond that length must be a prefix of the record that failed. Only
+// then is the tail cut back to the last good length and the cut made durable.
+// Anything else — a replaced file, a shorter one, bytes the store did not
+// write — is not something to repair, and the store stays unavailable.
+func (s *FactoryStore) recover() error {
+	if s.file == nil {
+		return ErrFactoryUnavailable
+	}
+	open, e := s.file.Stat()
+	if e != nil {
+		return e
+	}
+	named, e := os.Stat(filepath.Join(s.dir, "journal.jsonl"))
+	if e != nil {
+		return e
+	}
+	if !os.SameFile(open, named) || open.Size() < s.size {
+		return ErrFactoryCorrupt
+	}
+	if tail := open.Size() - s.size; tail > 0 {
+		if tail > int64(len(s.attempt)) {
+			return ErrFactoryCorrupt
+		}
+		got := make([]byte, tail)
+		if _, e := s.file.ReadAt(got, s.size); e != nil {
+			return e
+		}
+		if !bytes.Equal(got, s.attempt[:tail]) {
+			return ErrFactoryCorrupt
+		}
+		if e := s.file.Truncate(s.size); e != nil {
+			return e
+		}
+		if e := s.sync(); e != nil {
+			return e
+		}
+	}
+	if _, e := s.file.Seek(s.size, io.SeekStart); e != nil {
+		return e
+	}
+	s.unavailable, s.attempt = false, nil
+	return nil
+}
+
 func (s *FactoryStore) replay() error {
 	// Read bounded records, so a corrupt or hostile journal cannot allocate without limit.
 	var line []byte
@@ -461,7 +531,7 @@ func (s *FactoryStore) PutHostSettings(v FactoryHostSettings, ifMatch string) (F
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.unavailable {
+	if s.refused() {
 		return FactoryHostSettings{}, "", ErrFactoryUnavailable
 	}
 	_, current, e := s.hostSettings()
@@ -941,7 +1011,7 @@ func (s *FactoryStore) CreateAuthorized(req, resolved FactoryCreate, p factoryPr
 func (s *FactoryStore) createResolved(req, resolved FactoryCreate, p *factoryPrincipal, now time.Time) (FactoryItem, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.unavailable {
+	if s.refused() {
 		return FactoryItem{}, ErrFactoryUnavailable
 	}
 	raw, e := json.Marshal(req)
@@ -1044,7 +1114,7 @@ func (s *FactoryStore) factoryViews() (factoryItemView, factoryItems) {
 func (s *FactoryStore) update(id, requestID string, expectedVersion uint64, command json.RawMessage, mutate func(*FactoryItem, factoryItemView, factoryItems) error, now time.Time) (FactoryItem, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.unavailable {
+	if s.refused() {
 		return FactoryItem{}, ErrFactoryUnavailable
 	}
 	if strings.TrimSpace(requestID) == "" {
@@ -1210,8 +1280,10 @@ func (s *FactoryStore) append(request, hash string, i FactoryItem) (FactoryItem,
 	}
 	if e != nil {
 		s.unavailable = true
+		s.attempt = line
 		return FactoryItem{}, fmt.Errorf("%w: %v", ErrFactoryUnavailable, e)
 	}
+	s.size += int64(len(line))
 	s.seq = p.Sequence
 	s.items[i.ID] = factoryCopy(i)
 	s.requests[request] = factoryCopy(p)

@@ -7,9 +7,17 @@ type DeltaKind string
 
 // The fleet stream's delta kinds.
 const (
-	DeltaActivity       DeltaKind = "activity"
-	DeltaMode           DeltaKind = "mode"
-	DeltaTelemetry      DeltaKind = "telemetry"
+	DeltaActivity  DeltaKind = "activity"
+	DeltaMode      DeltaKind = "mode"
+	DeltaTelemetry DeltaKind = "telemetry"
+	// DeltaTodos reports the session's todo summary: TodosDone, TodosTotal and
+	// TodoCurrent. A telemetry delta carries the same fields when the agent's
+	// telemetry did.
+	DeltaTodos DeltaKind = "todos"
+	// DeltaRoute reports the model route the session answers on: Model,
+	// Provider and Preset. A telemetry delta carries them when the agent's
+	// telemetry did.
+	DeltaRoute          DeltaKind = "route"
 	DeltaWatch          DeltaKind = "watch"
 	DeltaRun            DeltaKind = "run"
 	DeltaPending        DeltaKind = "pending"
@@ -30,23 +38,34 @@ const DeltaSessions DeltaKind = "sessions"
 
 // FleetDelta is one entry on the fleet stream.
 type FleetDelta struct {
-	Kind         DeltaKind       `json:"kind"`
-	SessionID    string          `json:"sessionId"`
-	Activity     string          `json:"activity,omitempty"`
-	Access       *AccessState    `json:"access,omitempty"`
-	ContextPct   *int            `json:"contextPct,omitempty"`
-	ChangedFiles *int            `json:"changedFiles,omitempty"`
-	StepsDone    *int            `json:"stepsDone,omitempty"`
-	PendingKind  PendingKind     `json:"pendingKind,omitempty"`
-	Gate         *GateRecord     `json:"gate,omitempty"`
-	AgentID      string          `json:"agentId,omitempty"`
-	Run          json.RawMessage `json:"run,omitempty"`
-	Watch        json.RawMessage `json:"event,omitempty"`
-	At           int64           `json:"at,omitempty"`
-	ToolStats    json.RawMessage `json:"toolStats,omitempty"`
-	Rules        json.RawMessage `json:"rules,omitempty"`
-	Held         *bool           `json:"held,omitempty"`
-	By           string          `json:"by,omitempty"`
+	Kind         DeltaKind    `json:"kind"`
+	SessionID    string       `json:"sessionId"`
+	Activity     string       `json:"activity,omitempty"`
+	Access       *AccessState `json:"access,omitempty"`
+	ContextPct   *int         `json:"contextPct,omitempty"`
+	ChangedFiles *int         `json:"changedFiles,omitempty"`
+	StepsDone    *int         `json:"stepsDone,omitempty"`
+	// TodosDone, TodosTotal and TodoCurrent are the agent's todo summary. A
+	// delta that carries them replaces all three: a cleared list is reported as
+	// a zero total and an empty current todo, not by leaving them out.
+	TodosDone   *int    `json:"todosDone,omitempty"`
+	TodosTotal  *int    `json:"todosTotal,omitempty"`
+	TodoCurrent *string `json:"todoCurrent,omitempty"`
+	// Model, Provider and Preset are the route the session answers on. A delta
+	// that carries a Model replaces all three.
+	Model       string          `json:"model,omitempty"`
+	Provider    string          `json:"provider,omitempty"`
+	Preset      string          `json:"preset,omitempty"`
+	PendingKind PendingKind     `json:"pendingKind,omitempty"`
+	Gate        *GateRecord     `json:"gate,omitempty"`
+	AgentID     string          `json:"agentId,omitempty"`
+	Run         json.RawMessage `json:"run,omitempty"`
+	Watch       json.RawMessage `json:"event,omitempty"`
+	At          int64           `json:"at,omitempty"`
+	ToolStats   json.RawMessage `json:"toolStats,omitempty"`
+	Rules       json.RawMessage `json:"rules,omitempty"`
+	Held        *bool           `json:"held,omitempty"`
+	By          string          `json:"by,omitempty"`
 }
 
 // BudgetScope is which cap a budget delta reports on.

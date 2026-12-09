@@ -103,7 +103,7 @@ void main() {
   }
 
   testWidgets(
-    'renders all 4 pipeline bays, DAG canvas, worker rack and inspector',
+    'renders all 5 pipeline bays, DAG canvas, worker rack and inspector',
     (tester) async {
       final floor = sampleFloor();
       await pumpKit(
@@ -122,12 +122,110 @@ void main() {
       expect(find.text('Factory floor'), findsOneWidget);
       expect(find.text('PLAN'), findsOneWidget);
       expect(find.text('IMPLEMENT'), findsOneWidget);
+      expect(find.text('CHECKS'), findsOneWidget);
       expect(find.text('REVIEW'), findsOneWidget);
       expect(find.text('READY'), findsOneWidget);
 
       expect(find.byType(OrderCard), findsNWidgets(4));
       expect(find.byType(DagCanvas), findsOneWidget);
       expect(find.byType(WorkerRack), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'an order waiting on CI sits in the Checks station with its progress',
+    (tester) async {
+      FactoryItem ciItem(String id, List<FactoryCheck> checks) => factoryItem(
+        id: id,
+        title: 'Order $id',
+        state: 'checking',
+        project: '/home/u/widgets',
+        rounds: [factoryRound(number: 1, ci: factoryCI(checks: checks))],
+      );
+      final model = buildFloorModel(
+        items: [
+          (
+            host: 'local',
+            item: ciItem('wo-ok', [
+              factoryCheck(name: 'a'),
+              factoryCheck(name: 'b', status: 'in_progress', conclusion: ''),
+            ]),
+          ),
+          (
+            host: 'local',
+            item: ciItem('wo-bad', [
+              factoryCheck(name: 'a'),
+              factoryCheck(name: 'b', conclusion: 'failure'),
+            ]),
+          ),
+          (
+            host: 'local',
+            item: factoryItem(
+              id: 'wo-new',
+              title: 'Order wo-new',
+              state: 'checking',
+              project: '/home/u/widgets',
+            ),
+          ),
+          (
+            host: 'local',
+            item: factoryItem(
+              id: 'wo-rev',
+              title: 'Order wo-rev',
+              state: 'reviewing',
+              project: '/home/u/widgets',
+            ),
+          ),
+        ],
+        independentAgents: const [],
+        hosts: [
+          HostCapacity(
+            host: 'local',
+            reach: HostReach.live,
+            lastContact: now,
+            threads: 4,
+            needsYou: 0,
+          ),
+        ],
+        needsYouCount: 0,
+        readyPullCount: 0,
+      );
+
+      await pumpKit(
+        tester,
+        FloorScreen(model: model, now: now, onNewWorkOrder: () {}),
+        width: 1440,
+        height: 900,
+      );
+
+      final bays = tester.widgetList<PipelineBay>(find.byType(PipelineBay));
+      expect(bays.map((b) => b.label), [
+        'Plan',
+        'Implement',
+        'Checks',
+        'Review',
+        'Ready',
+      ]);
+      expect(bays.map((b) => b.ordinal), ['01', '02', '03', '04', '05']);
+      expect(bays.map((b) => b.count), [0, 0, 3, 1, 0]);
+
+      expect(find.text('1 of 2 checks passed'), findsOneWidget);
+      expect(find.text('Waiting for checks to start'), findsOneWidget);
+      expect(find.text('Reviewing'), findsOneWidget);
+
+      // The failed check reads in the error colour; the others do not.
+      final e = tokens();
+      Color? colourOf(String text) => tester
+          .widget<Text>(
+            find.descendant(
+              of: find.byType(OrderCard),
+              matching: find.text(text),
+            ),
+          )
+          .style
+          ?.color;
+      expect(colourOf('1 of 2 checks passed · 1 failed'), e.err);
+      expect(colourOf('1 of 2 checks passed'), isNot(e.err));
     },
   );
 
@@ -226,7 +324,7 @@ void main() {
       expect(messages, contains(kind));
       if (kind == StateKind.empty) {
         expect(messages, [StateKind.empty]);
-        expect(find.byType(PipelineBay), findsNWidgets(4));
+        expect(find.byType(PipelineBay), findsNWidgets(5));
         expect(find.byType(OrderCard), findsNothing);
         expect(find.text('New work order'), findsOneWidget);
       }
@@ -263,7 +361,7 @@ void main() {
   );
 
   testWidgets(
-    'idle floor on desktop keeps 4 empty bays, empty state, active rack, and one CTA',
+    'idle floor on desktop keeps 5 empty bays, empty state, active rack, and one CTA',
     (tester) async {
       String? attached;
       var newWorkOrderTaps = 0;
@@ -281,12 +379,13 @@ void main() {
       );
 
       expect(find.byType(TelemetryBar), findsOneWidget);
-      expect(find.byType(PipelineBay), findsNWidgets(4));
+      expect(find.byType(PipelineBay), findsNWidgets(5));
       expect(find.text('PLAN'), findsOneWidget);
       expect(find.text('IMPLEMENT'), findsOneWidget);
+      expect(find.text('CHECKS'), findsOneWidget);
       expect(find.text('REVIEW'), findsOneWidget);
       expect(find.text('READY'), findsOneWidget);
-      expect(find.text('Nothing in this station'), findsNWidgets(4));
+      expect(find.text('Nothing in this station'), findsNWidgets(5));
       expect(find.byType(OrderCard), findsNothing);
 
       final emptyState = tester.widget<StateMessage>(find.byType(StateMessage));
@@ -321,7 +420,7 @@ void main() {
       height: 900,
     );
 
-    expect(find.byType(PipelineBay), findsNWidgets(4));
+    expect(find.byType(PipelineBay), findsNWidgets(5));
     expect(find.byType(StateMessage), findsOneWidget);
     expect(find.byType(WorkerRack), findsNothing);
   });
@@ -487,6 +586,85 @@ void main() {
       await tester.pump();
       expect(openedTranscript, ('studio-box', 'ag-impl'));
       expect(attachedCommand, isNull);
+    },
+  );
+
+  testWidgets(
+    'a parked worker of an order in flight is on the rack, tappable and tipped',
+    (tester) async {
+      final item = factoryItem(
+        id: 'wo-plan22',
+        title: 'plan 22',
+        state: 'reviewing',
+        workers: [
+          factoryWorker(
+            agentId: 'ag-impl',
+            sessionId: 's-impl',
+            role: 'implementer',
+          ),
+          factoryWorker(
+            agentId: 'ag-rev',
+            sessionId: 's-rev',
+            role: 'reviewer',
+            parked: true,
+          ),
+        ],
+      );
+      final floor = buildFloorModel(
+        items: [(host: 'local', item: item)],
+        independentAgents: const [],
+        hosts: const [],
+        needsYouCount: 0,
+        readyPullCount: 0,
+        spend: const SpendSummary(
+          day: '2026-11-17',
+          spentUSD: 0,
+          capUSD: 10,
+          blocked: false,
+        ),
+      );
+      (String, String)? opened;
+
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: floor,
+          now: now,
+          onOpenTranscript: (host, id) => opened = (host, id),
+        ),
+        width: 1440,
+        height: 900,
+      );
+
+      final rack = tester.widget<WorkerRack>(find.byType(WorkerRack));
+      expect(rack.slots.map((s) => s.role), [
+        'Implementer',
+        'Reviewer · parked',
+      ]);
+      final parked = rack.slots.last;
+      expect(parked.status, Status.idle);
+      expect(parked.tooltip, contains('parked'));
+      expect(parked.onTap, isNotNull);
+
+      final chip = find.descendant(
+        of: find.byType(WorkerRack),
+        matching: find.text('Reviewer · parked'),
+      );
+      expect(chip, findsOneWidget);
+      // The tooltip is on the slot's own widget, so a hover or a long press
+      // says what the idle dot means.
+      expect(
+        find.byWidgetPredicate((w) => w is Tip && w.message == parked.tooltip),
+        findsWidgets,
+      );
+
+      await tester.tap(chip);
+      await tester.pump();
+      // The same click a live worker's slot makes: it asks for the worker's
+      // transcript and starts nothing.
+      expect(opened, ('local', 'ag-rev'));
+      // A parked worker is not a running one.
+      expect(find.text('1 running'), findsOneWidget);
     },
   );
 

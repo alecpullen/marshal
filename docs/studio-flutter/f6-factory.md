@@ -76,10 +76,10 @@ and one pull-request chain, the screen shows that.
    command request and result, planner, working-draft, run, project-settings
    and health types move into `web/bridge/contract` with the slice that
    needs them, not all at once.
-2. **Stages.** The strip has four: Plan, Implement, Review, Ready. The
+2. **Stages.** The strip has five: Plan, Implement, Checks, Review, Ready (Checks is the wait on CI, the `checking` state). The
    mapping from state is fixed and lives in `model/work_item_model.dart`:
    draft, queued and preparing are Plan; implementing and repairing are
-   Implement; reviewing and checking are Review; ready is Ready.
+   Implement; checking is Checks; reviewing is Review; ready is Ready.
    `needs_input` keeps the stage it interrupted and sets the thread's
    status to needs you. Stopping, stopped and closed are shown as words
    beside the strip, not as a fifth stage. A state this client does not

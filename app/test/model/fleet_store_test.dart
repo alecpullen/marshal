@@ -121,6 +121,85 @@ void main() {
     expect(agent.changedFiles, 3);
   });
 
+  test('a todos delta replaces the agent’s todo summary whole', () async {
+    final fixture = await fixtureWith();
+    await fixture.refresh();
+    expect(fixture.store.agents().single.todosTotal, isNull);
+
+    fixture.delta('local', {
+      'kind': 'todos',
+      'sessionId': 'a-1',
+      'todosDone': 3,
+      'todosTotal': 7,
+      'todoCurrent': 'Write the failing test',
+    });
+    await eventually(() => fixture.store.agents().single.todosTotal == 7);
+    var agent = fixture.store.agents().single;
+    expect(agent.todosDone, 3);
+    expect(agent.todoCurrent, 'Write the failing test');
+
+    // A telemetry delta that carries the summary replaces it too; one that
+    // does not leaves it alone.
+    fixture.delta('local', {
+      'kind': 'telemetry',
+      'sessionId': 'a-1',
+      'contextPct': 50,
+    });
+    await eventually(() => fixture.store.agents().single.contextPct == 50);
+    expect(fixture.store.agents().single.todosTotal, 7);
+
+    // A cleared list reports a zero total and no current todo.
+    fixture.delta('local', {
+      'kind': 'todos',
+      'sessionId': 'a-1',
+      'todosDone': 0,
+      'todosTotal': 0,
+    });
+    await eventually(() => fixture.store.agents().single.todosTotal == 0);
+    agent = fixture.store.agents().single;
+    expect(agent.todosDone, 0);
+    expect(agent.todoCurrent, '');
+  });
+
+  test('a route delta replaces the agent’s route whole', () async {
+    final fixture = await fixtureWith();
+    await fixture.refresh();
+    expect(fixture.store.agents().single.model, isNull);
+
+    fixture.delta('local', {
+      'kind': 'route',
+      'sessionId': 'a-1',
+      'model': 'deepseek-v4.1-flash:1017',
+      'provider': 'ollama-cloud',
+      'preset': 'ollama-cloud/deepseek-v4.1-flash:1017',
+    });
+    await eventually(() => fixture.store.agents().single.model != null);
+    var agent = fixture.store.agents().single;
+    expect(agent.provider, 'ollama-cloud');
+    expect(agent.preset, 'ollama-cloud/deepseek-v4.1-flash:1017');
+
+    // A resume on another route: the preset the new route lacks is cleared.
+    fixture.delta('local', {
+      'kind': 'route',
+      'sessionId': 'a-1',
+      'model': 'gpt-x',
+      'provider': 'openai',
+    });
+    await eventually(() => fixture.store.agents().single.model == 'gpt-x');
+    agent = fixture.store.agents().single;
+    expect(agent.provider, 'openai');
+    expect(agent.preset, '');
+
+    // A delta that names no model changes nothing.
+    fixture.delta('local', {
+      'kind': 'telemetry',
+      'sessionId': 'a-1',
+      'contextPct': 61,
+    });
+    await eventually(() => fixture.store.agents().single.contextPct == 61);
+    expect(fixture.store.agents().single.model, 'gpt-x');
+  });
+
   test('a mode delta carries the committed access tuple', () async {
     final fixture = await fixtureWith();
     await fixture.refresh();

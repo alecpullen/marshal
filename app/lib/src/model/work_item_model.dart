@@ -5,8 +5,10 @@ import 'inbox_model.dart';
 import 'merge_target.dart';
 import 'thread_ref.dart';
 
-/// The four stages a work item is drawn on (F6 decision 2), in order.
-enum Stage { plan, implement, review, ready }
+/// The five stages a work item is drawn on (F6 decision 2), in order. Checks
+/// is the wait on CI between the implementer's push and the reviewer: an item
+/// is at it while its state is `checking`, and again after each repair round.
+enum Stage { plan, implement, checks, review, ready }
 
 /// What a list of work items is filtered to (F6 decision 2, F6 plan 1).
 enum ItemFilter { current, needsYou, ready, history }
@@ -19,8 +21,8 @@ bool isHistoricalItem(FactoryItem item) =>
 /// The stage [item] is at.
 ///
 /// The mapping from state is fixed: a draft, a queued or a preparing item is
-/// still planning; implementing and repairing are implementing; reviewing and
-/// checking are reviewing; ready is ready. A state that interrupts a stage
+/// still planning; implementing and repairing are implementing; checking is
+/// waiting for checks; reviewing is reviewing; ready is ready. A state that interrupts a stage
 /// keeps it — `needs_input` and `recovering` continue the stage the bridge
 /// last recorded on the item — and a state this build does not know is shown
 /// under Plan rather than hidden, because an item that vanished from every
@@ -28,7 +30,8 @@ bool isHistoricalItem(FactoryItem item) =>
 Stage stageOf(FactoryItem item) => switch (item.state) {
   'draft' || 'queued' || 'preparing' => Stage.plan,
   'implementing' || 'repairing' => Stage.implement,
-  'reviewing' || 'checking' => Stage.review,
+  'checking' => Stage.checks,
+  'reviewing' => Stage.review,
   'ready' => Stage.ready,
   'needs_input' || 'recovering' => _interruptedStage(item),
   // An ending item keeps the stage it reached: the end itself is a word
@@ -41,6 +44,7 @@ Stage stageOf(FactoryItem item) => switch (item.state) {
 /// one an item with a round was necessarily at.
 Stage _interruptedStage(FactoryItem item) => switch (item.stage) {
   'plan' => Stage.plan,
+  'checks' => Stage.checks,
   'review' => Stage.review,
   'ready' => Stage.ready,
   'implement' => Stage.implement,
@@ -53,6 +57,7 @@ Stage _interruptedStage(FactoryItem item) => switch (item.stage) {
 /// first one when it recorded none.
 Stage _endStage(FactoryItem item) => switch (item.stage) {
   'implement' => Stage.implement,
+  'checks' => Stage.checks,
   'review' => Stage.review,
   'ready' => Stage.ready,
   _ => Stage.plan,
@@ -150,7 +155,8 @@ String _headline(FactoryItem item) {
   return switch (item.state) {
     'draft' => 'Waiting for approval',
     'implementing' || 'repairing' => 'Implementing',
-    'reviewing' || 'checking' => 'Reviewing',
+    'checking' => stageWordsOfChecks,
+    'reviewing' => 'Reviewing',
     'ready' => 'Ready for review',
     'stopped' => 'Stopped',
     'closed' => 'Closed',
@@ -567,6 +573,68 @@ class WorkItemWorker {
 
 /// One CI check as a work item's screen draws it (F6 decision 6).
 enum WorkItemCheckState { passed, failed, running, pending }
+
+/// What an item at the Checks stage is called, wherever a stage is said in
+/// words: the item is waiting on CI, not being reviewed.
+const stageWordsOfChecks = 'Waiting for checks';
+
+/// One wire check in the model's vocabulary: only a finished conclusion can
+/// pass or fail, and anything else is still on its way. The work item's check
+/// list and every count of checks classify with this one function.
+WorkItemCheckState checkStateOf(FactoryCheck check) =>
+    switch (check.conclusion) {
+      'success' || 'neutral' || 'skipped' => WorkItemCheckState.passed,
+      '' =>
+        check.status == 'in_progress' || check.status == 'queued'
+            ? WorkItemCheckState.running
+            : WorkItemCheckState.pending,
+      _ => WorkItemCheckState.failed,
+    };
+
+/// How far the checks of an item's latest round have got, read from that
+/// round's CI evidence.
+class ChecksProgress {
+  const ChecksProgress({
+    required this.total,
+    required this.passed,
+    required this.failed,
+  });
+
+  /// No evidence: the round has none, or CI has reported no check yet.
+  const ChecksProgress.none() : total = 0, passed = 0, failed = 0;
+
+  /// Reads the latest round of [item]. An item with no round, a round with no
+  /// CI evidence and a round whose CI lists no checks are all "no evidence".
+  factory ChecksProgress.of(FactoryItem item) {
+    final checks = item.rounds.lastOrNull?.ci?.checks;
+    if (checks == null || checks.isEmpty) return const ChecksProgress.none();
+    final states = [for (final check in checks) checkStateOf(check)];
+    return ChecksProgress(
+      total: states.length,
+      passed: states.where((s) => s == WorkItemCheckState.passed).length,
+      failed: states.where((s) => s == WorkItemCheckState.failed).length,
+    );
+  }
+
+  final int total;
+  final int passed;
+  final int failed;
+
+  bool get hasEvidence => total > 0;
+
+  /// A finished check that did not pass. A card says so in error colour.
+  bool get hasFailure => failed > 0;
+
+  /// The progress in words: "2 of 5 checks passed", with the failures named
+  /// when there are some, or "Waiting for checks to start" before CI has
+  /// reported anything.
+  String get words {
+    if (!hasEvidence) return 'Waiting for checks to start';
+    final noun = total == 1 ? 'check' : 'checks';
+    final base = '$passed of $total $noun passed';
+    return failed > 0 ? '$base · $failed failed' : base;
+  }
+}
 
 class WorkItemCheck {
   const WorkItemCheck(this.name, this.state);
@@ -996,6 +1064,7 @@ class WorkItemView {
     final words = switch (stage) {
       Stage.plan => 'Planning',
       Stage.implement => 'Implementing',
+      Stage.checks => stageWordsOfChecks,
       Stage.review => 'Reviewing',
       Stage.ready => 'Ready for review',
     };
@@ -1046,13 +1115,6 @@ class WorkItemView {
   /// pass or fail, and anything else is still on its way.
   static WorkItemCheck _check(FactoryCheck check) => WorkItemCheck(
     check.key.name.isEmpty ? check.id : check.key.name,
-    switch (check.conclusion) {
-      'success' || 'neutral' || 'skipped' => WorkItemCheckState.passed,
-      '' =>
-        check.status == 'in_progress' || check.status == 'queued'
-            ? WorkItemCheckState.running
-            : WorkItemCheckState.pending,
-      _ => WorkItemCheckState.failed,
-    },
+    checkStateOf(check),
   );
 }

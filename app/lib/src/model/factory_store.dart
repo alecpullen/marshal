@@ -8,6 +8,7 @@ import '../client/transport.dart';
 import 'expected_checks.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'merge_target.dart';
+import 'plan_progress.dart';
 
 /// Every factory work item the app knows, per host (F6 decision 14).
 ///
@@ -47,6 +48,18 @@ class FactoryStore extends ChangeNotifier {
   final _generations = <String, int>{};
   Timer? _timer;
   bool _reading = false;
+
+  /// What the bridge last said about each implementer's committed plan tasks,
+  /// by host and item, with the item version and the time it was read at.
+  final _progress =
+      <String, ({int version, DateTime at, FactoryWorkerProgress? read})>{};
+  bool _progressing = false;
+  bool _progressAgain = false;
+
+  /// How long an implementing item's commit count is trusted before it is read
+  /// again: the item's version does not move while one turn commits task after
+  /// task, so the count would otherwise freeze at the first read.
+  static const _progressStale = Duration(seconds: 15);
 
   /// Whether [start] has been called: a host that appears after it is read at
   /// once, rather than at the next poll.
@@ -208,6 +221,71 @@ class FactoryStore extends ChangeNotifier {
     }
     if (_disposed) return;
     notifyListeners();
+    unawaited(_readProgress());
+  }
+
+  /// What the bridge last said about how many of [id]'s plan tasks its
+  /// implementer has committed, or null when it has not been asked, could not
+  /// say, or the item has no implementer to ask about.
+  FactoryWorkerProgress? progressOf(String host, String id) =>
+      _progress[_key(host, id)]?.read;
+
+  /// Whether [item] has plan-task progress worth reading: it is under way, has
+  /// an implementer, and its plan names tasks to count.
+  bool _wantsProgress(FactoryItem item) {
+    if (item.state == 'closed' || item.state == 'stopped') return false;
+    if (item.state == 'draft' || item.state == 'queued') return false;
+    if (!item.workers.any((w) => w.role == 'implementer')) return false;
+    return planTaskNumbers(planOf(item)).isNotEmpty;
+  }
+
+  /// Reads each wanted item's progress once, one request at a time, for the
+  /// items whose version moved or whose reading has gone stale. A read that
+  /// fails is kept as unknown, never as zero.
+  Future<void> _readProgress() async {
+    if (_progressing) {
+      _progressAgain = true;
+      return;
+    }
+    _progressing = true;
+    var changed = false;
+    try {
+      do {
+        _progressAgain = false;
+        for (final name in hosts) {
+          final owner = _ownerOf(name);
+          if (owner == null) continue;
+          for (final item in List.of(_items[name] ?? const <FactoryItem>[])) {
+            if (_disposed) return;
+            if (!_wantsProgress(item)) continue;
+            final key = _key(name, item.id);
+            final held = _progress[key];
+            final live =
+                item.state == 'implementing' || item.state == 'repairing';
+            if (held != null &&
+                held.version == item.version &&
+                !(live && _now().difference(held.at) >= _progressStale)) {
+              continue;
+            }
+            FactoryWorkerProgress? read;
+            try {
+              read = await owner.client.factoryWorkerProgress(item.id);
+            } catch (_) {
+              read = null;
+            }
+            if (_disposed) return;
+            if (held?.read?.known != read?.known ||
+                !listEquals(held?.read?.tasksDone, read?.tasksDone)) {
+              changed = true;
+            }
+            _progress[key] = (version: item.version, at: _now(), read: read);
+          }
+        }
+      } while (_progressAgain && !_disposed);
+    } finally {
+      _progressing = false;
+    }
+    if (changed && !_disposed) notifyListeners();
   }
 
   /// Reads each of [names] once, keeping what answered and why the rest did

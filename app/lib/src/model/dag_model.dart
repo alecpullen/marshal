@@ -207,8 +207,9 @@ FloorDag _buildStageDag(FactoryItem item) {
   const specs = <(Stage, String, String, String, String?)>[
     (Stage.plan, 'plan', '01', 'Plan & contract', 'planner'),
     (Stage.implement, 'implement', '02', 'Implement', 'implementer'),
-    (Stage.review, 'review', '03', 'Verify & review', 'reviewer'),
-    (Stage.ready, 'ready', '04', 'Ready to ship', null),
+    (Stage.checks, 'checks', '03', 'Checks', null),
+    (Stage.review, 'review', '04', 'Review', 'reviewer'),
+    (Stage.ready, 'ready', '05', 'Ready to ship', null),
   ];
 
   final currentStage = stageOf(item);
@@ -237,15 +238,15 @@ FloorDag _buildStageDag(FactoryItem item) {
     final bindPr = pr != null && stage != Stage.plan;
 
     final String metricLabel;
-    if (bindPr) {
+    if (stage == Stage.checks && ciChecks.isNotEmpty) {
+      final passed = ciChecks.where(_isCheckPassed).length;
+      metricLabel = '$passed/${ciChecks.length} checks';
+    } else if (bindPr) {
       metricLabel = _prMetricLabel(pr);
     } else if (stage == Stage.plan) {
       metricLabel = approval != null ? 'Rev ${approval.revision}' : 'Draft';
     } else if (stage == Stage.implement && item.rounds.isNotEmpty) {
       metricLabel = 'Round ${item.rounds.length}';
-    } else if (stage == Stage.review && ciChecks.isNotEmpty) {
-      final passed = ciChecks.where(_isCheckPassed).length;
-      metricLabel = '$passed/${ciChecks.length} checks';
     } else {
       metricLabel = '';
     }
@@ -260,6 +261,7 @@ FloorDag _buildStageDag(FactoryItem item) {
           item.rounds.isNotEmpty
               ? 'Round ${item.rounds.length} of ${config.maxRounds}'
               : 'Target ${config.targetBranch}',
+        Stage.checks => ChecksProgress.of(item).words,
         Stage.review =>
           item.rounds.isNotEmpty ? recoveryDetail(item) : 'Awaiting review',
         Stage.ready =>
@@ -402,12 +404,10 @@ ThreadStatus _prNodeStatus({
 }
 
 bool _isCheckPassed(FactoryCheck check) =>
-    check.conclusion == 'success' ||
-    check.conclusion == 'neutral' ||
-    check.conclusion == 'skipped';
+    checkStateOf(check) == WorkItemCheckState.passed;
 
 bool _isCheckFailed(FactoryCheck check) =>
-    check.conclusion.isNotEmpty && !_isCheckPassed(check);
+    checkStateOf(check) == WorkItemCheckState.failed;
 
 ThreadStatus _edgeStatus(ThreadStatus from, ThreadStatus to) {
   if (to != ThreadStatus.idle) return to;

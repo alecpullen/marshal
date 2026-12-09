@@ -94,6 +94,7 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/factory/items` | createFactoryItem |  |
 | GET | `/api/factory/items/X` | factoryItem |  |
 | POST | `/api/factory/items/X/commands` | factoryCommand |  |
+| GET | `/api/factory/items/X/progress` | factoryWorkerProgress | which plan tasks the implementer's commits name; read-only git |
 | GET | `/api/factory/backlog?project=X` | backlog | one project's entries, in rank order |
 | POST | `/api/factory/backlog` | createBacklogEntry |  |
 | GET | `/api/factory/backlog/X` | — | dropped: no screen reads one entry alone; the list carries every field it shows |

@@ -94,6 +94,88 @@ void main() {
     },
   );
 
+  testWidgets('a slot shows its summary, its age and a progress row each', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 800,
+        child: WorkerRack(
+          label: 'Workers',
+          slots: [
+            RackSlotData(
+              slotCode: 'W1',
+              host: 'studio-box',
+              role: 'Implementer',
+              detail: 'WO-12',
+              status: Status.running,
+              tooltip: 'Implementer · file.edit · Todo: write the test',
+              summary: 'file.edit',
+              route: 'ollama-cloud/deepseek-v4.1-flash:1017',
+              age: '2m',
+              progress: [
+                RackProgressData(label: 'Todos', total: 7, done: 3),
+                RackProgressData(label: 'Plan tasks', total: 5),
+              ],
+            ),
+          ],
+        ),
+      ),
+      width: 900,
+    );
+
+    expect(find.text('file.edit'), findsOneWidget);
+    expect(find.text('ollama-cloud/deepseek-v4.1-flash:1017'), findsOneWidget);
+    expect(find.text('2m'), findsOneWidget);
+    expect(find.text('Todos 3 of 7'), findsOneWidget);
+    // A count that cannot be read says so and draws no bar of zero.
+    expect(find.text('Plan tasks unknown'), findsOneWidget);
+    expect(find.byType(Segments), findsOneWidget);
+    expect(
+      tester.widget<Segments>(find.byType(Segments)),
+      isA<Segments>()
+          .having((s) => s.done, 'done', 3)
+          .having((s) => s.total, 'total', 7),
+    );
+  });
+
+  testWidgets('a long summary is cut to one line inside the slot’s width', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 800,
+        child: WorkerRack(
+          label: 'Workers',
+          slots: [
+            RackSlotData(
+              slotCode: 'W1',
+              host: 'studio-box',
+              role: 'Implementer',
+              detail: 'WO-12',
+              status: Status.running,
+              tooltip: 'Implementer',
+              summary: 'Running the whole of the integration suite ' * 6,
+            ),
+          ],
+        ),
+      ),
+      width: 900,
+    );
+
+    final card = find.descendant(
+      of: find.byType(WorkerRack),
+      matching: find.byType(Surface),
+    );
+    expect(
+      tester.getSize(card.at(1)).width,
+      lessThanOrEqualTo(Layout.rackSlotMax),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   for (final width in [390.0, 800.0, 1440.0]) {
     for (final scale in [1.0, 2.0]) {
       testWidgets(

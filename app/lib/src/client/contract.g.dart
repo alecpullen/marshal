@@ -608,6 +608,12 @@ class AgentStatus {
     this.contextPct,
     this.changedFiles,
     this.stepsDone,
+    this.todosDone,
+    this.todosTotal,
+    this.todoCurrent,
+    this.model,
+    this.provider,
+    this.preset,
     this.interrupted,
     this.versionWarning,
     this.held,
@@ -655,6 +661,24 @@ class AgentStatus {
   /// are discovered as the model narrates, so there is no total while it
   /// runs: a client shows a step number, never a fraction.
   final int? stepsDone;
+  /// TodosDone and TodosTotal are how many of the session's todos are
+  /// completed and how many it holds, as the agent last reported its list.
+  /// Both are zero when it has no list (or has not reported one): a client
+  /// shows a progress row only for a non-zero total, never "0 of 0".
+  final int? todosDone;
+  final int? todosTotal;
+  /// TodoCurrent is the content of the first todo in progress, in one line,
+  /// or empty when none is.
+  final String? todoCurrent;
+  /// Model, Provider and Preset are the route the session last reported it
+  /// answers on: the model, the provider serving it, and the preset that
+  /// resolved to them. A preset id can differ from the bare model name
+  /// ("ollama-cloud/deepseek-v4.1-flash:1017"), so it is kept apart. All are
+  /// empty until the agent has resolved a route; a client leaves the route
+  /// out rather than guessing one.
+  final String? model;
+  final String? provider;
+  final String? preset;
   final bool? interrupted;
   /// VersionWarning, when non-empty, says the agent runs a marshal other
   /// than the daemon's, in the daemon's own words: "agent runs marshal
@@ -727,6 +751,12 @@ class AgentStatus {
       contextPct: (json['contextPct'] as num?)?.toInt(),
       changedFiles: (json['changedFiles'] as num?)?.toInt(),
       stepsDone: (json['stepsDone'] as num?)?.toInt(),
+      todosDone: (json['todosDone'] as num?)?.toInt(),
+      todosTotal: (json['todosTotal'] as num?)?.toInt(),
+      todoCurrent: json['todoCurrent'] as String?,
+      model: json['model'] as String?,
+      provider: json['provider'] as String?,
+      preset: json['preset'] as String?,
       interrupted: json['interrupted'] as bool?,
       versionWarning: json['versionWarning'] as String?,
       held: json['held'] as bool?,
@@ -794,6 +824,24 @@ class AgentStatus {
     }
     if (stepsDone != null) {
       json['stepsDone'] = stepsDone;
+    }
+    if (todosDone != null) {
+      json['todosDone'] = todosDone;
+    }
+    if (todosTotal != null) {
+      json['todosTotal'] = todosTotal;
+    }
+    if (todoCurrent != null) {
+      json['todoCurrent'] = todoCurrent;
+    }
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (provider != null) {
+      json['provider'] = provider;
+    }
+    if (preset != null) {
+      json['preset'] = preset;
     }
     if (interrupted != null) {
       json['interrupted'] = interrupted;
@@ -10576,6 +10624,57 @@ class FactoryCompletion {
     }
     if (stopState != null) {
       json['stopState'] = stopState;
+    }
+    return json;
+  }
+}
+
+/// FactoryWorkerProgress is how far a work item's implementer has got through
+/// the plan's tasks, as its retained checkout's own commits say.
+///
+/// The factory asks an implementer to commit once per task, titled
+/// "...: task &lt;n&gt; — &lt;title&gt;", so the task numbers named by the commits since the
+/// item's base are the tasks it has finished. The read is local and read-only:
+/// it starts no runtime and asks no forge.
+class FactoryWorkerProgress {
+  const FactoryWorkerProgress({
+    required this.itemID,
+    required this.known,
+    this.tasksDone,
+    this.reason,
+  });
+
+  final String itemID;
+  /// Known is false when the commits could not be read — no implementer, no
+  /// retained checkout, or git could not answer — and a client then says the
+  /// plan's progress is unknown rather than showing zero.
+  final bool known;
+  /// TasksDone is the task numbers the commits name, ascending and distinct.
+  final List<int>? tasksDone;
+  /// Reason says why Known is false, in the bridge's words.
+  final String? reason;
+
+  factory FactoryWorkerProgress.fromJson(Map<String, dynamic> json) {
+    return FactoryWorkerProgress(
+      itemID: json['itemId'] as String,
+      known: json['known'] as bool,
+      tasksDone: _listOrNull(
+        json['tasksDone'],
+        (value) => (value as num).toInt(),
+      ),
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['known'] = known;
+    if (tasksDone != null) {
+      json['tasksDone'] = tasksDone!;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
     }
     return json;
   }
@@ -20488,6 +20587,8 @@ enum DeltaKind {
   deltaActivity('activity'),
   deltaMode('mode'),
   deltaTelemetry('telemetry'),
+  deltaTodos('todos'),
+  deltaRoute('route'),
   deltaWatch('watch'),
   deltaRun('run'),
   deltaPending('pending'),
@@ -20528,6 +20629,12 @@ class FleetDelta {
     this.contextPct,
     this.changedFiles,
     this.stepsDone,
+    this.todosDone,
+    this.todosTotal,
+    this.todoCurrent,
+    this.model,
+    this.provider,
+    this.preset,
     this.pendingKind,
     this.gate,
     this.agentID,
@@ -20548,6 +20655,17 @@ class FleetDelta {
   final int? contextPct;
   final int? changedFiles;
   final int? stepsDone;
+  /// TodosDone, TodosTotal and TodoCurrent are the agent's todo summary. A
+  /// delta that carries them replaces all three: a cleared list is reported as
+  /// a zero total and an empty current todo, not by leaving them out.
+  final int? todosDone;
+  final int? todosTotal;
+  final String? todoCurrent;
+  /// Model, Provider and Preset are the route the session answers on. A delta
+  /// that carries a Model replaces all three.
+  final String? model;
+  final String? provider;
+  final String? preset;
   final PendingKind? pendingKind;
   final GateRecord? gate;
   final String? agentID;
@@ -20586,6 +20704,12 @@ class FleetDelta {
       contextPct: (json['contextPct'] as num?)?.toInt(),
       changedFiles: (json['changedFiles'] as num?)?.toInt(),
       stepsDone: (json['stepsDone'] as num?)?.toInt(),
+      todosDone: (json['todosDone'] as num?)?.toInt(),
+      todosTotal: (json['todosTotal'] as num?)?.toInt(),
+      todoCurrent: json['todoCurrent'] as String?,
+      model: json['model'] as String?,
+      provider: json['provider'] as String?,
+      preset: json['preset'] as String?,
       pendingKind: pendingKind,
       gate: _objectOrNull(
         json['gate'],
@@ -20621,6 +20745,24 @@ class FleetDelta {
     }
     if (stepsDone != null) {
       json['stepsDone'] = stepsDone;
+    }
+    if (todosDone != null) {
+      json['todosDone'] = todosDone;
+    }
+    if (todosTotal != null) {
+      json['todosTotal'] = todosTotal;
+    }
+    if (todoCurrent != null) {
+      json['todoCurrent'] = todoCurrent;
+    }
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (provider != null) {
+      json['provider'] = provider;
+    }
+    if (preset != null) {
+      json['preset'] = preset;
     }
     if (pendingKind != null) {
       json['pendingKind'] = rawEnums['pendingKind'] ?? pendingKind!.wire;

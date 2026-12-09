@@ -49,6 +49,7 @@ void main() {
     expect(dag.nodes.map((n) => n.id), [
       'plan',
       'implement',
+      'checks',
       'review',
       'ready',
     ]);
@@ -57,6 +58,7 @@ void main() {
     expect(dag.nodes[1].status, ThreadStatus.running);
     expect(dag.nodes[2].status, ThreadStatus.idle);
     expect(dag.nodes[3].status, ThreadStatus.idle);
+    expect(dag.nodes[4].status, ThreadStatus.idle);
 
     expect(dag.nodes[0].agentId, 'agent-plan');
     expect(dag.nodes[1].agentId, 'agent-impl');
@@ -67,7 +69,7 @@ void main() {
     expect(dag.nodes[1].metricLabel, contains('#412'));
     expect(dag.nodes[1].metricLabel, contains('deadbee'));
 
-    expect(dag.edges.length, 3);
+    expect(dag.edges.length, 4);
     expect(dag.edges[0].from, 'plan');
     expect(dag.edges[0].to, 'implement');
     expect(dag.edges[0].status, ThreadStatus.running);

@@ -74,6 +74,7 @@ import 'package:marshal_app/src/model/factory_settings_model.dart';
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/plan_progress.dart';
 import 'package:marshal_app/src/model/general_model.dart';
 import 'package:marshal_app/src/model/hosts_model.dart';
 import 'package:marshal_app/src/model/library_model.dart';
@@ -3370,6 +3371,30 @@ FloorModel _floorModel() {
       ),
     ],
   );
+  // Waiting on CI: two of three checks passed, one still running.
+  final checkingItem = factoryItem(
+    id: 'wo-16',
+    title: 'Checks station on the assembly line',
+    state: 'checking',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    rounds: [
+      factoryRound(
+        number: 1,
+        ci: factoryCI(
+          checks: [
+            factoryCheck(name: 'flutter_test'),
+            factoryCheck(name: 'flutter_analyze'),
+            factoryCheck(
+              name: 'go_test',
+              status: 'in_progress',
+              conclusion: '',
+            ),
+          ],
+        ),
+      ),
+    ],
+  );
   final readyItem = factoryItem(
     id: 'wo-14',
     title: 'Worker rack TUI attach handoff',
@@ -3429,6 +3454,7 @@ FloorModel _floorModel() {
     items: [
       (host: 'studio-box', item: planItem),
       (host: 'studio-box', item: multiPrItem),
+      (host: 'studio-box', item: checkingItem),
       (host: 'mac-mini', item: reviewItem),
       (host: 'studio-box', item: readyItem),
       (host: 'studio-box', item: submittedFirst),
@@ -3480,6 +3506,43 @@ FloorModel _floorModel() {
     lanes: 2,
     held: 1,
     queueHost: 'studio-box',
+    // The implementers report what they are doing, their todos and their
+    // route; wo-12's plan has five tasks of which two are committed, and
+    // wo-14's commits could not be read.
+    workerAgents: [
+      model.threadFor(
+        'studio-box',
+        agent(
+          id: 'ag-impl-1',
+          project: '/home/u/marshal',
+          status: contract.AgentState.agentRunning,
+          activity: 'file.edit app/lib/src/ui/kit/worker_rack.dart',
+          lastActive: shellNow.subtract(const Duration(minutes: 2)),
+          todosDone: 3,
+          todosTotal: 7,
+          todoCurrent: 'Draw the progress bar',
+          model: 'deepseek-v4.1-flash:1017',
+          provider: 'ollama-cloud',
+          preset: 'ollama-cloud/deepseek-v4.1-flash:1017',
+        ),
+      ),
+      model.threadFor(
+        'mac-mini',
+        agent(
+          id: 'ag-rev-1',
+          project: '/home/u/widgets',
+          status: contract.AgentState.agentRunning,
+          activity: 'shell.run go test ./...',
+          lastActive: shellNow.subtract(const Duration(seconds: 40)),
+          model: 'gpt-x',
+          provider: 'openai',
+        ),
+      ),
+    ],
+    planProgress: const {
+      ('studio-box', 'wo-12'): PlanTaskProgress(total: 5, done: 2),
+      ('studio-box', 'wo-14'): PlanTaskProgress(total: 4),
+    },
     independentAgents: [
       model.threadFor(
         'mac-mini',

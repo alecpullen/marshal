@@ -181,15 +181,25 @@ func factoryRoundBase(i FactoryItem) string {
 // factoryRoundPRBase is the base the forge reports for the pull request that
 // stands behind round r. Normally it is the round's own base. A conflict repair
 // moves the round onto the target branch's head, but a forge reports a pull
-// request's base as the branch stood when the pull request was opened and never
-// moves it, so the pull request keeps saying what the factory recorded when it
-// first saw it. The check that ties the pull request to its round compares
-// that; the review is tied to the round's own base separately.
+// request's base as the branch stood when it last synchronised the pull
+// request, so until the repair's merge is published the pull request keeps
+// saying what the factory recorded when it first saw it, and the publish then
+// records the merged target as the pull request's base. The check that ties the
+// pull request to its round compares that; the review is tied to the round's
+// own base separately.
 func factoryRoundPRBase(i FactoryItem, r FactoryRound) string {
-	if len(i.PRs) > 0 && r.BaseSHA != "" && i.BaseSHA != "" && r.BaseSHA != i.BaseSHA {
+	if len(i.PRs) > 0 && factoryRoundMovedOffBase(i, r) {
 		return i.PRs[len(i.PRs)-1].BaseSHA
 	}
 	return r.BaseSHA
+}
+
+// factoryRoundMovedOffBase reports whether round r stands on a commit other
+// than the one the item was planned on: a conflict repair merged the target
+// branch into it. The item's own base is never moved by that repair, so the
+// difference is exactly what the repair did.
+func factoryRoundMovedOffBase(i FactoryItem, r FactoryRound) bool {
+	return r.BaseSHA != "" && i.BaseSHA != "" && r.BaseSHA != i.BaseSHA
 }
 
 // factoryNextBased derives the next effect. base, when it is set, is the commit
@@ -1008,6 +1018,14 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		}
 		if e.Kind == "publish" && len(i.PRs) > 0 {
 			i.PRs[len(i.PRs)-1].HeadSHA = outcome.HeadSHA
+			// Pushing the merge a conflict repair made makes the forge report
+			// the target commit as the pull request's base. The round stands on
+			// that commit, so the pull request's base is recorded as it: the
+			// base the next observation reads is the factory's own work, not a
+			// change made outside its ownership.
+			if len(i.Rounds) > 0 && factoryRoundMovedOffBase(i, i.Rounds[len(i.Rounds)-1]) {
+				i.PRs[len(i.PRs)-1].BaseSHA = i.Rounds[len(i.Rounds)-1].BaseSHA
+			}
 		}
 		if e.Kind == "publish" {
 			i.State = "checking"

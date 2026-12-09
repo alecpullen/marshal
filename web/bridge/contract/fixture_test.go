@@ -345,7 +345,11 @@ var fixtureTypes = map[string]reflect.Type{
 	"FactoryEvent":              reflect.TypeOf(FactoryEvent{}),
 	"FactoryGrant":              reflect.TypeOf(FactoryGrant{}),
 	"FactoryCompletion":         reflect.TypeOf(FactoryCompletion{}),
-	"FactoryCompletionRecord":   reflect.TypeOf(FactoryCompletionRecord{}),
+	// factory_status.go — the derived status served beside the journal record.
+	"FactoryItemStatus":       reflect.TypeOf(FactoryItemStatus{}),
+	"FactoryWorkerStatus":     reflect.TypeOf(FactoryWorkerStatus{}),
+	"FactoryStatuses":         reflect.TypeOf(FactoryStatuses{}),
+	"FactoryCompletionRecord": reflect.TypeOf(FactoryCompletionRecord{}),
 	"FactoryAssessment":         reflect.TypeOf(FactoryAssessment{}),
 	"FactoryPRLink":             reflect.TypeOf(FactoryPRLink{}),
 	"FactoryMergeBatch":         reflect.TypeOf(FactoryMergeBatch{}),

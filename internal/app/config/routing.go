@@ -18,11 +18,16 @@ import (
 // exists) to that sole preset. This keeps the config file pair-only — no
 // [agent_profiles] section is needed for the common single-model case.
 func (c Config) RoutingConfig() routing.Config {
+	// Legacy profile routing is still honoured while a session asks for it: a
+	// session naming a profile or role overrides must resolve through the
+	// profile chain even when load-time migration has filled the flat slots,
+	// or the transitional ACP routing would silently stop working.
+	legacySession := c.SessionRouting.Profile != "" || len(c.SessionRouting.Overrides) > 0
 	// A session naming its own model bypasses the profile machinery entirely:
 	// the flat slots below carry it, and synthesizing a preset profile would
 	// only fight it.
-	directModel := c.Models.Default != "" || c.Models.Fast != "" ||
-		c.Models.Reviewer != "" || c.SessionRouting.Model != ""
+	directModel := !legacySession && (c.Models.Default != "" || c.Models.Fast != "" ||
+		c.Models.Reviewer != "" || c.SessionRouting.Model != "")
 	if !directModel && c.SessionRouting.Profile != "" {
 		if _, stored := c.AgentProfiles[c.SessionRouting.Profile]; c.SessionRouting.Profile != c.Profile.Default || stored {
 			// A session profile is used as configured: the active-preset
@@ -80,12 +85,18 @@ func (c Config) RoutingConfig() routing.Config {
 		ContextBudgets:   contextBudgets,
 		ProviderBaseURLs: providerBaseURLs,
 		EmbeddingPreset:  c.Indexing.EmbeddingPreset,
-		DefaultModel:     c.Models.Default,
-		FastModel:        c.Models.Fast,
-		ReviewerModel:    c.Models.Reviewer,
 		EmbeddingModel:   c.Indexing.EmbeddingModel,
-		Overrides:        c.Models.Overrides,
 		SessionThinking:  c.SessionRouting.Thinking,
+	}
+	// The flat slots are only populated when they are what decides routing.
+	// A session that asked for a legacy profile or role override must resolve
+	// through the profile chain, so leaving the slots in place would make the
+	// router prefer them and silently ignore that request.
+	if !legacySession {
+		rc.DefaultModel = c.Models.Default
+		rc.FastModel = c.Models.Fast
+		rc.ReviewerModel = c.Models.Reviewer
+		rc.Overrides = c.Models.Overrides
 	}
 	if c.SessionRouting.Model != "" {
 		// The session's own model replaces the default slot for its turns;

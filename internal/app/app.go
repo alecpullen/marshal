@@ -231,10 +231,22 @@ func WithSubagentSettings(settings session.SubagentSettings) Option {
 // WithSessionRouting gives the runtime's session its own routing: profile
 // (when non-empty) replaces the configured default profile, and overrides
 // rebind roles to presets. Both apply for the life of the session, including
-// across config reloads. The TUI path never sets it.
+// across config reloads, and the session keeps them when it is restored: the
+// runtime records them with the session. The TUI path never sets it.
 func WithSessionRouting(profile string, overrides map[routing.AgentRole]string) Option {
 	return func(opts *options) {
-		opts.sessionRouting = config.SessionRouting{Profile: profile, Overrides: overrides}
+		opts.sessionRouting.Profile = profile
+		opts.sessionRouting.Overrides = overrides
+	}
+}
+
+// WithSessionRole names the role the session's own turns run as, so they use
+// that role's binding whatever task class a turn falls in (see
+// config.SessionRouting.Role). It composes with WithSessionRouting in either
+// order.
+func WithSessionRole(role routing.AgentRole) Option {
+	return func(opts *options) {
+		opts.sessionRouting.Role = role
 	}
 }
 

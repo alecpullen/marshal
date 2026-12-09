@@ -449,6 +449,53 @@ func (c Config) WithRoleOverride(role AgentRole, preset string) Config {
 	return out
 }
 
+// TurnRoles lists the roles a session's own turns can resolve, one per task
+// class (see roleForTaskClass): the roles a turn's class maps to, and so the
+// ones a session started for some other role has to take that role's binding
+// on.
+func TurnRoles() []AgentRole {
+	var out []AgentRole
+	seen := map[AgentRole]bool{}
+	for _, class := range []string{"question", "knowledge", "edit", "command", ""} {
+		if r := roleForTaskClass(class); !seen[r] {
+			seen[r] = true
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// WithSessionRole returns a copy of the config in which every role a session's
+// own turns can resolve (TurnRoles) is bound to what role resolves to in the
+// default profile, through the profile's inheritance chain. A role the profile
+// does not bind at all changes nothing. The original config is not mutated.
+func (c Config) WithSessionRole(role AgentRole) Config {
+	profile, ok := c.Profiles[c.DefaultProfile]
+	if !ok {
+		return c
+	}
+	binding, _, ok := profile.EffectiveBinding(role)
+	if !ok {
+		return c
+	}
+	out := c
+	out.Profiles = make(map[string]AgentProfile, len(c.Profiles))
+	for name, p := range c.Profiles {
+		if name == c.DefaultProfile {
+			roles := make(map[AgentRole]RoleBinding, len(p.Roles))
+			for r, rb := range p.Roles {
+				roles[r] = rb
+			}
+			for _, r := range TurnRoles() {
+				roles[r] = binding
+			}
+			p.Roles = roles
+		}
+		out.Profiles[name] = p
+	}
+	return out
+}
+
 var (
 	// SwarmCastRoles lists the agent roles used by the swarm orchestrator.
 	// Used by Cast for pre-flight display.

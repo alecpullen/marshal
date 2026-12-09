@@ -79,6 +79,9 @@ func (c Config) RoutingConfig() routing.Config {
 	for role, preset := range c.SessionRouting.Overrides {
 		rc = rc.WithRoleOverride(role, preset)
 	}
+	if c.SessionRouting.Role != "" {
+		rc = rc.WithSessionRole(c.SessionRouting.Role)
+	}
 	return rc
 }
 

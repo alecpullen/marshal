@@ -288,7 +288,7 @@ void main() {
     await tester.tap(find.text('Assembly line'));
     await tester.pump();
 
-    expect(find.byType(PipelineBay), findsNWidgets(4));
+    expect(find.byType(PipelineBay), findsNWidgets(5));
     expect(find.byType(RankedList), findsNothing);
   });
 }

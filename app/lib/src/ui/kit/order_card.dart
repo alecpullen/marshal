@@ -86,20 +86,23 @@ class OrderCard extends StatelessWidget {
           const SizedBox(height: Space.s8),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Flexible(
-                child: Text(
-                  progressLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.monoSmall.tint(e.muted),
-                ),
+              // The count is a few characters ("Round 2", "3 PRs") and keeps
+              // them; the summary beside it is what gives way.
+              Text(
+                progressLabel,
+                maxLines: 1,
+                style: e.monoSmall.tint(e.muted),
               ),
               const SizedBox(width: Space.s8),
               Flexible(
                 child: Text(
                   summaryLabel,
-                  maxLines: 1,
+                  // Two lines, not one: a station narrower than the words
+                  // ("2 of 5 checks passed") would otherwise cut the part of
+                  // them that matters.
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.end,
                   style: e.monoSmall.tint(summaryStatus?.color(e) ?? e.muted),

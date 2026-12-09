@@ -787,27 +787,24 @@ class _FloorScreenState extends State<FloorScreen> {
       );
     }
     if (isMedium) {
+      // Two bays to a row: five stations are two, two and one.
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: bays[0]),
-              const SizedBox(width: Space.s12),
-              Expanded(child: bays[1]),
-            ],
-          ),
-          const SizedBox(height: Space.s12),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: bays[2]),
-              const SizedBox(width: Space.s12),
-              Expanded(child: bays[3]),
-            ],
-          ),
+          for (var i = 0; i < bays.length; i += 2) ...[
+            if (i > 0) const SizedBox(height: Space.s12),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: bays[i]),
+                const SizedBox(width: Space.s12),
+                Expanded(
+                  child: i + 1 < bays.length ? bays[i + 1] : const SizedBox(),
+                ),
+              ],
+            ),
+          ],
         ],
       );
     }
@@ -827,8 +824,9 @@ class _FloorScreenState extends State<FloorScreen> {
     const stations = [
       (Stage.plan, '01', 'Plan'),
       (Stage.implement, '02', 'Implement'),
-      (Stage.review, '03', 'Review'),
-      (Stage.ready, '04', 'Ready'),
+      (Stage.checks, '03', 'Checks'),
+      (Stage.review, '04', 'Review'),
+      (Stage.ready, '05', 'Ready'),
     ];
     return [
       for (final (stage, ordinal, label) in stations)
@@ -867,7 +865,7 @@ class _FloorScreenState extends State<FloorScreen> {
             totalSteps: order.totalSteps,
             progressLabel: order.progressLabel,
             summaryLabel: order.summaryLabel,
-            summaryStatus: _status(order.status),
+            summaryStatus: _status(order.summaryStatus),
             selected:
                 model.selectedOrder?.item.id == order.item.id &&
                 model.selectedOrder?.host == order.host,
@@ -978,7 +976,9 @@ class _FloorScreenState extends State<FloorScreen> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.end,
-                  style: e.monoSmall.tint(status.color(e)),
+                  style: e.monoSmall.tint(
+                    _status(order.summaryStatus).color(e),
+                  ),
                 ),
               ),
             ],

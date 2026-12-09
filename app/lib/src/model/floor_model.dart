@@ -24,6 +24,7 @@ class FloorOrderSummary {
     required this.totalSteps,
     required this.progressLabel,
     required this.summaryLabel,
+    required this.summaryStatus,
     required this.dag,
   });
 
@@ -37,6 +38,10 @@ class FloorOrderSummary {
   final int totalSteps;
   final String progressLabel;
   final String summaryLabel;
+
+  /// The status the summary is tinted with: the order's own, except that an
+  /// order waiting on checks one of which has failed reads as failed.
+  final ThreadStatus summaryStatus;
   final FloorDag dag;
 }
 
@@ -514,6 +519,12 @@ FloorOrderSummary _summarize(String host, FactoryItem item) {
     totalSteps: totalSteps,
     progressLabel: progressLabel,
     summaryLabel: _summaryLabel(item, stage, status),
+    summaryStatus:
+        stage == Stage.checks &&
+            item.decision == null &&
+            ChecksProgress.of(item).hasFailure
+        ? ThreadStatus.failed
+        : status,
     dag: dag,
   );
 }
@@ -542,6 +553,7 @@ String _summaryLabel(FactoryItem item, Stage stage, ThreadStatus status) {
   return switch (stage) {
     Stage.plan => item.state == 'draft' ? 'Draft' : 'Planning',
     Stage.implement => 'Implementing',
+    Stage.checks => ChecksProgress.of(item).words,
     Stage.review => 'Reviewing',
     Stage.ready => 'Ready',
   };

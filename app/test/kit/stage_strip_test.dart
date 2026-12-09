@@ -11,7 +11,7 @@ import '../support/kit.dart';
 /// so each stage is named under the segment it is.
 void main() {
   testWidgets('each stage word starts under its segment', (tester) async {
-    const labels = ['Plan', 'Implement', 'Review', 'Ready'];
+    const labels = ['Plan', 'Implement', 'Checks', 'Review', 'Ready'];
     await pumpKit(
       tester,
       const SizedBox(
@@ -34,4 +34,31 @@ void main() {
       );
     }
   });
+
+  for (final width in [390.0, 800.0]) {
+    for (final scale in [1.0, 2.0]) {
+      testWidgets('five stages fit at $width wide, text x$scale', (
+        tester,
+      ) async {
+        await pumpKit(
+          tester,
+          MediaQuery(
+            data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+            child: SizedBox(
+              width: width - 64,
+              child: const StageStrip(
+                labels: ['Plan', 'Implement', 'Checks', 'Review', 'Ready'],
+                current: 2,
+                status: Status.running,
+              ),
+            ),
+          ),
+          width: width,
+        );
+
+        expect(tester.takeException(), isNull);
+        expect(find.text('Checks'), findsOneWidget);
+      });
+    }
+  }
 }

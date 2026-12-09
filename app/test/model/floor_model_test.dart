@@ -18,7 +18,7 @@ HostCapacity _host(String name) => HostCapacity(
 );
 
 void main() {
-  test('excludes historical items and always populates all 4 Stage keys', () {
+  test('excludes historical items and always populates all 5 Stage keys', () {
     final model = buildFloorModel(
       items: [
         (host: 'local', item: factoryItem(id: 'closed-1', state: 'closed')),
@@ -81,7 +81,7 @@ void main() {
     expect(implOrder.code, 'BETA-1');
     expect(implOrder.projectName, 'beta');
     expect(implOrder.doneSteps, 1);
-    expect(implOrder.totalSteps, 4);
+    expect(implOrder.totalSteps, 5);
     expect(implOrder.progressLabel, '1 PR');
     expect(implOrder.summaryLabel, 'Implementing');
 
@@ -308,6 +308,118 @@ void main() {
       expect(model.queueNodes, isEmpty);
       expect(model.queueEdges, isEmpty);
       expect(model.queueHost, isNull);
+    });
+  });
+
+  group('an order waiting on checks', () {
+    FloorOrderSummary orderOf(FactoryItem item) => buildFloorModel(
+      items: [(host: 'local', item: item)],
+      independentAgents: const [],
+      hosts: [_host('local')],
+      needsYouCount: 0,
+      readyPullCount: 0,
+    ).allOrders.single;
+
+    FactoryItem checking(List<FactoryCheck>? checks) => factoryItem(
+      id: 'wo-ci',
+      state: 'checking',
+      rounds: [
+        factoryRound(
+          number: 1,
+          ci: checks == null ? null : factoryCI(checks: checks),
+        ),
+      ],
+    );
+
+    test('is in the Checks station, not Review', () {
+      final model = buildFloorModel(
+        items: [
+          (host: 'local', item: checking(null)),
+          (host: 'local', item: factoryItem(id: 'wo-rv', state: 'reviewing')),
+        ],
+        independentAgents: const [],
+        hosts: [_host('local')],
+        needsYouCount: 0,
+        readyPullCount: 0,
+      );
+
+      expect(model.byStage[Stage.checks]!.map((o) => o.item.id), ['wo-ci']);
+      expect(model.byStage[Stage.review]!.map((o) => o.item.id), ['wo-rv']);
+    });
+
+    test(
+      'says how many checks passed, in the status colour while none failed',
+      () {
+        final order = orderOf(
+          checking([
+            factoryCheck(name: 'a'),
+            factoryCheck(name: 'b', status: 'in_progress', conclusion: ''),
+          ]),
+        );
+
+        expect(order.stage, Stage.checks);
+        expect(order.summaryLabel, '1 of 2 checks passed');
+        expect(order.summaryStatus, ThreadStatus.running);
+      },
+    );
+
+    test('a failed check tints the summary as failed', () {
+      final order = orderOf(
+        checking([
+          factoryCheck(name: 'a'),
+          factoryCheck(name: 'b', conclusion: 'failure'),
+        ]),
+      );
+
+      expect(order.summaryLabel, '1 of 2 checks passed \u00b7 1 failed');
+      expect(order.summaryStatus, ThreadStatus.failed);
+      // The order itself is not failed: the factory will repair it.
+      expect(order.status, ThreadStatus.running);
+    });
+
+    test('with no evidence waits for the checks to start', () {
+      expect(
+        orderOf(checking(null)).summaryLabel,
+        'Waiting for checks to start',
+      );
+      expect(
+        orderOf(factoryItem(state: 'checking')).summaryLabel,
+        'Waiting for checks to start',
+      );
+    });
+
+    test('the line runs implement, checks, review, ready', () {
+      final order = orderOf(checking(null));
+
+      expect(order.dag.nodes.map((n) => n.id), [
+        'plan',
+        'implement',
+        'checks',
+        'review',
+        'ready',
+      ]);
+      expect(order.dag.nodes.map((n) => n.status), [
+        ThreadStatus.ready,
+        ThreadStatus.ready,
+        ThreadStatus.running,
+        ThreadStatus.idle,
+        ThreadStatus.idle,
+      ]);
+      expect(order.doneSteps, 2);
+      expect(order.totalSteps, 5);
+      expect(order.dag.defaultSelectedId, 'checks');
+      expect(order.dag.nodes[2].detail, 'Waiting for checks to start');
+    });
+
+    test('goes back through Checks after a repair round', () {
+      for (final (state, stage) in [
+        ('reviewing', Stage.review),
+        ('repairing', Stage.implement),
+        ('checking', Stage.checks),
+        ('reviewing', Stage.review),
+      ]) {
+        expect(stageOf(factoryItem(state: state)), stage, reason: state);
+      }
     });
   });
 }

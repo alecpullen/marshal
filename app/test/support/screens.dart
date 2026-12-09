@@ -3371,6 +3371,30 @@ FloorModel _floorModel() {
       ),
     ],
   );
+  // Waiting on CI: two of three checks passed, one still running.
+  final checkingItem = factoryItem(
+    id: 'wo-16',
+    title: 'Checks station on the assembly line',
+    state: 'checking',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    rounds: [
+      factoryRound(
+        number: 1,
+        ci: factoryCI(
+          checks: [
+            factoryCheck(name: 'flutter_test'),
+            factoryCheck(name: 'flutter_analyze'),
+            factoryCheck(
+              name: 'go_test',
+              status: 'in_progress',
+              conclusion: '',
+            ),
+          ],
+        ),
+      ),
+    ],
+  );
   final readyItem = factoryItem(
     id: 'wo-14',
     title: 'Worker rack TUI attach handoff',
@@ -3430,6 +3454,7 @@ FloorModel _floorModel() {
     items: [
       (host: 'studio-box', item: planItem),
       (host: 'studio-box', item: multiPrItem),
+      (host: 'studio-box', item: checkingItem),
       (host: 'mac-mini', item: reviewItem),
       (host: 'studio-box', item: readyItem),
       (host: 'studio-box', item: submittedFirst),

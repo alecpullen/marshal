@@ -397,13 +397,19 @@ class _GalleryState extends State<Gallery> {
     Segments(done: 1, total: 4, status: Status.failed),
     Segments(done: 4, total: 4, status: Status.ready),
     StageStrip(
-      labels: ['Plan', 'Implement', 'Review', 'Ready'],
+      labels: ['Plan', 'Implement', 'Checks', 'Review', 'Ready'],
       current: 1,
       status: Status.running,
     ),
+    // Waiting on CI: the item is at the Checks step.
     StageStrip(
-      labels: ['Plan', 'Implement', 'Review', 'Ready'],
-      current: 3,
+      labels: ['Plan', 'Implement', 'Checks', 'Review', 'Ready'],
+      current: 2,
+      status: Status.running,
+    ),
+    StageStrip(
+      labels: ['Plan', 'Implement', 'Checks', 'Review', 'Ready'],
+      current: 4,
       status: Status.idle,
       endWord: 'Closed',
     ),

@@ -1,0 +1,151 @@
+package bridge
+
+import (
+	"testing"
+	"time"
+)
+
+// stoppedItem is loopItem() holding the decision under test and nothing else:
+// the cause is derived from the decision kind, the last effect and the
+// attestation history, so a test says exactly which of those it means.
+func stoppedItem(kind, reason string) FactoryItem {
+	i := loopItem()
+	i.State = "needs_input"
+	i.Decision = &FactoryDecision{ID: "decision-item-1", Kind: kind, Reason: reason}
+	return i
+}
+
+// TestFactoryStopCauseNamesARejectedReport proves a worker_failed item whose
+// last effect carried ErrFactoryInvalidResult reads as a rejected report rather
+// than as a failed step: the worker finished its turn and what it said was
+// refused, which is the one thing a person can fix by retrying.
+func TestFactoryStopCauseNamesARejectedReport(t *testing.T) {
+	i := stoppedItem("worker_failed", "Previous worker stopped; retry requires additional allowance")
+	i.Effects = []FactoryEffect{{
+		ID: "item-3", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1,
+		Outcome: &FactoryOutcome{
+			EffectID: "item-3",
+			Error:    "factory worker result invalid: factory: completed implementer report requires a narration",
+		},
+	}}
+	if got := factoryStopCause(i); got != factoryCauseReportRejected {
+		t.Fatalf("cause = %q, want %q", got, factoryCauseReportRejected)
+	}
+}
+
+// TestFactoryStopCauseNamesAnAttestedStop proves an operator attestation reads
+// as the person's own stop. factoryLastAttested is what decides that, and this
+// test builds the item it accepts rather than asserting on the attestation
+// rules a second time.
+func TestFactoryStopCauseNamesAnAttestedStop(t *testing.T) {
+	i := stoppedItem("worker_failed", "Previous worker stopped; retry requires additional allowance")
+	i.Effects = []FactoryEffect{{
+		ID: "item-3", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1,
+		Outcome: &FactoryOutcome{EffectID: "item-3", Error: "operator attested previous worker stopped: I stopped it"},
+	}}
+	i.History = []FactoryEvent{{At: time.Unix(1, 0), Kind: "operator_attestation", EffectID: "item-3"}}
+	if !factoryLastAttested(i) {
+		t.Fatalf("the fixture is not an attested stop, so the test would prove nothing")
+	}
+	if got := factoryStopCause(i); got != factoryCauseWorkerStopped {
+		t.Fatalf("cause = %q, want %q", got, factoryCauseWorkerStopped)
+	}
+}
+
+// TestFactoryStopCauseNamesAFailedStep proves a worker_failed item whose last
+// effect failed for any other reason reads as the failed step it was.
+func TestFactoryStopCauseNamesAFailedStep(t *testing.T) {
+	i := stoppedItem("worker_failed", "the publish failed")
+	i.Effects = []FactoryEffect{{
+		ID: "item-4", Kind: "publish", Status: "completed", WorkerRole: "implementer",
+		Outcome: &FactoryOutcome{EffectID: "item-4", Error: "git push: exit status 128"},
+	}}
+	if got := factoryStopCause(i); got != factoryCauseStepFailed {
+		t.Fatalf("cause = %q, want %q", got, factoryCauseStepFailed)
+	}
+}
+
+// TestFactoryStopCauseSplitsCIUnavailable proves the three ci_unavailable facts
+// are told apart: a check that cannot pass, a forge being retried, and a forge
+// that cannot be reached. They are one decision kind and three different things
+// for a person to do, which is the whole reason D2 refines it.
+func TestFactoryStopCauseSplitsCIUnavailable(t *testing.T) {
+	cases := []struct {
+		name   string
+		reason string
+		want   string
+	}{
+		{"a blocked check", factoryChecksBlockedReason, factoryCauseChecksBlocked},
+		{"a retrying forge", factoryTransientReasonPrefix + "forge API returned 502", factoryCauseForgeRetrying},
+		{"an unreachable forge", "forge API returned 502", factoryCauseForgeUnreachable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := factoryStopCause(stoppedItem("ci_unavailable", tc.reason)); got != tc.want {
+				t.Fatalf("cause = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestFactoryStopCauseIsEmptyWithoutADecision proves a running item has no
+// cause: an empty cause is how a client tells "it stopped" from "it is doing
+// something", so it must never be filled in for an item that holds no decision.
+func TestFactoryStopCauseIsEmptyWithoutADecision(t *testing.T) {
+	i := loopItem()
+	i.State = "implementing"
+	if got := factoryStopCause(i); got != "" {
+		t.Fatalf("cause = %q, want empty", got)
+	}
+	// A kind with no refinement is its own cause.
+	if got := factoryStopCause(stoppedItem("conflict", "PR revision changed after review")); got != "conflict" {
+		t.Fatalf("cause = %q, want the kind itself", got)
+	}
+}
+
+// TestFactoryRetryNeedsRoundsOnlyWhenSpent proves the one-click retry rule
+// (D4): rounds are asked for exactly when the allowance is spent, whether that
+// is visible from the decision or from the step the item continues into.
+func TestFactoryRetryNeedsRoundsOnlyWhenSpent(t *testing.T) {
+	spent := stoppedItem("exhausted", "implementation round allowance exhausted")
+	if !factoryRetryNeedsRounds(spent, "implement") {
+		t.Fatal("an exhausted item must ask for rounds")
+	}
+
+	forge := stoppedItem("ci_unavailable", factoryChecksBlockedReason)
+	if factoryRetryNeedsRounds(forge, "publish") {
+		t.Fatal("a forge stop that continues into publish must not ask for rounds")
+	}
+
+	// Three rounds done against an allowance of three: the next round is
+	// beyond what the item may run.
+	tight := loopItem()
+	tight.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 3, At: time.Unix(1, 0)}}
+	tight.Rounds = []FactoryRound{{Number: 1}, {Number: 2}, {Number: 3}}
+	if next := factoryNextRound(tight, "implement"); next != 4 {
+		t.Fatalf("nextRound = %d, want 4", next)
+	}
+	if !factoryRetryNeedsRounds(tight, "implement") {
+		t.Fatal("an implement step beyond the allowance must ask for rounds")
+	}
+
+	roomy := tight
+	roomy.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 5, At: time.Unix(1, 0)}}
+	if factoryRetryNeedsRounds(roomy, "implement") {
+		t.Fatal("an implement step within the allowance must not ask for rounds")
+	}
+	// A step other than implement never asks, whatever the allowance.
+	if got := factoryNextRound(roomy, "publish"); got != 0 {
+		t.Fatalf("nextRound for publish = %d, want 0", got)
+	}
+}
+
+// TestFactoryStopCauseKeepsTheInvalidResultReason pins the second kind that
+// refines to report_rejected: a completed report the controller's own checks
+// refused, which is journalled as its own decision kind and reads the same way.
+func TestFactoryStopCauseKeepsTheInvalidResultReason(t *testing.T) {
+	i := stoppedItem("invalid_result", "the report's base does not match the round")
+	if got := factoryStopCause(i); got != factoryCauseReportRejected {
+		t.Fatalf("cause = %q, want %q", got, factoryCauseReportRejected)
+	}
+}

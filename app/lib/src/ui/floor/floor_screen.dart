@@ -437,7 +437,9 @@ class _FloorScreenState extends State<FloorScreen> {
   }
 
   int _runningCount(FloorModel model) {
-    if (model.rack.isNotEmpty) {
+    // A parked worker is resting, not running: a rack of nothing else says
+    // nothing about the orders, so they are counted instead.
+    if (model.rack.any((s) => !s.parked)) {
       return model.rack.where((s) => s.status == ThreadStatus.running).length;
     }
     return model.allOrders
@@ -1030,10 +1032,15 @@ class _FloorScreenState extends State<FloorScreen> {
           RackSlotData(
             slotCode: slot.slotCode,
             host: slot.host,
-            role: slot.role,
+            // A parked worker says so in its own words: the idle dot is the
+            // same as an empty lane's, and the role is what tells them apart.
+            role: slot.parked ? '${slot.role} · parked' : slot.role,
             detail: slot.detail,
             status: _status(slot.status),
-            tooltip: '${slot.role} on ${slot.host} · ${slot.detail}',
+            tooltip: slot.parked
+                ? '${slot.role} on ${slot.host} · ${slot.detail} · parked: '
+                      'its session is saved and its order resumes it'
+                : '${slot.role} on ${slot.host} · ${slot.detail}',
             onTap: widget.onOpenTranscript != null
                 ? () => widget.onOpenTranscript!(slot.host, slot.agentId)
                 : widget.onAttachTui != null

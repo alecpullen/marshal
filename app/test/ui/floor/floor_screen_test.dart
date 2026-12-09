@@ -491,6 +491,85 @@ void main() {
   );
 
   testWidgets(
+    'a parked worker of an order in flight is on the rack, tappable and tipped',
+    (tester) async {
+      final item = factoryItem(
+        id: 'wo-plan22',
+        title: 'plan 22',
+        state: 'reviewing',
+        workers: [
+          factoryWorker(
+            agentId: 'ag-impl',
+            sessionId: 's-impl',
+            role: 'implementer',
+          ),
+          factoryWorker(
+            agentId: 'ag-rev',
+            sessionId: 's-rev',
+            role: 'reviewer',
+            parked: true,
+          ),
+        ],
+      );
+      final floor = buildFloorModel(
+        items: [(host: 'local', item: item)],
+        independentAgents: const [],
+        hosts: const [],
+        needsYouCount: 0,
+        readyPullCount: 0,
+        spend: const SpendSummary(
+          day: '2026-11-17',
+          spentUSD: 0,
+          capUSD: 10,
+          blocked: false,
+        ),
+      );
+      (String, String)? opened;
+
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: floor,
+          now: now,
+          onOpenTranscript: (host, id) => opened = (host, id),
+        ),
+        width: 1440,
+        height: 900,
+      );
+
+      final rack = tester.widget<WorkerRack>(find.byType(WorkerRack));
+      expect(rack.slots.map((s) => s.role), [
+        'Implementer',
+        'Reviewer · parked',
+      ]);
+      final parked = rack.slots.last;
+      expect(parked.status, Status.idle);
+      expect(parked.tooltip, contains('parked'));
+      expect(parked.onTap, isNotNull);
+
+      final chip = find.descendant(
+        of: find.byType(WorkerRack),
+        matching: find.text('Reviewer · parked'),
+      );
+      expect(chip, findsOneWidget);
+      // The tooltip is on the slot's own widget, so a hover or a long press
+      // says what the idle dot means.
+      expect(
+        find.byWidgetPredicate((w) => w is Tip && w.message == parked.tooltip),
+        findsWidgets,
+      );
+
+      await tester.tap(chip);
+      await tester.pump();
+      // The same click a live worker's slot makes: it asks for the worker's
+      // transcript and starts nothing.
+      expect(opened, ('local', 'ag-rev'));
+      // A parked worker is not a running one.
+      expect(find.text('1 running'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'narrow strip displays running count beside order count when work is running',
     (tester) async {
       final floor = sampleFloor();

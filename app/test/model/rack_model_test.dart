@@ -26,36 +26,101 @@ ThreadRef _agentThread({
 );
 
 void main() {
-  test('excludes parked workers and workers from historical items', () {
-    final activeItem = factoryItem(
-      id: 'item-active',
-      state: 'implementing',
+  test(
+    'lists parked workers after the live ones, and skips historical items',
+    () {
+      final activeItem = factoryItem(
+        id: 'item-active',
+        state: 'implementing',
+        workers: [
+          factoryWorker(agentId: 'a-parked', role: 'reviewer', parked: true),
+          factoryWorker(agentId: 'a-live', role: 'implementer', parked: false),
+        ],
+      );
+      final closedItem = factoryItem(
+        id: 'item-closed',
+        state: 'closed',
+        workers: [
+          factoryWorker(agentId: 'a-closed', role: 'reviewer', parked: false),
+          factoryWorker(
+            agentId: 'a-closed-parked',
+            role: 'planner',
+            parked: true,
+          ),
+        ],
+      );
+
+      final rack = buildWorkerRack(
+        items: [
+          (host: 'local', item: activeItem),
+          (host: 'local', item: closedItem),
+        ],
+        independentAgents: const [],
+      );
+
+      // The live worker leads; the parked reviewer follows it, so the rack
+      // keeps what is running first. Nothing of a closed item is listed.
+      expect(rack.map((s) => s.agentId), ['a-live', 'a-parked']);
+      expect(rack.map((s) => s.slotCode), ['S01', 'S02']);
+      expect(rack.first.parked, isFalse);
+      expect(rack.first.role, 'Implementer');
+      final parked = rack.last;
+      expect(parked.parked, isTrue);
+      expect(parked.role, 'Reviewer');
+      expect(parked.itemId, 'item-active');
+      expect(parked.status, ThreadStatus.idle);
+    },
+  );
+
+  test('a parked worker sorts after live ones of every status and host', () {
+    final a = factoryItem(
+      id: 'item-a',
+      state: 'reviewing',
       workers: [
-        factoryWorker(agentId: 'a-parked', role: 'planner', parked: true),
-        factoryWorker(agentId: 'a-live', role: 'implementer', parked: false),
+        factoryWorker(agentId: 'a-rev', role: 'reviewer', parked: true),
       ],
     );
-    final closedItem = factoryItem(
-      id: 'item-closed',
-      state: 'closed',
+    final b = factoryItem(
+      id: 'item-b',
+      state: 'implementing',
       workers: [
-        factoryWorker(agentId: 'a-closed', role: 'reviewer', parked: false),
+        factoryWorker(agentId: 'z-impl', role: 'implementer', parked: false),
       ],
     );
 
     final rack = buildWorkerRack(
-      items: [
-        (host: 'local', item: activeItem),
-        (host: 'local', item: closedItem),
-      ],
+      items: [(host: 'a-host', item: a), (host: 'z-host', item: b)],
       independentAgents: const [],
     );
 
-    expect(rack.map((s) => s.agentId), ['a-live']);
-    expect(rack.single.slotCode, 'S01');
-    expect(rack.single.itemId, 'item-active');
-    expect(rack.single.role, 'Implementer');
+    // The parked worker is on the earlier host, but a resting worker never
+    // takes a slot ahead of a working one.
+    expect(rack.map((s) => s.agentId), ['z-impl', 'a-rev']);
   });
+
+  test(
+    'a worker that is parked on an item and live elsewhere is listed once',
+    () {
+      final first = factoryItem(
+        id: 'item-1',
+        workers: [
+          factoryWorker(agentId: 'a-1', role: 'implementer', parked: true),
+        ],
+      );
+      final second = factoryItem(
+        id: 'item-2',
+        workers: [factoryWorker(agentId: 'a-1', role: 'implementer')],
+      );
+
+      final rack = buildWorkerRack(
+        items: [(host: 'local', item: first), (host: 'local', item: second)],
+        independentAgents: const [],
+      );
+
+      expect(rack, hasLength(1));
+      expect(rack.single.parked, isFalse);
+    },
+  );
 
   test('does not duplicate factory workers present in independentAgents', () {
     final item = factoryItem(

@@ -4,7 +4,8 @@ import '../client/contract.g.dart';
 import 'thread_ref.dart';
 import 'work_item_model.dart';
 
-/// One live worker slot shown in the Factory Floor's bottom worker rack.
+/// One worker slot shown in the Factory Floor's bottom worker rack: a live
+/// worker, or a parked one of an item still in flight.
 @immutable
 class RackSlot {
   const RackSlot({
@@ -16,6 +17,7 @@ class RackSlot {
     required this.agentId,
     this.itemId,
     this.projectRoot,
+    this.parked = false,
   });
 
   final String slotCode;
@@ -26,16 +28,26 @@ class RackSlot {
   final String agentId;
   final String? itemId;
   final String? projectRoot;
+
+  /// Whether the worker is parked: its runtime is stopped and its session
+  /// saved, and its item resumes it when it needs it. A parked worker is shown
+  /// so its work stays reachable — a reviewer's summary is on screen after the
+  /// reviewer is parked — but it is not running.
+  final bool parked;
 }
 
 /// Projects active factory workers and running/needs-you independent agents
 /// into deterministically sorted [RackSlot]s.
+///
+/// A parked worker of an item that has not ended follows the live slots, so
+/// the rack lists what is running first and what is only resting after it.
 List<RackSlot> buildWorkerRack({
   required List<({String host, FactoryItem item})> items,
   required List<ThreadRef> independentAgents,
 }) {
   final seenAgentIds = <String>{};
   final raw = <_PendingSlot>[];
+  final parkedSlots = <_PendingSlot>[];
 
   for (final entry in items) {
     final item = entry.item;
@@ -44,7 +56,25 @@ List<RackSlot> buildWorkerRack({
     }
     if (isHistoricalItem(item)) continue;
     for (final worker in item.workers) {
-      if (worker.parked) continue;
+      if (worker.parked) {
+        if (worker.agentID.isEmpty ||
+            parkedSlots.any((s) => s.agentId == worker.agentID)) {
+          continue;
+        }
+        parkedSlots.add(
+          _PendingSlot(
+            host: entry.host,
+            role: _roleLabel(worker.role),
+            detail: item.title.trim().isNotEmpty ? item.title.trim() : item.id,
+            status: ThreadStatus.idle,
+            agentId: worker.agentID,
+            itemId: item.id,
+            projectRoot: item.projectRoot.isEmpty ? null : item.projectRoot,
+            parked: true,
+          ),
+        );
+        continue;
+      }
       if (raw.any((s) => s.agentId == worker.agentID)) continue;
       raw.add(
         _PendingSlot(
@@ -90,17 +120,31 @@ List<RackSlot> buildWorkerRack({
     return a.agentId.compareTo(b.agentId);
   });
 
+  // A worker is parked on one item at a time; one that is live elsewhere is
+  // not listed again as resting.
+  parkedSlots
+    ..removeWhere((p) => raw.any((s) => s.agentId == p.agentId))
+    ..sort((a, b) {
+      final byHost = a.host.compareTo(b.host);
+      if (byHost != 0) return byHost;
+      final byItem = (a.itemId ?? '').compareTo(b.itemId ?? '');
+      if (byItem != 0) return byItem;
+      return a.agentId.compareTo(b.agentId);
+    });
+  final all = [...raw, ...parkedSlots];
+
   return List.unmodifiable([
-    for (var i = 0; i < raw.length; i++)
+    for (var i = 0; i < all.length; i++)
       RackSlot(
         slotCode: 'S${(i + 1).toString().padLeft(2, '0')}',
-        host: raw[i].host,
-        role: raw[i].role,
-        detail: raw[i].detail,
-        status: raw[i].status,
-        agentId: raw[i].agentId,
-        itemId: raw[i].itemId,
-        projectRoot: raw[i].projectRoot,
+        host: all[i].host,
+        role: all[i].role,
+        detail: all[i].detail,
+        status: all[i].status,
+        agentId: all[i].agentId,
+        itemId: all[i].itemId,
+        projectRoot: all[i].projectRoot,
+        parked: all[i].parked,
       ),
   ]);
 }
@@ -114,6 +158,7 @@ class _PendingSlot {
     required this.agentId,
     required this.itemId,
     required this.projectRoot,
+    this.parked = false,
   });
 
   final String host;
@@ -123,6 +168,7 @@ class _PendingSlot {
   final String agentId;
   final String? itemId;
   final String? projectRoot;
+  final bool parked;
 }
 
 ThreadStatus _workerSlotStatus(FactoryItem item, FactoryWorker worker) {

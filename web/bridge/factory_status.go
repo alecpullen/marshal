@@ -210,3 +210,50 @@ func (f *Fleet) factoryWorkerFacts(ctx context.Context, i FactoryItem) (worker *
 	}
 	return worker, head, n, true
 }
+
+// factoryStatusReader is what the status route needs of the factory service. It
+// is asked of the concrete API rather than added to FactoryAPI, so a transport
+// that only serves the journal routes — and every fake that stands in for one —
+// keeps implementing FactoryAPI unchanged, and the route answers empty
+// statuses for it.
+type factoryStatusReader interface {
+	Statuses(context.Context) FactoryStatuses
+}
+
+// Statuses derives one status per item the factory holds (legibility spec D1).
+//
+// It is computed on request from three local sources only: the journal record,
+// the controller's last observation of the item, and local git in the worker's
+// retained checkout. It makes no forge call, so a Studio poll never spends
+// GitHub quota, and it stores nothing, so the route can never disagree with the
+// journal it describes.
+func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
+	out := FactoryStatuses{Statuses: map[string]FactoryItemStatus{}}
+	if a == nil || a.store == nil {
+		return out
+	}
+	now := time.Now()
+	for _, item := range a.store.List() {
+		next := factoryResumeTo(item, now)
+		st := FactoryItemStatus{
+			ItemID:           item.ID,
+			Cause:            factoryStopCause(item),
+			Next:             next,
+			NextRound:        factoryNextRound(item, next),
+			RetryNeedsRounds: factoryRetryNeedsRounds(item, next),
+		}
+		if a.fleet != nil {
+			st.Worker, st.CheckoutHead, st.Unpushed, st.UnpushedKnown = a.fleet.factoryWorkerFacts(ctx, item)
+		}
+		if a.controller != nil {
+			if obs, at, ok := a.controller.LastObservation(item.ID); ok {
+				if obs.PR != nil {
+					st.Mergeable = obs.PR.Mergeable
+				}
+				st.ObservedAt = at
+			}
+		}
+		out.Statuses[item.ID] = st
+	}
+	return out
+}

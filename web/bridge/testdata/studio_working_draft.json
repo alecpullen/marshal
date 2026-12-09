@@ -2,7 +2,7 @@
   "title": "Add the alpha endpoint",
   "plan": "## Task 1\nAdd the endpoint.\n\n## Task 2\nCover it.\n",
   "spec": "The alpha service answers GET /health.",
-  "repoId": "alpha",
+  "repoId": "",
   "targetBranchOverride": "main",
   "workspaceOverride": "",
   "implementerOverride": "single",

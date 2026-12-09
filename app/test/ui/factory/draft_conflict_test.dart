@@ -213,6 +213,48 @@ void main() {
     expect(find.text('Discard this work'), findsOneWidget);
   });
 
+  testWidgets('each choice is reported by name', (tester) async {
+    Future<List<DraftConflictDecision>> choice(
+      BridgeFailure failure,
+      String label,
+    ) async {
+      final decisions = <DraftConflictDecision>[];
+      final model = _model(saveFailure: failure);
+      addTearDown(model.dispose);
+      model.scheduleSave(_content('Typed'));
+      await model.saveNow();
+      await tester.pumpWidget(
+        _surface(
+          model,
+          below: DraftConflictBar(drafts: model, onDecision: decisions.add),
+        ),
+      );
+      final button = find.text(label);
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      return decisions;
+    }
+
+    // Only taking theirs replaces the form and only discarding leaves nothing
+    // to review, so the screen cannot guess which choice was taken: each one
+    // names itself, and the panel's own words are the contract it reports.
+    expect(await choice(BridgeFailure(409, 'conflict'), 'Take theirs'), [
+      DraftConflictDecision.takeTheirs,
+    ]);
+    expect(await choice(BridgeFailure(409, 'conflict'), 'Keep mine'), [
+      DraftConflictDecision.keepMine,
+    ]);
+    expect(await choice(BridgeFailure(404, 'not found'), 'Discard this work'), [
+      DraftConflictDecision.discard,
+    ]);
+    expect(
+      await choice(BridgeFailure(404, 'not found'), 'Save as a new draft'),
+      [DraftConflictDecision.saveAsNew],
+    );
+  });
+
   // The conflict panel puts two versions side by side, so it is the one place
   // here that could overflow a phone. Neither size is covered by
   // overflow_test.dart, because this widget is composed into the editor rather

@@ -998,6 +998,78 @@ void main() {
         reason: 'the same draft version replays its request',
       );
     });
+
+    testWidgets('taking theirs replaces the form with the bridge version', (
+      tester,
+    ) async {
+      final store = _DraftStore(
+        held: true,
+        conflict: DraftConflict.changedElsewhere,
+      );
+      final popped = <String?>[];
+      final model = _handoff(
+        defaults: const ProjectDefaults(
+          repoID: 'repo-1',
+          expectedChecks: _checks,
+        ),
+        drafts: store.adopted(),
+      );
+      addTearDown(model.dispose);
+      await _pumpWithRoute(tester, model, popped);
+
+      // The person moved the branch; the bridge's version leaves it to the
+      // project, and the save that carried the override was refused.
+      model.set(HandoffField.branch, 'release');
+      await model.flush();
+      await tester.pumpAndSettle();
+      expect(model.drafts!.conflict, DraftConflict.changedElsewhere);
+
+      final theirs = find.text('Take theirs');
+      await tester.ensureVisible(theirs);
+      await tester.pumpAndSettle();
+      await tester.tap(theirs);
+      await tester.pumpAndSettle();
+
+      // Taking theirs is the one choice that replaces the form: the override
+      // the bridge's version does not carry is gone, so the review shows the
+      // version that was chosen rather than the one it was saved over.
+      expect(model.isOverridden(HandoffField.branch), isFalse);
+      expect(model.drafts!.conflict, DraftConflict.none);
+    });
+
+    testWidgets('discarding the local work closes the review', (tester) async {
+      final store = _DraftStore(
+        held: true,
+        conflict: DraftConflict.deletedElsewhere,
+      );
+      final popped = <String?>[];
+      final model = _handoff(
+        defaults: const ProjectDefaults(
+          repoID: 'repo-1',
+          expectedChecks: _checks,
+        ),
+        drafts: store.adopted(),
+      );
+      addTearDown(model.dispose);
+      await _pumpWithRoute(tester, model, popped);
+
+      model.set(HandoffField.branch, 'release');
+      await model.flush();
+      await tester.pumpAndSettle();
+      expect(model.drafts!.conflict, DraftConflict.deletedElsewhere);
+
+      final discard = find.text('Discard this work');
+      await tester.ensureVisible(discard);
+      await tester.pumpAndSettle();
+      await tester.tap(discard);
+      await tester.pumpAndSettle();
+
+      // The work is dropped and the draft behind it was deleted elsewhere, so
+      // there is nothing left to review: the sheet closes rather than leaving
+      // a form that looks editable while every write to it is refused.
+      expect(popped, [null]);
+      expect(find.text('Discard this work'), findsNothing);
+    });
   });
 }
 
@@ -1008,6 +1080,7 @@ class _DraftStore {
     bool held = false,
     this.outcome = DraftConversion.converted,
     this.deleteFails = false,
+    this.conflict = DraftConflict.none,
   }) : _held = held
            ? WorkingDraft(
                id: 'd-1',
@@ -1042,6 +1115,10 @@ class _DraftStore {
 
   /// Whether the bridge refuses a delete, which leaves the draft where it was.
   final bool deleteFails;
+
+  /// The conflict a save runs into: none writes, a draft changed elsewhere
+  /// answers 409 and a deleted one answers 404, exactly as the bridge does.
+  final DraftConflict conflict;
   final creates = <WorkingDraftCreateRequest>[];
   final deletes = <String>[];
   final converts = <WorkingDraftConvertRequest>[];
@@ -1065,6 +1142,12 @@ class _DraftStore {
           return _held!;
         },
         save: (id, request) async {
+          if (conflict == DraftConflict.changedElsewhere) {
+            throw BridgeFailure(409, 'conflict');
+          }
+          if (conflict == DraftConflict.deletedElsewhere) {
+            throw BridgeFailure(404, 'not found');
+          }
           _held = WorkingDraft(
             id: id,
             projectRoot: _held?.projectRoot ?? '/home/u/marshal',

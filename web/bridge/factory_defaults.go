@@ -3,6 +3,7 @@ package bridge
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // factoryResolveDefaults applies the project's defaults to a handoff.
@@ -63,6 +64,14 @@ func (a *factoryAPI) factoryResolveDefaults(req FactoryCreate) (FactoryCreate, e
 	// never mixes a factory default from one snapshot with an agent default
 	// from another.
 	settings := a.fleet.ws.ProjectSettingsFor(root)
+	// A handoff that names no repository follows the project's intake, exactly
+	// as a blank branch or a blank profile follows the project. An editor that
+	// stores what its person chose leaves this blank for a repository it did
+	// not choose (working-drafts spec §2), so a draft is not frozen into the
+	// repository that happened to be displayed when it was written.
+	if strings.TrimSpace(req.Config.RepoID) == "" {
+		req.Config.RepoID = strings.TrimSpace(settings.Intake.RepoID)
+	}
 	defaults := settings.FactoryDefaults
 	if defaults != nil {
 		if err := factoryValidateDefaults(defaults); err != nil {

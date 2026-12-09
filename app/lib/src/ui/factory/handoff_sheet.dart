@@ -280,9 +280,27 @@ class _HandoffFormState extends State<HandoffForm> {
           // them. Taking theirs replaces the form with what the bridge holds.
           DraftConflictBar(
             drafts: model.drafts!,
-            onDecision: () {
-              final content = model.drafts!.draft?.content;
-              if (content != null) model.restore(content);
+            onDecision: (choice) {
+              switch (choice) {
+                case DraftConflictDecision.takeTheirs:
+                  // Only taking theirs replaces the form: it is the version
+                  // that won, and leaving the person's overrides in place
+                  // would keep showing values the bridge no longer holds and
+                  // write them back on the next autosave.
+                  final content = model.drafts!.draft?.content;
+                  if (content != null) model.restore(content);
+                case DraftConflictDecision.discard:
+                  // The local work is gone and the draft behind it was deleted
+                  // elsewhere: there is nothing left to review, and a form left
+                  // on screen would look editable while every write to it is
+                  // refused.
+                  Navigator.of(context).maybePop();
+                case DraftConflictDecision.keepMine:
+                case DraftConflictDecision.saveAsNew:
+                  // The form already shows the version that was kept, so it
+                  // needs no restoring.
+                  break;
+              }
             },
           ),
         ],

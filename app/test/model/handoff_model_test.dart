@@ -1122,6 +1122,28 @@ void main() {
   // the sheet had to choose because the project states none is stored, because
   // a blank there would inherit nothing.
   group('draftContent stores choices', () {
+    test('a repository the project names is stored blank', () {
+      final model = _handoff(defaults: _approvable());
+      addTearDown(model.dispose);
+
+      // The project's intake is what the sheet displays, and reopening the
+      // draft must not read that as the person's own choice: storing it would
+      // keep converting into it after the project's intake moved.
+      expect(model.valueOf(HandoffField.repository), 'repo-1', reason: 'shown');
+      expect(model.draftContent.repoID, '');
+      expect(model.isOverridden(HandoffField.repository), isFalse);
+    });
+
+    test('a chosen repository is stored', () {
+      final model = _handoff(defaults: _approvable());
+      addTearDown(model.dispose);
+
+      model.set(HandoffField.repository, 'repo-1');
+
+      expect(model.draftContent.repoID, 'repo-1');
+      expect(model.isOverridden(HandoffField.repository), isTrue);
+    });
+
     test('a branch the project states is stored blank', () {
       final model = _handoff(defaults: _approvable(targetBranch: 'main'));
       addTearDown(model.dispose);

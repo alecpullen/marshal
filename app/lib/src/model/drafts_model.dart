@@ -372,6 +372,17 @@ class DraftsModel extends ChangeNotifier {
       _conflict != DraftConflict.deletedElsewhere &&
       (_draft == null || _draft!.state == 'editing');
 
+  /// Whether the draft on screen can still be converted into a work item.
+  ///
+  /// A draft the bridge holds as `converted` has an item already, and a
+  /// tombstone has nothing left to convert, so approving either sends nothing.
+  /// A `converting` draft is convertible: that is the retry whose request id
+  /// replays the reservation it already names, not a second conversion.
+  bool get convertible =>
+      _draft == null ||
+      _draft!.state == 'editing' ||
+      _draft!.state == 'converting';
+
   /// Reads the project's unfinished drafts.
   Future<void> load() async {
     try {
@@ -459,7 +470,12 @@ class DraftsModel extends ChangeNotifier {
     await saveNow();
     final draft = _draft;
     if (draft == null) return null;
-    if (_conflict != DraftConflict.none || _writeFailed) return null;
+    // A standing conflict, an edit that did not reach the bridge, or a draft
+    // that is already an item: none of them is a handoff this approval can
+    // freeze, so nothing is sent rather than a request the bridge would refuse.
+    if (_conflict != DraftConflict.none || _writeFailed || !convertible) {
+      return null;
+    }
     final request = WorkingDraftConvertRequest(
       requestID: _conversionRequestID(draft),
       expectedVersion: draft.version,

@@ -546,7 +546,7 @@ class HandoffModel extends ChangeNotifier {
     title: title,
     plan: plan,
     spec: spec,
-    repoID: _repoID,
+    repoID: _storedRepo,
     targetBranchOverride: _storedBranch,
     workspaceOverride: _workspace,
     implementerOverride: _storedProfile(
@@ -579,6 +579,17 @@ class HandoffModel extends ChangeNotifier {
     implementerAuto: true,
     noRequiredCIAcknowledged: _noRequiredCIAcknowledged,
   );
+
+  /// The repository the draft stores: the person's own when they chose one, and
+  /// blank otherwise.
+  ///
+  /// Unlike a branch, a repository has no displayed value to fall back to: the
+  /// sheet shows the project's intake or nothing, so a blank already means
+  /// "whatever the project names". Storing the effective value instead would
+  /// mark the project's repository as the person's choice when they reopen the
+  /// draft, and would keep converting into it after the project's intake moved.
+  String get _storedRepo =>
+      isOverridden(HandoffField.repository) ? _repoID : '';
 
   /// The branch the draft stores: the person's own when they typed one, else
   /// the branch the sheet shows only if the project states none. A project

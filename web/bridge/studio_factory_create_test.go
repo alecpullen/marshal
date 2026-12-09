@@ -56,6 +56,13 @@ func studioFactoryFixture(t *testing.T) *factoryDefaultsFixture {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// The project names alpha as its intake repository, which is what the
+	// working-draft fixture relies on: that file leaves the repository blank,
+	// because the Studio stores what its person chose and this review chose no
+	// repository — the project did. Blank follows the project at conversion
+	// (working-drafts spec §2), so both fixtures must resolve to one repository
+	// for the comparison between them to mean anything.
+	f.putSettings(t, f.root, ProjectSettings{Intake: ProjectIntake{RepoID: "alpha"}})
 	f.agent.results["config/get"] = map[string]any{
 		"providers":      map[string]any{"test": map[string]any{"type": "openai_compatible", "hasKey": true}},
 		"presets":        map[string]any{"test/model": map[string]any{"provider": "test", "model": "model"}},

@@ -546,6 +546,23 @@ void main() {
       expect(model.editable, isFalse, reason: 'a converted draft is read only');
     });
 
+    test('a converted draft is not converted again', () async {
+      final routes = _Routes();
+      final model = routes.model(autosave: const Duration(seconds: 30));
+      addTearDown(model.dispose);
+      model.adopt(_draft('d-1', version: 3));
+
+      expect(await model.convert(settingsVersion: '"s"'), 'item-9');
+      final sent = routes.conversions.length;
+
+      // The draft is an item already: approving again sends nothing rather
+      // than posting a second conversion of a finished draft.
+      expect(await model.convert(settingsVersion: '"s"'), isNull);
+      expect(routes.conversions, hasLength(sent));
+      expect(model.conversion, DraftConversion.converted);
+      expect(model.itemID, 'item-9', reason: 'the item it already made');
+    });
+
     test(
       'a refused conversion keeps the draft editable and says why',
       () async {

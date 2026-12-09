@@ -107,15 +107,20 @@ func MigrateLegacyRouting(cfg *Config) bool {
 
 	// [models] default: the active preset, else the default profile's
 	// implementer binding, else the sole preset when there is exactly one.
+	// Every candidate is canonicalized first: a pre-canonical file names its
+	// presets "fast"/"coder", and copying such a name into the slot would
+	// seed a reference the router cannot resolve — and would switch the
+	// config into direct-model mode, bypassing the profile chain that used
+	// to handle it.
 	if cfg.Models.Default == "" {
 		switch {
 		case cfg.Profile.ActivePreset != "":
-			cfg.Models.Default = cfg.Profile.ActivePreset
+			cfg.Models.Default = canonicalModelRef(cfg, cfg.Profile.ActivePreset)
 		case boundPreset(routing.RoleImplementer) != "":
-			cfg.Models.Default = boundPreset(routing.RoleImplementer)
+			cfg.Models.Default = canonicalModelRef(cfg, boundPreset(routing.RoleImplementer))
 		case len(cfg.Models.Presets) == 1:
 			for name := range cfg.Models.Presets {
-				cfg.Models.Default = name
+				cfg.Models.Default = canonicalModelRef(cfg, name)
 			}
 		}
 		if cfg.Models.Default != "" {
@@ -125,15 +130,26 @@ func MigrateLegacyRouting(cfg *Config) bool {
 
 	// [models] fast and reviewer: only when the default profile bound that
 	// slot explicitly and its preset differs from the default slot, which is
-	// exactly the information the flat slot needs to preserve.
+	// exactly the information the flat slot needs to preserve. A profile that
+	// spelled the fast split out by binding the FastRoles members
+	// individually carries the same information, so that is the fallback.
 	if cfg.Models.Fast == "" {
-		if p := boundPreset(routing.RoleFast); p != "" && p != cfg.Models.Default {
-			cfg.Models.Fast = p
+		fast := canonicalModelRef(cfg, boundPreset(routing.RoleFast))
+		if fast == "" || fast == cfg.Models.Default {
+			// No explicit "fast" binding, or one that only restates the
+			// default: a uniform FastRoles binding is the other way a
+			// profile can express the same split.
+			if u := canonicalModelRef(cfg, uniformFastPreset(defaultProfile)); u != "" {
+				fast = u
+			}
+		}
+		if fast != "" && fast != cfg.Models.Default {
+			cfg.Models.Fast = fast
 			changed = true
 		}
 	}
 	if cfg.Models.Reviewer == "" {
-		if p := boundPreset(routing.RoleReviewer); p != "" && p != cfg.Models.Default {
+		if p := canonicalModelRef(cfg, boundPreset(routing.RoleReviewer)); p != "" && p != cfg.Models.Default {
 			cfg.Models.Reviewer = p
 			changed = true
 		}
@@ -143,16 +159,20 @@ func MigrateLegacyRouting(cfg *Config) bool {
 	// profile-binding form was already moved into EmbeddingPreset by
 	// MigrateEmbeddingRoleBinding.
 	if cfg.Indexing.EmbeddingModel == "" && cfg.Indexing.EmbeddingPreset != "" {
-		cfg.Indexing.EmbeddingModel = cfg.Indexing.EmbeddingPreset
-		changed = true
+		if ref := canonicalModelRef(cfg, cfg.Indexing.EmbeddingPreset); ref != "" {
+			cfg.Indexing.EmbeddingModel = ref
+			changed = true
+		}
 	}
 
 	// [custom_agents.*] model: the legacy preset reference.
 	for name, ca := range cfg.CustomAgents {
 		if ca.Model == "" && ca.Preset != "" {
-			ca.Model = ca.Preset
-			cfg.CustomAgents[name] = ca
-			changed = true
+			if ref := canonicalModelRef(cfg, ca.Preset); ref != "" {
+				ca.Model = ref
+				cfg.CustomAgents[name] = ca
+				changed = true
+			}
 		}
 	}
 
@@ -175,6 +195,47 @@ func MigrateLegacyRouting(cfg *Config) bool {
 	}
 
 	return changed
+}
+
+// canonicalModelRef maps a legacy preset name onto the canonical
+// "<provider>/<model>" reference migration writes into a flat slot. A
+// reference that is already canonical is returned unchanged; a preset still
+// keyed by its legacy name contributes its provider/model pair. A name that
+// resolves to neither yields "": an unset slot leaves the legacy profile
+// chain in charge, whereas an unresolvable slot would switch the config into
+// direct-model mode and break every role.
+func canonicalModelRef(cfg *Config, ref string) string {
+	if ref == "" {
+		return ""
+	}
+	if _, _, ok := routing.ParseModelRef(ref); ok {
+		return ref
+	}
+	if preset, ok := cfg.Models.Presets[ref]; ok && preset.Provider != "" && preset.Model != "" {
+		return preset.Provider + "/" + preset.Model
+	}
+	return ""
+}
+
+// uniformFastPreset returns the preset every explicitly-bound FastRoles
+// member names, when they agree on one. A legacy profile sometimes spelled
+// the fast split out by binding title/router/repo_scout/summarizer
+// individually instead of binding the "fast" rung, and that split is the same
+// information [models] fast carries. Returns "" when nothing is bound or the
+// bindings disagree.
+func uniformFastPreset(profile routing.AgentProfile) string {
+	found := ""
+	for role := range routing.FastRoles {
+		binding, ok := profile.Roles[role]
+		if !ok || binding.Preset == "" {
+			continue
+		}
+		if found != "" && binding.Preset != found {
+			return ""
+		}
+		found = binding.Preset
+	}
+	return found
 }
 
 // presetOverride expresses the parts of a legacy preset that differ from the

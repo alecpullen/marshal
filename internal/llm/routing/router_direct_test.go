@@ -56,6 +56,7 @@ func directRouter(cfg Config) *StaticRouter {
 	base.EmbeddingModel = cfg.EmbeddingModel
 	base.SessionThinking = cfg.SessionThinking
 	base.Overrides = cfg.Overrides
+	base.Presets = cfg.Presets
 	base.RemoteAllowed = cfg.RemoteAllowed
 	return NewStaticRouter(base)
 }
@@ -277,6 +278,110 @@ func TestDirectEmbeddingModel(t *testing.T) {
 	badProvider := directRouter(Config{EmbeddingModel: "ghost/bge"})
 	if _, err := badProvider.ResolveEmbedding(); !errors.Is(err, ErrUnknownProvider) {
 		t.Fatalf("want ErrUnknownProvider, got %v", err)
+	}
+}
+
+// TestDirectSessionThinkingReachesCustomAgentAndExplicitModel: the session's
+// initial effort is applied on every path that resolves one model reference,
+// not only on the slot path, while an agent's own thinking still wins.
+func TestDirectSessionThinkingReachesCustomAgentAndExplicitModel(t *testing.T) {
+	r := directRouter(Config{
+		DefaultModel:    "ollama/big",
+		SessionThinking: "high",
+		Overrides: map[string]ModelOverride{
+			"ollama/big": {Thinking: "low"},
+		},
+	})
+	r.config.CustomAgents = map[string]CustomAgent{
+		// No thinking of its own: it inherits the session's.
+		"auditor": {Name: "auditor", Model: "ollama/big"},
+		// Its own thinking: it wins.
+		"strict": {Name: "strict", Model: "ollama/big", Thinking: "max"},
+	}
+
+	slot, err := r.ResolveRole(RoleImplementer)
+	if err != nil {
+		t.Fatalf("ResolveRole: %v", err)
+	}
+	explicit, err := r.ResolveExplicitModel("ollama/big", RoleImplementer)
+	if err != nil {
+		t.Fatalf("ResolveExplicitModel: %v", err)
+	}
+	agent, err := r.ResolveCustomAgent("auditor", RoleSubtask)
+	if err != nil {
+		t.Fatalf("ResolveCustomAgent: %v", err)
+	}
+	for name, route := range map[string]Route{"slot": slot, "explicit": explicit, "custom agent": agent} {
+		if route.Preset.Thinking != "high" {
+			t.Fatalf("%s thinking = %q, want the session's high (it outranks the override on every path)", name, route.Preset.Thinking)
+		}
+	}
+
+	strict, err := r.ResolveCustomAgent("strict", RoleSubtask)
+	if err != nil {
+		t.Fatalf("ResolveCustomAgent(strict): %v", err)
+	}
+	if strict.Preset.Thinking != "max" {
+		t.Fatalf("a custom agent's own thinking = %q, want max", strict.Preset.Thinking)
+	}
+
+	// Without a session effort all three paths fall back to the override.
+	noSession := directRouter(Config{
+		DefaultModel: "ollama/big",
+		Overrides:    map[string]ModelOverride{"ollama/big": {Thinking: "low"}},
+	})
+	noSession.config.CustomAgents = map[string]CustomAgent{"auditor": {Name: "auditor", Model: "ollama/big"}}
+	if route, err := noSession.ResolveExplicitModel("ollama/big", RoleImplementer); err != nil || route.Preset.Thinking != "low" {
+		t.Fatalf("explicit thinking = %q, err = %v, want the override's low", route.Preset.Thinking, err)
+	}
+	if route, err := noSession.ResolveCustomAgent("auditor", RoleSubtask); err != nil || route.Preset.Thinking != "low" {
+		t.Fatalf("custom agent thinking = %q, err = %v, want the override's low", route.Preset.Thinking, err)
+	}
+}
+
+// TestDirectOverrideOverlaysLegacyPreset: a transitional file carrying both a
+// legacy preset and a sparse override resolves to the union of the two, not to
+// the override applied over synthesized defaults — so limits the override does
+// not mention survive.
+func TestDirectOverrideOverlaysLegacyPreset(t *testing.T) {
+	temp := 0.3
+	r := directRouter(Config{
+		DefaultModel: "ollama/big",
+		Presets: map[string]ModelPreset{
+			"ollama/big": {
+				Name:            "ollama/big",
+				Provider:        "ollama",
+				Model:           "big",
+				ContextWindow:   32768,
+				MaxOutputTokens: 4096,
+				ToolCalling:     "native",
+				Temperature:     &temp,
+			},
+		},
+		Overrides: map[string]ModelOverride{
+			"ollama/big": {Thinking: "medium"},
+		},
+	})
+	route, err := r.ResolveRole(RoleImplementer)
+	if err != nil {
+		t.Fatalf("ResolveRole: %v", err)
+	}
+	if route.Preset.ContextWindow != 32768 || route.Preset.MaxOutputTokens != 4096 {
+		t.Fatalf("limits = %d/%d, want the preset's 32768/4096 (the override only set thinking)",
+			route.Preset.ContextWindow, route.Preset.MaxOutputTokens)
+	}
+	if route.Preset.ToolCalling != "native" {
+		t.Fatalf("tool calling = %q, want the preset's native", route.Preset.ToolCalling)
+	}
+	if route.Preset.Thinking != "medium" {
+		t.Fatalf("thinking = %q, want the override's medium", route.Preset.Thinking)
+	}
+	if route.Preset.Temperature == nil || *route.Preset.Temperature != temp {
+		t.Fatalf("temperature = %v, want the preset's 0.3", route.Preset.Temperature)
+	}
+	// Locality stays derived from the provider URL even with a stored preset.
+	if !route.Preset.LocalOnly {
+		t.Fatal("the local provider must stay LocalOnly despite the stored preset")
 	}
 }
 

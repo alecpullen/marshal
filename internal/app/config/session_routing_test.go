@@ -121,6 +121,29 @@ func TestSessionRoutingRefusesADefaultWithNoPreset(t *testing.T) {
 	}
 }
 
+// TestSessionRoutingProfileOutranksModel: a session that asks for a legacy
+// profile resolves through the profile chain even when it also named a model.
+// Applying the model would flip the router into direct-model mode and drop the
+// profile bindings and role overrides the session asked for.
+func TestSessionRoutingProfileOutranksModel(t *testing.T) {
+	cfg := Default()
+	cfg.Providers = map[string]ProviderConfig{"p": {BaseURL: "http://localhost:1"}}
+	cfg.AgentProfiles = map[string]routing.AgentProfile{
+		"base": {Name: "base", Roles: map[routing.AgentRole]routing.RoleBinding{routing.RoleImplementer: {Preset: "p/stored"}}},
+	}
+	cfg.Profile.Default = "base"
+	cfg.Models.Default = "p/slot"
+	cfg.SessionRouting = SessionRouting{Profile: "base", Model: "p/session"}
+
+	rc := cfg.RoutingConfig()
+	if rc.DefaultModel != "" {
+		t.Fatalf("DefaultModel = %q, want empty while a legacy session profile is in force", rc.DefaultModel)
+	}
+	if got := resolveImplementer(t, cfg); got != "p/stored" {
+		t.Fatalf("implementer preset = %q, want the profile's binding p/stored", got)
+	}
+}
+
 // TestSessionRoutingKeepsAStoredDefault: a stored default named by the session
 // keeps its stored bindings; the active preset does not replace them.
 func TestSessionRoutingKeepsAStoredDefault(t *testing.T) {

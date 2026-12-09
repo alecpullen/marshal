@@ -97,11 +97,15 @@ func (c Config) RoutingConfig() routing.Config {
 		rc.FastModel = c.Models.Fast
 		rc.ReviewerModel = c.Models.Reviewer
 		rc.Overrides = c.Models.Overrides
-	}
-	if c.SessionRouting.Model != "" {
 		// The session's own model replaces the default slot for its turns;
-		// the fast and reviewer slots keep serving background work.
-		rc.DefaultModel = c.SessionRouting.Model
+		// the fast and reviewer slots keep serving background work. It is
+		// deliberately inside this branch: a session that asked for a legacy
+		// profile resolves through the profile chain, and setting a slot
+		// here would flip the router into direct-model mode and silently
+		// override the profile and role overrides it asked for.
+		if c.SessionRouting.Model != "" {
+			rc.DefaultModel = c.SessionRouting.Model
+		}
 	}
 	for role, preset := range c.SessionRouting.Overrides {
 		rc = rc.WithRoleOverride(role, preset)

@@ -61,6 +61,11 @@ type Layers struct {
 	// stripped before merge so a repository cannot point the agent at a
 	// program of its own choosing.
 	ProjectExternalAgentsIgnored bool
+	// ProjectModelsIgnored reports that the project file carried [models]
+	// slot values (default/fast/reviewer), which are user-global only. The
+	// slots are stripped before merge so a repository cannot choose the
+	// model the user's agent runs on.
+	ProjectModelsIgnored bool
 	// BudgetFixes lists the dotted paths of [budgets] values that were
 	// invalid and replaced by their defaults.
 	BudgetFixes    []string
@@ -171,6 +176,7 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 	projectSnapshotGlobalIgnored := false
 	projectPreferSharedIgnored := false
 	projectExternalAgentsIgnored := false
+	projectModelsIgnored := false
 	if applyProject {
 		var err error
 		projectFile, err = loadFile(projectPath)
@@ -219,6 +225,21 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 		if mergeProject.ExternalAgents != nil {
 			projectExternalAgentsIgnored = true
 			mergeProject.ExternalAgents = nil
+		}
+		// [models] slots are user-global only: which model the user's agent
+		// runs is the user's choice, not the repository's. Only the copy the
+		// merge reads is stripped, for the same reason as prefer_shared
+		// above: a value that is merely ignored must stay on disk where its
+		// author put it. The sparse [models.overrides] table is hoisted into
+		// the user config below, like [models.presets].
+		if mergeProject.Models != nil &&
+			(mergeProject.Models.Default != nil || mergeProject.Models.Fast != nil || mergeProject.Models.Reviewer != nil) {
+			projectModelsIgnored = true
+			withoutSlots := *mergeProject.Models
+			withoutSlots.Default = nil
+			withoutSlots.Fast = nil
+			withoutSlots.Reviewer = nil
+			mergeProject.Models = &withoutSlots
 		}
 		projectNorm, projectNotices, nerr := normalizeInteractionFile(mergeProject, LayerProject.String())
 		if nerr != nil {
@@ -288,6 +309,7 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 		ProjectSnapshotGlobalIgnored: projectSnapshotGlobalIgnored,
 		ProjectPreferSharedIgnored:   projectPreferSharedIgnored,
 		ProjectExternalAgentsIgnored: projectExternalAgentsIgnored,
+		ProjectModelsIgnored:         projectModelsIgnored,
 		BudgetFixes:                  budgetFixes,
 		Default:                      def, User: user, Merged: cfg, Migrated: migrated,
 		SubtaskIterationsSet:      subtaskSet,

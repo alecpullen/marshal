@@ -138,12 +138,6 @@ func (r *StaticRouter) resolveDirectRole(role AgentRole) (Route, error) {
 	if err != nil {
 		return Route{}, err
 	}
-	// The session's initial thinking effort beats the per-model override;
-	// a runner-level override (agent.run, CustomAgent) is applied later by
-	// the caller that owns it.
-	if r.config.SessionThinking != "" {
-		route.Preset.Thinking = r.config.SessionThinking
-	}
 	return route, nil
 }
 
@@ -159,6 +153,13 @@ func (r *StaticRouter) resolveModelRef(ref string, role AgentRole) (Route, error
 	}
 	if !preset.LocalOnly && !r.config.RemoteAllowed {
 		return Route{}, fmt.Errorf("%w: model %s", ErrRemoteProviderBlocked, ref)
+	}
+	// The session's initial thinking effort outranks the per-model override.
+	// It is applied here, before applyCustomAgent, so a custom agent that sets
+	// its own thinking still wins; every entry point that resolves one model
+	// reference (a slot, an explicit pair, a custom agent) therefore agrees.
+	if r.config.SessionThinking != "" {
+		preset.Thinking = r.config.SessionThinking
 	}
 	if preset.Temperature == nil {
 		preset.Temperature = RoleDefaultTemperature(role)
@@ -366,17 +367,22 @@ func (r *StaticRouter) buildModelPreset(ref string) (ModelPreset, error) {
 		return ModelPreset{}, fmt.Errorf("%w: %q", ErrUnknownProvider, ref)
 	}
 	preset := defaultPreset(provider, model, baseURL)
-	if override, ok := r.config.Overrides[ref]; ok {
-		return override.Apply(preset), nil
-	}
 	if stored, ok := r.config.Presets[ref]; ok {
-		// Legacy preset: its explicit limits and tuning win, but locality
-		// stays derived and the identity stays canonical.
+		// Legacy preset: its explicit limits and tuning are the baseline, but
+		// locality stays derived from the provider URL and the identity stays
+		// canonical.
 		stored.Name = ref
 		stored.Provider = provider
 		stored.Model = model
 		stored.LocalOnly = preset.LocalOnly
-		return stored, nil
+		preset = stored
+	}
+	if override, ok := r.config.Overrides[ref]; ok {
+		// Overlay rather than replace: during the transitional window a file
+		// can carry both a legacy preset and a sparse override, and the
+		// override normally only restates the fields the user changed. The
+		// stored limits the override does not mention therefore survive.
+		preset = override.Apply(preset)
 	}
 	return preset, nil
 }

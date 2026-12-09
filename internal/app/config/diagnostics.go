@@ -228,6 +228,15 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 			Source:   LayerProject.String(),
 		})
 	}
+	// 8c: [models] slots are user-global only, like [budgets].
+	if layers.ProjectModelsIgnored {
+		ds = append(ds, Diagnostic{
+			Severity: SeverityWarning,
+			Path:     "models",
+			Message:  "models.default/fast/reviewer are user-global only; the project config's slot values were ignored",
+			Source:   LayerProject.String(),
+		})
+	}
 	for _, path := range layers.BudgetFixes {
 		ds = append(ds, Diagnostic{
 			Severity: SeverityWarning,

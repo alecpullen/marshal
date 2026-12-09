@@ -403,6 +403,142 @@ context_window = 32768
 	}
 }
 
+// TestMigrateLegacyNonCanonicalPresetName: a pre-canonical file names its
+// presets "fast"/"big", and merge rekeys them to "<provider>/<model>". The
+// migration must copy the canonical form into the slot — a verbatim legacy
+// name resolves to nothing, and because it switches the config into
+// direct-model mode it also bypasses the profile chain that used to handle it.
+func TestMigrateLegacyNonCanonicalPresetName(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	writeFile(t, UserConfigPath(home), `
+[profile]
+default = "single"
+active_preset = "fast"
+
+[providers.ollama]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+
+[models.presets.fast]
+provider = "ollama"
+model = "qwen3"
+`)
+
+	l, err := LoadLayers(LoadOptions{HomeDir: home, WorkingDir: work})
+	if err != nil {
+		t.Fatalf("LoadLayers: %v", err)
+	}
+	cfg := l.Merged
+	if cfg.Models.Default != "ollama/qwen3" {
+		t.Fatalf("models.default = %q, want the canonical ollama/qwen3", cfg.Models.Default)
+	}
+
+	// The slot must actually resolve, and the config must not carry an error
+	// diagnostic complaining that its own default is unresolvable.
+	r := routing.NewStaticRouter(cfg.RoutingConfig())
+	route, err := r.ResolveRole(routing.RoleImplementer)
+	if err != nil {
+		t.Fatalf("ResolveRole(implementer) on a migrated config: %v", err)
+	}
+	if route.Preset.Provider != "ollama" || route.Preset.Model != "qwen3" {
+		t.Fatalf("resolved %s/%s, want ollama/qwen3", route.Preset.Provider, route.Preset.Model)
+	}
+	for _, d := range Diagnose(cfg, l) {
+		if d.Severity == SeverityError {
+			t.Fatalf("migrated config raised %v at %s: %s", d.Severity, d.Path, d.Message)
+		}
+	}
+}
+
+// TestMigrateLegacyUniformFastRolesBinding: a profile that spelled the fast
+// split out by binding the FastRoles members individually — without binding
+// the "fast" rung — carries the same information as models.fast.
+func TestMigrateLegacyUniformFastRolesBinding(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	writeFile(t, UserConfigPath(home), `
+[profile]
+default = "balanced"
+
+[providers.ollama]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+
+[models.presets."ollama/big"]
+
+[models.presets."ollama/small"]
+
+[agent_profiles.balanced]
+implementer = "ollama/big"
+title = "ollama/small"
+router = "ollama/small"
+repo_scout = "ollama/small"
+summarizer = "ollama/small"
+`)
+
+	l, err := LoadLayers(LoadOptions{HomeDir: home, WorkingDir: work})
+	if err != nil {
+		t.Fatalf("LoadLayers: %v", err)
+	}
+	cfg := l.Merged
+	if cfg.Models.Default != "ollama/big" {
+		t.Fatalf("models.default = %q, want ollama/big", cfg.Models.Default)
+	}
+	if cfg.Models.Fast != "ollama/small" {
+		t.Fatalf("models.fast = %q, want the uniformly-bound ollama/small", cfg.Models.Fast)
+	}
+}
+
+// TestProjectModelSlotsIgnored: [models] slots are user-global only, so a
+// repository cannot choose the model the user's agent runs on. The values stay
+// on disk where their author put them (they are merely ignored) and the user
+// config wins.
+func TestProjectModelSlotsIgnored(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	writeFile(t, UserConfigPath(home), `
+[providers.ollama]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+`)
+	writeFile(t, ProjectConfigPath(work), `
+[models]
+default = "ollama/pinned-by-repo"
+fast = "ollama/also-pinned"
+`)
+
+	l, err := LoadLayers(LoadOptions{HomeDir: home, WorkingDir: work})
+	if err != nil {
+		t.Fatalf("LoadLayers: %v", err)
+	}
+	if l.Merged.Models.Default != "" || l.Merged.Models.Fast != "" {
+		t.Fatalf("project slots were applied: default=%q fast=%q",
+			l.Merged.Models.Default, l.Merged.Models.Fast)
+	}
+	if !l.ProjectModelsIgnored {
+		t.Fatal("ProjectModelsIgnored should report the ignored slot values")
+	}
+	found := false
+	for _, d := range Diagnose(l.Merged, l) {
+		if d.Path == "models" && d.Severity == SeverityWarning {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected a warning diagnostic at models, got %v", Diagnose(l.Merged, l))
+	}
+
+	// The ignored values stay on disk: a merely-ignored key is not deleted.
+	projectFile, err := loadFile(ProjectConfigPath(work))
+	if err != nil {
+		t.Fatalf("loadFile project: %v", err)
+	}
+	if projectFile.Models == nil || projectFile.Models.Default == nil || *projectFile.Models.Default != "ollama/pinned-by-repo" {
+		t.Fatalf("the project's slot values should stay on disk: %+v", projectFile.Models)
+	}
+}
+
 // writeOverridesFile writes a user config carrying the given override table.
 func writeOverridesFile(t *testing.T, path string, overrides map[string]routing.ModelOverride) {
 	t.Helper()

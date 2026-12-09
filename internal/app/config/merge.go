@@ -657,6 +657,11 @@ func rewritePresetReferences(cfg *Config, renames map[string]string) {
 	cfg.Models.Fast = rewrite(cfg.Models.Fast)
 	cfg.Models.Reviewer = rewrite(cfg.Models.Reviewer)
 	cfg.Indexing.EmbeddingModel = rewrite(cfg.Indexing.EmbeddingModel)
+	// The legacy preset pointers are rewritten in the same pass so the
+	// migration below (which copies them into the flat slots) cannot pick up
+	// a name whose preset entry was just rekeyed away.
+	cfg.Profile.ActivePreset = rewrite(cfg.Profile.ActivePreset)
+	cfg.Indexing.EmbeddingPreset = rewrite(cfg.Indexing.EmbeddingPreset)
 
 	for name, profile := range cfg.AgentProfiles {
 		changed := false

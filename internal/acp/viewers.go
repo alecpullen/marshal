@@ -81,6 +81,45 @@ func (h *agentHost) serveViewer(ctx context.Context, conn net.Conn) error {
 		// container runs --listen, so there is no unrestricted pairing.
 		srv.Allow = func(method string) bool { return containerViewerAllowed[method] }
 	}
+
+	// A viewer that declared a masked secret prompt in initialize is a
+	// transport shell.sudo can ask for a password. Register it against each
+	// session it names, once per session, and release every registration when
+	// the connection ends: the capability is counted on the session, so the
+	// last capable viewer leaving takes it away again. Registering here rather
+	// than where the runtime starts matters, because a --viewers process
+	// serves the bridge's own connection (which starts the sessions) and many
+	// viewers from one host, so the answer is per session, not per host.
+	var (
+		capMu      sync.Mutex
+		registered = map[string]bool{}
+	)
+	srv.SetSessionObserver(func(sessionID string) {
+		if !srv.secretPromptCapable() {
+			return
+		}
+		capMu.Lock()
+		defer capMu.Unlock()
+		if registered[sessionID] {
+			return
+		}
+		rt, ok := h.manager.Get(sessionID)
+		if !ok || rt.State == nil {
+			return
+		}
+		registered[sessionID] = true
+		rt.State.AddSecretPromptTransport()
+	})
+	defer func() {
+		capMu.Lock()
+		defer capMu.Unlock()
+		for id := range registered {
+			if rt, ok := h.manager.Get(id); ok && rt.State != nil {
+				rt.State.RemoveSecretPromptTransport()
+			}
+		}
+	}()
+
 	alive := &atomic.Bool{}
 	alive.Store(true)
 	cleanup := h.registerHandlers(srv, alive, srv.Notify, true)

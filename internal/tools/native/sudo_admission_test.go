@@ -88,6 +88,9 @@ func TestFullAutoSudoDoesNotAskForPassword(t *testing.T) {
 	cfg := config.Default()
 	cfg.Agent.Auto = true
 	state := session.New(cfg, t.TempDir(), time.Now(), session.Persistence{})
+	// A capable transport, so this test exercises Full Auto specifically: the
+	// capability gate runs first and would otherwise be the error it sees.
+	state.SetSecretPromptCapable(true)
 	authorizer := policy.NewAuthorizer(policy.NewEngine(&cfg, nil), state.InteractionAuthority())
 	reg := sudoRegistry(t, state.WorkingDir, state, authorizer)
 	_, err := invokeTool(t, reg, "shell.sudo", `{"command":"id"}`)
@@ -96,6 +99,27 @@ func TestFullAutoSudoDoesNotAskForPassword(t *testing.T) {
 	}
 	if state.PendingSudoAuth() != nil || state.PendingApproval() != nil {
 		t.Fatal("Full Auto opened a prompt")
+	}
+}
+
+// TestFullAutoIsNotABypassWithoutASecretPrompt pins the removal of the Auto
+// bypass. Full Auto used to satisfy the capability gate, which let a
+// privileged command through under a mode that can never raise the password
+// prompt and could therefore only run on a warm sudo grant. The capability is
+// now the gate and Auto is refused, so the transport's own answer decides.
+func TestFullAutoIsNotABypassWithoutASecretPrompt(t *testing.T) {
+	cfg := config.Default()
+	cfg.Agent.Auto = true
+	state := session.New(cfg, t.TempDir(), time.Now(), session.Persistence{})
+	state.SetSystemAccess(true) // SecretPromptCapable stays false.
+	authorizer := policy.NewAuthorizer(policy.NewEngine(&cfg, nil), state.InteractionAuthority())
+	reg := sudoRegistry(t, state.WorkingDir, state, authorizer)
+	_, err := invokeTool(t, reg, "shell.sudo", `{"command":"id"}`)
+	if err == nil || !strings.Contains(err.Error(), "cannot prompt") {
+		t.Fatalf("sudo in Full Auto without a secret prompt = %v, want the capability refusal", err)
+	}
+	if state.PendingSudoAuth() != nil {
+		t.Fatal("a refused call must not raise a prompt")
 	}
 }
 

@@ -107,6 +107,36 @@ func TestSecretPromptCapableDefaultsFalse(t *testing.T) {
 	}
 }
 
+// TestSecretPromptTransportCountIsReleased pins the ACP path's half of the
+// capability. A session served over ACP is made able to run shell.sudo by the
+// viewer that declared the capability and named the session, not by the
+// in-process flag, so the count must hold while any capable viewer is attached
+// and must fall back to false once the last one leaves. An extra release must
+// not underflow into "capable".
+func TestSecretPromptTransportCountIsReleased(t *testing.T) {
+	s := newTestState()
+	if s.SecretPromptCapable() {
+		t.Fatal("a fresh session must not be capable")
+	}
+	s.AddSecretPromptTransport()
+	if !s.SecretPromptCapable() {
+		t.Fatal("one attached capable transport must make the session capable")
+	}
+	s.AddSecretPromptTransport()
+	s.RemoveSecretPromptTransport()
+	if !s.SecretPromptCapable() {
+		t.Fatal("the session must stay capable while one transport is still attached")
+	}
+	s.RemoveSecretPromptTransport()
+	if s.SecretPromptCapable() {
+		t.Fatal("the last transport leaving must take the capability with it")
+	}
+	s.RemoveSecretPromptTransport()
+	if s.SecretPromptCapable() {
+		t.Fatal("an extra release must not underflow into capable")
+	}
+}
+
 func TestTryLockSudoIsSingleFlight(t *testing.T) {
 	s := newTestState()
 	if !s.TryLockSudo() {

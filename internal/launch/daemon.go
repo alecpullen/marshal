@@ -897,6 +897,10 @@ func dialDaemon(ctx context.Context, opts *options, step daemonStep) (*daemonCon
 	host, err := rpc.Dial(handshakeCtx, stream, rpc.DialOptions{
 		SharedFilesystem: opts.onThisMachine(),
 		Handlers:         rpc.Handlers{Notify: conn.note},
+		// This process is the TUI attaching to a daemon session, so it can
+		// raise the masked sudo dialog. The capability rides the connection:
+		// the daemon stamps it onto the sessions this attachment starts.
+		SecretPrompt: true,
 	})
 	if err != nil {
 		_ = stream.Close()

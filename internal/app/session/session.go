@@ -292,6 +292,12 @@ type State struct {
 	// has no secret channel, so shell.sudo refuses rather than blocking on a
 	// prompt no transport can answer. Set true only by the TUI wiring.
 	secretPromptCapable bool
+	// secretPromptTransports counts the attached transports that declared they
+	// can raise a masked secret prompt (a TUI viewer attached over ACP, which
+	// says so in initialize). A count rather than a flag, because one session
+	// can have several viewers and the capability must drop when the last
+	// capable one leaves. Guarded by mu.
+	secretPromptTransports int
 	// sudoUnlock is the opt-in sudo timestamp-grace mode (omit -k). Runtime
 	// only, never a config default; sticky until toggled off.
 	sudoUnlock bool
@@ -1654,20 +1660,43 @@ func (s *State) CancelAccess(requestID string, status AccessStatus, message stri
 	return true
 }
 
-// SecretPromptCapable reports whether the attached transport can raise a
-// masked secret prompt. False by default.
+// SecretPromptCapable reports whether a transport attached to this session can
+// raise a masked secret prompt. False by default.
 func (s *State) SecretPromptCapable() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.secretPromptCapable
+	return s.secretPromptCapable || s.secretPromptTransports > 0
 }
 
 // SetSecretPromptCapable records whether the transport can raise a masked
-// secret prompt. The TUI wiring sets this true; ACP/web leave it false.
+// secret prompt. The TUI wiring sets this true for a session it serves in
+// process; ACP/web leave it false.
 func (s *State) SetSecretPromptCapable(on bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.secretPromptCapable = on
+}
+
+// AddSecretPromptTransport records that one more attached transport can raise
+// a masked secret prompt. A session served over ACP is told this by the
+// connection that declared the capability in initialize, when it names the
+// session. Counting it, rather than setting a flag, is what lets the answer
+// survive several viewers and still fall back to false when the last goes.
+func (s *State) AddSecretPromptTransport() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.secretPromptTransports++
+}
+
+// RemoveSecretPromptTransport releases one AddSecretPromptTransport. It never
+// goes below zero, so a duplicated release cannot make the session look
+// capable again by underflow.
+func (s *State) RemoveSecretPromptTransport() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.secretPromptTransports > 0 {
+		s.secretPromptTransports--
+	}
 }
 
 // SudoUnlockEnabled reports whether the session has opted into sudo's own

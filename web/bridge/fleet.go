@@ -2556,6 +2556,7 @@ func (f *Fleet) Snapshot() []AgentStatus {
 			ChangedFiles: live.changedFiles, Interrupted: a.Interrupted,
 			StepsDone: live.stepsDone,
 			TodosDone: live.todosDone, TodosTotal: live.todosTotal, TodoCurrent: live.todoCurrent,
+			Model: live.model, Provider: live.provider, Preset: live.preset,
 			Isolated: a.Isolated, Branch: a.Branch, UpdatedAt: live.updatedAt,
 			SourceKind: a.SourceKind, ReadOnly: a.ReadOnly,
 			TargetBranch: a.TargetBranch, PRUrl: a.PRUrl,

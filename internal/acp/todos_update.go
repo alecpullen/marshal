@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"marshal/internal/app/session"
 	"marshal/internal/db"
 	"marshal/internal/strutil"
 )
@@ -52,4 +53,34 @@ func todosUpdate(s todoSummary) map[string]any {
 	update := s.wire()
 	update["kind"] = "todos"
 	return update
+}
+
+// routeSummary is the route a session answers on, as a fleet row names it: the
+// preset it resolved, and the provider and model behind it.
+type routeSummary struct{ preset, provider, model string }
+
+// routeOf reads the route the session is using: the running turn's when there
+// is one, else the active route. A route that names no model is no route — the
+// session has not resolved one — and reports as empty rather than a guess.
+func routeOf(st *session.State) routeSummary {
+	info, ok := st.TurnRoute()
+	if !ok {
+		info = st.ActiveRoute()
+	}
+	if info.Model == "" {
+		return routeSummary{}
+	}
+	return routeSummary{preset: info.Preset, provider: info.Provider, model: info.Model}
+}
+
+// wire is the route as a session/update body or a telemetry section.
+func (r routeSummary) wire() map[string]any {
+	out := map[string]any{"model": r.model}
+	if r.provider != "" {
+		out["provider"] = r.provider
+	}
+	if r.preset != "" {
+		out["preset"] = r.preset
+	}
+	return out
 }

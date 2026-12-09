@@ -69,6 +69,16 @@ func classifyNotification(method string, params json.RawMessage) (fleetDelta, bo
 				Total   int    `json:"total"`
 				Current string `json:"current"`
 			} `json:"todos"`
+			// Route is a telemetry section; Model, Provider and Preset are the
+			// route update's own fields.
+			Route *struct {
+				Model    string `json:"model"`
+				Provider string `json:"provider"`
+				Preset   string `json:"preset"`
+			} `json:"route"`
+			Model    string `json:"model"`
+			Provider string `json:"provider"`
+			Preset   string `json:"preset"`
 			// Done, Total and Current are the todos update's own fields.
 			Done      int             `json:"done"`
 			Total     int             `json:"total"`
@@ -118,11 +128,22 @@ func classifyNotification(method string, params json.RawMessage) (fleetDelta, bo
 		if t := p.Update.Todos; t != nil {
 			d.setTodos(t.Done, t.Total, t.Current)
 		}
+		if r := p.Update.Route; r != nil {
+			d.Model, d.Provider, d.Preset = r.Model, r.Provider, r.Preset
+		}
 		d.ToolStats, d.Rules = p.Update.ToolStats, p.Update.Rules
 		d.usage = p.Update.Usage
 	case "todos":
 		d.Kind = contract.DeltaTodos
 		d.setTodos(p.Update.Done, p.Update.Total, p.Update.Current)
+	case "route":
+		// A route that names no model says nothing: it is dropped rather than
+		// clearing the one the row shows.
+		if p.Update.Model == "" {
+			return fleetDelta{}, false
+		}
+		d.Kind = contract.DeltaRoute
+		d.Model, d.Provider, d.Preset = p.Update.Model, p.Update.Provider, p.Update.Preset
 	case "watch":
 		if len(p.Update.Event) == 0 {
 			return fleetDelta{}, false
@@ -162,6 +183,7 @@ type agentLive struct {
 	stepsDone                int
 	todosDone, todosTotal    int
 	todoCurrent              string
+	model, provider, preset  string
 	updatedAt                time.Time
 	pending                  *observedPending
 	// access is the session's last committed interaction state, and
@@ -214,8 +236,11 @@ func (s *liveState) apply(d fleetDelta) {
 			a.stepsDone = *d.StepsDone
 		}
 		a.applyTodos(d.FleetDelta)
+		a.applyRoute(d.FleetDelta)
 	case "todos":
 		a.applyTodos(d.FleetDelta)
+	case "route":
+		a.applyRoute(d.FleetDelta)
 	case "run":
 		a.run, a.runAt = d.Run, time.Now().UTC()
 	}
@@ -232,6 +257,15 @@ func (a *agentLive) applyTodos(d contract.FleetDelta) {
 	if d.TodoCurrent != nil {
 		a.todoCurrent = *d.TodoCurrent
 	}
+}
+
+// applyRoute replaces the route when the delta names a model. The three
+// fields replace together, so a preset the new route lacks does not linger.
+func (a *agentLive) applyRoute(d contract.FleetDelta) {
+	if d.Model == "" {
+		return
+	}
+	a.model, a.provider, a.preset = d.Model, d.Provider, d.Preset
 }
 
 // applyAccess replaces the whole committed state atomically. A report from a

@@ -44,6 +44,9 @@
     },
     "sessionId": "s-1",
     "todoCurrent": "Write the failing test",
+    "model": "deepseek-v4.1-flash:1017",
+    "provider": "ollama-cloud",
+    "preset": "ollama-cloud/deepseek-v4.1-flash:1017",
     "todosDone": 3,
     "todosTotal": 7,
     "toolStats": {

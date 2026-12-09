@@ -13,7 +13,11 @@ const (
 	// DeltaTodos reports the session's todo summary: TodosDone, TodosTotal and
 	// TodoCurrent. A telemetry delta carries the same fields when the agent's
 	// telemetry did.
-	DeltaTodos          DeltaKind = "todos"
+	DeltaTodos DeltaKind = "todos"
+	// DeltaRoute reports the model route the session answers on: Model,
+	// Provider and Preset. A telemetry delta carries them when the agent's
+	// telemetry did.
+	DeltaRoute          DeltaKind = "route"
 	DeltaWatch          DeltaKind = "watch"
 	DeltaRun            DeltaKind = "run"
 	DeltaPending        DeltaKind = "pending"
@@ -44,9 +48,14 @@ type FleetDelta struct {
 	// TodosDone, TodosTotal and TodoCurrent are the agent's todo summary. A
 	// delta that carries them replaces all three: a cleared list is reported as
 	// a zero total and an empty current todo, not by leaving them out.
-	TodosDone   *int            `json:"todosDone,omitempty"`
-	TodosTotal  *int            `json:"todosTotal,omitempty"`
-	TodoCurrent *string         `json:"todoCurrent,omitempty"`
+	TodosDone   *int    `json:"todosDone,omitempty"`
+	TodosTotal  *int    `json:"todosTotal,omitempty"`
+	TodoCurrent *string `json:"todoCurrent,omitempty"`
+	// Model, Provider and Preset are the route the session answers on. A delta
+	// that carries a Model replaces all three.
+	Model       string          `json:"model,omitempty"`
+	Provider    string          `json:"provider,omitempty"`
+	Preset      string          `json:"preset,omitempty"`
 	PendingKind PendingKind     `json:"pendingKind,omitempty"`
 	Gate        *GateRecord     `json:"gate,omitempty"`
 	AgentID     string          `json:"agentId,omitempty"`

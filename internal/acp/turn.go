@@ -734,6 +734,37 @@ type turnForwarder struct {
 	todosMu   sync.Mutex
 	lastTodos todoSummary
 	todosSent bool
+
+	// lastRoute is the route last sent to the client, and routeSent whether
+	// any was; guarded by todosMu. A route is sent when it first resolves and
+	// whenever it changes — a resume can come back on another route.
+	lastRoute routeSummary
+	routeSent bool
+}
+
+// sendRoute sends the session's route as a "route" session/update when it
+// differs from the one last sent. A session that has resolved no route sends
+// nothing: an unknown model is left out, never guessed.
+func (f *turnForwarder) sendRoute() {
+	if f.rt == nil || f.rt.State == nil {
+		return
+	}
+	now := routeOf(f.rt.State)
+	if now.model == "" {
+		return
+	}
+	f.todosMu.Lock()
+	if f.routeSent && now == f.lastRoute {
+		f.todosMu.Unlock()
+		return
+	}
+	f.lastRoute, f.routeSent = now, true
+	f.todosMu.Unlock()
+	update := now.wire()
+	update["kind"] = "route"
+	if err := f.m.notify("session/update", SessionUpdateParams{SessionID: f.sessionID, Update: update}); err != nil {
+		slog.Default().Warn("acp: route notify failed", "session", f.sessionID, "err", err)
+	}
 }
 
 // sendTodos sends the session's todo summary when it differs from the one last
@@ -793,6 +824,7 @@ func (f *turnForwarder) forward(ev pubsub.Event[session.Event]) {
 	}
 	f.m.markStackDirty(f.sessionID)
 	f.sendTodos(ev)
+	f.sendRoute()
 	update, hasUpdate := eventToSessionUpdate(ev, f.proj)
 	if hasUpdate {
 		if notifyErr := f.m.notify("session/update", SessionUpdateParams{
@@ -1668,6 +1700,9 @@ func (m *TurnManager) buildTelemetry(sessionID string, state *session.State, usa
 		"sessionFooter":   buildSessionFooter(state),
 		"steps":           map[string]any{"done": state.TurnSteps()},
 		"todos":           summarizeTodos(state.Todos()).wire(),
+	}
+	if route := routeOf(state); route.model != "" {
+		out["route"] = route.wire()
 	}
 	if usage := m.newUsageRows(sessionID, usageDB, projectID); usage != nil {
 		out["usage"] = usage

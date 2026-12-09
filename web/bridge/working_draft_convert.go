@@ -40,6 +40,11 @@ var errWorkingDraftTampered = fmt.Errorf("%w: factory request does not match the
 type frozenFactoryCreator interface {
 	PrepareFrozen(FactoryCreate) (FactoryCreate, string, error)
 	CreateFrozen(FactoryCreate, FactoryCreate) (FactoryItem, error)
+	// FactoryIntakeRepo is the repository a project's intake files work into,
+	// or "" when the project states none. A conversion is the one caller that
+	// applies it, because a blank repository in a draft means "the project's
+	// intake decides"; the create route still requires a repository.
+	FactoryIntakeRepo(root string) string
 }
 
 // settingsVersionSource is the version a conversion is reviewed against: the
@@ -166,6 +171,15 @@ func (c *workingDraftConverter) Convert(ctx context.Context, id, requestID strin
 	if err != nil {
 		// Nothing is reserved, so the draft is untouched and still editing.
 		return WorkingDraft{}, nil, err
+	}
+	// A draft states a repository only when its person chose one, so a blank
+	// repository means the project's intake decides (spec §2). Applying that
+	// here, before preflight, is what lets such a draft convert without the
+	// repository displayed when it was written being frozen into it. The
+	// create route is untouched: it still requires a repository, which is the
+	// acceptance rule no default may supply (§4.8).
+	if strings.TrimSpace(serverDerived.Config.RepoID) == "" {
+		serverDerived.Config.RepoID = c.factory.FactoryIntakeRepo(draft.ProjectRoot)
 	}
 	resolved, currentSettings, err := c.factory.PrepareFrozen(serverDerived)
 	if err != nil {
@@ -374,6 +388,12 @@ func (c *workingDraftConverter) reconcileOne(ctx context.Context, record working
 // on the way in exactly as they would for a handoff typed in FactoryNew, and a
 // native draft's workspace override is dropped because a native run and a
 // workspace are mutually exclusive — the same choice FactoryNew makes.
+//
+// The repository is the one field the converter fills from the project rather
+// than from default resolution: a draft stores a repository only when its
+// person chose one, so blank means the project's intake decides (spec §2), and
+// Convert applies that before preflight. Every other blank follows the
+// project's factory defaults, which resolve the same way for a typed handoff.
 func workingDraftFactoryRequest(draft WorkingDraft, requestID string) (FactoryCreate, error) {
 	content := draft.Content
 	config := FactoryConfig{

@@ -633,6 +633,22 @@ class HandoffModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The environment [content] names: the host for a native run, the project's
+  /// own workspace when the stored path is the one this project names, and the
+  /// stored path itself when it is not.
+  ///
+  /// That last case is an older draft's workspace. This build only ever stores
+  /// the workspace it derives, so re-deriving it was enough for every draft it
+  /// wrote — but a draft that stored a different one would silently reopen on
+  /// the project's current workspace and autosave the move. A stored value is
+  /// the person's choice, which is what the plan keeps for every other field.
+  String? _storedEnvironment(WorkingDraftContent content) {
+    if (content.native && content.nativeChosen) return nativeEnvironment;
+    final workspace = content.workspaceOverride.trim();
+    if (workspace.isEmpty) return null;
+    return workspace == _projectWorkspace ? workspaceEnvironment : workspace;
+  }
+
   /// Applies [content]'s choices and answers whether anything changed, so a
   /// reopening does not notify over a draft identical to the defaults.
   bool _applyStored(WorkingDraftContent content) {
@@ -665,6 +681,25 @@ class HandoffModel extends ChangeNotifier {
       }
     }
 
+    /// Puts the acknowledgement box and the typed text where [content] says
+    /// they belong. Neither is an override, so [choose] cannot see them move,
+    /// and `changed` has to account for them itself: otherwise a restore that
+    /// moved only the box would report no change and leave the review drawing
+    /// the acknowledgement it had. Nothing reachable moves only the box today —
+    /// an empty checks override survives only while it is ticked, and the text
+    /// moves with it — but this is what keeps "restore states what the review
+    /// is" true for the next path that can.
+    void acknowledge({required bool acknowledged, required String? text}) {
+      if (_noRequiredCIAcknowledged != acknowledged) {
+        _noRequiredCIAcknowledged = acknowledged;
+        changed = true;
+      }
+      if (_checksText != text) {
+        _checksText = text;
+        changed = true;
+      }
+    }
+
     final repo = content.repoID.trim();
     choose(HandoffField.repository, repo.isEmpty ? null : repo);
     final branch = content.targetBranchOverride.trim();
@@ -675,39 +710,29 @@ class HandoffModel extends ChangeNotifier {
     choose(HandoffField.reviewer, reviewer.isEmpty ? null : reviewer);
     final rounds = int.tryParse(content.maxRoundsOverride.trim());
     choose(HandoffField.rounds, rounds);
-    // The environment the draft ran in: a native run is the host, and a
-    // workspace run names one. An unchosen native flag says nothing, exactly as
-    // it does on the wire, so it follows the project.
-    final workspace = content.workspaceOverride.trim();
-    choose(
-      HandoffField.environment,
-      content.native && content.nativeChosen
-          ? nativeEnvironment
-          : (workspace.isNotEmpty ? workspaceEnvironment : null),
-    );
+    // The environment the draft ran in: a native run is the host, a workspace
+    // run names one, and an unchosen native flag says nothing, exactly as it
+    // does on the wire, so it follows the project.
+    choose(HandoffField.environment, _storedEnvironment(content));
     switch (content.checksMode) {
       case 'none':
-        _noRequiredCIAcknowledged = true;
-        _checksText = null;
+        acknowledge(acknowledged: true, text: null);
         choose(HandoffField.checks, const <ExpectedCheck>[]);
       case 'custom':
         // Typed text is kept verbatim, so a draft saved mid-edit reopens with
         // what the person actually wrote rather than what happened to parse.
         final text = content.expectedChecksText;
         if (text.isEmpty) {
-          _noRequiredCIAcknowledged = false;
-          _checksText = null;
+          acknowledge(acknowledged: false, text: null);
           choose(HandoffField.checks, null);
         } else {
-          _checksText = text;
-          _noRequiredCIAcknowledged = false;
+          acknowledge(acknowledged: false, text: text);
           choose(HandoffField.checks, parseExpectedChecks(text).checks);
         }
       default:
         // The project's own checks are followed: the acknowledgement and any
         // typed text are put back, and the field stops being overridden.
-        _noRequiredCIAcknowledged = false;
-        _checksText = null;
+        acknowledge(acknowledged: false, text: null);
         choose(HandoffField.checks, null);
     }
     return changed;
@@ -956,14 +981,26 @@ class HandoffModel extends ChangeNotifier {
   String get _branch => (valueOf(HandoffField.branch) as String).trim();
   String get _environmentValue => valueOf(HandoffField.environment) as String;
 
-  /// The workspace the draft names: the factory's own when the project has
-  /// one, else the project's agent workspace — never a literal this build
-  /// invents — and empty while the work runs on the host.
-  String get _workspace => _environmentValue == workspaceEnvironment
-      ? (defaults.factoryWorkspace.isNotEmpty
-            ? defaults.factoryWorkspace
-            : defaults.agentWorkspace)
-      : '';
+  /// The workspace this project's handoff runs in, when it names one: the
+  /// factory's own, else the project's agent workspace — never a literal this
+  /// build invents.
+  String get _projectWorkspace {
+    final factory = defaults.factoryWorkspace.trim();
+    return factory.isNotEmpty ? factory : defaults.agentWorkspace.trim();
+  }
+
+  /// The workspace the draft names: the project's own while the environment
+  /// follows it, the path a draft stored when it is one this project no longer
+  /// names — an older Studio's, whose value survives as the person's choice
+  /// rather than being rewritten to today's project — and empty while the work
+  /// runs on the host.
+  String get _workspace {
+    final value = _environmentValue;
+    if (value == workspaceEnvironment) return _projectWorkspace;
+    if (value == nativeEnvironment) return '';
+    return value;
+  }
+
   bool get _native => _workspace.isEmpty;
   List<ExpectedCheck> get _checks =>
       (valueOf(HandoffField.checks) as List<ExpectedCheck>).toList();
@@ -980,13 +1017,26 @@ class HandoffModel extends ChangeNotifier {
   /// may still run this work on the host. A project that names neither has
   /// nothing but the host, and no menu offers a workspace it does not have.
   List<String> get environmentOptions {
+    final offered = <String>[];
     if (defaults.factoryWorkspace.trim().isNotEmpty) {
-      return const [workspaceEnvironment];
+      offered.add(workspaceEnvironment);
+    } else if (defaults.agentWorkspace.trim().isNotEmpty) {
+      offered.addAll(const [nativeEnvironment, workspaceEnvironment]);
+    } else {
+      offered.add(nativeEnvironment);
     }
-    if (defaults.agentWorkspace.trim().isNotEmpty) {
-      return const [nativeEnvironment, workspaceEnvironment];
+    // A workspace a draft stored that this project no longer names is still the
+    // review's value, so it is offered beside the project's own: the menu can
+    // mark what is in force, and choosing one of the project's replaces it.
+    // Only an explicit override can add a value, which is what keeps `valueOf`'s
+    // default — `environmentOptions.first` — from recursing through here.
+    final stored = _overrides[HandoffField.environment];
+    if (stored is String &&
+        stored != nativeEnvironment &&
+        !offered.contains(stored)) {
+      offered.add(stored);
     }
-    return const [nativeEnvironment];
+    return offered;
   }
 
   /// The environment's two values: on this host, or in a workspace.

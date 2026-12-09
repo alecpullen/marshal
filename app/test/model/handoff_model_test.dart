@@ -1397,6 +1397,84 @@ void main() {
     expect(reopened.draftContent.toJson(), content.toJson());
   });
 
+  test('a draft saved mid-edit restores to an acknowledgement', () {
+    // Text typed that parses to nothing is a real draft shape: the checks field
+    // is overridden by an empty list while the box is unticked. Restoring the
+    // bridge's acknowledged version must leave the review acknowledged, with no
+    // typed text left behind and the empty override that encodes 'none'.
+    //
+    // This is the reachable half of the acknowledgement's bookkeeping. A box
+    // that moved on its own cannot be produced through this API: an empty
+    // checks override survives only while the box is ticked, so any restore
+    // that ticks it also clears the text, which is already a visible change.
+    final model = _handoff(defaults: _approvable());
+    addTearDown(model.dispose);
+    final midEdit = WorkingDraftContent.fromJson({
+      ...model.draftContent.toJson(),
+      'checksMode': 'custom',
+      'expectedChecksText': 'hello',
+    });
+    model.restore(midEdit);
+    expect(model.valueOf(HandoffField.checks), isEmpty);
+    expect(model.noRequiredCIAcknowledged, isFalse);
+    expect(model.checksText, 'hello');
+
+    final theirs = _handoff(defaults: _approvable());
+    addTearDown(theirs.dispose);
+    theirs.setNoRequiredCIAcknowledged(true);
+    final content = theirs.draftContent;
+    expect(content.checksMode, 'none');
+
+    var notified = 0;
+    model.addListener(() => notified++);
+    model.restore(content);
+
+    expect(notified, 1);
+    expect(model.noRequiredCIAcknowledged, isTrue);
+    // The typed text is gone and the empty override stays: that pair is what
+    // encodes `checksMode: 'none'` on the wire.
+    expect(model.checksText, '');
+    expect(model.isOverridden(HandoffField.checks), isTrue);
+    expect(model.draftContent.checksMode, 'none');
+  });
+
+  test('a workspace an older draft stored survives the round trip', () {
+    // A draft written by an older Studio stored the workspace it ran in. This
+    // project names a different one now, and a stored value is the person's
+    // choice, so reopening keeps it rather than quietly moving the work to
+    // today's workspace and autosaving the move.
+    final older = _handoff(
+      defaults: const ProjectDefaults(
+        repoID: 'repo-1',
+        factoryWorkspace: 'ws-then',
+        expectedChecks: _build,
+        maxRounds: 3,
+      ),
+    );
+    addTearDown(older.dispose);
+    older.set(HandoffField.environment, HandoffModel.workspaceEnvironment);
+    final content = older.draftContent;
+    expect(content.workspaceOverride, 'ws-then');
+
+    final reopened = _handoff(
+      defaults: const ProjectDefaults(
+        repoID: 'repo-1',
+        factoryWorkspace: 'ws-now',
+        expectedChecks: _build,
+        maxRounds: 3,
+      ),
+      restoring: content,
+    );
+    addTearDown(reopened.dispose);
+
+    expect(reopened.draft.config.workspace, 'ws-then');
+    expect(reopened.draft.config.native, isFalse);
+    expect(reopened.draftContent.workspaceOverride, 'ws-then');
+    // The menu can still mark what is in force, so the value is not invisible
+    // in the one place a person would look to change it.
+    expect(reopened.environmentOptions, contains('ws-then'));
+  });
+
   group('approving a kept draft', () {
     /// A drafts model holding one editing draft whose conversion answers
     /// [conversion], so approving can be driven without a bridge.

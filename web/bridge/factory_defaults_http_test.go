@@ -643,17 +643,37 @@ func TestFactoryBootstrapAcceptanceContractStillHolds(t *testing.T) {
 	// A full set of defaults, minus workspaces: a workspace default conflicts
 	// with every native handoff (§4.7), and an offline test cannot resolve a
 	// published workspace. Everything else a project can set is set here.
-	f.putSettings(t, withDefaults, ProjectSettings{FactoryDefaults: &FactoryDefaults{
-		TargetBranch:         "main",
-		HostID:               "local",
-		ImplementerRouting:   factoryDefaultsRouting(),
-		ReviewerRouting:      factoryDefaultsRouting(),
-		ReviewerInstructions: "be terse",
-		ExpectedChecks:       []FactoryCheckKey{{Kind: "check_run", Name: "build", AppID: 7}},
-		MaxRounds:            9,
-		CIPollSeconds:        30,
-		CIWaitSeconds:        900,
-	}})
+	//
+	// The intake repository is set too, on purpose. It is a value a project
+	// *does* state, so it is the one that would quietly satisfy the repository
+	// rule below if resolution ever filled a blank repository for a caller. A
+	// project whose intake is unset could not tell a required repository from
+	// an inherited one. It is a repository of its own, so an accepted blank
+	// could only have come from the intake.
+	if err := f.fleet.ws.PutRepo(Repo{
+		ID:      "repo-intake",
+		URL:     "https://example.invalid/intake.git",
+		Branch:  "main",
+		OwnerID: DefaultOwnerID,
+		Forge:   "github",
+		CredRef: "test-pat",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.putSettings(t, withDefaults, ProjectSettings{
+		Intake: ProjectIntake{RepoID: "repo-intake"},
+		FactoryDefaults: &FactoryDefaults{
+			TargetBranch:         "main",
+			HostID:               "local",
+			ImplementerRouting:   factoryDefaultsRouting(),
+			ReviewerRouting:      factoryDefaultsRouting(),
+			ReviewerInstructions: "be terse",
+			ExpectedChecks:       []FactoryCheckKey{{Kind: "check_run", Name: "build", AppID: 7}},
+			MaxRounds:            9,
+			CIPollSeconds:        30,
+			CIWaitSeconds:        900,
+		},
+	})
 
 	projects := []struct {
 		name string

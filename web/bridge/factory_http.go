@@ -224,6 +224,23 @@ func (a *factoryAPI) FactorySettingsVersion(root string) (string, error) {
 	return a.factorySettingsVersion(ctx, root)
 }
 
+// FactoryIntakeRepo is the repository a project's intake files work into, or
+// "" when the project states none.
+//
+// It is read by working-draft conversion and by nothing else. A draft stores a
+// repository only when its person chose one, so a blank repository in a draft
+// means "the project's intake decides" (working-drafts spec §2). The create
+// route keeps its own rule — a handoff states its repository, and no default
+// supplies it (§4.8) — so this is a reading a caller may *choose* to apply,
+// never a fill inside default resolution, where it would silently widen the
+// acceptance contract of every route that resolves a handoff.
+func (a *factoryAPI) FactoryIntakeRepo(root string) string {
+	if a == nil || a.fleet == nil || a.fleet.ws == nil {
+		return ""
+	}
+	return strings.TrimSpace(a.fleet.ws.ProjectSettingsFor(root).Intake.RepoID)
+}
+
 // factorySettingsVersionOf composes the version from an already-read runtime
 // report, so an approval that needs the report for resolution as well reads
 // the control session once.

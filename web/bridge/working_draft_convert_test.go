@@ -82,6 +82,9 @@ type fakeFrozenFactory struct {
 
 	prepareErr error
 	createErr  error
+	// intakeRepo is what a project's intake files into: the repository a draft
+	// that names none converts into.
+	intakeRepo string
 	// journalBeforeError journals the item before reporting createErr: the
 	// factory accepted the request and the caller never learned the answer.
 	journalBeforeError bool
@@ -168,6 +171,20 @@ func (f *fakeFrozenFactory) failPrepare(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.prepareErr = err
+}
+
+// FactoryIntakeRepo answers what the project's intake files into, so a draft
+// that names no repository converts into it.
+func (f *fakeFrozenFactory) FactoryIntakeRepo(string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.intakeRepo
+}
+
+func (f *fakeFrozenFactory) setIntakeRepo(repo string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.intakeRepo = repo
 }
 
 func (f *fakeFrozenFactory) setDefaults(d FactoryDefaults) {
@@ -472,6 +489,74 @@ func TestWorkingDraftConvertCreatesUnapprovedFactoryDraft(t *testing.T) {
 	}
 	if strings.Contains(string(raw), wantRequestID) {
 		t.Fatalf("the frozen factory request is exposed on the draft: %s", raw)
+	}
+}
+
+// TestWorkingDraftConvertsIntoTheProjectsIntakeRepository: a draft stores a
+// repository only when its person chose one, so a draft that names none
+// converts into the repository the project's intake files into (working-drafts
+// spec §2). Freezing the repository that happened to be displayed when the
+// draft was written would send the work somewhere nobody chose.
+func TestWorkingDraftConvertsIntoTheProjectsIntakeRepository(t *testing.T) {
+	f := newConvertFixture(t)
+	f.factory.setIntakeRepo("repo-intake")
+	content := convertTestContent()
+	content.RepoID = ""
+	draft := f.createDraft(content)
+
+	converted, item, err := f.converter.Convert(context.Background(), draft.ID, "convert-intake", draft.Version, FactoryCreate{}, "")
+	if err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+	if item == nil {
+		t.Fatal("convert created no factory item")
+	}
+	if converted.State != workingDraftConverted {
+		t.Fatalf("draft after conversion: %+v", converted)
+	}
+	if item.RepoID != "repo-intake" {
+		t.Fatalf("item repository = %q, want the project's intake", item.RepoID)
+	}
+	// The frozen request carries it too, so a retry or a reconciliation replays
+	// the repository the conversion actually chose.
+	if item.Draft.Config.RepoID != "repo-intake" {
+		t.Fatalf("frozen repository = %q, want the project's intake", item.Draft.Config.RepoID)
+	}
+}
+
+// TestWorkingDraftRefusesABlankRepositoryTheProjectDoesNotFill: the intake is
+// what fills a blank repository, and nothing else fills it. A project that
+// names none leaves the draft refused exactly as a typed handoff naming no
+// repository is refused, rather than creating work in a repository nobody
+// chose. The create route's rule is the same one (§4.8): a repository is
+// stated, never defaulted.
+func TestWorkingDraftRefusesABlankRepositoryTheProjectDoesNotFill(t *testing.T) {
+	f := newConvertFixture(t)
+	content := convertTestContent()
+	content.RepoID = ""
+	draft := f.createDraft(content)
+
+	_, item, err := f.converter.Convert(context.Background(), draft.ID, "convert-norepo", draft.Version, FactoryCreate{}, "")
+	if err == nil {
+		t.Fatal("a draft naming no repository converted on a project with no intake")
+	}
+	if item != nil {
+		t.Fatalf("refused conversion answered an item: %+v", item)
+	}
+	if !errors.Is(err, errFactoryInput) {
+		t.Fatalf("error = %v, want the factory's own input refusal", err)
+	}
+	if n := f.factory.itemCount(); n != 0 {
+		t.Fatalf("factory journal holds %d items", n)
+	}
+	// Refused before the reservation, so the draft is untouched and still
+	// editable: nothing has to be reconciled later.
+	after, err := f.store.Get(draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.State != workingDraftEditing || after.Version != draft.Version {
+		t.Fatalf("draft after a refused conversion: %+v", after)
 	}
 }
 

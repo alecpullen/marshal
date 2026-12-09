@@ -188,7 +188,7 @@ func (c *workingDraftConverter) Convert(ctx context.Context, id, requestID strin
 	if settingsVersion != "" && settingsVersion != currentSettings {
 		return WorkingDraft{}, nil, fmt.Errorf("%w: project settings changed; review required", ErrWorkingDraftConflict)
 	}
-	if err := workingDraftCheckCallerRequest(request, resolved, serverDerived); err != nil {
+	if err := workingDraftCheckCallerRequest(request, serverDerived.Config.RepoID, resolved, serverDerived); err != nil {
 		return WorkingDraft{}, nil, err
 	}
 
@@ -549,13 +549,24 @@ func workingDraftLimit(text string) int {
 // compared after normalization so that stating an inherited default explicitly
 // is not a mismatch. Both accepted references are the server's own, and the
 // request ID is never taken from the caller.
-func workingDraftCheckCallerRequest(request, resolved, serverDerived FactoryCreate) error {
+//
+// repoID is the repository the draft's request resolves to. A claim that names
+// none inherits it, because a blank repository in a draft is not a choice
+// either — it means "the project's intake decides" (spec §2) — so a caller
+// repeating a draft whose repository is blank is agreeing with it, not claiming
+// a different handoff. A claim that still cannot be normalized names no
+// repository at all, and is refused as the input it is: the mismatch message
+// would hide the field the caller has to fill in.
+func workingDraftCheckCallerRequest(request FactoryCreate, repoID string, resolved, serverDerived FactoryCreate) error {
 	if reflect.DeepEqual(request, FactoryCreate{}) {
 		return nil
 	}
+	if strings.TrimSpace(request.Config.RepoID) == "" {
+		request.Config.RepoID = repoID
+	}
 	claimed, err := workingDraftRequestBytes(request)
 	if err != nil {
-		return errWorkingDraftTampered
+		return fmt.Errorf("%w: factory request: %v", errFactoryInput, err)
 	}
 	for _, candidate := range []FactoryCreate{resolved, serverDerived} {
 		want, err := workingDraftRequestBytes(candidate)

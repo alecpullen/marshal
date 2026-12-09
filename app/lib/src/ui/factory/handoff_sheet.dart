@@ -101,12 +101,22 @@ class _ApproveAction extends StatelessWidget {
   );
 
   Widget _build(BuildContext context) {
-    // An unknown outcome is finished by asking the bridge again, not by
+    // An unknown outcome is settled by asking the bridge again, not by
     // creating: the primary would send the same request under a second label,
-    // and two controls for one replay invite a double press of what the model
-    // treats as a deliberate retry. "Check again" is that one action.
+    // and two live controls for one replay invite a double press of what the
+    // model treats as a deliberate retry. So the primary keeps its place and
+    // is disabled, with the model's own words as the reason: a sheet whose
+    // primary vanished would read as "there is nothing left to do", and the
+    // review's own failure line already says where the conversion stands.
+    // "Check again" is the one control that replays.
     if (model.conversionOutcome == DraftConversion.uncertain) {
-      return const SizedBox.shrink();
+      return Tip(
+        message:
+            model.failure ??
+            'The bridge has not said whether this became a work item. '
+                'Check again settles it.',
+        child: Btn.primary('Create the factory draft', onTap: null),
+      );
     }
     final blocker = model.blockers.isEmpty ? null : model.blockers.first;
     final approve = Btn.primary(

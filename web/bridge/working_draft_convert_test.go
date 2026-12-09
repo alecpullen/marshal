@@ -560,6 +560,73 @@ func TestWorkingDraftRefusesABlankRepositoryTheProjectDoesNotFill(t *testing.T) 
 	}
 }
 
+// TestWorkingDraftAcceptsACallerClaimThatNamesNoRepository: a draft stores a
+// repository only when its person chose one, so a caller repeating such a draft
+// is agreeing with it, not claiming a different handoff. A claim that names no
+// repository therefore inherits the one the conversion will actually use — the
+// project's intake — instead of being refused for a field it deliberately left
+// open. The claim decides nothing about what is created: the server's own
+// request is still what the factory sees.
+func TestWorkingDraftAcceptsACallerClaimThatNamesNoRepository(t *testing.T) {
+	f := newConvertFixture(t)
+	f.factory.setIntakeRepo("repo-intake")
+	content := convertTestContent()
+	content.RepoID = ""
+	draft := f.createDraft(content)
+
+	claim, err := workingDraftFactoryRequest(draft, "claim-1")
+	if err != nil {
+		t.Fatalf("derived request: %v", err)
+	}
+	if claim.Config.RepoID != "" {
+		t.Fatalf("fixture claim names a repository: %q", claim.Config.RepoID)
+	}
+
+	_, item, err := f.converter.Convert(context.Background(), draft.ID, "convert-claim", draft.Version, claim, "")
+	if err != nil {
+		t.Fatalf("a claim repeating the draft's blank repository was refused: %v", err)
+	}
+	if item == nil || item.RepoID != "repo-intake" {
+		t.Fatalf("item = %+v, want one in the project's intake", item)
+	}
+}
+
+// TestWorkingDraftNamesTheInputACallerClaimOmits: a claim that is not a
+// well-formed factory request is bad input, and says which field it is missing.
+// It is not a different handoff, so the mismatch message — which would send a
+// caller looking for a value it never stated — is the wrong answer.
+func TestWorkingDraftNamesTheInputACallerClaimOmits(t *testing.T) {
+	f := newConvertFixture(t)
+	draft := f.createDraft(convertTestContent())
+
+	claim, err := workingDraftFactoryRequest(draft, "claim-2")
+	if err != nil {
+		t.Fatalf("derived request: %v", err)
+	}
+	claim.Plan = ""
+
+	_, item, err := f.converter.Convert(context.Background(), draft.ID, "convert-blank", draft.Version, claim, "")
+	if err == nil {
+		t.Fatal("a claim with no plan was accepted")
+	}
+	if !errors.Is(err, errFactoryInput) {
+		t.Fatalf("error = %v, want the factory's input refusal", err)
+	}
+	if errors.Is(err, errWorkingDraftTampered) {
+		t.Fatalf("error = %v, want input rather than a mismatch", err)
+	}
+	if item != nil {
+		t.Fatalf("a refused claim answered an item: %+v", item)
+	}
+	after, err := f.store.Get(draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.State != workingDraftEditing || after.Version != draft.Version {
+		t.Fatalf("a refused claim changed the draft: %+v", after)
+	}
+}
+
 func TestWorkingDraftConvertConcurrentOneItem(t *testing.T) {
 	f := newConvertFixture(t)
 	draft := f.createDraft(convertTestContent())

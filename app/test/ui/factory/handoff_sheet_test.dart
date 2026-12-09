@@ -984,10 +984,13 @@ void main() {
       expect(popped, isEmpty);
       expect(find.textContaining('has not said whether'), findsOneWidget);
       expect(find.text('Check again'), findsOneWidget);
-      // One action replays the conversion: the primary would send the same
-      // request under a second label, and two controls for one replay invite a
-      // double press of what the model treats as a deliberate retry.
-      expect(find.text('Create the factory draft'), findsNothing);
+      // One enabled action replays the conversion: a second live control would
+      // send the same request under a second label, and two of them invite a
+      // double press of what the model treats as a deliberate retry. The
+      // primary keeps its place — a sheet whose primary vanished reads as
+      // "nothing left to do" — and is disabled instead.
+      expect(find.text('Create the factory draft'), findsOneWidget);
+      expect(tester.widget<Btn>(_action).onTap, isNull);
 
       await tester.tap(find.text('Check again'));
       await tester.pumpAndSettle();

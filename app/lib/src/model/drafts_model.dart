@@ -200,6 +200,14 @@ class DraftsModel extends ChangeNotifier {
   /// bridge is already taking instead of reading a state it has not answered.
   Future<void>? _inFlight;
 
+  /// Bumped every time content is queued, and recorded when a write starts.
+  /// A save that waited for a write asks whether anything was queued after it,
+  /// which is not the same question as "is the text still unsaved": a write
+  /// that *failed* leaves the text unsaved too, and sending it again would
+  /// repeat a request the bridge has already refused.
+  int _queuedGen = 0;
+  int _writingGen = 0;
+
   /// Where the last conversion attempt stands, and the item it named.
   DraftConversion _conversion = DraftConversion.none;
   String? _itemID;
@@ -416,6 +424,7 @@ class DraftsModel extends ChangeNotifier {
   void scheduleSave(WorkingDraftContent content) {
     _pending = content;
     _unsaved = true;
+    _queuedGen++;
     _timer?.cancel();
     if (!editable) return;
     _timer = Timer(autosave, () => unawaited(saveNow()));
@@ -436,10 +445,17 @@ class DraftsModel extends ChangeNotifier {
     _timer?.cancel();
     final inFlight = _inFlight;
     if (inFlight != null) {
+      final stored = _writingGen;
       await inFlight;
+      // A write that failed is not retried here. The same content would go to
+      // the bridge with the same stale version and be refused again, and the
+      // conflict read it raises would run twice — once for the write that
+      // failed and once for this. It is written when something resolves it:
+      // the conflict bar's choice, or the next edit.
+      if (_writeFailed) return;
       // The write that just landed took what was queued for it. Only text
-      // typed while it was in flight still needs writing.
-      if (!_unsaved) return;
+      // queued after it still needs writing.
+      if (_queuedGen == stored) return;
     }
     final content = _pending;
     // A draft the bridge no longer holds as `editing` — one it is converting,
@@ -687,6 +703,9 @@ class DraftsModel extends ChangeNotifier {
     int? expectedVersion,
     bool create = false,
   }) async {
+    // The generation this write stores, so a save that waited for it can tell
+    // text queued afterwards from text it already tried to store.
+    _writingGen = _queuedGen;
     final write = _writeContent(
       content,
       expectedVersion: expectedVersion,

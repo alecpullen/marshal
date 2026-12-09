@@ -309,6 +309,35 @@ void main() {
       expect(model.persistence, DraftPersistence.saved);
     });
 
+    test('a failing save is not retried by the close', () async {
+      final routes = _Routes()
+        ..hold = Completer<void>()
+        ..saveFailure = BridgeFailure(500, 'the bridge broke');
+      final model = routes.model(autosave: const Duration(seconds: 30));
+      addTearDown(model.dispose);
+      model.adopt(_draft('d-1', version: 3));
+      model.scheduleSave(_content('Typed'));
+
+      final write = model.saveNow();
+      await Future<void>.delayed(Duration.zero);
+      // The sheet closes while that write is still unanswered, so the close
+      // waits for it — and must then stop. Sending the same text again would
+      // meet the same stale version and repeat the refusal, and the conflict
+      // read it raises would run twice for one edit.
+      final close = model.saveNow();
+      await Future<void>.delayed(Duration.zero);
+      routes.hold!.complete();
+      await write;
+      await close;
+
+      expect(
+        routes.saves,
+        hasLength(1),
+        reason: 'the refused text is written when something resolves it',
+      );
+      expect(model.persistence, DraftPersistence.failed);
+    });
+
     test('edits typed during a write stay unsaved', () async {
       final routes = _Routes()..hold = Completer<void>();
       final model = routes.model(autosave: const Duration(seconds: 30));

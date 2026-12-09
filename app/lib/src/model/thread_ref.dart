@@ -26,6 +26,7 @@ class ThreadRef {
     required this.headline,
     required this.lastActive,
     this.stepsDone,
+    this.agent,
     this.planning = false,
     this.closed = false,
     this.messageCount,
@@ -37,10 +38,10 @@ class ThreadRef {
   /// The agent's id, which is the id its asks and its deltas carry.
   final String id;
 
-  /// Whether this thread is a planning thread: a planner the bridge runs,
-  /// which becomes a work item's thread when it is handed off (F6 decision 8).
-  /// It is a flag rather than a fourth kind because a planning thread is an
-  /// agent's session, drawn with the agent's own kind.
+  /// Whether this thread is a planning thread: an agent the bridge spawned
+  /// with `plan`, which plans and changes nothing until the person says so
+  /// (external agents plan 5). It is a flag rather than a fourth kind because a
+  /// planning thread is an agent's session, drawn with the agent's own kind.
   final bool planning;
 
   /// A closed session: stored, with no runtime on its daemon.
@@ -73,6 +74,13 @@ class ThreadRef {
   /// When it was last active: the agent's own last update.
   final DateTime lastActive;
 
+  /// The external agent this thread runs on, as the host names it ("Claude
+  /// Agent"), or null for Marshal's own (docs/external-agents/design.md).
+  ///
+  /// The thread's header names it after the kind word; a row has no room for
+  /// it and its tooltip is the title (design-system.md §5).
+  final String? agent;
+
   @override
   bool operator ==(Object other) =>
       other is ThreadRef &&
@@ -87,6 +95,7 @@ class ThreadRef {
       other.status == status &&
       other.headline == headline &&
       other.stepsDone == stepsDone &&
+      other.agent == agent &&
       other.lastActive == lastActive;
 
   @override
@@ -102,6 +111,7 @@ class ThreadRef {
     status,
     headline,
     stepsDone,
+    agent,
     lastActive,
   );
 
@@ -157,6 +167,8 @@ ThreadRef threadFor(String host, AgentStatus agent) {
     status: statusOfAgent(agent),
     headline: headlineFor(agent),
     stepsDone: agent.stepsDone,
+    agent: agent.externalAgent,
+    planning: agent.planning ?? false,
     lastActive: lastActiveOf(agent),
   );
 }
@@ -200,6 +212,7 @@ ThreadRef threadOfSession(String host, String root, SessionRow row) =>
       kind: ThreadKind.session,
       status: statusOfSession(row),
       headline: row.viewers > 0 ? 'A terminal is attached' : '',
+      agent: row.externalAgent,
       lastActive: DateTime.fromMillisecondsSinceEpoch(
         row.updatedAt ?? 0,
         isUtc: true,

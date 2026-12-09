@@ -211,6 +211,19 @@ included.
 - The browser reaches other hosts through D10's forward. Hosts are still
   merged only in the client (P7).
 
+**D9a. One coordinated task may name projects on several daemons; the
+coordination itself stays on one.** The home daemon holds the task, its
+assignments and the result it reports back, and reconciles them from durable
+state with a worker of its own — no browser has to be open for a lost reply, a
+restarted home or a tunnel that returns to settle. Each destination daemon owns
+its projects' policy, runtime, checkout and approvals, and answers through a
+narrow socket-only interface (`/api/coordinator/peers/…`) that a browser's host
+forward refuses and a containerized agent's viewer cannot call. The home reports
+a delegated project as a source whose decisions stay with its owner, carrying the
+last evidence it holds and that evidence's age, so a disconnected host can never
+contribute a current all-clear. A destination that does not advertise the
+interface is one unavailable target; its eligible siblings still dispatch.
+
 ### The web Studio
 
 **D10. The web listener is opt-in and sits behind the operator's proxy.**

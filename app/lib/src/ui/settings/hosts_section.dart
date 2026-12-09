@@ -4,6 +4,7 @@ import '../../model/fleet_store.dart'
 import '../../model/hosts_model.dart';
 import '../kit/kit.dart';
 import '../sections/section_page.dart';
+import 'preview_capability.dart';
 
 /// Settings' Hosts section (F7 decision 7): every host discovery found, with
 /// its kind, what this app can reach of it and when it was last heard from.
@@ -41,6 +42,10 @@ class HostsSection extends StatelessWidget {
         onTap: onTap,
       ),
       footer: [
+        // Previews are the daemon's, not one host's: what a link it issues
+        // would open on this device, and what sets one up when nothing would
+        // (plan 2, task 2).
+        PreviewCapabilityRow(capability: model.preview),
         Rows([
           if (model.canAdd)
             RowItem(
@@ -117,6 +122,7 @@ class HostForm extends StatefulWidget {
 class _HostFormState extends State<HostForm> {
   final _name = TextEditingController();
   final _destination = TextEditingController();
+  final _marshal = TextEditingController();
   String? _failure;
   bool _adding = false;
 
@@ -130,11 +136,15 @@ class _HostFormState extends State<HostForm> {
   void dispose() {
     _name.dispose();
     _destination.dispose();
+    _marshal.dispose();
     super.dispose();
   }
 
-  HostDraft get _draft =>
-      HostDraft(name: _name.text, destination: _destination.text);
+  HostDraft get _draft => HostDraft(
+    name: _name.text,
+    destination: _destination.text,
+    marshal: _marshal.text,
+  );
 
   void _changed(String _) {
     widget.model.draftChanged(_draft);
@@ -178,6 +188,19 @@ class _HostFormState extends State<HostForm> {
           label: 'SSH destination',
           hint: 'you@machine, or a Host from ~/.ssh/config',
           controller: _destination,
+          enabled: !_adding,
+          onChanged: _changed,
+          onSubmitted: (_) => _add(),
+        ),
+        const SizedBox(height: Space.s16),
+        // Optional, and left empty for the host's own PATH. It is where
+        // marshal lives on the other machine when that account cannot find
+        // it, which is one of the failures the row beside the host names
+        // (plan 2, task 2).
+        Field(
+          label: 'Remote marshal path (optional)',
+          hint: '/path/to/marshal, or empty for the host\'s PATH',
+          controller: _marshal,
           enabled: !_adding,
           onChanged: _changed,
           onSubmitted: (_) => _add(),
@@ -235,13 +258,28 @@ class _HostDetailState extends State<HostDetail> {
     final destination = host.destination;
     final tunnel = host.tunnel;
     final removeFailure = _removeFailure;
+    final enrolled = widget.model.enrolledAtFor(host.name);
+    final problem = widget.model.problemFor(host.name);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _Fact('Kind', HostsSection._kind(host)),
         if (destination != null) _Fact('SSH', destination),
+        // Enrollment is a fact about this machine's fleet file, and the tunnel
+        // is a fact about the transport: a profile can be added while nothing
+        // answers on it, and a tunnel can be live for a profile written long
+        // ago. They are asked and answered separately (plan 2, task 2).
+        if (widget.model.reported && enrolled != null)
+          _Fact(
+            'Enrolled',
+            'In this daemon\'s fleet file since '
+                '${relativeAge(enrolled, widget.now)} ago · '
+                '${_stamp(enrolled)}',
+          ),
         if (tunnel != null) _Fact('Tunnel', _tunnelWords(tunnel)),
-        if (tunnel != null && tunnel.lastError.isNotEmpty)
+        if (problem != null)
+          _FactWidget('Why not', HostProblemLines(problem: problem))
+        else if (tunnel != null && tunnel.lastError.isNotEmpty)
           _Fact('Last error', tunnel.lastError),
         _Fact('Reach', host.reachWords(widget.now)),
         _Fact(
@@ -358,6 +396,31 @@ class _Fact extends StatelessWidget {
           Text(term, style: e.small.tint(e.muted)),
           const SizedBox(height: Space.s2),
           Text(meaning, style: e.body),
+        ],
+      ),
+    );
+  }
+}
+
+/// One named fact of a host whose meaning is drawn rather than written as a
+/// line: a problem, with its reason, its remedy and the tunnel's own words.
+class _FactWidget extends StatelessWidget {
+  const _FactWidget(this.term, this.child);
+
+  final String term;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: Space.s12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(term, style: e.small.tint(e.muted)),
+          const SizedBox(height: Space.s2),
+          child,
         ],
       ),
     );

@@ -7,25 +7,60 @@ import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
 import 'draft_conflict.dart';
 
+/// What a review answered when its sheet closed.
+sealed class HandoffAnswer {
+  const HandoffAnswer();
+}
+
+/// Approving created this item.
+final class HandoffCreated extends HandoffAnswer {
+  const HandoffCreated(this.id);
+
+  final String id;
+}
+
+/// The person chose to hand the same plan off without files, because the
+/// bridge refused the ones it carried: its target branch had moved past the
+/// commit they were changed against (`contract.PlanBaseMoved`). The sheet that
+/// opened the review is the one that can freeze the plan again with none.
+final class HandoffWithoutFiles extends HandoffAnswer {
+  const HandoffWithoutFiles();
+}
+
 /// Shows the handoff review (F6 decision 8) and returns the item it created,
 /// if approving created one.
 ///
 /// One sheet, fields in the order the plan states them, each marked as
 /// inherited from the project or overridden here, and one primary action that
 /// is disabled — with a tooltip saying why — while a blocker stands.
-Future<String?> showHandoffSheet(BuildContext context, HandoffModel model) =>
-    Sheet.show<String>(context, handoffSheet(context, model));
+Future<String?> showHandoffSheet(
+  BuildContext context,
+  HandoffModel model,
+) async {
+  final answer = await Sheet.show<HandoffAnswer>(context, handoffSheet(model));
+  return answer is HandoffCreated ? answer.id : null;
+}
 
 /// The handoff review as the kit's `Sheet`, ready for `Sheet.show`.
-Sheet handoffSheet(BuildContext context, HandoffModel model) => Sheet(
-  title: 'Hand to the factory',
-  actions: [
-    _ApproveAction(model: model),
-    _CheckAgainAction(model: model),
-    _CloseAction(model: model),
-  ],
-  child: HandoffForm(model: model),
-);
+///
+/// [plansOffWithoutFiles] offers the way out of a refusal this sheet cannot
+/// resolve by itself: a capture whose files the target branch has moved past
+/// can still be handed off as documents alone, which is the sheet that owns
+/// the plan's to do. The plan handoff sheet asks for it; a review that no plan
+/// backs — the new-work dialog's, a working draft's — leaves it off.
+Sheet handoffSheet(HandoffModel model, {bool plansOffWithoutFiles = false}) =>
+    Sheet(
+      title: 'Hand to the factory',
+      actions: [
+        _ApproveAction(model: model),
+        _CheckAgainAction(model: model),
+        _CloseAction(model: model),
+      ],
+      child: HandoffForm(
+        model: model,
+        plansOffWithoutFiles: plansOffWithoutFiles,
+      ),
+    );
 
 /// Approves the review and closes it once there is something to open.
 ///
@@ -39,7 +74,7 @@ Future<void> _approveAndClose(BuildContext context, HandoffModel model) async {
   final opened = item?.id ?? model.convertedItemID;
   if (opened == null) return;
   await model.flush();
-  if (context.mounted) Navigator.of(context).maybePop(opened);
+  if (context.mounted) Navigator.of(context).maybePop(HandoffCreated(opened));
 }
 
 /// The sheet's one primary action: creating the factory draft, disabled while
@@ -117,9 +152,17 @@ class _CloseAction extends StatelessWidget {
 /// The sheet's body: every field in order, the blockers, the consequence, and
 /// the failure the bridge last gave.
 class HandoffForm extends StatefulWidget {
-  const HandoffForm({super.key, required this.model});
+  const HandoffForm({
+    super.key,
+    required this.model,
+    this.plansOffWithoutFiles = false,
+  });
 
   final HandoffModel model;
+
+  /// Offers the way out of a handoff its files were refused for: the same plan
+  /// frozen again with none, which the sheet that owns the plan does.
+  final bool plansOffWithoutFiles;
 
   @override
   State<HandoffForm> createState() => _HandoffFormState();
@@ -240,6 +283,23 @@ class _HandoffFormState extends State<HandoffForm> {
         if (model.failure != null) ...[
           const SizedBox(height: Space.s8),
           Text(model.failure!, style: e.small.tint(e.err)),
+          if (widget.plansOffWithoutFiles && _baseMoved(model)) ...[
+            const SizedBox(height: Space.s8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Builder(
+                builder: (context) => Btn(
+                  // The bridge's own refusal names this way out, and the sheet
+                  // that owns the plan is the one that can take it: the same
+                  // text, frozen again with no files.
+                  'Hand off without files',
+                  onTap: () =>
+                      Navigator.of(context)
+                          .maybePop(const HandoffWithoutFiles()),
+                ),
+              ),
+            ),
+          ],
         ],
         if (model.keepsDraft && model.drafts?.draft != null) ...[
           const SizedBox(height: Space.s12),
@@ -248,6 +308,17 @@ class _HandoffFormState extends State<HandoffForm> {
       ],
     );
   }
+
+  /// Whether this review's refusal is the bridge refusing its files because
+  /// the target branch has moved past the commit they were changed against
+  /// (`contract.PlanBaseMoved`), which it sends with those words.
+  ///
+  /// The model keeps the bridge's sentence rather than the code beside it, so
+  /// the sentence is what is read here. It is pinned by the bridge's own test
+  /// (`TestAFilesHandoffOnAMovedBranchIsRefused`), and it names this way out.
+  static bool _baseMoved(HandoffModel model) =>
+      model.editSnapshot != null &&
+      (model.failure ?? '').contains('hand off the plan without files');
 
   /// What the capture froze, or the plan an unbound review will send: the
   /// evidence the person is reviewing, taken from the capture alone (the sheet

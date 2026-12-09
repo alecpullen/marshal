@@ -152,13 +152,98 @@ class BridgeClient {
     body: config,
   );
 
-  /// POST /api/notifications/test: queues a test for every webhook and answers
-  /// how many it was queued for.
-  Future<NotifyTestResult> testNotifications() => _objectOf(
+  /// POST /api/notifications/test: queues a test — for every webhook, or for
+  /// the one [webhookId] names — and answers the run: what it queued, and the
+  /// targets that have already settled.
+  ///
+  /// A target that has not answered yet reads `queued`; [notificationTest]
+  /// reads the run again for the rest. Nothing here means "delivered": a
+  /// receiver that took the test is `accepted`, and one that failed is
+  /// `failed` with the bridge's own bounded words for why.
+  Future<NotifyTestResult> testNotifications({String? webhookId}) => _objectOf(
     '/api/notifications/test',
     NotifyTestResult.fromJson,
     method: 'POST',
+    body: webhookId == null ? null : {'webhookId': webhookId},
   );
+
+  /// GET /api/notifications/tests/{id}: one test run as it stands now. A run
+  /// the bridge no longer holds is 404, which the caller reports as the answer
+  /// being gone rather than as still queued.
+  Future<NotifyTestResult> notificationTest(String id) => _objectOf(
+    '/api/notifications/tests/${Uri.encodeComponent(id)}',
+    NotifyTestResult.fromJson,
+  );
+
+  /// GET /api/notifications/occurrences: every pending decision this daemon is
+  /// tracking for a person with no Studio open, and how fresh each source it
+  /// read was (plan 5 task 3).
+  ///
+  /// An entry names the ask in its own words, the host that owns it and the
+  /// link that opens it. A list whose sources are not all fresh is partial: it
+  /// is never read as "nothing needs you".
+  Future<NotifyOccurrenceList> notificationOccurrences() => _objectOf(
+    '/api/notifications/occurrences',
+    NotifyOccurrenceList.fromJson,
+  );
+
+  /// GET /api/notifications/occurrences/{id}: one occurrence as its delivery
+  /// stands now.
+  ///
+  /// It is what a notification's link rechecks after sign-in: resolved is an
+  /// answer already given — possibly on another device — and a source that is
+  /// not fresh is labelled as such. A record the daemon no longer holds is 404.
+  Future<NotifyOccurrence> notificationOccurrence(String id) => _objectOf(
+    '/api/notifications/occurrences/${Uri.encodeComponent(id)}',
+    NotifyOccurrence.fromJson,
+  );
+
+  /// GET /api/push: whether this daemon can deliver Web Push, the application
+  /// server key a browser subscribes with, and the devices it holds.
+  Future<PushConfig> pushConfig() =>
+      _objectOf('/api/push', PushConfig.fromJson);
+
+  /// POST /api/push/subscriptions: registers this browser, or renews the device
+  /// [PushRegistration.id] names. The endpoint and its keys travel in the body
+  /// and never come back.
+  Future<PushDevice> subscribePush(PushRegistration registration) => _objectOf(
+    '/api/push/subscriptions',
+    PushDevice.fromJson,
+    method: 'POST',
+    body: registration,
+  );
+
+  /// PUT /api/push/subscriptions/{id}: the name and event filters a person may
+  /// change.
+  Future<PushDevice> savePushDevice(String id, PushDeviceEdit edit) =>
+      _objectOf(
+        '/api/push/subscriptions/${Uri.encodeComponent(id)}',
+        PushDevice.fromJson,
+        method: 'PUT',
+        body: edit,
+      );
+
+  /// DELETE /api/push/subscriptions/{id}: disables exactly that subscription.
+  Future<void> removePushDevice(String id) => _send(
+    Request(
+      method: 'DELETE',
+      path: '/api/push/subscriptions/${Uri.encodeComponent(id)}',
+    ),
+  );
+
+  /// POST /api/push/subscriptions/{id}/test: sends a test to this device, and
+  /// answers the run it recorded. A device the push service has forgotten reads
+  /// failed, never delivered.
+  Future<NotifyTestResult> testPushDevice(String id) => _objectOf(
+    '/api/push/subscriptions/${Uri.encodeComponent(id)}/test',
+    NotifyTestResult.fromJson,
+    method: 'POST',
+  );
+
+  /// POST /api/push/key/rotate: replaces the application server key. Every
+  /// device must then subscribe again, so the answer marks them.
+  Future<PushConfig> rotatePushKey() =>
+      _objectOf('/api/push/key/rotate', PushConfig.fromJson, method: 'POST');
 
   /// GET /api/status-links: every link, revoked ones included. The token is
   /// never listed.
@@ -828,6 +913,120 @@ class BridgeClient {
     body: BudgetsUpdate(budgets: budgets),
   );
 
+  // External agents (docs/external-agents/design.md, EA-2): the entries a
+  // project's starts may run on, the ones this machine was detected to have,
+  // one test of an agent, and the two writes that decide what a project may
+  // run. The routes hang off /api/, so a model-facing tool can never reach
+  // one.
+
+  /// GET /api/external-agents[?root=]: every entry Marshal holds, the agents
+  /// this machine has, and the projects permitted to run on one. [root] adds
+  /// whether that project is one of them.
+  Future<ExternalAgents> externalAgents({String? root}) => _objectOf(
+    '/api/external-agents',
+    ExternalAgents.fromJson,
+    query: {'root': ?root},
+  );
+
+  /// PUT /api/external-agents: the whole set, one entry per name, a null
+  /// removing it. The set as stored is read back through [externalAgents].
+  Future<void> setExternalAgents(ExternalAgentsUpdate update) =>
+      _put('/api/external-agents', update);
+
+  /// POST /api/external-agents/probe: tests one agent, named as an entry
+  /// Marshal holds or given as a candidate that is not stored yet. A test that
+  /// fails is an answer carrying its error, not a refusal.
+  Future<AgentProbe> probeExternalAgent(AgentProbeRequest request) => _objectOf(
+    '/api/external-agents/probe',
+    AgentProbe.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
+  /// PUT /api/external-agents/projects: whether one project's own starts may
+  /// run on an external agent.
+  Future<void> allowExternalAgents(ExternalAgentsAllow allow) =>
+      _put('/api/external-agents/projects', allow);
+
+  /// PUT /api/external-agents/{name}/secrets/{variable}: stores one variable's
+  /// value for an agent. It goes one way: no route answers a value back.
+  Future<void> setExternalAgentSecret(
+    String name,
+    String variable,
+    String value,
+  ) => _put(
+    '/api/external-agents/${Uri.encodeComponent(name)}/secrets/'
+    '${Uri.encodeComponent(variable)}',
+    ExternalAgentSecret(value: value),
+  );
+
+  /// DELETE /api/external-agents/{name}/secrets/{variable}: forgets one.
+  Future<void> deleteExternalAgentSecret(String name, String variable) => _send(
+    Request(
+      method: 'DELETE',
+      path:
+          '/api/external-agents/${Uri.encodeComponent(name)}/secrets/'
+          '${Uri.encodeComponent(variable)}',
+    ),
+  );
+
+  // The ACP registry (docs/external-agents/design.md, D1, D2, D7 and D8): what
+  // can be installed on this machine, one install as it runs, and the way back
+  // to the version it replaced. Nothing is fetched until a person asks: the
+  // list is the cache, and only [fetchAgentRegistry] goes and gets one.
+
+  /// GET /api/external-agents/registry: the registry as this machine has it,
+  /// with each entry's state here. It fetches nothing.
+  Future<AgentRegistry> agentRegistry() =>
+      _objectOf('/api/external-agents/registry', AgentRegistry.fromJson);
+
+  /// POST /api/external-agents/registry/fetch: fetches the registry afresh and
+  /// answers it. Browsing is what asks for this, and opening a screen is not
+  /// browsing.
+  Future<AgentRegistry> fetchAgentRegistry() => _objectOf(
+    '/api/external-agents/registry/fetch',
+    AgentRegistry.fromJson,
+    method: 'POST',
+  );
+
+  /// POST /api/external-agents/registry/install: starts the one install a
+  /// person confirmed and answers its first progress. A lost answer is
+  /// followed by reading the progress, never by sending this again.
+  Future<AgentInstall> installExternalAgent(AgentInstallRequest request) =>
+      _objectOf(
+        '/api/external-agents/registry/install',
+        AgentInstall.fromJson,
+        method: 'POST',
+        body: request,
+      );
+
+  /// GET /api/external-agents/registry/install: the running install, or the
+  /// last one this daemon ran, or null when it has run none.
+  Future<AgentInstall?> agentInstall() async {
+    final answer = _decode(
+      await _send(const Request(path: '/api/external-agents/registry/install')),
+    );
+    return answer == null
+        ? null
+        : AgentInstall.fromJson(answer as Map<String, dynamic>);
+  }
+
+  /// DELETE /api/external-agents/registry/install: ends the install that is
+  /// running.
+  Future<void> cancelAgentInstall() => _send(
+    const Request(
+      method: 'DELETE',
+      path: '/api/external-agents/registry/install',
+    ),
+  );
+
+  /// POST /api/external-agents/registry/rollback: points one agent back at the
+  /// version the install replaced.
+  Future<void> rollbackExternalAgent(String agent) => _post(
+    '/api/external-agents/registry/rollback',
+    AgentRollback(agent: agent),
+  );
+
   /// GET /api/secrets/status: which backend holds the secrets and whether it
   /// answers.
   Future<SecretsStatus> secretsStatus() =>
@@ -1025,6 +1224,93 @@ class BridgeClient {
   Future<void> steer(String sessionId, SteerRequest request) =>
       _post('/api/sessions/${Uri.encodeComponent(sessionId)}/steer', request);
 
+  /// POST /api/sessions/{id}/prompt carrying [PromptRequest.requestID]: the
+  /// bridge records the send under that ID before it acknowledges or
+  /// dispatches (contract CapabilitySendReceipts), and answers its receipt.
+  ///
+  /// The answer is the receipt, or the code that stopped it: a refusal and an
+  /// outcome the bridge cannot prove are answers too, not transport failures,
+  /// which is what lets the composer tell delivery from uncertainty.
+  Future<SendReply> recordPrompt(String sessionId, PromptRequest request) =>
+      _recordedSend(
+        '/api/sessions/${Uri.encodeComponent(sessionId)}/prompt',
+        request,
+      );
+
+  /// POST /api/sessions/{id}/steer carrying [SteerRequest.requestID]; see
+  /// [recordPrompt].
+  Future<SendReply> recordSteer(String sessionId, SteerRequest request) =>
+      _recordedSend(
+        '/api/sessions/${Uri.encodeComponent(sessionId)}/steer',
+        request,
+      );
+
+  /// GET /api/sessions/{id}/receipts: what the bridge recorded about one send,
+  /// or null when it holds no record of it — a send that never reached
+  /// admission, and a daemon older than receipts, look the same and are the
+  /// same answer: nothing is outstanding under that ID.
+  Future<SendReceipt?> sendReceipt(
+    String sessionId,
+    SendOperation operation,
+    String requestID,
+  ) async {
+    final response = await _transport.send(
+      Request(
+        path: '/api/sessions/${Uri.encodeComponent(sessionId)}/receipts',
+        query: {'operation': operation.wire, 'requestId': requestID},
+      ),
+    );
+    if (response.status == 404) return null;
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    return SendReceipt.fromJson(_object(response));
+  }
+
+  /// Whether this daemon records ordinary sends under their request IDs
+  /// (contract CapabilitySendReceipts). Asked once per client: a daemon does
+  /// not gain the capability while this app is running, and an older one that
+  /// does not list it keeps the behaviour that predates receipts.
+  Future<bool> recordsSends() => _recordsSends ??= _readRecordsSends();
+
+  Future<bool> _readRecordsSends() async {
+    try {
+      final info = await daemon();
+      return info.capabilities?.contains(sendReceiptCapability) ?? false;
+    } catch (_) {
+      // A daemon that cannot say is not one to promise a safe retry on.
+      return false;
+    }
+  }
+
+  Future<bool>? _recordsSends;
+
+  /// One recorded send's answer: the receipt, and the code that stopped it
+  /// where something did.
+  Future<SendReply> _recordedSend(String path, Object body) async {
+    final response = await _transport.send(
+      Request(method: 'POST', path: path, body: body),
+    );
+    final decoded = response.body.isEmpty ? null : jsonDecode(response.body);
+    final json = decoded is Map<String, dynamic>
+        ? decoded
+        : const <String, dynamic>{};
+    final receipt = json['receipt'];
+    final answer = SendReply(
+      receipt: receipt is Map<String, dynamic>
+          ? SendReceipt.fromJson(receipt)
+          : null,
+      replayed: json['replay'] == true,
+      code: json['code'] as String?,
+      message:
+          json['error'] as String? ??
+          'the bridge answered HTTP ${response.status}',
+    );
+    if (response.status == 401) {
+      // Signed out is terminal: it is not this send's outcome.
+      throw bridgeFailure(response.status, response.body);
+    }
+    return answer;
+  }
+
   /// POST /api/sessions/{id}/cancel: stops the turn.
   Future<void> cancel(String sessionId) =>
       _post('/api/sessions/${Uri.encodeComponent(sessionId)}/cancel', null);
@@ -1212,6 +1498,28 @@ class BridgeClient {
   Future<void> discard(String agentId) =>
       _post('/api/agents/${Uri.encodeComponent(agentId)}/discard', null);
 
+  /// POST /api/agents/{id}/pause: parks a retained record. Its runtime is
+  /// released and its slot freed; the record, its session and its checkout
+  /// are kept, so a resume restores that same tree.
+  ///
+  /// It answers the agent as GET /api/agents reports it, so a caller replaces
+  /// its row rather than guessing what the action did. A daemon older than the
+  /// route answers 404: [daemonOffersRecoveryControl] is what says it exists.
+  Future<AgentStatus> pauseAgent(String agentId) => _objectOf(
+    '/api/agents/${Uri.encodeComponent(agentId)}/pause',
+    AgentStatus.fromJson,
+    method: 'POST',
+  );
+
+  /// POST /api/agents/{id}/resume: restores the original record, its session
+  /// id and its checkout. It never resends the prompt the record was started
+  /// with — that prompt is history, not a request to repeat.
+  Future<AgentStatus> resumeAgent(String agentId) => _objectOf(
+    '/api/agents/${Uri.encodeComponent(agentId)}/resume',
+    AgentStatus.fromJson,
+    method: 'POST',
+  );
+
   /// GET /api/agents/{id}/patch: the change set as a patch file's text.
   Future<String> patch(String agentId) async {
     final response = await _send(
@@ -1324,6 +1632,120 @@ class BridgeClient {
       body: json,
     );
     return FactoryItem.fromJson(body['item'] as Map<String, dynamic>);
+  }
+
+  /// GET /api/factory/host-settings: the host's factory settings — how many
+  /// work items it runs at once — with the host's agent-slot limit, the lanes
+  /// actually in use and the ETag naming the stored bytes.
+  Future<FactoryHostSettingsState> factoryHostSettings() => _objectOf(
+    '/api/factory/host-settings',
+    FactoryHostSettingsState.fromJson,
+  );
+
+  /// PUT /api/factory/host-settings: writes the settings over the version
+  /// [etag] names. A stale write is refused with 412 and changes nothing, so
+  /// the caller reads again rather than overwriting a choice it has not seen.
+  Future<FactoryHostSettingsState> putFactoryHostSettings(
+    FactoryHostSettings v,
+    String etag,
+  ) async {
+    final response = await _send(
+      Request(
+        method: 'PUT',
+        path: '/api/factory/host-settings',
+        body: v,
+        headers: {if (etag.isNotEmpty) 'If-Match': etag},
+      ),
+    );
+    return FactoryHostSettingsState.fromJson(_object(response));
+  }
+
+  /// GET /api/factory/queue: the host's queue as the scheduler derives it —
+  /// how many lanes it runs, how many an item holds now, and one entry per item
+  /// the controller owns, in rank order, saying whether it holds a lane and why
+  /// it is waiting (queue spec §7.1).
+  Future<FactoryQueueStatus> factoryQueue() =>
+      _objectOf('/api/factory/queue', FactoryQueueStatus.fromJson);
+
+  // A project's backlog (queue spec §7.1): ranked work that is not a plan yet.
+  // Every by-id route names a request and the version the caller saw, so a lost
+  // answer is replayed and a stale edit is refused rather than overwriting one
+  // the person has not seen. The routes answer `{"entry": …}`, and a start
+  // answers its working draft beside the entry.
+
+  /// GET /api/factory/backlog?project=…: one project's entries in rank order.
+  Future<List<BacklogEntry>> backlog(String projectRoot) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/backlog',
+      (json) => json,
+      query: {'project': projectRoot},
+    );
+    return List.unmodifiable([
+      for (final value in (body['entries'] as List<dynamic>? ?? const []))
+        BacklogEntry.fromJson(value as Map<String, dynamic>),
+    ]);
+  }
+
+  /// POST /api/factory/backlog: adds one entry, and answers it as stored.
+  Future<BacklogEntry> createBacklogEntry(BacklogEntryCreate c) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/backlog',
+      (json) => json,
+      method: 'POST',
+      body: c,
+    );
+    return BacklogEntry.fromJson(body['entry'] as Map<String, dynamic>);
+  }
+
+  /// PUT /api/factory/backlog/{id}: one conditional edit — the fields given, a
+  /// state change between open and dropped, or a move beside a neighbour. A
+  /// stale version is refused with 409, which carries the entry as stored now.
+  Future<BacklogEntry> updateBacklogEntry(
+    String id,
+    BacklogEntryUpdate u,
+  ) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/backlog/${Uri.encodeComponent(id)}',
+      (json) => json,
+      method: 'PUT',
+      body: u,
+    );
+    return BacklogEntry.fromJson(body['entry'] as Map<String, dynamic>);
+  }
+
+  /// DELETE /api/factory/backlog/{id}: records a tombstone, over the version
+  /// [expectedVersion] names. [requestID] makes a retried delete a replay.
+  Future<void> deleteBacklogEntry(
+    String id,
+    String requestID,
+    int expectedVersion,
+  ) => _send(
+    Request(
+      method: 'DELETE',
+      path: '/api/factory/backlog/${Uri.encodeComponent(id)}',
+      body: {'requestId': requestID, 'expectedVersion': expectedVersion},
+    ),
+  );
+
+  /// POST /api/factory/backlog/{id}/start: starts one open entry, which creates
+  /// the working draft it becomes, and answers both. The draft's request id is
+  /// derived from [requestID], so a start whose answer was lost creates neither
+  /// a second draft nor a second start record.
+  Future<({BacklogEntry entry, WorkingDraft draft})> startBacklogEntry(
+    String id,
+    String requestID,
+    int expectedVersion,
+  ) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/backlog/${Uri.encodeComponent(id)}/start',
+      (json) => json,
+      method: 'POST',
+      body: {'requestId': requestID, 'expectedVersion': expectedVersion},
+    );
+    return (
+      entry: BacklogEntry.fromJson(body['entry'] as Map<String, dynamic>),
+      draft: WorkingDraft.fromJson(body['draft'] as Map<String, dynamic>),
+    );
   }
 
   /// GET /api/factory/settings-version?projectRoot=…: the combined version a
@@ -1604,100 +2026,134 @@ class BridgeClient {
     return WorkingDraft.fromJson(answer['draft'] as Map<String, dynamic>);
   }
 
-  // The planner (F6). A planning thread is one of the bridge's own agent
-  // sessions: its routes are `/api/planners`, and it is driven by prompts,
-  // answers and a journal read back by sequence.
+  // The operator's own state (remote Studio, plan 3 task 2). Ordinary composer
+  // drafts, the asks the operator dismissed and where they were working last,
+  // kept on the daemon so a second device reaching it sees the same text. It is
+  // private operator data: a draft is only ever ordinary typing, never a
+  // secret, and once a send has a receipt the bridge stores no second copy.
 
-  /// POST /api/planners: start a planner in a fresh checkout of the project.
-  Future<PlannerView> createPlanner(PlannerCreateRequest request) => _objectOf(
-    '/api/planners',
-    PlannerView.fromJson,
-    method: 'POST',
-    body: request,
+  /// GET /api/operator/state?daemon=: everything the daemon keeps for this
+  /// operator, which is what a fresh device opens with.
+  Future<OperatorState> operatorState(String daemon) => _objectOf(
+    '/api/operator/state',
+    OperatorState.fromJson,
+    query: {'daemon': daemon},
   );
 
-  /// GET /api/planners/{id}: one planner as the bridge reports it.
-  Future<PlannerView> planner(String id) => _objectOf(
-    '/api/planners/${Uri.encodeComponent(id)}',
-    PlannerView.fromJson,
-  );
+  /// PUT /api/operator/drafts: save one composer draft, conditionally on the
+  /// revision the editor read.
+  ///
+  /// [OperatorDraftSaveRequest.sentRequestID] names the send this text was
+  /// already posted under: when the bridge holds its receipt the words are not
+  /// stored again, and the answer's `sent` flag says so.
+  Future<OperatorDraftAnswer> saveOperatorDraft(
+    OperatorDraftSaveRequest request,
+  ) => _operatorAnswer('/api/operator/drafts', method: 'PUT', body: request);
 
-  /// POST /api/planners/{id}/prompt: dispatch a prompt, or replay its outcome.
-  Future<PlannerTurnReply> promptPlanner(
-    String id,
-    PlannerPromptRequest request,
-  ) => _objectOf(
-    '/api/planners/${Uri.encodeComponent(id)}/prompt',
-    PlannerTurnReply.fromJson,
-    method: 'POST',
-    body: request,
-  );
+  /// DELETE /api/operator/drafts: record a tombstone, conditionally on the
+  /// revision the editor read.
+  Future<OperatorDraftAnswer> deleteOperatorDraft(
+    OperatorDraftDeleteRequest request,
+  ) => _operatorAnswer('/api/operator/drafts', method: 'DELETE', body: request);
 
-  /// POST /api/planners/{id}/cancel: stop the turn in flight.
-  Future<void> cancelPlanner(String id) =>
-      _post('/api/planners/${Uri.encodeComponent(id)}/cancel', null);
-
-  /// POST /api/planners/{id}/requests/{requestId}: answer one agent request.
-  /// The response is the chosen payload, passed through to the backend.
-  Future<void> answerPlanner(String id, String requestId, Object? response) =>
-      _post(
-        '/api/planners/${Uri.encodeComponent(id)}/requests/'
-        '${Uri.encodeComponent(requestId)}',
-        PlannerAnswerRequest(response: response),
-      );
-
-  /// GET /api/planners/{id}/events?after=N: the journal from [after] on.
-  Future<List<PlannerEvent>> plannerEvents(String id, {int after = 0}) async {
-    final response = await _send(
-      Request(
-        path: '/api/planners/${Uri.encodeComponent(id)}/events',
-        query: {if (after > 0) 'after': '$after'},
-      ),
+  /// PUT /api/operator/dismissals: close one ask occurrence, or undo one.
+  Future<OperatorDismissal> dismissOperatorAsk(
+    OperatorDismissalSaveRequest request,
+  ) async {
+    final answer = await _objectOf<Map<String, dynamic>>(
+      '/api/operator/dismissals',
+      (json) => json,
+      method: 'PUT',
+      body: request,
     );
-    final values = _decode(response) as List<dynamic>;
+    return OperatorDismissal.fromJson(
+      answer['dismissal'] as Map<String, dynamic>,
+    );
+  }
+
+  /// PUT /api/operator/destinations: remember where the operator just opened
+  /// work, answering the bounded list that daemon now holds.
+  Future<List<OperatorDestination>> rememberOperatorDestination(
+    OperatorDestinationSaveRequest request, {
+    required String requestID,
+  }) async {
+    final answer = await _objectOf<Map<String, dynamic>>(
+      '/api/operator/destinations',
+      (json) => json,
+      query: {'requestId': requestID},
+      method: 'PUT',
+      body: request,
+    );
     return List.unmodifiable([
-      for (final value in values)
-        PlannerEvent.fromJson(value as Map<String, dynamic>),
+      for (final value
+          in (answer['destinations'] as List<dynamic>? ?? const []))
+        OperatorDestination.fromJson(value as Map<String, dynamic>),
     ]);
   }
 
-  /// POST /api/planners/{id}/snapshots: freeze the plan, the spec and the
-  /// selected files for review.
-  Future<PlannerSnapshotReply> createPlannerSnapshot(
-    String id,
+  /// The `{"draft": …, "sent": …}` envelope a draft write answers with.
+  Future<OperatorDraftAnswer> _operatorAnswer(
+    String path, {
+    required String method,
+    required Object body,
+  }) async {
+    final answer = await _objectOf<Map<String, dynamic>>(
+      path,
+      (json) => json,
+      method: method,
+      body: body,
+    );
+    return OperatorDraftAnswer(
+      draft: OperatorDraft.fromJson(answer['draft'] as Map<String, dynamic>),
+      sent: answer['sent'] == true,
+    );
+  }
+
+  // A planning thread's plan (plan 5). Its text, its specification and the
+  // files the person selected are frozen from the thread that wrote them, and
+  // one that cannot be carried out is refused before it is frozen.
+
+  /// POST /api/agents/{id}/plan/snapshots: freezes the plan text and the
+  /// repository-relative paths the person selected.
+  ///
+  /// The bridge answers 201 with what it froze and every path it refused, so a
+  /// caller never has to guess whether a selection was captured.
+  Future<PlannerSnapshotReply> freezePlan(
+    String agentID,
     PlannerSnapshotRequest request,
   ) => _objectOf(
-    '/api/planners/${Uri.encodeComponent(id)}/snapshots',
+    '/api/agents/${Uri.encodeComponent(agentID)}/plan/snapshots',
     PlannerSnapshotReply.fromJson,
     method: 'POST',
     body: request,
   );
 
-  /// GET /api/planners/{id}/snapshots/{snapshotId}: one frozen snapshot, with
+  /// GET /api/agents/{id}/plan/snapshots/{snapshotId}: one frozen plan, with
   /// every blob verified against the hash it recorded.
-  Future<PlannerSnapshotView> plannerSnapshot(String id, String snapshotID) =>
+  Future<PlannerSnapshotView> planSnapshot(String agentID, String snapshotID) =>
       _objectOf(
-        '/api/planners/${Uri.encodeComponent(id)}/snapshots/'
+        '/api/agents/${Uri.encodeComponent(agentID)}/plan/snapshots/'
         '${Uri.encodeComponent(snapshotID)}',
         PlannerSnapshotView.fromJson,
       );
 
-  /// POST /api/planners/{id}/snapshots/{snapshotId}/handoff: creates a factory
-  /// draft from the capture's frozen plan, spec and files.
+  /// POST /api/agents/{id}/plan/snapshots/{snapshotId}/handoff: creates a
+  /// factory draft from the frozen plan, spec and files.
   ///
-  /// The bridge rewrites the draft's plan and spec from what the snapshot
-  /// froze and verifies every captured file against the hash it recorded, so
-  /// the evidence the person reviewed is what the draft runs on rather than
-  /// the text a sheet happens to show. A replay of the same request id answers
-  /// the item it already made, with 200 rather than 201; the answer is the
-  /// same `{"item": …}` either way.
-  Future<FactoryItem> handoffPlannerSnapshot(
-    String id,
+  /// The bridge rewrites the draft's plan and specification from what the
+  /// snapshot froze and verifies every captured file, so the evidence the
+  /// person reviewed is what the draft runs on. A plan with no files carries no
+  /// snapshot; one whose files were changed against a branch that has moved is
+  /// refused with the `plan_base_moved` code rather than failing later, and a
+  /// replay of the same request id answers the item it already made with 200
+  /// rather than 201. The answer is the same `{"item": …}` either way.
+  Future<FactoryItem> handOffPlan(
+    String agentID,
     String snapshotID,
     FactoryCreate request,
   ) async {
     final body = await _objectOf<Map<String, dynamic>>(
-      '/api/planners/${Uri.encodeComponent(id)}/snapshots/'
+      '/api/agents/${Uri.encodeComponent(agentID)}/plan/snapshots/'
       '${Uri.encodeComponent(snapshotID)}/handoff',
       (json) => json,
       method: 'POST',
@@ -1777,6 +2233,59 @@ class BridgeClient {
   }
 }
 
+/// The capability a daemon advertises when it records an ordinary send under
+/// its request ID and answers a receipt for it (contract
+/// `CapabilitySendReceipts`).
+const sendReceiptCapability = 'sendReceipts';
+
+/// The codes a send that carried a request ID is refused with. They name what
+/// happened to the payload, so a caller can tell a definite non-send from an
+/// outcome nobody can prove without parsing prose.
+const sendCodeRequestConflict = 'send_request_conflict';
+const sendCodeTurnInFlight = 'turn_in_flight';
+const sendCodeRefused = 'send_refused';
+const sendCodeOutcomeUnknown = 'send_outcome_unknown';
+const sendCodeNoReceipt = 'no_send_receipt';
+
+/// One recorded send's answer: the receipt the bridge holds for it, and the
+/// code that stopped it where something did.
+///
+/// A refusal, a conflict and an unproved outcome are answers rather than
+/// errors: [receipt] says what the bridge recorded, and [code] says which of
+/// them this was. A send with no receipt and no code was accepted by a bridge
+/// that keeps no receipts (an older daemon), which is the behaviour that
+/// predates them.
+class SendReply {
+  const SendReply({
+    this.receipt,
+    this.replayed = false,
+    this.code,
+    this.message = '',
+  });
+
+  /// What the bridge recorded about this send, when it answered with one.
+  final SendReceipt? receipt;
+
+  /// Whether this answer replayed a receipt already held: the send was not
+  /// dispatched a second time.
+  final bool replayed;
+
+  /// The refusal's code — one of the `sendCode…` constants — or null when the
+  /// send was accepted.
+  final String? code;
+
+  /// The bridge's own words for a refusal, or the status it answered with.
+  final String message;
+
+  /// Whether the send was admitted: nothing refuses it, and a receipt either
+  /// says how far it got or the daemon keeps none.
+  bool get accepted => code == null;
+
+  /// Whether the bridge cannot prove what became of it: the one case a retry
+  /// must not resolve by resending the text under the same ID.
+  bool get outcomeUnknown => code == sendCodeOutcomeUnknown;
+}
+
 /// One project's settings document as the bridge sent it, and the ETag that
 /// names that version.
 ///
@@ -1819,6 +2328,22 @@ class ProjectDocument {
 
   static Map<String, dynamic> _keys(Object? value) =>
       value is Map<String, dynamic> ? value : const {};
+}
+
+/// One operator draft write's answer: the stored draft, and whether the daemon
+/// recognised the text as a send it already holds a receipt for.
+///
+/// `sent` is the answer that keeps a prompt out of the store twice. A client
+/// that reads it clears its local edit, because the words belong to the agent
+/// now rather than to the composer (remote Studio plan 3 task 2).
+class OperatorDraftAnswer {
+  const OperatorDraftAnswer({required this.draft, required this.sent});
+
+  final OperatorDraft draft;
+  final bool sent;
+
+  @override
+  String toString() => 'OperatorDraftAnswer(${draft.revision}, sent: $sent)';
 }
 
 /// One settings document and the ETag that names exactly it (F6 decision 12).

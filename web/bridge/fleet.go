@@ -249,6 +249,14 @@ type Fleet struct {
 	// handoffs. The factory routes open it beside stateDir and Close
 	// releases it; nil when this fleet has no factory API.
 	workingDrafts *WorkingDraftStore
+	// backlog is the project backlog's journal and backlogFollow is the
+	// reconciler that keeps a started entry with its work. backlogSetup sets
+	// both once the store opens, which may be after the factory controller is
+	// already running, so both are guarded here and read by the item observer
+	// on the controller's goroutines.
+	backlogMu     sync.Mutex
+	backlog       *BacklogStore
+	backlogFollow *backlogReconciler
 	// audit is the security-relevant action log. Nil in tests that do
 	// not opt in; auditf tolerates that.
 	audit *AuditLog
@@ -258,10 +266,6 @@ type Fleet struct {
 
 	// ctl is the lazily started control agent (see control.go).
 	ctl *controlRuntime
-	// planners is the planner service plannerRoutes built; nil when this
-	// server serves no planner routes (decision 4). It is set once, before
-	// anything serves, and read by ownedSessions.
-	planners *PlannerService
 	// usage is the monthly spend ledger; budgets enforce caps over it.
 	usage   *UsageLog
 	budgets *budgetState
@@ -323,6 +327,21 @@ type Fleet struct {
 
 	// slots bounds concurrent agent spawns.
 	slots *slots
+
+	// rec is the start-up recovery's queue and the state it reports per
+	// record (F02). It outlives the call that starts it, so the listeners can
+	// answer while a restore is still running.
+	rec recoveryQueue
+	// lifecycleMu guards lifecycles: one coordination entry per agent id,
+	// which serializes an explicit Pause, Resume or retirement against the
+	// start-up recovery of that same agent. Exactly one owner drives a given
+	// worker.
+	lifecycleMu sync.Mutex
+	lifecycles  map[string]*lifecycleEntry
+	// lifecycleWait bounds how long an explicit lifecycle write waits for a
+	// recovery attempt in flight. Zero means lifecycleWaitDefault; tests
+	// shorten it.
+	lifecycleWait time.Duration
 
 	mu           sync.Mutex
 	runtimes     map[string]*agentRuntime // keyed by agent id
@@ -477,10 +496,64 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 		return
 	}
 	c.SetPullRecorder(f.recordFactoryPull)
+	// The backlog's entries follow the items they started: an item that
+	// completes, closes or stops corrects the entry that began it
+	// (backlog_reconcile.go).
+	c.SetItemObserver(f.observeFactoryItem)
 	// The factory's items may already carry pull requests from before the
 	// bridge kept records; they are added here rather than from the poller's
 	// start, which may already have run with no controller to ask.
 	f.backfillFactoryOnce.Do(f.backfillFactoryPulls)
+}
+
+// setBacklog installs the project backlog and the reconciler its started
+// entries follow. backlogSetup calls it once the store is open; the start-up
+// pass that follows is what repairs a change no bridge was running for.
+func (f *Fleet) setBacklog(store *BacklogStore, follow *backlogReconciler) {
+	f.backlogMu.Lock()
+	defer f.backlogMu.Unlock()
+	f.backlog, f.backlogFollow = store, follow
+}
+
+// followBacklog is the reconciler this fleet follows started entries with, or
+// nil when its backlog never opened.
+func (f *Fleet) followBacklog() *backlogReconciler {
+	f.backlogMu.Lock()
+	defer f.backlogMu.Unlock()
+	return f.backlogFollow
+}
+
+// backlogStore is the project backlog this fleet opened, or nil when it never
+// opened. The MCP backlog tools reach the store here, exactly as the Studio's
+// routes reach the one backlogSetup handed them, so both surfaces write one
+// journal.
+func (f *Fleet) backlogStore() *BacklogStore {
+	if f == nil {
+		return nil
+	}
+	f.backlogMu.Lock()
+	defer f.backlogMu.Unlock()
+	return f.backlog
+}
+
+// observeFactoryItem is the controller's item observer: an item changed, so the
+// backlog entries that started from it are compared with it again
+// (backlog_reconcile.go). It is called on the controller's goroutines, so it
+// touches nothing but the backlog's own stores.
+func (f *Fleet) observeFactoryItem(item FactoryItem) {
+	if follow := f.followBacklog(); follow != nil {
+		follow.Observe(item)
+	}
+}
+
+// backlogItem answers one factory item by id for the reconciler: a started
+// entry's record names the item it became. A fleet with no controller knows no
+// items.
+func (f *Fleet) backlogItem(id string) (FactoryItem, bool) {
+	if f == nil || f.factory == nil {
+		return FactoryItem{}, false
+	}
+	return f.factory.Item(id)
 }
 
 // NewFleet builds a fleet whose state lives under stateDir on the host.
@@ -500,6 +573,8 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 		sessionAgent: make(map[string]string),
 		orphans:      make(map[string][]string), reconciled: make(map[string]bool),
 		slots:        newSlots(maxConcurrent),
+		lifecycles:   make(map[string]*lifecycleEntry),
+		rec:          recoveryQueue{admitted: make(chan struct{})},
 		stateDir:     stateDir,
 		audit:        NewAuditLog(stateDir),
 		limits:       limits,
@@ -542,6 +617,7 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 	f.creds.SetProvider(f.secrets)
 	f.workspaceEgress = f.agentWorkspaceEgress
 	f.addToWorkspace = f.addAgentHostToWorkspace
+	f.logLegacyPlannerTrees()
 	f.newRuntime = func(a Agent) (*Child, error) {
 		// A workspace is what makes a container: only an agent that has one
 		// runs in a container and is wired to egress. Every other agent is
@@ -1188,6 +1264,20 @@ func (f *Fleet) liveRuntimeForSession(sessionID string) (*agentRuntime, error) {
 	return rt, nil
 }
 
+// liveSessionRuntime resolves a session or agent id to a runtime that is
+// already live, and never starts one. A caller that is disposing of an agent
+// uses this rather than RuntimeForSession: a retirement must not bring a worker
+// up just to throw it away, and must not race the recovery that was about to
+// attempt it.
+func (f *Fleet) liveSessionRuntime(id string) (*agentRuntime, error) {
+	if rt, err := f.liveRuntimeForSession(id); err == nil {
+		return rt, nil
+	} else if !errors.Is(err, ErrUnknownSession) {
+		return nil, err
+	}
+	return f.runtimeForAgent(id)
+}
+
 func (f *Fleet) RuntimeForSession(id string) (*agentRuntime, error) {
 	// Try as a session id first.
 	if rt, err := f.liveRuntimeForSession(id); err == nil {
@@ -1218,13 +1308,24 @@ func (f *Fleet) RuntimeForSession(id string) (*agentRuntime, error) {
 	}
 	rt, err := f.startRuntime(context.Background(), a)
 	if err != nil {
-		f.stopAgent(a.ID) // removes the failed runtime and releases the slot
+		// A failed restoration is not a retirement: the Factory owns its own
+		// worker lifecycles, and every other agent keeps its record, its
+		// session and its checkout for the next attempt.
+		if a.FactoryItemID != "" {
+			f.stopAgent(a.ID) // removes the failed runtime and releases the slot
+		} else if rerr := f.abandonRecovery(a.ID); rerr != nil {
+			return nil, fmt.Errorf("%w; runtime stop unconfirmed: %v", err, rerr)
+		}
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := f.restoreSession(ctx, rt, a); err != nil {
-		f.stopAgent(a.ID)
+		if a.FactoryItemID != "" {
+			f.stopAgent(a.ID)
+		} else if rerr := f.abandonRecovery(a.ID); rerr != nil {
+			return nil, fmt.Errorf("%w; runtime stop unconfirmed: %v", err, rerr)
+		}
 		return nil, err
 	}
 	return rt, nil
@@ -1319,6 +1420,10 @@ type SpawnOptions struct {
 	Auto     *bool
 	Prompt   string
 	Isolated bool
+	// Planning starts a planning thread: the agent plans Prompt in Ask and
+	// changes nothing until the person says so (external-agents plan 5).
+	// Planning is recorded on the agent, and reported by Snapshot.
+	Planning bool
 	Branch   string
 	BaseRef  string
 	Profile  RuntimeProfile
@@ -1355,6 +1460,16 @@ type SpawnOptions struct {
 	// coordinated task asked for.
 	CoordinatorTaskID       string
 	CoordinatorAssignmentID string
+	// Agent and AgentTitle name the external agent this start runs on, and
+	// the title it had when the start was checked (docs/external-agents).
+	// Only a person's own start sets them: POST /api/agents, after it has
+	// resolved the request's choice over the project's default and refused
+	// what cannot run. Every other spawn — a recipe, an intake submission, a
+	// run, a factory worker, a coordinated assignment — leaves both empty and
+	// runs on Marshal's own agent, whatever the project's default says,
+	// because an automation is not a person choosing where its work happens.
+	Agent      string
+	AgentTitle string
 }
 
 // gitSource is the resolved remote source for a spawn, or a local path.
@@ -1414,12 +1529,14 @@ func spawnRequestDigest(root string, opts SpawnOptions) string {
 		Mode      string          `json:"mode,omitempty"`
 		Auto      *bool           `json:"auto,omitempty"`
 		Prompt    string          `json:"prompt,omitempty"`
+		Planning  bool            `json:"planning,omitempty"`
 		Isolated  bool            `json:"isolated,omitempty"`
 		Branch    string          `json:"branch,omitempty"`
 		BaseRef   string          `json:"baseRef,omitempty"`
 		Routing   json.RawMessage `json:"routing,omitempty"`
 		Workspace string          `json:"workspace,omitempty"`
-	}{root, opts.Name, opts.Mode, opts.Auto, opts.Prompt, opts.Isolated, opts.Branch, opts.BaseRef, opts.Routing, opts.Workspace})
+		Agent     string          `json:"agent,omitempty"`
+	}{root, opts.Name, opts.Mode, opts.Auto, opts.Prompt, opts.Planning, opts.Isolated, opts.Branch, opts.BaseRef, opts.Routing, opts.Workspace, opts.Agent})
 	if err != nil {
 		return ""
 	}
@@ -1526,6 +1643,16 @@ type factorySpawnTag struct {
 	native                 bool
 }
 
+// agentTitleOrName names the agent a stored spawn runs on. A resumed spawn
+// (a replay that had to start the agent again) carries no title, and the name
+// is still what a fleet row and a thread header can show.
+func agentTitleOrName(title, name string) string {
+	if title != "" {
+		return title
+	}
+	return name
+}
+
 func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *factorySpawnTag) (string, error) {
 	// The daily cap gates every way an agent can start: the UI, an issue,
 	// an approved intake submission and MCP all come through here. There is
@@ -1561,6 +1688,7 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		Name:           opts.Name,
 		Mode:           opts.Mode,
 		Prompt:         opts.Prompt,
+		Planning:       opts.Planning,
 		CreatedAt:      time.Now().UTC(),
 		OwnerID:        DefaultOwnerID,
 		Origin:         origin,
@@ -1570,6 +1698,11 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		// its worker here instead of starting a second one.
 		CoordinatorTaskID:       opts.CoordinatorTaskID,
 		CoordinatorAssignmentID: opts.CoordinatorAssignmentID,
+		// The agent this session runs on, and the title its entry had when the
+		// start was checked: the fleet and a listing name it from here, so the
+		// record keeps what the entry may no longer say.
+		ExternalAgent:      opts.Agent,
+		ExternalAgentTitle: agentTitleOrName(opts.AgentTitle, opts.Agent),
 	}
 	if tag != nil {
 		a.FactoryItemID, a.FactoryRole, a.FactorySpawnEffectID = tag.itemID, tag.role, tag.effectID
@@ -1846,8 +1979,22 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		}
 		params["isolation"] = iso
 	}
-	if len(opts.Routing) > 0 && string(opts.Routing) != "null" {
+	// An external agent runs the session's turns on its own program, which the
+	// child must be able to start; a child that does not advertise the
+	// capability would silently run Marshal's own agent instead of the one the
+	// person chose, so the spawn is refused before the session exists.
+	if opts.Agent != "" && !rt.caps["externalAgents"] {
+		f.stopAgent(a.ID)
+		return "", ErrSpawnAgent{Code: contract.SpawnAgentUnsupported,
+			Message: "This daemon's marshal cannot run external agents yet."}
+	}
+	// Routing is Marshal's own model selection, and an external agent answers
+	// with its own model: sending one would be an instruction nothing reads.
+	if len(opts.Routing) > 0 && string(opts.Routing) != "null" && opts.Agent == "" {
 		params["routing"] = opts.Routing
+	}
+	if opts.Agent != "" {
+		params["externalAgent"] = opts.Agent
 	}
 	// The resolved child-settings snapshot, when the caller has one, binds to
 	// this session alone. Sending nothing is not the same as sending zeros:
@@ -1898,7 +2045,9 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	var out struct {
 		SessionID string `json:"sessionId"`
 		Workspace *struct {
+			ActiveRoot   string `json:"activeRoot"`
 			Branch       string `json:"branch"`
+			BaseSHA      string `json:"baseSha"`
 			TargetBranch string `json:"targetBranch"`
 		} `json:"workspace"`
 		// The agent reports the full tuple it committed for the new session.
@@ -1937,6 +2086,19 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		agent.Isolated = true
 		agent.Branch = out.Workspace.Branch
 		agent.TargetBranch = out.Workspace.TargetBranch
+		// Where the worktree is and what it started from are the agent's own
+		// report, so the root is translated into the bridge's view: a
+		// container names its workspace at /work, and a path outside it is
+		// answered unchanged. tree() is what refuses the latter.
+		if out.Workspace.ActiveRoot != "" {
+			root, rerr := rt.bridgePath(out.Workspace.ActiveRoot)
+			if rerr != nil {
+				f.stopAgent(a.ID)
+				return "", fmt.Errorf("bridge: resolve agent %s worktree: %w", a.ID, rerr)
+			}
+			agent.Root = root
+		}
+		agent.BaseSHA = out.Workspace.BaseSHA
 	}
 	// Record the tuple the agent actually committed. The bridge sends one
 	// combined policy with session/new and never follows it with an implicit
@@ -2015,6 +2177,7 @@ func (f *Fleet) Merge(ctx context.Context, id, commitMessage string) (json.RawMe
 	if jerr := json.Unmarshal(out, &res); jerr == nil && res.Merged {
 		if a, ok := f.ws.Agent(id); ok {
 			a.Isolated, a.Branch, a.TargetBranch = false, "", ""
+			a.Root, a.BaseSHA = "", ""
 			if perr := f.ws.PutAgent(a); perr != nil {
 				return nil, fmt.Errorf("agent merged but recording it failed: %w", perr)
 			}
@@ -2027,7 +2190,25 @@ func (f *Fleet) Discard(ctx context.Context, id string) error {
 	if err := f.checkFactoryActionContext(ctx, id, "discard"); err != nil {
 		return err
 	}
-	rt, err := f.RuntimeForSession(id)
+	// A retirement is the operator's explicit disposal, so it serializes with
+	// the start-up recovery of the same agent: a retire racing a queued restore
+	// either wins before the attempt starts or waits for it to settle, and never
+	// lets the two drive one worker at once.
+	release, err := f.beginLifecycle(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer release()
+	f.dequeueRecovery(id)
+	f.setRecovery(id, RecoveryNone)
+
+	// Only a runtime that is already live is asked to discard its work. A
+	// record waiting for a slot — or one whose start failed — has nothing
+	// running, so it is retired as the record and checkout it is rather than
+	// started for the privilege of being thrown away. That is also what makes a
+	// retire racing a queued restore safe: the retire wins, and recovery never
+	// brings the agent up behind it.
+	rt, err := f.liveSessionRuntime(id)
 	if err != nil {
 		// The runtime could not be resolved: the session is gone, or
 		// reattaching to it failed. Discard is the operator's "throw this
@@ -2068,6 +2249,7 @@ func (f *Fleet) Discard(ctx context.Context, id string) error {
 	a, ok := f.ws.Agent(id)
 	if ok {
 		a.Isolated, a.Branch, a.TargetBranch = false, "", ""
+		a.Root, a.BaseSHA = "", ""
 		return f.ws.PutAgent(a)
 	}
 	return nil
@@ -2377,8 +2559,19 @@ func (f *Fleet) Snapshot() []AgentStatus {
 			SourceKind: a.SourceKind, ReadOnly: a.ReadOnly,
 			TargetBranch: a.TargetBranch, PRUrl: a.PRUrl,
 			GateOverride: a.GateOverride, Workspace: a.Workspace,
+			// The title the agent's entry had when its start was checked, so
+			// the fleet names what the person chose even after the entry is
+			// gone.
+			ExternalAgent: a.ExternalAgentTitle,
+			// A planning thread is reported as one for the life of the agent:
+			// the person can switch it to Act, but it was started to plan.
+			Planning: a.Planning,
 		}
 		st.Held = f.agentHeld(a.ID)
+		// Where this record stands in a start-up recovery, when it is part of
+		// one: the state, the daemon's reason, the checkout that survived, what
+		// is known about the lost turn, and the operation available now (F02).
+		st.Recovery = f.RecoveryView(a)
 		if !a.PushedAt.IsZero() {
 			st.PushedAt = &a.PushedAt
 		}
@@ -2402,20 +2595,26 @@ func (f *Fleet) Snapshot() []AgentStatus {
 			}
 			sid := f.sessionIDFor(rt)
 			// Registry.Pending is the authority on whether anything is
-			// still outstanding; live.pending only supplies the payload.
+			// still outstanding, and PendingRequest on which request it is.
 			// A resolved request therefore stops being advertised even
-			// though its payload is still cached.
+			// though its payload is still cached — and an approval the
+			// cache remembers from before a restart is obsolete, so a client
+			// is never handed an id that can only answer 410 (F02).
 			pending := rt.reg.Pending(sid)
-			if pending != "" && live.pending != nil && live.pending.kind == pending {
-				req := PendingRequest{
-					Kind: contract.PendingKind(live.pending.kind), ID: live.pending.id, Params: live.pending.params,
+			if pending != "" {
+				if req, ok := rt.reg.PendingRequest(sid); ok {
+					// live.pending supplies only what the registry cannot:
+					// the park time of an ask the bridge watched arrive.
+					if live.pending != nil && live.pending.id == req.ID {
+						if req.Params == nil {
+							req.Params = live.pending.params
+						}
+						if !live.pending.at.IsZero() {
+							req.At = live.pending.at.UnixMilli()
+						}
+					}
+					st.Pending = &req
 				}
-				// Absent when the bridge never saw it arrive: an ask
-				// observed before a restart has no park time to report.
-				if !live.pending.at.IsZero() {
-					req.At = live.pending.at.UnixMilli()
-				}
-				st.Pending = &req
 			}
 			switch pending {
 			case "approval":
@@ -2453,6 +2652,15 @@ func (f *Fleet) releaseAgent(id string, destroy bool) {
 	}
 	f.mu.Unlock()
 	if rt == nil {
+		if destroy {
+			// A record whose runtime is already gone still owns the checkout
+			// the bridge made for it. Discard is the operator throwing the work
+			// away, and this is the only place a git-sourced tree is removed; a
+			// retirement that never starts the worker it is retiring still has
+			// to take the tree with it. A factory item's stays until its item
+			// retires it.
+			f.removeDiscardedCheckout(id)
+		}
 		return
 	}
 	rt.stopTimeout()
@@ -2521,8 +2729,157 @@ func (f *Fleet) releaseAgent(id string, destroy bool) {
 
 // stopAgent retires an agent: it stops the child and removes a
 // git-sourced working tree — except a factory worker's, which stays until
-// its item retires it (factoryControlsAgent).
+// its item retires it (factoryControlsAgent). It is the operator's explicit
+// discards — Discard, a deleted project, a spawn whose request failed — and
+// never the cleanup of a restoration that failed. That is abandonRecovery.
 func (f *Fleet) stopAgent(id string) { f.releaseAgent(id, true) }
+
+// removeDiscardedCheckout removes the git-sourced checkout of an agent whose
+// runtime is already gone — the case releaseAgent returns on before it can
+// reach its tree. It is a retirement, so it follows the same rule as the rest
+// of one: a factory worker's tree is its item's until the item retires it.
+//
+// Without this, an agent discarded after its child had already stopped kept its
+// checkout for good: nothing else removes a git-sourced tree, so the work a
+// person threw away stayed on disk (and, on a factory worker whose item has
+// since closed, stayed with nobody left to retire it).
+func (f *Fleet) removeDiscardedCheckout(id string) {
+	a, ok := f.ws.Agent(id)
+	if !ok || a.SourceKind != "git" || f.git == nil {
+		return
+	}
+	if f.factoryControlsAgent(a) {
+		slog.Default().Warn("webbridge: kept a factory worker's checkout; its work item has not retired it",
+			"agent", id, "item", a.FactoryItemID)
+		return
+	}
+	if err := f.git.RemoveTree(f.stateDir, id); err != nil {
+		slog.Default().Warn("webbridge: remove agent workspace failed",
+			"agent", id, "err", err)
+	}
+}
+
+// abandonRecovery releases the runtime a failed restoration built, without
+// retiring the agent it was restoring. A restoration that fails is not a
+// retirement (F01): the record, its session id and its checkout survive, so
+// the next attempt — the operator's Resume, or the next restart's
+// ReattachAll — restores the same tree with the same session. Unpublished
+// work in that tree is why: the checkout was made when the agent spawned and
+// nobody has pushed what is in it.
+//
+// Ownership decides what goes. The failed attempt owns the child it started,
+// so that child is joined (stopConfirmed waits for it to exit) and its viewer
+// socket and egress entry go with it. It owns nothing else: a project's
+// shared child keeps serving its other sessions and is only rearmed for its
+// linger, while a pooled or recorded checkout belongs to the record and is
+// left exactly as it is. An attempt whose compute will not confirm its exit
+// keeps its runtime and its slot for reconciliation — freeing a slot beside a
+// process that may still be writing to the checkout is how a fleet
+// oversubscribes itself — and reports that rather than pretending the agent
+// is parked.
+func (f *Fleet) abandonRecovery(id string) error {
+	f.closeTerminals(id)
+	f.clearUnreleased(id)
+	// Read outside f.mu: the workspace has its own lock, and the runtime
+	// bookkeeping below is taken in one section of its own.
+	persistedSession := ""
+	if a, ok := f.ws.Agent(id); ok {
+		persistedSession = a.SessionID
+	}
+	f.mu.Lock()
+	rt := f.runtimes[id]
+	f.mu.Unlock()
+	if rt == nil {
+		// The attempt published nothing to release, but it did take a slot.
+		f.slots.release()
+		return nil
+	}
+	rt.stopTimeout()
+
+	// A project's child is shared with that project's other sessions, the
+	// TUI's among them: it is never stopped or detached here, and a failed
+	// load has already unmapped the session it did not take.
+	if rt.project != nil {
+		f.forgetRuntime(id, rt, persistedSession)
+		f.rearmLinger(rt.project)
+		f.slots.release()
+		return nil
+	}
+
+	if rt.child != nil {
+		switch {
+		case rt.spawnErr == nil:
+			// The child started, so this attempt owns it: join it rather than
+			// leave a second process on the checkout. A child that will not
+			// confirm its exit is retained for reconciliation.
+			if err := rt.child.stopConfirmed(); err != nil {
+				return f.retainFailedRecovery(id, rt, fmt.Errorf("the failed attempt's runtime will not confirm its exit: %w", err))
+			}
+			if c, ok := rt.child.Transport.(*containerTransport); ok {
+				names, err := c.listAgentContainers()
+				if err != nil {
+					return f.retainFailedRecovery(id, rt, fmt.Errorf("the failed attempt's container is not confirmable: %w", err))
+				}
+				for _, name := range names {
+					if name == c.cfg.Name {
+						return f.retainFailedRecovery(id, rt, fmt.Errorf("the failed attempt's container %s is still running", name))
+					}
+				}
+			}
+		default:
+			// The child never started: a transport that could not be built
+			// carries none, and Start leaves a fresh Child in its pre-Start
+			// state, where Stop is the no-op that releases nothing.
+			rt.child.Stop()
+		}
+	}
+
+	if f.egress != nil {
+		f.egress.remove(id)
+	}
+	// The attempt's own viewer socket goes with the child it served. A
+	// container's host-side path is named by the child, so it goes too.
+	if rt.viewerSocket != "" {
+		if err := os.Remove(rt.viewerSocket); err != nil && !os.IsNotExist(err) {
+			slog.Default().Warn("webbridge: remove a failed attempt's viewer socket failed",
+				"agent", id, "path", rt.viewerSocket, "err", err)
+		}
+	}
+	f.forgetRuntime(id, rt, persistedSession)
+	f.slots.release()
+	return nil
+}
+
+// retainFailedRecovery keeps a failed attempt's runtime — bookkeeping and slot
+// both — when its compute would not confirm it had stopped, and marks it so
+// nothing reads it as live. The agent stays restorable: what reconciliation
+// needs is the runtime it cannot yet prove gone, not a freed slot beside it.
+func (f *Fleet) retainFailedRecovery(id string, rt *agentRuntime, cause error) error {
+	err := fmt.Errorf("bridge: agent %s: %w", id, cause)
+	f.mu.Lock()
+	if f.runtimes[id] == rt {
+		rt.spawnErr = err
+	}
+	f.mu.Unlock()
+	return err
+}
+
+// forgetRuntime drops one agent's runtime bookkeeping, if the published
+// runtime is still the one the caller holds, along with any session mapping
+// the attempt or an older runtime left for it. persistedSession is the record's
+// own session id, read by the caller because the workspace has its own lock.
+func (f *Fleet) forgetRuntime(id string, rt *agentRuntime, persistedSession string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.runtimes[id] == rt {
+		delete(f.runtimes, id)
+	}
+	for _, sid := range []string{rt.sessionID, persistedSession} {
+		if sid != "" && f.sessionAgent[sid] == id {
+			delete(f.sessionAgent, sid)
+		}
+	}
+}
 
 // releaseProjectAgent closes a released agent's session on its project's child
 // and then rearms the linger for a child with nothing left on it. A close that
@@ -2604,75 +2961,205 @@ func (f *Fleet) restoreSession(ctx context.Context, rt *agentRuntime, a Agent) e
 	return nil
 }
 
-// ReattachAll reconnects to every persisted agent that is still running.
-// It is called once at start-up: an agent kept working while the control
-// plane was down, and respawning it would duplicate its work.
+// ReattachAll reconnects to every retained ordinary agent that start-up
+// recovery may bring back, and waits for the attempts. It is what a caller that
+// has nothing to serve yet wants — a test, or a client of the package — while
+// the daemon itself uses StartRecovery and RecoverQueued so its listeners can
+// answer first.
 //
 // Errors are collected rather than returned on the first failure — one
 // unreachable agent must not prevent the rest from reattaching.
 func (f *Fleet) ReattachAll(ctx context.Context) []error {
-	var errs []error
+	f.StartRecovery(ctx)
+	return f.RecoverQueued()
+}
+
+// StartRecovery prepares start-up recovery without waiting for it: it starts
+// the queue, reconciles the retained records against capacity, gives each one
+// its place, and signals admission. The restores themselves are RecoverQueued's
+// work, so a caller can put its listeners up and answer requests while a
+// restore is still in flight.
+//
+// The record order is the workspace's own, so the queue is deterministic and a
+// test can say which record is waiting.
+func (f *Fleet) StartRecovery(ctx context.Context) {
+	f.startRecovery(ctx)
+
+	var queued []string
+	live := 0
 	for _, a := range f.ws.Agents() {
 		if a.FactoryItemID != "" {
+			// The Factory owns its workers' recovery; it is not ours to
+			// attempt, and counting it here would double-claim its slot.
+			continue
+		}
+		if a.DesiredLifecycle == DesiredPaused {
+			// An explicit pause outranks recovery. The intent is read, never
+			// inferred, so a record written before the field existed is not
+			// mistaken for a paused one.
+			f.setRecoveryReason(a.ID, RecoveryPaused, "paused by an explicit request, so recovery left it alone")
 			continue
 		}
 		if _, err := f.runtimeForAgent(a.ID); err == nil {
-			continue // already live
-		}
-		if err := f.slots.acquire(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("agent %s: %w", a.ID, err))
+			// Already live: it holds its slot already, so it is reconciled
+			// against capacity below rather than counted twice.
+			live++
+			f.setRecoveryReason(a.ID, RecoveryReady, "it was still running, so recovery reattached it")
 			continue
 		}
-		rt, err := f.startRuntime(ctx, a)
-		if err != nil {
-			f.stopAgent(a.ID) // removes the failed runtime and releases the slot
-			errs = append(errs, fmt.Errorf("reattach agent %s: %w", a.ID, err))
-			continue
-		}
-		if err := f.restoreSession(ctx, rt, a); err != nil {
-			f.stopAgent(a.ID)
-			errs = append(errs, err)
-		}
+		queued = append(queued, a.ID)
 	}
+	// Reconcile what is already running against capacity before admitting a
+	// single new start: a runtime that survived a restart has a worker on the
+	// host whether or not this call has seen it yet.
+	f.reconcileCapacity(live)
+	f.enqueueRecovery(queued...)
+	// Every retained record now has its place and capacity is reconciled, so
+	// scheduled work, pins and the poller may be admitted. This is signalled
+	// before the attempts below, which are what may block: a caller waiting to
+	// start new work waits for the reconciliation, not for the restores.
+	f.admitRecovery()
+}
+
+// RecoverQueued makes the queued attempts, bounded by capacity, and reports the
+// failures it saw. A record beyond capacity keeps its place and is woken by the
+// next release rather than blocking anything.
+func (f *Fleet) RecoverQueued() []error {
+	errs := f.drainRecovery(f.recoveryContext())
 	f.failInterruptedBuilds()
 	f.pools.adopt()
 	return errs
 }
 
-// Pause parks a running agent: the runtime is released and its slot
-// freed, but the workspace is left intact so Resume can restart against
-// it. Retiring an agent is stopAgent, not Pause.
+// reconcileCapacity raises the slot count to cover the workers that are
+// already running, so the pool is not handed out twice. A count that already
+// covers them is left alone: a release may have freed a slot while this call
+// was walking the records, and lowering the count would forget that.
+func (f *Fleet) reconcileCapacity(live int) {
+	if live <= 0 {
+		return
+	}
+	f.slots.adoptRunning(live)
+}
+
+// Pause parks an agent: the runtime is released and its slot freed, but the
+// workspace is left intact so Resume can restart against it. Retiring an agent
+// is stopAgent, not Pause.
+//
+// The operator's intent is persisted before the runtime follows it, so a failed
+// write leaves the agent running exactly as the record still says. The write is
+// the acknowledgement: a caller either sees the error with the runtime intact,
+// or a paused record with no runtime.
 func (f *Fleet) Pause(id string) error {
-	if _, err := f.runtimeForAgent(id); err != nil {
+	release, err := f.beginLifecycle(context.Background(), id)
+	if err != nil {
 		return err
+	}
+	defer release()
+
+	a, ok := f.ws.Agent(id)
+	if !ok {
+		return fmt.Errorf("%w: agent %s", ErrUnknownAgent, id)
+	}
+	// The Factory owns a worker's lifecycle, including whether it is parked.
+	if a.FactoryItemID == "" {
+		if err := f.ws.SetDesiredLifecycle(id, DesiredPaused); err != nil {
+			return fmt.Errorf("persist paused intent for agent %s: %w", id, err)
+		}
+	}
+	// A queued restore has nothing running to park, and its record must not be
+	// started by the next release.
+	f.dequeueRecovery(id)
+	f.setRecovery(id, RecoveryPaused)
+	// Only a runtime that actually started is released. A record with nothing
+	// running — waiting for a slot, or left by a failed start whose slot was
+	// already given back — has nothing to park: the persisted intent alone is
+	// the pause, and a second Pause is a no-op that reports success.
+	if _, err := f.runtimeForAgent(id); err != nil {
+		return nil
 	}
 	f.releaseAgent(id, false)
 	return nil
 }
 
 // Resume restarts a paused agent against its existing workspace.
+//
+// The intent is persisted before the runtime starts, so a failed start reverts
+// it: the pair the operator can see is either "running" with a runtime, or the
+// intent they had before with none — never a record that claims to be running
+// with nothing behind it.
 func (f *Fleet) Resume(ctx context.Context, id string) error {
-	if _, err := f.runtimeForAgent(id); err == nil {
-		if a, ok := f.ws.Agent(id); ok && a.FactoryItemID != "" && a.FactoryParked {
-			return fmt.Errorf("factory: parked worker has a live or uncertain runtime; cannot resume")
-		}
-		return nil // already running
+	release, err := f.beginLifecycle(ctx, id)
+	if err != nil {
+		return err
 	}
+	defer release()
+
 	a, ok := f.ws.Agent(id)
 	if !ok {
 		return fmt.Errorf("%w: agent %s", ErrUnknownAgent, id)
 	}
+	if _, err := f.runtimeForAgent(id); err == nil {
+		if a.FactoryItemID != "" && a.FactoryParked {
+			return fmt.Errorf("factory: parked worker has a live or uncertain runtime; cannot resume")
+		}
+		// Already running: the intent is what it is, and recording it keeps a
+		// restart honest about a record whose marker predates this field.
+		if a.FactoryItemID == "" && a.DesiredLifecycle != DesiredRunning {
+			if err := f.ws.SetDesiredLifecycle(id, DesiredRunning); err != nil {
+				return fmt.Errorf("persist running intent for agent %s: %w", id, err)
+			}
+		}
+		return nil
+	}
+	// The operator is resuming it explicitly, so it leaves the recovery queue:
+	// two owners must not start the same agent.
+	f.dequeueRecovery(id)
+	f.setRecovery(id, RecoveryNone)
+
+	previous := a.DesiredLifecycle
+	if a.FactoryItemID == "" {
+		if err := f.ws.SetDesiredLifecycle(id, DesiredRunning); err != nil {
+			return fmt.Errorf("persist running intent for agent %s: %w", id, err)
+		}
+	}
+	// revert records the intent the record had before this attempt, so a
+	// failure leaves intent and runtime agreeing.
+	revert := func() {
+		if a.FactoryItemID != "" || previous == DesiredRunning {
+			return
+		}
+		if err := f.ws.SetDesiredLifecycle(id, previous); err != nil {
+			slog.Default().Error("webbridge: revert a failed resume's intent",
+				"agent", id, "err", err)
+		}
+	}
 	if err := f.slots.acquire(ctx); err != nil {
+		revert()
 		return fmt.Errorf("wait for an agent slot: %w", err)
 	}
 	rt, err := f.startRuntime(ctx, a)
 	if err != nil {
-		f.slots.release()
+		// The Factory owns its workers' lifecycle, so its failed resume keeps
+		// the runtime it built for reconciliation. Every other agent's failed
+		// restoration releases the runtime and keeps the record, the session
+		// and the checkout, so a second Resume restores that same tree.
+		if a.FactoryItemID != "" {
+			f.slots.release()
+			return err
+		}
+		revert()
+		if rerr := f.abandonRecovery(id); rerr != nil {
+			return fmt.Errorf("%w; runtime stop unconfirmed: %v", err, rerr)
+		}
 		return err
 	}
 	if err := f.restoreSession(ctx, rt, a); err != nil {
 		if a.FactoryItemID == "" {
-			f.stopAgent(id)
+			revert()
+			if rerr := f.abandonRecovery(id); rerr != nil {
+				return fmt.Errorf("%w; runtime stop unconfirmed: %v", err, rerr)
+			}
 		} else if stopErr := f.stopFactoryRuntimeForRetry(rt, a); stopErr != nil {
 			return fmt.Errorf("restore saved factory session: %w; runtime stop unconfirmed: %v", err, stopErr)
 		}
@@ -2684,6 +3171,7 @@ func (f *Fleet) Resume(ctx context.Context, id string) error {
 			return fmt.Errorf("persist resumed factory worker: %w", err)
 		}
 	}
+	f.setRecovery(id, RecoveryNone)
 	return nil
 }
 
@@ -2719,6 +3207,11 @@ func (f *Fleet) StopProject(root string) error {
 
 func (f *Fleet) Close() {
 	f.closeOnce.Do(func() { close(f.done) })
+	// Start-up recovery is stopped first, and waited for a bounded time: an
+	// attempt in flight may still be starting a runtime, and it must not be
+	// left driving a worker this Close is about to detach. Work still queued
+	// is simply dropped — its records survive for the next start.
+	f.stopRecovery()
 	f.closeAllTerminals()
 	f.stopControl()
 	f.stopProjectChildren()
@@ -2736,6 +3229,13 @@ func (f *Fleet) Close() {
 	// bridge; a failed close leaves nothing a caller could still write.
 	if f.workingDrafts != nil {
 		_ = f.workingDrafts.Close()
+	}
+	// The backlog's journal and ownership lock go the same way.
+	f.backlogMu.Lock()
+	backlog := f.backlog
+	f.backlogMu.Unlock()
+	if backlog != nil {
+		_ = backlog.Close()
 	}
 
 	// The bridge is going away; the agents are not. Detaching leaves

@@ -21,6 +21,7 @@ import (
 	"marshal/internal/interaction"
 	"marshal/internal/llm/routing"
 	"marshal/internal/pubsub"
+	"marshal/internal/trust"
 	"marshal/internal/viewmodel"
 	"marshal/internal/watch"
 )
@@ -109,6 +110,13 @@ type agentHost struct {
 	// child (decision 1). It answers project/state and feeds every session's
 	// pending restart.
 	record *startRecord
+
+	// projectRoot and dataDir are what this child answers project/trust and
+	// project/trust_accept from (plan 6 task 1): the project root it was
+	// started in, and the data directory its trust store lives in. An empty
+	// projectRoot serves neither.
+	projectRoot string
+	dataDir     string
 }
 
 // newAgentHost constructs the session manager and turn manager in
@@ -148,6 +156,8 @@ func newAgentHost(cfg runConfig) (*agentHost, error) {
 		viewers:         newMarshalViewers(),
 		restrictViewers: cfg.restrictViewers,
 		record:          cfg.record,
+		projectRoot:     cfg.projectRoot,
+		dataDir:         cfg.dataDir,
 	}
 	if cfg.resumeDetached {
 		// A host that serves viewers has no connection bound to a session's
@@ -221,7 +231,11 @@ func newTurnManagerFor(manager *SessionManager, log *slog.Logger, notify NotifyF
 			if !ok || rt == nil {
 				return nil, false
 			}
-			if rt.Runner == nil {
+			// TurnRunner answers the engine that runs an external session's
+			// turns, so a session with no provider still has a turn runner: a
+			// nil one is a provider that is not built.
+			runner := rt.TurnRunner()
+			if runner == nil {
 				reason := "agent runner not built"
 				if rt.State != nil {
 					// Only surface provider-originated notices as the
@@ -236,7 +250,7 @@ func newTurnManagerFor(manager *SessionManager, log *slog.Logger, notify NotifyF
 				return nil, false
 			}
 			var run RunnerFunc
-			run = rt.Runner.Run
+			run = runner.Run
 			evBroker, _ := rt.EventBroker.(*pubsub.Broker[session.Event])
 
 			// Box rt.SwarmRunner (a concrete *swarm.Orchestrator) into the
@@ -436,6 +450,47 @@ func (h *agentHost) projectNote(ctx context.Context, params json.RawMessage) (an
 	return n, nil
 }
 
+// projectTrust answers project/trust on the project child's own connection
+// (plan 6 task 1): the effective trust of the project this child was started
+// for, the revision an operator would be reviewing, and the files it covers.
+//
+// It names no path: the project is the child's working directory and the store
+// is in the data directory the child was started with, so the answer is the
+// engine's own decision for this checkout and no caller can redirect it.
+func (h *agentHost) projectTrust(ctx context.Context, params json.RawMessage) (any, error) {
+	return service.ProjectTrustAt(h.projectRoot, h.dataDir)
+}
+
+// projectTrustAccept answers project/trust_accept: the owner's permanent trust
+// or decline for this project, bound to the revision it reviewed.
+//
+// A permanent trust is recorded by the engine, which rechecks the reviewed
+// revision before and after persisting, and is then put in force in every live
+// session of this child through the same reload the terminal prompt uses. A
+// revision that changed records nothing and answers Changed with the new
+// status, so the caller opens the new review.
+func (h *agentHost) projectTrustAccept(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.ProjectTrustAcceptParams
+	if err := decodeParams(params, &p, acpwire.MethodProjectTrustAccept); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	result, err := service.AcceptProjectTrustAt(h.projectRoot, h.dataDir, p.Fingerprint, trust.Decision(p.Decision))
+	if err != nil {
+		return nil, err
+	}
+	if result.Changed || result.Status.Trusted == false {
+		return result, nil
+	}
+	for _, rt := range h.liveRuntimes() {
+		if err := rt.ReloadTrustedConfig(ctx); err != nil {
+			// A session that could not reload keeps its old layers; the
+			// recorded trust stands, and the next session reads it.
+			h.log.Warn("acp: a session did not reload the newly trusted config", "dir", h.projectRoot, "err", err)
+		}
+	}
+	return result, nil
+}
+
 // busy lists what holds the child up (decision 5): one line per item, in each
 // session's own fixed order, visiting the sessions in creation order so the
 // first line is stable. A session is named by its title, else its ID.
@@ -564,6 +619,11 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		// state nor tells its sessions anything (decision 6).
 		srv.Handle(acpwire.MethodProjectState, refuse)
 		srv.Handle(acpwire.MethodProjectNote, refuse)
+		// A project's trust is its owner's decision: a viewer, which is either
+		// the owner's own terminal or a container relay, neither reads nor
+		// settles it here (plan 6 task 1).
+		srv.Handle(acpwire.MethodProjectTrust, refuse)
+		srv.Handle(acpwire.MethodProjectTrustAccept, refuse)
 	} else {
 		srv.Handle("session/new", manager.Create)
 		srv.Handle("session/load", manager.Load)
@@ -580,6 +640,13 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		if h.record != nil {
 			srv.Handle(acpwire.MethodProjectState, h.projectState)
 			srv.Handle(acpwire.MethodProjectNote, h.projectNote)
+		}
+		// Only a project child knows which project it is, so only it serves
+		// the project's trust: the engine's decision for its own root, and the
+		// owner action that settles it (plan 6 task 1).
+		if h.projectRoot != "" {
+			srv.Handle(acpwire.MethodProjectTrust, h.projectTrust)
+			srv.Handle(acpwire.MethodProjectTrustAccept, h.projectTrustAccept)
 		}
 	}
 
@@ -721,6 +788,14 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 	srv.Handle("config/set_presets", cfgMgr.SetPresets)
 	srv.Handle("config/set_routing", cfgMgr.SetRouting)
 	srv.Handle("config/set_budgets", cfgMgr.SetBudgets)
+	// The external agents a terminal lists, writes, tests and allows. A viewer
+	// connection answers the lifecycle refusal for each (task 4, step 8).
+	cfgMgr.registerExternalAgents(srv, viewer)
+	// The ACP registry it browses, installs from and goes back in (plan 3,
+	// task 6). A viewer is refused these as it is the five above: an agent is
+	// installed on the machine whose Settings are open, never from a session
+	// screen.
+	cfgMgr.registerAgentRegistry(srv, viewer)
 
 	// A marshal client's config/probe_provider and config/set_provider_key
 	// reach the session's service; every other client keeps ConfigManager's

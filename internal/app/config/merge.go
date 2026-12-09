@@ -140,6 +140,9 @@ func merge(cfg *Config, file configFile) error {
 		set(&cfg.Budgets.OnDailyCap, file.Budgets.OnDailyCap)
 		set(&cfg.Budgets.OnAgentCap, file.Budgets.OnAgentCap)
 	}
+	if file.Credentials != nil {
+		set(&cfg.Credentials.AgentKeys, file.Credentials.AgentKeys)
+	}
 	if file.Providers != nil {
 		if cfg.Providers == nil {
 			cfg.Providers = make(map[string]ProviderConfig, len(file.Providers))
@@ -222,6 +225,14 @@ func merge(cfg *Config, file configFile) error {
 		}
 		for name, a := range file.CustomAgents {
 			cfg.CustomAgents[name] = a.runtime(name)
+		}
+	}
+	if file.ExternalAgents != nil {
+		if cfg.ExternalAgents == nil {
+			cfg.ExternalAgents = map[string]ExternalAgentConfig{}
+		}
+		for name, a := range file.ExternalAgents {
+			cfg.ExternalAgents[name] = a
 		}
 	}
 	// Rewrite references to renamed presets in agent profiles and custom

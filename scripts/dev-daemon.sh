@@ -72,6 +72,13 @@
 # which is the path the unit holds. CGO is required: tree-sitter
 # (internal/repo/symbols.go) links a C library.
 #
+# On a Mac the two binaries are signed after the build, when this machine has a
+# development identity in ~/Library/Keychains/marshal-dev.keychain-db: macOS
+# grants keychain access to a *program*, and an unsigned rebuild is a new one
+# every time, so the dialog returns on every rebuild. `scripts/dev-sign.sh
+# setup` makes that identity once, by hand — this script never runs it. A
+# signing failure is a warning: the build is kept, and the keychain will ask.
+#
 # One thing this cannot prove on its own: two `+dirty` builds of the same
 # commit share a version string, so `daemon status` cannot tell them apart.
 # The daemon's "started" time is what proves the restart happened; the version
@@ -313,12 +320,46 @@ if [ "$studio" -eq 1 ]; then
 	(cd app && "${flutter_cmd[@]}" build web --base-href / --no-web-resources-cdn --output ../share/marshal/studio)
 fi
 
+# sign_development_build signs the two binaries just built with this machine's
+# development identity, when it has one: setup is `scripts/dev-sign.sh setup`,
+# run once by hand, and nothing here runs it. The check is the keychain and the
+# identity in it, so a Mac without one builds exactly what it built before.
+#
+# Signing is the difference between the keychain asking once and asking on
+# every rebuild (macOS grants access to a program, and an unsigned rebuild is a
+# new one), but it is not worth failing a build over: a warning keeps the
+# binary and says the prompt will come back.
+sign_development_build() {
+	[ "$(uname -s)" = "Darwin" ] || return 0
+	local keychain="$HOME/Library/Keychains/marshal-dev.keychain-db" signer file bundle
+	[ -f "$keychain" ] || return 0
+	command -v security >/dev/null 2>&1 || return 0
+	security find-identity -v -p codesigning "$keychain" 2>/dev/null |
+		grep -q '"Marshal development"' || return 0
+	signer="$repo_root/scripts/dev-sign.sh"
+	[ -x "$signer" ] || {
+		echo "warning: $signer is missing; ./marshal and ./webbridge are unsigned" >&2
+		return 0
+	}
+	for file in marshal webbridge; do
+		[ -f "$repo_root/$file" ] || continue
+		case $file in
+		marshal) bundle=dev.marshal.marshal ;;
+		*) bundle=dev.marshal.webbridge ;;
+		esac
+		if ! "$signer" sign "$repo_root/$file" "$bundle"; then
+			echo "warning: could not sign ./$file; the build is kept and the keychain will ask" >&2
+		fi
+	done
+}
+
 if [ "$build" -eq 1 ]; then
 	echo "building marshal and webbridge"
 	CGO_ENABLED=1 go build -o . ./cmd/marshal ./cmd/webbridge
 	version=$(./marshal --version)
 	version=${version#marshal }
 	echo "built marshal ${version%% *}"
+	sign_development_build
 fi
 
 # host_base_image names the container base whose glibc matches this machine's.

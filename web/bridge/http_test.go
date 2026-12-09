@@ -11,9 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // newTestServer wires a registry-mode fake child through the whole
@@ -1203,5 +1206,483 @@ func TestSubagentSteerWithoutAnAcceptanceIsNotSuccess(t *testing.T) {
 	decodeBody(t, rec, &body)
 	if body.Code != "connection_lost" {
 		t.Fatalf("code = %q, want connection_lost", body.Code)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Receipted sends: an ordinary prompt or steer admitted under a request ID and
+// answered afterwards (remote Studio F12, plan 3 task 3).
+
+// postConcurrently issues every request at once and answers the responses in
+// order, so a test races two clients on one session deterministically. Every
+// request is built first: nothing in a goroutine touches *testing.T.
+func postConcurrently(s *Server, method, path string, bodies ...any) []*httptest.ResponseRecorder {
+	reqs := make([]*http.Request, len(bodies))
+	recs := make([]*httptest.ResponseRecorder, len(bodies))
+	for i, body := range bodies {
+		data, err := json.Marshal(body)
+		if err != nil {
+			panic(err)
+		}
+		reqs[i] = testJSONRequest(method, path, string(data))
+		recs[i] = httptest.NewRecorder()
+	}
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range reqs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			s.ServeHTTP(recs[i], reqs[i])
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	return recs
+}
+
+// promptsSeen counts the session/prompt frames the fake child actually
+// received, which is how a test says how many turns a bridge started.
+func promptsSeen(c *Child) int {
+	return strings.Count(c.StderrLog(), "helper saw request session/prompt")
+}
+
+// steersSeen counts the session/steer frames a capture transport received.
+func steersSeen(tr *captureTransport) int {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	n := 0
+	for _, f := range tr.seen {
+		if f.method == "session/steer" {
+			n++
+		}
+	}
+	return n
+}
+
+// receiptOf reads one send's receipt through the lookup route a reconnecting
+// client uses.
+func receiptOf(t *testing.T, s *Server, session string, op contract.SendOperation, requestID string) (contract.SendReceipt, int) {
+	t.Helper()
+	rec := doReq(t, s, http.MethodGet,
+		"/api/sessions/"+session+"/receipts?operation="+string(op)+"&requestId="+requestID, nil, nil)
+	if rec.Code != http.StatusOK {
+		return contract.SendReceipt{}, rec.Code
+	}
+	var out contract.SendReceipt
+	decodeBody(t, rec, &out)
+	return out, rec.Code
+}
+
+// waitForReceiptState waits for one send to reach want and answers it.
+func waitForReceiptState(t *testing.T, s *Server, session string, op contract.SendOperation, requestID string, want contract.SendReceiptState) contract.SendReceipt {
+	t.Helper()
+	var got contract.SendReceipt
+	waitFor(t, 3*time.Second, "receipt "+requestID+" to reach "+string(want), func() bool {
+		rec, code := receiptOf(t, s, session, op, requestID)
+		if code != http.StatusOK || rec.State != want {
+			return false
+		}
+		got = rec
+		return true
+	})
+	return got
+}
+
+// seedSend leaves one send in dir as a previous process of the daemon would
+// have left it, so a test can restart the bridge over it.
+func seedSend(t *testing.T, dir string, want contract.SendReceipt) {
+	t.Helper()
+	store := newSendReceipts(dir)
+	if _, created, err := store.admit(want.SessionID, want.Operation, want.RequestID, want.Fingerprint); err != nil || !created {
+		t.Fatalf("seed send: created=%v err=%v", created, err)
+	}
+	if want.State == contract.SendAccepted {
+		return
+	}
+	if err := store.mark(want.SessionID, want.Operation, want.RequestID, want.State, want.Reason, want.StopReason, want.Runtime); err != nil {
+		t.Fatalf("seed send state: %v", err)
+	}
+}
+
+// TestTwoClientsRacingAnIdleSessionAdmitOneSend: two devices pressing Send at
+// the same moment on one idle session produce one turn, and the second is told
+// the turn is taken rather than starting a second one beside it.
+func TestTwoClientsRacingAnIdleSessionAdmitOneSend(t *testing.T) {
+	s, r, _, c := newTestServer(t)
+	ctx, cancel := testContext(t)
+	defer cancel()
+	if _, err := r.New(ctx, AgentPath("/tmp/work"), ""); err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	recs := postConcurrently(s, http.MethodPost, "/api/sessions/s-1/prompt",
+		map[string]string{"text": "from the laptop", "requestId": "laptop-1"},
+		map[string]string{"text": "from the phone", "requestId": "phone-1"})
+
+	accepted, refused := 0, 0
+	for _, rec := range recs {
+		switch rec.Code {
+		case http.StatusAccepted:
+			accepted++
+		case http.StatusConflict:
+			refused++
+			var body struct {
+				Code string `json:"code"`
+			}
+			decodeBody(t, rec, &body)
+			if body.Code != sendCodeTurnInFlight {
+				t.Errorf("refusal code = %q, want %q", body.Code, sendCodeTurnInFlight)
+			}
+		default:
+			t.Errorf("unexpected status %d: %s", rec.Code, rec.Body.String())
+		}
+	}
+	if accepted != 1 || refused != 1 {
+		t.Fatalf("accepted = %d, refused = %d, want one of each", accepted, refused)
+	}
+
+	waitFor(t, 3*time.Second, "the admitted turn to be dispatched", func() bool {
+		return promptsSeen(c) == 1
+	})
+	if got := promptsSeen(c); got != 1 {
+		t.Fatalf("the child received %d session/prompt frames, want 1", got)
+	}
+}
+
+// TestOneRequestIDAdmitsOneSendAcrossADroppedAnswer: the answer never reaches
+// the caller, so it retries under the same request ID. The retry resolves the
+// send already made instead of starting a second turn.
+func TestOneRequestIDAdmitsOneSendAcrossADroppedAnswer(t *testing.T) {
+	s, r, _, c := newTestServer(t)
+	ctx, cancel := testContext(t)
+	defer cancel()
+	if _, err := r.New(ctx, AgentPath("/tmp/work"), ""); err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// Both submissions carry one request ID: the second is the retry whose
+	// first answer was lost.
+	recs := postConcurrently(s, http.MethodPost, "/api/sessions/s-1/prompt",
+		map[string]string{"text": "fix the login bug", "requestId": "req-lost"},
+		map[string]string{"text": "fix the login bug", "requestId": "req-lost"})
+
+	for i, rec := range recs {
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("submission %d: status = %d, want 202 (body %s)", i, rec.Code, rec.Body.String())
+		}
+		var answer contract.SendAnswer
+		decodeBody(t, rec, &answer)
+		if answer.Receipt.RequestID != "req-lost" {
+			t.Fatalf("submission %d answered request id %q", i, answer.Receipt.RequestID)
+		}
+	}
+
+	done := waitForReceiptState(t, s, "s-1", contract.SendOperationPrompt, "req-lost", contract.SendCompleted)
+	if done.StopReason != "end_turn" {
+		t.Errorf("stopReason = %q, want end_turn", done.StopReason)
+	}
+	if done.Runtime != runtimePrompt {
+		t.Errorf("runtime = %q, want %q", done.Runtime, runtimePrompt)
+	}
+	if got := promptsSeen(c); got != 1 {
+		t.Fatalf("the child received %d session/prompt frames, want exactly one", got)
+	}
+}
+
+// TestARepeatAfterCompletionReplaysTheReceipt: once the turn has ended, the
+// same request ID answers the recorded outcome and dispatches nothing.
+func TestARepeatAfterCompletionReplaysTheReceipt(t *testing.T) {
+	s, r, _, c := newTestServer(t)
+	ctx, cancel := testContext(t)
+	defer cancel()
+	if _, err := r.New(ctx, AgentPath("/tmp/work"), ""); err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	body := map[string]string{"text": "run the tests", "requestId": "req-done"}
+	first := doReq(t, s, http.MethodPost, "/api/sessions/s-1/prompt", body, nil)
+	if first.Code != http.StatusAccepted {
+		t.Fatalf("first send: status = %d, want 202", first.Code)
+	}
+	waitForReceiptState(t, s, "s-1", contract.SendOperationPrompt, "req-done", contract.SendCompleted)
+
+	replay := doReq(t, s, http.MethodPost, "/api/sessions/s-1/prompt", body, nil)
+	if replay.Code != http.StatusOK {
+		t.Fatalf("replay: status = %d, want 200 (body %s)", replay.Code, replay.Body.String())
+	}
+	var answer contract.SendAnswer
+	decodeBody(t, replay, &answer)
+	if !answer.Replay {
+		t.Error("a repeated request ID did not report itself as a replay")
+	}
+	if answer.Receipt.State != contract.SendCompleted || answer.Receipt.StopReason != "end_turn" {
+		t.Errorf("replay answered %+v, want the recorded completed turn", answer.Receipt)
+	}
+	if got := promptsSeen(c); got != 1 {
+		t.Fatalf("the child received %d session/prompt frames, want 1", got)
+	}
+}
+
+// TestOneRequestIDWithDifferentTextIsAConflict: one ID means one send, so
+// reusing it for other text is refused rather than sent again.
+func TestOneRequestIDWithDifferentTextIsAConflict(t *testing.T) {
+	s, r, _, c := newTestServer(t)
+	ctx, cancel := testContext(t)
+	defer cancel()
+	if _, err := r.New(ctx, AgentPath("/tmp/work"), ""); err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	if rec := doReq(t, s, http.MethodPost, "/api/sessions/s-1/prompt",
+		map[string]string{"text": "the first text", "requestId": "req-conflict"}, nil); rec.Code != http.StatusAccepted {
+		t.Fatalf("first send: status = %d, want 202", rec.Code)
+	}
+	rec := doReq(t, s, http.MethodPost, "/api/sessions/s-1/prompt",
+		map[string]string{"text": "a different text", "requestId": "req-conflict"}, nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("changed text: status = %d, want 409 (body %s)", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Code    string               `json:"code"`
+		Receipt contract.SendReceipt `json:"receipt"`
+	}
+	decodeBody(t, rec, &body)
+	if body.Code != sendCodeConflict {
+		t.Errorf("code = %q, want %q", body.Code, sendCodeConflict)
+	}
+	if body.Receipt.RequestID != "req-conflict" {
+		t.Errorf("the conflict answered request id %q", body.Receipt.RequestID)
+	}
+	waitForReceiptState(t, s, "s-1", contract.SendOperationPrompt, "req-conflict", contract.SendCompleted)
+	if got := promptsSeen(c); got != 1 {
+		t.Fatalf("the child received %d session/prompt frames, want 1", got)
+	}
+}
+
+// TestARestartBetweenAdmissionAndDispatchResumesOnce: the daemon recorded the
+// admission and died before dispatching it. Nothing reached the agent, which is
+// provable — the dispatch mark is written before the hand-off — so the retry
+// under the same request ID makes the send's one dispatch.
+func TestARestartBetweenAdmissionAndDispatchResumesOnce(t *testing.T) {
+	dir := t.TempDir()
+	const text = "fix the login bug"
+	seedSend(t, dir, contract.SendReceipt{
+		SessionID:   "s-1",
+		Operation:   contract.SendOperationPrompt,
+		RequestID:   "req-restart",
+		Fingerprint: sendFingerprint(contract.SendOperationPrompt, text),
+		State:       contract.SendAccepted,
+	})
+
+	s, r, _, c := newTestServer(t)
+	s.receipts = newSendReceipts(dir)
+	r.track("s-1", AgentPath("/tmp/work"))
+
+	rec := doReq(t, s, http.MethodPost, "/api/sessions/s-1/prompt",
+		map[string]string{"text": text, "requestId": "req-restart"}, nil)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("resumed send: status = %d, want 202 (body %s)", rec.Code, rec.Body.String())
+	}
+	var answer contract.SendAnswer
+	decodeBody(t, rec, &answer)
+	if !answer.Replay {
+		t.Error("the resumed send did not report itself as a replay")
+	}
+	waitForReceiptState(t, s, "s-1", contract.SendOperationPrompt, "req-restart", contract.SendCompleted)
+	if got := promptsSeen(c); got != 1 {
+		t.Fatalf("the child received %d session/prompt frames, want exactly one dispatch", got)
+	}
+}
+
+// TestARestartAfterDispatchIsUnknown: the daemon died after recording the
+// hand-off, so whether the agent took the send cannot be proved. The bridge
+// says so rather than retrying blind or claiming delivery.
+func TestARestartAfterDispatchIsUnknown(t *testing.T) {
+	dir := t.TempDir()
+	const text = "fix the login bug"
+	seedSend(t, dir, contract.SendReceipt{
+		SessionID:   "s-1",
+		Operation:   contract.SendOperationPrompt,
+		RequestID:   "req-unproved",
+		Fingerprint: sendFingerprint(contract.SendOperationPrompt, text),
+		State:       contract.SendDispatched,
+	})
+
+	s, r, _, c := newTestServer(t)
+	s.receipts = newSendReceipts(dir)
+	r.track("s-1", AgentPath("/tmp/work"))
+
+	rec := doReq(t, s, http.MethodPost, "/api/sessions/s-1/prompt",
+		map[string]string{"text": text, "requestId": "req-unproved"}, nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("retry of an unproved send: status = %d, want 409 (body %s)", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Code    string               `json:"code"`
+		Receipt contract.SendReceipt `json:"receipt"`
+	}
+	decodeBody(t, rec, &body)
+	if body.Code != sendCodeUnknown {
+		t.Errorf("code = %q, want %q", body.Code, sendCodeUnknown)
+	}
+	if body.Receipt.State != contract.SendUnknown {
+		t.Errorf("state = %q, want unknown", body.Receipt.State)
+	}
+	if body.Receipt.Reason == "" {
+		t.Error("an unknown outcome was reported with no reason")
+	}
+	// Give the dispatch goroutine a moment it must not use.
+	time.Sleep(50 * time.Millisecond)
+	if got := promptsSeen(c); got != 0 {
+		t.Fatalf("the child received %d session/prompt frames, want none: an unproved send is not retried", got)
+	}
+}
+
+// TestASteerWhoseTurnEndedIsRefused: a steer admitted as the turn completes is
+// answered by the agent with a refusal, and that refusal is the receipt — a
+// retry replays it instead of queueing the instruction a second time.
+func TestASteerWhoseTurnEndedIsRefused(t *testing.T) {
+	tr := &captureTransport{
+		results: map[string]json.RawMessage{"session/prompt": json.RawMessage(`{"stopReason":"end_turn"}`)},
+		errs: map[string]*rpcError{
+			"session/steer": {Code: rpcServerError, Message: "session s-1 has no active turn; send session/prompt instead"},
+		},
+	}
+	s, reg, _, _ := newTestServer(t, tr)
+	reg.track("s-1", AgentPath("/tmp/work"))
+
+	body := map[string]string{"text": "actually, use the store", "requestId": "steer-crossing"}
+	rec := doReq(t, s, http.MethodPost, "/api/sessions/s-1/steer", body, nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("refused steer: status = %d, want 409 (body %s)", rec.Code, rec.Body.String())
+	}
+	var refused struct {
+		Code    string               `json:"code"`
+		Receipt contract.SendReceipt `json:"receipt"`
+	}
+	decodeBody(t, rec, &refused)
+	if refused.Code != sendCodeRefused {
+		t.Errorf("code = %q, want %q", refused.Code, sendCodeRefused)
+	}
+	if refused.Receipt.State != contract.SendRefused || refused.Receipt.Operation != contract.SendOperationSteer {
+		t.Errorf("receipt = %+v, want a refused steer", refused.Receipt)
+	}
+
+	// The retry replays the refusal: nothing is applied twice.
+	again := doReq(t, s, http.MethodPost, "/api/sessions/s-1/steer", body, nil)
+	if again.Code != http.StatusConflict {
+		t.Fatalf("replayed steer: status = %d, want 409", again.Code)
+	}
+	var replayed struct {
+		Code    string               `json:"code"`
+		Receipt contract.SendReceipt `json:"receipt"`
+	}
+	decodeBody(t, again, &replayed)
+	if replayed.Receipt.State != contract.SendRefused {
+		t.Errorf("replayed state = %q, want refused", replayed.Receipt.State)
+	}
+	if got := steersSeen(tr); got != 1 {
+		t.Fatalf("the agent received %d session/steer frames, want exactly one", got)
+	}
+}
+
+// TestASendWithoutARequestIDKeepsItsOldAnswer: every existing client omits the
+// ID, and the answers it has always received are unchanged.
+func TestASendWithoutARequestIDKeepsItsOldAnswer(t *testing.T) {
+	s, r, _, _ := newTestServer(t)
+	ctx, cancel := testContext(t)
+	defer cancel()
+	if _, err := r.New(ctx, AgentPath("/tmp/work"), ""); err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	prompt := doReq(t, s, http.MethodPost, "/api/sessions/s-1/prompt", map[string]string{"text": "hello"}, nil)
+	if prompt.Code != http.StatusAccepted {
+		t.Fatalf("prompt: status = %d, want 202", prompt.Code)
+	}
+	if got := strings.TrimSpace(prompt.Body.String()); got != `{"status":"started"}` {
+		t.Errorf("prompt body = %s, want {\"status\":\"started\"}", got)
+	}
+	waitFor(t, 3*time.Second, "turn end", func() bool { return !r.Sessions()["s-1"].Busy })
+
+	steer := doReq(t, s, http.MethodPost, "/api/sessions/s-1/steer", map[string]string{"text": "keep going"}, nil)
+	if steer.Code != http.StatusOK {
+		t.Fatalf("steer: status = %d, want 200", steer.Code)
+	}
+	if got := strings.TrimSpace(steer.Body.String()); got != `{"status":"steered"}` {
+		t.Errorf("steer body = %s, want {\"status\":\"steered\"}", got)
+	}
+}
+
+// TestReceiptLookupIsScopedToSessionAndOperation: the receipt a reconnect reads
+// is the one send's, and a prompt and a steer sharing a request ID do not
+// answer for each other.
+func TestReceiptLookupIsScopedToSessionAndOperation(t *testing.T) {
+	s, r, _, _ := newTestServer(t)
+	ctx, cancel := testContext(t)
+	defer cancel()
+	if _, err := r.New(ctx, AgentPath("/tmp/work"), ""); err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	if rec := doReq(t, s, http.MethodPost, "/api/sessions/s-1/prompt",
+		map[string]string{"text": "hello", "requestId": "shared-id"}, nil); rec.Code != http.StatusAccepted {
+		t.Fatalf("prompt: status = %d, want 202", rec.Code)
+	}
+	waitForReceiptState(t, s, "s-1", contract.SendOperationPrompt, "shared-id", contract.SendCompleted)
+
+	if _, code := receiptOf(t, s, "s-1", contract.SendOperationSteer, "shared-id"); code != http.StatusNotFound {
+		t.Errorf("a steer receipt for a prompt's request id answered %d, want 404", code)
+	}
+	if _, code := receiptOf(t, s, "s-1", contract.SendOperationPrompt, "never-sent"); code != http.StatusNotFound {
+		t.Errorf("an unknown request id answered %d, want 404", code)
+	}
+	rec := doReq(t, s, http.MethodGet, "/api/sessions/s-1/receipts?operation=prompt&requestId=shared-id", nil, nil)
+	var absent struct {
+		Code string `json:"code"`
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("lookup: status = %d, want 200", rec.Code)
+	}
+	rec = doReq(t, s, http.MethodGet, "/api/sessions/s-1/receipts?operation=prompt", nil, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("a lookup naming no request id answered %d, want 400", rec.Code)
+	}
+	decodeBody(t, rec, &absent)
+	if absent.Code == "" {
+		t.Error("a lookup naming no request id answered no code")
+	}
+}
+
+// TestARecordedSendKeepsItsTextPrivate: a receipt carries the payload's
+// fingerprint, never the text the operator typed.
+func TestARecordedSendKeepsItsTextPrivate(t *testing.T) {
+	dir := t.TempDir()
+	s, r, _, _ := newTestServer(t)
+	s.receipts = newSendReceipts(dir)
+	ctx, cancel := testContext(t)
+	defer cancel()
+	if _, err := r.New(ctx, AgentPath("/tmp/work"), ""); err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	const secret = "the API key is hunter2"
+	if rec := doReq(t, s, http.MethodPost, "/api/sessions/s-1/prompt",
+		map[string]string{"text": secret, "requestId": "req-private"}, nil); rec.Code != http.StatusAccepted {
+		t.Fatalf("prompt: status = %d, want 202", rec.Code)
+	}
+	waitForReceiptState(t, s, "s-1", contract.SendOperationPrompt, "req-private", contract.SendCompleted)
+
+	stored, err := os.ReadFile(filepath.Join(dir, sendReceiptsName))
+	if err != nil {
+		t.Fatalf("read the receipts document: %v", err)
+	}
+	if bytes.Contains(stored, []byte(secret)) {
+		t.Error("the receipts document holds the text the operator sent")
+	}
+	if !bytes.Contains(stored, []byte("req-private")) {
+		t.Error("the receipts document does not hold the request id")
 	}
 }

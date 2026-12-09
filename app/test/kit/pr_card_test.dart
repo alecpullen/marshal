@@ -126,6 +126,43 @@ void main() {
     );
   });
 
+  testWidgets('ready: a merge that waits for a need replaces Merge', (
+    tester,
+  ) async {
+    var opened = 0;
+    var merged = 0;
+    await pump(
+      tester,
+      PrState.ready,
+      actions: PrActions(
+        review: () {},
+        merge: () => merged++,
+        mergeFirst: PrMergeFirst(
+          label: 'Merge Queue: needs and edges first',
+          onOpen: () => opened++,
+        ),
+      ),
+    );
+
+    // The replacement is drawn instead of Merge, never beside it: merging here
+    // would land the work under a branch that has not merged itself.
+    expect(labels(tester), [
+      'Review',
+      'Merge Queue: needs and edges first',
+      'Open on forge',
+    ]);
+    expect(
+      find.text('Merge'),
+      findsNothing,
+      reason: 'the replacement replaces Merge, it does not join it',
+    );
+    expect(tester.widget<Btn>(find.byType(Btn).first).primary, isTrue);
+
+    await tester.tap(find.text('Merge Queue: needs and edges first'));
+    expect(opened, 1);
+    expect(merged, 0, reason: 'nothing is merged from this card');
+  });
+
   testWidgets('failing: failing border, the log tail, Fix with a worker', (
     tester,
   ) async {

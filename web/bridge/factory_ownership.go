@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 )
 
@@ -98,12 +99,18 @@ func (f *Fleet) factoryOwnsBranch(repoID, branch string) bool {
 	return f.factory != nil && f.factory.OwnsBranch(repoID, branch)
 }
 
-// Reattach only an exact persisted factory worker and only to an already
-// running container. A native child lost with the bridge stays interrupted.
-func (f *Fleet) reattachFactoryWorker(ctx context.Context, itemID string, w FactoryWorker) error {
+// reattachFactoryWorker brings an exact persisted, unparked factory worker back
+// after a daemon restart. A containerized worker is reattached only to an
+// already running container. A host worker's process died with the daemon, so
+// there is no live turn left to confirm: when no effect of the item is in
+// flight, its saved session is restored on a fresh runtime the way a parked
+// resume restores it (see restoreHostFactoryWorker). A host worker whose turn
+// may have been running stays interrupted for the recovery decision.
+func (f *Fleet) reattachFactoryWorker(ctx context.Context, item FactoryItem, w FactoryWorker) error {
 	if w.Parked {
 		return nil
 	}
+	itemID := item.ID
 	a, ok := f.ws.Agent(w.AgentID)
 	if !ok || a.FactoryItemID != itemID || a.FactoryRole != w.Role || a.FactorySpawnEffectID != w.SpawnEffectID || a.SessionID == "" || a.SessionID != w.SessionID {
 		return ErrFactoryConflict
@@ -112,8 +119,19 @@ func (f *Fleet) reattachFactoryWorker(ctx context.Context, itemID string, w Fact
 		return nil
 	}
 	child, err := f.newRuntime(a)
-	if err != nil || child == nil || !child.Containerized {
+	if err != nil || child == nil {
 		return ErrFactoryUncertain
+	}
+	if !child.Containerized {
+		if !factoryHostWorkerRestorable(item) {
+			return ErrFactoryUncertain
+		}
+		err := f.restoreHostFactoryWorker(ctx, item, a)
+		if err != nil {
+			slog.Default().Warn("webbridge: factory host worker not restored after restart; its item keeps the recovery decision",
+				"agent", a.ID, "item", itemID, "err", err)
+		}
+		return err
 	}
 	transport, ok := child.Transport.(*containerTransport)
 	if !ok {
@@ -145,6 +163,77 @@ func (f *Fleet) reattachFactoryWorker(ctx context.Context, itemID string, w Fact
 		return err
 	}
 	return nil
+}
+
+// factoryHostWorkerRestorable reports whether an item's unparked host worker can
+// be brought back by restoring its saved session: nothing was in flight when
+// the runtime was lost, so no turn outcome is claimed by restoring it. An
+// effect that is dispatched or uncertain may have been a turn that was running,
+// and its outcome is the recovery decision's to settle. An effect an operator
+// attested as stopped, and the fresh resume that follows it, name a worker whose
+// saved session must not be reloaded: the fresh resume refuses a live runtime.
+func factoryHostWorkerRestorable(item FactoryItem) bool {
+	if len(item.Effects) == 0 || factoryEffectInFlight(item) || factoryLastAttested(item) {
+		return false
+	}
+	last := item.Effects[len(item.Effects)-1]
+	return last.Status == "completed" || last.Status == "prepared" && last.Kind != "resume"
+}
+
+// restoreHostFactoryWorker starts a runtime for a host worker that lost its
+// process with the daemon and reloads the saved session, so the observation can
+// confirm it idle. It claims no outcome: it is refused while any effect is in
+// flight, and a failed start or load stops only the compute it started and
+// keeps the owned checkout (factoryControlsAgent), leaving the item to the
+// existing recovery decision. A slot is taken without waiting, because this
+// runs before the daemon serves.
+func (f *Fleet) restoreHostFactoryWorker(ctx context.Context, item FactoryItem, a Agent) error {
+	if !factoryHostWorkerRestorable(item) {
+		return ErrFactoryUncertain
+	}
+	release, err := f.beginLifecycle(ctx, a.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if _, err := f.runtimeForAgent(a.ID); err == nil {
+		return nil
+	}
+	if cur, ok := f.ws.Agent(a.ID); !ok || cur.FactoryParked || cur.SessionID != a.SessionID {
+		return ErrFactoryConflict
+	}
+	if !f.slots.tryAcquire() {
+		return fmt.Errorf("%w: no agent slot to restore factory worker %s", ErrFactoryUncertain, a.ID)
+	}
+	rt, err := f.startRuntime(ctx, a)
+	if err != nil {
+		f.discardFailedFactoryRuntime(a.ID, rt)
+		return err
+	}
+	if err := f.restoreSession(ctx, rt, a); err != nil {
+		if stopErr := f.stopFactoryRuntimeForRetry(rt, a); stopErr != nil {
+			return fmt.Errorf("%w; runtime stop unconfirmed: %v", err, stopErr)
+		}
+		return err
+	}
+	return nil
+}
+
+// discardFailedFactoryRuntime drops the runtime a failed start left behind and
+// gives back its slot. The checkout is not touched.
+func (f *Fleet) discardFailedFactoryRuntime(id string, rt *agentRuntime) {
+	f.mu.Lock()
+	if rt != nil && f.runtimes[id] == rt {
+		delete(f.runtimes, id)
+	}
+	f.mu.Unlock()
+	if rt != nil && rt.child != nil {
+		rt.child.Stop()
+	}
+	if f.egress != nil {
+		f.egress.remove(id)
+	}
+	f.slots.release()
 }
 
 // ResumeFactoryWorkerFresh retains the owned checkout but creates a new ACP

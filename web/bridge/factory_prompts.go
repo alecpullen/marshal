@@ -224,7 +224,89 @@ func factoryNarrationHasDrivePrefix(path string) bool {
 	return len(path) == 2 || path[2] == '/' || path[2] == '\\'
 }
 
-func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect) (string, error) {
+// factoryBuiltOnMaxRunes bounds each narration field a reviewer is told about
+// the work the item is built on. A narration section is up to 8,000 runes; the
+// reviewer needs the issue and the approach, not the whole of them.
+const factoryBuiltOnMaxRunes = 1_000
+
+// factoryBuiltOn is one need a stacked item is built on, as its reviewer is
+// told it: the need's title, its delivery pull request, and the issue and
+// approach the last round that implemented it narrated (queue spec §4.2).
+type factoryBuiltOn struct {
+	Title    string
+	PR       int
+	PRURL    string
+	Issue    string
+	Approach string
+}
+
+// factoryBuiltOnOf reads one need's "Built on" paragraph. The narration is the
+// last round that carried an implementation report, so a later round that
+// answered needs_input without one does not hide the work underneath it.
+func factoryBuiltOnOf(need FactoryItem) factoryBuiltOn {
+	out := factoryBuiltOn{Title: need.Title}
+	if len(need.PRs) > 0 {
+		out.PR, out.PRURL = need.PRs[len(need.PRs)-1].Number, need.PRs[len(need.PRs)-1].URL
+	}
+	for n := len(need.Rounds) - 1; n >= 0; n-- {
+		impl := need.Rounds[n].Implementation
+		if impl != nil && impl.Narration != nil {
+			out.Issue, out.Approach = impl.Narration.Issue, impl.Narration.Approach
+			break
+		}
+	}
+	return out
+}
+
+// factoryBuiltOnSection renders what a stacked item's reviewer is told it builds
+// on: one paragraph per need, then the bound of the review. An empty list
+// renders nothing at all, so an item with no needs has the prompt it always had.
+func factoryBuiltOnSection(builtOn []factoryBuiltOn) string {
+	if len(builtOn) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Built on:\nThis item starts from the work below. That work is not in the diff you are given.\n")
+	for _, need := range builtOn {
+		title := need.Title
+		if strings.TrimSpace(title) == "" {
+			title = "untitled need"
+		}
+		fmt.Fprintf(&b, "Need %q", title)
+		switch {
+		case need.PR > 0 && need.PRURL != "":
+			fmt.Fprintf(&b, ", pull request #%d (%s)", need.PR, need.PRURL)
+		case need.PR > 0:
+			fmt.Fprintf(&b, ", pull request #%d", need.PR)
+		case need.PRURL != "":
+			fmt.Fprintf(&b, ", pull request %s", need.PRURL)
+		}
+		b.WriteString("\n")
+		if strings.TrimSpace(need.Issue) != "" {
+			fmt.Fprintf(&b, "Issue: %s\n", factoryBuiltOnCut(need.Issue))
+		}
+		if strings.TrimSpace(need.Approach) != "" {
+			fmt.Fprintf(&b, "Approach: %s\n", factoryBuiltOnCut(need.Approach))
+		}
+	}
+	b.WriteString("Review only the diff from the review base; the work it builds on was reviewed separately.\n")
+	return b.String()
+}
+
+// factoryBuiltOnCut bounds one narrated field at factoryBuiltOnMaxRunes runes,
+// with an ellipsis when it is longer. A field at the bound is not cut.
+func factoryBuiltOnCut(s string) string {
+	runes := []rune(s)
+	if len(runes) <= factoryBuiltOnMaxRunes {
+		return s
+	}
+	return string(runes[:factoryBuiltOnMaxRunes]) + "…"
+}
+
+// BuildFactoryPrompt answers a worker's prompt. builtOn names the needs a
+// stacked item is built on, and is read only for a review: a reviewer sees what
+// its candidate stands on, and an implementer never gets that section.
+func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...factoryBuiltOn) (string, error) {
 	if effect.ID == "" || (effect.Kind != "implement" && effect.Kind != "review") {
 		return "", fmt.Errorf("factory: unsupported prompt effect")
 	}
@@ -236,9 +318,10 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect) (string, error) 
 	fmt.Fprintf(&b, "Factory operation ID: %s\nTask: %s\nApproved plan:\n%s\nApproved spec:\n%s\n", effect.ID, item.Title, a.Plan, a.Spec)
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Use ask mode; do not edit files. Report inputsAccessible, baseSha, headSha, and findings (possibly []).\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
+		b.WriteString(factoryBuiltOnSection(builtOn))
 	} else {
 		b.WriteString("Implement the approved scope, run relevant tests, and provide a concise engineering report. Do not push or merge. If blocked, return needs_input with a question and reason.\n")
-		b.WriteString("Narrate the change for the pull request description: the issue and the proposed solution, the approach, the existing behaviour it changes, the alternatives and trade-offs, the implementation choice, how you verified it, and its limitations — with optional code excerpts (path, lang, code).\n")
+		b.WriteString("Narrate the change for the pull request description: the issue and the proposed solution, the approach, the existing behaviour it changes, the alternatives and trade-offs, the implementation choice, how you verified it, and its limitations — with optional code excerpts (path, lang, code). The narration goes in the final JSON report's narration object, described below; prose outside the JSON block is not read.\n")
 		if effect.Round > 1 {
 			var prev FactoryRound
 			found := false
@@ -256,6 +339,9 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect) (string, error) 
 			if target, ok := factoryConflictRepairTarget(item, effect); ok {
 				branch := factoryTargetBranch(item)
 				fmt.Fprintf(&b, "The delivery pull request conflicts with its target branch %s, so the forge runs no checks on it until the conflict is resolved. Merge commit %s of %s into your branch: run git fetch origin %s, then git merge %s. Always merge; never rebase and never force-push. Resolve the conflicts so that both sides' intent is kept: what the target branch changed and what this work changed. Run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", branch, target, branch, branch, target)
+			}
+			if oldBase, newBase, reason, ok := factoryRestackConflict(item, effect); ok {
+				fmt.Fprintf(&b, "This item is built on other ready work that moved, and the factory could not replay this item's own commits onto it: %s. Run git rebase --onto %s %s in the checkout, resolve each conflict so that both sides' intent is kept — what this item changed and what its needs changed — and continue the rebase to the end. Never force-push and never merge the new base in: the factory rebases and publishes for you. Run the relevant tests and commit nothing that is not part of the resolution.\n", reason, newBase, oldBase)
 			}
 			if prev.CI != nil {
 				for _, check := range prev.CI.Checks {
@@ -292,8 +378,10 @@ func factoryReportFieldsPrompt(kind, continuationID string) string {
 		b.WriteString("findings is an array with one object per finding, each with severity (blocking, should-fix or nit), title, and optionally path, line and body. Use [] when there are none. Never write a finding as a plain string.\n")
 		return b.String()
 	}
-	b.WriteString(".\n")
-	b.WriteString("A complete report must also include narration with issue, approach, existingBehaviour, alternatives, tradeoffs, choice, verification, limitations, and excerpts, each excerpt carrying path, lang and code.\n")
+	b.WriteString(", and narration.\n")
+	b.WriteString("narration is a JSON object inside that block, never prose outside it, shaped like ")
+	b.WriteString(`"narration": {"issue": "...", "approach": "...", "existingBehaviour": "...", "alternatives": "...", "tradeoffs": "...", "choice": "...", "verification": "...", "limitations": "...", "excerpts": [{"path": "repo/relative/path", "lang": "go", "code": "..."}]}`)
+	b.WriteString(". Every value is a string except excerpts, which is an array (use [] when there are none). A complete report without the narration object is rejected, even when the same narration is written above the block. A needs_input report may leave narration out.\n")
 	return b.String()
 }
 
@@ -307,4 +395,23 @@ func factoryConflictRepairTarget(item FactoryItem, effect FactoryEffect) (string
 		}
 	}
 	return "", false
+}
+
+// factoryRestackConflict reports whether the implement effect is the turn a
+// restack's conflict became, with the base the item stands on, the base its
+// commits are replayed from, and the reason the restack named — which carries
+// the conflicting paths. Such a round follows the restack effect directly
+// (spec §4.3).
+func factoryRestackConflict(item FactoryItem, effect FactoryEffect) (oldBase, newBase, reason string, ok bool) {
+	for n := 1; n < len(item.Effects); n++ {
+		if item.Effects[n].ID != effect.ID {
+			continue
+		}
+		prev := item.Effects[n-1]
+		if !factoryRestackRepair(&prev) {
+			return "", "", "", false
+		}
+		return prev.ExpectedBase, prev.Outcome.BaseSHA, prev.Outcome.Error, true
+	}
+	return "", "", "", false
 }

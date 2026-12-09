@@ -21,25 +21,40 @@ type Manager struct {
 	Home    string
 	UID     int
 	UnitDir string // ~/Library/LaunchAgents or the systemd user directory
-	Run     Runner
+	// Instance is the daemon this manager drives. The default instance is
+	// the empty one, whose label, unit file and launchd target are
+	// unchanged; a named instance has its own of each.
+	Instance Instance
+	Run      Runner
 }
 
 // NewManager is the manager for this machine, with the real runner.
 func NewManager(home string) (*Manager, error) {
-	return newManager(runtime.GOOS, home)
+	return newManagerInstance(runtime.GOOS, home, DefaultInstance)
 }
 
-// newManager is NewManager for one platform, so a test can drive both
-// without cross-compiling.
+// NewManagerInstance is the manager for one daemon instance on this machine.
+func NewManagerInstance(home string, inst Instance) (*Manager, error) {
+	return newManagerInstance(runtime.GOOS, home, inst)
+}
+
+// newManager is newManagerInstance for the default instance, so a test can
+// drive both platforms without cross-compiling.
 func newManager(goos, home string) (*Manager, error) {
+	return newManagerInstance(goos, home, DefaultInstance)
+}
+
+// newManagerInstance is newManager for one instance.
+func newManagerInstance(goos, home string, inst Instance) (*Manager, error) {
 	if goos != "darwin" && goos != "linux" {
 		return nil, errors.New("the local daemon runs on macOS and Linux only")
 	}
 	m := &Manager{
-		GOOS: goos,
-		Home: home,
-		UID:  os.Getuid(),
-		Run:  execRunner,
+		GOOS:     goos,
+		Home:     home,
+		UID:      os.Getuid(),
+		Instance: inst,
+		Run:      execRunner,
 	}
 	if goos == "darwin" {
 		m.UnitDir = filepath.Join(home, "Library", "LaunchAgents")
@@ -68,10 +83,16 @@ func execRunner(ctx context.Context, name string, args ...string) ([]byte, error
 // instead of re-deriving the platform's unit directory beside it.
 func (m *Manager) UnitPath() string {
 	if m.GOOS == "darwin" {
-		return filepath.Join(m.UnitDir, Label+".plist")
+		return filepath.Join(m.UnitDir, m.Instance.Label()+".plist")
 	}
-	return filepath.Join(m.UnitDir, Unit)
+	return filepath.Join(m.UnitDir, m.Instance.Unit())
 }
+
+// label is the launchd label this manager's instance owns.
+func (m *Manager) label() string { return m.Instance.Label() }
+
+// unit is the systemd unit this manager's instance owns.
+func (m *Manager) unit() string { return m.Instance.Unit() }
 
 // domain is launchctl's gui domain for this user.
 func (m *Manager) domain() string {
@@ -80,12 +101,18 @@ func (m *Manager) domain() string {
 
 // target is the launchctl service target inside the domain.
 func (m *Manager) target() string {
-	return m.domain() + "/" + Label
+	return m.domain() + "/" + m.label()
 }
 
 // Install writes the unit and makes the service run it. Over an existing
 // install it rewrites the unit and restarts the service (decision 11).
 func (m *Manager) Install(ctx context.Context, u UnitSpec) error {
+	// The unit's label comes from its instance, so a spec installed through
+	// another instance's manager would claim the wrong label. Refuse the
+	// mismatch here, where nothing has been written.
+	if u.instance() != m.Instance {
+		return fmt.Errorf("daemon: unit for instance %q installed through the manager for %q", u.instance(), m.Instance)
+	}
 	if err := os.MkdirAll(u.Paths.Dir, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", u.Paths.Dir, err)
 	}
@@ -123,8 +150,8 @@ func (m *Manager) Install(ctx context.Context, u UnitSpec) error {
 
 	for _, args := range [][]string{
 		{"--user", "daemon-reload"},
-		{"--user", "enable", "--now", Unit},
-		{"--user", "restart", Unit},
+		{"--user", "enable", "--now", m.unit()},
+		{"--user", "restart", m.unit()},
 	} {
 		if _, err := m.Run(ctx, "systemctl", args...); err != nil {
 			return fmt.Errorf("systemctl %s: %w", strings.Join(args, " "), err)
@@ -147,7 +174,7 @@ func (m *Manager) Start(ctx context.Context) error {
 		}
 		return nil
 	}
-	if _, err := m.Run(ctx, "systemctl", "--user", "start", Unit); err != nil {
+	if _, err := m.Run(ctx, "systemctl", "--user", "start", m.unit()); err != nil {
 		return fmt.Errorf("systemctl start: %w", err)
 	}
 	return nil
@@ -160,7 +187,7 @@ func (m *Manager) Stop(ctx context.Context) error {
 		out, err := m.Run(ctx, "launchctl", "bootout", m.target())
 		return tolerateNotLoaded("launchctl bootout", out, err)
 	}
-	out, err := m.Run(ctx, "systemctl", "--user", "stop", Unit)
+	out, err := m.Run(ctx, "systemctl", "--user", "stop", m.unit())
 	return tolerateNotLoaded("systemctl stop", out, err)
 }
 
@@ -171,7 +198,7 @@ func (m *Manager) Uninstall(ctx context.Context) error {
 		return err
 	}
 	if m.GOOS == "linux" {
-		out, err := m.Run(ctx, "systemctl", "--user", "disable", "--now", Unit)
+		out, err := m.Run(ctx, "systemctl", "--user", "disable", "--now", m.unit())
 		if err := tolerateNotLoaded("systemctl disable", out, err); err != nil {
 			return err
 		}
@@ -203,7 +230,7 @@ func (m *Manager) State(ctx context.Context) (ServiceState, error) {
 		return parseLaunchdPrint(string(out)), nil
 	}
 
-	out, err := m.Run(ctx, "systemctl", "--user", "show", "--property=ActiveState,MainPID,LoadState", Unit)
+	out, err := m.Run(ctx, "systemctl", "--user", "show", "--property=ActiveState,MainPID,LoadState", m.unit())
 	if err != nil {
 		if notLoaded(out, err) {
 			return ServiceState{}, nil

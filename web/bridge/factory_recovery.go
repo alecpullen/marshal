@@ -96,7 +96,7 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 		if fx, ok := c.effects.(*factoryEffects); ok && fx.fleet != nil {
 			for _, w := range item.Workers {
 				if !w.Parked {
-					_ = fx.fleet.reattachFactoryWorker(ctx, item.ID, w)
+					_ = fx.fleet.reattachFactoryWorker(ctx, item, w)
 				}
 			}
 		}
@@ -417,7 +417,7 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 	if fx, ok := c.effects.(*factoryEffects); ok && fx.fleet != nil {
 		for _, w := range item.Workers {
 			if !w.Parked {
-				_ = fx.fleet.reattachFactoryWorker(ctx, item.ID, w)
+				_ = fx.fleet.reattachFactoryWorker(ctx, item, w)
 			}
 		}
 	}
@@ -540,8 +540,24 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 	}
 	for _, w := range item.Workers {
 		if !w.Parked && (!obs.RuntimeKnown || !obs.ActiveWorkKnown || !obs.TurnIdle || !obs.WorkIdle) {
+			// Every effect has settled, so the unconfirmed worker is between
+			// steps and no effect names it: a daemon restart took its runtime,
+			// and reattach cannot bring a host worker back. The attestation is
+			// the operator's way out here exactly as it is for an effect in
+			// flight, and is held to the same refusals.
+			refused := ""
+			if attest && factoryAttestable(item, w) {
+				refused = factoryWorkerAttestationRefusal(item, obs, reason)
+				if refused == "" {
+					return c.attestSettledWorker(item, w, reason)
+				}
+			}
 			return c.internalUpdate(item, "worker_unknown", func(dst *FactoryItem) error {
-				factoryDecision(dst, "recovery", "previous worker or detached work remains unconfirmed: "+w.AgentID, c.now())
+				msg := "previous worker or detached work remains unconfirmed: " + w.AgentID
+				if refused != "" {
+					msg += "; attestation refused: " + refused
+				}
+				factoryDecision(dst, "recovery", msg, c.now())
 				dst.State = "recovering"
 				return nil
 			})
@@ -576,6 +592,13 @@ func factoryAttestationRefusal(item FactoryItem, e FactoryEffect, obs FactoryObs
 	if e.Kind == "spawn" {
 		return "a spawn is settled by its ownership tag, not by attestation"
 	}
+	return factoryWorkerAttestationRefusal(item, obs, reason)
+}
+
+// factoryWorkerAttestationRefusal is the part of the refusal that is about the
+// worker and not about the effect: the reason must name the item's last worker,
+// and no runtime may be live for any of the item's workers.
+func factoryWorkerAttestationRefusal(item FactoryItem, obs FactoryObservation, reason string) string {
 	if len(item.Workers) == 0 {
 		return "the item has no worker to attest"
 	}
@@ -587,6 +610,59 @@ func factoryAttestationRefusal(item FactoryItem, e FactoryEffect, obs FactoryObs
 		return "a runtime is still live for " + strings.Join(obs.LiveRuntimes, ", ")
 	}
 	return ""
+}
+
+// factoryAttestable reports whether an attestation can settle worker w of an
+// item whose effects have all completed: the worker is the item's last, and no
+// effect is still prepared, dispatched or uncertain (those are reconciled by
+// the effect, not by the worker).
+func factoryAttestable(item FactoryItem, w FactoryWorker) bool {
+	if len(item.Workers) == 0 || item.Workers[len(item.Workers)-1].AgentID != w.AgentID || len(item.Effects) == 0 {
+		return false
+	}
+	for _, e := range item.Effects {
+		if e.Status != "completed" {
+			return false
+		}
+	}
+	return true
+}
+
+// attestSettledWorker records the operator's attestation that worker w stopped,
+// for an item whose last effect completed and so has nothing to attest on.
+//
+// The completed effect keeps its real outcome. The attestation is journalled as
+// a completed park of the worker instead: the park is what the worker's stop
+// means to the rest of the journal. The worker row is parked, which frees its
+// lane and lets the reconcile pass stop asking after it; the retained checkout
+// is untouched; and the park carries the step the item was about to take, so
+// the fresh resume the operator's retry starts continues into that step on the
+// kept work (spec §3.3), exactly as the resume after any other park does.
+func (c *FactoryController) attestSettledWorker(item FactoryItem, w FactoryWorker, reason string) (FactoryItem, error) {
+	return c.internalUpdate(item, "attested", func(dst *FactoryItem) error {
+		now := c.now()
+		// The step is derived while the worker still counts as live, because a
+		// parked implementer would make every step derive its own resume first.
+		derive := factoryCopy(*dst)
+		derive.Decision = nil
+		derive.State = "needs_input"
+		resumeTo := factoryResumeTo(derive, now)
+		attested := w
+		e := factoryNext(dst, "park", w.Role, 0, now)
+		last := &dst.Effects[len(dst.Effects)-1]
+		last.Status = "completed"
+		last.Worker = &attested
+		last.ResumeTo = resumeTo
+		last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: "operator attested previous worker stopped: " + w.AgentID + "; " + reason, Confirmed: false}
+		for n := range dst.Workers {
+			if dst.Workers[n].AgentID == w.AgentID {
+				dst.Workers[n].Parked = true
+			}
+		}
+		dst.History = append(dst.History, FactoryEvent{At: now, Kind: "operator_attestation", EffectID: e.ID, Message: "previous worker " + w.AgentID + " stopped: " + reason})
+		factoryDecision(dst, "worker_failed", "Previous worker stopped; retry requires additional allowance", now)
+		return nil
+	})
 }
 
 func factoryStateAfterRecovery(e FactoryEffect) string {

@@ -12,12 +12,16 @@ import 'src/client/preference_store.dart';
 import 'src/menu/desktop_stub.dart'
     if (dart.library.io) 'src/menu/desktop.dart';
 import 'src/model/access_model.dart';
+import 'src/model/agents_model.dart';
+import 'src/model/agent_registry_model.dart';
+import 'src/model/backlog_model.dart';
 import 'src/model/bots_model.dart';
 import 'src/model/clients_model.dart';
 import 'src/model/connections_model.dart';
 import 'src/model/environment_model.dart';
 import 'src/model/environments_model.dart';
 import 'src/model/factory_store.dart';
+import 'src/model/factory_settings_model.dart';
 import 'src/model/fleet_store.dart';
 import 'src/model/general_model.dart';
 import 'src/model/handoff_choices.dart';
@@ -31,12 +35,13 @@ import 'src/model/library_model.dart';
 import 'src/model/marshal_model.dart';
 import 'src/model/models_model.dart';
 import 'src/model/network_model.dart';
+import 'src/model/queue_model.dart';
 import 'src/model/notifications_model.dart';
 import 'src/model/new_project_model.dart';
 import 'src/model/new_work_model.dart';
 import 'src/model/per_host.dart';
-import 'src/model/place_host.dart' show placeHost;
-import 'src/model/planning_model.dart';
+import 'src/model/place_host.dart' show placeHost, readOwner;
+import 'src/model/plan_handoff_model.dart';
 import 'src/model/project_model.dart';
 import 'src/model/pulls_model.dart';
 import 'src/model/pulls_store.dart';
@@ -45,7 +50,7 @@ import 'src/model/route_translation.dart';
 import 'src/model/schedules_model.dart';
 import 'src/model/secrets_model.dart';
 import 'src/model/section_model.dart';
-import 'src/model/selection.dart' show ProjectMemory;
+import 'src/model/selection.dart' show ProjectMemory, SharedPlaces;
 import 'src/model/share_model.dart';
 import 'src/model/signals_store.dart';
 import 'src/model/stack_store.dart';
@@ -54,6 +59,7 @@ import 'src/model/thread_ref.dart' as threads;
 import 'src/model/usage_model.dart';
 import 'src/model/watches_model.dart';
 import 'src/model/nav_model.dart' show projectName;
+import 'src/model/overview_model.dart' show readFleetAudit, readFleetUsage;
 import 'src/ui/automations/automations_place.dart';
 import 'src/ui/automations/bots_tab.dart';
 import 'src/ui/automations/placeholder.dart';
@@ -70,9 +76,11 @@ import 'src/ui/library/plugins_tab.dart';
 import 'src/ui/library/placeholder.dart';
 import 'src/ui/library/skills_tab.dart';
 import 'src/ui/settings/access_section.dart';
+import 'src/ui/settings/agents_section.dart';
 import 'src/ui/settings/connections_section.dart';
 import 'src/ui/settings/environment_designer.dart';
 import 'src/ui/settings/environments_section.dart';
+import 'src/ui/settings/factory_section.dart';
 import 'src/ui/settings/general_section.dart';
 import 'src/ui/settings/hosts_section.dart';
 import 'src/ui/settings/models_section.dart';
@@ -113,7 +121,13 @@ Future<void> main() async {
   // last, per host and project. It is this device's, kept through the same
   // store appearance and density use, so a reload or a reopened window comes
   // back to the conversation it left.
-  final memory = ProjectMemory(
+  //
+  // Beside it is the daemon's own record of the same thing (remote Studio plan
+  // 3, task 2), which is what offers a device that has never opened this
+  // project the place the person was last in.
+  final memory = studioMemory(
+    hosts: hosts,
+    store: store,
     read: preferenceStore?.read,
     save: preferenceStore?.write,
   );
@@ -130,6 +144,15 @@ Future<void> main() async {
     onAnswered: (host) => signals.refresh(host),
   );
   signals = SignalsStore(hosts, inbox: inbox, now: () => DateTime.now());
+  // A dismissal the operator made on another device follows them here (remote
+  // Studio plan 3, task 2): the daemon keeps it, so the fleet read adopts what
+  // it holds. The read is what makes the hosts known, so it is the fleet read
+  // — after discovery — that asks, never the inbox's own construction.
+  Future<void> readFleet() async {
+    await hosts.discover();
+    await inbox.adoptSharedDismissals();
+  }
+
   // The pull requests read the same hosts, follow the same fleet streams, and
   // post through the same clients (F5).
   final pulls = PullsModel(
@@ -160,16 +183,23 @@ Future<void> main() async {
           inbox: inbox,
           pulls: pulls,
           factory: factory,
-          read: hosts.discover,
-          // The Overview's activity feed: the newest audit events the first
-          // host that answers reports. A read that fails leaves the card
-          // empty without failing the page.
-          readAudit: () => hosts.hosts.first.client.audit(limit: 20),
-          // The spend rail's trend and split, and the projects table's
-          // column: the same usage ledger, read by project, by day and by
-          // role.
-          readUsage: ({String by = 'project'}) =>
-              hosts.hosts.first.client.usage(by: by),
+          // The Floor's queue, one per host (queue spec §8): its lanes, the
+          // ranked waiting list and the edges the view draws and its ranking
+          // and approval actions write. The shell keeps the model for the
+          // screen's lifetime.
+          queueFor: (host) => QueueModel(hosts, factory, host: host),
+          read: readFleet,
+          // The Overview's activity feed and the spend figures, read from the
+          // selected set of hosts — the switcher's scope, or the whole fleet —
+          // one request per host over that host's own client, which a browser
+          // reaches through the daemon's forwarded `/api/hosts/<name>/…`
+          // route (remote-studio F06). Each figure keeps its source and the
+          // time it was read; two aliases that reach one daemon contribute
+          // once; a host that could not answer leaves the total labelled
+          // partial rather than silently smaller.
+          readAudit: (selected) => readFleetAudit(hosts, selected),
+          readUsage: (selected, {String by = 'project'}) =>
+              readFleetUsage(hosts, selected, by: by),
           // The place the page's own address names: an old hash route from the
           // Svelte Studio, or this build's own path (F8 decision 2). A
           // desktop has no page, so its window opens the Overview.
@@ -245,10 +275,12 @@ Future<void> main() async {
           // host, reading that host's coordinated tasks and attention over its
           // own client. The task it read last is remembered through the same
           // preference store the project memory uses, so the sidebar entry
-          // resumes it after a reload.
-          marshalFor: (host) => MarshalModel.forClient(
-            host,
-            hosts.hosts.firstWhere((owner) => owner.name == host).client,
+          // resumes it after a reload. The catalogue of host-qualified projects
+          // is the fleet's, read when a draft's picker first offers it
+          // (federation plan 4, task 4).
+          marshalFor: (host) => studioMarshalModel(
+            hosts: hosts,
+            host: host,
             read: preferenceStore?.read,
             save: preferenceStore?.write,
           ),
@@ -312,25 +344,6 @@ Future<void> main() async {
               },
             );
           },
-          // A planning thread reads its planner's journal on the client that
-          // reaches its host, and captures the plan for review (F6 decision 8).
-          planningFor: (host, plannerID) {
-            final client = hosts.hosts
-                .firstWhere((owner) => owner.name == host)
-                .client;
-            return PlanningModel(
-              plannerID: plannerID,
-              events: (after) => client.plannerEvents(plannerID, after: after),
-              promptPlanner: (request) =>
-                  client.promptPlanner(plannerID, request),
-              cancelPlanner: () => client.cancelPlanner(plannerID),
-              answerPlanner: (requestID, response) =>
-                  client.answerPlanner(plannerID, requestID, response),
-              capture: (request) =>
-                  client.createPlannerSnapshot(plannerID, request),
-              read: () => client.planner(plannerID),
-            );
-          },
           // The handoff review of a plan (F6 decision 8): what it inherits is
           // the project's factory defaults, read from the project's settings —
           // the document the project page edits — when the person hands the
@@ -352,7 +365,7 @@ Future<void> main() async {
                 title,
                 plan,
                 spec, {
-                plannerID,
+                agentID,
                 snapshot,
                 draft,
               }) async {
@@ -424,9 +437,9 @@ Future<void> main() async {
                       client.factorySettingsVersion(root),
                   create: (request) => factory.create(host, request),
                   reviewedSnapshot: snapshot,
-                  plannerID: plannerID,
-                  handoffSnapshot: (planner, snapshotID, request) =>
-                      factory.handoff(host, planner, snapshotID, request),
+                  agentID: agentID,
+                  handoffSnapshot: (agent, snapshotID, request) =>
+                      factory.handoff(host, agent, snapshotID, request),
                 );
               },
           // One project's working drafts, for the composer's Drafts menu: the
@@ -435,6 +448,27 @@ Future<void> main() async {
             hosts.hosts.firstWhere((owner) => owner.name == host).client,
             project,
           ),
+          // A planning thread's plan handoff (external agents plan 5, task 7):
+          // the plan begins as the thread's newest answer, the files offered
+          // are its own worktree's change, and the freeze is the capture route
+          // that reads that worktree. A thread with no worktree offers no
+          // files — its plan can still go, as documents alone — and a thread
+          // that is not planning never builds a handoff at all.
+          planHandoffFor: (host, thread, lastAnswer) {
+            final client = hosts.hosts
+                .firstWhere((owner) => owner.name == host)
+                .client;
+            var isolated = false;
+            for (final agent in store.agents(host: host)) {
+              if (agent.id == thread.id) isolated = agent.isolated ?? false;
+            }
+            return PlanHandoffModel(
+              agentID: thread.id,
+              lastAnswer: lastAnswer,
+              changed: isolated ? () => client.diff(thread.id) : null,
+              capture: (request) => client.freezePlan(thread.id, request),
+            );
+          },
           // Answers a plan run's question, for a run opened from a project
           // page's list (F6 decision 12).
           answerRunFor: (host, agentID, answer) => hosts.hosts
@@ -448,6 +482,14 @@ Future<void> main() async {
               .firstWhere((owner) => owner.name == host)
               .client
               .sessionRoster(agentID),
+          // A typed link (plan 3.1): a planner or a plan run, named by its id
+          // alone, which no fleet list carries. The read and its four answers
+          // live in the model, so the screen and the tests share one
+          // implementation of "found, missing, refused, or no answer".
+          ownerFor: (host, place) => readOwner(
+            hosts.hosts.firstWhere((owner) => owner.name == host).client,
+            place,
+          ),
           // The project page (F6 decision 12): its settings are one document
           // read with the ETag that names it, so a save that names a tag the
           // bridge no longer holds is refused rather than overwriting a change
@@ -474,6 +516,9 @@ Future<void> main() async {
               // already knows which project an agent belongs to.
               readSchedules: client.schedules,
               readWatches: client.watches,
+              // The Defaults tab's Agent row offers this host's configured
+              // agents, read from the same client as the rest of the page.
+              readAgents: () => client.externalAgents(root: root),
               projectOfAgent: (agentID) {
                 for (final agent in store.agents()) {
                   if (agent.id == agentID) return agent.project;
@@ -482,6 +527,12 @@ Future<void> main() async {
               },
             );
           },
+          // A project's backlog (queue spec §8): the ranked work that is not a
+          // plan yet, read and written through the same host's client.
+          backlogFor: (host, root) => BacklogModel(
+            hosts.hosts.firstWhere((owner) => owner.name == host).client,
+            projectRoot: root,
+          ),
         ),
       ),
     ),
@@ -508,6 +559,157 @@ StartPlace startPlaceFromPage(Uri page) {
     hash: page.hasFragment ? '#${page.fragment}' : '',
   );
 }
+
+/// The client that reaches [name], or a failure the model above it swallows:
+/// a host can leave the fleet between a destination being written and read
+/// back, and every caller of this treats "no such host" as "nothing to say".
+BridgeClient _clientNamed(HostRegistry hosts, String name) {
+  for (final host in hosts.hosts) {
+    if (host.name == name) return host.client;
+  }
+  throw StateError('this Studio reaches no host named $name');
+}
+
+/// The memory this window keeps of where a person was working: this device's
+/// own record of the project and thread it selected last (agent-first Studio,
+/// task 2), and — beside it — the daemon's record of the same places, which is
+/// what offers a device that has never opened this project the place the
+/// person was last in (remote Studio plan 3, task 2).
+///
+/// The shared half is best-effort in both directions: a daemon that keeps no
+/// operator state, or that cannot answer, leaves the device's own memory to
+/// answer the reload and offers no Continue. [read] and [save] are the
+/// device's own store, handed in rather than reached for, so `model/` holds no
+/// socket and a test keeps its memory in a map.
+ProjectMemory studioMemory({
+  required HostRegistry hosts,
+  required FleetStore store,
+  String? Function(String key)? read,
+  void Function(String key, String value)? save,
+}) => ProjectMemory(
+  read: read,
+  save: save,
+  shared: SharedPlaces.forHosts(
+    (name) => _clientNamed(hosts, name),
+    // The daemon this Studio opens on: the first host that answers, which is
+    // this machine's own daemon (or, in a browser, the one that served the
+    // page). Its places are the ones a cold start offers.
+    home: () => placeHost(store.hosts, null) ?? '',
+  ),
+);
+
+/// Settings' Hosts section's model for the daemon [client] reaches (F7
+/// decision 7, plan 2 task 2): the fleet's rows from the store, the commands
+/// that edit `fleet.toml`, the tunnels the local daemon keeps, and the daemon's
+/// own account of those hosts — why one is not carrying traffic, since when it
+/// was enrolled, and what preview links this device can open.
+///
+/// The host document is an extra, never a precondition: the model keeps a
+/// failed read as "nothing new to say", so a daemon older than the document
+/// leaves the panel exactly as it drew it before.
+HostsModel studioHostsModel({
+  required FleetStore store,
+  required HostRegistry registry,
+  required BridgeClient client,
+}) => HostsModel(
+  () => store.hosts,
+  // Hosts are added and removed on the daemon that keeps the tunnels — the one
+  // this app runs beside, never a host reached through a forward (one-daemon
+  // D15, plan 7). The first host is that daemon.
+  profiles: _hostsCommands(registry),
+  rediscover: registry.discover,
+  forget: registry.forget,
+  // The tunnels the local daemon keeps, as `GET /api/daemon` reports them. A
+  // browser has no daemon of its own to ask (D7).
+  tunnels: kIsWeb
+      ? null
+      : () async => {
+          for (final host in (await client.daemon()).hosts)
+            host.name: HostTunnel(
+              state: host.state.wire,
+              lastError: host.lastError ?? '',
+              since: host.since > 0
+                  ? DateTime.fromMillisecondsSinceEpoch(host.since, isUtc: true)
+                  : null,
+            ),
+        },
+  // The daemon's own host document: enrollment, a problem and its remedy, and
+  // this device's preview reach. A host the document does not name keeps the
+  // row it already had.
+  hosts: client.hosts,
+);
+
+/// The hosts commands as the daemon this app runs beside reports them, or null
+/// when discovery found no host to run them on.
+FleetProfiles? _hostsCommands(HostRegistry registry) =>
+    registry.hosts.isEmpty ? null : fleetProfiles(registry.hosts.first.client);
+
+/// Every host-qualified project a Marshal task may name, read from each host
+/// the fleet lists (federation plan 4, task 4).
+///
+/// A target names its owner by the daemon's stable instance identity and the
+/// project by that daemon's own opaque id, never by a path: two daemons can
+/// hold one path, and the host is half of what a project is. The serving
+/// daemon itself is named by no host at all — empty is that daemon, which is
+/// what a create carrying this scope means by it.
+///
+/// A host that cannot answer contributes nothing, and a project the daemon has
+/// not minted an id for cannot be named: a task then stays host-local, which
+/// is a valid scope rather than an error to clear.
+Future<List<MarshalTarget>> readMarshalTargets(
+  HostRegistry hosts, {
+  required String serving,
+}) async {
+  final targets = <MarshalTarget>[];
+  for (final host in hosts.hosts) {
+    final List<ProjectStatus> projects;
+    try {
+      projects = await host.client.projects();
+    } catch (_) {
+      continue;
+    }
+    var owner = '';
+    if (host.name != serving) {
+      try {
+        owner = (await host.client.daemon()).instanceID ?? '';
+      } catch (_) {
+        continue;
+      }
+      // A daemon that names no identity cannot own a target: an empty host
+      // means the serving daemon, which would name the wrong one.
+      if (owner.isEmpty) continue;
+    }
+    for (final project in projects) {
+      final id = project.mcpProjectID;
+      if (id == null || id.isEmpty) continue;
+      targets.add(
+        MarshalTarget(
+          host: owner,
+          projectId: id,
+          projectName: projectName(project.root),
+        ),
+      );
+    }
+  }
+  return targets;
+}
+
+/// Marshal's model for [host], as the composition root builds it: the host's
+/// own tasks, drafts and attention over its own client, and the fleet's
+/// catalogue of host-qualified projects — what lets one task reach work on
+/// more than one daemon (federation plan 4, task 4).
+MarshalModel studioMarshalModel({
+  required HostRegistry hosts,
+  required String host,
+  String? Function(String key)? read,
+  void Function(String key, String value)? save,
+}) => MarshalModel.forClient(
+  host,
+  _clientNamed(hosts, host),
+  read: read,
+  save: save,
+  targets: () => readMarshalTargets(hosts, serving: host),
+);
 
 /// The new-work routes of every host the dialog may start on: the ones that are
 /// live and list at least one project, in discovery order (P8 plan 2 decision
@@ -683,6 +885,16 @@ class _Sections {
     return null;
   }
 
+  /// Whether [host] is the daemon on this machine. A host this fleet does not
+  /// list reads as another machine's, which is what the sections' words
+  /// assume when they say where a person signs in.
+  bool _isLocal(String host) {
+    for (final known in hosts.hosts) {
+      if (known.name == host) return known.kind == HostKind.local;
+    }
+    return false;
+  }
+
   /// The project a section that is scoped to one starts at: [host]'s first, in
   /// the order the fleet lists them, and none where it lists none.
   String _projectFor(String host) {
@@ -799,6 +1011,16 @@ class _Sections {
             ConnectionsSection(model: models.connections, state: state),
         SettingsSectionKind.models: (state) =>
             ModelsSection(model: models.models, state: state),
+        SettingsSectionKind.agents: (state) => AgentsSection(
+          model: models.agents,
+          // The registry this host installs from, which its one sheet reads
+          // (plan 3 Task 9). Opening it fetches nothing: a person asks.
+          registry: models.agentRegistry,
+          state: state,
+          // A person signs in where the daemon runs, so the words name that
+          // machine: this one, or the host the section is open on.
+          machine: _isLocal(host) ? 'this machine' : host,
+        ),
         SettingsSectionKind.secrets: (state) =>
             SecretsSection(model: models.secrets, state: state),
         SettingsSectionKind.network: (state) =>
@@ -809,6 +1031,8 @@ class _Sections {
             NotificationsSection(model: models.notifications, state: state),
         SettingsSectionKind.access: (state) =>
             AccessSection(model: models.access, state: state),
+        SettingsSectionKind.factory: (state) =>
+            FactorySection(model: models.factory, state: state),
         SettingsSectionKind.general: (state) =>
             GeneralSection(model: models.general, state: state),
       },
@@ -895,31 +1119,10 @@ class _Settings {
     required this.store,
     required this.preferences,
     required HostRegistry registry,
-  }) : hosts = HostsModel(
-         () => store.hosts,
-         // Hosts are added and removed on the daemon that keeps the tunnels —
-         // the one this app runs beside, never a host reached through a
-         // forward (one-daemon D15, plan 7). The first host is that daemon.
-         profiles: fleetProfiles(registry.hosts.first.client),
-         rediscover: registry.discover,
-         forget: registry.forget,
-         // The tunnels the local daemon keeps, as `GET /api/daemon` reports
-         // them. A browser has no daemon of its own to ask (D7).
-         tunnels: kIsWeb
-             ? null
-             : () async => {
-                 for (final host in (await client.daemon()).hosts)
-                   host.name: HostTunnel(
-                     state: host.state.wire,
-                     lastError: host.lastError ?? '',
-                     since: host.since > 0
-                         ? DateTime.fromMillisecondsSinceEpoch(
-                             host.since,
-                             isUtc: true,
-                           )
-                         : null,
-                   ),
-               },
+  }) : hosts = studioHostsModel(
+         store: store,
+         registry: registry,
+         client: client,
        ),
        environments = EnvironmentsModel(client),
        connections = ConnectionsModel(client),
@@ -929,11 +1132,16 @@ class _Settings {
        usage = UsageModel(client),
        notifications = NotificationsModel(client),
        access = AccessModel(client),
+       agents = AgentsModel(client),
+       factory = FactorySettingsModel(client),
        general = GeneralModel(
          preferences: preferences,
          keyboard: [for (final key in threadKeys) (key.key, key.description)],
          daemonReader: client.daemon,
        ) {
+    // The registry an install reads, beside the section that browses it: a
+    // finished install reveals the agent it made (plan 3 Task 9).
+    agentRegistry = AgentRegistryModel(client, agents: agents);
     for (final model in <SectionModel<Object>>[
       hosts,
       environments,
@@ -944,10 +1152,14 @@ class _Settings {
       usage,
       notifications,
       access,
+      agents,
       general,
     ]) {
       unawaited(model.load());
     }
+    // The lanes are one setting, not a list of rows, so they load beside the
+    // sections rather than in their loop.
+    unawaited(factory.load());
   }
 
   final FleetStore store;
@@ -961,10 +1173,17 @@ class _Settings {
   final UsageModel usage;
   final NotificationsModel notifications;
   final AccessModel access;
+  final AgentsModel agents;
+
+  /// The ACP registry this host installs from, built beside the section that
+  /// browses it (plan 3 Task 9).
+  late final AgentRegistryModel agentRegistry;
+
+  final FactorySettingsModel factory;
   final GeneralModel general;
 
-  /// Disposes the ten models this set built, and nothing that is not its own:
-  /// the store, the preferences and the host registry are the window's.
+  /// Disposes the eleven models this set built, and nothing that is not its
+  /// own: the store, the preferences and the host registry are the window's.
   void dispose() {
     for (final model in <SectionModel<Object>>[
       hosts,
@@ -976,9 +1195,12 @@ class _Settings {
       usage,
       notifications,
       access,
+      agents,
       general,
     ]) {
       model.dispose();
     }
+    agentRegistry.dispose();
+    factory.dispose();
   }
 }

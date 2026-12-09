@@ -56,6 +56,12 @@ final _codecs = <String, _Codec>{
   'PendingKind': (json) => PendingKind.fromWire(json! as String).wire,
   'PendingRequest': (json) => PendingRequest.fromJson(_object(json)).toJson(),
   'WorkspaceSource': (json) => WorkspaceSource.fromWire(json! as String).wire,
+  // agents.json — where a retained agent stands in the daemon's start-up
+  // recovery, and what survived (plan 1.3).
+  'AgentRecovery': (json) => AgentRecovery.fromJson(_object(json)).toJson(),
+  'RecoveryAction': (json) => RecoveryAction.fromWire(json! as String).wire,
+  'RecoveryState': (json) => RecoveryState.fromWire(json! as String).wire,
+  'TurnState': (json) => TurnState.fromWire(json! as String).wire,
   // answers.json
   'Answer': (json) => Answer.fromJson(_object(json)).toJson(),
   'Answers': (json) => Answers.fromJson(_object(json)).toJson(),
@@ -172,23 +178,7 @@ final _codecs = <String, _Codec>{
   'FactoryCompletionCommand': (json) =>
       FactoryCompletionCommand.fromJson(_object(json)).toJson(),
   'FactoryCommand': (json) => FactoryCommand.fromJson(_object(json)).toJson(),
-  // planner.json — the planning thread, its snapshots and its briefing.
-  'PlannerOccupancy': (json) => PlannerOccupancy.fromWire(json! as String).wire,
-  'WorkerCapabilities': (json) =>
-      WorkerCapabilities.fromJson(_object(json)).toJson(),
-  'PlannerArtifact': (json) => PlannerArtifact.fromJson(_object(json)).toJson(),
-  'PlannerTurn': (json) => PlannerTurn.fromJson(_object(json)).toJson(),
-  'PlannerDecision': (json) => PlannerDecision.fromJson(_object(json)).toJson(),
-  'PlannerView': (json) => PlannerView.fromJson(_object(json)).toJson(),
-  'PlannerCreateRequest': (json) =>
-      PlannerCreateRequest.fromJson(_object(json)).toJson(),
-  'PlannerPromptRequest': (json) =>
-      PlannerPromptRequest.fromJson(_object(json)).toJson(),
-  'PlannerAnswerRequest': (json) =>
-      PlannerAnswerRequest.fromJson(_object(json)).toJson(),
-  'PlannerTurnReply': (json) =>
-      PlannerTurnReply.fromJson(_object(json)).toJson(),
-  'PlannerEvent': (json) => PlannerEvent.fromJson(_object(json)).toJson(),
+  // planner.json — the plan a planning thread freezes for the factory.
   'PlannerSnapshotArtifact': (json) =>
       PlannerSnapshotArtifact.fromJson(_object(json)).toJson(),
   'PlannerSnapshotRequest': (json) =>
@@ -201,14 +191,6 @@ final _codecs = <String, _Codec>{
       PlannerSnapshotView.fromJson(_object(json)).toJson(),
   'PlannerSnapshotReply': (json) =>
       PlannerSnapshotReply.fromJson(_object(json)).toJson(),
-  'PlannerContextArtifact': (json) =>
-      PlannerContextArtifact.fromJson(_object(json)).toJson(),
-  'PlannerContextDecision': (json) =>
-      PlannerContextDecision.fromJson(_object(json)).toJson(),
-  'PlannerContextQuestion': (json) =>
-      PlannerContextQuestion.fromJson(_object(json)).toJson(),
-  'PlannerContextView': (json) =>
-      PlannerContextView.fromJson(_object(json)).toJson(),
   // drafts.json — an unfinished handoff and its versioned writes.
   'WorkingDraft': (json) => WorkingDraft.fromJson(_object(json)).toJson(),
   'WorkingDraftContent': (json) =>
@@ -273,6 +255,11 @@ final _codecs = <String, _Codec>{
   'PromptRequest': (json) => PromptRequest.fromJson(_object(json)).toJson(),
   'SteerRequest': (json) => SteerRequest.fromJson(_object(json)).toJson(),
   'ModeRequest': (json) => ModeRequest.fromJson(_object(json)).toJson(),
+  // session.json — an ordinary send recorded under its request ID (F12).
+  'SendOperation': (json) => SendOperation.fromWire(json! as String).wire,
+  'SendReceipt': (json) => SendReceipt.fromJson(_object(json)).toJson(),
+  'SendReceiptState': (json) => SendReceiptState.fromWire(json! as String).wire,
+  'SendAnswer': (json) => SendAnswer.fromJson(_object(json)).toJson(),
   'Roster': (json) => Roster.fromJson(_object(json)).toJson(),
   'RosterRole': (json) => RosterRole.fromJson(_object(json)).toJson(),
   'RosterBudget': (json) => RosterBudget.fromJson(_object(json)).toJson(),
@@ -401,8 +388,12 @@ final _codecs = <String, _Codec>{
   'UsageTotals': (json) => UsageTotals.fromJson(_object(json)).toJson(),
   // notifications.json
   'NotifyConfig': (json) => NotifyConfig.fromJson(_object(json)).toJson(),
+  'NotifyEvent': (json) => NotifyEvent.fromWire(json! as String).wire,
   'NotifyTestResult': (json) =>
       NotifyTestResult.fromJson(_object(json)).toJson(),
+  'NotifyTestState': (json) => NotifyTestState.fromWire(json! as String).wire,
+  'NotifyTestTarget': (json) =>
+      NotifyTestTarget.fromJson(_object(json)).toJson(),
   'NotifyWebhook': (json) => NotifyWebhook.fromJson(_object(json)).toJson(),
   // statuslinks.json
   'StatusLink': (json) => StatusLink.fromJson(_object(json)).toJson(),

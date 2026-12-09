@@ -28,6 +28,9 @@ class Inbox extends StatefulWidget {
     this.onSelect,
     this.onAnswer,
     this.onRetry,
+    this.link,
+    this.receipt,
+    this.onDismissLink,
   });
 
   final List<model.Ask> asks;
@@ -56,6 +59,19 @@ class Inbox extends StatefulWidget {
   final AnswerAsk? onAnswer;
 
   final VoidCallback? onRetry;
+
+  /// The ask a notification's link names, when a person arrived from one
+  /// (plan 5 task 3): the card it points at is marked, so the right decision is
+  /// the first thing found.
+  final model.AskLink? link;
+
+  /// What rechecking that link found, once the read is back: still waiting,
+  /// answered, or unreadable because the host is not answering. It is never
+  /// inferred from the notification's age.
+  final model.AskReceipt? receipt;
+
+  /// Closes the receipt, leaving the inbox as it was.
+  final VoidCallback? onDismissLink;
 
   @override
   State<Inbox> createState() => _InboxState();
@@ -95,6 +111,10 @@ class _InboxState extends State<Inbox> {
       subtitle: _subtitle(),
       width: PageWidth.list,
       children: [
+        if (widget.receipt != null) ...[
+          _linkReceipt(widget.receipt!),
+          const SizedBox(height: Space.s12),
+        ],
         if (freshness.isNotEmpty) ...[
           ...freshness,
           const SizedBox(height: Space.s16),
@@ -122,19 +142,86 @@ class _InboxState extends State<Inbox> {
         else if (shown.isEmpty)
           _emptyState()
         else
-          for (final ask in shown)
-            Padding(
-              padding: const EdgeInsets.only(bottom: Space.s12),
-              child: AnswerableAsk(
-                key: ValueKey('${ask.host}|${ask.id}'),
-                ask: ask,
-                placement: AskPlacement.inbox,
-                now: widget.now,
-                onAnswer: widget.onAnswer,
-                onOpenSource: _thread(ask),
-              ),
-            ),
+          for (final ask in shown) _card(ask),
       ],
+    );
+  }
+
+  /// One ask's card, marked when it is the one the person arrived from.
+  ///
+  /// The mark is a label above the card and nothing louder: the card itself
+  /// keeps the shape every other card has (§5), and the person still answers it
+  /// here, on the host that owns it.
+  Widget _card(model.Ask ask) {
+    final linked = widget.link?.names(ask) ?? false;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: Space.s12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (linked) ...[
+            const Label('From your notification'),
+            const SizedBox(height: Space.s8),
+          ],
+          AnswerableAsk(
+            key: ValueKey('${ask.host}|${ask.id}'),
+            ask: ask,
+            placement: AskPlacement.inbox,
+            now: widget.now,
+            onAnswer: widget.onAnswer,
+            onOpenSource: _thread(ask),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// What a notification's link found when it was rechecked (plan 5 task 3).
+  ///
+  /// It never says a decision waits because a notification arrived: the answer
+  /// is the host's, and a host that is not answering is labelled as such rather
+  /// than read as an all-clear.
+  Widget _linkReceipt(model.AskReceipt receipt) {
+    final e = Ember.of(context);
+    final title = switch (receipt.state) {
+      model.AskReceiptState.pending => 'This decision is still waiting',
+      model.AskReceiptState.resolved => 'This decision was already answered',
+      model.AskReceiptState.stale => '${receipt.host} is not answering',
+      model.AskReceiptState.unknown => 'This decision cannot be read here',
+    };
+    final detail = switch (receipt.state) {
+      model.AskReceiptState.pending =>
+        receipt.ask.isEmpty
+            ? 'On ${receipt.host}.'
+            : 'On ${receipt.host}: ${receipt.ask}',
+      model.AskReceiptState.resolved => [
+        if (receipt.ask.isNotEmpty) receipt.ask,
+        if (receipt.at != null)
+          'Answered ${relativeAge(receipt.at!, widget.now)} ago.'
+        else
+          'Answered on ${receipt.host}.',
+      ].join(' · '),
+      model.AskReceiptState.stale || model.AskReceiptState.unknown =>
+        receipt.reason.isEmpty ? 'On ${receipt.host}.' : receipt.reason,
+    };
+    return Box(
+      tone: receipt.state == model.AskReceiptState.pending
+          ? BoxTone.attention
+          : BoxTone.plain,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(title, style: e.body.tint(e.fg))),
+              if (widget.onDismissLink != null)
+                Btn('Dismiss', onTap: widget.onDismissLink),
+            ],
+          ),
+          const SizedBox(height: Space.s4),
+          Text(detail, style: e.small.tint(e.muted)),
+        ],
+      ),
     );
   }
 

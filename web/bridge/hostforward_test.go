@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -46,9 +47,15 @@ type tunnelRequest struct {
 // fakeTunnel is a host's end of a tunnel: an http.Server on a unix socket in a
 // short temporary directory, recording what it is sent and answering through h
 // (one-daemon D10).
+//
+// A request the daemon makes to learn who the host is is recorded on probes,
+// not on seen: it is the daemon asking after its peer, not a caller's request
+// carried down the tunnel, and a test asserting what a forward sent must not
+// see it (hostidentity.go).
 type fakeTunnel struct {
 	socket string
 	seen   chan tunnelRequest
+	probes chan tunnelRequest
 }
 
 // newFakeTunnel serves h on a unix socket and records every request it is sent.
@@ -66,10 +73,14 @@ func newFakeTunnel(t *testing.T, h http.Handler) *fakeTunnel {
 	if err != nil {
 		t.Fatalf("listen on %s: %v", socket, err)
 	}
-	f := &fakeTunnel{socket: socket, seen: make(chan tunnelRequest, 8)}
+	f := &fakeTunnel{socket: socket, seen: make(chan tunnelRequest, 8), probes: make(chan tunnelRequest, 8)}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		record := f.seen
+		if r.Method == http.MethodGet && r.URL.Path == "/api/daemon" && r.URL.RawQuery == "" {
+			record = f.probes
+		}
 		select {
-		case f.seen <- tunnelRequest{
+		case record <- tunnelRequest{
 			method: r.Method,
 			path:   r.URL.Path,
 			query:  r.URL.RawQuery,
@@ -158,14 +169,33 @@ func TestTheHostsRouteListsTheReport(t *testing.T) {
 
 // TestTheHostsRouteIsEmptyWithoutAReport: a daemon whose helper has said
 // nothing lists no host, and says so as an empty list rather than null (D10).
+// The answer still names the preview reach the caller has and the host
+// operations this daemon serves, so a published Studio can ask before it
+// offers either.
 func TestTheHostsRouteIsEmptyWithoutAReport(t *testing.T) {
 	s := NewServer(testFleet(t))
 	rec := doReq(t, s, http.MethodGet, hostsPath, nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("%s = %d, body = %s, want 200", hostsPath, rec.Code, rec.Body.String())
 	}
-	if body := rec.Body.String(); trimJSON(body) != `{"hosts":[]}` {
-		t.Fatalf("%s = %s, want {\"hosts\":[]}", hostsPath, body)
+	if !strings.Contains(rec.Body.String(), `"hosts":[]`) {
+		t.Fatalf("%s = %s, want an empty hosts list", hostsPath, rec.Body.String())
+	}
+	var got contract.HostList
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body.String(), err)
+	}
+	if got.Preview == nil {
+		t.Fatalf("%s names no preview reach: %s", hostsPath, rec.Body.String())
+	}
+	for _, want := range []string{
+		contract.CapabilityHostProblem,
+		contract.CapabilityHostEnrollment,
+		contract.CapabilityPreviewCapability,
+	} {
+		if !slices.Contains(got.Capabilities, want) {
+			t.Fatalf("%s advertises %v, want %q among them", hostsPath, got.Capabilities, want)
+		}
 	}
 }
 
@@ -423,6 +453,51 @@ func TestAForwardFromTheProxyNamesThePreviewURL(t *testing.T) {
 	seen := tunnel.next(t)
 	if got := seen.header.Values(contract.PreviewOriginHeader); len(got) != 1 || got[0] != "https://p{token}.preview.example.com" {
 		t.Fatalf("the hop carried %q, want exactly the template preview_url", got)
+	}
+}
+
+// TestAProxiedPreviewWithoutAnOriginIsRefusedBeforeTheHostMints: a caller
+// behind the proxy, with no public preview origin configured, would be handed
+// this machine's own loopback port — a link that opens nowhere else. The
+// forward refuses before the host issues one, and says what to set up
+// (plan 2, task 2).
+func TestAProxiedPreviewWithoutAnOriginIsRefusedBeforeTheHostMints(t *testing.T) {
+	s := NewServer(testFleet(t), "https://studio.example.com")
+	s.SetPreviewPort(9911)
+	tunnel := newFakeTunnel(t, okTunnel())
+	host := liveHost("box", tunnel.socket)
+	host.PreviewPort = 54400
+	reportHosts(t, s, host)
+
+	rec := forwardPreviewIssue(t, s, "studio.example.com", "a1", 3000)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("the forward = %d, body = %s, want 409", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "preview_url") {
+		t.Fatalf("body = %s, want the setup action", rec.Body.String())
+	}
+	tunnel.nothing(t)
+}
+
+// TestAProxiedPreviewWithAnOriginStillReachesTheHost: with a public origin
+// configured the forward is unchanged — the host issues the link and this
+// daemon relays it (one-daemon open question 1).
+func TestAProxiedPreviewWithAnOriginStillReachesTheHost(t *testing.T) {
+	s := NewServer(testFleet(t), "https://studio.example.com")
+	if err := s.SetPreviewURL("https://p{token}.preview.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	tunnel := newFakeTunnel(t, okTunnel())
+	host := liveHost("box", tunnel.socket)
+	host.PreviewPort = 54400
+	reportHosts(t, s, host)
+
+	if rec := forwardPreviewIssue(t, s, "studio.example.com", "a1", 3000); rec.Code != http.StatusOK {
+		t.Fatalf("the forward = %d, body = %s, want the host's own 200", rec.Code, rec.Body.String())
+	}
+	seen := tunnel.next(t)
+	if want := "/api/agents/a1/preview/3000"; seen.path != want {
+		t.Fatalf("the host was sent %q, want %q", seen.path, want)
 	}
 }
 

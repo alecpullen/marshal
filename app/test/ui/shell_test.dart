@@ -25,12 +25,16 @@ import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/place_host.dart'
+    show OwnerRead, readOwner;
+import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/sections/unsaved_guard.dart';
 import 'package:marshal_app/src/ui/settings/settings_place.dart';
 import 'package:marshal_app/src/ui/shell/host_switcher.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
+import 'package:marshal_app/src/ui/new_work/project_composer.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/shell/sidebar.dart';
 
@@ -114,6 +118,19 @@ class _DeadTransport implements Transport {
       throw StateError('the shell test does not open streams');
 }
 
+/// Lets the Studio's real round trips run: a pump advances the widget-side
+/// futures and the delay gives the in-process bridges their time. The fleet
+/// store follows a live stream and a clock, so nothing ever settles on its own.
+Future<void> settle(WidgetTester tester) async {
+  for (var i = 0; i < 8; i++) {
+    await tester.pump();
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 30)),
+    );
+  }
+  await tester.pump();
+}
+
 /// The session thread's place, pumped through the Studio: the only widget that
 /// resolves a thread place to a session (F2 decision 1).
 Future<void> _pumpSessionPlace(
@@ -149,6 +166,72 @@ Future<void> _pumpSessionPlace(
 /// narrow layout reaches the same navigation through the app bar, a place a
 /// later phase brings says so, and a host that is away is listed with the
 /// time it was last seen.
+
+/// A run digest as an agent reports one: one task in flight and a question the
+/// run stopped on, so the place has a next action to offer.
+Map<String, Object?> runDigest({
+  String planName = 'Ship the login fix',
+  String question = 'Merge the change?',
+}) => {
+  'active': true,
+  'planName': planName,
+  'totalTasks': 1,
+  'doneTasks': 0,
+  'currentTask': 1,
+  'phase': 'implement',
+  'fixRound': 0,
+  'maxFixRounds': 3,
+  'tokensUsed': 0,
+  'tokensMax': 0,
+  'finished': false,
+  'succeeded': false,
+  'tasks': [
+    {
+      'n': 1,
+      'title': 'Read the item',
+      'dependsOn': <int>[],
+      'status': 'running',
+      'fixRounds': 0,
+      'stages': <Object?>[],
+    },
+  ],
+  'gate': {'taskN': 1, 'question': question},
+};
+
+/// A fresh window at [place]: no memory of the window that opened the work,
+/// and the app's own seams — the read that finds a typed id, and the screens
+/// the work opens.
+Future<inbox.InboxModel> _pumpFreshWindow(
+  WidgetTester tester,
+  ModelFixture fixture,
+  Place place, {
+  Future<OwnerRead> Function(String host)? ownerFor,
+  Future<void> Function(String host, String agentID, String answer)?
+  answerRunFor,
+  StackStore Function(model.ThreadRef thread)? threadStore,
+}) async {
+  final box = inbox.InboxModel(fixture.store, client: fixture.clientFor);
+  addTearDown(box.dispose);
+  await tester.pumpWidget(
+    EmberApp(
+      brightness: Brightness.light,
+      home: Studio(
+        store: fixture.store,
+        inbox: box,
+        initialPlace: place,
+        // The app's own read: one host's answer for the id a link named, with
+        // a refusal and a silence kept apart from absence.
+        ownerFor: (host, place) async =>
+            await ownerFor?.call(host) ??
+            readOwner(fixture.clientFor(host), place),
+        answerRunFor: answerRunFor,
+        threadStore: threadStore,
+      ),
+    ),
+  );
+  await settle(tester);
+  return box;
+}
 
 void main() {
   /// The shell with a recorder for the place it opened.
@@ -249,6 +332,30 @@ void main() {
     await tester.tap(find.text(name));
     await tester.pump();
   }
+
+  test('a queue a live host does not serve is unavailable, not an error', () {
+    // A live bridge with no queue route answers 404: the host is here, the
+    // queue is not offered, which is what unavailable says.
+    expect(
+      queueFailureState(reach: 'live', unavailable: true),
+      StateKind.unavailable,
+    );
+    expect(
+      queueFailureState(reach: 'live', unavailable: false),
+      StateKind.error,
+      reason: 'a live host that answered something else is an error',
+    );
+    // The causes the mapping already knew are unchanged.
+    expect(
+      queueFailureState(reach: 'unreachable', unavailable: false),
+      StateKind.unavailable,
+    );
+    expect(
+      queueFailureState(reach: 'unauthorized', unavailable: false),
+      StateKind.unauthorized,
+      reason: 'signing in is the answer to a refusal, not reachability',
+    );
+  });
 
   testWidgets('the settings builder receives the switcher\'s host', (
     tester,
@@ -378,8 +485,10 @@ void main() {
       EmberApp(brightness: Brightness.light, home: shell),
     );
 
-    // Settings' sidebar is its ten sections in the design's order (F7
-    // decision 7), under the row that leaves the place.
+    // Settings' sidebar is its twelve sections in the design's order (F7
+    // decision 7), under the row that leaves the place. Agents is external
+    // agents plan 2's section, beside Models; Factory is the queue's own
+    // (queue spec §8) and sits last, after the design's sections.
     final labels = [
       for (final row in tester.widgetList<NavRow>(
         find.descendant(
@@ -395,12 +504,14 @@ void main() {
       'Environments',
       'Connections',
       'Models and routing',
+      'Agents',
       'Secrets',
       'Network',
       'Usage and audit',
       'Notifications',
       'Access',
       'General',
+      'Factory',
     ]);
   });
 
@@ -1142,6 +1253,100 @@ void main() {
     expect(find.text('Start a new agent'), findsOneWidget);
   });
 
+  testWidgets(
+    'a project on two hosts offers both choices, and the chosen host gets the write',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final started = await tester.runAsync(
+        () => ModelFixture.start([
+          FixtureHost(
+            name: 'local',
+            projects: [project('/srv/alpha')],
+            agents: [agent(id: 'a-1', project: '/srv/alpha')],
+          ),
+          FixtureHost(
+            name: 'studio',
+            kind: HostKind.server,
+            projects: [project('/srv/alpha')],
+            agents: [agent(id: 's-1', project: '/srv/alpha')],
+          ),
+        ], now: DateTime.utc(2026, 11, 17, 12)),
+      );
+      final fixture = started!;
+      for (final bridge in fixture.bridges.values) {
+        bridge
+          ..reply(
+            'GET',
+            '/api/prompts/recent',
+            const FakeReply(200, body: '{"prompts":[]}'),
+          )
+          ..reply('GET', '/api/recipes', const FakeReply(200, body: '[]'))
+          ..reply(
+            'POST',
+            '/api/agents',
+            const FakeReply(200, body: '{"agentId":"a-2"}'),
+          );
+      }
+      await tester.runAsync(() => fixture.refresh());
+      final inboxModel = inbox.InboxModel(
+        fixture.store,
+        client: fixture.clientFor,
+      );
+      addTearDown(inboxModel.dispose);
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: Studio(
+            store: fixture.store,
+            inbox: inboxModel,
+            newWorkFor: (host, root) => NewWorkModel.forProject(
+              project(root),
+              fixture.clientFor(host),
+              host: host,
+            ),
+            initialPlace: const Place.conversation(id: '/srv/alpha'),
+          ),
+        ),
+      );
+      await settle(tester);
+
+      // Both daemons list one root, so the link — which names no host — offers
+      // the two host-qualified choices, and no composer (which writes) is drawn
+      // before the person chooses (remote-studio F06).
+      expect(find.text('alpha on local'), findsOneWidget);
+      expect(find.text('alpha on studio'), findsOneWidget);
+      expect(find.byType(ProjectComposer), findsNothing);
+
+      await tester.tap(find.text('alpha on studio'));
+      await tester.pump(const Duration(milliseconds: 400));
+      await settle(tester);
+
+      // The composer it opens is the studio daemon's: the write it makes lands
+      // on that host's client and nowhere else.
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(ProjectComposer),
+          matching: find.byType(EditableText),
+        ),
+        'Fix the login redirect',
+      );
+      await tester.pump();
+      await tester.tap(find.text('Send'));
+      await settle(tester);
+
+      List<String> writes(String host) => [
+        for (final request in fixture.bridges[host]!.requests)
+          if (request.method == 'POST') request.uri,
+      ];
+      expect(writes('studio'), contains('/api/agents'));
+      expect(writes('local'), isEmpty);
+    },
+  );
+
   group('the fleet state (§7)', () {
     HostView host(String name, HostReach reach) => HostView(
       name: name,
@@ -1235,6 +1440,58 @@ void main() {
     );
   });
 
+  testWidgets('a planning thread is found after a reload', (tester) async {
+    // A planning thread is one of the fleet's agents (external agents plan 5),
+    // so a Studio that never started it — the page a reload leaves — still
+    // names its place, and opens it as an agent's thread.
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/marshal')],
+          agents: [
+            agent(
+              id: 'a-7',
+              project: '/home/u/marshal',
+              name: 'Plan the login redirect',
+              planning: true,
+            ),
+          ],
+        ),
+      ]),
+    ))!;
+    await tester.runAsync(() => fixture.refresh());
+    final inboxModel = inbox.InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+    );
+    addTearDown(inboxModel.dispose);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          store: fixture.store,
+          inbox: inboxModel,
+          threadStore: (thread) => _emptyStore(thread.id),
+          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-7'),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    final screen = find.byType(ThreadScreen);
+    expect(screen, findsOneWidget, reason: 'the fleet alone names the thread');
+    expect(
+      find.descendant(
+        of: screen,
+        matching: find.text('Plan the login redirect'),
+      ),
+      findsWidgets,
+      reason: "the thread is called by the agent's own name",
+    );
+  });
+
   testWidgets('a thread opens at the chosen density', (tester) async {
     // Finding 4: Settings' General section chose what a transcript starts as,
     // so every thread the Studio opens begins at it. A thread's own switch is
@@ -1288,6 +1545,144 @@ void main() {
     await tester.pump();
 
     expect(opens, 2, reason: 'Reopen opens the session again');
+  });
+
+  // The fresh-window cases (plan 3.1). A person opens a link on a device that
+  // never had this work open: a plan run is not in any fleet list, and a
+  // session the fleet lists is closed. What each place shows — the screen, its
+  // journal and a next action that works — is the subject here.
+  testWidgets('a fresh window opens a plan run and answers its question', (
+    tester,
+  ) async {
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/marshal')],
+          agents: [agent(id: 'a-1', project: '/home/u/marshal')],
+        ),
+      ]),
+    ))!;
+    // The run list carries the digest; the agent's own row is not a thread the
+    // place could resolve from, so the run's id and digest are all there is.
+    fixture.serve('local', '/api/runs', [
+      {
+        'agentId': 'a-1',
+        'name': 'Fix the login bug',
+        'project': '/home/u/marshal',
+        'run': runDigest(),
+        'at': 1763352000000,
+      },
+    ]);
+    fixture.bridges['local']!.reply(
+      'POST',
+      '/api/runs/a-1/answer',
+      FakeReply(
+        200,
+        headers: const {'content-type': 'application/json'},
+        body: '{}',
+      ),
+    );
+    await tester.runAsync(() => fixture.refresh());
+
+    await _pumpFreshWindow(
+      tester,
+      fixture,
+      const Place.run(id: 'a-1'),
+      answerRunFor: (host, agentID, answer) =>
+          fixture.clientFor(host).answerRun(agentID, answer),
+    );
+
+    expect(find.byType(RunScreen), findsOneWidget);
+    expect(find.text('Ship the login fix'), findsWidgets);
+    expect(find.text('Merge the change?'), findsOneWidget);
+
+    // The next action works: answering the question posts to the run's route.
+    await tester.tap(find.text('Answer'));
+    await tester.pump();
+    await tester.pump();
+    await tester.enterText(find.byType(EditableText).last, 'Merge it');
+    await tester.pump();
+    await tester.tap(find.text('Answer').last);
+    await settle(tester);
+
+    expect(
+      fixture
+          .requests('local')
+          .where((r) => r.method == 'POST' && r.uri == '/api/runs/a-1/answer'),
+      hasLength(1),
+    );
+  });
+
+  testWidgets('a fresh window opens a closed session and reopens it', (
+    tester,
+  ) async {
+    // The fleet lists the session and says it is closed: nothing about it is
+    // in a window that never opened it.
+    final fixture = await _fixtureListingSession(tester, open: false);
+    var opens = 0;
+    final store = StackStore(
+      fixture.clientFor('local'),
+      'sess_1',
+      fetcher: (sessionId, subagentId) async =>
+          throw BridgeFailure(404, '{"error":"no such session"}'),
+      events: _quietStream,
+      opener: () async {
+        opens++;
+      },
+    );
+
+    await _pumpFreshWindow(
+      tester,
+      fixture,
+      const Place(PlaceKind.thread, host: 'local', id: 'sess_1'),
+      threadStore: (_) => store,
+    );
+    // The place opens the session, reads it, and draws the store's answer.
+    await tester.pump();
+    await tester.pump();
+    await _pumpFreshWindow(
+      tester,
+      fixture,
+      const Place(PlaceKind.thread, host: 'local', id: 'sess_1'),
+      threadStore: (_) => store,
+    );
+
+    expect(find.text('This session was closed while idle.'), findsOneWidget);
+
+    await tester.tap(find.text('Reopen'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(opens, greaterThan(1), reason: 'the closed session reopened');
+  });
+
+  testWidgets('a fresh window says the owner is away, not that work is gone', (
+    tester,
+  ) async {
+    // The host holding it does not answer. "No host lists that run" would be a
+    // lie about work this window simply could not read.
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/marshal')],
+          agents: [agent(id: 'a-1', project: '/home/u/marshal')],
+        ),
+      ]),
+    ))!;
+    await tester.runAsync(() => fixture.refresh());
+
+    await _pumpFreshWindow(
+      tester,
+      fixture,
+      const Place.run(id: 'r-1'),
+      ownerFor: (_) async => const OwnerRead.unreachable(),
+    );
+
+    expect(find.textContaining('is unreachable'), findsOneWidget);
+    expect(find.textContaining('No host in this fleet lists'), findsNothing);
+    expect(find.byType(RunScreen), findsNothing);
   });
 
   testWidgets(

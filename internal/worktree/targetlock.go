@@ -32,9 +32,13 @@ import (
 // lease reports terminal settlement. A note that outlives its process (a crash,
 // a SIGKILL, a stopped debugger) is UNKNOWN use, not idle use: a dead process
 // owner proves nothing about the commands it left behind, so an exclusive
-// acquirer refuses rather than timing the note out. Nothing here supervises
-// processes; it records and reconciles the evidence command ownership already
-// produces.
+// acquirer never times the note out. It reconciles it instead, against the
+// evidence the note carries (see reclaimable): once the exclusive lock proves
+// no live process holds the root, a note whose own work provably ended — an
+// in-process tool operation or child, or a command whose recorded process group
+// no longer exists — is removed, and anything else still refuses. Nothing here
+// supervises processes; it records and reconciles the evidence command
+// ownership already produces.
 
 // TargetLocksDirName is the per-repository directory, inside the common git
 // directory, that holds the advisory lock files and use notes. It lives beside
@@ -104,6 +108,10 @@ type useNote struct {
 	// is retained evidence, not a timeout: exclusive acquisition refuses while
 	// it exists.
 	Unknown bool `json:"unknown,omitempty"`
+
+	// file is the note's name in its target directory, set by readUseNotes so a
+	// reclaimed note can be removed. It is never published.
+	file string
 }
 
 // describe renders the note for a refusal message without exposing the whole
@@ -436,19 +444,34 @@ func AcquireTargetLock(ctx context.Context, repository, root string) (func(), er
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// Retained evidence is refused before any lock is attempted: a note whose
-	// owner died leaves no held descriptor, and an unlocked file alone does not
-	// establish that the commands it covered stopped.
-	if notes, err := readUseNotes(paths); err != nil {
+	// Retained evidence that cannot be reconciled is refused before any lock is
+	// attempted: a note whose owner died leaves no held descriptor, and an
+	// unlocked file alone does not establish that the commands it covered
+	// stopped.
+	notes, err := readUseNotes(paths)
+	if err != nil {
 		return nil, err
-	} else if len(notes) > 0 {
+	}
+	if !allReclaimable(notes) {
 		return nil, busyError(paths, notes)
 	}
 	gate := rootGateFor(paths.lock)
 	if !gate.tryExclusive() {
 		return nil, fmt.Errorf("%w: %s is used by a live operation in this process", ErrTargetBusy, paths.root)
 	}
-	file, err := openTargetLock(ctx, paths.lock, true)
+	var file *os.File
+	if len(notes) == 0 {
+		file, err = openTargetLock(ctx, paths.lock, true)
+	} else {
+		// Every note left is a candidate for reconciliation, but only if its
+		// owner is gone, and a held shared lock is exactly a live owner. Try the
+		// lock once: a live user is a refusal now, not a wait.
+		file, err = tryOpenTargetLock(paths.lock)
+		if err == nil && file == nil {
+			gate.releaseExclusive()
+			return nil, busyError(paths, notes)
+		}
+	}
 	if err != nil {
 		gate.releaseExclusive()
 		if errors.Is(err, ErrTargetLockUnsupported) {
@@ -457,16 +480,21 @@ func AcquireTargetLock(ctx context.Context, repository, root string) (func(), er
 		return nil, fmt.Errorf("%w: %s: %w", ErrTargetBusy, paths.root, err)
 	}
 	// Re-read under the exclusive lock: a user that published between the first
-	// read and the lock (or a note left by a crashed process whose descriptor is
-	// already gone) must still refuse the mutation.
-	if notes, err := readUseNotes(paths); err != nil {
+	// read and the lock must still refuse the mutation. A note that remains now
+	// belongs to no live holder, because every live lease holds the shared lock
+	// this exclusive lock excludes; it is reclaimed only when its own work
+	// provably ended, and refuses otherwise.
+	notes, err = readUseNotes(paths)
+	if err == nil && !allReclaimable(notes) {
+		err = busyError(paths, notes)
+	}
+	if err == nil {
+		err = removeUseNotes(paths, notes)
+	}
+	if err != nil {
 		releaseTargetFile(file)
 		gate.releaseExclusive()
 		return nil, err
-	} else if len(notes) > 0 {
-		releaseTargetFile(file)
-		gate.releaseExclusive()
-		return nil, busyError(paths, notes)
 	}
 	var once sync.Once
 	return func() {
@@ -485,7 +513,61 @@ func busyError(paths targetPaths, notes []useNote) error {
 		held = append(held, note.describe())
 	}
 	sort.Strings(held)
-	return fmt.Errorf("%w: %s is held by %s", ErrTargetBusy, paths.root, strings.Join(held, ", "))
+	return fmt.Errorf("%w: %s is held by %s (use notes in %s)", ErrTargetBusy, paths.root, strings.Join(held, ", "), paths.dir)
+}
+
+// reclaimable reports whether a note left by a holder that is no longer alive
+// may be removed, because the work it recorded provably ended with it. The
+// caller establishes that no live process holds the note — the exclusive target
+// lock excludes every live shared lease — so this judges only the note's own
+// work:
+//
+//   - a tool operation or a child's model lifetime ran inside its owner's
+//     process, and ended when that process did;
+//   - a command ran as its own process group, which may outlive its owner, so
+//     it ends only when the recorded process and its group are both gone.
+//
+// Everything else stays: a note marked unknown, one this build cannot read, one
+// written by this process (a leak here is a bug to surface, not to tidy), a
+// command with no start evidence (it may have started after its last update),
+// and a pipeline command, which records no process to check.
+func (n useNote) reclaimable() bool {
+	if n.file == "" || n.Unknown || n.Version != useNoteVersion {
+		return false
+	}
+	if n.RuntimeID == "" || n.RuntimeID == useRuntimeID {
+		return false
+	}
+	switch n.Identity.Kind {
+	case UseKindTool, UseKindChild:
+		return true
+	case UseKindCommand:
+		return n.Started && n.PID > 0 && processGroupGone(n.PID)
+	}
+	return false
+}
+
+// allReclaimable reports whether every note is reclaimable; no notes at all
+// is trivially so.
+func allReclaimable(notes []useNote) bool {
+	for _, note := range notes {
+		if !note.reclaimable() {
+			return false
+		}
+	}
+	return true
+}
+
+// removeUseNotes deletes reclaimed notes. The exclusive target lock must be
+// held, so no live holder can be writing them.
+func removeUseNotes(paths targetPaths, notes []useNote) error {
+	for _, note := range notes {
+		err := os.Remove(filepath.Join(paths.dir, note.file))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("worktree: reclaim use note %s for %s: %w", note.file, paths.root, err)
+		}
+	}
+	return nil
 }
 
 // readUseNotes lists the durable use notes recorded for one target. An
@@ -507,18 +589,24 @@ func readUseNotes(paths targetPaths) ([]useNote, error) {
 			continue
 		}
 		data, rerr := os.ReadFile(filepath.Join(paths.dir, name))
+		if errors.Is(rerr, fs.ErrNotExist) {
+			// Released between the listing and the read: terminal settlement,
+			// not evidence.
+			continue
+		}
 		if rerr != nil {
-			notes = append(notes, useNote{Root: paths.root, Unknown: true})
+			notes = append(notes, useNote{Root: paths.root, Unknown: true, file: name})
 			continue
 		}
 		var note useNote
 		if json.Unmarshal(data, &note) != nil || note.Version != useNoteVersion {
-			notes = append(notes, useNote{Root: paths.root, Unknown: true})
+			notes = append(notes, useNote{Root: paths.root, Unknown: true, file: name})
 			continue
 		}
 		if note.Root == "" {
 			note.Root = paths.root
 		}
+		note.file = name
 		notes = append(notes, note)
 	}
 	return notes, nil
@@ -555,6 +643,24 @@ func openTargetLock(ctx context.Context, path string, exclusive bool) (*os.File,
 		case <-time.After(targetPollInterval):
 		}
 	}
+}
+
+// tryOpenTargetLock opens the lock file and makes one exclusive attempt. It
+// returns (nil, nil) when another holder has the file locked.
+func tryOpenTargetLock(path string) (*os.File, error) {
+	if !platformTargetLocking {
+		return nil, ErrTargetLockUnsupported
+	}
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("worktree: open target lock %s: %w", path, err)
+	}
+	got, err := tryTargetLock(file, true)
+	if err != nil || !got {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
 }
 
 // releaseTargetFile explicitly unlocks and then closes. Unlocking is

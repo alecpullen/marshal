@@ -12,9 +12,23 @@
         "url": "https://hooks.example.com/marshal",
         "events": ["needs_you"]
       }
-    ]
+    ],
+    "revision": 3
+  },
+  "NotifyTestState": "accepted",
+  "NotifyEvent": "needs_you",
+  "NotifyTestTarget": {
+    "webhookId": "wh-1",
+    "state": "failed",
+    "detail": "the receiver answered 502"
   },
   "NotifyTestResult": {
-    "sent": 1
+    "sent": 2,
+    "id": "test-1",
+    "at": 1763352800000,
+    "targets": [
+      { "webhookId": "wh-1", "state": "accepted" },
+      { "webhookId": "wh-2", "state": "queued" }
+    ]
   }
 }

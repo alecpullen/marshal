@@ -484,6 +484,10 @@ void main() {
     // project, and the draft stays as it was typed.
     await tester.tap(find.text(ProjectComposer.optionsLabel));
     await tester.pump(const Duration(milliseconds: 400));
+    // The dialog reads this host's agents and the project's default beside
+    // its lists (external agents, EA-2 task 11), so the chip is a menu only
+    // once those have answered.
+    await settleIo(tester);
     await tester.tap(find.textContaining('Project:'));
     await tester.pump(const Duration(milliseconds: 400));
     // The menu lists both roots; the one this conversation is not in is the

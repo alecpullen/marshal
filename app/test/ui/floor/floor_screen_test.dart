@@ -327,8 +327,53 @@ void main() {
   });
 
   testWidgets(
-    'narrow floor at 390px renders compact status strip without duplicate header or CTA',
+    'a populated narrow floor at 390px exposes the host, the filter and New work order',
     (tester) async {
+      final floor = sampleFloor();
+      String? chosenHost;
+      var newWorkOrders = 0;
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: floor,
+          now: now,
+          onNewWorkOrder: () => newWorkOrders++,
+          onSelectProject: (_) {},
+          onSelectHost: (host) => chosenHost = host,
+          onAttachTui: (_) {},
+        ),
+        width: 390,
+        height: 900,
+      );
+
+      // The wide telemetry bar is not drawn below 760; the compact strip says
+      // the same things at 390 (remote-studio F06, F13): how many orders are
+      // running, which host's orders these are, the project filter, and the
+      // one primary action.
+      expect(find.byType(TelemetryBar), findsNothing);
+      expect(find.text('Factory floor'), findsNothing);
+      expect(find.text('4 active orders'), findsOneWidget);
+      expect(find.text('All projects'), findsOneWidget);
+      expect(find.text('All hosts'), findsOneWidget);
+      expect(find.text('New work order'), findsOneWidget);
+
+      await tester.tap(find.text('New work order'));
+      await tester.pump();
+      expect(newWorkOrders, 1);
+
+      // Choosing a host narrows the floor to it, and names the choice.
+      await tester.tap(find.text('All hosts'));
+      await tester.pump();
+      await tester.tap(find.text('studio-box').last);
+      await tester.pump();
+      expect(chosenHost, 'studio-box');
+    },
+  );
+
+  testWidgets('a decision card names its owner at 390 and 1440', (
+    tester,
+  ) async {
+    for (final width in const [390.0, 1440.0]) {
       final floor = sampleFloor();
       await pumpKit(
         tester,
@@ -337,19 +382,36 @@ void main() {
           now: now,
           onNewWorkOrder: () {},
           onSelectProject: (_) {},
+          onSelectHost: (_) {},
           onAttachTui: (_) {},
         ),
-        width: 390,
+        width: width,
         height: 900,
       );
 
-      expect(find.byType(TelemetryBar), findsNothing);
-      expect(find.text('Factory floor'), findsNothing);
-      expect(find.text('New work order'), findsNothing);
-      expect(find.text('4 active orders'), findsOneWidget);
-      expect(find.text('All projects'), findsOneWidget);
-    },
-  );
+      // Two daemons can hold work whose project roots read the same, so the
+      // card says which host it is about at either width (F06, F13).
+      final cards = tester
+          .widgetList<OrderCard>(find.byType(OrderCard))
+          .map((card) => card.project)
+          .toSet();
+      expect(cards, contains('marshal · studio-box'), reason: 'at $width');
+      expect(cards, contains('widgets · mac-mini'), reason: 'at $width');
+      expect(cards, contains('widgets · local'), reason: 'at $width');
+
+      // A wide floor keeps the host chips in the bar and the 390 strip keeps
+      // the switcher: either way the operator can pick the host. The wide bar
+      // names each host on its own chip; the narrow strip names the current
+      // choice and offers the rest (remote-studio F06, F13).
+      if (width == 1440) {
+        expect(find.byType(TelemetryBar), findsOneWidget);
+        expect(find.text('studio-box 2'), findsOneWidget);
+        expect(find.text('mac-mini 1'), findsOneWidget);
+      } else {
+        expect(find.text('All hosts'), findsOneWidget);
+      }
+    }
+  });
 
   testWidgets(
     'idle narrow floor at 390px omits empty bays and keeps rack when active',
@@ -449,4 +511,103 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  /// One draft of a submission, as the bridge reports a call that carried a
+  /// feature's plans: the submission's id and title, and the draft's place.
+  FactoryItem submittedDraft(String id, String title, int position) {
+    final json = factoryItem(
+      id: id,
+      title: title,
+      state: 'draft',
+      project: '/home/u/marshal',
+    ).toJson();
+    json['submission'] = {
+      'id': 'sub-9',
+      'title': 'Reliable capture',
+      'position': position,
+      'size': 3,
+    };
+    return FactoryItem.fromJson(json);
+  }
+
+  /// A Floor whose only work is one submission's two drafts.
+  FloorModel draftFloor() {
+    return buildFloorModel(
+      items: [
+        (host: 'studio-box', item: submittedDraft('wo-a', 'First plan', 1)),
+        (host: 'studio-box', item: submittedDraft('wo-b', 'Second plan', 2)),
+      ],
+      independentAgents: const [],
+      hosts: [
+        HostCapacity(
+          host: 'studio-box',
+          reach: HostReach.live,
+          lastContact: now,
+          threads: 2,
+          needsYou: 0,
+        ),
+      ],
+      needsYouCount: 0,
+      readyPullCount: 0,
+      queueHost: 'studio-box',
+    );
+  }
+
+  testWidgets('two drafts offer approve together beside the work order', (
+    tester,
+  ) async {
+    final asked = <String?>[];
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: draftFloor(),
+        now: now,
+        onNewWorkOrder: () {},
+        onApproveTogether: asked.add,
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    // The entry hangs off the telemetry bar's work-order action, and names the
+    // drafts-together sheet (queue spec §8). The pumps are explicit: a running
+    // host chip pulses, so nothing here settles.
+    await tester.tap(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is IconBtn && widget.tooltip == 'More work order actions',
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.text('Approve drafts together'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    expect(asked, [null]);
+  });
+
+  testWidgets('a submission of drafts adds an ask on the Floor', (
+    tester,
+  ) async {
+    final asked = <String?>[];
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: draftFloor(),
+        now: now,
+        onNewWorkOrder: () {},
+        onApproveTogether: asked.add,
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(find.text('Reliable capture: 2 plans to approve'), findsOneWidget);
+    await tester.tap(find.text('Review the plans'));
+    await tester.pump();
+
+    // The ask opens the sheet on its own group, not on every draft.
+    expect(asked, ['sub-9']);
+  });
 }

@@ -219,6 +219,71 @@ func parsePreviewPath(p string) (agentID string, port int, rest string, ok bool)
 	return id, n, "/" + rest, true
 }
 
+// previewCapability is what preview links this daemon can issue for the caller
+// that asked, and when it can issue none that caller can open, why not and what
+// sets one up.
+//
+// The question is the device's, not the daemon's. The preview listener binds
+// loopback, so a link it names only opens where the listener is: a caller on
+// this machine reaches it directly, and a caller anywhere else needs an origin
+// the operator published for it — which is what preview_url is. A published
+// Studio with no preview_url would otherwise be handed `https://studio:9911`,
+// a port the proxy does not publish, and the operator would learn that from a
+// phone that cannot open it.
+func (s *Server) previewCapability(r *http.Request) contract.PreviewCapability {
+	port := int(s.previewPort.Load())
+	if port == 0 {
+		return contract.PreviewCapability{
+			Reason: "this daemon serves no previews: it has no preview listener",
+			Action: "Set [daemon] preview_listen to a loopback address (or leave it empty for a " +
+				"free port) and start the daemon again.",
+		}
+	}
+	capability := contract.PreviewCapability{Local: true}
+	if s.previewURL != "" {
+		// The operator published an origin for previews: a link names it,
+		// whatever host the caller reached this daemon by.
+		capability.Available = true
+		capability.Origin = s.previewURL
+		if _, templated, err := parsePreviewTemplate(s.previewURL); templated && err == nil {
+			capability.Templated = true
+		}
+		return capability
+	}
+	if r == nil || r.Host == "" || isLoopbackName(r.Host) {
+		// A caller on this machine dials the preview listener itself, so the
+		// link names a loopback origin — and, on a localhost name, one of its
+		// own per preview.
+		capability.Available = true
+		return capability
+	}
+	if _, ok := previewOriginFrom(r); ok {
+		// The caller names the way in it already has, so the link takes it
+		// rather than an origin this daemon would have to guess at.
+		capability.Available = true
+		return capability
+	}
+	capability.Reason = "no public preview origin is configured, so a preview link would name " +
+		"a port this device cannot reach"
+	capability.Action = fmt.Sprintf("Set [daemon] preview_url to the origin your proxy publishes "+
+		"previews on — a plain origin, or a template such as "+
+		"https://p{token}.preview.example.com — and make that name reach this machine's preview "+
+		"listener on %d.", port)
+	return capability
+}
+
+// previewUnavailable is POST's refusal when no link this daemon could issue
+// would open on the caller's device. It answers before any token is minted, so
+// an operator never ends up holding a link that does not work.
+func (s *Server) previewUnavailable(w http.ResponseWriter, capability contract.PreviewCapability) {
+	writeJSON(w, http.StatusConflict, map[string]string{
+		"error":  capability.Reason,
+		"code":   "preview_unavailable",
+		"reason": capability.Reason,
+		"action": capability.Action,
+	})
+}
+
 func (s *Server) issuePreview(w http.ResponseWriter, r *http.Request) {
 	port, err := strconv.Atoi(r.PathValue("port"))
 	if err != nil || port < 1 || port > 65535 {
@@ -228,6 +293,11 @@ func (s *Server) issuePreview(w http.ResponseWriter, r *http.Request) {
 	pp := int(s.previewPort.Load())
 	if pp == 0 {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "preview_unconfigured"})
+		return
+	}
+	capability := s.previewCapability(r)
+	if !capability.Available {
+		s.previewUnavailable(w, capability)
 		return
 	}
 	u, err := s.fleet.IssuePreview(r.Context(), r.PathValue("id"), port)

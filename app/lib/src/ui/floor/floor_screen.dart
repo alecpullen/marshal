@@ -1,3 +1,4 @@
+import '../../model/age.dart';
 import '../../model/dag_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/overview_model.dart' show HostCapacity;
@@ -6,6 +7,7 @@ import '../../model/tui_command.dart';
 import '../../model/work_item_model.dart';
 import '../kit/kit.dart';
 import 'floor_inspector.dart';
+import 'floor_queue.dart';
 
 /// The responsive Factory Floor control plane screen (factory-floor.md §3–§4).
 class FloorScreen extends StatefulWidget {
@@ -22,9 +24,17 @@ class FloorScreen extends StatefulWidget {
     this.onSelectNode,
     this.onSelectProject,
     this.onSelectHost,
+    this.hostFilter,
     this.onAttachTui,
     this.onOpenTranscript,
     this.inspectorBuilder,
+    this.showQueue = false,
+    this.queueState,
+    this.queueDetail,
+    this.queueStaleAge,
+    this.onMoveQueueRow,
+    this.onRetryQueue,
+    this.onApproveTogether,
   });
 
   final FloorModel model;
@@ -37,17 +47,53 @@ class FloorScreen extends StatefulWidget {
   final void Function(String host, String itemId)? onSelectOrder;
   final void Function(String nodeId)? onSelectNode;
   final void Function(String? project)? onSelectProject;
-  final void Function(String host)? onSelectHost;
+
+  /// Chooses which host's orders the floor shows, or every host when it is
+  /// null (remote-studio F06): two daemons can hold work whose project roots
+  /// look the same, and the floor says which one it is showing.
+  final void Function(String? host)? onSelectHost;
+
+  /// The host whose orders are showing, or null for every host. The narrow
+  /// layout names it on the switcher, so the selection is never invisible.
+  final String? hostFilter;
   final void Function(String command)? onAttachTui;
   final void Function(String host, String id)? onOpenTranscript;
   final Widget Function(FloorOrderSummary order, FloorDagNode node)?
   inspectorBuilder;
+
+  /// Whether the screen opens on the queue rather than the bays.
+  final bool showQueue;
+
+  /// The queue read's own state: loading, empty, stale, error, unavailable or
+  /// unauthorized. Null draws it.
+  final StateKind? queueState;
+
+  /// What the queue's state says, in words.
+  final String? queueDetail;
+
+  /// How old the queue read is, when it is stale.
+  final String? queueStaleAge;
+
+  /// Ranks an order beside a neighbour — `QueueModel.move`.
+  final void Function(String itemID, {String? before, String? after})?
+  onMoveQueueRow;
+
+  /// Reads the queue again.
+  final VoidCallback? onRetryQueue;
+
+  /// Opens the approve-together sheet: every draft, or one submission's group
+  /// when one is named. Null leaves the entry and the ask off rather than
+  /// drawing a control that would do nothing.
+  final void Function(String? submissionID)? onApproveTogether;
 
   @override
   State<FloorScreen> createState() => _FloorScreenState();
 }
 
 class _FloorScreenState extends State<FloorScreen> {
+  /// Whether the queue view is the one the bays' header is showing.
+  late bool _queue = widget.showQueue;
+
   @override
   Widget build(BuildContext context) {
     final model = widget.model;
@@ -68,7 +114,7 @@ class _FloorScreenState extends State<FloorScreen> {
               (state == null && model.allOrders.isEmpty);
 
           final bar = isNarrow
-              ? _narrowStatusStrip(context, model)
+              ? _narrowStatusStrip(context, model, showPrimaryAction: !isEmpty)
               : _telemetryBar(model, showPrimaryAction: !isEmpty);
 
           if (state == StateKind.loading ||
@@ -87,7 +133,9 @@ class _FloorScreenState extends State<FloorScreen> {
 
           if (isEmpty) {
             final emptyMessage = _stateMessage(StateKind.empty, model);
-            final rack = model.rack.isNotEmpty ? _workerRack(model) : null;
+            final rack = model.rack.isNotEmpty || model.lanes.isNotEmpty
+                ? _workerRack(model)
+                : null;
             if (isNarrow) {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -119,7 +167,15 @@ class _FloorScreenState extends State<FloorScreen> {
                           child: SingleChildScrollView(
                             child: Padding(
                               padding: const EdgeInsets.all(Space.s16),
-                              child: emptyBayLayout,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  _bayHeader(model),
+                                  const SizedBox(height: Space.s12),
+                                  emptyBayLayout,
+                                ],
+                              ),
                             ),
                           ),
                         ),
@@ -148,55 +204,133 @@ class _FloorScreenState extends State<FloorScreen> {
             expandCanvas: isWide,
           );
           final rack = _workerRack(model);
+          // What the floor says above its two views: a submission of drafts
+          // waiting for one person's approval, then the assembly line and the
+          // queue.
+          final header = <Widget>[
+            for (final ask in _submissionAsks(model)) ...[
+              ask,
+              const SizedBox(height: Space.s12),
+            ],
+            _bayHeader(model),
+          ];
+          final queueSection = _queueSection(model);
 
-          final floorBody = isWide
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Expanded(
-                      child: LayoutBuilder(
-                        builder: (context, area) => Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            ConstrainedBox(
-                              constraints: BoxConstraints(
-                                maxHeight: area.maxHeight / 2,
-                              ),
-                              child: SingleChildScrollView(
-                                child: Padding(
-                                  padding: const EdgeInsets.all(Space.s16),
-                                  child: bayLayout,
+          final floorBody = _queue
+              ? (isWide
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(
+                            child: SingleChildScrollView(
+                              child: Padding(
+                                padding: const EdgeInsets.all(Space.s16),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    ...header,
+                                    const SizedBox(height: Space.s16),
+                                    queueSection,
+                                  ],
                                 ),
                               ),
                             ),
-                            const Hairline(),
-                            Expanded(child: dagSection),
+                          ),
+                          rack,
+                        ],
+                      )
+                    : SingleChildScrollView(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.all(Space.s16),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  ...header,
+                                  const SizedBox(height: Space.s16),
+                                  queueSection,
+                                ],
+                              ),
+                            ),
+                            rack,
                           ],
                         ),
-                      ),
-                    ),
-                    rack,
-                  ],
-                )
-              : SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.all(Space.s16),
-                        child: bayLayout,
-                      ),
-                      const Hairline(),
-                      dagSection,
-                      rack,
-                    ],
-                  ),
-                );
+                      ))
+              : (isWide
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(
+                            child: LayoutBuilder(
+                              builder: (context, area) => Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                      maxHeight: area.maxHeight / 2,
+                                    ),
+                                    child: SingleChildScrollView(
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(
+                                          Space.s16,
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            ...header,
+                                            const SizedBox(height: Space.s12),
+                                            bayLayout,
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const Hairline(),
+                                  Expanded(child: dagSection),
+                                ],
+                              ),
+                            ),
+                          ),
+                          rack,
+                        ],
+                      )
+                    : SingleChildScrollView(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.all(Space.s16),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  ...header,
+                                  const SizedBox(height: Space.s12),
+                                  bayLayout,
+                                ],
+                              ),
+                            ),
+                            const Hairline(),
+                            dagSection,
+                            rack,
+                          ],
+                        ),
+                      ));
 
           final selectedOrder = model.selectedOrder;
           final selectedNode = model.selectedNode;
           final showDockedInspector =
-              isWide && selectedOrder != null && selectedNode != null;
+              isWide &&
+              !_queue &&
+              selectedOrder != null &&
+              selectedNode != null;
 
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -339,9 +473,18 @@ class _FloorScreenState extends State<FloorScreen> {
           HostChip(
             label: '${h.host} ${h.threads}',
             status: _hostStatus(h),
-            tooltip: _hostTooltip(h),
+            tooltip: _hostTooltip(
+              h,
+              lanes: h.host == model.queueHost ? model.lanes.length : null,
+              held: h.host == model.queueHost ? model.held : null,
+            ),
+            // A chip already showing narrows back to every host: the wide bar
+            // is the host selection here, and it must offer the way back
+            // (remote-studio F06).
             onTap: widget.onSelectHost != null
-                ? () => widget.onSelectHost!(h.host)
+                ? () => widget.onSelectHost!(
+                    widget.hostFilter == h.host ? null : h.host,
+                  )
                 : null,
           ),
       ],
@@ -349,17 +492,116 @@ class _FloorScreenState extends State<FloorScreen> {
       spendFraction: spendFraction,
       spendTooltip: spendTooltip,
       filter: _filterMenu(model),
-      primaryAction: showPrimaryAction && widget.onNewWorkOrder != null
-          ? Btn.primary('New work order', onTap: widget.onNewWorkOrder)
-          : null,
+      primaryAction: showPrimaryAction ? _workOrderAction(model) : null,
     );
   }
 
-  Widget _narrowStatusStrip(BuildContext context, FloorModel model) {
+  /// The telemetry bar's work-order action: the primary button that starts one,
+  /// and — once two drafts exist — the menu beside it that approves them
+  /// together.
+  Widget? _workOrderAction(FloorModel model) {
+    final newWork = widget.onNewWorkOrder;
+    final approve = widget.onApproveTogether;
+    final primary = newWork == null
+        ? null
+        : Btn.primary('New work order', onTap: newWork);
+    if (approve == null || _draftsOf(model).length < 2) return primary;
+    final menu = Menu(
+      choices: [
+        MenuChoice(
+          'Approve drafts together',
+          'Choose several drafts, set their needs, and approve them in one '
+              'action',
+          onSelect: () => approve(null),
+        ),
+      ],
+      anchor: (context, toggle) => IconBtn(
+        Glyphs.chevron_down,
+        tooltip: 'More work order actions',
+        onTap: toggle,
+      ),
+    );
+    if (primary == null) return menu;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        primary,
+        const SizedBox(width: Space.s8),
+        menu,
+      ],
+    );
+  }
+
+  /// The drafts of the host whose queue the Floor reads: the orders still
+  /// waiting for an approval. They are the ones "Approve drafts together"
+  /// covers, so the entry and the sheet count the same set.
+  List<FloorOrderSummary> _draftsOf(FloorModel model) {
+    final host = model.queueHost;
+    return [
+      for (final order in model.allOrders)
+        if (order.item.state == 'draft' && (host == null || order.host == host))
+          order,
+    ];
+  }
+
+  /// One ask per submission of drafts (queue spec §5.4, §8): the plans the
+  /// person can still approve, under the call that carried them.
+  List<Widget> _submissionAsks(FloorModel model) {
+    final approve = widget.onApproveTogether;
+    if (approve == null) return const [];
+    final groups = <String, ({String title, int count, String? at})>{};
+    for (final order in _draftsOf(model)) {
+      final submission = order.item.submission;
+      if (submission == null) continue;
+      final held = groups[submission.id];
+      final at = order.item.createdAt;
+      final oldest = held?.at;
+      groups[submission.id] = (
+        title: submission.title,
+        count: (held?.count ?? 0) + 1,
+        at: oldest == null || (at.isNotEmpty && at.compareTo(oldest) < 0)
+            ? at
+            : oldest,
+      );
+    }
+    return [
+      for (final MapEntry(key: id, value: group) in groups.entries)
+        AskCard(
+          kind: AskKind.approval,
+          title:
+              '${group.title}: ${group.count == 1 ? '1 plan' : '${group.count} plans'} '
+              'to approve',
+          waiting: _ageOf(group.at),
+          waitingSince: null,
+          actions: [
+            AskAction(
+              'Review the plans',
+              primary: true,
+              onTap: () => approve(id),
+            ),
+          ],
+        ),
+    ];
+  }
+
+  /// How long a submission has waited, in the design system's words: from the
+  /// oldest of its drafts' creation, or "now" when no time could be read.
+  String _ageOf(String? at) {
+    final parsed = at == null ? null : DateTime.tryParse(at);
+    if (parsed == null) return 'now';
+    return relativeAge(parsed, widget.now);
+  }
+
+  Widget _narrowStatusStrip(
+    BuildContext context,
+    FloorModel model, {
+    required bool showPrimaryAction,
+  }) {
     final e = Ember.of(context);
     final count = model.allOrders.length;
     final runningCount = _runningCount(model);
     final filterMenu = _filterMenu(model);
+    final hostMenu = _hostMenu(model);
     final summary = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -386,6 +628,16 @@ class _FloorScreenState extends State<FloorScreen> {
         ],
       ],
     );
+    // The controls the wide bar keeps in its row: the host whose orders show
+    // (remote-studio F06), the project filter, and the one primary action. A
+    // populated floor keeps all three at 390 as well, and they wrap rather
+    // than overflow when the window is narrow or the text is large.
+    final controls = <Widget>[
+      ?hostMenu,
+      ?filterMenu,
+      if (showPrimaryAction && widget.onNewWorkOrder != null)
+        Btn.primary('New work order', onTap: widget.onNewWorkOrder),
+    ];
 
     return Surface.flush(
       level: SurfaceLevel.surface,
@@ -399,24 +651,53 @@ class _FloorScreenState extends State<FloorScreen> {
               horizontal: Space.s16,
               vertical: Space.s8,
             ),
-            child: filterMenu == null
-                ? Row(children: [Expanded(child: summary)])
-                : Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(child: summary),
-                      const SizedBox(width: Space.s12),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(
-                          maxWidth: Layout.dagNodeWidth,
-                        ),
-                        child: filterMenu,
-                      ),
-                    ],
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                summary,
+                if (controls.isNotEmpty) ...[
+                  const SizedBox(height: Space.s8),
+                  Wrap(
+                    spacing: Space.s8,
+                    runSpacing: Space.s8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: controls,
                   ),
+                ],
+              ],
+            ),
           ),
           const Hairline(),
         ],
+      ),
+    );
+  }
+
+  /// The host selector the narrow layout needs (remote-studio F06): a floor
+  /// showing one daemon says which, and choosing another is one tap away.
+  /// Null when the fleet lists no host to choose between, because a menu of
+  /// one answer is noise.
+  Widget? _hostMenu(FloorModel model) {
+    if (model.hosts.length < 2 || widget.onSelectHost == null) return null;
+    return Menu(
+      choices: [
+        MenuChoice(
+          'All hosts',
+          'Show orders from every host',
+          onSelect: () => widget.onSelectHost!(null),
+        ),
+        for (final host in model.hosts)
+          MenuChoice(
+            host.host,
+            _hostTooltip(host),
+            onSelect: () => widget.onSelectHost!(host.host),
+          ),
+      ],
+      anchor: (context, toggle) => Btn(
+        widget.hostFilter ?? 'All hosts',
+        icon: Glyphs.chevron_down,
+        onTap: toggle,
       ),
     );
   }
@@ -446,6 +727,36 @@ class _FloorScreenState extends State<FloorScreen> {
       ),
     );
   }
+
+  /// The bays' header: the two views of the floor, the assembly line and the
+  /// queue, with how much is in each.
+  Widget _bayHeader(FloorModel model) {
+    return Row(
+      children: [
+        Expanded(
+          child: Tabs(
+            tabs: [
+              TabItem('Assembly line', count: model.allOrders.length),
+              TabItem('Queue', count: model.queue.length),
+            ],
+            index: _queue ? 1 : 0,
+            onChanged: (index) => setState(() => _queue = index == 1),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _queueSection(FloorModel model) => FloorQueue(
+    model: model,
+    state: widget.queueState,
+    stateDetail: widget.queueDetail,
+    staleAge: widget.queueStaleAge ?? widget.staleAge,
+    onRetry: widget.onRetryQueue ?? widget.onRetry,
+    onMove: widget.onMoveQueueRow,
+    onOpenOrder: widget.onSelectOrder,
+    onShowBays: () => setState(() => _queue = false),
+  );
 
   Widget _bayLayout(
     List<PipelineBay> bays, {
@@ -531,7 +842,11 @@ class _FloorScreenState extends State<FloorScreen> {
         for (final order in orders)
           OrderCard(
             code: order.code,
-            project: order.projectName,
+            // The owner is part of the card's identity, not decoration
+            // (remote-studio F06): two daemons can hold work whose project
+            // roots read the same, and a decision card must say which one it
+            // is asking about.
+            project: '${order.projectName} · ${order.host}',
             title: order.item.title.trim().isEmpty
                 ? order.item.id
                 : order.item.title.trim(),
@@ -692,9 +1007,25 @@ class _FloorScreenState extends State<FloorScreen> {
 
   Widget _workerRack(FloorModel model) {
     return WorkerRack(
-      label: 'Workers',
+      label: model.lanes.isEmpty ? 'Workers' : 'Lanes & workers',
       hint: 'Click a worker to inspect transcript or copy TUI command',
       slots: [
+        // One slot per lane, filled by the order holding it or left empty, so
+        // the rack says how much of the host's capacity is in use.
+        for (final lane in model.lanes)
+          RackSlotData(
+            slotCode: 'L${lane.number}',
+            host: lane.host,
+            role: lane.filled ? (lane.title ?? lane.itemID!) : 'Empty',
+            detail: 'Lane ${lane.number}',
+            status: lane.filled ? Status.running : Status.idle,
+            tooltip: lane.filled
+                ? 'Lane ${lane.number} · ${lane.title ?? lane.itemID}'
+                : 'Lane ${lane.number} · empty',
+            onTap: lane.filled && widget.onSelectOrder != null
+                ? () => widget.onSelectOrder!(lane.host, lane.itemID!)
+                : null,
+          ),
         for (final slot in model.rack)
           RackSlotData(
             slotCode: slot.slotCode,
@@ -765,7 +1096,7 @@ Status _hostStatus(HostCapacity host) => switch (host.reach.name) {
         : (host.threads > 0 ? Status.running : Status.ready),
 };
 
-String _hostTooltip(HostCapacity host) {
+String _hostTooltip(HostCapacity host, {int? lanes, int? held}) {
   final reachWord = switch (host.reach.name) {
     'live' => 'live',
     'stale' => 'stale',
@@ -776,5 +1107,9 @@ String _hostTooltip(HostCapacity host) {
   };
   final threads = host.threads == 1 ? '1 thread' : '${host.threads} threads';
   final needs = host.needsYou > 0 ? ', ${host.needsYou} needs you' : '';
-  return '${host.host} ($reachWord): $threads$needs';
+  final laneWords = lanes == null
+      ? ''
+      : ', $lanes ${lanes == 1 ? 'lane' : 'lanes'}'
+            '${held != null && held > 0 ? ' ($held held)' : ''}';
+  return '${host.host} ($reachWord): $threads$needs$laneWords';
 }

@@ -74,6 +74,24 @@ class MarshalPlace extends StatelessWidget {
 
   DateTime get _now => now ?? DateTime.now();
 
+  /// Whether the project scope band says anything here: a task whose recorded
+  /// scope names more than the serving host, or a person picking projects for
+  /// the task they are about to start.
+  bool get _offersScope => model.draftId != null
+      ? model.offersTargets &&
+            (model.availableTargets.isNotEmpty ||
+                model.chosenTargets.isNotEmpty ||
+                model.readingTargets)
+      : (model.task?.scope.isNotEmpty ?? false) ||
+            (model.task != null && model.assignments.any((a) => a.remote));
+
+  /// The assignments whose work runs on another daemon: each one needs its
+  /// owning host beside it, which the handoff band below cannot carry.
+  List<MarshalAssignment> get _remoteRows => [
+    for (final assignment in model.assignments)
+      if (assignment.remote) assignment,
+  ];
+
   @override
   Widget build(BuildContext context) {
     final state = this.state;
@@ -100,6 +118,15 @@ class MarshalPlace extends StatelessWidget {
         // that as pending until the daemon answers.
         if (model.task != null && (onStop != null || stopping))
           _TaskActions(model: model, stopping: stopping, onStop: onStop),
+        // The projects this task is over, host-qualified: what a person picked
+        // before the first send, and what the daemon recorded afterwards. It is
+        // drawn only where it says something a host-local task does not.
+        if (_offersScope) _ScopeBand(model: model, host: host, onOpen: onOpen),
+        // The work that runs on another daemon, with the owner of each row: the
+        // handoff band below cannot carry a host, and a coordinated task's rows
+        // are exactly the ones whose owner matters.
+        if (_remoteRows.isNotEmpty)
+          _WorkBand(model: model, host: host, now: _now, onOpen: onOpen),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -323,6 +350,218 @@ class MarshalPlace extends StatelessWidget {
       ),
     };
   }
+}
+
+/// The projects this task is over, host-qualified (federation plan 4, task 4).
+///
+/// Before the first send it is the picker: every project the fleet offers, with
+/// the daemon that owns it, and the ones the person chose marked. After it is
+/// the task's own recorded scope, so a reopened task says which daemons it
+/// reaches rather than only which projects it names — two hosts can hold one
+/// project ID, and the host is half of that identity.
+class _ScopeBand extends StatefulWidget {
+  const _ScopeBand({required this.model, required this.host, this.onOpen});
+
+  final MarshalModel model;
+
+  /// The host serving the read: the one an entry with no host of its own
+  /// belongs to.
+  final String host;
+
+  final void Function(Place place)? onOpen;
+
+  @override
+  State<_ScopeBand> createState() => _ScopeBandState();
+}
+
+class _ScopeBandState extends State<_ScopeBand> {
+  @override
+  void initState() {
+    super.initState();
+    // The picker's catalogue is read when it is first drawn: a task already
+    // recorded its scope on the daemon, so only a draft has anything to list.
+    if (widget.model.draftId != null && widget.model.availableTargets.isEmpty) {
+      widget.model.readTargets();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final model = widget.model;
+    final draft = model.draftId != null;
+    final targets = draft ? model.availableTargets : (model.task?.scope ?? []);
+    final chosen = model.chosenTargets;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Layout.pageSide,
+        Space.s8,
+        Layout.pageSide,
+        0,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Label(draft ? 'Projects in this task' : 'Projects this task reaches'),
+          const SizedBox(height: Space.s4),
+          if (draft && model.readingTargets)
+            Text('Reading the fleet’s projects…', style: e.small.tint(e.muted))
+          else if (draft && model.targetsFailure != null)
+            Text(
+              'The fleet’s projects could not be read: this task will stay on '
+              '${widget.host}. ${model.targetsFailure}',
+              style: e.small.tint(e.muted),
+            )
+          else if (targets.isEmpty)
+            Text(
+              draft
+                  ? 'No project is offered to name here: this task starts on '
+                        '${widget.host} and reaches its own projects.'
+                  : 'This task names no project yet.',
+              style: e.small.tint(e.muted),
+            )
+          else
+            Rows([
+              for (final target in targets)
+                if (draft)
+                  RowItem(
+                    name: target.name,
+                    description: _ownerLabel(target),
+                    value: model.isTargetChosen(target) ? 'Chosen' : 'Add',
+                    onTap: () => setState(() => model.toggleTarget(target)),
+                  )
+                else
+                  RowItem(name: target.name, description: _ownerLabel(target)),
+            ]),
+          if (draft && chosen.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: Space.s4),
+              child: Text(
+                model.scopeSpansHosts
+                    ? 'This task reaches ${chosen.length} projects on more than '
+                          'one host. Each host decides about its own work.'
+                    : 'This task reaches ${chosen.length} '
+                          '${chosen.length == 1 ? 'project' : 'projects'}.',
+                style: e.small.tint(e.muted),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// Which daemon owns one target, in the words a person reads: the serving
+  /// host is "this host" rather than a name they did not choose.
+  String _ownerLabel(MarshalTarget target) {
+    if (target.host.trim().isEmpty || target.host == widget.host) {
+      return 'on this host';
+    }
+    return 'on ${target.host}';
+  }
+}
+
+/// The work that runs on another daemon, each row with the host that owns it, a
+/// durable deep link, and how current the evidence behind it is.
+///
+/// It is drawn beside the handoff band rather than instead of it: the band is
+/// the thread's own view of the same handoff, and this is what only a
+/// coordinated task has — rows whose owner is not the host the screen is
+/// talking to.
+class _WorkBand extends StatelessWidget {
+  const _WorkBand({
+    required this.model,
+    required this.host,
+    required this.now,
+    this.onOpen,
+  });
+
+  final MarshalModel model;
+  final String host;
+  final DateTime now;
+  final void Function(Place place)? onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final rows = [
+      for (final assignment in model.assignments)
+        if (assignment.remote) assignment,
+    ];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Layout.pageSide,
+        Space.s8,
+        Layout.pageSide,
+        0,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Label('Work on other hosts', count: rows.length),
+          const SizedBox(height: Space.s4),
+          Rows([
+            for (final assignment in rows)
+              RowItem(
+                name: assignment.name,
+                description: _describe(assignment),
+                value: switch (assignment.recovery) {
+                  MarshalRecovery.current => null,
+                  _ => assignment.recoveryWords,
+                },
+                // The link is built from the row's own host and the agent its
+                // record names: a durable deep link to the thread that did the
+                // work, on the daemon that owns it.
+                onTap: assignment.threadId == null || onOpen == null
+                    ? null
+                    : () => onOpen!(
+                        Place(
+                          PlaceKind.thread,
+                          host: assignment.host,
+                          id: assignment.threadId,
+                        ),
+                      ),
+              ),
+          ]),
+          if (rows.any((a) => a.state == MarshalAssignmentState.dispatching))
+            Padding(
+              padding: const EdgeInsets.only(top: Space.s4),
+              child: Text(
+                'A row still starting has not necessarily failed: the owning '
+                'host answers when it can, and Marshal reconciles it then.',
+                style: e.small.tint(e.muted),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// One row's sentence: its owning host, where it stands, and — when the
+  /// evidence is not current — since when.
+  String _describe(MarshalAssignment assignment) {
+    final parts = <String>[
+      'on ${assignment.host}',
+      _stateWords(assignment.state),
+    ];
+    if (assignment.reason != null && assignment.reason!.trim().isNotEmpty) {
+      parts.add(assignment.reason!.trim());
+    }
+    final observed = assignment.observedAt;
+    if (assignment.recovery != MarshalRecovery.current && observed != null) {
+      parts.add('last evidence ${relativeAge(observed, now)}');
+    }
+    return parts.join(' · ');
+  }
+
+  static String _stateWords(MarshalAssignmentState state) => switch (state) {
+    MarshalAssignmentState.dispatching => 'starting',
+    MarshalAssignmentState.pending => 'waiting for a decision there',
+    MarshalAssignmentState.running => 'running',
+    MarshalAssignmentState.linked => 'linked and observed',
+    MarshalAssignmentState.failed => 'failed',
+    MarshalAssignmentState.expired => 'expired',
+    MarshalAssignmentState.stopped => 'stopped',
+  };
 }
 
 /// The task's own scope control (agent-first Studio, task 8).

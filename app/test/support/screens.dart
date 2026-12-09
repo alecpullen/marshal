@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:marshal_app/src/client/contract.g.dart' as contract;
 import 'package:marshal_app/src/client/contract.g.dart'
     show
@@ -6,6 +9,7 @@ import 'package:marshal_app/src/client/contract.g.dart'
         Credential,
         DaemonInfo,
         DiffFile,
+        DiffResult,
         EnvDoc,
         EnvListItem,
         EnvLoaded,
@@ -16,6 +20,7 @@ import 'package:marshal_app/src/client/contract.g.dart'
         EnvResources,
         EnvSetup,
         EnvWorkspace,
+        FactoryItem,
         FileEntry,
         GateResult,
         ModelsConfig,
@@ -33,6 +38,9 @@ import 'package:marshal_app/src/client/contract.g.dart'
         StackSnapshot,
         StepDiff,
         NotifyWebhook,
+        NotifyTestResult,
+        NotifyTestState,
+        NotifyTestTarget,
         StatusLink,
         UsagePoint,
         UsageReport,
@@ -53,6 +61,16 @@ import 'package:marshal_app/src/model/clients_model.dart';
 import 'package:marshal_app/src/model/connections_model.dart';
 import 'package:marshal_app/src/model/environment_model.dart';
 import 'package:marshal_app/src/model/environments_model.dart';
+import 'package:marshal_app/src/model/fleet_recovery.dart'
+    show
+        RecoveryAction,
+        RecoveryCapacity,
+        RecoveryRow,
+        RecoverySend,
+        RecoverySendState,
+        RecoveryState,
+        TurnState;
+import 'package:marshal_app/src/model/factory_settings_model.dart';
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_model.dart';
@@ -74,7 +92,8 @@ import 'package:marshal_app/src/model/terminal_session.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/place.dart';
-import 'package:marshal_app/src/model/planning_model.dart';
+import 'package:marshal_app/src/model/plan_snapshot.dart';
+import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/run_model.dart';
 import 'package:marshal_app/src/model/recipes_model.dart';
 import 'package:marshal_app/src/model/schedules_model.dart';
@@ -85,6 +104,8 @@ import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/usage_model.dart';
 import 'package:marshal_app/src/model/notifications_model.dart';
 import 'package:marshal_app/src/model/access_model.dart';
+import 'package:marshal_app/src/model/agents_model.dart';
+import 'package:marshal_app/src/model/agent_registry_model.dart';
 import 'package:marshal_app/src/model/watches_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart' as wmodel;
 import 'package:marshal_app/src/ui/automations/automations_place.dart';
@@ -93,6 +114,7 @@ import 'package:marshal_app/src/ui/automations/recipes_tab.dart';
 import 'package:marshal_app/src/ui/automations/schedules_tab.dart';
 import 'package:marshal_app/src/ui/automations/watches_tab.dart';
 import 'package:marshal_app/src/ui/debug/connection_check.dart';
+import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
 import 'package:marshal_app/src/ui/library/library_place.dart';
@@ -103,6 +125,7 @@ import 'package:marshal_app/src/ui/library/skills_tab.dart';
 import 'package:marshal_app/src/ui/settings/connections_section.dart';
 import 'package:marshal_app/src/ui/settings/environment_designer.dart';
 import 'package:marshal_app/src/ui/settings/environments_section.dart';
+import 'package:marshal_app/src/ui/settings/factory_section.dart';
 import 'package:marshal_app/src/ui/settings/general_section.dart';
 import 'package:marshal_app/src/ui/settings/hosts_section.dart';
 import 'package:marshal_app/src/ui/settings/models_section.dart';
@@ -111,6 +134,8 @@ import 'package:marshal_app/src/ui/settings/secrets_section.dart';
 import 'package:marshal_app/src/ui/settings/usage_section.dart';
 import 'package:marshal_app/src/ui/settings/notifications_section.dart';
 import 'package:marshal_app/src/ui/settings/access_section.dart';
+import 'package:marshal_app/src/ui/settings/agents_section.dart';
+import 'package:marshal_app/src/ui/settings/agent_registry_sheet.dart';
 import 'package:marshal_app/src/ui/settings/settings_place.dart';
 import 'package:marshal_app/src/ui/inbox/inbox.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
@@ -125,13 +150,22 @@ import 'package:marshal_app/src/ui/project/project_page.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
-import 'package:marshal_app/src/ui/factory/planning_screen.dart';
+import 'package:marshal_app/src/ui/factory/approve_together_sheet.dart';
+import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
+import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
+import 'package:marshal_app/src/ui/thread/plan_handoff_sheet.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/client/bridge_client.dart'
-    show ProjectSettingsVersion;
+    show BridgeClient, ProjectSettingsVersion;
+import 'package:marshal_app/src/client/transport.dart'
+    show BridgeFailure, Request, Response, Transport;
+import 'package:marshal_app/src/model/backlog_model.dart';
+import 'package:marshal_app/src/model/handoff_choices.dart';
+import 'package:marshal_app/src/model/handoff_model.dart';
+import 'package:marshal_app/src/model/plan_handoff_model.dart';
 import 'package:marshal_app/src/model/project_model.dart';
 
 import '../model/support.dart'
@@ -185,6 +219,83 @@ final _checkHosts = [
     reach: HostReachView.unreachable,
     lastContact: DateTime.utc(2026, 11, 17, 3, 55),
     agentCount: null,
+  ),
+];
+
+/// The setup checks the connection check's fixture shows: one of each status a
+/// check can report, including the two a browser has to prove and one whose
+/// remedy is the operator's next step. They are sanitized as the daemon's own
+/// report is — a fact, never a credential.
+final _checkSetup = [
+  const CheckRow(
+    label: 'Service identity and boot policy',
+    status: 'unverified',
+    detail:
+        'installed (/home/u/.config/systemd/user/marshal-daemon.service) as this '
+        "account's user service, with linger on: the boot policy is in place",
+    remedy:
+        'reboot this machine and run `marshal daemon check` before signing in: '
+        'that is what proves the boot claim',
+  ),
+  const CheckRow(
+    label: 'Web listener and socket ownership',
+    status: 'ok',
+    detail:
+        'listening on /home/u/.local/share/marshal/daemon/web.sock, owned by the '
+        "daemon's account, mode 0600",
+  ),
+  const CheckRow(
+    label: 'Public Studio origin',
+    status: 'ok',
+    detail:
+        'the listener answers https://marshal.example.com, the address the proxy '
+        'publishes',
+  ),
+  const CheckRow(
+    label: 'Proxy login',
+    status: 'unverified',
+    detail:
+        "https://marshal.example.com is served behind your proxy's login: only a "
+        'request through the proxy, from another device, proves it',
+    remedy:
+        'open the published address in a private window on another device: the '
+        'proxy must ask you to sign in, and the Studio must appear after it',
+    browser: true,
+  ),
+  const CheckRow(
+    label: 'API stream heartbeat',
+    status: 'ok',
+    detail:
+        'the listener answers GET /api/events as an event stream, with a '
+        'heartbeat every 25s',
+    browser: true,
+  ),
+  const CheckRow(
+    label: 'Independent preview origin',
+    status: 'ok',
+    detail:
+        'previews answer on https://p{token}.preview.example.com (an origin of '
+        'its own per preview)',
+  ),
+  const CheckRow(
+    label: 'Remote SSH readiness',
+    status: 'fail',
+    detail:
+        '1 of 1 hosts are down: box (you@box): status document schema 1 is not '
+        'the one this marshal reads',
+    remedy:
+        "Run `marshal daemon status --json` on box as the home daemon's service "
+        'account and fix what it reports.',
+  ),
+  const CheckRow(
+    label: 'Provider readiness',
+    status: 'warn',
+    detail:
+        'no provider is configured: the daemon can be reached but cannot run an '
+        'agent',
+    remedy:
+        'configure a local endpoint or an API key in Settings › Models, or sign '
+        'in to a subscription from a terminal on this host',
   ),
 ];
 
@@ -945,7 +1056,9 @@ Widget _hostsAdd() => Sheet(
 );
 
 /// An SSH host whose tunnel is down: the detail says the destination, the
-/// tunnel's state and what ssh last said (D7).
+/// tunnel's state and what ssh last said (D7), and — with the daemon's own
+/// answer — when the profile was enrolled, why it is not carrying traffic, and
+/// what preview reach this device has (plan 2, task 2).
 Widget _hostsDown() {
   final box = HostView(
     name: 'box',
@@ -959,15 +1072,80 @@ Widget _hostsDown() {
       since: shellNow.subtract(const Duration(minutes: 4)),
     ),
   );
-  return HostDetail(
-    model: HostsModel.fixture([
-      shellHosts.first,
-      box,
-    ], profiles: const _FixtureFleetProfiles()),
-    host: box,
-    now: shellNow,
+  return SingleChildScrollView(
+    // The section always opens a detail in a sheet, which scrolls its body
+    // (kit/sheet.dart): the fixture does the same, so a taller detail — the
+    // enrollment, the reason and its remedy — is judged as it is presented.
+    child: HostDetail(
+      model: HostsModel.fixture(
+        [shellHosts.first, box],
+        profiles: const _FixtureFleetProfiles(),
+        document: _hostsDocument,
+      ),
+      host: box,
+      now: shellNow,
+    ),
   );
 }
+
+/// The daemon's answer about the fixture's hosts: enrolled profiles, one whose
+/// tunnel is refused, and a preview reach that names no public origin — the
+/// states Settings › Hosts has to say something useful about.
+final _hostsDocument = contract.HostList(
+  hosts: [
+    contract.DaemonHost(
+      name: 'box',
+      ssh: 'me@box',
+      state: contract.HostState.hostDown,
+      socket: '/home/u/.local/share/marshal/daemon/hosts/box.sock',
+      since: shellNow
+          .subtract(const Duration(minutes: 4))
+          .millisecondsSinceEpoch,
+      enrolledAt: shellNow
+          .subtract(const Duration(days: 2))
+          .millisecondsSinceEpoch,
+      problem: const contract.HostProblem(
+        kind: contract.HostProblemKind.hostProblemAuthentication,
+        detail: 'Permission denied (publickey).',
+        remedy:
+            'Accept me@box\'s host key, and its login, for the home '
+            'daemon\'s service account: `ssh -o BatchMode=yes me@box true` '
+            'must succeed as that account.',
+      ),
+    ),
+    contract.DaemonHost(
+      name: 'studio',
+      ssh: 'me@studio',
+      state: contract.HostState.hostDown,
+      socket: '/home/u/.local/share/marshal/daemon/hosts/studio.sock',
+      since: shellNow
+          .subtract(const Duration(minutes: 4))
+          .millisecondsSinceEpoch,
+      enrolledAt: shellNow
+          .subtract(const Duration(hours: 3))
+          .millisecondsSinceEpoch,
+      problem: const contract.HostProblem(
+        kind: contract.HostProblemKind.hostProblemDaemonDown,
+        detail:
+            'the daemon on me@studio is not answering; start it there '
+            'with marshal daemon start',
+        remedy:
+            'Start marshal\'s daemon on me@studio as the account that runs '
+            'it there, or run `marshal daemon start` on that machine.',
+      ),
+    ),
+  ],
+  preview: const contract.PreviewCapability(
+    available: false,
+    local: true,
+    reason:
+        'no public preview origin is configured, so a preview link would '
+        'name a port this device cannot reach',
+    action:
+        'Set [daemon] preview_url to the origin your proxy publishes '
+        'previews on.',
+  ),
+);
 
 /// A host the daemon forwards to: the detail says where it is reached through,
 /// and where to it (spec D23, one-daemon D10).
@@ -990,31 +1168,210 @@ Widget _hostsRelayed() {
   );
 }
 
+/// One row of the ACP registry in each state a machine can be in (plan 3,
+/// task 9): the two Marshal already has, the one a press would install, and
+/// the four it cannot.
+final _registryRows = [
+  RegistryRow(
+    id: 'goose',
+    name: 'goose',
+    version: '1.3.0',
+    description: 'A local coding agent that runs on your own machine',
+    authors: const ['Block'],
+    repository: 'https://github.com/block/goose',
+    license: 'Apache-2.0',
+    licenseURL: 'https://www.apache.org/licenses/LICENSE-2.0',
+    state: RegistryRowState.update,
+    archive:
+        'https://cdn.agentclientprotocol.com/agents/goose/1.3.0/'
+        'goose-x86_64-unknown-linux-gnu.tar.gz',
+    sha256:
+        '9f2c4b1e8a7d6055c3b2a1908f7e6d5c4b3a2918f7e6d5c4b3a29180'
+        'f7e6d5c',
+    installed: '1.2.0',
+    previous: '1.1.0',
+    agent: 'goose',
+  ),
+  RegistryRow(
+    id: 'opencode',
+    name: 'OpenCode',
+    version: '0.9.4',
+    description: 'An agent that runs in your terminal',
+    authors: const ['SST'],
+    repository: 'https://github.com/sst/opencode',
+    license: 'MIT',
+    licenseURL: 'https://opensource.org/license/mit',
+    state: RegistryRowState.installed,
+    archive:
+        'https://cdn.agentclientprotocol.com/agents/opencode/0.9.4/'
+        'opencode-linux-x64.zip',
+    sha256:
+        '4d3c2b1a0f9e8d7c6b5a4938271605f4e3d2c1b0a9f8e7d6c5b4a392'
+        '81706f5e4',
+    installed: '0.9.4',
+    agent: 'opencode',
+  ),
+  RegistryRow(
+    id: 'gemini',
+    name: 'Gemini CLI',
+    version: '2026.11.0',
+    description: 'Gemini, driven over the protocol',
+    authors: const ['Google'],
+    repository: 'https://github.com/google-gemini/gemini-cli',
+    license: 'Apache-2.0',
+    licenseURL: 'https://www.apache.org/licenses/LICENSE-2.0',
+    state: RegistryRowState.installable,
+    archive:
+        'https://cdn.agentclientprotocol.com/agents/gemini/2026.11.0/'
+        'gemini-cli-linux-x64.tar.gz',
+    sha256:
+        'ab12cd34ef56ab78cd90ef12ab34cd56ef78ab90cd12ef34ab56cd78'
+        '90ef12ab',
+  ),
+  RegistryRow(
+    id: 'amp',
+    name: 'Amp',
+    version: '0.4.1',
+    description: 'A command an agent runs from',
+    state: RegistryRowState.byHand,
+    command: 'npx @sourcegraph/amp-acp',
+  ),
+  RegistryRow(
+    id: 'zed',
+    name: 'Zed agent',
+    version: '0.31.0',
+    description: 'An archive with no checksum listed for it',
+    authors: const ['Zed Industries'],
+    repository: 'https://github.com/zed-industries/zed',
+    state: RegistryRowState.noChecksum,
+    archive:
+        'https://cdn.agentclientprotocol.com/agents/zed/0.31.0/'
+        'zed-agent-linux-x64.tar.gz',
+  ),
+  RegistryRow(
+    id: 'aider',
+    name: 'Aider',
+    version: '0.88.0',
+    description: 'Built for another machine',
+    repository: 'https://github.com/Aider-AI/aider',
+    state: RegistryRowState.noBuild,
+  ),
+  RegistryRow(
+    id: 'claude',
+    name: 'Claude Code',
+    version: '2.0.5',
+    description: 'Claude, signed in with your own subscription',
+    authors: const ['Anthropic'],
+    repository: 'https://github.com/anthropics/claude-code',
+    state: RegistryRowState.signsInItself,
+  ),
+];
+
+/// The registry sheet (plan 3, task 9), with [state] naming the §7 state it is
+/// pumped in and [selected] the row whose detail is open.
+Widget _agentRegistry({
+  StateKind? state,
+  String? selected,
+  RegistryInstall? install,
+  bool fetched = true,
+}) {
+  final model = AgentRegistryModel.fixture(
+    _registryRows,
+    fetched: fetched,
+    fetchedAt: fetched ? shellNow.subtract(const Duration(minutes: 4)) : null,
+    platform: 'linux-x86_64',
+    install: install,
+  );
+  if (selected != null) {
+    model.select(_registryRows.firstWhere((row) => row.id == selected));
+  }
+  return agentRegistrySheet(
+    model: model,
+    host: 'this machine',
+    state: state,
+    now: () => shellNow,
+  );
+}
+
+/// One install in its state, for the sheet case that draws it.
+RegistryInstall _installIn(String state) => switch (state) {
+  'downloading' => const RegistryInstall(
+    id: 'gemini',
+    version: '2026.11.0',
+    state: 'downloading',
+    received: 4404019,
+    total: 12582912,
+  ),
+  'checking' => const RegistryInstall(
+    id: 'gemini',
+    version: '2026.11.0',
+    state: 'checking',
+    received: 12582912,
+    total: 12582912,
+  ),
+  'unpacking' => const RegistryInstall(
+    id: 'gemini',
+    version: '2026.11.0',
+    state: 'unpacking',
+    received: 12582912,
+    total: 12582912,
+  ),
+  'done' => const RegistryInstall(
+    id: 'gemini',
+    version: '2026.11.0',
+    state: 'done',
+    received: 12582912,
+    total: 12582912,
+    agent: 'gemini',
+  ),
+  'failed' => const RegistryInstall(
+    id: 'gemini',
+    version: '2026.11.0',
+    state: 'failed',
+    received: 1048576,
+    total: 12582912,
+    error: 'The checksum did not match the file that arrived.',
+  ),
+  _ => const RegistryInstall(
+    id: 'gemini',
+    version: '2026.11.0',
+    state: 'cancelled',
+    received: 1048576,
+    total: 12582912,
+  ),
+};
+
 /// The Settings place, with the sections this build has and the rest planned.
 /// [section] is the index in the design's order: 0 Hosts … 9 General.
 Widget _settings({int section = 0, StateKind? state}) {
   final preferences = GeneralPreferences();
-  final hosts = HostsModel.fixture([
-    HostView(
-      name: 'local',
-      kind: HostKind.local,
-      reach: HostReach.live,
-      lastContact: shellNow,
-    ),
-    HostView(
-      name: 'studio',
-      kind: HostKind.server,
-      reach: HostReach.unreachable,
-      lastContact: shellNow.subtract(const Duration(minutes: 4)),
-      destination: 'me@studio',
-    ),
-  ], profiles: const _FixtureFleetProfiles());
+  final hosts = HostsModel.fixture(
+    [
+      HostView(
+        name: 'local',
+        kind: HostKind.local,
+        reach: HostReach.live,
+        lastContact: shellNow,
+      ),
+      HostView(
+        name: 'studio',
+        kind: HostKind.server,
+        reach: HostReach.unreachable,
+        lastContact: shellNow.subtract(const Duration(minutes: 4)),
+        destination: 'me@studio',
+      ),
+    ],
+    profiles: const _FixtureFleetProfiles(),
+    document: _hostsDocument,
+  );
   final general = GeneralModel.fixture(
     preferences: preferences,
     keyboard: [for (final key in threadKeys) (key.key, key.description)],
     daemon: _daemonInfo,
     now: () => shellNow,
   );
+  // The lanes this host runs, against the eight agent slots it has.
+  final factoryLanes = FactorySettingsModel.fixture(lanes: 3, slotLimit: 8);
   final connections = ConnectionsModel.fixture(
     repos: const [
       Repo(
@@ -1093,7 +1450,29 @@ Widget _settings({int section = 0, StateKind? state}) {
         secretRef: 'vault:notify/signing',
         events: ['needs_you', 'run_finished'],
       ),
+      NotifyWebhook(
+        id: 'wh-2',
+        url: 'https://hooks.example.com/second',
+        events: ['budget'],
+      ),
     ],
+    secretRefs: const ['vault:notify/signing'],
+    test: const NotifyTestResult(
+      sent: 2,
+      id: 'test-1',
+      at: 1763352800000,
+      targets: [
+        NotifyTestTarget(
+          webhookID: 'wh-1',
+          state: NotifyTestState.notifyTestAccepted,
+        ),
+        NotifyTestTarget(
+          webhookID: 'wh-2',
+          state: NotifyTestState.notifyTestFailed,
+          detail: 'the receiver answered 502',
+        ),
+      ],
+    ),
   );
   final access = AccessModel.fixture(
     links: const [
@@ -1118,6 +1497,79 @@ Widget _settings({int section = 0, StateKind? state}) {
       ),
     ],
   );
+  // Settings › Agents: one agent of each kind, a problem on one row, a long
+  // command that has to ellipsize, and an agent that keeps no key.
+  final agents = AgentsModel.fixture(const [
+    AgentRow(
+      kind: AgentRowKind.configured,
+      id: 'claude',
+      title: 'Claude Agent',
+      description: 'claude-agent-acp',
+      value: 'Ready',
+      commandLine: 'claude-agent-acp',
+      program: 'claude',
+      programEnv: 'CLAUDE_CODE_EXECUTABLE',
+      askMode: 'default',
+      actMode: 'default',
+      signIn: 'claude',
+      keys: [],
+      ownSignIn: true,
+    ),
+    AgentRow(
+      kind: AgentRowKind.configured,
+      id: 'gemini',
+      title: 'Gemini CLI',
+      description:
+          'The agent answered with a version this build cannot speak: '
+          '2026.11.0-preview.3',
+      value: 'Needs attention',
+      commandLine:
+          'gemini --acp --experimental-acp-server --log-file '
+          '/home/u/.local/state/marshal/logs/gemini-acp.log',
+      envPass: 'GEMINI_API_KEY HTTPS_PROXY',
+      askMode: 'plan',
+      actMode: 'default',
+      signIn: 'gemini',
+      problem:
+          'The agent answered with a version this build cannot speak: '
+          '2026.11.0-preview.3',
+      envNames: ['GEMINI_API_KEY', 'HTTPS_PROXY'],
+      secrets: ['GEMINI_API_KEY'],
+      keys: ['GEMINI_API_KEY'],
+    ),
+    AgentRow(
+      kind: AgentRowKind.detected,
+      id: 'codex',
+      title: 'Codex',
+      description: 'codex-acp',
+      value: 'Found',
+      commandLine: 'codex-acp',
+      askMode: 'default',
+      actMode: 'default',
+      signIn: 'codex',
+      docs: 'https://github.com/openai/codex',
+    ),
+    AgentRow(
+      kind: AgentRowKind.detected,
+      id: 'opencode',
+      title: 'OpenCode',
+      description: 'Missing opencode',
+      value: 'Not installed',
+      commandLine: 'opencode acp',
+      askMode: 'plan',
+      actMode: 'build',
+      signIn: 'opencode auth login',
+      docs: 'https://github.com/sst/opencode',
+      installed: false,
+    ),
+    AgentRow(
+      kind: AgentRowKind.project,
+      id: '/home/u/marshal',
+      title: 'marshal',
+      description: '/home/u/marshal',
+      value: 'Allowed',
+    ),
+  ]);
   final network = NetworkModel.fixture(
     hosts: const [
       NetHostRow(
@@ -1183,6 +1635,15 @@ Widget _settings({int section = 0, StateKind? state}) {
           ConnectionsSection(model: connections, state: state),
       SettingsSectionKind.models: (state) =>
           ModelsSection(model: models, state: state),
+      SettingsSectionKind.agents: (state) => AgentsSection(
+        model: agents,
+        state: state,
+        registry: AgentRegistryModel.fixture(
+          _registryRows,
+          fetchedAt: shellNow.subtract(const Duration(minutes: 4)),
+          platform: 'linux-x86_64',
+        ),
+      ),
       SettingsSectionKind.secrets: (state) =>
           SecretsSection(model: secrets, state: state),
       SettingsSectionKind.network: (state) =>
@@ -1193,6 +1654,8 @@ Widget _settings({int section = 0, StateKind? state}) {
           NotificationsSection(model: notifications, state: state),
       SettingsSectionKind.access: (state) =>
           AccessSection(model: access, state: state),
+      SettingsSectionKind.factory: (state) =>
+          FactorySection(model: factoryLanes, state: state),
       SettingsSectionKind.general: (state) =>
           GeneralSection(model: general, state: state),
     },
@@ -1308,6 +1771,7 @@ final screens = <ScreenCase>[
     name: 'connection check',
     ready: () => ConnectionCheck(
       hosts: _checkHosts,
+      checks: _checkSetup,
       now: DateTime.utc(2026, 11, 17, 4, 12),
       onRetry: () {},
     ),
@@ -1315,6 +1779,7 @@ final screens = <ScreenCase>[
       for (final kind in StateKind.values)
         kind: () => ConnectionCheck(
           hosts: _checkHosts,
+          checks: _checkSetup,
           now: DateTime.utc(2026, 11, 17, 4, 12),
           state: kind,
           onRetry: () {},
@@ -1350,6 +1815,28 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'factory floor queue',
+    ready: () => _floorQueue(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorQueue(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'edges sheet',
+    ready: () => _edgesSheet(),
+    states: {
+      for (final kind in requiredStates) kind: () => _edgesSheet(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'approve drafts together',
+    ready: () => _approveTogetherSheet(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _approveTogetherSheet(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'pull requests',
     ready: () => _pullsPlace(),
     states: {
@@ -1381,12 +1868,47 @@ final screens = <ScreenCase>[
           state: () => _workItemScreen(state: state, decisionKind: kind),
       },
     ),
+  // The plan a planning thread hands to the factory (external agents plan 5,
+  // task 7): its form, the files it may carry, a newer answer, the paths a
+  // capture refused, and a review refused because the branch moved.
   ScreenCase(
-    name: 'planning',
-    ready: () => _planningScreen(),
+    name: 'plan handoff',
+    ready: () => _planHandoffSheet(),
     states: {
       for (final kind in requiredStates)
-        kind: () => _planningScreen(state: kind),
+        kind: () => _planHandoffSheet(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'plan handoff · files',
+    ready: () => _planHandoffSheet(files: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _planHandoffSheet(state: kind, files: true),
+    },
+  ),
+  ScreenCase(
+    name: 'plan handoff · a newer answer',
+    ready: () => _planHandoffSheet(newer: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _planHandoffSheet(state: kind, newer: true),
+    },
+  ),
+  ScreenCase(
+    name: 'plan handoff · refused files',
+    ready: () => _planRefusals(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _planHandoffSheet(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'plan handoff · a moved branch',
+    ready: () => _movedBranch(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _planHandoffSheet(state: kind),
     },
   ),
   ScreenCase(
@@ -1405,7 +1927,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'project · automations',
+    name: 'project · backlog',
     ready: () => _projectScreen(tab: 1),
     states: {
       for (final kind in requiredStates)
@@ -1413,7 +1935,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'project · defaults',
+    name: 'project · automations',
     ready: () => _projectScreen(tab: 2),
     states: {
       for (final kind in requiredStates)
@@ -1421,11 +1943,19 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'project · health',
+    name: 'project · defaults',
     ready: () => _projectScreen(tab: 3),
     states: {
       for (final kind in requiredStates)
         kind: () => _projectScreen(tab: 3, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · health',
+    ready: () => _projectScreen(tab: 4),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _projectScreen(tab: 4, state: kind),
     },
   ),
   ScreenCase(
@@ -1531,7 +2061,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'settings · secrets',
+    name: 'settings · agents',
     ready: () => _settings(section: 4),
     states: {
       for (final kind in requiredStates)
@@ -1539,7 +2069,48 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'settings · network',
+    name: 'settings · agents registry',
+    ready: () => _agentRegistry(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _agentRegistry(state: kind),
+    },
+  ),
+  for (final (id, what) in const [
+    ('goose', 'an update'),
+    ('opencode', 'installed'),
+    ('gemini', 'installable'),
+    ('amp', 'run by hand'),
+    ('zed', 'no checksum'),
+    ('aider', 'not for this machine'),
+    ('claude', 'signs in itself'),
+  ])
+    ScreenCase(
+      name: 'settings · agents registry · $what',
+      ready: () => _agentRegistry(selected: id),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _agentRegistry(selected: id, state: kind),
+      },
+    ),
+  for (final install in const [
+    'downloading',
+    'checking',
+    'unpacking',
+    'done',
+    'failed',
+    'cancelled',
+  ])
+    ScreenCase(
+      name: 'settings · agents registry · install $install',
+      ready: () => _agentRegistry(install: _installIn(install)),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _agentRegistry(install: _installIn(install), state: kind),
+      },
+    ),
+  ScreenCase(
+    name: 'settings · secrets',
     ready: () => _settings(section: 5),
     states: {
       for (final kind in requiredStates)
@@ -1547,7 +2118,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'settings · usage',
+    name: 'settings · network',
     ready: () => _settings(section: 6),
     states: {
       for (final kind in requiredStates)
@@ -1555,7 +2126,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'settings · notifications',
+    name: 'settings · usage',
     ready: () => _settings(section: 7),
     states: {
       for (final kind in requiredStates)
@@ -1563,7 +2134,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'settings · access',
+    name: 'settings · notifications',
     ready: () => _settings(section: 8),
     states: {
       for (final kind in requiredStates)
@@ -1571,11 +2142,27 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'settings · general',
+    name: 'settings · access',
     ready: () => _settings(section: 9),
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 9, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · general',
+    ready: () => _settings(section: 10),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 10, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · factory',
+    ready: () => _settings(section: 11),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 11, state: kind),
     },
   ),
   ScreenCase(
@@ -1691,7 +2278,107 @@ final screens = <ScreenCase>[
         kind: () => ChangesTab(model: _changesModel(), state: kind),
     },
   ),
+  ScreenCase(
+    name: 'fleet recovery',
+    ready: () => _recoveryPanel(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _recoveryPanel(state: kind),
+    },
+  ),
 ];
+
+/// The retained work the recovery screen shows: one record in each state the
+/// operator has to tell apart (F02), the uncertain one carrying the checkout
+/// whose unpublished work survived (F01).
+///
+/// The `empty` state is the mixed-version case: an older daemon omits the
+/// recovery block entirely, so it reports no rows and no capacity, and nothing
+/// is invented as "ready" (plan 1.3).
+const _recoveryFixtureRows = [
+  RecoveryRow(
+    agentId: 'a-1',
+    title: 'Retry the recovery',
+    state: RecoveryState.recoveryNeedsIntervention,
+    reason:
+        'reattach agent a-1: restore session s-1 for agent a-1: the child no '
+        'longer holds that session',
+    checkout: '/home/u/.local/state/marshal/work/a-1',
+    lastTurn: TurnState.turnInterrupted,
+    action: RecoveryAction.recoveryActionResume,
+  ),
+  RecoveryRow(
+    agentId: 'a-2',
+    title: 'Web studio contract',
+    state: RecoveryState.recoveryWaiting,
+    reason: 'no agent slot was free when the daemon started',
+    checkout: '/home/u/marshal',
+    lastTurn: TurnState.turnUnknown,
+    action: RecoveryAction.recoveryActionWait,
+  ),
+  RecoveryRow(
+    agentId: 'a-3',
+    title: 'Bump the gate',
+    state: RecoveryState.recoveryRecovering,
+    reason: 'restoring its session and its retained checkout',
+    checkout: '/home/u/marshal',
+    lastTurn: TurnState.turnUnknown,
+    action: RecoveryAction.recoveryActionWait,
+  ),
+  RecoveryRow(
+    agentId: 'a-4',
+    title: 'Sort out the token sweep',
+    state: RecoveryState.recoveryPaused,
+    reason: 'paused by an explicit request, so recovery left it alone',
+    checkout: '/home/u/marshal',
+    action: RecoveryAction.recoveryActionResume,
+  ),
+  RecoveryRow(
+    agentId: 'a-5',
+    title: 'Retire the old bridge',
+    state: RecoveryState.recoveryReady,
+    reason: 'it was still running, so recovery reattached it',
+    checkout: '/home/u/marshal',
+  ),
+];
+
+const _recoveryFixtureCapacity = RecoveryCapacity(
+  capacity: 2,
+  running: 2,
+  waiting: 1,
+  recovering: 1,
+  paused: 1,
+  ready: 1,
+  needsIntervention: 1,
+);
+
+Widget _recoveryPanel({StateKind? state}) => FleetRecoveryPanel(
+  // A mixed-version daemon reports nothing: no rows and no summary.
+  rows: state == StateKind.empty ? const [] : _recoveryFixtureRows,
+  capacity: state == StateKind.empty ? null : _recoveryFixtureCapacity,
+  state: state,
+  staleAge: state == StateKind.stale ? '4m' : null,
+  host: 'studio-box',
+  lastSeen: state == StateKind.unavailable ? '4m' : null,
+  // The daemon advertises the control, and the last resume it answered is a
+  // refusal in its own words: the case that shows every line the card has.
+  canControl: true,
+  send: state == StateKind.stale
+      ? const RecoverySend(
+          agentId: 'a-1',
+          pause: false,
+          state: RecoverySendState.conflict,
+          detail:
+              'bridge: the lifecycle action does not apply to this agent: '
+              'agent a-1 is waiting for a capacity slot, and the fleet admits '
+              'it when one frees',
+        )
+      : null,
+  onResume: (_) {},
+  onPause: (_) {},
+  onRetry: () {},
+  onOpen: (_) {},
+);
 
 /// The inspector the screen cases show, with each tab's frame placeholder
 /// until the task that builds that tab supplies its body.
@@ -2154,63 +2841,6 @@ Widget _workItemScreen({StateKind? state, String decisionKind = 'question'}) =>
       profiles: const ['single', 'deep'],
     );
 
-/// A planner whose routes answer from the fixture: one journaled turn, one
-/// question waiting on a person, and one frozen snapshot.
-PlanningModel _planningModel() => PlanningModel(
-  plannerID: 'p-1',
-  events: (after) async => [
-    contract.PlannerEvent(
-      sequence: 1,
-      kind: 'planner.started',
-      data: const {'mode': 'bypassPermissions', 'workspaceId': 'w-1'},
-    ),
-    contract.PlannerEvent(
-      sequence: 2,
-      kind: 'turn.text',
-      data: const {'text': 'I read the intake path. The plan has two tasks.'},
-    ),
-    contract.PlannerEvent(
-      sequence: 3,
-      kind: 'turn.question',
-      data: const {
-        'requestId': 'req-1',
-        'method': 'session/request_question',
-        'params': {
-          'questions': [
-            {'question': 'Should the inspector dock or open as a sheet?'},
-          ],
-        },
-      },
-    ),
-  ],
-  promptPlanner: (request) async => contract.PlannerTurnReply(
-    requestID: request.requestID,
-    state: 'dispatched',
-  ),
-  cancelPlanner: () async {},
-  answerPlanner: (requestID, response) async {},
-  capture: (request) async => contract.PlannerSnapshotReply(
-    id: 'snap-1',
-    sha256: '9f2c1a55',
-    baseCommit: 'base-1',
-    artifacts: [
-      contract.PlannerSnapshotArtifact(
-        kind: 'plan',
-        content: '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
-        sha256: 'a1',
-      ),
-      contract.PlannerSnapshotArtifact(
-        kind: 'spec',
-        content: 'Ship the work item thread.',
-        sha256: 'a2',
-      ),
-    ],
-    files: const [],
-    createdAt: '2026-11-17T04:00:00Z',
-    rejected: const [],
-  ),
-);
-
 /// A plan run: two tasks, the first passed with a repair round, the second
 /// running, and a question waiting on a person.
 RunModel _runModel() => RunModel(
@@ -2273,15 +2903,170 @@ RunModel _runModel() => RunModel(
 Widget _runScreen({StateKind? state}) =>
     RunScreen(model: _runModel(), state: state, now: shellNow);
 
-/// The planning thread, or one of its §7 states.
-Widget _planningScreen({StateKind? state}) => PlanningScreen(
-  plan: _planningModel(),
-  title: 'Planning',
-  subtitle: 'Permissive · planning in w-1',
-  state: state,
-  now: shellNow,
-  onHandToFactory: () {},
+/// The files the plan handoff's fixture thread changed: one edited, one new.
+const _planFiles = [
+  DiffFile(path: 'internal/repo/fixtures.go', added: 12, removed: 3),
+  DiffFile(path: 'internal/repo/fixtures_test.go', added: 40, removed: 0),
+];
+
+/// The unified diff the same route reports, which a file's row opens.
+const _planDiff =
+    'diff --git a/internal/repo/fixtures.go b/internal/repo/fixtures.go\n'
+    '--- a/internal/repo/fixtures.go\n'
+    '+++ b/internal/repo/fixtures.go\n'
+    '@@ -1,3 +1,4 @@\n'
+    ' package repo\n'
+    ' \n'
+    '+// Fixtures are read by the scanner.\n'
+    ' func Load() {}\n'
+    'diff --git a/internal/repo/fixtures_test.go '
+    'b/internal/repo/fixtures_test.go\n'
+    '--- a/internal/repo/fixtures_test.go\n'
+    '+++ b/internal/repo/fixtures_test.go\n'
+    '@@ -0,0 +1,2 @@\n'
+    '+package repo\n'
+    '+// TestLoad covers the fixture reader.\n';
+
+/// A planning thread's handoff (external agents plan 5, task 7), or one of its
+/// §7 states: the plan the agent wrote, the specification the person may add,
+/// the files it may carry ([files]) and a newer answer ([newer]).
+Widget _planHandoffSheet({
+  StateKind? state,
+  bool files = false,
+  bool newer = false,
+}) {
+  var answer =
+      '## Task 1\nMap the fixtures and who reads them.\n\n'
+      '## Task 2\nDelete the ones nothing reads.\n';
+  final plan = PlanHandoffModel(
+    agentID: 'a-1',
+    lastAnswer: () => answer,
+    changed: files
+        ? () async => const DiffResult(files: _planFiles, diff: _planDiff)
+        : null,
+    capture: (request) async => contract.PlannerSnapshotReply(
+      id: 'snap-9',
+      sha256: 'a1b2c3d4e5f6',
+      baseCommit: 'c0ffee1',
+      artifacts: [
+        contract.PlannerSnapshotArtifact(
+          kind: 'plan',
+          content: request.plan,
+          sha256: 'p9',
+        ),
+        if (request.spec.isNotEmpty)
+          contract.PlannerSnapshotArtifact(
+            kind: 'spec',
+            content: request.spec,
+            sha256: 's9',
+          ),
+      ],
+      files: const [],
+      createdAt: '2026-12-01T04:00:00Z',
+      rejected: const [],
+    ),
+  );
+  // The thread answered again after the plan was taken from it: the answer is
+  // offered, never taken by itself.
+  if (newer) answer = '$answer\n## Task 3\nUpdate the docs that name them.\n';
+  return planHandoffSheet(plan, state: state, host: 'studio-box');
+}
+
+/// The paths a capture refused, with each reason: the sheet that names them
+/// rather than dropping them silently.
+Widget _planRefusals() => planRefusalsSheet(
+  const PlanSnapshot(
+    id: 'snap-8',
+    sha256: 'c0ffee1234',
+    baseCommit: 'base-8',
+    plan: '## Task 1\nMap the fixtures and who reads them.\n',
+    spec: 'Nothing that reads them is left unbuilt.\n',
+    rejected: [
+      contract.PlannerRejection(
+        path: 'internal/repo/fixtures_generated.go',
+        reason: 'the file is generated',
+      ),
+      contract.PlannerRejection(
+        path: '.env.local',
+        reason: 'the capture refuses environment files',
+      ),
+    ],
+  ),
 );
+
+/// The host's own choices for a handoff review: one repository and one profile.
+const _handoffChoices = HandoffChoices(
+  repositories: [
+    HandoffRepository(
+      id: 'repo-1',
+      url: 'https://github.com/acme/marshal',
+      branch: 'main',
+      forge: 'github',
+      credential: RepositoryCredential.ready,
+    ),
+  ],
+  profiles: ['single'],
+  defaultProfile: 'single',
+);
+
+/// A review whose files were changed against a commit the target branch has
+/// moved past: the bridge refuses the handoff, and the sheet says so in its own
+/// words with the plan's way out beside them.
+Widget _movedBranch() =>
+    handoffSheet(_movedBranchReview(), plansOffWithoutFiles: true);
+
+HandoffModel _movedBranchReview() {
+  final review = HandoffModel(
+    defaults: const ProjectDefaults(repoID: 'repo-1', maxRounds: 3),
+    projectRoot: '/home/u/marshal',
+    title: 'Clean up the test fixtures',
+    plan: '## Task 1\nMap the fixtures and who reads them.\n',
+    spec: 'Nothing that reads them is left unbuilt.\n',
+    choices: _handoffChoices,
+    reviewedSnapshot: const PlanSnapshot(
+      id: 'snap-7',
+      sha256: 'b7b7b7b7',
+      baseCommit: 'c0ffee1',
+      plan: '## Task 1\nMap the fixtures and who reads them.\n',
+      spec: 'Nothing that reads them is left unbuilt.\n',
+      files: [
+        contract.PlannerSnapshotFile(
+          path: 'internal/repo/fixtures.go',
+          operation: 'modify',
+          baseSHA256: 'b1',
+          contentSHA256: 'c1',
+          executable: false,
+          diff:
+              '--- a/internal/repo/fixtures.go\n'
+              '+++ b/internal/repo/fixtures.go\n',
+        ),
+      ],
+    ),
+    agentID: 'a-1',
+    // The refusal the bridge sends when the target branch moved, so the
+    // registered screen shows the way out it names, not just a plain review.
+    failure:
+        'These files were changed against c0ffee1, and main is now at '
+        'deadbee. Bring the thread up to date and freeze it again, or '
+        'hand off the plan without files.',
+    create: (draft) async => throw StateError('the fixture creates nothing'),
+    handoffSnapshot: (agent, snapshotID, request) async => throw BridgeFailure(
+      409,
+      jsonEncode({
+        'error':
+            'These files were changed against c0ffee1, and main is now at '
+            'deadbee. Bring the thread up to date and freeze it again, or '
+            'hand off the plan without files.',
+        'code': 'plan_base_moved',
+      }),
+    ),
+  );
+  // The bridge needs a check or the acknowledgement before it stores an item.
+  review.setNoRequiredCIAcknowledged(true);
+  // The refusal is what the sheet is showing: approving is how it is asked for.
+  unawaited(review.approve());
+  return review;
+}
 
 /// One project's page state as the enforcement tests pump it: settings with an
 /// inherited factory role, a health report, one plan run and a discovery report
@@ -2384,9 +3169,53 @@ ProjectModel _projectModel() => ProjectModel(
   }),
 );
 
+/// The bridge's answer for the fixture's backlog, as JSON: two entries the
+/// person and a client added, one started and one finished.
+const _backlogEntries =
+    '{"entries":['
+    '{"id":"entry-1","projectRoot":"/home/u/alpha","title":"Tidy the docs",'
+    '"notes":"The readme first.","tags":["docs"],"rank":"a0","state":"open",'
+    '"source":{"kind":"person"},"version":1,'
+    '"createdAt":"2026-11-16T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"},'
+    '{"id":"entry-2","projectRoot":"/home/u/alpha","title":"Add a lint rule",'
+    '"tags":["ci"],"rank":"a1","state":"open",'
+    '"source":{"kind":"client","clientId":"Claude Code"},"version":1,'
+    '"createdAt":"2026-11-16T05:00:00Z","updatedAt":"2026-11-16T05:00:00Z"},'
+    '{"id":"entry-3","projectRoot":"/home/u/alpha",'
+    '"title":"Drop the old panel","rank":"a2","state":"started",'
+    '"source":{"kind":"person"},"started":{"draftId":"draft-1"},"version":2,'
+    '"createdAt":"2026-11-15T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"},'
+    '{"id":"entry-4","projectRoot":"/home/u/alpha","title":"Ship the intake",'
+    '"rank":"a3","state":"done","source":{"kind":"person"},"version":3,'
+    '"createdAt":"2026-11-14T04:00:00Z","updatedAt":"2026-11-16T04:00:00Z"}'
+    ']}';
+
+/// A transport that answers the backlog route and nothing else: the fixture's
+/// list is the bridge's, so the tab draws the rows it would in the app.
+class _BacklogTransport implements Transport {
+  @override
+  Future<Response> send(Request request) async => const Response(
+    status: 200,
+    headers: {'content-type': 'application/json'},
+    body: _backlogEntries,
+  );
+
+  @override
+  Stream<String> lines(Request request) =>
+      throw StateError('the backlog opens no stream');
+}
+
+/// A project's backlog, as the project page lists it.
+BacklogModel _backlogModel() => BacklogModel(
+  BridgeClient(_BacklogTransport()),
+  projectRoot: '/home/u/alpha',
+  now: () => shellNow,
+);
+
 /// The project's page, or one of its §7 states, on one tab.
 Widget _projectScreen({int tab = 0, StateKind? state}) => ProjectPage(
   model: _projectModel(),
+  backlog: _backlogModel(),
   items: [
     for (final item in [
       factoryItem(id: 'item-1', title: 'Draft the intake', state: 'queued'),
@@ -2530,6 +3359,9 @@ FloorModel _floorModel() {
     state: 'reviewing',
     project: '/home/u/widgets',
     repo: 'acme/widgets',
+    // The queue's need edge (queue spec §4): this order waits for wo-12, so the
+    // Floor's canvas draws the conduit and the queue row says why it waits.
+    needs: const ['wo-12'],
     workers: [
       factoryWorker(
         agentId: 'ag-rev-1',
@@ -2544,6 +3376,9 @@ FloorModel _floorModel() {
     state: 'ready',
     project: '/home/u/widgets',
     repo: 'acme/widgets',
+    // The queue's not-alongside edge (queue spec §3.4): the canvas draws it too,
+    // and the row says it in words.
+    notAlongside: const ['wo-12'],
     workers: [
       factoryWorker(
         agentId: 'ag-impl-2',
@@ -2566,13 +3401,85 @@ FloorModel _floorModel() {
     ],
   );
 
+  // One submission's drafts, as the bridge reports a call that carried a
+  // feature's plans (queue spec §5.4): the Floor asks for them together.
+  final submittedFirst = _submittedDraft(
+    id: 'wo-20',
+    title: 'Reliable capture: the stream',
+    submission: const {
+      'id': 'sub-9',
+      'title': 'Reliable capture',
+      'position': 1,
+      'size': 3,
+    },
+  );
+  final submittedSecond = _submittedDraft(
+    id: 'wo-21',
+    title: 'Reliable capture: the recorder',
+    submission: const {
+      'id': 'sub-9',
+      'title': 'Reliable capture',
+      'position': 2,
+      'size': 3,
+    },
+    needs: const ['wo-20'],
+  );
+
   final floor = buildFloorModel(
     items: [
       (host: 'studio-box', item: planItem),
       (host: 'studio-box', item: multiPrItem),
       (host: 'mac-mini', item: reviewItem),
       (host: 'studio-box', item: readyItem),
+      (host: 'studio-box', item: submittedFirst),
+      (host: 'studio-box', item: submittedSecond),
     ],
+    queueRows: [
+      QueueRow(
+        entry: contract.FactoryQueueEntry.fromJson({
+          'itemId': multiPrItem.id,
+          'rank': 'a0',
+          'lane': true,
+        }),
+        item: multiPrItem,
+        on: const [],
+      ),
+      QueueRow(
+        entry: contract.FactoryQueueEntry.fromJson({
+          'itemId': planItem.id,
+          'rank': 'a1',
+          'lane': false,
+          'waiting': 'lane',
+        }),
+        item: planItem,
+        on: const [],
+      ),
+      QueueRow(
+        entry: contract.FactoryQueueEntry.fromJson({
+          'itemId': reviewItem.id,
+          'rank': 'a2',
+          'lane': false,
+          'waiting': 'need',
+          'on': [multiPrItem.id],
+        }),
+        item: reviewItem,
+        on: [multiPrItem.id],
+      ),
+      QueueRow(
+        entry: contract.FactoryQueueEntry.fromJson({
+          'itemId': readyItem.id,
+          'rank': 'a3',
+          'lane': false,
+          'waiting': 'not_alongside',
+          'on': [multiPrItem.id],
+        }),
+        item: readyItem,
+        on: [multiPrItem.id],
+      ),
+    ],
+    lanes: 2,
+    held: 1,
+    queueHost: 'studio-box',
     independentAgents: [
       model.threadFor(
         'mac-mini',
@@ -2622,6 +3529,26 @@ FloorModel _floorModel() {
   return floor;
 }
 
+/// One draft of a submission, as the bridge reports it: the submission's id,
+/// title and the draft's place in it, and the edges it was submitted with.
+FactoryItem _submittedDraft({
+  required String id,
+  required String title,
+  required Map<String, Object?> submission,
+  List<String> needs = const [],
+}) {
+  final json = factoryItem(
+    id: id,
+    title: title,
+    state: 'draft',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  ).toJson();
+  json['submission'] = submission;
+  if (needs.isNotEmpty) json['needs'] = needs;
+  return FactoryItem.fromJson(json);
+}
+
 Widget _floorScreen({StateKind? state}) => FloorScreen(
   model: _floorModel(),
   now: shellNow,
@@ -2635,4 +3562,109 @@ Widget _floorScreen({StateKind? state}) => FloorScreen(
   onSelectHost: (_) {},
   onAttachTui: (_) {},
   onOpenTranscript: (_, _) {},
+);
+
+/// The Floor with the queue open: a lane held, three orders waiting, and the
+/// needs and not-alongside edges between them.
+Widget _floorQueue({StateKind? state}) => FloorScreen(
+  model: _floorModel(),
+  now: shellNow,
+  showQueue: true,
+  queueState: state,
+  queueDetail: switch (state) {
+    StateKind.error => 'The queue could not be read.',
+    StateKind.empty => 'Nothing is queued',
+    _ => null,
+  },
+  queueStaleAge: state == StateKind.stale ? '2m' : null,
+  onRetry: () {},
+  onRetryQueue: () {},
+  onNewWorkOrder: () {},
+  onSelectOrder: (_, _) {},
+  onSelectNode: (_) {},
+  onSelectProject: (_) {},
+  onSelectHost: (_) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: (_, _) {},
+  onMoveQueueRow: (_, {before, after}) {},
+);
+
+/// The edges sheet's fixture: a draft setting its needs among the other orders
+/// of its repository (queue spec §5.1). It is wrapped in the vertical scroll
+/// the sheet's frame gives every body, so the fixture is sized as it is shown.
+Widget _edgesSheet({StateKind? state}) => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: EdgesSheet(
+    subject: const EdgesSubject(
+      id: 'wo-12',
+      title: 'Factory floor DAG & conduits',
+      needs: ['wo-15'],
+    ),
+    candidates: const [
+      EdgeCandidate(id: 'wo-15', title: 'Prioritize intake queue labels'),
+      EdgeCandidate(id: 'wo-13', title: 'Telemetry host reachability chips'),
+      EdgeCandidate(id: 'wo-14', title: 'Worker rack TUI attach handoff'),
+    ],
+    onSave: (edges) async => null,
+    state: state,
+    stateDetail: switch (state) {
+      StateKind.error => 'The other orders could not be read.',
+      StateKind.unavailable => 'studio-box',
+      StateKind.unauthorized => 'studio-box',
+      _ => null,
+    },
+    staleAge: state == StateKind.stale ? '3m' : null,
+    onRetry: () {},
+  ),
+);
+
+/// The approve-together sheet's fixture: one submission of two drafts and one
+/// draft made alone (queue spec §5.3, §5.4).
+Widget _approveTogetherSheet({StateKind? state}) => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: ApproveTogetherSheet(
+    drafts: const [
+      ApproveDraft(
+        id: 'wo-12',
+        title: 'Factory floor DAG & conduits',
+        needs: ['Prioritize intake queue labels'],
+        submission: ApproveSubmission(
+          id: 'sub-1',
+          title: 'Reliable capture',
+          position: 1,
+          size: 3,
+        ),
+      ),
+      ApproveDraft(
+        id: 'wo-13',
+        title: 'Telemetry host reachability chips',
+        submission: ApproveSubmission(
+          id: 'sub-1',
+          title: 'Reliable capture',
+          position: 2,
+          size: 3,
+        ),
+      ),
+      ApproveDraft(
+        id: 'wo-14',
+        title: 'Worker rack TUI attach handoff',
+        notAlongside: ['Factory floor DAG & conduits'],
+      ),
+    ],
+    approve: (ids) async* {
+      for (final id in ids) {
+        yield ProgrammeStep(itemID: id, state: ProgrammeStepState.approved);
+      }
+    },
+    onEditEdges: (id) async => null,
+    state: state,
+    stateDetail: switch (state) {
+      StateKind.error => 'The drafts could not be read.',
+      StateKind.unavailable => 'studio-box',
+      StateKind.unauthorized => 'studio-box',
+      _ => null,
+    },
+    staleAge: state == StateKind.stale ? '3m' : null,
+    onRetry: () {},
+  ),
 );

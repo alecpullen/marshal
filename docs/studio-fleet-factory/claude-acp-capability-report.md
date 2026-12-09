@@ -4,6 +4,15 @@
 **Date:** 2026-11-15 (task 7 of [the planner plan](plans/2026-11-15-claude-acp-planner-plan.md)).
 **Design:** [Claude planning in Studio and the worker boundary](claude-acp-worker-design.md).
 
+**Superseded in part:** [plan 5](../external-agents/plans/2026-12-01-ea-5-plan-first-plan.md)
+supersedes the planner this report proves. The planner and the worker seam around
+it are removed; planning is an ordinary agent thread in Ask whose plan the person
+edits and freezes. What this report learned about the adapter still stands — that
+it asks with `allow_once`/`reject_once`, that it asks its questions only of a
+client declaring form elicitation, and that it must be given the user's own
+`claude` — and the rows below stay as they were written, as the history of what a
+fake adapter could pin down.
+
 ## What this report is
 
 The planner and the factory-role seam are proven against a fake ACP adapter:

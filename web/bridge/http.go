@@ -23,8 +23,8 @@ import (
 )
 
 // maxBodyBytes bounds inbound request bodies. Prompt and steer text dominate;
-// the bound is also above the largest planner body, a plan and a spec at their
-// per-document limits.
+// the bound is also above the largest plan capture's body, a plan and a spec at
+// their per-document limits.
 const maxBodyBytes = 2 << 20
 
 // maxAuditTail caps how many audit records a single feed request may
@@ -65,6 +65,12 @@ type Server struct {
 	// (SetStudioDir, one-daemon D12).
 	studioDir    string
 	studioLooked []string
+	// trustOwner enables the browser owner action that settles a project's
+	// trust on the network listener (SetTrustOwnerAction, plan 6 task 1). It
+	// is off by default: the action writes the host's trust store, so only a
+	// listener behind a proxy that authenticates the browser should serve it.
+	// The local socket always serves it.
+	trustOwner bool
 	// refresh, when set, is the daemon's refresh helper, reported per
 	// request by GET /api/daemon (see SetRefreshHelper).
 	refresh *Helper
@@ -74,6 +80,16 @@ type Server struct {
 	// hosts is the tunnel helper's last report, sorted by name and never
 	// nil once reported: GET /api/daemon answers it.
 	hosts []DaemonHost
+	// identities is the instance identity each host alias has answered, as
+	// this daemon pinned it in its private state (hostidentity.go). It is nil
+	// on a server that keeps no state directory, and no host is then
+	// confirmed: every host keeps the scoped local operations it always had.
+	identities *hostIdentities
+	// instanceOnce guards the one load of this daemon's own instance
+	// identity, and instanceID/instanceErr hold its outcome (daemoninfo.go).
+	instanceOnce sync.Once
+	instanceID   string
+	instanceErr  error
 	// fleetCmd runs a host edit on this machine (hostedit.go). Nil runs the
 	// fleet's own marshal binary.
 	fleetCmd fleetCommand
@@ -94,6 +110,13 @@ type Server struct {
 	// relaysByAgent is the same table keyed by agent ID and port, "<id>/<port>",
 	// for a link whose credential is a ?t= or a cookie.
 	relaysByAgent map[string]previewRelay
+	// installsMu guards acceptedInstalls (externalagents.go).
+	installsMu sync.Mutex
+	// acceptedInstalls is each registry install this bridge forwarded and has
+	// not yet seen end, by the entry's id: the audit of an install is written
+	// when the status route first sees it done, never when the child merely
+	// accepted it.
+	acceptedInstalls map[string]acceptedInstall
 	// factoryAuth is the one factory policy lock: grant management, client
 	// deletion, project removal, delegation settings and the authorization
 	// guarding a durable factory mutation all take it. It is created with the
@@ -113,11 +136,38 @@ type Server struct {
 	// the attention read over them (coordinator.go). It is nil on a server with
 	// no fleet state directory, and its routes then answer unavailable.
 	coordinator *coordinatorService
+	// coordinatorPeers is the daemon-to-daemon assignment interface: the grants
+	// this daemon issued, the receipts it holds for assignments an origin owns,
+	// and the credentials it holds as an origin (coordinator_peer.go). Its routes
+	// are served on the socket handler alone, so neither the network listener nor
+	// the browser forwarding surface can reach them.
+	coordinatorPeers *coordinatorPeerService
 	// projectsDir is [daemon] projects_dir, where a project the Studio makes
 	// is put by name; empty is ~/projects (newproject.go).
 	projectsDir string
 	// creations is the projects the Studio asked this host to make.
 	creations *projectCreations
+	// receipts is the durable record of ordinary sends admitted under their
+	// request IDs (receipts.go): what a prompt or a steer became, written
+	// before the send is acknowledged or dispatched. It is memory-only on a
+	// server with no fleet state directory, and such a server advertises no
+	// receipt capability.
+	receipts *sendReceipts
+	// operatorState is the operator's own state on this daemon — the ordinary
+	// composer drafts they were typing, the asks they dismissed and where they
+	// were working last (operator_state.go) — so a second device reaching this
+	// daemon sees the same text. Nil on a server with no fleet state
+	// directory, whose routes then answer unavailable.
+	operatorState *operatorStateStore
+	// occurrences is the occurrence ledger (occurrences.go): the exact pending
+	// decision, delivered once to each destination with no Studio open, and
+	// kept across a restart. It is nil on a server with no fleet state
+	// directory, and the notifier then keeps the delta-derived needs_you event
+	// it always sent.
+	occurrences *occurrenceLedger
+	// receiptsOnce guards the one creation of receipts on a server NewServer
+	// did not build — a hand-built one in a test seam (receiptStore).
+	receiptsOnce sync.Once
 }
 
 // NewServer builds a server over a *Fleet or a *Registry. For a fleet, the
@@ -155,15 +205,35 @@ func NewServer(target any, args ...any) *Server {
 		marshalEnroll: newMarshalEnrollments(),
 		creations:     newProjectCreations(),
 		relaysByToken: make(map[string]previewRelay),
-		relaysByAgent: make(map[string]previewRelay)}
+		relaysByAgent: make(map[string]previewRelay),
+		// Ordinary sends are recorded beside the fleet's other private state
+		// (receipts.go). A bridge with no state directory keeps them in memory
+		// for its own lifetime and advertises no receipt capability, because it
+		// cannot answer for a send across a restart.
+		receipts: newSendReceipts(sendReceiptsDir(fleet))}
+	// The identity this daemon confirms for each host it reaches is private
+	// state beside the coordinator's: a bridge with no state directory keeps
+	// none, and then no host is confirmed and every one keeps the scoped local
+	// operations it always had (hostidentity.go).
+	if fleet != nil && fleet.stateDir != "" {
+		s.identities = newHostIdentities(filepath.Join(fleet.stateDir, hostIdentitySubpath))
+	}
 	s.routes()
-	// The planner API owns live backend sessions, so it exists only when this
-	// server has a fleet to hold them.
+	// The operator's own state — ordinary composer drafts, dismissals and recent
+	// destinations — is private state beside the coordinator's, and exists when
+	// this server has the fleet's state directory to keep it in
+	// (operator_state.go, plan 3 task 2).
+	s.operatorStateSetup(fleet)
 	if fleet != nil {
-		s.plannerRoutes()
 		// Marshal's own destination is host-local state: it exists when this
 		// server has the fleet's state directory to keep it in.
 		s.coordinatorSetup(fleet)
+		// The occurrence ledger (occurrences.go, plan 5 task 3) watches this
+		// daemon's own inbox and every enrolled host's with no Studio attached,
+		// and delivers each pending decision once per destination. It needs the
+		// same private state directory; without one, the notifier keeps sending
+		// the delta-derived needs_you event it always sent.
+		s.occurrenceSetup(fleet)
 	}
 	for _, arg := range args {
 		if factory, ok := arg.(FactoryAPI); ok {
@@ -212,6 +282,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // enrollment. A request a host forwards from the network crosses to a tunnel
 // socket, and these stay the owner's own operations there too (D10).
 func socketOnly(path string) bool {
+	// The daemon-to-daemon assignment interface is the owner's own: a tunnel
+	// terminates at the socket it arrives on, and a request a browser forwarded
+	// from the network is not the owner (federation plan 4, task 3).
+	if coordinatorPeerPath(path) {
+		return true
+	}
 	switch path {
 	case attachPath, pinPath, daemonRestartPath, daemonHostsPath, marshalEnrollPath:
 		return true
@@ -252,6 +328,11 @@ func (s *Server) SocketHandler() http.Handler {
 			// The tunnel helper's report is the socket's own: the network
 			// listener answers it 404 (one-daemon D7).
 			s.reportHosts(w, r)
+			// A host that turned live is the moment a coordinated task left
+			// stopping — or an assignment left dispatching — can be settled, so
+			// the home's worker is woken for one pass rather than waiting for
+			// its next tick (coordinator_supervise.go, federation plan 4 task 4).
+			s.coordinatorWake()
 			return
 		}
 		if r.URL.Path == marshalEnrollPath {
@@ -259,6 +340,14 @@ func (s *Server) SocketHandler() http.Handler {
 			// where the owner is the caller, never on the network listener,
 			// which answers it 404 (marshal_enrollment.go).
 			s.enrollMarshal(w, r)
+			return
+		}
+		if coordinatorPeerPath(r.URL.Path) {
+			// The daemon-to-daemon assignment interface is the socket's own:
+			// a tunnel terminates here, the network listener answers it 404,
+			// and the browser forwarding surface refuses it (coordinator_peer.go,
+			// federation plan 4, task 3).
+			s.serveCoordinatorPeer(w, r)
 			return
 		}
 		s.route(s.mux, w, r)
@@ -337,9 +426,18 @@ func (s *Server) routes() {
 	// segment, so a longer path is still the forward below.
 	s.mux.HandleFunc("POST "+hostsPath, s.addHost)
 	s.mux.HandleFunc("DELETE "+hostForwardPrefix+"{name}", s.removeHost)
+	// Accepting a replacement daemon at an existing alias is its own explicit
+	// operation (federation plan 4, task 1): nothing else moves a pin.
+	s.hostIdentityRoutes()
 	s.mux.Handle(hostForwardPrefix, http.HandlerFunc(s.hostForward))
 	s.mux.HandleFunc("GET /api/config", s.config)
 	s.mux.HandleFunc("GET /api/projects", s.listProjects)
+	// A project's trust, and the owner action that settles it (plan 6 task
+	// 1). The network listener serves them only when provisioning enabled the
+	// owner action explicitly (SetTrustOwnerAction); the local socket always
+	// does, because the caller there is already the owner.
+	s.mux.HandleFunc("GET "+trustOwnerPath, s.gatedTrustOwner)
+	s.mux.HandleFunc("POST "+trustOwnerPath, s.gatedTrustOwner)
 	// A project's image upload: the ref it answers is what a prompt attaches.
 	s.mux.HandleFunc("POST /api/projects/images", s.uploadImage)
 	s.mux.HandleFunc("POST /api/projects", s.addProject)
@@ -370,7 +468,26 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/agents/{id}/merge", s.agentMerge)
 	s.mux.HandleFunc("POST /api/agents/{id}/discard", s.agentDiscard)
 	s.mux.HandleFunc("POST /api/agents/{id}/exit", s.agentExit)
+	// The operator's explicit lifecycle control over a retained record (plan
+	// 1.3's gap): pause parks it and keeps the record, resume restores the
+	// same record, its session and its checkout. Both answer the agent as GET
+	// /api/agents reports it, and both are ordinary /api/ routes, so the
+	// socket, the web listener and a host forward all carry them.
+	s.mux.HandleFunc("POST /api/agents/{id}/pause", s.agentPause)
+	s.mux.HandleFunc("POST /api/agents/{id}/resume", s.agentResume)
 	s.mux.HandleFunc("GET /api/agents/{id}/patch", s.agentPatch)
+	// A planning thread's plan, frozen for the factory's review
+	// (external-agents plan 5): the capture reads the thread's own worktree,
+	// and a handoff drafts through the factory service this server serves. The
+	// factory is installed after the route table is built, so the service reads
+	// it from a source when a handoff runs.
+	// A server with no fleet has no agents and no state directory to keep a
+	// snapshot in, so it keeps answering 404 for these paths.
+	if s.fleet != nil {
+		plans := newPlanSnapshots(s.fleet, s.fleet.stateDir)
+		plans.factorySource = func() FactoryAPI { return s.factory }
+		plans.routes(s.mux)
+	}
 	s.mux.HandleFunc("GET /api/sessions", s.listSessions)
 	// The index is a literal segment, so it is more specific than
 	// GET /api/sessions/{id}/… and can never shadow a session id.
@@ -381,6 +498,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sessions/{id}/prompt", s.prompt)
 	s.mux.HandleFunc("POST /api/sessions/{id}/cancel", s.cancel)
 	s.mux.HandleFunc("POST /api/sessions/{id}/steer", s.steer)
+	// The receipt of one admitted send, scoped to its session and its
+	// operation (receipts.go): a caller that lost an answer reconciles by
+	// reading, so asking what became of a send never makes another.
+	s.admissionRoutes()
 	// The child controls: one live child of the named session, addressed by
 	// the child ID its session reports. Steering and cancellation reach the
 	// owning ACP session only; cancel reuses session/subagent_cancel.
@@ -398,9 +519,13 @@ func (s *Server) routes() {
 	s.recipeRoutes()
 	s.scheduleRoutes()
 	s.notificationRoutes()
+	// Web Push device subscriptions (webpush.go): the same notifications
+	// section's other channel, registered beside it.
+	s.pushRoutes()
 	s.statusLinkRoutes()
 	s.automationRoutes()
 	s.modelsRoutes()
+	s.externalAgentRoutes()
 	s.budgetRoutes()
 	s.watchRoutes()
 	s.workspaceRoutes()
@@ -479,7 +604,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 // writeErr maps bridge errors onto status codes: unknown session →
 // 404, stale permission/question resolve → 410, unsupported stack →
-// 501, anything else from the child → 502.
+// 501, a write to an agent whose recovery is still running → 503 with
+// Retry-After, anything else from the child → 502.
 func writeErr(w http.ResponseWriter, err error) {
 	var unsupported ErrUnsupported
 	var rpc *rpcError
@@ -488,7 +614,24 @@ func writeErr(w http.ResponseWriter, err error) {
 	var merge ErrWorkspaceMerge
 	var running pullFixRunning
 	var owned ErrSessionOwned
+	var spawnAgent ErrSpawnAgent
 	switch {
+	case errors.As(err, &spawnAgent):
+		// A refusal about the agent, decided before anything was created. The
+		// code is what a client branches on: a missing permission is a
+		// question it can ask, and the rest are failures with the bridge's
+		// words.
+		writeJSON(w, http.StatusConflict, map[string]string{"error": spawnAgent.Message, "code": spawnAgent.Code})
+	case errors.Is(err, ErrAgentRecovering):
+		// Nothing was started, parked or removed: the agent's start-up
+		// recovery is still driving it, and the same write succeeds once it
+		// settles. It is a retryable conflict rather than a gateway fault, so
+		// a client retries the write instead of reporting the daemon broken
+		// (plan 1.2's gap, closed by 1.3's operator contract).
+		w.Header().Set("Retry-After", "2")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error": err.Error(), "code": "agent_recovering",
+		})
 	case errors.Is(err, ErrSpawnRequestConflict):
 		// A definite rejection: the ID already named different work, and
 		// nothing was spawned, so the caller may edit the draft and retry. The
@@ -496,6 +639,13 @@ func writeErr(w http.ResponseWriter, err error) {
 		// whose spawn may exist — without parsing prose.
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": "spawn_request_conflict"})
 	case errors.Is(err, ErrFactoryConflict):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	case errors.Is(err, ErrLifecycleNotApplicable):
+		// The action does not apply to this agent's state: nothing was written
+		// and nothing was started, parked or removed. The bridge's own words
+		// say which state, so the client shows them as they are (plan 1.3's
+		// control). A still-recovering agent is not this: it answers 503 with
+		// a Retry-After below, because the same write does succeed later.
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 	case errors.As(err, &running):
 		// The refusal names the fix that is already running.
@@ -539,9 +689,9 @@ func writeErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrUnknownSession):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 	case errors.As(err, &owned):
-		// The session exists but belongs to the bridge — an agent's, the
-		// control agent's, a planner's — so opening it is a conflict with
-		// its owner, not a missing session (P7 D5).
+		// The session exists but belongs to the bridge — an agent's or the
+		// control agent's — so opening it is a conflict with its owner, not a
+		// missing session (P7 D5).
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 	case errors.Is(err, ErrGone):
 		writeJSON(w, http.StatusGone, map[string]string{"error": err.Error()})
@@ -777,6 +927,20 @@ func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// A planning thread is a start with plan: it asks for a plan and changes
+	// nothing until the person says so (external-agents plan 5). Its refusals
+	// are answered before any default is merged in, so an explicit mode is the
+	// person's own and never the project's.
+	if body.Plan {
+		if strings.TrimSpace(body.Prompt) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "A plan needs something to plan."})
+			return
+		}
+		if body.Mode != "" && !strings.EqualFold(strings.TrimSpace(body.Mode), "ask") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "A planning thread starts in Ask."})
+			return
+		}
+	}
 	// A request that leaves a field out takes the project's default.
 	defaults := s.fleet.ws.ProjectSettingsFor(body.Project)
 	isolated := defaults.Isolated != nil && *defaults.Isolated
@@ -789,11 +953,35 @@ func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {
 	if body.Auto == nil {
 		body.Auto = defaults.Auto
 	}
+	if body.Plan {
+		// A plan starts in Ask with Auto off whatever the project's defaults
+		// are, and in its own worktree when the project can have one. The
+		// request settles isolation only when it names one.
+		body.Mode, body.Auto = "ask", boolPtr(false)
+		if body.Isolated == nil {
+			isolated = isolationSupport(body.Project) == "available"
+		}
+	}
 	if len(body.Routing) == 0 || string(body.Routing) == "null" {
 		body.Routing = defaults.Routing
 	}
 	if body.Workspace == "" {
 		body.Workspace = defaults.Workspace
+	}
+	body.Agent = spawnAgentChoice(body.Agent, defaults.Agent)
+	// The agent is checked before the claim, so a refusal claims nothing: the
+	// same request id starts the agent once the permission it was missing is
+	// given. A replay of a request that already claimed an agent resolves
+	// without the check, because the agent it started exists whatever the
+	// permission says now.
+	agentTitle := ""
+	if _, claimed := s.fleet.ws.SpawnClaim(spawnRequestScope(OriginUI, body.Project), body.RequestID); body.RequestID == "" || !claimed {
+		title, err := s.fleet.checkSpawnAgent(r.Context(), body.Project, body.Agent, body.Workspace)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		agentTitle = title
 	}
 	// The claim is taken before the spawn has any side effect, so a retried
 	// first send resolves to the agent the original request started instead of
@@ -801,16 +989,23 @@ func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {
 	// ID takes the path every caller had before it.
 	id, deliver, err := s.fleet.SpawnClaimed(r.Context(), body.Project, SpawnOptions{
 		Name: body.Name, Mode: body.Mode, Auto: body.Auto, Isolated: isolated, Branch: body.Branch, BaseRef: body.BaseRef,
-		Routing: body.Routing, Workspace: body.Workspace, Prompt: body.Prompt,
+		Routing: body.Routing, Workspace: body.Workspace, Prompt: body.Prompt, Planning: body.Plan,
+		Agent: body.Agent, AgentTitle: agentTitle,
 	}, body.RequestID)
 	if id == "" {
 		writeErr(w, err)
 		return
 	}
 	if deliver && body.Prompt != "" {
+		// The agent is titled by what the person typed; a planning thread is
+		// asked for a plan.
+		first := body.Prompt
+		if body.Plan {
+			first = planningPrompt(body.Prompt)
+		}
 		if rt, e := s.fleet.RuntimeForSession(id); e == nil {
 			go func() {
-				if e := rt.reg.Prompt(context.Background(), rt.sessionID, body.Prompt); e != nil {
+				if e := rt.reg.Prompt(context.Background(), rt.sessionID, first); e != nil {
 					slog.Default().Warn("webbridge: first prompt failed", "agent", id, "err", e)
 				}
 			}()
@@ -932,6 +1127,60 @@ func (s *Server) agentDiscard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, contract.ActionStatus{Status: "discarded"})
+}
+
+// agentPause and agentResume are the operator's explicit lifecycle control
+// over a retained record: the action plan 1.3's agent view advertises, which
+// nothing could send until now.
+//
+// They call Fleet.Pause and Fleet.Resume — the same lifecycle the fleet's own
+// recovery uses, never a second implementation — and answer the agent exactly
+// as GET /api/agents reports it, so a client replaces its row instead of
+// guessing what the action did. The lifecycle's own write already persisted
+// the operator's intent, so a 202 means the intent is on disk and the runtime
+// follows it.
+//
+// The status codes are the honest ones: 202 accepted, 409 when the action does
+// not apply to this agent's state (in the bridge's own words, nothing
+// written), 404 for an unknown agent, and 503 with a Retry-After while the
+// agent's start-up recovery is still driving it.
+func (s *Server) agentPause(w http.ResponseWriter, r *http.Request) {
+	s.agentLifecycle(w, r, true)
+}
+
+func (s *Server) agentResume(w http.ResponseWriter, r *http.Request) {
+	s.agentLifecycle(w, r, false)
+}
+
+// agentLifecycle applies one explicit pause or resume and answers the agent's
+// row. The two routes differ only in which lifecycle operation they ask for:
+// the answers, the refusals and the retryable conflict are the same, because
+// they are the same operation on one record.
+func (s *Server) agentLifecycle(w http.ResponseWriter, r *http.Request, pause bool) {
+	id := r.PathValue("id")
+	if err := s.fleet.lifecycleConflict(id, pause); err != nil {
+		writeErr(w, err)
+		return
+	}
+	var err error
+	if pause {
+		err = s.fleet.Pause(id)
+	} else {
+		err = s.fleet.Resume(r.Context(), id)
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	status, ok := s.fleet.AgentStatusOf(id)
+	if !ok {
+		// Retired between the action and the read: the action applied, and the
+		// record it applied to is gone. The fleet's own answer for a record it
+		// does not hold is the honest one.
+		writeErr(w, fmt.Errorf("%w: agent %s", ErrUnknownAgent, id))
+		return
+	}
+	writeJSON(w, http.StatusAccepted, status)
 }
 
 func (s *Server) agentExit(w http.ResponseWriter, r *http.Request) {
@@ -1187,6 +1436,12 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 // completes, so it runs on its own goroutine; the HTTP round trip only
 // confirms the turn was accepted. Turn output arrives over SSE, and
 // the bridge-side turn_end event carries the terminal status.
+//
+// A caller may name a request ID, and then the send is admitted under it
+// before it is acknowledged or dispatched (receipts.go): a retry resolves the
+// send that was already made instead of starting a second turn, and two
+// callers racing one idle session produce one accepted send. A caller that
+// names none is answered exactly as it was before receipts existed.
 func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	reg, _, sessionID, err := s.registryForSession(id)
@@ -1205,24 +1460,53 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrUnknownSession)
 		return
 	}
-	if info.Busy {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "turn already in flight"})
-		return
-	}
+	// The body is read once, before the busy answer is decided: a caller that
+	// names a request ID may be retrying a send the bridge already holds, and
+	// that is answered from its receipt rather than refused as a second turn.
+	raw, readErr := readBoundedBody(r)
 	var body contract.PromptRequest
-	if !decodeJSON(w, r, &body) {
+	var decodeErr error
+	if readErr == nil {
+		decodeErr = decodeInto(raw, &body)
+	} else {
+		decodeErr = readErr
+	}
+	if decodeErr != nil || body.RequestID == "" {
+		// The path every caller had before receipts: the busy conflict is
+		// decided before the body is judged, then the text.
+		if info.Busy {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "turn already in flight"})
+			return
+		}
+		if decodeErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + decodeErr.Error()})
+			return
+		}
+		if body.Text == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text is required"})
+			return
+		}
+		text := body.Text
+		go func() {
+			if err := reg.Prompt(context.Background(), sessionID, text); err != nil {
+				slog.Default().Warn("webbridge: prompt turn failed", "session", sessionID, "err", err)
+			}
+		}()
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "started"})
 		return
 	}
 	if body.Text == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text is required"})
 		return
 	}
-	go func() {
-		if err := reg.Prompt(context.Background(), sessionID, body.Text); err != nil {
-			slog.Default().Warn("webbridge: prompt turn failed", "session", sessionID, "err", err)
-		}
-	}()
-	writeJSON(w, http.StatusAccepted, map[string]string{"status": "started"})
+	admission, err := s.admitPrompt(reg, sessionID, body)
+	if err != nil {
+		writeSendRefusal(w, err, admission.receipt)
+		return
+	}
+	// A turn blocks until it ends, so the acknowledgement is the admission and
+	// the dispatch runs on its own goroutine.
+	s.answerSend(w, admission, contract.SendOperationPrompt, true)
 }
 
 // cancel interrupts the in-flight turn.
@@ -1240,6 +1524,12 @@ func (s *Server) cancel(w http.ResponseWriter, r *http.Request) {
 }
 
 // steer redirects the in-flight turn.
+//
+// A steer that names a request ID is admitted under it (receipts.go) and
+// applied once, so a retry after a lost answer resolves the steer already made
+// rather than queuing it twice. A steer claims no turn, which is why it is
+// never refused as one: the runtime's own answer decides whether it was
+// applied. A steer that names no ID keeps its previous behaviour exactly.
 func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
 	var body contract.SteerRequest
 	if !decodeJSON(w, r, &body) {
@@ -1254,11 +1544,23 @@ func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := reg.Steer(r.Context(), sessionID, body.Text); err != nil {
-		writeErr(w, err)
+	if body.RequestID == "" {
+		if err := reg.Steer(r.Context(), sessionID, body.Text); err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "steered"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "steered"})
+	admission, err := s.admitSteer(reg, sessionID, body)
+	if err != nil {
+		writeSendRefusal(w, err, admission.receipt)
+		return
+	}
+	// The queued steer answers when the instruction is enqueued, so the
+	// acknowledgement waits for the record: the caller learns whether it was
+	// applied, and not only that it was heard.
+	s.answerSend(w, admission, contract.SendOperationSteer, false)
 }
 
 // The child-control outcomes writeSubagentErr separates, as the response

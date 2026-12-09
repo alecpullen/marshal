@@ -15,12 +15,22 @@ enum PlaceKind {
   /// (agent-first Studio, task 5). Its links name a task, so a reload and
   /// Back land on the conversation they were written for.
   marshal,
+
+  /// A plan run a link names by its agent id (plan 3.1). It is work no fleet
+  /// list carries, so the kind is what makes a cold open find it.
+  run,
   project,
   thread,
   automations,
   library,
   settings,
 }
+
+/// The path segment that names a plan run: `/run/<id>` or `/run/<host>/<id>`.
+///
+/// The legacy Svelte route `#runs/<id>` is the plural and stays a thread link,
+/// so a bookmark written for the old Studio keeps opening the agent's thread.
+const runSegment = 'run';
 
 /// The path segment that names Marshal's destination: `/marshal`,
 /// `/marshal/<task>`, `/marshal/<host>/<task>`, or `/marshal/new/<draft>`.
@@ -74,6 +84,10 @@ class Place {
          'a thread place names its thread',
        ),
        assert(
+         kind != PlaceKind.run || id != null,
+         'a run place names the agent its run is on',
+       ),
+       assert(
          kind != PlaceKind.project || !conversation || section == null,
          'a project conversation has no section',
        ),
@@ -109,6 +123,15 @@ class Place {
   const Place.conversation({String? host, String? id})
     : this(PlaceKind.project, host: host, id: id, conversation: true);
 
+  /// A project's board on [host], or — with no host — the project the fleet is
+  /// asked about (remote-studio F06).
+  ///
+  /// Two daemons can list the same root, so a board link written by one bridge
+  /// names none of them: the shell offers the host-qualified choices before it
+  /// draws the board, which is where a person writes.
+  const Place.project({String? host, required String id})
+    : this(PlaceKind.project, host: host, id: id);
+
   /// Marshal's destination (agent-first Studio, task 5): the host-local
   /// coordinated task a person talks to.
   ///
@@ -129,6 +152,13 @@ class Place {
   const Place.marshalDraft(String draft)
     : this(PlaceKind.marshal, draft: draft);
 
+  /// A plan run a link names by its agent id (plan 3.1).
+  ///
+  /// A run is an agent's session, but a fresh window's fleet lists neither, so
+  /// the place names the run and lets the shell read it back.
+  const Place.run({String? host, required String id})
+    : this(PlaceKind.run, host: host, id: id);
+
   final PlaceKind kind;
 
   /// Whether this project place is the project's conversation rather than its
@@ -140,13 +170,15 @@ class Place {
   /// link, the Overview's project row — still opens the board.
   final bool conversation;
 
-  /// The host a thread belongs to, or the host a project conversation is on.
-  /// Every other place spans hosts.
+  /// The host a thread belongs to, the host a project conversation is on, or
+  /// the host that owns a project place. Every other place spans hosts.
   ///
   /// A thread a link names by its id alone has none: a link written for the
   /// one-bridge Studio could not know which host answers for it, so the fleet
   /// is asked instead (F8 decision 2). A conversation a link names the same
-  /// way is answered the same way.
+  /// way is answered the same way. A project place names its owner as well
+  /// (remote-studio F06): two daemons can list the same root, and a place that
+  /// names none of them is a choice the person makes, never a guess.
   final String? host;
 
   /// The project's id (its root) or the thread's id.
@@ -223,18 +255,21 @@ const automationsSections = ['bots', 'schedules', 'watches', 'recipes'];
 const librarySections = ['skills', 'plugins', 'mcp', 'memory'];
 
 /// Settings' section names, in the design's order (F7 decision 7), which is
-/// also `SettingsSectionKind`'s.
+/// also `SettingsSectionKind`'s. `agents` is external-agents plan 2's addition,
+/// after `models`.
 const settingsSections = [
   'hosts',
   'environments',
   'connections',
   'models',
+  'agents',
   'secrets',
   'network',
   'usage',
   'notifications',
   'access',
   'general',
+  'factory',
 ];
 
 /// The section names [kind] accepts, or null for a place with no sections.
@@ -340,8 +375,12 @@ Place _placeOf(List<String> parts) {
     case 'settings':
       return _sectioned(PlaceKind.settings, parts);
     case 'project':
-      return parts.length == 2
-          ? Place(PlaceKind.project, id: parts[1])
+      // `/project/<root>` is the board a link written before hosts were named
+      // carries; `/project/<host>/<root>` is the same board with the daemon
+      // that owns it (remote-studio F06).
+      if (parts.length == 2) return Place.project(id: parts[1]);
+      return parts.length == 3
+          ? Place.project(host: parts[1], id: parts[2])
           : _unknown;
     case conversationSegment:
       // `/conversation` names no project yet: it offers the last one, a
@@ -351,6 +390,14 @@ Place _placeOf(List<String> parts) {
       if (parts.length == 2) return Place.conversation(id: parts[1]);
       return parts.length == 3
           ? Place.conversation(host: parts[1], id: parts[2])
+          : _unknown;
+    case runSegment:
+      // `/run/<id>` names a plan run by the agent it is on, and
+      // `/run/<host>/<id>` names the daemon as well (plan 3.1). The legacy
+      // `#runs/<id>` route is the plural and stays a thread link.
+      if (parts.length == 2) return Place.run(id: parts[1]);
+      return parts.length == 3
+          ? Place.run(host: parts[1], id: parts[2])
           : _unknown;
     case 'thread':
       // `/thread/<id>` names a thread no host is named for: a link written
@@ -399,9 +446,9 @@ String formatPlace(Place place) {
             : '/$segment/${Uri.encodeComponent(section)}')
       : switch (place.kind) {
           PlaceKind.marshal => _marshalPath(place),
+          PlaceKind.run => _targetPath(runSegment, place),
           PlaceKind.project when place.conversation => _conversationPath(place),
-          PlaceKind.project =>
-            '/project/${Uri.encodeComponent(place.id ?? '')}',
+          PlaceKind.project => _projectPath(place),
           // A thread a link names without its host keeps that form: the path
           // says no more than the link did.
           PlaceKind.thread when place.host == null =>
@@ -420,6 +467,26 @@ String formatPlace(Place place) {
           '${Uri.encodeQueryComponent(place.query[key]!)}',
   ].join('&');
   return '$path?$query';
+}
+
+/// `/project/<root>` or `/project/<host>/<root>`: the path [parsePlace] reads
+/// back as a project board, naming the daemon that owns it when the place does
+/// (remote-studio F06).
+String _projectPath(Place place) {
+  final encoded = Uri.encodeComponent(place.id ?? '');
+  final host = place.host;
+  if (host == null) return '/project/$encoded';
+  return '/project/${Uri.encodeComponent(host)}/$encoded';
+}
+
+/// `/run/<id>` or `/run/<host>/<id>`: the path [parsePlace] reads back as the
+/// same typed destination, naming the daemon that holds it when the place does
+/// (plan 3.1).
+String _targetPath(String segment, Place place) {
+  final encoded = Uri.encodeComponent(place.id ?? '');
+  final host = place.host;
+  if (host == null) return '/$segment/$encoded';
+  return '/$segment/${Uri.encodeComponent(host)}/$encoded';
 }
 
 /// `/conversation`, `/conversation/<root>` or `/conversation/<host>/<root>`:

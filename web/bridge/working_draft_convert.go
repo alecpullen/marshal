@@ -402,7 +402,17 @@ func workingDraftFactoryRequest(draft WorkingDraft, requestID string) (FactoryCr
 	config.MaxRounds = workingDraftLimit(content.MaxRoundsOverride)
 	config.CIPollSeconds = workingDraftLimit(content.CIPollOverride)
 	config.CIWaitSeconds = workingDraftLimit(content.CIWaitOverride)
-	return FactoryCreate{RequestID: requestID, Title: content.Title, Plan: content.Plan, Spec: content.Spec, Config: config}, nil
+	// The backlog entry the draft was started from rides the request, so the
+	// item the factory stores names it from its first record and the entry can
+	// follow the work it started (backlog_reconcile.go).
+	return FactoryCreate{
+		RequestID:      requestID,
+		Title:          content.Title,
+		Plan:           content.Plan,
+		Spec:           content.Spec,
+		BacklogEntryID: strings.TrimSpace(content.BacklogEntryID),
+		Config:         config,
+	}, nil
 }
 
 // workingDraftExpectedChecks maps the editor's checks mode onto the factory
@@ -547,8 +557,12 @@ func workingDraftRequestBytes(request FactoryCreate) ([]byte, error) {
 		return nil, err
 	}
 	// The request ID is derived by the server, so it is dropped after
-	// normalization, which requires one: a caller can never claim it.
+	// normalization, which requires one: a caller can never claim it. The
+	// backlog entry is where the draft came from, which the bridge recorded —
+	// not a value a person reviewed — so a caller that sends the reviewed
+	// handoff without it is not claiming a different one.
 	request.RequestID = ""
+	request.BacklogEntryID = ""
 	raw, err := json.Marshal(request)
 	if err != nil {
 		return nil, err

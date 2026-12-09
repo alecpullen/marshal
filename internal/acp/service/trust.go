@@ -13,6 +13,81 @@ import (
 // pending, and what a directory other than the pending one answers.
 var errNoTrustDecision = errors.New("inproc: no trust decision is pending")
 
+// errNoProjectTrust is what the trust seam's project calls return for a
+// session whose runtime serves no trust: an embedded runtime started without
+// the engine, or one whose host never wired it.
+var errNoProjectTrust = errors.New("inproc: this session serves no project trust")
+
+// StatusWire is the engine's Status as the ACP seam carries it. Both the
+// session-scoped host calls and a project child's project/trust answer with it,
+// so a bridge reads one shape whichever child it asked.
+func StatusWire(status trust.Status) acpwire.TrustStatus {
+	out := acpwire.TrustStatus{
+		Root:        status.Root,
+		DataDir:     status.DataDir,
+		HasConfig:   status.HasConfig,
+		Trusted:     status.Trusted,
+		NeedsPrompt: status.NeedsPrompt,
+		Fingerprint: status.Fingerprint,
+		Reviewed:    status.Reviewed,
+	}
+	if len(status.Files) > 0 {
+		out.Files = make([]acpwire.TrustFile, len(status.Files))
+		for i, f := range status.Files {
+			out.Files[i] = acpwire.TrustFile{Path: f.Path, Kind: f.Kind, SHA256: f.SHA256}
+		}
+	}
+	return out
+}
+
+// ProjectTrustAt reports a project's effective trust for the owner of a
+// project child: root is the child's own directory and dataDir the data
+// directory it was started with.
+//
+// This is the same engine decision the session-scoped calls report, so a
+// bridge's health read, workspace selection and Factory preflight see what the
+// project's runtime will do. A failure to read a file is an error, never
+// "untrusted": the caller reports it as unavailable.
+func ProjectTrustAt(root, dataDir string) (acpwire.TrustStatus, error) {
+	if root == "" {
+		return acpwire.TrustStatus{}, fmt.Errorf("inproc: the project root is unknown")
+	}
+	status, err := trust.StatusFor(trust.NewStore(dataDir), root)
+	if err != nil {
+		return acpwire.TrustStatus{}, err
+	}
+	return StatusWire(status), nil
+}
+
+// AcceptProjectTrustAt records a permanent trust for a project child's own
+// root, bound to the revision the operator reviewed, in the data directory the
+// child was started with.
+//
+// A project that changed since the review records nothing and answers Changed
+// with the new status. A session trust is refused: it belongs to the terminal
+// session that made it, not to the project.
+func AcceptProjectTrustAt(root, dataDir, reviewed string, decision trust.Decision) (acpwire.TrustAcceptResult, error) {
+	switch decision {
+	case trust.DecisionTrustPermanent:
+	case trust.DecisionDontTrust:
+		status, err := ProjectTrustAt(root, dataDir)
+		return acpwire.TrustAcceptResult{Status: status}, err
+	default:
+		return acpwire.TrustAcceptResult{}, fmt.Errorf(
+			"inproc: a session trust stays with the terminal session that made it; accept trust_permanent or dont_trust")
+	}
+	after, err := trust.Accept(trust.NewStore(dataDir), root, reviewed)
+	result := acpwire.TrustAcceptResult{Status: StatusWire(after)}
+	if errors.Is(err, trust.ErrReviewChanged) {
+		result.Changed = true
+		return result, nil
+	}
+	if err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
 // TrustPrompt is the trust prompt's whole answer: the directory whose trust
 // decision is pending, "" when none is, and whether a trust applies to the
 // running session in place. A settled prompt names no directory.
@@ -24,6 +99,56 @@ func (h *Host) TrustPrompt() acpwire.TrustPromptResult {
 		dir = ""
 	}
 	return acpwire.TrustPromptResult{Dir: dir, InPlace: dir != "" && h.deps.ApplyTrust != nil}
+}
+
+// ProjectTrust reports the session's project trust as the engine decides it:
+// the effective decision, the revision an operator would be reviewing, and the
+// files that revision covers (plan 6 task 1).
+//
+// It is read-only and it always reports the session's own project: the answer
+// is built from the runtime's working directory and its configured data
+// directory, so nothing a caller sends can point it at another checkout. A
+// session whose runtime does not serve trust answers errNoProjectTrust, which
+// the bridge reports as "unavailable" rather than as untrusted.
+func (h *Host) ProjectTrust(ctx context.Context) (acpwire.TrustStatus, error) {
+	h.mu.Lock()
+	read := h.deps.ProjectTrust
+	h.mu.Unlock()
+	if read == nil {
+		return acpwire.TrustStatus{}, errNoProjectTrust
+	}
+	return read(ctx)
+}
+
+// AcceptProjectTrust settles the session's project trust from an owner client:
+// a permanent trust bound to the revision the operator reviewed, or a decline,
+// which records nothing.
+//
+// A revision that no longer matches the project on disk comes back as
+// Changed with the new status and no error: the decision applies to what was
+// reviewed, and what was reviewed is gone, so the caller shows the new review.
+// A permanent trust is applied to the running session in place through the
+// same path the prompt's trust uses.
+func (h *Host) AcceptProjectTrust(ctx context.Context, reviewed string, decision acpwire.TrustDecision) (acpwire.TrustAcceptResult, error) {
+	switch decision {
+	case acpwire.TrustPermanent, acpwire.TrustDecline:
+	case acpwire.TrustSession:
+		// A session trust belongs to the terminal session that made it, which
+		// is a different conversation from this one: accepting it here would
+		// extend a temporary answer past the session it was given for.
+		return acpwire.TrustAcceptResult{}, fmt.Errorf(
+			"inproc: a session trust stays with the terminal session that made it; accept trust_permanent or dont_trust")
+	default:
+		return acpwire.TrustAcceptResult{}, fmt.Errorf("inproc: unknown trust decision %q", decision)
+	}
+
+	h.mu.Lock()
+	accept := h.deps.AcceptProjectTrust
+	h.mu.Unlock()
+	if accept == nil {
+		return acpwire.TrustAcceptResult{}, errNoProjectTrust
+	}
+	return accept(ctx, reviewed, trust.Decision(decision))
 }
 
 // DecideTrust records the user's trust decision for dir. Only the directory

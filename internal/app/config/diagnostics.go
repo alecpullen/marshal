@@ -356,7 +356,23 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 			Source:   LayerProject.String(),
 		})
 	}
+	if layers.ProjectExternalAgentsIgnored {
+		ds = append(ds, Diagnostic{
+			Severity: SeverityWarning,
+			Path:     "external_agents",
+			Message:  "[external_agents] in the project config is ignored; it belongs in the user config",
+			Source:   LayerProject.String(),
+		})
+	}
 
+	if layers.ProjectCredentialsIgnored {
+		ds = append(ds, Diagnostic{
+			Severity: SeverityWarning,
+			Path:     "credentials",
+			Message:  "[credentials] is user-global only; the project config's section was ignored",
+			Source:   LayerProject.String(),
+		})
+	}
 	// 14: sandbox env allowlist. An explicit-empty allowlist is a deliberate
 	// opt-out, but it is also reachable by accident: the /settings list-drill
 	// stores [] when its last entry is deleted, and the value is merged

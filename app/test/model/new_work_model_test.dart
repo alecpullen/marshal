@@ -40,6 +40,32 @@ const _recipes = '/api/recipes';
 const _issues = '/api/repos/owner%2Fname/issues';
 const _projects = '/api/projects';
 
+/// One configured agent, titled as the host names it.
+ExternalAgent _agent(String title, {String? problem, String? label}) =>
+    ExternalAgent(
+      command: title.toLowerCase().replaceAll(' ', '-'),
+      title: title,
+      label: label,
+      problem: problem,
+    );
+
+/// An answer from `GET /api/external-agents`, with the entries a test declared.
+ExternalAgents _answer(Map<String, ExternalAgent> agents, {bool? allowed}) =>
+    ExternalAgents(
+      agents: agents,
+      detected: const [],
+      projects: const [],
+      keyStore: 'keychain',
+      allowed: allowed,
+    );
+
+/// A refusal for D5's permission, as the bridge writes one.
+final _notAllowed = BridgeFailure(
+  409,
+  '{"error":"Claude Agent may not run in /home/u/marshal yet.",'
+  '"code":"agent_not_allowed"}',
+);
+
 /// A model whose four routes are recorded, so a test sees what was asked.
 class _Routes {
   final spawns = <SpawnRequest>[];
@@ -62,6 +88,23 @@ class _Routes {
   ];
   bool fail = false;
 
+  /// This host's configured agents, by the name an entry is stored under.
+  Map<String, ExternalAgent> agents = const {};
+
+  /// The agent the project's settings name as its default.
+  String? defaultAgent;
+
+  /// Whether reading the agents fails, which leaves the chip on Marshal.
+  bool agentsFail = false;
+
+  /// The projects whose permission was granted, and whether granting fails.
+  final allowances = <String>[];
+  bool allowFails = false;
+
+  /// How many times the agents were asked for, and for which projects.
+  var agentReads = 0;
+  final agentReadFor = <String>[];
+
   /// What a caller says each chip may be set to.
   Map<String, List<String>> options = const {};
 
@@ -77,21 +120,51 @@ class _Routes {
     return const SpawnResult(agentID: 'a-9');
   }
 
-  NewWorkModel model() => NewWorkModel(
-    defaults: NewWorkDefaults.fromProject(
-      const ProjectStatus(
-        root: '/home/u/marshal',
-        available: true,
-        trust: TrustState.trustTrusted,
-        isolation: 'available',
+  Future<ExternalAgents> agentList(String project) async {
+    agentReads++;
+    agentReadFor.add(project);
+    if (agentsFail) throw BridgeFailure(500, 'no agents');
+    return _answer(agents);
+  }
+
+  Future<void> allowAgents(String project) async {
+    allowances.add(project);
+    if (allowFails) throw BridgeFailure(500, '{"error":"not granted"}');
+  }
+
+  Future<String?> projectAgent(String project) async => defaultAgent;
+
+  /// Whether the project isolates its work in a workspace, which an external
+  /// agent may not join (D4).
+  bool isolated = true;
+
+  NewWorkModel model() {
+    final model = NewWorkModel(
+      defaults: NewWorkDefaults.fromProject(
+        const ProjectStatus(
+          root: '/home/u/marshal',
+          available: true,
+          trust: TrustState.trustTrusted,
+          isolation: 'available',
+        ),
       ),
-    ),
-    recentPrompts: recentPrompts,
-    issues: issueList,
-    recipes: recipeList,
-    spawn: spawn,
-    options: options,
-  );
+      recentPrompts: recentPrompts,
+      issues: issueList,
+      recipes: recipeList,
+      spawn: spawn,
+      // The other workspace a project offers, so a test can move the dialog
+      // out of a workspace and start on an external agent.
+      options: {
+        ...options,
+        'Workspace': const ['Project'],
+      },
+      agents: agentList,
+      allowAgents: allowAgents,
+      projectAgent: projectAgent,
+    );
+    if (!isolated) model.setChoice('Workspace', 'Project');
+    return model;
+  }
 }
 
 /// One host's routes, recording what they were asked, so a test can say which
@@ -112,6 +185,17 @@ class _Host {
   /// asked about.
   var reads = 0;
   final issuesFor = <String>[];
+
+  /// This host's configured agents, the default its project names, and how
+  /// many times the agents were asked for — so a test can say which host the
+  /// chip's list came from.
+  Map<String, ExternalAgent> agents = const {};
+  String? defaultAgent;
+  var agentReads = 0;
+
+  /// Holds this host's agents answer open until a test lets it through, so a
+  /// slower earlier read can be shown to lose to a faster later one.
+  Completer<void>? agentGate;
 
   /// The spawns it was asked to make.
   final spawns = <SpawnRequest>[];
@@ -146,6 +230,14 @@ class _Host {
       return SpawnResult(agentID: 'a-$label');
     },
     projects: () async => roots,
+    agents: (root) async {
+      agentReads++;
+      final gate = agentGate;
+      if (gate != null) await gate.future;
+      return _answer(agents);
+    },
+    allowAgents: (root) async {},
+    projectAgent: (root) async => defaultAgent,
   );
 }
 
@@ -170,6 +262,51 @@ class _Host {
     project: _project,
   );
   return (model: model, local: local, studio: studio);
+}
+
+/// A dialog on one configured agent — the project's default — whose start the
+/// bridge refuses for D5's permission until it is given, as it does before it
+/// claims anything (external agents, EA-2 tasks 7 and 11).
+///
+/// Every attempt is recorded, refused ones included, so a test can say that
+/// allowing started the same request rather than a second one.
+({
+  NewWorkModel model,
+  List<SpawnRequest> attempts,
+  List<SpawnRequest> spawns,
+  List<String> allowed,
+})
+_asking({bool allowFails = false, bool isolated = false}) {
+  final attempts = <SpawnRequest>[];
+  final spawns = <SpawnRequest>[];
+  final allowed = <String>[];
+  var permitted = false;
+  final model = NewWorkModel(
+    defaults: NewWorkDefaults.fromProject(_project),
+    recentPrompts: () async => const RecentPrompts(prompts: []),
+    issues: (project) async => const [],
+    recipes: () async => const [],
+    spawn: (request) async {
+      attempts.add(request);
+      if (!permitted) throw _notAllowed;
+      spawns.add(request);
+      return const SpawnResult(agentID: 'a-9');
+    },
+    options: const {
+      'Workspace': ['Project'],
+    },
+    agents: (project) async => _answer({'claude': _agent('Claude Agent')}),
+    allowAgents: (project) async {
+      if (allowFails) {
+        throw BridgeFailure(403, '{"error":"the permission was not granted"}');
+      }
+      permitted = true;
+      allowed.add(project);
+    },
+    projectAgent: (project) async => 'claude',
+  );
+  if (!isolated) model.setChoice('Workspace', 'Project');
+  return (model: model, attempts: attempts, spawns: spawns, allowed: allowed);
 }
 
 void main() {
@@ -800,5 +937,472 @@ void main() {
     expect(model.starting, isFalse);
     expect(model.started?.agentID, 'a-9');
     model.dispose();
+  });
+
+  test(
+    'the Agent chip comes first and offers Marshal and what is configured',
+    () async {
+      final routes = _Routes()
+        ..isolated = false
+        ..agents = {
+          'claude': _agent('Claude Agent'),
+          'gemini': _agent('Gemini CLI'),
+        };
+      final model = routes.model();
+      await model.load();
+
+      expect(model.chips.first.name, 'Agent', reason: 'it decides the rest');
+      final chip = model.chips.first;
+      expect(chip.value, 'Marshal');
+      expect(chip.options, ['Marshal', 'Claude Agent', 'Gemini CLI']);
+      expect(chip.chooseable, isTrue);
+      model.dispose();
+    },
+  );
+
+  test('an agent with a problem is not offered', () async {
+    final routes = _Routes()
+      ..isolated = false
+      ..agents = {
+        'claude': _agent('Claude Agent'),
+        'codex': _agent('Codex', problem: 'codex-acp was not found'),
+      };
+    final model = routes.model();
+    await model.load();
+
+    final chip = model.chips.first;
+    expect(chip.options, ['Marshal', 'Claude Agent']);
+    model.dispose();
+  });
+
+  test('two agents with one title are told apart by their names', () async {
+    final routes = _Routes()
+      ..isolated = false
+      ..agents = {'mine': _agent('My Agent'), 'theirs': _agent('My Agent')};
+    final model = routes.model();
+    await model.load();
+
+    expect(model.chips.first.options, [
+      'Marshal',
+      'My Agent (mine)',
+      'My Agent (theirs)',
+    ]);
+    model.dispose();
+  });
+
+  test("the chip opens on the default the project's settings name", () async {
+    final routes = _Routes()
+      ..isolated = false
+      ..agents = {'claude': _agent('Claude Agent')}
+      ..defaultAgent = 'claude';
+    final model = routes.model();
+    await model.load();
+
+    expect(model.choices['Agent'], 'Claude Agent');
+    expect(model.agentChosen, isTrue);
+    model.dispose();
+  });
+
+  test(
+    "the project's default is not sent, so the bridge resolves it",
+    () async {
+      final routes = _Routes()
+        ..isolated = false
+        ..agents = {'claude': _agent('Claude Agent')}
+        ..defaultAgent = 'claude';
+      final model = routes.model();
+      await model.load();
+
+      await model.start();
+
+      expect(routes.spawns.single.agent, isNull);
+      expect(
+        jsonEncode(routes.spawns.single),
+        isNot(contains('"agent"')),
+        reason: 'a request that names no agent carries no key at all',
+      );
+      model.dispose();
+    },
+  );
+
+  test('a chosen agent is sent by its name', () async {
+    final routes = _Routes()
+      ..isolated = false
+      ..agents = {'claude': _agent('Claude Agent')};
+    final model = routes.model();
+    await model.load();
+
+    model.setChoice('Agent', 'Claude Agent');
+    await model.start();
+
+    expect(routes.spawns.single.agent, 'claude');
+    model.dispose();
+  });
+
+  test('choosing Marshal over a default is sent as marshal', () async {
+    final routes = _Routes()
+      ..isolated = false
+      ..agents = {'claude': _agent('Claude Agent')}
+      ..defaultAgent = 'claude';
+    final model = routes.model();
+    await model.load();
+    expect(model.choices['Agent'], 'Claude Agent');
+
+    model.setChoice('Agent', NewWorkModel.marshalAgent);
+    await model.start();
+
+    expect(routes.spawns.single.agent, 'marshal');
+    model.dispose();
+  });
+
+  test('a changed agent mints a new request ID', () async {
+    final routes = _Routes()
+      ..isolated = false
+      ..agents = {'claude': _agent('Claude Agent')};
+    final model = routes.model();
+    await model.load();
+
+    await model.start();
+    model.setChoice('Agent', 'Claude Agent');
+    await model.start();
+
+    expect(routes.spawns, hasLength(2));
+    expect(routes.spawns[1].agent, 'claude');
+    expect(
+      routes.spawns[1].requestID,
+      isNot(routes.spawns[0].requestID),
+      reason: 'another agent is different work, so it is another request',
+    );
+    model.dispose();
+  });
+
+  test("the Model chip says the agent's own", () async {
+    final routes = _Routes()
+      ..isolated = false
+      ..agents = {'claude': _agent('Claude Agent')}
+      ..defaultAgent = 'claude';
+    final model = routes.model();
+    await model.load();
+
+    final chip = model.chips.firstWhere((chip) => chip.name == 'Model');
+    expect(chip.value, "The agent's own");
+    expect(chip.chooseable, isFalse);
+    model.dispose();
+  });
+
+  test('a refused permission asks, and is not a failure', () async {
+    final asking = _asking();
+    await asking.model.load();
+    await asking.model.start();
+
+    expect(asking.model.needsPermission, (
+      project: '/home/u/marshal',
+      agent: 'Claude Agent',
+    ));
+    expect(asking.model.failure, isNull);
+    expect(asking.model.outcomeUnknown, isFalse);
+    expect(asking.model.started, isNull);
+    expect(asking.spawns, isEmpty, reason: 'nothing started yet');
+    asking.model.dispose();
+  });
+
+  test('allowing starts the same request, with the same request ID', () async {
+    final asking = _asking();
+    await asking.model.load();
+    await asking.model.start();
+
+    await asking.model.allowAndStart();
+
+    expect(asking.allowed, ['/home/u/marshal']);
+    expect(asking.model.needsPermission, isNull);
+    expect(asking.spawns.single.requestID, asking.attempts[0].requestID);
+    expect(asking.model.started?.agentID, 'a-9');
+    asking.model.dispose();
+  });
+
+  test('a failed permission starts nothing', () async {
+    final asking = _asking(allowFails: true);
+    await asking.model.load();
+    await asking.model.start();
+
+    await asking.model.allowAndStart();
+
+    expect(
+      asking.attempts,
+      hasLength(1),
+      reason: 'only the refused attempt was ever sent',
+    );
+    expect(asking.model.started, isNull);
+    expect(asking.model.failure, 'the permission was not granted');
+    asking.model.dispose();
+  });
+
+  test('answering Not now keeps the draft and starts nothing', () async {
+    final asking = _asking();
+    await asking.model.load();
+    asking.model.prefill('Fix the login redirect');
+    await asking.model.start();
+
+    asking.model.declinePermission();
+
+    expect(asking.model.needsPermission, isNull);
+    expect(asking.model.prompt, 'Fix the login redirect');
+    expect(asking.spawns, isEmpty);
+    expect(asking.attempts, hasLength(1));
+    asking.model.dispose();
+  });
+
+  test('a host change reads the new host\'s agents, and a slower earlier read '
+      'is dropped', () async {
+    final (:model, :local, :studio) = _twoHosts();
+    local
+      ..agents = {'claude': _agent('Claude Agent')}
+      ..defaultAgent = 'claude'
+      ..agentGate = Completer<void>();
+    studio
+      ..agents = {'gemini': _agent('Gemini CLI')}
+      ..defaultAgent = 'gemini';
+
+    // The dialog opens on local, whose agents are still answering when the
+    // host changes to studio.
+    final loading = model.load();
+    model.setChoice('Host', 'studio');
+    await pumpEventQueue();
+
+    expect(studio.agentReads, 1);
+    expect(model.choices['Agent'], 'Gemini CLI');
+
+    local.agentGate!.complete();
+    await loading;
+    await pumpEventQueue();
+
+    expect(
+      model.choices['Agent'],
+      'Gemini CLI',
+      reason: 'the slower earlier read of local must not land on top',
+    );
+    expect(model.chips.first.options, ['Gemini CLI', 'Marshal']);
+    model.dispose();
+  });
+
+  test('a default this host does not have refuses by name', () async {
+    final routes = _Routes()..defaultAgent = 'claude';
+    final model = routes.model();
+    await model.load();
+
+    expect(model.choices['Agent'], 'claude (unavailable)');
+    await model.start();
+
+    expect(routes.spawns, isEmpty);
+    expect(
+      model.failure,
+      'claude is not available on local. Choose another agent.',
+    );
+    model.dispose();
+  });
+
+  test('a default with a problem is unavailable too', () async {
+    final routes = _Routes()
+      ..isolated = false
+      ..agents = {'claude': _agent('Claude Agent', problem: 'claude is old')}
+      ..defaultAgent = 'claude';
+    final model = routes.model();
+    await model.load();
+
+    expect(model.choices['Agent'], 'Claude Agent (unavailable)');
+    await model.start();
+
+    expect(routes.spawns, isEmpty);
+    expect(
+      model.failure,
+      'claude is not available on local. Choose another agent.',
+    );
+    model.dispose();
+  });
+
+  test('a workspace project refuses an external agent before Start', () async {
+    final routes = _Routes()
+      ..agents = {'claude': _agent('Claude Agent')}
+      ..defaultAgent = 'claude';
+    final model = routes.model();
+    await model.load();
+
+    expect(
+      model.chips.first.note,
+      NewWorkModel.agentWorkspaceNote,
+      reason: 'the chip says why before Start is pressed',
+    );
+    await model.start();
+
+    expect(routes.spawns, isEmpty);
+    expect(model.failure, NewWorkModel.agentWorkspaceNote);
+    model.dispose();
+  });
+
+  test('plan first sends what was typed', () async {
+    final routes = _Routes();
+    final model = routes.model();
+    model.selectKind(NewWorkKind.planFirst);
+    model.prefill('Plan the login redirect');
+
+    await model.start();
+
+    // A planning thread is an agent that plans: it is spawned with the prompt
+    // as its own, and the thread the answer names is what Send opened.
+    final request = routes.spawns.single;
+    expect(request.project, '/home/u/marshal');
+    expect(request.prompt, 'Plan the login redirect');
+    expect(request.plan, isTrue);
+    expect(model.started?.agentID, 'a-9');
+    expect(model.failure, isNull);
+    model.dispose();
+  });
+
+  test('plan first sends no mode', () async {
+    final routes = _Routes();
+    final model = routes.model();
+    model.selectKind(NewWorkKind.planFirst);
+    model.prefill('Plan the login redirect');
+
+    await model.start();
+
+    // The bridge starts a plan in Ask itself, and refuses a request that names
+    // another mode, so the request names none at all.
+    expect(routes.spawns.single.mode, isNull);
+    expect(jsonEncode(routes.spawns.single), isNot(contains('"mode"')));
+    model.dispose();
+  });
+
+  test('plan first sends no isolation until the chip is changed', () async {
+    final routes = _Routes();
+    final model = routes.model();
+    model.selectKind(NewWorkKind.planFirst);
+    model.prefill('Plan the login redirect');
+
+    await model.start();
+
+    expect(
+      routes.spawns.single.isolated,
+      isNull,
+      reason: 'a plan starts in its own worktree when the project can have one',
+    );
+
+    // A workspace the person picked is theirs, and is sent as it reads.
+    model.setChoice('Workspace', 'Project');
+    await model.start();
+
+    expect(routes.spawns.last.isolated, isFalse);
+    model.dispose();
+  });
+
+  test('plan first runs on the chosen agent', () async {
+    final routes = _Routes()
+      ..isolated = false
+      ..agents = {'claude': _agent('Claude Agent')};
+    final model = routes.model();
+    await model.load();
+    model.selectKind(NewWorkKind.planFirst);
+    model.prefill('Plan the login redirect');
+    model.setChoice('Agent', 'Claude Agent');
+
+    await model.start();
+
+    final request = routes.spawns.single;
+    expect(request.agent, 'claude');
+    expect(request.plan, isTrue);
+    expect(
+      request.mode,
+      isNull,
+      reason: 'the start is in Ask, which the agent learns from the bridge',
+    );
+    model.dispose();
+  });
+
+  test('plan first asks for a missing permission', () async {
+    final asking = _asking();
+    await asking.model.load();
+    asking.model.selectKind(NewWorkKind.planFirst);
+    asking.model.prefill('Plan the login redirect');
+
+    await asking.model.start();
+
+    // D5's permission is asked exactly as an agent's start asks it: a
+    // question, not a failure, and nothing started yet.
+    expect(asking.model.needsPermission, (
+      project: '/home/u/marshal',
+      agent: 'Claude Agent',
+    ));
+    expect(asking.model.failure, isNull);
+    expect(asking.spawns, isEmpty);
+    expect(asking.attempts.single.plan, isTrue);
+
+    await asking.model.allowAndStart();
+
+    expect(asking.spawns.single.plan, isTrue);
+    expect(asking.spawns.single.requestID, asking.attempts.first.requestID);
+    asking.model.dispose();
+  });
+
+  test('one press starts one thread', () async {
+    final routes = _Routes();
+    final model = routes.model();
+    model.selectKind(NewWorkKind.planFirst);
+    model.prefill('Plan the login redirect');
+
+    await model.start();
+
+    // One press is one thread: an agent that plans, not a planner and then an
+    // agent, and not two requests.
+    expect(routes.spawns, hasLength(1));
+    expect(routes.spawns.single.plan, isTrue);
+    expect(model.started?.agentID, 'a-9');
+    expect(model.starting, isFalse);
+
+    // A second press of the same words is the same thread: the same request
+    // ID, so the bridge resolves the agent it already started.
+    await model.start();
+    expect(routes.spawns, hasLength(2));
+    expect(
+      routes.spawns[1].requestID,
+      routes.spawns[0].requestID,
+      reason: 'the same content is the same thread, not a second one',
+    );
+    model.dispose();
+  });
+
+  test(
+    'a failed agents read leaves Marshal with a note, not a failure',
+    () async {
+      final routes = _Routes()..agentsFail = true;
+      final model = routes.model();
+      await model.load();
+
+      expect(model.choices['Agent'], 'Marshal');
+      expect(model.chips.first.note, NewWorkModel.agentsUnreadable);
+      expect(model.failure, isNull);
+
+      await model.start();
+      expect(model.started, isNotNull, reason: "Marshal's own still starts");
+      expect(routes.spawns.single.agent, isNull);
+      model.dispose();
+    },
+  );
+
+  test('a host that cannot answer for agents draws no Agent chip', () {
+    final model = _Routes().model();
+    // The default model passes no agents route at all: what a bridge too old
+    // for agents answers with.
+    final bare = NewWorkModel(
+      defaults: NewWorkDefaults.fromProject(_project),
+      recentPrompts: () async => const RecentPrompts(prompts: []),
+      issues: (project) async => const [],
+      recipes: () async => const [],
+      spawn: (request) async => const SpawnResult(agentID: 'a-9'),
+    );
+
+    expect(model.chips.any((chip) => chip.name == 'Agent'), isTrue);
+    expect(bare.chips.any((chip) => chip.name == 'Agent'), isFalse);
+    model.dispose();
+    bare.dispose();
   });
 }

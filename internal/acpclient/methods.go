@@ -21,6 +21,8 @@ var Methods = []Method{
 	{Iface: "Host", Name: "NewSession", ACP: "session/new", Exists: true},
 	{Iface: "Host", Name: "TrustPrompt", ACP: "trust/prompt", Exists: true},
 	{Iface: "Host", Name: "DecideTrust", ACP: "trust/decide", Exists: true},
+	{Iface: "Host", Name: "ProjectTrust", ACP: "trust/status", Exists: true},
+	{Iface: "Host", Name: "AcceptProjectTrust", ACP: "trust/accept", Exists: true},
 	{Iface: "Host", Name: "ListSessions", ACP: "session/list", Exists: true},
 	{Iface: "Host", Name: "ProviderTemplates", ACP: "config/provider_templates", Exists: true},
 	{Iface: "Host", Name: "ProbeProvider", ACP: "config/probe_provider", Exists: true},

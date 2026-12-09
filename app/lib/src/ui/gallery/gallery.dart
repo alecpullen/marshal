@@ -100,6 +100,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('DiffView', _diffViews()),
         ..._section('GateList', _gateLists()),
         ..._section('Rows', _rows()),
+        ..._section('RankedList', _rankedLists()),
         ..._section('NavRow', _navRows()),
         ..._section('AskCard', _asks()),
         ..._section('PrCard', _pulls()),
@@ -580,6 +581,38 @@ class _GalleryState extends State<Gallery> {
     ]),
   ];
 
+  /// A ranked list: what a person moves with a drag or its arrows.
+  List<Widget> _rankedLists() => [
+    RankedList(
+      items: const [
+        RankedItem(
+          id: 'wo-15',
+          rank: 1,
+          title: 'Prioritize intake queue labels',
+          reason: 'Waiting for a lane',
+        ),
+        RankedItem(
+          id: 'wo-12',
+          rank: 2,
+          title: 'Factory floor DAG & conduits',
+          reason: 'Waiting for WO-15 · Prioritize intake queue labels',
+        ),
+        RankedItem(
+          id: 'wo-13',
+          rank: 3,
+          title: 'Telemetry host reachability chips',
+          reason: 'Not alongside WO-12 · Factory floor DAG & conduits',
+        ),
+      ],
+      onMove: (from, to) {},
+    ),
+    RankedList(
+      items: const [
+        RankedItem(id: 'wo-14', rank: 1, title: 'Worker rack TUI handoff'),
+      ],
+    ),
+  ];
+
   List<Widget> _asks() => [
     AskCard(
       kind: AskKind.decision,
@@ -801,6 +834,40 @@ class _GalleryState extends State<Gallery> {
         sourceTitle: 'Sign the binaries',
       ),
       actions: PrActions(openOnForge: () {}, openSource: () {}),
+    ),
+    // A pull request based on another item's branch: Merge is replaced by the
+    // item that has to land first, never drawn beside it as a button that
+    // would be refused.
+    PrCard(
+      pull: const PullRequestFacts(
+        number: 126,
+        title: 'Queue: rank and needs',
+        repo: 'alecpullen/marshal',
+        branch: 'factory/queue-ranks',
+        base: 'factory/queue-needs',
+        adds: 512,
+        dels: 74,
+        checks: [
+          Check('build', CheckState.passed),
+          Check('vet', CheckState.passed),
+          Check('unit', CheckState.passed),
+        ],
+        reviews: '1 review passed',
+        age: '12m',
+        state: PrState.ready,
+        checkSummary: '3 of 3 checks passed',
+        sourceKind: ThreadKind.workItem,
+        sourceTitle: 'Queue: rank and needs',
+      ),
+      actions: PrActions(
+        review: () {},
+        mergeFirst: PrMergeFirst(
+          label: 'Merge Queue: needs and edges first',
+          onOpen: () {},
+        ),
+        openOnForge: () {},
+        openSource: () {},
+      ),
     ),
   ];
 

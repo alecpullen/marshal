@@ -828,7 +828,7 @@ void main() {
     // The item the bridge answers carries the draft it stored.
     fake.reply(
       'POST',
-      '/api/planners/planner-7/snapshots/snap-1/handoff',
+      '/api/agents/a-1/plan/snapshots/snap-1/handoff',
       FakeReply(
         201,
         body: jsonEncode({
@@ -859,18 +859,14 @@ void main() {
       ),
     );
 
-    final item = await client.handoffPlannerSnapshot(
-      'planner-7',
-      'snap-1',
-      request,
-    );
+    final item = await client.handOffPlan('a-1', 'snap-1', request);
 
     expect(item.id, 'item-1');
     expect(item.state, 'draft');
     expect(fake.requests.single.method, 'POST');
     expect(
       fake.requests.single.uri,
-      '/api/planners/planner-7/snapshots/snap-1/handoff',
+      '/api/agents/a-1/plan/snapshots/snap-1/handoff',
     );
     // The draft the review built travels, capture included.
     final body = jsonDecode(fake.requests.single.body) as Map<String, dynamic>;
@@ -937,4 +933,654 @@ void main() {
     expect(request.uri, '/api/sessions/s-1/load');
     expect(request.body, isEmpty);
   });
+
+  // The external-agent surface (docs/external-agents/design.md, EA-2). The
+  // daemon keeps the entries; the client only names the routes, so what these
+  // pin is the path, the method, the body and the type the answer decodes to.
+
+  test('externalAgents reads the entries, and narrows to a root', () async {
+    fake.reply(
+      'GET',
+      '/api/external-agents',
+      const FakeReply(
+        200,
+        body:
+            '{"agents":{"claude":{"label":"Claude",'
+            '"command":"claude-code-acp","args":["--acp"],'
+            '"envPass":["ANTHROPIC_API_KEY"],"envNames":["ANTHROPIC_API_KEY"],'
+            '"secrets":["ANTHROPIC_API_KEY"],'
+            '"keys":["ANTHROPIC_API_KEY"],"ownSignIn":false,'
+            '"program":"claude","programEnv":"CLAUDE_CODE_ACP",'
+            '"askMode":"ask","actMode":"act","title":"Claude Code",'
+            '"signIn":"claude login"}},'
+            '"detected":[{"id":"codex","title":"Codex",'
+            '"command":"codex-acp","installed":false,'
+            '"missing":["codex"]}],'
+            '"projects":["/home/u/alpha"],"keyStore":"keychain",'
+            '"allowed":true}',
+      ),
+    );
+
+    final report = await client.externalAgents(root: '/home/u/alpha');
+
+    final claude = report.agents['claude']!;
+    expect(claude.label, 'Claude');
+    expect(claude.command, 'claude-code-acp');
+    expect(claude.secrets, ['ANTHROPIC_API_KEY']);
+    expect(claude.title, 'Claude Code');
+    expect(claude.signIn, 'claude login');
+    final detected = report.detected.single;
+    expect(detected.id, 'codex');
+    expect(detected.installed, isFalse);
+    expect(detected.missing, ['codex']);
+    expect(report.projects, ['/home/u/alpha']);
+    expect(report.keyStore, 'keychain');
+    expect(report.allowed, isTrue);
+    expect(fake.requests.single.method, 'GET');
+    expect(
+      fake.requests.single.uri,
+      '/api/external-agents?root=%2Fhome%2Fu%2Falpha',
+    );
+
+    // An answer asked about no project is the same route without the query.
+    fake.reply(
+      'GET',
+      '/api/external-agents',
+      const FakeReply(
+        200,
+        body: '{"agents":{},"detected":[],"projects":[],"keyStore":"file"}',
+      ),
+    );
+
+    final everything = await client.externalAgents();
+
+    expect(everything.agents, isEmpty);
+    expect(everything.keyStore, 'file');
+    expect(fake.requests.last.method, 'GET');
+    expect(fake.requests.last.uri, '/api/external-agents');
+  });
+
+  test('setExternalAgents puts the whole set, a null removing', () async {
+    fake.reply('PUT', '/api/external-agents', const FakeReply(200));
+
+    await client.setExternalAgents(
+      const ExternalAgentsUpdate(
+        agents: {
+          'claude': ExternalAgentWrite(
+            label: 'Claude',
+            command: 'claude-code-acp',
+            args: ['--acp'],
+            envPass: ['ANTHROPIC_API_KEY'],
+            program: 'claude',
+            programEnv: 'CLAUDE_CODE_ACP',
+            askMode: 'ask',
+            actMode: 'act',
+          ),
+          'old': null,
+        },
+      ),
+    );
+
+    final request = fake.requests.single;
+    expect(request.method, 'PUT');
+    expect(request.uri, '/api/external-agents');
+    final body = jsonDecode(request.body) as Map<String, dynamic>;
+    final agents = body['agents'] as Map<String, dynamic>;
+    expect(agents['claude'], {
+      'label': 'Claude',
+      'command': 'claude-code-acp',
+      'args': ['--acp'],
+      'envPass': ['ANTHROPIC_API_KEY'],
+      'program': 'claude',
+      'programEnv': 'CLAUDE_CODE_ACP',
+      'askMode': 'ask',
+      'actMode': 'act',
+    });
+    // A null is how the route is told to remove an entry.
+    expect(agents['old'], isNull);
+  });
+
+  test('probeExternalAgent tests a name and reads the answer', () async {
+    fake.reply(
+      'POST',
+      '/api/external-agents/probe',
+      const FakeReply(
+        200,
+        body:
+            '{"name":"claude","version":"1.2.3",'
+            '"programPath":"/usr/local/bin/claude","loadSession":true,'
+            '"modes":[{"id":"ask","name":"Ask"},{"id":"act"}],'
+            '"needsSignIn":false,"missingEnv":["ANTHROPIC_API_KEY"],'
+            '"error":""}',
+      ),
+    );
+
+    final probe = await client.probeExternalAgent(
+      const AgentProbeRequest(name: 'claude'),
+    );
+
+    expect(probe.name, 'claude');
+    expect(probe.version, '1.2.3');
+    expect(probe.programPath, '/usr/local/bin/claude');
+    expect(probe.loadSession, isTrue);
+    expect(probe.modes.map((mode) => mode.id), ['ask', 'act']);
+    expect(probe.modes.first.name, 'Ask');
+    expect(probe.needsSignIn, isFalse);
+    expect(probe.missingEnv, ['ANTHROPIC_API_KEY']);
+    expect(fake.requests.single.method, 'POST');
+    expect(fake.requests.single.uri, '/api/external-agents/probe');
+    expect(jsonDecode(fake.requests.single.body), {'name': 'claude'});
+  });
+
+  test('allowExternalAgents puts one project root', () async {
+    fake.reply('PUT', '/api/external-agents/projects', const FakeReply(200));
+
+    await client.allowExternalAgents(
+      const ExternalAgentsAllow(root: '/home/u/alpha', allowed: true),
+    );
+
+    final request = fake.requests.single;
+    expect(request.method, 'PUT');
+    expect(request.uri, '/api/external-agents/projects');
+    expect(jsonDecode(request.body), {
+      'root': '/home/u/alpha',
+      'allowed': true,
+    });
+  });
+
+  test('setExternalAgentSecret puts one variable, escaped', () async {
+    fake.reply(
+      'PUT',
+      '/api/external-agents/claude/secrets/ANTHROPIC_API_KEY',
+      const FakeReply(200),
+    );
+
+    await client.setExternalAgentSecret(
+      'claude',
+      'ANTHROPIC_API_KEY',
+      'sk-ant-1',
+    );
+
+    final request = fake.requests.single;
+    expect(request.method, 'PUT');
+    expect(
+      request.uri,
+      '/api/external-agents/claude/secrets/ANTHROPIC_API_KEY',
+    );
+    // A name that is a path segment is encoded rather than read as a
+    // different route.
+    expect(jsonDecode(request.body), {'value': 'sk-ant-1'});
+
+    fake.reply(
+      'PUT',
+      '/api/external-agents/a%20b/secrets/A%2FB',
+      const FakeReply(200),
+    );
+
+    await client.setExternalAgentSecret('a b', 'A/B', 'v');
+
+    expect(fake.requests.last.uri, '/api/external-agents/a%20b/secrets/A%2FB');
+  });
+
+  test('deleteExternalAgentSecret deletes one variable, escaped', () async {
+    fake.reply(
+      'DELETE',
+      '/api/external-agents/claude/secrets/ANTHROPIC_API_KEY',
+      const FakeReply(200),
+    );
+
+    await client.deleteExternalAgentSecret('claude', 'ANTHROPIC_API_KEY');
+
+    final request = fake.requests.single;
+    expect(request.method, 'DELETE');
+    expect(
+      request.uri,
+      '/api/external-agents/claude/secrets/ANTHROPIC_API_KEY',
+    );
+    expect(request.body, isEmpty);
+
+    fake.reply(
+      'DELETE',
+      '/api/external-agents/a%20b/secrets/A%2FB',
+      const FakeReply(200),
+    );
+
+    await client.deleteExternalAgentSecret('a b', 'A/B');
+
+    expect(fake.requests.last.uri, '/api/external-agents/a%20b/secrets/A%2FB');
+  });
+
+  // The ACP registry (docs/external-agents/design.md, D1, D2, D7 and D8). The
+  // routes pass the child's answer through, so what these pin is the path, the
+  // method, the body, and the type each answer decodes to.
+
+  test('agentRegistry reads the listing and fetches nothing', () async {
+    fake.reply(
+      'GET',
+      '/api/external-agents/registry',
+      const FakeReply(
+        200,
+        body:
+            '{"source":"https://cdn.agentclientprotocol.com/registry/v1/'
+            'latest/registry.json","fetchedAt":1767225600000,'
+            '"platform":"linux-x86_64","agents":[{"id":"goose",'
+            '"name":"goose","version":"1.2.3","description":"an agent",'
+            '"authors":["Block"],"repository":"https://github.com/block/goose",'
+            '"license":"Apache-2.0","licenseUrl":"https://example.test/a",'
+            '"state":"installed","archive":"https://example.test/goose.tar.gz",'
+            '"sha256":"abababababababababababababababababababababababababababab'
+            'abababab","installed":"1.2.3","previous":"1.2.2","agent":"goose"}],'
+            '"skipped":2,"install":{"id":"goose","version":"1.2.3",'
+            '"state":"downloading","received":1024,"total":4096}}',
+      ),
+    );
+
+    final listing = await client.agentRegistry();
+
+    expect(listing.platform, 'linux-x86_64');
+    expect(listing.fetchedAt, 1767225600000);
+    expect(listing.skipped, 2);
+    final goose = listing.agents.single;
+    expect(goose.id, 'goose');
+    expect(goose.name, 'goose');
+    expect(goose.version, '1.2.3');
+    expect(goose.state, 'installed');
+    expect(goose.authors, ['Block']);
+    expect(goose.license, 'Apache-2.0');
+    expect(goose.licenseURL, 'https://example.test/a');
+    expect(goose.installed, '1.2.3');
+    expect(goose.previous, '1.2.2');
+    expect(goose.agent, 'goose');
+    expect(listing.install!.state, 'downloading');
+    expect(listing.install!.received, 1024);
+    expect(listing.install!.total, 4096);
+
+    final request = fake.requests.single;
+    expect(request.method, 'GET');
+    expect(request.uri, '/api/external-agents/registry');
+    expect(request.body, isEmpty);
+  });
+
+  test('fetchAgentRegistry posts the fetch', () async {
+    fake.reply(
+      'POST',
+      '/api/external-agents/registry/fetch',
+      const FakeReply(
+        200,
+        body:
+            '{"source":"https://cdn.agentclientprotocol.com/registry/v1/'
+            'latest/registry.json","platform":"linux-x86_64","agents":[]}',
+      ),
+    );
+
+    final listing = await client.fetchAgentRegistry();
+
+    expect(listing.agents, isEmpty);
+    expect(listing.platform, 'linux-x86_64');
+    final request = fake.requests.single;
+    expect(request.method, 'POST');
+    expect(request.uri, '/api/external-agents/registry/fetch');
+    expect(request.body, isEmpty);
+  });
+
+  test('installExternalAgent posts exactly what was confirmed', () async {
+    fake.reply(
+      'POST',
+      '/api/external-agents/registry/install',
+      const FakeReply(
+        200,
+        body:
+            '{"id":"goose","version":"1.2.3","state":"downloading",'
+            '"received":1024,"total":4096}',
+      ),
+    );
+
+    final install = await client.installExternalAgent(
+      const AgentInstallRequest(
+        id: 'goose',
+        version: '1.2.3',
+        archive: 'https://example.test/goose-1.2.3.tar.gz',
+        sha256: 'abababababababababababababab',
+      ),
+    );
+
+    expect(install.id, 'goose');
+    expect(install.state, 'downloading');
+    expect(install.received, 1024);
+    expect(install.total, 4096);
+    expect(install.error, isNull);
+    final request = fake.requests.single;
+    expect(request.method, 'POST');
+    expect(request.uri, '/api/external-agents/registry/install');
+    // The version, the address and the checksum are the ones that were shown:
+    // the client sends them, and never re-derives them.
+    expect(jsonDecode(request.body), {
+      'id': 'goose',
+      'version': '1.2.3',
+      'archive': 'https://example.test/goose-1.2.3.tar.gz',
+      'sha256': 'abababababababababababababab',
+    });
+  });
+
+  test('agentInstall reads the progress, and a daemon with none', () async {
+    fake.reply(
+      'GET',
+      '/api/external-agents/registry/install',
+      const FakeReply(
+        200,
+        body:
+            '{"id":"goose","version":"1.2.3","state":"done","received":900,'
+            '"total":900,"agent":"goose"}',
+      ),
+    );
+
+    final install = await client.agentInstall();
+
+    expect(install!.state, 'done');
+    expect(install.agent, 'goose');
+    final request = fake.requests.single;
+    expect(request.method, 'GET');
+    expect(request.uri, '/api/external-agents/registry/install');
+
+    // A daemon that has run no install answers null, which is not an install
+    // with no fields.
+    fake.reply(
+      'GET',
+      '/api/external-agents/registry/install',
+      const FakeReply(200, body: 'null'),
+    );
+
+    expect(await client.agentInstall(), isNull);
+  });
+
+  test('cancelAgentInstall deletes the install that is running', () async {
+    fake.reply(
+      'DELETE',
+      '/api/external-agents/registry/install',
+      const FakeReply(200),
+    );
+
+    await client.cancelAgentInstall();
+
+    final request = fake.requests.single;
+    expect(request.method, 'DELETE');
+    expect(request.uri, '/api/external-agents/registry/install');
+    expect(request.body, isEmpty);
+  });
+
+  test('rollbackExternalAgent posts the agent it goes back for', () async {
+    fake.reply(
+      'POST',
+      '/api/external-agents/registry/rollback',
+      const FakeReply(200),
+    );
+
+    await client.rollbackExternalAgent('goose');
+
+    final request = fake.requests.single;
+    expect(request.method, 'POST');
+    expect(request.uri, '/api/external-agents/registry/rollback');
+    expect(jsonDecode(request.body), {'agent': 'goose'});
+  });
+
+  // The queue's routes (queue spec §7.1): the host's settings, the queue and
+  // the backlog. Each path, method and decoded answer is pinned here, so a
+  // model that joins them reads a route that cannot drift behind it.
+
+  test('factoryHostSettings reads the settings and their ETag', () async {
+    fake.reply(
+      'GET',
+      '/api/factory/host-settings',
+      const FakeReply(
+        200,
+        headers: {'etag': '"settings-7"'},
+        body:
+            '{"settings":{"lanes":3},"slotLimit":8,"effective":3,'
+            '"etag":"settings-7"}',
+      ),
+    );
+
+    final state = await client.factoryHostSettings();
+
+    expect(state.settings.lanes, 3);
+    expect(state.slotLimit, 8);
+    expect(state.effective, 3);
+    expect(state.eTag, 'settings-7');
+    expect(fake.requests.single.method, 'GET');
+    expect(fake.requests.single.uri, '/api/factory/host-settings');
+  });
+
+  test('putFactoryHostSettings names the ETag it read', () async {
+    fake.reply(
+      'PUT',
+      '/api/factory/host-settings',
+      const FakeReply(
+        200,
+        body:
+            '{"settings":{"lanes":5},"slotLimit":8,"effective":5,'
+            '"etag":"settings-8"}',
+      ),
+    );
+
+    final state = await client.putFactoryHostSettings(
+      const FactoryHostSettings(lanes: 5),
+      '"settings-7"',
+    );
+
+    expect(state.settings.lanes, 5);
+    expect(state.eTag, 'settings-8');
+    final request = fake.requests.single;
+    expect(request.method, 'PUT');
+    expect(request.uri, '/api/factory/host-settings');
+    expect(request.headers['if-match'], '"settings-7"');
+    expect(jsonDecode(request.body), {'lanes': 5});
+  });
+
+  test('factoryQueue decodes the lanes and each entry', () async {
+    fake.reply(
+      'GET',
+      '/api/factory/queue',
+      const FakeReply(
+        200,
+        body:
+            '{"lanes":2,"held":1,"items":['
+            '{"itemId":"item-1","rank":"a0","lane":true},'
+            '{"itemId":"item-2","rank":"a1","lane":false,"waiting":"need",'
+            '"on":["item-1"]}]}',
+      ),
+    );
+
+    final queue = await client.factoryQueue();
+
+    expect(queue.lanes, 2);
+    expect(queue.held, 1);
+    expect(queue.items, hasLength(2));
+    final running = queue.items.first;
+    expect(running.itemID, 'item-1');
+    expect(running.rank, 'a0');
+    expect(running.lane, isTrue);
+    expect(running.waiting, isNull);
+    final waiting = queue.items.last;
+    expect(waiting.itemID, 'item-2');
+    expect(waiting.lane, isFalse);
+    expect(waiting.waiting, 'need');
+    expect(waiting.on, ['item-1']);
+    expect(fake.requests.single.method, 'GET');
+    expect(fake.requests.single.uri, '/api/factory/queue');
+  });
+
+  test('backlog reads one project\u2019s entries', () async {
+    fake.reply(
+      'GET',
+      '/api/factory/backlog',
+      FakeReply(
+        200,
+        body: jsonEncode({
+          'entries': [_backlogJson(id: 'entry-1'), _backlogJson(id: 'entry-2')],
+        }),
+      ),
+    );
+
+    final entries = await client.backlog('/home/u/alpha');
+
+    expect(entries.map((entry) => entry.id), ['entry-1', 'entry-2']);
+    expect(entries.first.projectRoot, '/home/u/alpha');
+    expect(entries.first.rank, 'a0');
+    expect(entries.first.state, 'open');
+    expect(entries.first.source.kind, 'person');
+    final request = fake.requests.single;
+    expect(request.method, 'GET');
+    expect(request.uri, '/api/factory/backlog?project=%2Fhome%2Fu%2Falpha');
+  });
+
+  test('createBacklogEntry posts the entry and reads it', () async {
+    fake.reply(
+      'POST',
+      '/api/factory/backlog',
+      FakeReply(201, body: jsonEncode({'entry': _backlogJson(id: 'entry-3')})),
+    );
+
+    final entry = await client.createBacklogEntry(
+      const BacklogEntryCreate(
+        requestID: 'req-1',
+        projectRoot: '/home/u/alpha',
+        title: 'Tidy the docs',
+      ),
+    );
+
+    expect(entry.id, 'entry-3');
+    final request = fake.requests.single;
+    expect(request.method, 'POST');
+    expect(request.uri, '/api/factory/backlog');
+    final body = jsonDecode(request.body) as Map<String, dynamic>;
+    expect(body['requestId'], 'req-1');
+    expect(body['projectRoot'], '/home/u/alpha');
+    expect(body['title'], 'Tidy the docs');
+  });
+
+  test('updateBacklogEntry puts one conditional edit', () async {
+    fake.reply(
+      'PUT',
+      '/api/factory/backlog/entry-1',
+      FakeReply(200, body: jsonEncode({'entry': _backlogJson(id: 'entry-1')})),
+    );
+
+    final entry = await client.updateBacklogEntry(
+      'entry-1',
+      const BacklogEntryUpdate(
+        requestID: 'req-2',
+        expectedVersion: 3,
+        title: 'Tidy the docs, carefully',
+      ),
+    );
+
+    expect(entry.id, 'entry-1');
+    final request = fake.requests.single;
+    expect(request.method, 'PUT');
+    expect(request.uri, '/api/factory/backlog/entry-1');
+    final body = jsonDecode(request.body) as Map<String, dynamic>;
+    expect(body['requestId'], 'req-2');
+    expect(body['expectedVersion'], 3);
+    expect(body['title'], 'Tidy the docs, carefully');
+    // A field the edit does not name is left out, so the bridge reads it as
+    // unchanged rather than as a clear.
+    expect(body.containsKey('notes'), isFalse);
+  });
+
+  test('deleteBacklogEntry names the request and the version', () async {
+    fake.reply(
+      'DELETE',
+      '/api/factory/backlog/entry-1',
+      FakeReply(200, body: jsonEncode({'entry': _backlogJson(id: 'entry-1')})),
+    );
+
+    await client.deleteBacklogEntry('entry-1', 'req-3', 4);
+
+    final request = fake.requests.single;
+    expect(request.method, 'DELETE');
+    expect(request.uri, '/api/factory/backlog/entry-1');
+    expect(jsonDecode(request.body), {
+      'requestId': 'req-3',
+      'expectedVersion': 4,
+    });
+  });
+
+  test('startBacklogEntry answers the entry and its draft', () async {
+    fake.reply(
+      'POST',
+      '/api/factory/backlog/entry-1/start',
+      FakeReply(
+        200,
+        body: jsonEncode({
+          'entry': _backlogJson(id: 'entry-1', state: 'started'),
+          'draft': _draftJson(),
+        }),
+      ),
+    );
+
+    final started = await client.startBacklogEntry('entry-1', 'req-4', 2);
+
+    expect(started.entry.state, 'started');
+    expect(started.draft.id, 'draft-1');
+    expect(started.draft.content.title, 'Tidy the docs');
+    final request = fake.requests.single;
+    expect(request.method, 'POST');
+    expect(request.uri, '/api/factory/backlog/entry-1/start');
+    expect(jsonDecode(request.body), {
+      'requestId': 'req-4',
+      'expectedVersion': 2,
+    });
+  });
 }
+
+/// One backlog entry as the bridge answers it: every field a screen reads, so
+/// the decoder is exercised rather than a stub of it.
+Map<String, dynamic> _backlogJson({
+  required String id,
+  String state = 'open',
+}) => {
+  'id': id,
+  'projectRoot': '/home/u/alpha',
+  'title': 'Tidy the docs',
+  'notes': 'The readme first.',
+  'tags': ['docs'],
+  'links': [
+    {'kind': 'url', 'ref': 'https://example.test/docs', 'title': 'Docs'},
+  ],
+  'rank': 'a0',
+  'state': state,
+  'source': {'kind': 'person'},
+  'version': 1,
+  'createdAt': '2026-11-17T04:00:00Z',
+  'updatedAt': '2026-11-17T04:00:00Z',
+};
+
+/// One working draft as a start answers it.
+Map<String, dynamic> _draftJson() => {
+  'id': 'draft-1',
+  'projectRoot': '/home/u/alpha',
+  'version': 1,
+  'state': 'editing',
+  'content': {
+    'title': 'Tidy the docs',
+    'plan': 'The readme first.',
+    'spec': '',
+    'repoId': 'repo-1',
+    'targetBranchOverride': '',
+    'workspaceOverride': '',
+    'implementerOverride': '',
+    'reviewerOverride': '',
+    'reviewerInstructions': '',
+    'maxRoundsOverride': '',
+    'ciPollOverride': '',
+    'ciWaitOverride': '',
+    'checksMode': '',
+    'expectedChecksText': '',
+    'native': true,
+    'nativeChosen': true,
+    'implementerAuto': true,
+    'noRequiredCiAcknowledged': true,
+    'backlogEntryId': 'entry-1',
+  },
+  'updatedAt': '2026-11-17T04:00:00Z',
+};

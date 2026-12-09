@@ -63,6 +63,30 @@ String threadKeyTip(String key) {
   return key;
 }
 
+/// The thread's newest final answer — the last thing the agent said it had
+/// done — or null while it has said nothing.
+///
+/// It is what a planning thread is handed off from: the plan begins as this
+/// text, and an answer that arrives later is offered rather than taken
+/// (external agents plan 5, task 5).
+String? finalAnswerOf(StackStore store) {
+  String? answer;
+  void visit(String id) {
+    final node = store.node(id);
+    if (node == null) return;
+    final text = node.message?.content ?? '';
+    if (node.kind == 'final' && text.trim().isNotEmpty) answer = text;
+    for (final child in node.children ?? const <String>[]) {
+      visit(child);
+    }
+  }
+
+  for (final root in store.roots) {
+    visit(root);
+  }
+  return answer;
+}
+
 /// A thread (design-system.md §5, spec decisions 3–10): its header, its live
 /// transcript, and the field that drives it.
 ///
@@ -110,6 +134,7 @@ class ThreadScreen extends StatefulWidget {
     this.onOpenHandoff,
     this.onOpenAssignment,
     this.onRetryAssignment,
+    this.onHandToFactory,
   });
 
   /// The thread this screen is showing.
@@ -204,6 +229,11 @@ class ThreadScreen extends StatefulWidget {
   /// what the retry control shows as pending. Null leaves the failure a fact
   /// rather than an action.
   final Future<void> Function(String assignmentId)? onRetryAssignment;
+
+  /// Hands this planning thread's plan to the factory (external agents plan 5,
+  /// task 7). Null on a host with no factory, which the header's control says
+  /// rather than hiding.
+  final VoidCallback? onHandToFactory;
 
   @override
   State<ThreadScreen> createState() => _ThreadScreenState();
@@ -401,6 +431,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
           environment: widget.environment,
           onShare: widget.onShare,
           onStop: widget.onStop,
+          // Only a planning thread hands a plan off, and the header draws no
+          // control for any other (external agents plan 5, task 7).
+          onHandToFactory: widget.onHandToFactory,
+          handToFactoryWhy: _handToFactoryWhy,
           // Below the medium breakpoint the inspector is a sheet, opened
           // here (decision 3).
           onInspect: _inspectorBelowBreakpoint ? _openInspector : null,
@@ -415,6 +449,32 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// `tabsForThread` (F4 decision 2, F6 decision 6), so this screen and the
   /// model cannot disagree about which tabs a kind has.
   List<InspectorTab> get _inspectorTabs => tabsForThread(widget.thread.kind);
+
+  /// Why the plan cannot be handed off yet, in the header's own words, or null
+  /// when it can be.
+  ///
+  /// The reasons are the thread's, in the order the plan states them: a turn
+  /// is in flight, the agent is parked on a person, it has written no final
+  /// answer, or the host has no factory. A thread that is not planning has
+  /// none of them, because it has no control at all.
+  String? get _handToFactoryWhy {
+    if (!widget.thread.planning) return null;
+    switch (widget.thread.status) {
+      case model.ThreadStatus.running:
+        return 'The agent is still writing';
+      case model.ThreadStatus.needsYou:
+        return 'Answer the agent first';
+      case model.ThreadStatus.ready:
+      case model.ThreadStatus.failed:
+      case model.ThreadStatus.idle:
+        break;
+    }
+    if (finalAnswerOf(widget.store) == null) {
+      return 'The agent has not written a plan yet';
+    }
+    if (widget.onHandToFactory == null) return 'This host has no factory';
+    return null;
+  }
 
   /// Whether the inspector is a sheet below the medium breakpoint.
   bool get _inspectorBelowBreakpoint =>

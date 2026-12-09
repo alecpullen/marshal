@@ -15,9 +15,9 @@ import (
 // atomically at 0600. A name already in the file is refused.
 func AddHost(path string, h Host) error {
 	// buildHost is the check Load applies to the table this writes: the name,
-	// the ssh destination and the marshal path, with no retired server key
-	// set.
-	if _, err := buildHost(h.Name, rawHost{SSH: h.SSH, Marshal: h.Marshal}); err != nil {
+	// the ssh destination, the remote instance and the marshal path, with no
+	// retired server key set.
+	if _, err := buildHost(h.Name, rawHost{SSH: h.SSH, Marshal: h.Marshal, Instance: &h.Instance}); err != nil {
 		return err
 	}
 
@@ -29,6 +29,11 @@ func AddHost(path string, h Host) error {
 	}
 	if _, ok := f.Hosts[h.Name]; ok {
 		return fmt.Errorf("%s is already in fleet.toml", h.Name)
+	}
+	// A destination two aliases reach has to say which daemon each names;
+	// otherwise a later probe on that destination cannot choose.
+	if err := f.CheckAliasUnambiguous(h); err != nil {
+		return err
 	}
 
 	src, err := os.ReadFile(path)
@@ -110,6 +115,9 @@ func appendHostTable(src []byte, h Host) []byte {
 	}
 	fmt.Fprintf(&b, "\n[hosts.%s]\n", headerKey(h.Name))
 	fmt.Fprintf(&b, "ssh = %s\n", tomlString(h.SSH))
+	if h.Instance != "" {
+		fmt.Fprintf(&b, "instance = %s\n", tomlString(h.Instance))
+	}
 	if h.Marshal != "" {
 		fmt.Fprintf(&b, "marshal = %s\n", tomlString(h.Marshal))
 	}

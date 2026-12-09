@@ -5,7 +5,7 @@ import 'package:marshal_app/src/model/drafts_model.dart';
 import 'package:marshal_app/src/model/expected_checks.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
-import 'package:marshal_app/src/model/planning_model.dart';
+import 'package:marshal_app/src/model/plan_snapshot.dart';
 import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -41,7 +41,7 @@ FactoryItem _item(String id, FactoryCreate draft) => FactoryItem.fromJson({
 });
 
 /// The capture a planning thread froze: two files, one refused path.
-const _snapshot = PlannerSnapshot(
+const _snapshot = PlanSnapshot(
   id: 'snap-1',
   sha256: 'a1b2c3d4e5f6',
   baseCommit: 'c0ffee1',
@@ -70,7 +70,7 @@ const _snapshot = PlannerSnapshot(
 );
 
 /// A capture that froze the documents only: nothing was selected.
-const _documentsOnly = PlannerSnapshot(
+const _documentsOnly = PlanSnapshot(
   id: 'snap-2',
   sha256: 'ffee0099',
   baseCommit: 'd00d1e',
@@ -115,10 +115,10 @@ HandoffModel _handoff({
   Future<FactoryItem> Function(FactoryCreate draft)? create,
   DraftsModel? drafts,
   WorkingDraftContent? restoring,
-  PlannerSnapshot? snapshot,
-  String? plannerID,
+  PlanSnapshot? snapshot,
+  String? agentID,
   Future<FactoryItem> Function(
-    String plannerID,
+    String agentID,
     String snapshotID,
     FactoryCreate request,
   )?
@@ -133,7 +133,7 @@ HandoffModel _handoff({
   drafts: drafts,
   restoring: restoring,
   reviewedSnapshot: snapshot,
-  plannerID: plannerID,
+  agentID: agentID,
   handoffSnapshot: handoffSnapshot,
   create: (draft) async {
     posts?.add(draft);
@@ -141,10 +141,8 @@ HandoffModel _handoff({
   },
 );
 
-Widget _sheet(HandoffModel model) => EmberApp(
-  brightness: Brightness.light,
-  home: Builder(builder: (context) => handoffSheet(context, model)),
-);
+Widget _sheet(HandoffModel model) =>
+    EmberApp(brightness: Brightness.light, home: handoffSheet(model));
 
 /// The sheet's one primary action.
 Finder get _action => find.widgetWithText(Btn, 'Create the factory draft');
@@ -514,8 +512,8 @@ void main() {
     final model = _handoff(
       defaults: const ProjectDefaults(repoID: 'repo-1'),
       snapshot: _snapshot,
-      plannerID: 'planner-7',
-      handoffSnapshot: (plannerID, snapshotID, request) async =>
+      agentID: 'planner-7',
+      handoffSnapshot: (agentID, snapshotID, request) async =>
           _item('item-frozen', request),
     );
     addTearDown(model.dispose);
@@ -553,8 +551,8 @@ void main() {
     final model = _handoff(
       defaults: const ProjectDefaults(repoID: 'repo-1'),
       snapshot: _documentsOnly,
-      plannerID: 'planner-7',
-      handoffSnapshot: (plannerID, snapshotID, request) async =>
+      agentID: 'planner-7',
+      handoffSnapshot: (agentID, snapshotID, request) async =>
           _item('item-frozen', request),
     );
     addTearDown(model.dispose);
@@ -622,8 +620,8 @@ void main() {
     final model = _handoff(
       defaults: const ProjectDefaults(repoID: 'repo-1'),
       snapshot: _snapshot,
-      plannerID: 'planner-7',
-      handoffSnapshot: (plannerID, snapshotID, request) async =>
+      agentID: 'planner-7',
+      handoffSnapshot: (agentID, snapshotID, request) async =>
           _item('item-frozen', request),
     );
     addTearDown(model.dispose);

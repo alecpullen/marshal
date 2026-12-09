@@ -41,7 +41,7 @@ void main() {
     );
   }
 
-  testWidgets('send a test posts', (tester) async {
+  testWidgets('send a test reports where each target got to', (tester) async {
     final transport = _Scripted({
       'GET /api/notifications': Response(
         status: 200,
@@ -53,11 +53,17 @@ void main() {
               'events': ['needs_you'],
             },
           ],
+          'revision': 3,
         }),
       ),
+      'GET /api/secrets': const Response(status: 200, body: '{"refs":[]}'),
       'POST /api/notifications/test': const Response(
         status: 202,
-        body: '{"sent":1}',
+        body: '{"sent":1,"id":"test-1","targets":[{"webhookId":"wh-1","state":"queued"}]}',
+      ),
+      'GET /api/notifications/tests/test-1': const Response(
+        status: 200,
+        body: '{"sent":1,"id":"test-1","targets":[{"webhookId":"wh-1","state":"accepted"}]}',
       ),
     });
     final model = NotificationsModel(BridgeClient(transport));
@@ -78,7 +84,9 @@ void main() {
       ),
       hasLength(1),
     );
-    expect(find.text('Sent to 1 webhook'), findsOneWidget);
+    // The outcome a person reads: a receiver that took it, never "delivered".
+    expect(find.text('Accepted by the receiver'), findsWidgets);
+    expect(find.textContaining('delivered'), findsNothing);
   });
 
   testWidgets('revoke confirms', (tester) async {

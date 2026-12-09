@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -96,6 +98,13 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 		}
 		snapshot = &subagents
 	}
+	// The clone a checkout is cut from must contain the commit it starts on: a
+	// stacked item's base is a need's head or an integration commit, which
+	// lives on a branch of its own, and a clone that fetched before that branch
+	// existed cannot check it out (spec §4.2).
+	if err := f.factoryFetchBase(ctx, item, ref); err != nil {
+		return FactoryWorker{}, err
+	}
 	opts := SpawnOptions{Name: "Factory " + role + " " + item.ID, Mode: mode, Auto: &auto, RepoID: conf.RepoID, Ref: ref, Routing: routing, Subagents: snapshot, Workspace: conf.Workspace}
 	id, err := f.spawn(ctx, conf.ProjectRoot, opts, &factorySpawnTag{itemID: item.ID, role: role, effectID: effectID, native: conf.Native})
 	if err != nil {
@@ -106,6 +115,81 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 		return FactoryWorker{}, fmt.Errorf("factory: spawned worker has no saved session")
 	}
 	return FactoryWorker{AgentID: id, SessionID: a.SessionID, Role: role, SpawnEffectID: effectID, ApprovalRevision: approval.Revision, Subagents: subagents}, nil
+}
+
+// builtOnNeeds answers what a stacked item's reviewer is told it builds on:
+// each need its stack records, read through the controller's store, with its
+// title, its delivery pull request and the issue and approach its last
+// implementation round narrated. An item with no stack, and a fleet without a
+// controller to ask, answer nothing: the reviewer then sees no section.
+func (w *factoryWorkers) builtOnNeeds(item FactoryItem) []factoryBuiltOn {
+	if w == nil || w.fleet == nil || w.fleet.factory == nil || item.Stack == nil || len(item.Stack.Needs) == 0 {
+		return nil
+	}
+	view := w.fleet.factory.factoryNeedView()
+	out := make([]factoryBuiltOn, 0, len(item.Stack.Needs))
+	for _, need := range item.Stack.Needs {
+		other, ok := factoryEdgeTarget(view, need.ItemID)
+		if !ok {
+			continue
+		}
+		out = append(out, factoryBuiltOnOf(other))
+	}
+	return out
+}
+
+// factoryFetchBase makes the base commit a spawn will check out visible to the
+// clone it is cut from. A stacked item's base is a need's published head or an
+// integration commit, and an older mirror that fetched before that branch
+// existed cannot check it out (spec §4.2). Nothing is fetched when the clone
+// already has the commit, or when there is no clone yet: a fresh one carries
+// every branch.
+func (f *Fleet) factoryFetchBase(ctx context.Context, item FactoryItem, ref string) error {
+	if ref == "" || item.RepoID == "" || f.git == nil {
+		return nil
+	}
+	repo, ok := f.ws.Repo(item.RepoID)
+	if !ok {
+		return nil
+	}
+	mirror := f.mirrorDirForSource(item.RepoID)
+	if _, err := os.Stat(filepath.Join(mirror, "HEAD")); err != nil {
+		return nil
+	}
+	// The same lock EnsureMirrorCapped holds, so two spawns cannot fetch the one
+	// mirror at the same time.
+	mu := f.git.mirrorMutex(mirror)
+	mu.Lock()
+	defer mu.Unlock()
+	if _, err := f.git.runCtx(ctx, mirror, Credential{}, "cat-file", "-e", ref+"^{commit}"); err == nil {
+		return nil
+	}
+	// The checkout's ref is not always the item's base. A first round starts on
+	// the base, which for a stacked item is a need's head or an integration
+	// commit and lives on the branch the pull request targets; a later round and
+	// a reviewer start on the item's own candidate head, which lives on the
+	// item's branch. Fetch whichever one actually carries the commit, or the
+	// candidate is looked for on the base branch and never found.
+	branch := factoryPRBase(item)
+	if item.Branch != "" && ref != item.BaseSHA {
+		branch = item.Branch
+	}
+	if branch == "" {
+		return fmt.Errorf("factory: %s is not in the repository", ref)
+	}
+	cred, err := f.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
+	if err != nil {
+		return err
+	}
+	// Forced because the item's branch is republished after a restack, which
+	// rewinds the mirror's copy as the mirror's own fetch --prune does.
+	if _, err := f.git.runCtx(ctx, mirror, cred, "fetch", "origin", "+refs/heads/"+branch+":refs/heads/"+branch); err != nil {
+		return fmt.Errorf("factory: fetch base branch %s: %w", branch, err)
+	}
+	if _, err := f.git.runCtx(ctx, mirror, Credential{}, "cat-file", "-e", ref+"^{commit}"); err != nil {
+		return fmt.Errorf("factory: %s is not on %s", ref, branch)
+	}
+	return nil
 }
 
 func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect FactoryEffect) (result FactoryOutcome, err error) {
@@ -141,7 +225,15 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	if worker.SessionID == "" || worker.SessionID != w.fleet.sessionIDFor(rt) {
 		return result, fmt.Errorf("factory: worker session mismatch")
 	}
-	prompt, err := BuildFactoryPrompt(item, effect)
+	// A reviewer of a stacked item is told what its candidate is built on. The
+	// needs are read through the controller's store rather than from the item
+	// alone: the stack names which needs made the base, and the journal holds
+	// the work each of them did. An implementer is told nothing of them.
+	builtOn := []factoryBuiltOn(nil)
+	if effect.Kind == "review" {
+		builtOn = w.builtOnNeeds(item)
+	}
+	prompt, err := BuildFactoryPrompt(item, effect, builtOn...)
 	if err != nil {
 		return result, err
 	}

@@ -221,6 +221,44 @@ func Attach(ctx context.Context, stdout io.Writer, socket, sessionID string, opt
 	return runDaemon(ctx, stdout, &runOpts, daemonStep{root: root, sessionID: sessionID})
 }
 
+// AttachAgent runs the TUI as a viewer of fleet agent agentID's session
+// (marshal attach <agent-id>): the agent the daemon at socket already runs,
+// opened through the agent attach handshake rather than a project session's.
+// It fails when no daemon answers on socket.
+func AttachAgent(ctx context.Context, stdout io.Writer, socket, agentID, agentName string, opts ...Option) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	runOpts := options{programRunner: runProgram}
+	for _, opt := range opts {
+		opt(&runOpts)
+	}
+	// The explicit socket wins over one an option carried.
+	runOpts.daemonSocket = socket
+
+	root, _, err := daemonTarget(&runOpts)
+	if err != nil {
+		return err
+	}
+	if agentName == "" {
+		agentName = agentID
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, daemonProbeTimeout)
+	_, err = runOpts.daemonClientFor().Info(probeCtx)
+	cancel()
+	if err != nil {
+		// A tunnel that does not answer is the host's daemon, not this
+		// machine's: installing one here would not help.
+		if runOpts.host != "" {
+			return fmt.Errorf("launch: %s's daemon does not answer through its tunnel at %s: %v; marshal daemon status shows the tunnel", runOpts.host, socket, err)
+		}
+		return fmt.Errorf("launch: no daemon answers on %s: %v; `marshal daemon install` starts one", socket, err)
+	}
+	return runDaemon(ctx, stdout, &runOpts, daemonStep{agentID: agentID, agentName: agentName, root: root})
+}
+
 // firstSessionFor is the first session of the child serving root, or "" when
 // no child serves it.
 func firstSessionFor(info daemon.Info, root string) string {

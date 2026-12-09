@@ -66,6 +66,10 @@ type workingDraftConversion interface {
 // feature. Startup reconciliation finishes any conversion a previous bridge
 // left reserved; a failure is reported by the drafts' own state, so it is not
 // propagated (and nothing here logs a path or draft content).
+//
+// The backlog lives beside the drafts in this same state directory, so it is
+// opened and registered here too — in a store of its own, so neither journal can
+// make the other unavailable (backlog_http.go).
 func (s *Server) workingDraftSetup(api FactoryAPI) {
 	concrete, ok := api.(*factoryAPI)
 	if !ok || concrete.fleet == nil || concrete.fleet.ws == nil || concrete.fleet.stateDir == "" {
@@ -75,6 +79,7 @@ func (s *Server) workingDraftSetup(api FactoryAPI) {
 	store, err := OpenWorkingDraftStore(dir, nil)
 	if err != nil {
 		s.workingDraftRoutes(nil, nil, dir)
+		s.backlogSetup(concrete.fleet, nil)
 		return
 	}
 	// The settings source is the factory API itself, so the version a
@@ -89,6 +94,9 @@ func (s *Server) workingDraftSetup(api FactoryAPI) {
 		concrete.fleet.workingDrafts = store
 	}
 	s.workingDraftRoutes(store, conversion, dir)
+	// The backlog's routes go in beside the drafts', so a daemon serves both
+	// and a start reaches the draft store this setup just opened.
+	s.backlogSetup(concrete.fleet, store)
 }
 
 // workingDraftRoutes registers the working-draft routes. store and conversion

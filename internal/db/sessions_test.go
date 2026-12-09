@@ -931,6 +931,84 @@ func TestListSessionsPagination(t *testing.T) {
 	}
 }
 
+// TestListSessionsNamesTheExternalAgent: a session list says which sessions
+// run on an external agent — the binding's title, else its agent name — and
+// Marshal's own sessions name none.
+func TestListSessionsNamesTheExternalAgent(t *testing.T) {
+	d := newTestDB(t)
+	defer d.Close()
+
+	cwd := "/home/user/project"
+	pid, err := d.GetOrCreateProject(cwd, "project")
+	if err != nil {
+		t.Fatalf("get or create project: %v", err)
+	}
+	t0 := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	for _, id := range []string{"sess_titled", "sess_named", "sess_own"} {
+		if err := d.CreateSession(id, pid, "", t0); err != nil {
+			t.Fatalf("create %s: %v", id, err)
+		}
+	}
+	if err := d.SaveExternalAgentSession("sess_titled", ExternalAgentSession{Agent: "claude", Title: "Fix the parser"}); err != nil {
+		t.Fatalf("save titled binding: %v", err)
+	}
+	if err := d.SaveExternalAgentSession("sess_named", ExternalAgentSession{Agent: "codex"}); err != nil {
+		t.Fatalf("save named binding: %v", err)
+	}
+
+	got, _, err := d.ListSessions(context.Background(), cwd, "", 0)
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	byID := make(map[string]SessionEntry, len(got))
+	for _, e := range got {
+		byID[e.SessionID] = e
+	}
+	if label := byID["sess_titled"].ExternalAgent; label != "Fix the parser" {
+		t.Fatalf("external agent = %q, want the binding's title %q", label, "Fix the parser")
+	}
+	if label := byID["sess_named"].ExternalAgent; label != "codex" {
+		t.Fatalf("external agent = %q, want the binding's agent %q", label, "codex")
+	}
+	if label := byID["sess_own"].ExternalAgent; label != "" {
+		t.Fatalf("a Marshal session names external agent %q, want none", label)
+	}
+}
+
+// TestListSessionsToleratesAnUnreadableBinding: one row whose binding does not
+// decode leaves that row's agent empty rather than failing the list.
+func TestListSessionsToleratesAnUnreadableBinding(t *testing.T) {
+	d := newTestDB(t)
+	defer d.Close()
+
+	cwd := "/home/user/project"
+	pid, err := d.GetOrCreateProject(cwd, "project")
+	if err != nil {
+		t.Fatalf("get or create project: %v", err)
+	}
+	t0 := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	if err := d.CreateSession("sess_bad", pid, "", t0); err != nil {
+		t.Fatalf("create sess_bad: %v", err)
+	}
+	if _, err := d.sqlDB.Exec(
+		`INSERT INTO session_state (session_id, key, value) VALUES (?, 'external_agent', ?)`,
+		"sess_bad", "{not json",
+	); err != nil {
+		t.Fatalf("write unreadable binding: %v", err)
+	}
+
+	got, _, err := d.ListSessions(context.Background(), cwd, "", 0)
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("len = %d, want the one session (%+v)", len(got), got)
+	}
+	if got[0].ExternalAgent != "" {
+		t.Fatalf("unreadable binding named %q, want none", got[0].ExternalAgent)
+	}
+}
+
 // TestWorkReportRequiresExactSessionAndReportType pins the report lookup: only
 // the exact (session_id, id) pair whose message carries the subagent-report
 // content type is returned; a wrong session, wrong id or wrong type is an

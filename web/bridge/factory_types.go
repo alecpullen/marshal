@@ -61,6 +61,16 @@ type (
 	FactoryItem = contract.FactoryItem
 	// FactoryCommand is contract.FactoryCommand.
 	FactoryCommand = contract.FactoryCommand
+	// FactoryHostSettings is contract.FactoryHostSettings.
+	FactoryHostSettings = contract.FactoryHostSettings
+	// FactoryHostSettingsState is contract.FactoryHostSettingsState.
+	FactoryHostSettingsState = contract.FactoryHostSettingsState
+	// FactoryQueueStatus is contract.FactoryQueueStatus.
+	FactoryQueueStatus = contract.FactoryQueueStatus
+	// FactoryQueueEntry is contract.FactoryQueueEntry.
+	FactoryQueueEntry = contract.FactoryQueueEntry
+	// FactoryQueueCommand is contract.FactoryQueueCommand.
+	FactoryQueueCommand = contract.FactoryQueueCommand
 )
 
 // factorySubagentFreeze is the resolved pair an approval revision records. It
@@ -147,7 +157,11 @@ type FactoryObservation struct {
 	PR         *FactoryPR            `json:"pr"`
 	CI         *FactoryCI            `json:"ci"`
 	Error      string                `json:"error"`
-	ObservedAt time.Time             `json:"observedAt"`
+	// ErrorCause is the error Error was written from, kept so the scheduler
+	// can tell a forge outage or a rate limit from a rejected credential. It
+	// is bridge-internal and never serialized.
+	ErrorCause error     `json:"-"`
+	ObservedAt time.Time `json:"observedAt"`
 	// TargetHead is the head of the item's target branch as the remote has it
 	// now. It is read only while the delivery PR conflicts with that branch,
 	// because only a repair of that conflict has a use for it; otherwise it is

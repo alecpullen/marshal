@@ -47,6 +47,24 @@ type forgeAPIError struct {
 	statusCode int
 	message    string
 	retryAfter string // raw Retry-After header value, "" if absent
+	// rateRemaining and rateReset are the raw X-RateLimit-Remaining and
+	// X-RateLimit-Reset header values ("" when absent). GitHub's primary rate
+	// limit answers 403 or 429 with Remaining 0 and the Unix time the window
+	// resets, and no Retry-After.
+	rateRemaining string
+	rateReset     string
+}
+
+// forgeAPIErrorFrom builds the error for a failed response, keeping the
+// headers a rate-limit decision reads.
+func forgeAPIErrorFrom(resp *http.Response, message string) *forgeAPIError {
+	return &forgeAPIError{
+		statusCode:    resp.StatusCode,
+		message:       message,
+		retryAfter:    resp.Header.Get("Retry-After"),
+		rateRemaining: resp.Header.Get("X-RateLimit-Remaining"),
+		rateReset:     resp.Header.Get("X-RateLimit-Reset"),
+	}
 }
 
 func (e *forgeAPIError) Error() string {
@@ -94,11 +112,7 @@ func doJSON(ctx context.Context, client *http.Client, req *http.Request, out any
 		if json.Unmarshal(body, &apiErr) == nil && apiErr.Message != "" {
 			msg = apiErr.Message
 		}
-		return &forgeAPIError{
-			statusCode: resp.StatusCode,
-			message:    msg,
-			retryAfter: resp.Header.Get("Retry-After"),
-		}
+		return forgeAPIErrorFrom(resp, msg)
 	}
 	if out == nil {
 		return nil
@@ -515,7 +529,7 @@ func doTail(ctx context.Context, client *http.Client, req *http.Request, limit i
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return "", &forgeAPIError{statusCode: resp.StatusCode, retryAfter: resp.Header.Get("Retry-After")}
+		return "", forgeAPIErrorFrom(resp, "")
 	}
 	// Keep a rolling window rather than the whole log in memory.
 	buf := make([]byte, 0, limit)

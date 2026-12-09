@@ -209,6 +209,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `DiffView` | A unified diff | One row per line, in `mono`; a removed line is filled `diffRemoved` and an added one `diffAdded`; the gutter shows the line's number and, on a removed or added line, takes a comment. Unified only: there is no split view |
 | `GateList` | The gate's checks | One row per check: the state's icon in the state's colour, the check's name, its detail in mono at the right. The order is the gate's own |
 | `Rows` | A list of name, description, value, and optionally a day's `Spark` | Every settings-style list |
+| `RankedList` | A ranked list of work, with a drag handle and Move up/Move down on each row | The only list whose order a person sets. A row is its rank, its title and why it sits there in words; the list never re-sorts itself, and a move is reported to its caller as `from`/`to`. Dragging is never the only way: every row's arrows move it one place, so ranking works without a pointer. Not for a list whose order someone else owns — that is `Rows` |
 | `NavRow` | A row of the sidebar | An icon, a label, an optional count; a project's row has a disclosure chevron instead of an icon. Only threads carry a status, in a `ThreadRow` |
 | `PageBody` | Title, subtitle, actions, content | Every page that is not a thread |
 | `AskCard` | Something waiting on the user | The only way an ask is shown. Primary is the action the caller marks, at most one and first; a question's options are equals, so none of them is |
@@ -250,7 +251,7 @@ is open, and the page beside the sidebar draws the open section alone.
 
 Desktop (`width >= Layout.narrow`) uses the **Slim Icon Rail** (`Rail`,
 `Layout.rail` = 52px) as its primary chrome, except when **Settings** is open
-(Settings keeps its section-list `Sidebar` so its ten sections remain one
+(Settings keeps its section-list `Sidebar` so its eleven sections remain one
 click apart under a `Back` row). **Factory floor** (`/floor`, and `/`
 resolves to it) is the default home place. The rail holds **Factory floor**,
 **Needs you** (with its live ask count), **Pull requests** (with its ready
@@ -328,6 +329,23 @@ as a dependency graph — dependency layers left to right, straight edges in
 chain, because that is the work the plan describes. The run's third view, the
 timeline, is not a component of its own: it is `Segments`' bar per role over the
 run's own span, so its colours are the ones `Segments` already states.
+
+Added for external agents (plan 2): a thread's header names the agent it runs
+on, after the kind word and before the branch —
+`marshal  ›  Agent  ·  Claude Agent  ·  feat/x  ·  local`. Marshal's own adds
+no word there, so a thread on it reads as it always has. `ThreadRow` is
+unchanged: a row has no room for the agent, and its tooltip is the title.
+
+Added for external agents (plan 5): a planning thread's kind word is `Plan`,
+and its header carries `Hand to the factory` before Share — a `Btn` on the wide
+layout, and an item of the overflow menu below `Layout.narrow`. It is faint,
+with the reason as its tooltip, while a turn is in flight, while the agent
+waits on an answer, while it has written no plan, or when the host has no
+factory; no other thread draws one. Its sheet collects the plan, the
+specification and the files the person selects, freezes them, names every path
+the capture refused with its reason, and opens the review that already exists
+bound to what was frozen. Closing it loses nothing: the plan, the specification
+and the selection belong to the thread while the app is open.
 
 Added for the visual fixes: `Notice`. A warning the harness writes into a
 conversation — a snapshot not recorded, a rollback, a compaction — was drawn
@@ -452,6 +470,24 @@ the kit inside a screen, is not merged.
 
 Token values change only here and in `tokens.dart`, together.
 
+### `RankedList` (added for the factory queue)
+
+What it is: a list of work whose order a person sets — one row per item, with
+its rank, its title, one line of why it sits there in words, a drag handle to
+its left and Move up / Move down to its right.
+
+When to use it: a list an operator ranks themselves, so far only the Factory
+Floor's waiting queue. The order is the caller's: the list hands back the row
+that moved and the place it went, and never re-sorts itself.
+
+What it must not be used for:
+
+- A list whose order something else owns — a server's order, a forge's order —
+  which is `Rows` or `GateList`.
+- A general reorderable container. Dragging is never the only path: every row
+  carries Move up and Move down, and a row at an end has the arrow it cannot
+  take disabled.
+
 ### `Chart` (added for F7's Usage section)
 
 What it is: a row of vertical bars, each labelled directly underneath with its
@@ -476,6 +512,28 @@ never a fourth hue. A bar with no status is `fg` in both themes.
 Its numbers: every bar carries its own label and value as text, so the shape is
 never the only way to read the chart, and text scaled up wraps under the bar
 rather than being clipped.
+
+### A `PrCard`'s merge replacement (added for the factory queue)
+
+What it is: `PrActions.mergeFirst`, one labelled replacement for a `PrCard`'s
+Merge — the need whose merge lands first, named, and the control that opens
+that item.
+
+When to use it: a pull request whose recorded base is another item's branch,
+so merging it here would land the work under a branch that has not merged
+itself. The card then draws the replacement *instead of* Merge: "Merge *need*
+first", opening the need's thread.
+
+What it must not be used for:
+
+- A merge this build simply cannot perform yet, which is a disabled Merge with
+  `mergeNote` saying what supplies it (§7), or a merge that needs confirming,
+  which is `merge`.
+- Anything other than a merge. A second action beside Merge is another field on
+  `PrActions`, never a relabelled merge.
+
+Its one primary: Review stays the card's single primary. The replacement is a
+plain `Btn`, and Merge is not drawn beside it.
 
 ## 11. Enforcement
 

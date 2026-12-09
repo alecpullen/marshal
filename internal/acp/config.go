@@ -29,6 +29,10 @@ type ConfigManager struct {
 	home  string
 	load  func() (config.Config, error)
 	probe func(ctx context.Context, name string, pc config.ProviderConfig) ([]ModelEntry, error)
+	// agentDeps is what the external-agent methods reach for the machine: the
+	// key store, the lookup, the test and D5's allow-list. Each is injectable
+	// the way load is, so a test never opens a keychain or starts a program.
+	agentDeps
 	// wrote is told the user config's path after every save succeeds, so a
 	// project child hears about its own writes (decision 3). Nil when the host
 	// keeps no record.
@@ -51,6 +55,7 @@ func NewConfigManager(home string, load func() (config.Config, error), probe fun
 			return l.Merged, nil
 		}
 	}
+	m.agentDeps = newAgentDeps(home, m.load)
 	if m.probe == nil {
 		m.probe = func(ctx context.Context, name string, pc config.ProviderConfig) ([]ModelEntry, error) {
 			p, err := provider.NewFromConfig(name, pc, config.DataDir(home), 0)

@@ -1443,3 +1443,116 @@ func TestFactoryStopIncludesOwnedChildren(t *testing.T) {
 		}
 	})
 }
+
+// TestFactoryParkedWaitingSurvivesRestart pins decision 7 (spec §3.3): a park
+// left dispatched by a crash reconciles as it does today, and the step it was
+// waiting for survives the journal's replay, so the restarted bridge still
+// resumes the worker into it.
+func TestFactoryParkedWaitingSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := factoryReq()
+	req.RequestID = "create-parked-waiting"
+	req.Config.TargetBranch = "main"
+	created, err := s.Create(req, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := FactoryWorker{AgentID: "implementer", SessionID: "session", Role: "implementer", SpawnEffectID: "spawn", Parked: true}
+	item, err := s.Update(created.ID, "parked-waiting", created.Version, json.RawMessage(`{"parked":true}`), func(dst *FactoryItem) error {
+		a := FactoryApproval{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: time.Now()}
+		dst.Approvals = []FactoryApproval{a}
+		dst.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 5}}
+		dst.State = "needs_input"
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.BaseSHA = "base"
+		dst.Workers = []FactoryWorker{w}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: "implement-1", BaseSHA: "base"}}
+		dst.Effects = []FactoryEffect{
+			{ID: "spawn", Kind: "spawn", Status: "completed", WorkerRole: "implementer", Outcome: &FactoryOutcome{EffectID: "spawn", Confirmed: true, Worker: &w}},
+			{ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, Worker: &w,
+				Outcome: &FactoryOutcome{EffectID: "implement-1", Confirmed: true, Error: "factory: report refused"}},
+			// Dispatched and never completed: the crash happened while the
+			// worker was being parked.
+			{ID: "park-1", Kind: "park", Status: "dispatched", WorkerRole: "implementer", ApprovalRevision: 1, Worker: &w, ResumeTo: "publish", CreatedAt: time.Now()},
+		}
+		dst.Decision = &FactoryDecision{ID: "decision-1", Kind: "worker_failed", Reason: "factory: report refused", CreatedAt: time.Now()}
+		dst.History = []FactoryEvent{{Kind: "parked_waiting", EffectID: "park-1", Message: "publish"}}
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatalf("the journal did not replay the park's resumeTo: %v", err)
+	}
+	defer reopened.Close()
+	replayed, err := reopened.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := replayed.Effects[len(replayed.Effects)-1]
+	if last.Kind != "park" || last.Status != "dispatched" || last.ResumeTo != "publish" {
+		t.Fatalf("the replayed park = %s/%s resumeTo %q, want the dispatched park that resumes into publish", last.Kind, last.Status, last.ResumeTo)
+	}
+	waiting := false
+	for _, ev := range replayed.History {
+		if ev.Kind == "parked_waiting" && ev.EffectID == last.ID {
+			waiting = true
+		}
+	}
+	if !waiting {
+		t.Fatalf("the parked_waiting event did not replay: %+v", replayed.History)
+	}
+	// The restart reconciles the dispatched park as it does today: an
+	// observation that reports the worker parked completes it.
+	fx := &recoveryEffects{observation: FactoryObservation{RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, Workers: replayed.Workers}}
+	c := NewFactoryController(reopened, fx, time.Now)
+	if err := c.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := reopened.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last = recovered.Effects[len(recovered.Effects)-1]
+	if last.Kind != "park" || last.Status != "completed" || last.ResumeTo != "publish" {
+		t.Fatalf("the reconciled park = %s/%s resumeTo %q, want it completed with its resumeTo intact", last.Kind, last.Status, last.ResumeTo)
+	}
+	if recovered.Decision == nil || recovered.Decision.Kind != "worker_failed" {
+		t.Fatalf("recovery closed the person's decision: %+v", recovered.Decision)
+	}
+	if _, err := c.Command(context.Background(), item.ID, FactoryCommand{
+		RequestID: "retry-after-restart", ExpectedVersion: recovered.Version, Kind: "retry",
+		DecisionID: "decision-1", Reason: "publish what is there", AdditionalRounds: 1,
+	}); err != nil {
+		t.Fatalf("retry after the restart: %v", err)
+	}
+	// The restarted bridge resumes the worker into the publish the wait
+	// recorded, never into another implement.
+	f := &waitingParkEffects{store: reopened, observation: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}}
+	next := NewFactoryController(reopened, f, time.Now)
+	next.admitAfterRecovery()
+	for pass := 0; pass < 2; pass++ {
+		if err := next.tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := f.kinds(), []string{"resume", "publish"}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("the restarted item ran %v, want %v", got, want)
+	}
+	tail, err := reopened.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := tail.Effects[len(tail.Effects)-1]; last.Kind != "publish" {
+		t.Fatalf("the restarted item resumed into %s, want the publish the park recorded", last.Kind)
+	}
+}

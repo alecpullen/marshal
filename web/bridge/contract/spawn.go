@@ -19,6 +19,9 @@ type SpawnRequest struct {
 	// absent value stays distinguishable from an explicit false.
 	Auto   *bool  `json:"auto,omitempty"`
 	Prompt string `json:"prompt,omitempty"`
+	// Plan starts a planning thread: the agent plans Prompt and changes
+	// nothing until the person says so. It needs a prompt.
+	Plan bool `json:"plan,omitempty"`
 	// Isolated is the default isolation; nil leaves the caller's default.
 	Isolated *bool           `json:"isolated,omitempty"`
 	Branch   string          `json:"branch,omitempty"`
@@ -26,7 +29,32 @@ type SpawnRequest struct {
 	Routing  json.RawMessage `json:"routing,omitempty"`
 	// Workspace is the workspace reference the agent runs in.
 	Workspace string `json:"workspace,omitempty"`
+	// Agent names the external agent this start runs on; "" takes the
+	// project's default, and MarshalAgent is Marshal's own whatever that
+	// default is.
+	Agent string `json:"agent,omitempty"`
 }
+
+// MarshalAgent names Marshal's own agent in an agent field: the value that
+// overrides a project's default rather than taking it.
+const MarshalAgent = "marshal"
+
+// The codes a refused spawn carries beside its error, so a client branches on
+// one rather than parsing a sentence (contract/spawn.go).
+const (
+	// SpawnAgentUnsupported is a daemon whose marshal cannot run an external
+	// agent yet.
+	SpawnAgentUnsupported = "agent_unsupported"
+	// SpawnAgentUnknown is an agent that is not configured, or one with a
+	// problem that would refuse its turn anyway.
+	SpawnAgentUnknown = "agent_unknown"
+	// SpawnAgentNotAllowed is a project that has not permitted external
+	// agents.
+	SpawnAgentNotAllowed = "agent_not_allowed"
+	// SpawnAgentWorkspace is an agent that would have to run in a container,
+	// which an external agent cannot.
+	SpawnAgentWorkspace = "agent_workspace"
+)
 
 // SpawnResult is a POST /api/agents answer.
 type SpawnResult struct {

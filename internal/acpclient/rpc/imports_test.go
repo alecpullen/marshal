@@ -65,9 +65,14 @@ func allowedOnTheWireSide(path string) bool {
 }
 
 // TestOnlyTheEmbeddingDials walks the module's non-test Go files: only
-// internal/launch and internal/acp/acptest import this package, nothing
-// imports internal/acp/acptest, and nothing imports the in-process transport
-// P3 deletes (V7).
+// internal/launch, internal/acp/acptest and the external-agent engine import
+// this package, nothing imports internal/acp/acptest, and nothing imports the
+// in-process transport P3 deletes (V7).
+//
+// internal/extagent is on the agent side of the seam and speaks ACP to a
+// program it runs as a child (docs/external-agents, D1); it is not a client
+// dialing Marshal's own agent. internal/extagent/extagenttest is its scripted
+// peer, the counterpart of acptest.
 func TestOnlyTheEmbeddingDials(t *testing.T) {
 	_, thisFile, _, ok := runtime.Caller(0)
 	if !ok {
@@ -82,7 +87,12 @@ func TestOnlyTheEmbeddingDials(t *testing.T) {
 		testAgent = "marshal/internal/acp/acptest"
 		deleted   = "marshal/internal/acpclient/inproc"
 	)
-	allowed := map[string]bool{"internal/launch": true, "internal/acp/acptest": true}
+	allowed := map[string]bool{
+		"internal/launch":                true,
+		"internal/acp/acptest":           true,
+		"internal/extagent":              true,
+		"internal/extagent/extagenttest": true,
+	}
 
 	importers := map[string]map[string]bool{}
 	add := func(pkg, dir string) {
@@ -139,7 +149,7 @@ func TestOnlyTheEmbeddingDials(t *testing.T) {
 
 	for dir := range importers[dialed] {
 		if !allowed[dir] {
-			t.Errorf("%s imports %s; only internal/launch and internal/acp/acptest may dial (P3 V7)", dir, dialed)
+			t.Errorf("%s imports %s; only internal/launch, internal/acp/acptest and internal/extagent may dial (P3 V7)", dir, dialed)
 		}
 	}
 	for dir := range allowed {

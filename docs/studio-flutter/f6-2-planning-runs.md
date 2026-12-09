@@ -7,6 +7,20 @@ Design: [f6-factory.md](f6-factory.md) decisions 8–12.
 This records what the plan produced, the decisions it left open that were
 settled here, the deviations from its letter, and what is not done.
 
+**Superseded in part, 2026-12-01:**
+[external agents plan 5](../external-agents/plans/2026-12-01-ea-5-plan-first-plan.md)
+replaces decisions 8 and 9 of [f6-factory.md](f6-factory.md) as this record
+implements them, and its history stays as written. "Plan first" now starts an
+ordinary agent in Ask rather than the planner, and the planner, its journal and
+its model are removed. So the plan a review is bound to comes from the thread the
+person was having: the plan is that thread's last answer, frozen with the
+specification and any files the person selected
+(`POST /api/agents/{id}/plan/snapshots`), and the review opens from the thread's
+header. `test/ui/factory/f6_2_e2e_test.dart` was rewritten to reach the review
+from that header, with no call to the model — the end-to-end below describes the
+planner's half as it was, and the review sheet, the fixture bridge and the work
+item it opens are unchanged.
+
 ## What exists
 
 - **The contract.** `web/bridge/contract/projectsettings.go` declares a

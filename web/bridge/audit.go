@@ -42,6 +42,20 @@ const (
 	AuditCARotated       = "ca_rotated"
 	AuditNetworkDecision = "network_decision"
 
+	// The external agents a project's own starts may run on. An agent's
+	// change carries no detail — a command line can hold anything — and a
+	// secret's carries the agent and the variable's name, never the value.
+	AuditExternalAgentsChanged      = "external_agents_changed"
+	AuditExternalAgentsAllowed      = "external_agents_allowed"
+	AuditExternalAgentsRevoked      = "external_agents_revoked"
+	AuditExternalAgentSecretSet     = "external_agent_secret_set"
+	AuditExternalAgentSecretDeleted = "external_agent_secret_deleted"
+	// An install from the ACP registry records the entry, its version and the
+	// first twelve characters of the checksum that was confirmed — enough to
+	// tell two releases apart, and no more.
+	AuditExternalAgentInstalled  = "external_agent_installed"
+	AuditExternalAgentRolledBack = "external_agent_rolled_back"
+
 	AuditWorkspaceCreated   = "workspace_created"
 	AuditWorkspacePublished = "workspace_published"
 	AuditWorkspaceDeleted   = "workspace_deleted"

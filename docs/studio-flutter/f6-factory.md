@@ -120,9 +120,29 @@ and one pull-request chain, the screen shows that.
    the planner may decide alone, and what approving authorises. Inherited
    values are marked as inherited; an override is marked as an override.
    Approving creates the item and the thread becomes a work item.
+
+   **Replaced, 2026-12-01**, by
+   [external agents plan 5](../external-agents/plans/2026-12-01-ea-5-plan-first-plan.md):
+   "Plan first" starts an ordinary agent in Ask, on the project's agent or the one
+   chosen, in its own worktree when the project can have one. There is no evolving
+   plan in the inspector — the plan is the agent's last answer, read in the thread
+   and edited in the sheet. "Hand to the factory" freezes the plan, an optional
+   specification and the files the person selected (`POST
+   /api/agents/{id}/plan/snapshots`), names any path it refused, and then opens the
+   review below bound to what was frozen; approving creates the item and the
+   planning thread stays as it was, able to be handed off again. Documents need no
+   worktree; files come from the worktree's recorded starting commit, and a files
+   handoff is refused at once with `plan_base_moved` when the target branch has
+   moved.
 9. **Work item from the dialog.** Choosing "Work item" in the new-work
    dialog opens the same handoff review directly, with the prompt as the
    plan's starting text.
+
+   **What replaced it, 2026-12-01:** the review it opens is now the one a planning
+   thread hands off to, so the composer's dialog and the thread's header reach the
+   same sheet. The difference is what is behind it: a thread's review is bound to a
+   frozen capture, and the dialog's is not — the text typed there is the plan, and
+   nothing has frozen it. Which is also why the dialog offers no files.
 10. **Drafts.** Unfinished handoffs autosave as working drafts. A draft
     changed elsewhere since it was opened shows both versions and asks
     which to keep; it never overwrites silently.

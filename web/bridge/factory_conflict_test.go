@@ -222,11 +222,11 @@ func TestFactoryConflictRepairRespectsTheRoundAllowance(t *testing.T) {
 }
 
 // TestFactoryConflictRepairReachesReady walks the loop through a conflict
-// repair to a ready PR. GitHub reports a pull request's base.sha as it was when
-// the PR was created and never moves it, so it keeps saying "base" after the
-// repair round was based on "target": the checks that tie a PR to its round
-// must hold against that, and the reviewer must still be given the target as
-// the base it reviews from.
+// repair to a ready PR. The observations here read the PR back as the journal
+// recorded it, so the checks that tie a PR to its round must hold against the
+// base the publish recorded (the merged target), and the reviewer must be given
+// the target as the base it reviews from. The forge's own report of the base
+// after the push is covered by factory_conflict_repair_base_test.go.
 func TestFactoryConflictRepairReachesReady(t *testing.T) {
 	i, published := parkedDeliveryItem(60)
 	now := published.Add(time.Hour)
@@ -254,7 +254,7 @@ func TestFactoryConflictRepairReachesReady(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The PR as GitHub reports it: base.sha frozen, head wherever the factory last pushed.
+	// The PR as the journal last recorded it.
 	observe := func(mergeable string) FactoryObservation {
 		pr := i.PRs[len(i.PRs)-1]
 		pr.Mergeable = mergeable
@@ -287,8 +287,8 @@ func TestFactoryConflictRepairReachesReady(t *testing.T) {
 	e = step("park", observe("clean"))
 	finish(e, nil)
 	e = step("set_ready", observe("clean"))
-	if e.ExpectedBase != "base" || e.ExpectedHead != "merged-head" {
-		t.Fatalf("set_ready expects PR %s..%s, want the PR's own base and the merged head", e.ExpectedBase, e.ExpectedHead)
+	if e.ExpectedBase != "target" || e.ExpectedHead != "merged-head" {
+		t.Fatalf("set_ready expects PR %s..%s, want the merged target and the merged head", e.ExpectedBase, e.ExpectedHead)
 	}
 	finish(e, func(o *FactoryOutcome) {
 		pr := i.PRs[len(i.PRs)-1]

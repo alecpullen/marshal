@@ -222,6 +222,17 @@ func (f *Fleet) validateProjectSettings(root string, ps ProjectSettings) (Projec
 	if ps.ShipTarget != "" && !validShipTargets[ps.ShipTarget] {
 		return ProjectSettings{}, Repo{}, fmt.Errorf("%w: shipTarget must be merge, push or patch", errInvalidProjectSettings)
 	}
+	// The agent a person's own start uses: none, Marshal's own (which is
+	// stored as none, so the default can never mean two things), or a name of
+	// the shape the engine holds. It does not have to be configured: a default
+	// may outlive the entry it names, and the composer reports that rather
+	// than losing the write that named it.
+	if ps.Agent == contract.MarshalAgent {
+		ps.Agent = ""
+	}
+	if ps.Agent != "" && !externalAgentNamePattern.MatchString(ps.Agent) {
+		return ProjectSettings{}, Repo{}, fmt.Errorf("%w: agent must be marshal or a name of 1-32 lower-case letters, digits and dashes", errInvalidProjectSettings)
+	}
 	if len(ps.Routing) > 0 && string(ps.Routing) != "null" {
 		var obj map[string]json.RawMessage
 		if json.Unmarshal(ps.Routing, &obj) != nil {
@@ -326,15 +337,22 @@ func (f *Fleet) ProjectHealth(ctx context.Context, root string) (ProjectHealth, 
 		return ProjectHealth{}, err
 	}
 	ps := f.ws.ProjectSettingsFor(root)
-	h := ProjectHealth{GateRunnable: "unknown", MirrorFresh: []MirrorHealth{}, OrphanWorktrees: []string{}, Trust: projectTrust(root)}
+	h := ProjectHealth{GateRunnable: "unknown", MirrorFresh: []MirrorHealth{}, OrphanWorktrees: []string{}}
 
 	for _, st := range f.ProjectStatus() {
-		if st.Root == root {
-			h.Trust = string(st.Trust)
-			if st.OrphanWorktrees != nil {
-				h.OrphanWorktrees = st.OrphanWorktrees
-			}
+		if st.Root == root && st.OrphanWorktrees != nil {
+			h.OrphanWorktrees = st.OrphanWorktrees
 		}
+	}
+
+	// The trust the runtime will act on, asked of the engine (plan 6 task 1):
+	// the project list's badge can lag a config change, and health must not.
+	// An engine that cannot answer reports "unavailable" rather than claiming
+	// the project is untrusted.
+	if status, err := f.projectTrustStatus(ctx, root); err != nil {
+		h.Trust = TrustUnavailable
+	} else {
+		h.Trust = projectTrustState(status)
 	}
 
 	if h.Trust == "trusted" {

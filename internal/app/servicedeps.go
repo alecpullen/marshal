@@ -79,6 +79,9 @@ func (rt *Runtime) ServiceDeps(ctx context.Context) service.Deps {
 		TrustRefresh: trustRefreshFor(rt.HomeDir),
 		HomeDir:      rt.HomeDir,
 		Tools:        rt.ToolNames,
+		// Status names the agent as a person sees it: its label, not the
+		// [external_agents.<name>] key.
+		ExternalAgent: rt.externalAgentTitle,
 		// The skill index LoadSkill checks against: the runtime's own,
 		// read under its lock as the legacy-session closure reads State,
 		// so a swap keeps the same Deps working.
@@ -105,6 +108,17 @@ func (rt *Runtime) ServiceDeps(ctx context.Context) service.Deps {
 	if rt.clientTrust && rt.TrustPromptPending {
 		deps.TrustPrompt = rt.WorkingDir
 		deps.ApplyTrust = rt.applyClientTrust
+	}
+	// The trust seam's project pair (plan 6 task 1): the engine's effective
+	// decision for this session's own project, and the owner action that
+	// records a permanent trust bound to the revision an operator reviewed.
+	// Both are session-scoped and carry no path, so a caller can reach only
+	// the project its own session is attached to. A session whose client is
+	// not the marshal client that answers trust keeps neither: trust/accept
+	// writes the host's trust store, and that is the owner's decision.
+	if rt.clientTrust {
+		deps.ProjectTrust = rt.projectTrustStatus
+		deps.AcceptProjectTrust = rt.acceptProjectTrust
 	}
 	if providerReady {
 		deps.Work = rt

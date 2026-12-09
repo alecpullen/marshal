@@ -5,7 +5,7 @@ import 'package:marshal_app/src/model/drafts_model.dart';
 import 'package:marshal_app/src/model/expected_checks.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
-import 'package:marshal_app/src/model/planning_model.dart';
+import 'package:marshal_app/src/model/plan_snapshot.dart';
 
 /// The factory item a route answers with, built from the draft it was handed.
 FactoryItem _item(String id, FactoryCreate draft) => FactoryItem.fromJson({
@@ -39,7 +39,7 @@ FactoryItem _item(String id, FactoryCreate draft) => FactoryItem.fromJson({
 });
 
 /// The capture a planning thread froze, as its reply carries it.
-const _snapshot = PlannerSnapshot(
+const _snapshot = PlanSnapshot(
   id: 'snap-1',
   sha256: 'a1b2c3d4e5f6',
   baseCommit: 'c0ffee1',
@@ -98,10 +98,10 @@ HandoffModel _handoff({
   Future<FactoryItem> Function(FactoryCreate draft)? create,
   DraftsModel? drafts,
   WorkingDraftContent? restoring,
-  PlannerSnapshot? snapshot,
-  String? plannerID,
+  PlanSnapshot? snapshot,
+  String? agentID,
   Future<FactoryItem> Function(
-    String plannerID,
+    String agentID,
     String snapshotID,
     FactoryCreate request,
   )?
@@ -118,7 +118,7 @@ HandoffModel _handoff({
     drafts: drafts,
     restoring: restoring,
     reviewedSnapshot: snapshot,
-    plannerID: plannerID,
+    agentID: agentID,
     handoffSnapshot: handoffSnapshot,
     create: (draft) async {
       drafts_.add(draft);
@@ -939,9 +939,9 @@ void main() {
       plan: '## Task 1\nThe editable copy.\n',
       spec: 'The editable specification.',
       snapshot: _snapshot,
-      plannerID: 'planner-7',
-      handoffSnapshot: (plannerID, snapshotID, request) async {
-        handed.add((plannerID, snapshotID, request));
+      agentID: 'planner-7',
+      handoffSnapshot: (agentID, snapshotID, request) async {
+        handed.add((agentID, snapshotID, request));
         return _item('item-frozen', request);
       },
     );
@@ -981,7 +981,7 @@ void main() {
     final model = _handoff(
       created: created,
       defaults: _approvable(),
-      handoffSnapshot: (plannerID, snapshotID, request) async {
+      handoffSnapshot: (agentID, snapshotID, request) async {
         handed.add(request);
         return _item('item-frozen', request);
       },
@@ -1422,7 +1422,7 @@ void main() {
         drafts: drafts,
         defaults: _approvable(),
         snapshot: _snapshot,
-        plannerID: 'planner-1',
+        agentID: 'planner-1',
         handoffSnapshot: (planner, snapshot, request) async {
           handoffs.add((planner, snapshot, request));
           return _item('item-9', request);

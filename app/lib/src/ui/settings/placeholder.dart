@@ -14,6 +14,9 @@ String plannedSettingsNote(SettingsSectionKind kind) => switch (kind) {
   SettingsSectionKind.models =>
     'Role to model, presets, budgets and what happens at the cap arrive with '
         'the next step of this phase',
+  SettingsSectionKind.agents =>
+    'Other coding agents Marshal can run, the ones this machine was found to '
+        'have, and the projects allowed to start one',
   SettingsSectionKind.secrets =>
     'Secret references and where each is used arrive with the next step of '
         'this phase',
@@ -31,6 +34,8 @@ String plannedSettingsNote(SettingsSectionKind kind) => switch (kind) {
         'a later step of this phase',
   SettingsSectionKind.general =>
     'Appearance, transcript density, the keyboard map and the local daemon',
+  SettingsSectionKind.factory =>
+    'How many work items this host runs at once, and how the rest queue',
 };
 
 /// One Settings section this step does not build: the §7 planned state, in

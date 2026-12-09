@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/model/tui_command.dart';
 import 'package:marshal_app/src/ui/floor/transcript_modal.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -12,7 +13,11 @@ void main() {
     Status status = Status.running,
     String title = 'Implementer · Factory floor DAG',
     String subtitle = 'studio-box · Running step 3',
-    String tuiCommand = 'marshal attach ag-impl --host studio-box',
+    TuiAttach attach = const TuiAttach(
+      command: 'marshal attach ag-impl --host studio-box',
+      scope: TuiAttachScope.matchingProfile,
+      host: 'studio-box',
+    ),
     VoidCallback? onCopyTui,
     VoidCallback? onOpenFullPage,
     VoidCallback? onClose,
@@ -29,7 +34,7 @@ void main() {
               title: title,
               subtitle: subtitle,
               status: status,
-              tuiCommand: tuiCommand,
+              attach: attach,
               onCopyTui: onCopyTui ?? () {},
               transcript: ListView.builder(
                 itemCount: 20,

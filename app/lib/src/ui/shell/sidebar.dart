@@ -11,8 +11,8 @@ import 'host_switcher.dart';
 /// The Studio's navigation (design-system.md §2's layout and the mock's
 /// sidebar): the host switcher, the search field, the four fixed places
 /// above the tree, the projects with their threads, and the three at its
-/// foot. In Settings the tree and those rows are replaced by the ten sections
-/// under a Back row (F7 decision 7).
+/// foot. In Settings the tree and those rows are replaced by the eleven
+/// sections under a Back row (F7 decision 7).
 ///
 /// It draws the model it is given and never fetches (F2 decision 3): the same
 /// [NavModel] makes the same sidebar in a test as on screen.
@@ -429,6 +429,9 @@ class _SidebarState extends State<Sidebar> {
     PlaceKind.automations => Glyphs.bolt,
     PlaceKind.library => Glyphs.book,
     PlaceKind.settings => Glyphs.gear,
+    // A plan run is reached by a link rather than by a fixed row, so this mark
+    // is what such a row would carry if one were drawn (plan 3.1).
+    PlaceKind.run => Glyphs.gauge,
     PlaceKind.project => Glyphs.folder,
     PlaceKind.thread => Glyphs.chat_bubble,
   };

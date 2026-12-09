@@ -85,16 +85,21 @@ func writeRepoTemplate(t *testing.T, root, name string, src []byte) {
 
 func TestResolveWorkspaceRepoTemplateNeedsTrust(t *testing.T) {
 	f, _, _ := wsFleet(t)
-	home := fakeHome(t)
+	fakeHome(t)
 	root := projectWithConfig(t)
+	if err := f.ws.AddProject(root); err != nil {
+		t.Fatal(err)
+	}
 	overlay := sampleDoc("mine")
 	writeRepoTemplate(t, root, "mine", wsSrc(t, overlay))
+	trusted := false
+	scriptedTrust(f, func(string) bool { return trusted })
 
 	ref := WSRef{Source: "repo", Name: "mine"}
 	if _, err := f.ResolveWorkspace(ctlContext(t), ref, root); !errors.Is(err, ErrUntrustedRepoTemplate) {
 		t.Fatalf("untrusted = %v", err)
 	}
-	writeTrustStore(t, home, `{"`+root+`":{"trusted":true}}`)
+	trusted = true
 	got, err := f.ResolveWorkspace(ctlContext(t), ref, root)
 	if err != nil || got.Source != "repo" || got.Doc.Workspace.Base != "debian:bookworm-slim" {
 		t.Fatalf("trusted = %+v, %v", got, err)
@@ -106,9 +111,12 @@ func TestResolveWorkspaceRepoTemplateNeedsTrust(t *testing.T) {
 
 func TestResolveWorkspaceRepoExtendsStudio(t *testing.T) {
 	f, _, _ := wsFleet(t)
-	home := fakeHome(t)
+	fakeHome(t)
 	root := projectWithConfig(t)
-	writeTrustStore(t, home, `{"`+root+`":{"trusted":true}}`)
+	if err := f.ws.AddProject(root); err != nil {
+		t.Fatal(err)
+	}
+	scriptedTrust(f, func(string) bool { return true })
 	publishDoc(t, f, "svc", sampleDoc("svc"))
 	overlay := WSDoc{
 		Workspace: WSWorkspace{Name: "mine", Extends: "svc"},

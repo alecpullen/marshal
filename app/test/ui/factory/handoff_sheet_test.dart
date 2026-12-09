@@ -999,6 +999,40 @@ void main() {
       );
     });
 
+    testWidgets('an unknown outcome leaves the fields read only', (
+      tester,
+    ) async {
+      final store = _DraftStore(held: true, outcome: DraftConversion.uncertain);
+      final popped = <String?>[];
+      final model = _handoff(
+        defaults: const ProjectDefaults(
+          repoID: 'repo-1',
+          expectedChecks: _checks,
+        ),
+        drafts: store.adopted(),
+      );
+      addTearDown(model.dispose);
+      await _pumpWithRoute(tester, model, popped);
+
+      await tester.tap(_action);
+      await tester.pumpAndSettle();
+
+      // The draft is converting, so it takes no write. A field that still
+      // accepted text would hold an edit nothing can store — and a conversion
+      // would then freeze the version from before it — so the controls are
+      // locked, and the line above them names the state that locked them.
+      final branch = tester.widget<Field>(
+        find
+            .descendant(
+              of: _row(HandoffField.branch),
+              matching: find.byType(Field),
+            )
+            .first,
+      );
+      expect(branch.enabled, isFalse);
+      expect(find.text('Converting, read only'), findsOneWidget);
+    });
+
     testWidgets('taking theirs replaces the form with the bridge version', (
       tester,
     ) async {

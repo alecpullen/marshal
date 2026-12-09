@@ -210,6 +210,16 @@ class _HandoffFormState extends State<HandoffForm> {
     return '$value';
   }
 
+  /// Whether the store refuses writes, so the fields must not take them.
+  ///
+  /// A draft the bridge holds as `converting` or `converted`, or one deleted
+  /// elsewhere, takes no write: text typed into it could never be stored, and
+  /// converting would freeze the version from before it. Leaving the controls
+  /// live would let the form hold edits nothing can save — so they are locked,
+  /// and [DraftPersistenceLine] above says which state and why.
+  bool get _locked =>
+      widget.model.keepsDraft && widget.model.drafts?.editable == false;
+
   @override
   void initState() {
     super.initState();
@@ -601,7 +611,7 @@ class _HandoffFormState extends State<HandoffForm> {
           controller: _controllers[HandoffField.checks],
           hint: 'One per line, e.g. check_run:build:42',
           mono: true,
-          enabled: !acknowledged,
+          enabled: !acknowledged && !_locked,
           error: model.checksError,
           onChanged: model.setChecksText,
         ),
@@ -612,7 +622,9 @@ class _HandoffFormState extends State<HandoffForm> {
             acknowledged
                 ? 'Withdraw the acknowledgement'
                 : 'Acknowledge no check is required',
-            onTap: () => model.setNoRequiredCIAcknowledged(!acknowledged),
+            onTap: _locked
+                ? null
+                : () => model.setNoRequiredCIAcknowledged(!acknowledged),
           ),
         ),
         if (acknowledged) ...[
@@ -658,7 +670,7 @@ class _HandoffFormState extends State<HandoffForm> {
                     Btn(
                       'Reset',
                       icon: Glyphs.arrow_counterclockwise,
-                      onTap: () => widget.model.reset(field),
+                      onTap: _locked ? null : () => widget.model.reset(field),
                     ),
                   ],
                 ],
@@ -680,6 +692,7 @@ class _HandoffFormState extends State<HandoffForm> {
     label: null,
     controller: _controllers[field],
     hint: hint,
+    enabled: !_locked,
     onChanged: (text) => widget.model.set(field, _valueOf(field, text)),
   );
 
@@ -697,7 +710,7 @@ class _HandoffFormState extends State<HandoffForm> {
       anchor: (context, toggle) => Btn(
         widget.model.words(field),
         icon: Glyphs.chevron_down,
-        onTap: toggle,
+        onTap: _locked ? null : toggle,
       ),
     );
   }

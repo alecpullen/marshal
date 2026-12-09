@@ -786,7 +786,10 @@ class HandoffModel extends ChangeNotifier {
     // drop every line the parser refused, which is exactly what the sheet
     // shows the person as typed.
     ?checksError,
-    ?settingsConflict,
+    // A conversion the bridge already reserved is not refused for moved
+    // settings: the settlement question is about that reservation, and the
+    // bridge's resume does not read the version.
+    if (!_replayingConversion) ?settingsConflict,
     if (choices.failure != null)
       "The host's repositories and models could not be read: "
           '${choices.failure}',
@@ -944,7 +947,12 @@ class HandoffModel extends ChangeNotifier {
       notifyListeners();
       return null;
     }
-    if (!await checkSettings()) {
+    // Asking the bridge again about a conversion it already reserved does not
+    // re-read the settings: that reservation is bound to the version this
+    // review read, and the bridge's resume ignores it. Reading it here would
+    // turn the one control offered for an unknown outcome into a complaint
+    // about settings the conversion no longer depends on.
+    if (!_replayingConversion && !await checkSettings()) {
       _failure = settingsConflict;
       notifyListeners();
       return null;
@@ -988,7 +996,12 @@ class HandoffModel extends ChangeNotifier {
     // window has passed: an approval before the first edit's window closes —
     // or an untouched review — still names this handoff, and `convert` creates
     // the draft when nothing has been saved yet.
-    _autosave();
+    //
+    // Only a draft that takes a write is queued again. A `converting` one has
+    // already stored what it is being converted from, and queueing here would
+    // leave the review holding text nothing can store — which `convert`
+    // declines to freeze, turning "check again" into a refusal to replay.
+    if (store.editable) _autosave();
     // The version the review displayed is the one the conversion is bound to,
     // so a project whose settings moved is refused rather than converted
     // against values nobody read.
@@ -1025,6 +1038,17 @@ class HandoffModel extends ChangeNotifier {
 
   /// Where the last conversion of a kept draft stands.
   DraftConversion get conversionOutcome => _conversionOutcome;
+
+  /// Whether approving asks the bridge again about a conversion that already
+  /// reserved its draft.
+  ///
+  /// A draft the bridge holds as `converting` has been reserved against the
+  /// settings this review read, and settling that reservation is not a
+  /// decision about settings: the bridge's resume does not read the version.
+  /// So the one control offered for an unknown outcome is not refused for
+  /// settings that moved after it.
+  bool get _replayingConversion =>
+      keepsDraft && _conversionOutcome == DraftConversion.uncertain;
 
   /// An id or a digest, short enough to read on one line.
   static String _short(String value) =>

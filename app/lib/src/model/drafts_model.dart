@@ -287,8 +287,12 @@ class DraftsModel extends ChangeNotifier {
     DraftConversion.none || DraftConversion.converted => null,
     DraftConversion.refused => _failure,
     DraftConversion.uncertain =>
-      'The bridge has not said whether this became a work item. Check again '
-          'before changing it.',
+      _unsaved
+          ? 'The bridge has not said whether this became a work item, and the '
+                'text typed since cannot be saved while it does: a converting '
+                'draft takes no write, so that text is not part of the item.'
+          : 'The bridge has not said whether this became a work item. Check '
+                'again before changing it.',
   };
 
   /// Whether a save is in flight.
@@ -474,6 +478,20 @@ class DraftsModel extends ChangeNotifier {
     // that is already an item: none of them is a handoff this approval can
     // freeze, so nothing is sent rather than a request the bridge would refuse.
     if (_conflict != DraftConflict.none || _writeFailed || !convertible) {
+      return null;
+    }
+    // Text this draft takes no write for — typed while it was converting, or
+    // over a converted one — is not on the bridge, so converting now would
+    // freeze the version from before it and drop it when the sheet closes.
+    // Nothing is sent, and the words say why: a form that cannot store an edit
+    // must not silently discard it. The sheet's fields are locked whenever the
+    // store refuses writes, so this is the store's own safeguard, not a path
+    // a person reaches by approving.
+    if (_unsaved) {
+      _failure =
+          'The text on screen has not reached the bridge, so it would not be '
+          'part of the item. Nothing was sent.';
+      notifyListeners();
       return null;
     }
     final request = WorkingDraftConvertRequest(

@@ -604,6 +604,34 @@ void main() {
       expect(model.persistenceLabel, 'Converting, read only');
     });
 
+    test(
+      'an edit after an uncertain outcome is not dropped by check again',
+      () async {
+        final routes = _Routes()
+          ..convertFailure = BridgeFailure(409, 'uncertain')
+          ..convertState = 'converting';
+        final model = routes.model(autosave: const Duration(seconds: 30));
+        addTearDown(model.dispose);
+        model.adopt(_draft('d-1', version: 3));
+
+        expect(await model.convert(settingsVersion: '"s"'), isNull);
+        expect(model.conversion, DraftConversion.uncertain);
+
+        // While the outcome is unknown the draft is converting, and a
+        // converting draft takes no write: text queued now is on screen only.
+        model.scheduleSave(_content('Typed after the unknown outcome'));
+
+        expect(await model.convert(settingsVersion: '"s"'), isNull);
+
+        // Converting anyway would freeze the version from before that text and
+        // lose it when the sheet closes, so nothing is sent and the words say
+        // the text is not part of the item.
+        expect(routes.conversions, hasLength(1), reason: 'no second request');
+        expect(model.conversion, DraftConversion.uncertain);
+        expect(model.conversionWords, contains('cannot be saved'));
+      },
+    );
+
     test('a retry of the same version sends the same request id', () async {
       final routes = _Routes()
         ..convertFailure = BridgeFailure(503, 'unavailable')

@@ -101,6 +101,7 @@ HandoffModel _handoff({
   WorkingDraftContent? restoring,
   PlanSnapshot? snapshot,
   String? agentID,
+  Future<String> Function(String projectRoot)? readSettingsVersion,
   Future<FactoryItem> Function(
     String agentID,
     String snapshotID,
@@ -121,6 +122,7 @@ HandoffModel _handoff({
     reviewedSnapshot: snapshot,
     agentID: agentID,
     handoffSnapshot: handoffSnapshot,
+    readSettingsVersion: readSettingsVersion,
     create: (draft) async {
       drafts_.add(draft);
       return create == null ? _item('item-9', draft) : create(draft);
@@ -1735,6 +1737,33 @@ void main() {
         expect(model.canApprove, isTrue, reason: 'pressing again replays it');
       },
     );
+
+    test('check again is not refused by settings that moved', () async {
+      // A draft the bridge is already converting was reserved against the
+      // settings its review read, and settling that reservation does not read
+      // them again. Re-reading would turn the one control offered for an
+      // unknown outcome into a complaint about settings it does not depend on.
+      final sent = <WorkingDraftConvertRequest>[];
+      final drafts = keptDraft(sent: sent, outcome: DraftConversion.uncertain);
+      addTearDown(drafts.dispose);
+      var reads = 0;
+      final model = _handoff(
+        drafts: drafts,
+        defaults: _approvable(),
+        readSettingsVersion: (root) async => '"v${++reads}"',
+      );
+      addTearDown(model.dispose);
+
+      expect(await model.approve(), isNull);
+      expect(model.conversionOutcome, DraftConversion.uncertain);
+      expect(reads, 1, reason: 'the first approval read the settings');
+
+      expect(await model.approve(), isNull);
+
+      expect(sent, hasLength(2), reason: 'the replay reached the bridge');
+      expect(reads, 1, reason: 'settling a reservation does not re-read them');
+      expect(model.failure, isNot(contains('settings moved')));
+    });
 
     test('approving a capture-bound review still posts the handoff', () async {
       // A review opened from a planning thread keeps its capture route and

@@ -57,6 +57,129 @@ var FastRoles = map[AgentRole]bool{
 	RoleRepoScout:  true,
 }
 
+// ReviewerRoles are the internal roles that resolve through ReviewerModel
+// before falling back to DefaultModel. Reviewing is the one place a stronger
+// (and usually pricier) model earns its keep, so it gets its own flat slot.
+var ReviewerRoles = map[AgentRole]bool{
+	RoleReviewer:          true,
+	RoleSecurityReviewer:  true,
+	RoleSDDReviewer:       true,
+	RoleSDDBranchReviewer: true,
+}
+
+// Slot identifies a user-facing model slot. Chat has three (default, fast,
+// reviewer) and embeddings have their own, kept separate because a chat model
+// cannot produce vectors.
+type Slot string
+
+const (
+	SlotDefault   Slot = "default"
+	SlotFast      Slot = "fast"
+	SlotReviewer  Slot = "reviewer"
+	SlotEmbedding Slot = "embedding"
+)
+
+// ValidSlot reports whether s is one of SlotDefault, SlotFast, SlotReviewer.
+// SlotEmbedding is excluded: it is not a chat slot and is configured under
+// [indexing] embedding_model, never alongside the chat slots.
+func ValidSlot(s string) bool {
+	switch Slot(s) {
+	case SlotDefault, SlotFast, SlotReviewer:
+		return true
+	}
+	return false
+}
+
+// RoleSlot returns the dedicated slot for role: SlotFast for FastRoles,
+// SlotReviewer for ReviewerRoles, SlotEmbedding for RoleEmbedding, and
+// SlotDefault for all other chat roles.
+func RoleSlot(role AgentRole) Slot {
+	if role == RoleEmbedding {
+		return SlotEmbedding
+	}
+	if FastRoles[role] {
+		return SlotFast
+	}
+	if ReviewerRoles[role] {
+		return SlotReviewer
+	}
+	return SlotDefault
+}
+
+// ModelOverride holds the optional, sparse per-model tuning recorded under
+// [models.overrides."<provider>/<model>"]. Everything is optional: a field
+// left at its zero value means "use the provider probe, the model catalogue
+// or the locality default", exactly as an absent entry does.
+//
+// LocalOnly is deliberately absent: it is derived from the provider's
+// BaseURL at resolution time, so a provider moved from localhost to a remote
+// host cannot leave a stale privacy answer behind in the config file.
+type ModelOverride struct {
+	ContextWindow    int                     `toml:"context_window,omitempty" json:"contextWindow,omitempty"`
+	MaxOutputTokens  int                     `toml:"max_output_tokens,omitempty" json:"maxOutputTokens,omitempty"`
+	ToolCalling      string                  `toml:"tool_calling,omitempty" json:"toolCalling,omitempty"`
+	Vision           string                  `toml:"vision,omitempty" json:"vision,omitempty"`
+	Thinking         string                  `toml:"thinking,omitempty" json:"thinking,omitempty"`
+	ThinkingOptions  *schema.ThinkingOptions `toml:"thinking_options,omitempty" json:"thinkingOptions,omitempty"`
+	ReasoningHistory string                  `toml:"reasoning_history,omitempty" json:"reasoningHistory,omitempty"`
+	Temperature      *float64                `toml:"temperature,omitempty" json:"temperature,omitempty"`
+	VerificationGate *bool                   `toml:"verification_gate,omitempty" json:"verificationGate,omitempty"`
+	// Pricing is an optional override for the built-in pricing table; it is
+	// typed any for the same import-cycle reason as ModelPreset.Pricing.
+	Pricing any `toml:"pricing,omitempty" json:"pricing,omitempty"`
+}
+
+// IsZero reports whether the override changes nothing, so a save can prune
+// the entry and keep config.toml minimal.
+func (o ModelOverride) IsZero() bool {
+	return o.ContextWindow == 0 &&
+		o.MaxOutputTokens == 0 &&
+		o.ToolCalling == "" &&
+		o.Vision == "" &&
+		o.Thinking == "" &&
+		o.ThinkingOptions == nil &&
+		o.ReasoningHistory == "" &&
+		o.Temperature == nil &&
+		o.VerificationGate == nil &&
+		o.Pricing == nil
+}
+
+// Apply overlays the override's fields onto preset. Unset fields leave the
+// preset's value alone. LocalOnly is never touched (it is derived).
+func (o ModelOverride) Apply(preset ModelPreset) ModelPreset {
+	if o.ContextWindow > 0 {
+		preset.ContextWindow = o.ContextWindow
+	}
+	if o.MaxOutputTokens > 0 {
+		preset.MaxOutputTokens = o.MaxOutputTokens
+	}
+	if o.ToolCalling != "" {
+		preset.ToolCalling = o.ToolCalling
+	}
+	if o.Vision != "" {
+		preset.Vision = o.Vision
+	}
+	if o.Thinking != "" {
+		preset.Thinking = o.Thinking
+	}
+	if o.ThinkingOptions != nil {
+		preset.ThinkingOptions = o.ThinkingOptions
+	}
+	if o.ReasoningHistory != "" {
+		preset.ReasoningHistory = o.ReasoningHistory
+	}
+	if o.Temperature != nil {
+		preset.Temperature = o.Temperature
+	}
+	if o.VerificationGate != nil {
+		preset.VerificationGate = o.VerificationGate
+	}
+	if o.Pricing != nil {
+		preset.Pricing = o.Pricing
+	}
+	return preset
+}
+
 // EffectiveBinding resolves role through the profile's inheritance chain:
 // the role's own binding, then RoleFast for roles in FastRoles, then
 // RoleImplementer. from reports which rung supplied the binding, which is
@@ -214,8 +337,15 @@ type AgentProfile struct {
 // referenced ModelPreset. It can fill a role slot (via RoleBinding) or be
 // dispatched ad-hoc by name (agent.run / /agents Run now).
 type CustomAgent struct {
-	Name         string   `toml:"name"`
-	Preset       string   `toml:"preset"`
+	Name string `toml:"name"`
+	// Preset is the legacy named-preset reference. It is still read when
+	// Model is empty so an unmigrated config keeps working, but Model is the
+	// preferred form and wins whenever both are set.
+	Preset string `toml:"preset,omitempty"`
+	// Model is a canonical "<provider>/<model>" reference. Unlike Preset it
+	// needs no pre-registration: it resolves against the configured provider
+	// and the sparse [models.overrides] table.
+	Model        string   `toml:"model,omitempty"`
 	SystemPrompt string   `toml:"system_prompt,omitempty"`
 	ToolDenylist []string `toml:"tool_denylist,omitempty"`
 	// Mode and Auto optionally narrow the interaction tuple this agent may
@@ -288,6 +418,34 @@ type Config struct {
 	// embedding role binding, which ResolveEmbedding still consults as a
 	// fallback for configs built without the load-time migration.
 	EmbeddingPreset string
+
+	// DefaultModel, FastModel and ReviewerModel are the flat chat slots
+	// ([models] default/fast/reviewer). Each is a canonical
+	// "<provider>/<model>" reference resolved against ProviderBaseURLs and
+	// Overrides, so no preset has to be materialized first. When all three
+	// are empty the router falls back to the legacy profile path, which is
+	// what keeps an unmigrated config working.
+	DefaultModel  string
+	FastModel     string
+	ReviewerModel string
+	// EmbeddingModel is the [indexing] embedding_model slot. It is separate
+	// from EmbeddingPreset for the same reason: it needs no pre-registration.
+	EmbeddingModel string
+	// SessionThinking is an optional initial thinking effort for this
+	// session ([session] routing / Factory pass). It beats the per-model
+	// override but loses to an interactive /effort choice.
+	SessionThinking string
+	// Overrides is the sparse per-model tuning table keyed by canonical
+	// "<provider>/<model>". Absent entry = provider probe + catalogue +
+	// locality defaults.
+	Overrides map[string]ModelOverride
+}
+
+// directChatModel reports whether any flat chat slot is configured, i.e.
+// whether ResolveRole should resolve from the slots rather than from the
+// legacy profile chain.
+func (c Config) directChatModel() bool {
+	return c.DefaultModel != "" || c.FastModel != "" || c.ReviewerModel != ""
 }
 
 // PresetRoleBinding reports one profile's binding of roles to a preset,

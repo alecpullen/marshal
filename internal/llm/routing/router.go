@@ -95,21 +95,101 @@ func (r *StaticRouter) Resolve(class string) (Route, error) {
 	return r.ResolveRole(roleForTaskClass(class))
 }
 
-// ResolveRole resolves a route for an explicit agent role using the
-// profile's inheritance chain: the role's own binding → the fast model (for
-// roles in FastRoles) → the implementer preset. The swarm orchestrator uses
-// this to give each role its own model preset (asymmetric local swarm,
-// docs/07).
+// ResolveRole resolves a route for an explicit agent role.
+//
+// In direct-model mode (any of [models] default/fast/reviewer is set) the
+// role's slot decides the model: fast roles take FastModel, reviewer roles
+// take ReviewerModel, everything else takes DefaultModel, and the first two
+// fall back to DefaultModel when their own slot is empty. Otherwise the
+// legacy profile inheritance chain applies: the role's own binding → the fast
+// rung (for roles in FastRoles) → the implementer preset.
 func (r *StaticRouter) ResolveRole(role AgentRole) (Route, error) {
+	if r.config.directChatModel() {
+		return r.resolveDirectRole(role)
+	}
 	return r.resolveProfileRole(role)
 }
 
-// ResolveRoleIfBound resolves a role route only when the profile binds that
-// exact role — bindings inherited from the implementer preset or the fast
-// rung do NOT count. Callers use this for "pin only when explicitly bound"
-// semantics (e.g. /review): ok=false means fall back to the caller's
-// default model.
+// resolveDirectRole resolves role from the flat chat slots.
+func (r *StaticRouter) resolveDirectRole(role AgentRole) (Route, error) {
+	if role == RoleEmbedding {
+		// Embedding has its own slot and no chat fallback.
+		return r.ResolveEmbedding()
+	}
+	var ref string
+	switch RoleSlot(role) {
+	case SlotFast:
+		ref = r.config.FastModel
+		if ref == "" {
+			ref = r.config.DefaultModel
+		}
+	case SlotReviewer:
+		ref = r.config.ReviewerModel
+		if ref == "" {
+			ref = r.config.DefaultModel
+		}
+	default:
+		ref = r.config.DefaultModel
+	}
+	if ref == "" {
+		return Route{}, ErrNoModelConfigured
+	}
+	route, err := r.resolveModelRef(ref, role)
+	if err != nil {
+		return Route{}, err
+	}
+	// The session's initial thinking effort beats the per-model override;
+	// a runner-level override (agent.run, CustomAgent) is applied later by
+	// the caller that owns it.
+	if r.config.SessionThinking != "" {
+		route.Preset.Thinking = r.config.SessionThinking
+	}
+	return route, nil
+}
+
+// resolveModelRef builds the Route for one canonical "<provider>/<model>"
+// reference: it synthesizes/loads the model's preset (applying any sparse
+// override), enforces the remote-provider privacy gate, applies the role's
+// built-in default temperature when nothing else set one, attaches the role's
+// context budget, and resolves vision.
+func (r *StaticRouter) resolveModelRef(ref string, role AgentRole) (Route, error) {
+	preset, err := r.buildModelPreset(ref)
+	if err != nil {
+		return Route{}, err
+	}
+	if !preset.LocalOnly && !r.config.RemoteAllowed {
+		return Route{}, fmt.Errorf("%w: model %s", ErrRemoteProviderBlocked, ref)
+	}
+	if preset.Temperature == nil {
+		preset.Temperature = RoleDefaultTemperature(role)
+	}
+	return r.finalizeVision(Route{
+		Role:          role,
+		Profile:       r.config.DefaultProfile,
+		Preset:        preset,
+		ContextBudget: r.config.ContextBudgets[role],
+	}), nil
+}
+
+// ResolveRoleIfBound resolves a role route only when that role's own slot is
+// explicitly configured — a fast or reviewer role whose slot is empty and
+// would only inherit DefaultModel does NOT count. Callers use this for "pin
+// only when explicitly bound" semantics (e.g. /review): ok=false means fall
+// back to the caller's active model.
 func (r *StaticRouter) ResolveRoleIfBound(role AgentRole) (Route, bool) {
+	if r.config.directChatModel() {
+		bound := (FastRoles[role] && r.config.FastModel != "") ||
+			(ReviewerRoles[role] && r.config.ReviewerModel != "") ||
+			(role == RoleImplementer && r.config.DefaultModel != "")
+		if !bound {
+			return Route{}, false
+		}
+		route, err := r.ResolveRole(role)
+		if err != nil {
+			return Route{}, false
+		}
+		return route, true
+	}
 	profile, ok := r.config.Profiles[r.config.DefaultProfile]
 	if !ok {
 		return Route{}, false
@@ -125,14 +205,17 @@ func (r *StaticRouter) ResolveRoleIfBound(role AgentRole) (Route, bool) {
 }
 
 // ResolveEmbedding resolves the embedding provider+model. It prefers the
-// structural [indexing] embedding_preset (r.config.EmbeddingPreset), falling
-// back to the active profile's legacy embedding role binding for configs
-// built without the load-time migration. Unlike ResolveRole it has NO
-// implementer fallback — a chat model cannot produce vectors. Returns
-// ErrEmbeddingNotConfigured when neither source is set (or no profile
-// exists), and ErrRemoteProviderBlocked when the resolved preset is remote
-// under remote_providers_allowed = false.
+// structural [indexing] embedding_model slot, then the structural
+// embedding_preset, falling back to the active profile's legacy embedding
+// role binding for configs built without the load-time migration. Unlike
+// ResolveRole it has NO implementer fallback — a chat model cannot produce
+// vectors. Returns ErrEmbeddingNotConfigured when no source is set (or no
+// profile exists), and ErrRemoteProviderBlocked when the resolved model is
+// remote under remote_providers_allowed = false.
 func (r *StaticRouter) ResolveEmbedding() (Route, error) {
+	if r.config.EmbeddingModel != "" {
+		return r.resolveModelRef(r.config.EmbeddingModel, RoleEmbedding)
+	}
 	if r.config.EmbeddingPreset != "" {
 		// Structural [indexing] embedding_preset — resolve directly. A
 		// missing preset name surfaces ErrPresetNotFound (not the friendly
@@ -210,6 +293,23 @@ func IsCanonicalPresetName(name string) bool {
 	return ok && provider != "" && model != "" && !strings.Contains(provider, "/")
 }
 
+// ParseModelRef splits a canonical "<provider>/<model>" reference on the
+// first slash only, so model IDs that themselves contain a slash
+// (moonshotai/kimi-k2-instruct) or a colon (qwen3:8b) survive intact.
+//
+// ok is false when either half is empty or the provider half contains
+// whitespace: "ollama/" and "bad provider/model" are typos, not references.
+func ParseModelRef(ref string) (provider, model string, ok bool) {
+	provider, model, found := strings.Cut(ref, "/")
+	if !found || provider == "" || model == "" {
+		return "", "", false
+	}
+	if strings.ContainsAny(provider, " \t\r\n") {
+		return "", "", false
+	}
+	return provider, model, true
+}
+
 // defaultPreset synthesizes a ModelPreset for providerName/modelID from the
 // provider base URL and Marshal's default limits. It is used when no explicit
 // [models.presets.<provider>/<model>] override exists.
@@ -230,6 +330,45 @@ func defaultPreset(providerName, modelID, baseURL string) ModelPreset {
 // or "" when the provider is unknown.
 func (r *StaticRouter) presetProviderBaseURL(providerName string) string {
 	return r.config.ProviderBaseURLs[providerName]
+}
+
+// buildModelPreset resolves one canonical "<provider>/<model>" reference into
+// a ModelPreset without requiring it to be pre-registered.
+//
+// The result starts as the synthesized default — locality from the provider's
+// BaseURL, limits from DefaultModelLimits — and is then refined by, in order
+// of preference: a sparse [models.overrides] entry, or else a legacy
+// [models.presets] entry. LocalOnly is always recomputed from the provider's
+// BaseURL, so a stale stored flag can never widen the remote privacy gate.
+func (r *StaticRouter) buildModelPreset(ref string) (ModelPreset, error) {
+	provider, model, ok := ParseModelRef(ref)
+	if !ok {
+		return ModelPreset{}, fmt.Errorf("%w: invalid model reference %q", ErrUnknownProvider, ref)
+	}
+	baseURL, known := r.config.ProviderBaseURLs[provider]
+	if !known {
+		// A legacy preset entry can still name a provider that is no longer
+		// configured; honour it so an unmigrated config keeps resolving.
+		if preset, ok := r.config.Presets[ref]; ok {
+			preset.Name = ref
+			return preset, nil
+		}
+		return ModelPreset{}, fmt.Errorf("%w: %q", ErrUnknownProvider, ref)
+	}
+	preset := defaultPreset(provider, model, baseURL)
+	if override, ok := r.config.Overrides[ref]; ok {
+		return override.Apply(preset), nil
+	}
+	if stored, ok := r.config.Presets[ref]; ok {
+		// Legacy preset: its explicit limits and tuning win, but locality
+		// stays derived and the identity stays canonical.
+		stored.Name = ref
+		stored.Provider = provider
+		stored.Model = model
+		stored.LocalOnly = preset.LocalOnly
+		return stored, nil
+	}
+	return preset, nil
 }
 
 func (r *StaticRouter) resolvePresetBinding(presetName string, role AgentRole, profileName string) (Route, error) {
@@ -260,37 +399,21 @@ func (r *StaticRouter) resolvePresetBinding(presetName string, role AgentRole, p
 }
 
 // ResolveExplicitModel resolves an explicit "provider/model" pair (e.g.
-// "openai/gpt-4o-mini") against the configured presets. The preset map key
-// must be exactly the pair string; there is no fuzzy scan. It returns a Route
-// carrying that preset, so pricing, local-only gating, and context budgets
-// resolve exactly as if the model were bound to a role.
+// "openai/gpt-4o-mini"). No pre-registration is required: the pair resolves
+// through buildModelPreset, so a sparse override or a synthesized default
+// applies exactly as it would for a configured slot. An unknown provider is
+// still an error. The role's built-in default temperature applies when
+// neither the override nor a legacy preset set one.
 func (r *StaticRouter) ResolveExplicitModel(pair string, asRole AgentRole) (Route, error) {
-	provider, model, ok := strings.Cut(pair, "/")
-	if !ok || provider == "" || model == "" {
+	if _, _, ok := ParseModelRef(pair); !ok {
 		return Route{}, fmt.Errorf("%w: invalid provider/model pair %q", ErrUnknownProvider, pair)
 	}
-	preset, ok := r.config.Presets[pair]
-	if !ok {
-		if _, known := r.config.ProviderBaseURLs[provider]; !known {
-			return Route{}, fmt.Errorf("%w: no preset configured for %q", ErrUnknownProvider, pair)
-		}
-		preset = defaultPreset(provider, model, r.presetProviderBaseURL(provider))
-	}
-	preset.Name = pair
-	if !preset.LocalOnly && !r.config.RemoteAllowed {
-		return Route{}, fmt.Errorf("%w: preset %s", ErrRemoteProviderBlocked, pair)
-	}
-	return r.finalizeVision(Route{
-		Role:          asRole,
-		Profile:       r.config.DefaultProfile,
-		Preset:        preset,
-		ContextBudget: r.config.ContextBudgets[asRole],
-	}), nil
+	return r.resolveModelRef(pair, asRole)
 }
 
-// ResolveCustomAgent resolves a named custom agent. If the agent's own
-// Preset is empty, it falls back through the role it was invoked as
-// (ResolveRole's implementer→legacy chain). The agent's overrides are
+// ResolveCustomAgent resolves a named custom agent. The agent's own Model
+// (preferred) or legacy Preset decides the model; when neither is set it
+// falls back through the role it was invoked as. The agent's overrides are
 // attached as Route.CustomAgent so runner construction can apply them.
 func (r *StaticRouter) ResolveCustomAgent(name string, asRole AgentRole) (Route, error) {
 	agent, ok := r.config.CustomAgents[name]
@@ -298,78 +421,31 @@ func (r *StaticRouter) ResolveCustomAgent(name string, asRole AgentRole) (Route,
 		return Route{}, fmt.Errorf("%w: custom agent %s", errCustomAgentNotFound, name)
 	}
 	agent.Name = name
-	if agent.Preset != "" {
-		profileName := r.config.DefaultProfile
-		route, err := r.resolvePresetBinding(agent.Preset, asRole, profileName)
+	ref := agent.Model
+	if ref == "" {
+		ref = agent.Preset
+	}
+	if ref != "" {
+		route, err := r.resolveModelRef(ref, asRole)
 		if err != nil {
 			return Route{}, err
 		}
-		route.CustomAgent = &agent
-		if agent.Context.MaxRepoContextTokens > 0 {
-			route.ContextBudget = agent.Context
-		}
-		if agent.Temperature != nil {
-			route.Preset.Temperature = agent.Temperature
-		}
-		if agent.Thinking != "" {
-			route.Preset.Thinking = agent.Thinking
-		}
-		return route, nil
+		return r.applyCustomAgent(route, agent), nil
 	}
-	// No preset: fall back through the role's resolution, but attach the agent.
+	// No model reference: fall back through the role's resolution, but attach
+	// the agent.
 	route, err := r.ResolveRole(asRole)
 	if err != nil {
 		return Route{}, err
 	}
-	route.CustomAgent = &agent
-	if agent.Temperature != nil {
-		route.Preset.Temperature = agent.Temperature
-	}
-	if agent.Thinking != "" {
-		route.Preset.Thinking = agent.Thinking
-	}
-	return route, nil
+	return r.applyCustomAgent(route, agent), nil
 }
 
-func (r *StaticRouter) resolveAgentBinding(name string, role AgentRole, profileName string) (Route, error) {
-	agent, ok := r.config.CustomAgents[name]
-	if !ok {
-		return Route{}, fmt.Errorf("%w: custom agent %s", errCustomAgentNotFound, name)
-	}
-	agent.Name = name
-	if agent.Preset == "" {
-		// Fall back through ResolveRole (implementer→legacy), attach agent.
-		route, err := r.ResolveRole(role)
-		if err != nil {
-			return Route{}, err
-		}
-		route.CustomAgent = &agent
-		route.Profile = profileName
-		if agent.Context.MaxRepoContextTokens > 0 {
-			route.ContextBudget = agent.Context
-		}
-		if agent.Temperature != nil {
-			route.Preset.Temperature = agent.Temperature
-		}
-		if agent.Thinking != "" {
-			route.Preset.Thinking = agent.Thinking
-		}
-		return route, nil
-	}
-	preset, ok := r.config.Presets[agent.Preset]
-	if !ok {
-		return Route{}, fmt.Errorf("%w: custom agent %s preset %s", ErrPresetNotFound, name, agent.Preset)
-	}
-	if !preset.LocalOnly && !r.config.RemoteAllowed {
-		return Route{}, fmt.Errorf("%w: custom agent %s", ErrRemoteProviderBlocked, name)
-	}
-	route := Route{
-		Role:          role,
-		Profile:       profileName,
-		Preset:        preset,
-		ContextBudget: r.config.ContextBudgets[role],
-		CustomAgent:   &agent,
-	}
+// applyCustomAgent attaches the agent to the route and overlays its own
+// context budget, temperature, and thinking effort. Thinking wins over a
+// session-level effort because the agent is the more specific choice.
+func (r *StaticRouter) applyCustomAgent(route Route, agent CustomAgent) Route {
+	route.CustomAgent = &agent
 	if agent.Context.MaxRepoContextTokens > 0 {
 		route.ContextBudget = agent.Context
 	}
@@ -379,8 +455,36 @@ func (r *StaticRouter) resolveAgentBinding(name string, role AgentRole, profileN
 	if agent.Thinking != "" {
 		route.Preset.Thinking = agent.Thinking
 	}
-	route = r.finalizeVision(route)
-	return route, nil
+	return route
+}
+
+func (r *StaticRouter) resolveAgentBinding(name string, role AgentRole, profileName string) (Route, error) {
+	agent, ok := r.config.CustomAgents[name]
+	if !ok {
+		return Route{}, fmt.Errorf("%w: custom agent %s", errCustomAgentNotFound, name)
+	}
+	agent.Name = name
+	ref := agent.Model
+	if ref == "" {
+		ref = agent.Preset
+	}
+	if ref == "" {
+		// Fall back through ResolveRole (implementer→legacy), attach agent.
+		route, err := r.ResolveRole(role)
+		if err != nil {
+			return Route{}, err
+		}
+		route.Profile = profileName
+		return r.applyCustomAgent(route, agent), nil
+	}
+	route, err := r.resolveModelRef(ref, role)
+	if err != nil {
+		return Route{}, err
+	}
+	route.Profile = profileName
+	// The role's default temperature only applies when neither the model nor
+	// the agent chose one.
+	return r.applyCustomAgent(route, agent), nil
 }
 
 func isNoConfiguredRoute(err error) bool {

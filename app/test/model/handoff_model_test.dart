@@ -93,6 +93,7 @@ HandoffModel _handoff({
   List<FactoryCreate>? created,
   ProjectDefaults defaults = const ProjectDefaults(maxRounds: 3),
   HandoffChoices choices = _choices,
+  String title = 'Work item thread',
   String plan = '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
   String spec = 'Ship the work item thread.',
   Future<FactoryItem> Function(FactoryCreate draft)? create,
@@ -111,7 +112,7 @@ HandoffModel _handoff({
   return HandoffModel(
     defaults: defaults,
     projectRoot: '/home/u/marshal',
-    title: 'Work item thread',
+    title: title,
     plan: plan,
     spec: spec,
     choices: choices,
@@ -1344,6 +1345,87 @@ void main() {
     expect(model.valueOf(HandoffField.checks), _build);
     expect(model.draftContent.expectedChecksText, '');
     expect(model.draftContent.checksMode, 'inherit');
+  });
+
+  test('taking theirs puts back the bridge’s title, plan and spec', () {
+    // The text is part of the draft's editor state, not a heading above it. A
+    // version that won a conflict brings its own words, and leaving this
+    // review's in place would write them back over it on the next autosave —
+    // silently dropping the plan text the person chose.
+    final model = _handoff(defaults: _approvable());
+    addTearDown(model.dispose);
+    expect(model.title, 'Work item thread');
+
+    final theirs = _handoff(
+      defaults: _approvable(),
+      title: 'Their title',
+      plan: '## Theirs\nThe plan that won.\n',
+      spec: 'The spec that won.',
+    );
+    addTearDown(theirs.dispose);
+
+    model.restore(theirs.draftContent);
+
+    expect(model.title, 'Their title');
+    expect(model.plan, '## Theirs\nThe plan that won.\n');
+    expect(model.spec, 'The spec that won.');
+    // And what the next autosave writes is those words, not the old ones.
+    expect(model.draftContent.title, 'Their title');
+    expect(model.draftContent.plan, '## Theirs\nThe plan that won.\n');
+    expect(model.draftContent.spec, 'The spec that won.');
+  });
+
+  test('a draft that changed elsewhere stops approval and says why', () async {
+    // A save the bridge refused leaves the text on screen different from the
+    // version it holds, and a conversion freezes the stored one. So approving
+    // is refused with the reason, rather than staying enabled and sending
+    // nothing when it is pressed.
+    final review = _handoff(defaults: _approvable());
+    addTearDown(review.dispose);
+    final held = WorkingDraft(
+      id: 'd-1',
+      projectRoot: '/home/u/marshal',
+      version: 3,
+      state: 'editing',
+      content: review.draftContent,
+      updatedAt: '2026-11-17T04:00:00Z',
+    );
+    final winning = WorkingDraft(
+      id: 'd-1',
+      projectRoot: held.projectRoot,
+      version: 5,
+      state: 'editing',
+      content: held.content,
+      updatedAt: held.updatedAt,
+    );
+    final drafts = DraftsModel(
+      projectRoot: held.projectRoot,
+      autosave: const Duration(seconds: 30),
+      create: (request) async => held,
+      save: (id, request) async => throw BridgeFailure(409, 'conflict'),
+      read: (id) async => winning,
+      list: (root) async => [winning],
+      remove: (id, request) async {},
+      convert: (id, request) async => throw StateError('not converted'),
+    );
+    addTearDown(drafts.dispose);
+    drafts.adopt(held);
+    drafts.scheduleSave(held.content);
+    await drafts.saveNow();
+    expect(drafts.conflict, DraftConflict.changedElsewhere);
+
+    final model = _handoff(drafts: drafts, defaults: _approvable());
+    addTearDown(model.dispose);
+
+    expect(model.canApprove, isFalse);
+    expect(model.draftConflictBlocker, contains('changed elsewhere'));
+    expect(model.blockers, contains(model.draftConflictBlocker));
+
+    // Approving is refused before anything is sent, and the sheet has words to
+    // draw rather than an action that answers nothing.
+    expect(await model.approve(), isNull);
+    expect(model.failure, contains('changed elsewhere'));
+    expect(drafts.conversion, DraftConversion.none);
   });
 
   test('a draft identical to the review notifies nothing', () {

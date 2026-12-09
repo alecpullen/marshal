@@ -1890,7 +1890,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         // A backlog entry's Start creates a working draft, and opening that
         // draft's review is what Start ends in (queue spec §6.3): the same
         // review a draft reopened from the composer's Drafts menu opens.
-        onOpenDraft: widget.handoffFor == null
+        // A host that can review but keeps no drafts cannot reopen one: the
+        // review would start a second draft beside the entry it was opened
+        // from, which is the duplicate this path exists to remove. The entry
+        // is not offered rather than offered and then refused.
+        onOpenDraft: widget.handoffFor == null || widget.draftsFor == null
             ? null
             : (draft) =>
                   unawaited(_openDraftReview(navigation, host, root, draft)),
@@ -2497,27 +2501,32 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // what the review shows, and handing it to the builder is what makes the
     // review's edits go back to this draft.
     final read = widget.draftsFor;
-    WorkingDraft? draft;
-    if (read != null) {
-      final reader = read(host, project);
-      try {
-        draft = await reader.read(listed.id);
-      } catch (_) {
-        // A draft that cannot be read is not opened: the entry said the bridge
-        // had it, and a sheet built from nothing would offer a second copy.
-        return;
-      } finally {
-        reader.dispose();
-      }
+    if (read == null) {
+      // Without a drafts builder the review could not adopt the version the
+      // entry named, so opening one would edit a second draft beside it. The
+      // caller does not offer the entry in that case; this keeps the same
+      // promise for a partial host that reaches here anyway.
+      return;
+    }
+    final WorkingDraft draft;
+    final reader = read(host, project);
+    try {
+      draft = await reader.read(listed.id);
+    } catch (_) {
+      // A draft that cannot be read is not opened: the entry said the bridge
+      // had it, and a sheet built from nothing would offer a second copy.
+      return;
+    } finally {
+      reader.dispose();
     }
     if (!mounted) return;
     await _openReview(
       navigation,
       host,
       project,
-      draft?.content.title ?? listed.title,
-      draft?.content.plan ?? listed.plan,
-      draft?.content.spec ?? listed.spec,
+      draft.content.title,
+      draft.content.plan,
+      draft.content.spec,
       draft: draft,
     );
   }

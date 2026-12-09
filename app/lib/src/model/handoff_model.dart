@@ -172,9 +172,9 @@ class HandoffModel extends ChangeNotifier {
   HandoffModel({
     required this.defaults,
     required this.projectRoot,
-    required this.title,
-    required this.plan,
-    required this.spec,
+    required String title,
+    required String plan,
+    required String spec,
     required this.choices,
     required Future<FactoryItem> Function(FactoryCreate draft) create,
     DraftsModel? drafts,
@@ -190,7 +190,10 @@ class HandoffModel extends ChangeNotifier {
     )?
     handoffSnapshot,
     String? failure,
-  }) : _create = create,
+  }) : _title = title,
+       _plan = plan,
+       _spec = spec,
+       _create = create,
        _handoffSnapshot = handoffSnapshot,
        drafts = drafts,
        _reviewed = settingsVersion,
@@ -201,6 +204,10 @@ class HandoffModel extends ChangeNotifier {
     // the project's defaults: every non-blank field the draft stored becomes
     // this review's own value.
     if (restoring != null) _applyStored(restoring);
+    // A save the bridge refused turns into a blocker, and a conversion's state
+    // into the action's words: both are the store's, so a conflict arriving
+    // mid-review has to redraw what this review says stops approval.
+    drafts?.addListener(notifyListeners);
   }
 
   /// The project's factory defaults: what every unset field inherits.
@@ -209,13 +216,21 @@ class HandoffModel extends ChangeNotifier {
   final String projectRoot;
 
   /// What the item is called.
-  final String title;
+  ///
+  /// Not final: the text is part of the editor's input state (spec §2), so
+  /// taking the bridge's version after a conflict replaces it. Leaving the
+  /// review's own words in place would let the next autosave write them back
+  /// over the version the person just chose.
+  String get title => _title;
+  String _title;
 
   /// The plan text the person approved, verbatim.
-  final String plan;
+  String get plan => _plan;
+  String _plan;
 
   /// The specification text, verbatim.
-  final String spec;
+  String get spec => _spec;
+  String _spec;
 
   /// The host's repositories and profiles: what a handoff may choose from.
   final HandoffChoices choices;
@@ -654,6 +669,23 @@ class HandoffModel extends ChangeNotifier {
   bool _applyStored(WorkingDraftContent content) {
     var changed = false;
 
+    // The text is part of the draft, not a heading above it: a version that
+    // won a conflict brings its own title, plan and spec, and restoring the
+    // override fields alone would leave the review showing words that version
+    // does not hold — and writing them back over it on the next autosave.
+    if (_title != content.title) {
+      _title = content.title;
+      changed = true;
+    }
+    if (_plan != content.plan) {
+      _plan = content.plan;
+      changed = true;
+    }
+    if (_spec != content.spec) {
+      _spec = content.spec;
+      changed = true;
+    }
+
     /// Whether [current] and [next] say the same thing. The checks override is
     /// a list, which compares by identity, so restoring a draft whose checks
     /// the review already shows would otherwise look like a change and notify
@@ -761,6 +793,7 @@ class HandoffModel extends ChangeNotifier {
     if (_repoID.isNotEmpty && _repository == null)
       '$_repoID is not a connected repository.',
     ?_repository?.problem,
+    ?draftConflictBlocker,
     if (_branch.isEmpty) 'Name the branch the pull request lands on.',
     if (_implementer.isEmpty) 'Choose a profile for the implementer.',
     if (_reviewer.isEmpty) 'Choose a profile for the reviewer.',
@@ -774,6 +807,25 @@ class HandoffModel extends ChangeNotifier {
 
   /// Whether every field the bridge needs is stated.
   bool get canApprove => blockers.isEmpty;
+
+  /// What a standing draft conflict stops, in the sheet's words, or null.
+  ///
+  /// Approving a kept draft converts it, and a draft that changed or was
+  /// deleted elsewhere is not one this review may freeze. Without this the
+  /// primary action stays enabled and [DraftsModel.convert] declines to send
+  /// anything — an inert press that reports nothing.
+  String? get draftConflictBlocker {
+    if (!keepsDraft) return null;
+    return switch (drafts!.conflict) {
+      DraftConflict.none => null,
+      DraftConflict.changedElsewhere =>
+        'This draft changed elsewhere. Choose which version to keep before '
+            'creating the item.',
+      DraftConflict.deletedElsewhere =>
+        'This draft was deleted elsewhere. Keep its work as a new draft, or '
+            'discard it.',
+    };
+  }
 
   /// The plan text this review sends. With a capture bound it is the frozen
   /// plan the bridge froze, never the sheet's editable copy: the capture is
@@ -959,9 +1011,13 @@ class HandoffModel extends ChangeNotifier {
       case DraftConversion.uncertain:
         _failure = store.conversionWords;
       case DraftConversion.none:
-        // Nothing was sent: a conflict or an unwritten edit stands, and the
-        // draft's own failure says which.
-        _failure = store.failure;
+        // Nothing was sent. The draft's own failure says why when it has one;
+        // otherwise say what the store already knows, so an approval is never
+        // a press that answers nothing.
+        _failure =
+            store.failure ??
+            draftConflictBlocker ??
+            'Nothing was sent: this draft can no longer be converted.';
     }
     notifyListeners();
     return _created;
@@ -1042,6 +1098,16 @@ class HandoffModel extends ChangeNotifier {
   /// The environment's two values: on this host, or in a workspace.
   static const nativeEnvironment = 'On this host';
   static const workspaceEnvironment = 'In a workspace';
+
+  @override
+  void dispose() {
+    // Added in the constructor, so a draft's conflict reaches what this review
+    // says stops approval. Removing it here keeps a store that outlives the
+    // review — the composer's menu holds one — from notifying a disposed
+    // model.
+    drafts?.removeListener(notifyListeners);
+    super.dispose();
+  }
 
   /// A role's route for the draft: the project's stored object while the field
   /// is inherited, and the profile the sheet shows once it is the person's own.

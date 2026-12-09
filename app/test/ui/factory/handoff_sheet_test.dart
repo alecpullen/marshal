@@ -1037,6 +1037,44 @@ void main() {
       expect(model.drafts!.conflict, DraftConflict.none);
     });
 
+    testWidgets('a draft changed elsewhere stops the primary and says why', (
+      tester,
+    ) async {
+      final store = _DraftStore(
+        held: true,
+        conflict: DraftConflict.changedElsewhere,
+      );
+      final popped = <String?>[];
+      final model = _handoff(
+        defaults: const ProjectDefaults(
+          repoID: 'repo-1',
+          expectedChecks: _checks,
+        ),
+        drafts: store.adopted(),
+      );
+      addTearDown(model.dispose);
+      await _pumpWithRoute(tester, model, popped);
+
+      model.set(HandoffField.branch, 'release');
+      await model.flush();
+      await tester.pumpAndSettle();
+      expect(model.drafts!.conflict, DraftConflict.changedElsewhere);
+
+      // The conflict is what stops approval — the conversion would freeze the
+      // version the bridge holds, not the one on screen. The sheet says so and
+      // the action sends nothing, rather than looking pressable and answering
+      // nothing when it is pressed.
+      expect(model.canApprove, isFalse);
+      expect(find.textContaining('changed elsewhere'), findsWidgets);
+      await tester.tap(
+        find.text('Create the factory draft'),
+        warnIfMissed: false,
+      );
+      await tester.pumpAndSettle();
+      expect(store.converts, isEmpty, reason: 'nothing was converted');
+      expect(popped, isEmpty, reason: 'the review stays open on the conflict');
+    });
+
     testWidgets('discarding the local work closes the review', (tester) async {
       final store = _DraftStore(
         held: true,

@@ -662,6 +662,53 @@ void main() {
     expect(factory.statusOf('local', 'item-2'), isNull);
   });
 
+  test('the items go up before their statuses are derived', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1')],
+      ),
+    ]);
+    // The statuses answer is held back: deriving one costs the bridge a git
+    // read per item, and the list the screens draw must not queue behind it.
+    fixture.serve(
+      'local',
+      '/api/factory/statuses',
+      FactoryStatuses(
+        statuses: {
+          'item-1': FactoryItemStatus(
+            itemID: 'item-1',
+            cause: 'report_rejected',
+            retryNeedsRounds: false,
+            unpushed: 0,
+            unpushedKnown: false,
+            observedAt: '2026-11-17T09:45:00Z',
+          ),
+        },
+      ).toJson(),
+      delay: const Duration(milliseconds: 150),
+    );
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    // What each notification could see when it fired.
+    final seen = <String>[];
+    factory.addListener(() {
+      if (factory.byId('local', 'item-1') == null) return;
+      seen.add(factory.statusOf('local', 'item-1') == null ? 'items' : 'both');
+    });
+
+    await factory.refresh('local');
+
+    expect(
+      seen,
+      contains('items'),
+      reason: 'an item went up while its status was still being derived',
+    );
+    expect(factory.statusOf('local', 'item-1')?.cause, 'report_rejected');
+  });
+
   test('a failed statuses read keeps the items readable', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(

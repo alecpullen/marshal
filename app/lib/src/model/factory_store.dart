@@ -223,6 +223,11 @@ class FactoryStore extends ChangeNotifier {
 
   /// Reads each of [names] once, keeping what answered and why the rest did
   /// not.
+  ///
+  /// Each host's items go up as soon as they answer, before its statuses are
+  /// asked for. The items are what the screens draw; a status is derived beside
+  /// them and costs the bridge a git read per item, so a queue must not hold
+  /// the list back behind it.
   Future<void> _read(List<String> names) async {
     for (final name in names) {
       final owner = _ownerOf(name);
@@ -241,6 +246,7 @@ class FactoryStore extends ChangeNotifier {
         _failure[name] = describeFailure(error);
         continue;
       }
+      notifyListeners();
       // The statuses are a second read of the same host, and they are not what
       // makes the items readable: a bridge that fails only this one leaves the
       // items and the statuses it already served in place, and never marks the

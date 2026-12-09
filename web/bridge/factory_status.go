@@ -149,9 +149,14 @@ func factoryRetryNeedsRounds(i FactoryItem, next string) bool {
 // for factory workers — and it never fetches, so a Studio poll costs no network
 // and no forge quota.
 //
-// Any git failure leaves head and known at their zero values: "the checkout
-// could not be read" is a fact a client can show, and it is never spelled as a
-// head of "" with zero unpushed commits that looks settled.
+// A checkout that cannot be read says so and nothing more. When the head cannot
+// be read, head and known stay at their zero values: "the checkout could not be
+// read" is a fact a client can show, and it is never spelled as a head of ""
+// with zero unpushed commits that looks settled. When the head was read and only
+// the count against the pull request's head could not be taken, the head is
+// served with known false: the contract promises HEAD "or empty when it cannot
+// be read", so a head that was read is kept rather than thrown away with the
+// count it is still missing.
 func (f *Fleet) factoryWorkerFacts(ctx context.Context, i FactoryItem) (worker *FactoryWorkerStatus, head string, unpushed int, known bool) {
 	if f == nil || len(i.Workers) == 0 {
 		return nil, "", 0, false

@@ -329,7 +329,6 @@
     "itemId": "item-1",
     "cause": "report_rejected",
     "next": "publish",
-    "nextRound": 2,
     "retryNeedsRounds": false,
     "worker": {
       "agentId": "c09b",
@@ -348,7 +347,6 @@
         "itemId": "item-1",
         "cause": "report_rejected",
         "next": "publish",
-        "nextRound": 2,
         "retryNeedsRounds": false,
         "worker": {
           "agentId": "c09b",
@@ -360,6 +358,16 @@
         "unpushedKnown": true,
         "mergeable": "conflicting",
         "observedAt": "2026-11-17T09:45:00Z"
+      },
+      "item-2": {
+        "itemId": "item-2",
+        "cause": "exhausted",
+        "next": "implement",
+        "nextRound": 2,
+        "retryNeedsRounds": true,
+        "unpushed": 0,
+        "unpushedKnown": false,
+        "observedAt": "2026-11-17T09:50:00Z"
       }
     }
   },

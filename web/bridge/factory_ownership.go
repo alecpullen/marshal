@@ -99,6 +99,26 @@ func (f *Fleet) factoryOwnsBranch(repoID, branch string) bool {
 	return f.factory != nil && f.factory.OwnsBranch(repoID, branch)
 }
 
+// factoryRestoreRoute is the routing a factory worker's saved session is
+// loaded with: the route its item's latest approval froze for the worker's
+// role, with the role named. It is empty for an agent that is not a factory
+// worker, and for one whose item or approval cannot be read: the session then
+// restores under the routing the agent recorded for it.
+//
+// Sending it on every restore, rather than relying on the recorded routing
+// alone, is what brings a session started before routing was recorded onto its
+// approved route, and keeps a restored worker on the approval in force.
+func (f *Fleet) factoryRestoreRoute(a Agent) json.RawMessage {
+	if a.FactoryItemID == "" || f.factory == nil || f.factory.store == nil {
+		return nil
+	}
+	item, err := f.factory.store.Get(a.FactoryItemID)
+	if err != nil || len(item.Approvals) == 0 {
+		return nil
+	}
+	return factoryWorkerRoute(factoryApprovedRoute(item.Approvals[len(item.Approvals)-1].Config, a.FactoryRole), a.FactoryRole)
+}
+
 // reattachFactoryWorker brings an exact persisted, unparked factory worker back
 // after a daemon restart. A containerized worker is reattached only to an
 // already running container. A host worker's process died with the daemon, so
@@ -307,7 +327,7 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 		mode, auto, route = "ask", false, conf.ReviewerRouting
 	}
 	params := map[string]any{"cwd": cwd, "mcpServers": []any{}, "name": "Factory recovery " + item.ID, "policy": map[string]any{"mode": mode, "auto": auto}}
-	if len(route) > 0 && string(route) != "null" {
+	if route = factoryWorkerRoute(route, previous.Role); len(route) > 0 {
 		params["routing"] = route
 	}
 	if snapshot != nil {

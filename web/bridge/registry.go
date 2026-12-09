@@ -235,6 +235,9 @@ type sessionParams struct {
 	SessionID   string             `json:"sessionId,omitempty"`
 	MCPServers  *[]json.RawMessage `json:"mcpServers,omitempty"`
 	ClientTrust bool               `json:"clientTrust,omitempty"`
+	// Routing is the session's model routing, forwarded as it was approved.
+	// session/load applies it in place of the one the session recorded.
+	Routing json.RawMessage `json:"routing,omitempty"`
 }
 
 // New creates a session (session/new), or resumes an existing one when
@@ -267,7 +270,14 @@ func (r *Registry) New(ctx context.Context, cwd AgentPath, sessionId string) (st
 // session while the mark is registry-wide — a child session loaded that way
 // answers no trust question and fails closed.
 func (r *Registry) Load(ctx context.Context, cwd AgentPath, id string) error {
-	if _, err := r.child.Request(ctx, "session/load", sessionParams{Cwd: cwd, SessionID: id, MCPServers: &[]json.RawMessage{}}); err != nil {
+	return r.LoadRouted(ctx, cwd, id, nil)
+}
+
+// LoadRouted is Load that also names the session's routing, which the agent
+// applies in place of the one it recorded for the session. A nil or null route
+// names none.
+func (r *Registry) LoadRouted(ctx context.Context, cwd AgentPath, id string, route json.RawMessage) error {
+	if _, err := r.child.Request(ctx, "session/load", sessionParams{Cwd: cwd, SessionID: id, MCPServers: &[]json.RawMessage{}, Routing: factoryUnsetRoute(route)}); err != nil {
 		return err
 	}
 	r.track(id, cwd)
@@ -277,7 +287,13 @@ func (r *Registry) Load(ctx context.Context, cwd AgentPath, id string) error {
 // LoadFleet is Load for a fleet agent's session: session/load without the
 // mark, then tracked as the fleet's.
 func (r *Registry) LoadFleet(ctx context.Context, cwd AgentPath, id string) error {
-	if _, err := r.child.Request(ctx, "session/load", sessionParams{Cwd: cwd, SessionID: id, MCPServers: &[]json.RawMessage{}}); err != nil {
+	return r.LoadFleetRouted(ctx, cwd, id, nil)
+}
+
+// LoadFleetRouted is LoadFleet that also names the session's routing, as
+// LoadRouted does.
+func (r *Registry) LoadFleetRouted(ctx context.Context, cwd AgentPath, id string, route json.RawMessage) error {
+	if _, err := r.child.Request(ctx, "session/load", sessionParams{Cwd: cwd, SessionID: id, MCPServers: &[]json.RawMessage{}, Routing: factoryUnsetRoute(route)}); err != nil {
 		return err
 	}
 	r.TrackFleet(id, cwd)

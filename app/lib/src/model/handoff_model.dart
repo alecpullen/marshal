@@ -312,6 +312,16 @@ class HandoffModel extends ChangeNotifier {
   /// The item the last [approve] created, if it created one.
   FactoryItem? get created => _created;
 
+  /// The id of the item approving produced: the created item's, or the one a
+  /// kept draft became by conversion.
+  ///
+  /// [approve] answers a [FactoryItem] on the create route, where the bridge
+  /// answers with a whole item. A conversion answers only an id, so [created]
+  /// is null there and [approve]'s return says nothing; a caller asking
+  /// "which item is there now" reads this, which is null only when nothing was
+  /// made.
+  String? get approvedItemID => _created?.id ?? _convertedItemID;
+
   /// Whether the person acknowledged that this work requires no checks. The
   /// acknowledgement is theirs to give or take back; it is never read out of
   /// how many checks are stated.
@@ -598,9 +608,14 @@ class HandoffModel extends ChangeNotifier {
   /// Puts back the choices a working draft holds: what a person sees when they
   /// reopen it, and what taking the bridge's version applies after a conflict.
   ///
-  /// Every non-blank field the draft stored becomes an override, so the review
-  /// reads as the person left it rather than as the project's defaults with
-  /// their name on them. A blank one stays inherited, which is what it meant.
+  /// The review becomes what the draft says rather than gaining what it adds:
+  /// a field the draft stored becomes an override, and one it left blank goes
+  /// back to inherited. The distinction is what makes "take theirs" take
+  /// theirs — a field this form overrode that the bridge's version inherits
+  /// must stop being overridden, or the review would keep showing the person's
+  /// value and the next autosave would write it back over the version they
+  /// just chose.
+  ///
   /// Nothing is autosaved: reading a draft back is not an edit.
   void restore(WorkingDraftContent content) {
     if (!_applyStored(content)) return;
@@ -611,50 +626,69 @@ class HandoffModel extends ChangeNotifier {
   /// reopening does not notify over a draft identical to the defaults.
   bool _applyStored(WorkingDraftContent content) {
     var changed = false;
-    void override(String field, Object value) {
-      _overrides[field] = value;
-      changed = true;
-    }
 
-    if (content.repoID.trim().isNotEmpty) {
-      override(HandoffField.repository, content.repoID.trim());
-    }
-    final branch = content.targetBranchOverride.trim();
-    if (branch.isNotEmpty) override(HandoffField.branch, branch);
-    final implementer = content.implementerOverride.trim();
-    if (implementer.isNotEmpty) {
-      override(HandoffField.implementer, implementer);
-    }
-    final reviewer = content.reviewerOverride.trim();
-    if (reviewer.isNotEmpty) override(HandoffField.reviewer, reviewer);
-    final rounds = int.tryParse(content.maxRoundsOverride.trim());
-    if (rounds != null) override(HandoffField.rounds, rounds);
-    // The environment the draft ran in: a native run is the host, and anything
-    // else is a workspace the project names. An unchosen native flag says
-    // nothing, exactly as it does on the wire.
-    if (content.native && content.nativeChosen) {
-      if (_overrides[HandoffField.environment] != nativeEnvironment) {
-        override(HandoffField.environment, nativeEnvironment);
+    /// Sets [field] to [value], or puts it back to inherited when [value] is
+    /// null. Restoring states what the review *is*, so a blank field is a
+    /// choice to follow the project, not a field to leave as it was.
+    void choose(String field, Object? value) {
+      final had = _overrides.containsKey(field);
+      if (value == null) {
+        if (had) {
+          _overrides.remove(field);
+          changed = true;
+        }
+        return;
+      }
+      if (!had || _overrides[field] != value) {
+        _overrides[field] = value;
+        changed = true;
       }
     }
+
+    final repo = content.repoID.trim();
+    choose(HandoffField.repository, repo.isEmpty ? null : repo);
+    final branch = content.targetBranchOverride.trim();
+    choose(HandoffField.branch, branch.isEmpty ? null : branch);
+    final implementer = content.implementerOverride.trim();
+    choose(HandoffField.implementer, implementer.isEmpty ? null : implementer);
+    final reviewer = content.reviewerOverride.trim();
+    choose(HandoffField.reviewer, reviewer.isEmpty ? null : reviewer);
+    final rounds = int.tryParse(content.maxRoundsOverride.trim());
+    choose(HandoffField.rounds, rounds);
+    // The environment the draft ran in: a native run is the host, and a
+    // workspace run names one. An unchosen native flag says nothing, exactly as
+    // it does on the wire, so it follows the project.
+    final workspace = content.workspaceOverride.trim();
+    choose(
+      HandoffField.environment,
+      content.native && content.nativeChosen
+          ? nativeEnvironment
+          : (workspace.isNotEmpty ? workspaceEnvironment : null),
+    );
     switch (content.checksMode) {
       case 'none':
         _noRequiredCIAcknowledged = true;
         _checksText = null;
-        _overrides[HandoffField.checks] = const <ExpectedCheck>[];
-        changed = true;
+        choose(HandoffField.checks, const <ExpectedCheck>[]);
       case 'custom':
         // Typed text is kept verbatim, so a draft saved mid-edit reopens with
         // what the person actually wrote rather than what happened to parse.
         final text = content.expectedChecksText;
-        if (text.isNotEmpty) {
-          _checksText = text;
-          _overrides[HandoffField.checks] = parseExpectedChecks(text).checks;
+        if (text.isEmpty) {
           _noRequiredCIAcknowledged = false;
-          changed = true;
+          _checksText = null;
+          choose(HandoffField.checks, null);
+        } else {
+          _checksText = text;
+          _noRequiredCIAcknowledged = false;
+          choose(HandoffField.checks, parseExpectedChecks(text).checks);
         }
       default:
-        break;
+        // The project's own checks are followed: the acknowledgement and any
+        // typed text are put back, and the field stops being overridden.
+        _noRequiredCIAcknowledged = false;
+        _checksText = null;
+        choose(HandoffField.checks, null);
     }
     return changed;
   }
@@ -803,6 +837,10 @@ class HandoffModel extends ChangeNotifier {
   /// approval that would freeze settings nobody read is refused, not posted. A
   /// failure leaves [failure] set and posts nothing more: a retry is the
   /// person's decision, and its stable request id makes it a replay.
+  ///
+  /// A review kept as a working draft is approved by converting it, and the
+  /// bridge answers that conversion with an id rather than an item: this
+  /// answers null there, and [approvedItemID] is what names the item.
   Future<FactoryItem?> approve() async {
     if (!canApprove) {
       _failure = blockers.first;

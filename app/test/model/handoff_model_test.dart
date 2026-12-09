@@ -1288,6 +1288,70 @@ void main() {
     expect(reopened.isOverridden(HandoffField.implementer), isFalse);
   });
 
+  test('taking theirs puts back the project’s value the bridge inherits', () {
+    // A conflict resolved by taking the bridge's version must clear what this
+    // form overrode and the bridge leaves blank. Otherwise the review keeps
+    // showing the person's value, and the next autosave writes it back over
+    // the version they just chose.
+    final model = _handoff(defaults: _approvable(targetBranch: 'main'));
+    addTearDown(model.dispose);
+    model.set(HandoffField.branch, 'release');
+    model.set(HandoffField.rounds, 9);
+    model.setChecksText('commit_status:ci:lint');
+    expect(model.isOverridden(HandoffField.branch), isTrue);
+    expect(model.isOverridden(HandoffField.rounds), isTrue);
+
+    // The bridge's version inherits all three: no branch override, no round
+    // allowance of its own, and the project's own checks.
+    final theirs = _handoff(defaults: _approvable(targetBranch: 'main'));
+    addTearDown(theirs.dispose);
+    expect(theirs.draftContent.targetBranchOverride, '');
+    expect(theirs.draftContent.maxRoundsOverride, '');
+    expect(theirs.draftContent.checksMode, 'inherit');
+
+    model.restore(theirs.draftContent);
+
+    expect(model.isOverridden(HandoffField.branch), isFalse);
+    expect(model.valueOf(HandoffField.branch), 'main');
+    expect(model.isOverridden(HandoffField.rounds), isFalse);
+    expect(model.valueOf(HandoffField.rounds), 3);
+    expect(model.isOverridden(HandoffField.checks), isFalse);
+    expect(model.noRequiredCIAcknowledged, isFalse);
+    // The typed text is gone, so the field follows the project's own checks
+    // again — which is what the draft stores as a blank override.
+    expect(model.valueOf(HandoffField.checks), _build);
+    expect(model.draftContent.expectedChecksText, '');
+    expect(model.draftContent.checksMode, 'inherit');
+  });
+
+  test('a draft saved in a workspace reopens in it', () {
+    // A project with an agent workspace offers both environments. A draft the
+    // person saved "In a workspace" stores that choice, and reopening it must
+    // restore it: reading native:false as nothing at all would show the host
+    // and convert the next save with native:true.
+    const defaults = ProjectDefaults(
+      repoID: 'repo-1',
+      agentWorkspace: 'agent-ws',
+      expectedChecks: _build,
+      maxRounds: 3,
+    );
+    final model = _handoff(defaults: defaults);
+    addTearDown(model.dispose);
+    model.set(HandoffField.environment, HandoffModel.workspaceEnvironment);
+
+    final content = model.draftContent;
+    expect(content.native, isFalse);
+    expect(content.workspaceOverride, 'agent-ws');
+
+    final reopened = _handoff(defaults: defaults, restoring: content);
+    addTearDown(reopened.dispose);
+
+    expect(reopened.words(HandoffField.environment), 'In a workspace');
+    expect(reopened.draft.config.workspace, 'agent-ws');
+    expect(reopened.draft.config.native, isFalse);
+    expect(reopened.draftContent.toJson(), content.toJson());
+  });
+
   group('approving a kept draft', () {
     /// A drafts model holding one editing draft whose conversion answers
     /// [conversion], so approving can be driven without a bridge.
@@ -1428,8 +1492,11 @@ void main() {
       expect(model.convertedItemID, 'item-9');
       expect(model.conversionOutcome, DraftConversion.converted);
       expect(drafts.conversion, DraftConversion.converted);
-      // The bridge answered an id, not an item, so approving answers no item.
+      // The bridge answered an id, not an item, so approving answers no item —
+      // and approvedItemID is the one question that names what was made.
       expect(item, isNull);
+      expect(model.approvedItemID, 'item-9');
+      expect(model.created, isNull, reason: 'a conversion answers an id');
     });
 
     test(

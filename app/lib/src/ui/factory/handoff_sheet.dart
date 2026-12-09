@@ -77,8 +77,11 @@ Sheet handoffSheet(
 /// disposes its store when the sheet is gone, and a store disposed before the
 /// flush lands would lose an edit.
 Future<void> _approveAndClose(BuildContext context, HandoffModel model) async {
-  final item = await model.approve();
-  final opened = item?.id ?? model.convertedItemID;
+  // What approving produced: a created item, or the id a kept draft converted
+  // into. The model's approvedItemID is that one question, so a caller never
+  // has to know which route answered.
+  await model.approve();
+  final opened = model.approvedItemID;
   if (opened == null) return;
   await model.flush();
   if (context.mounted) Navigator.of(context).maybePop(HandoffCreated(opened));
@@ -212,9 +215,9 @@ class _HandoffFormState extends State<HandoffForm> {
 
   @override
   void dispose() {
-    // The sheet flushes before it pops (see _HandoffSheetState._close), so the
-    // last edit is written while the store is still alive; nothing is written
-    // from here, where nobody could wait for it.
+    // The sheet flushes before it pops (see _approveAndClose and
+    // _CloseAction), so the last edit is written while the store is still
+    // alive; nothing is written from here, where nobody could wait for it.
     widget.model.removeListener(_changed);
     for (final controller in _controllers.values) {
       controller.dispose();

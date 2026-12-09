@@ -5,7 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart'
     show ProjectSettingsVersion;
 import 'package:marshal_app/src/client/contract.g.dart' as contract;
-import 'package:marshal_app/src/model/drafts_model.dart' show DraftVersion;
+import 'package:marshal_app/src/model/drafts_model.dart'
+    show DraftVersion, DraftsModel, WorkingDraft, WorkingDraftContent;
 import 'package:marshal_app/src/model/expected_checks.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart' show HandoffChoices;
@@ -366,6 +367,49 @@ void main() {
     await tester.runAsync(() => fixture.refresh());
     final inbox = InboxModel(fixture.store, client: fixture.clientFor);
     final recorded = <(String, String, String, String, String)>[];
+    // The draft the entry listed, as the bridge holds it: the review must be
+    // built on this version, not on a second draft beside it.
+    final held = WorkingDraft(
+      id: 'draft-1',
+      projectRoot: '/home/u/alpha',
+      version: 4,
+      state: 'editing',
+      content: const WorkingDraftContent(
+        title: 'Tidy the docs',
+        plan: 'The readme first.',
+        spec: '',
+        repoID: 'repo-1',
+        targetBranchOverride: '',
+        workspaceOverride: '',
+        implementerOverride: '',
+        reviewerOverride: '',
+        reviewerInstructions: '',
+        maxRoundsOverride: '',
+        ciPollOverride: '',
+        ciWaitOverride: '',
+        checksMode: 'inherit',
+        expectedChecksText: '',
+        native: true,
+        nativeChosen: true,
+        implementerAuto: true,
+        noRequiredCIAcknowledged: false,
+      ),
+      updatedAt: '2026-12-04T10:00:00Z',
+    );
+    // A store per call, as the app builds one per call: the shell reads the
+    // listed draft through its own and disposes that one, and the review
+    // autosaves through another. Sharing one instance would let the reader's
+    // dispose kill the review's store.
+    DraftsModel reading() => DraftsModel(
+      projectRoot: '/home/u/alpha',
+      create: (request) async => throw StateError('not created here'),
+      save: (id, request) async => throw StateError('not saved here'),
+      read: (id) async => held,
+      list: (root) async => [held],
+      remove: (id, request) async {},
+      convert: (id, request) async => throw StateError('not converted here'),
+    );
+    WorkingDraft? seenDraft;
 
     await tester.pumpWidget(
       EmberApp(
@@ -374,6 +418,7 @@ void main() {
           store: fixture.store,
           inbox: inbox,
           projectFor: (host, root) => _model(),
+          draftsFor: (host, root) => reading(),
           handoffFor:
               (
                 host,
@@ -386,6 +431,7 @@ void main() {
                 draft,
               }) async {
                 recorded.add((host, project, title, plan, spec));
+                seenDraft = draft;
                 return HandoffModel(
                   defaults: const ProjectDefaults(),
                   projectRoot: project,
@@ -428,12 +474,16 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
-    // It opens the draft's review, with the draft's own words.
+    // It opens the draft's review, with the draft's own words — and on the
+    // draft the bridge holds, so its edits go back to that version rather than
+    // creating a second draft beside it.
     expect(recorded, hasLength(1));
     expect(recorded.single.$1, 'local');
     expect(recorded.single.$2, '/home/u/alpha');
     expect(recorded.single.$3, 'Tidy the docs');
     expect(recorded.single.$4, 'The readme first.');
+    expect(seenDraft?.id, 'draft-1');
+    expect(seenDraft?.version, 4);
     expect(find.text('Hand to the factory'), findsOneWidget);
   });
 

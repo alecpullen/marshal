@@ -382,15 +382,6 @@ class _ProjectComposerState extends State<ProjectComposer> {
 
   /// One of the lists that fill the prompt, as a button that opens it. A list
   /// with nothing in it opens one line saying which kind of empty it is.
-  /// "Saved 4m", from the draft's own timestamp: a menu entry says how long
-  /// ago the bridge wrote it. A stamp this build cannot read says only that it
-  /// was saved, never a time it made up.
-  String _savedWords(DraftVersion draft) {
-    final at = DateTime.tryParse(draft.updatedAt);
-    if (at == null) return 'Saved';
-    return 'Saved ${relativeAge(at, widget.now ?? DateTime.now())}';
-  }
-
   Widget _fillMenu(
     String label,
     List<MenuChoice> choices, {
@@ -408,6 +399,15 @@ class _ProjectComposerState extends State<ProjectComposer> {
     anchor: (context, toggle) =>
         Btn(label, icon: Glyphs.chevron_down, onTap: toggle),
   );
+
+  /// "Saved 4m", from the draft's own timestamp: a menu entry says how long
+  /// ago the bridge wrote it. A stamp this build cannot read says only that it
+  /// was saved, never a time it made up.
+  String _savedWords(DraftVersion draft) {
+    final at = DateTime.tryParse(draft.updatedAt);
+    if (at == null) return 'Saved';
+    return 'Saved ${relativeAge(at, widget.now ?? DateTime.now())}';
+  }
 
   /// One §7 state, shown where the composer would be: a project that could not
   /// be read has nothing to start in, and a fixture pumps it here rather than

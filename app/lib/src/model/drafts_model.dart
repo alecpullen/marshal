@@ -434,20 +434,23 @@ class DraftsModel extends ChangeNotifier {
   ///
   /// Anything queued is saved first: the bridge builds the item from the stored
   /// content, so converting unsaved text would create the version from before
-  /// the last edit. A conflict, or a save that did not reach the bridge, stops
-  /// the conversion for the same reason — the draft on screen is not the draft
-  /// the bridge holds, and freezing the wrong one is not something a person's
-  /// approval can be read as approving.
+  /// the last edit. A caller that has queued nothing and holds no draft has
+  /// nothing to convert and answers null — [saveNow] writes what is queued, it
+  /// does not invent content — which is why a review queues its own content
+  /// before approving (see `HandoffModel._convertKeptDraft`). A conflict, or a
+  /// save that did not reach the bridge, stops the conversion for the same
+  /// reason: the draft on screen is not the draft the bridge holds, and
+  /// freezing the wrong one is not something a person's approval can be read as
+  /// approving.
   ///
   /// What happened is read from the draft's own state, never from an error
   /// code: `converting` is an outcome the bridge has not established,
   /// `editing` with an error is a refusal, and `converted` is done. Nothing is
   /// retried automatically.
   Future<String?> convert({String? settingsVersion}) async {
-    // The draft is written before it is converted, and a review that has never
-    // been saved becomes a draft here: the autosave window is two seconds, so
-    // an approval before it closes — or before the first edit — would otherwise
-    // find nothing to convert and silently create no item.
+    // Whatever is queued is written before the conversion: a review that has
+    // never been saved is saved (and so created) here, and a draft whose last
+    // edit is still only on screen is not converted from before that edit.
     await saveNow();
     final draft = _draft;
     if (draft == null) return null;

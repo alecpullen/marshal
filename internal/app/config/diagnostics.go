@@ -435,6 +435,39 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 		}
 	}
 
+	// 17: direct model references ([models] slots, [indexing] embedding_model,
+	// custom agents' model, and every [models.overrides] key) must parse as
+	// canonical "<provider>/<model>" and name a configured provider. They need
+	// no preset, so a typo here would otherwise only surface at resolve time.
+	for _, ref := range []struct {
+		path  string
+		value string
+	}{
+		{"models.default", cfg.Models.Default},
+		{"models.fast", cfg.Models.Fast},
+		{"models.reviewer", cfg.Models.Reviewer},
+		{"indexing.embedding_model", cfg.Indexing.EmbeddingModel},
+	} {
+		ds = append(ds, directModelDiagnostic(ref.path, ref.value, cfg, layers)...)
+	}
+	agentNames := make([]string, 0, len(cfg.CustomAgents))
+	for name := range cfg.CustomAgents {
+		agentNames = append(agentNames, name)
+	}
+	sort.Strings(agentNames)
+	for _, name := range agentNames {
+		agent := cfg.CustomAgents[name]
+		ds = append(ds, directModelDiagnostic("custom_agents."+name+".model", agent.Model, cfg, layers)...)
+	}
+	overrideRefs := make([]string, 0, len(cfg.Models.Overrides))
+	for ref := range cfg.Models.Overrides {
+		overrideRefs = append(overrideRefs, ref)
+	}
+	sort.Strings(overrideRefs)
+	for _, ref := range overrideRefs {
+		ds = append(ds, directModelDiagnostic("models.overrides."+ref, ref, cfg, layers)...)
+	}
+
 	// Sort: errors before warnings, then by Path within each group.
 	sort.SliceStable(ds, func(i, j int) bool {
 		if ds[i].Severity != ds[j].Severity {
@@ -444,4 +477,33 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 	})
 
 	return ds
+}
+
+// directModelDiagnostic validates one canonical "<provider>/<model>"
+// reference from the flat model schema. An empty reference is fine (the slot
+// is simply unset); a malformed one or an unconfigured provider is an error,
+// because neither can ever resolve.
+func directModelDiagnostic(path, ref string, cfg Config, layers Layers) []Diagnostic {
+	if ref == "" {
+		return nil
+	}
+	source := layers.ProvenanceOf(path).SetBy.String()
+	provider, _, ok := routing.ParseModelRef(ref)
+	if !ok {
+		return []Diagnostic{{
+			Severity: SeverityError,
+			Path:     path,
+			Message:  ref + " is not a canonical <provider>/<model> reference",
+			Source:   source,
+		}}
+	}
+	if _, known := cfg.Providers[provider]; !known {
+		return []Diagnostic{{
+			Severity: SeverityError,
+			Path:     path,
+			Message:  ref + " names provider " + provider + " which is not configured",
+			Source:   source,
+		}}
+	}
+	return nil
 }

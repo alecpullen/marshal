@@ -1,6 +1,10 @@
 package config
 
-import "marshal/internal/llm/routing"
+import (
+	"strings"
+
+	"marshal/internal/llm/routing"
+)
 
 // MigrateLegacyAgentModel rewrites a legacy [agent] provider+model pair into
 // a single-model profile and preset. It returns true when it made changes.
@@ -73,6 +77,132 @@ func MigrateLegacyAgentModel(cfg *Config, provider, model string) bool {
 	cfg.Profile.ActivePreset = presetName
 
 	return true
+}
+
+// MigrateLegacyRouting moves a config written against the old preset and
+// profile schema onto the flat model slots. It runs after
+// MigrateLegacyAgentModel and MigrateEmbeddingRoleBinding, so those have
+// already populated the legacy fields it reads.
+//
+// It fills [models] default/fast/reviewer, [indexing] embedding_model, each
+// custom agent's model, and — for every [models.presets] entry carrying real
+// tuning — the matching sparse [models.overrides] entry. Pure boilerplate
+// presets (which only restate the synthesized defaults) are dropped rather
+// than copied, so the migrated config stays minimal. Returns true when any
+// legacy section contributed a value.
+//
+// Existing values always win: the migration only fills what is empty, so a
+// file that has already been migrated is untouched.
+func MigrateLegacyRouting(cfg *Config) bool {
+	changed := false
+
+	defaultProfile := cfg.AgentProfiles[cfg.Profile.Default]
+	boundPreset := func(role routing.AgentRole) string {
+		binding, _, ok := defaultProfile.EffectiveBinding(role)
+		if !ok {
+			return ""
+		}
+		return binding.Preset
+	}
+
+	// [models] default: the active preset, else the default profile's
+	// implementer binding, else the sole preset when there is exactly one.
+	if cfg.Models.Default == "" {
+		switch {
+		case cfg.Profile.ActivePreset != "":
+			cfg.Models.Default = cfg.Profile.ActivePreset
+		case boundPreset(routing.RoleImplementer) != "":
+			cfg.Models.Default = boundPreset(routing.RoleImplementer)
+		case len(cfg.Models.Presets) == 1:
+			for name := range cfg.Models.Presets {
+				cfg.Models.Default = name
+			}
+		}
+		if cfg.Models.Default != "" {
+			changed = true
+		}
+	}
+
+	// [models] fast and reviewer: only when the default profile bound that
+	// slot explicitly and its preset differs from the default slot, which is
+	// exactly the information the flat slot needs to preserve.
+	if cfg.Models.Fast == "" {
+		if p := boundPreset(routing.RoleFast); p != "" && p != cfg.Models.Default {
+			cfg.Models.Fast = p
+			changed = true
+		}
+	}
+	if cfg.Models.Reviewer == "" {
+		if p := boundPreset(routing.RoleReviewer); p != "" && p != cfg.Models.Default {
+			cfg.Models.Reviewer = p
+			changed = true
+		}
+	}
+
+	// [indexing] embedding_model: the legacy embedding preset. The
+	// profile-binding form was already moved into EmbeddingPreset by
+	// MigrateEmbeddingRoleBinding.
+	if cfg.Indexing.EmbeddingModel == "" && cfg.Indexing.EmbeddingPreset != "" {
+		cfg.Indexing.EmbeddingModel = cfg.Indexing.EmbeddingPreset
+		changed = true
+	}
+
+	// [custom_agents.*] model: the legacy preset reference.
+	for name, ca := range cfg.CustomAgents {
+		if ca.Model == "" && ca.Preset != "" {
+			ca.Model = ca.Preset
+			cfg.CustomAgents[name] = ca
+			changed = true
+		}
+	}
+
+	// [models.overrides]: only the fields that differ from what resolution
+	// would synthesize anyway. A preset that only restates the defaults is
+	// boilerplate and contributes nothing.
+	if cfg.Models.Overrides == nil {
+		cfg.Models.Overrides = map[string]routing.ModelOverride{}
+	}
+	for ref, preset := range cfg.Models.Presets {
+		ov, differs := presetOverride(cfg, ref, preset)
+		if !differs {
+			continue
+		}
+		if _, exists := cfg.Models.Overrides[ref]; exists {
+			continue
+		}
+		cfg.Models.Overrides[ref] = ov
+		changed = true
+	}
+
+	return changed
+}
+
+// presetOverride expresses the parts of a legacy preset that differ from the
+// synthesized default as a sparse ModelOverride. differs is false when the
+// preset says nothing beyond what the provider and locality already imply.
+func presetOverride(cfg *Config, ref string, preset routing.ModelPreset) (ov routing.ModelOverride, differs bool) {
+	provider := preset.Provider
+	if provider == "" {
+		provider, _, _ = strings.Cut(ref, "/")
+	}
+	local := routing.IsLocalProvider(cfg.Providers[provider].BaseURL)
+	defCtx, defOut := routing.DefaultModelLimits(local)
+
+	if preset.ContextWindow > 0 && preset.ContextWindow != defCtx {
+		ov.ContextWindow = preset.ContextWindow
+	}
+	if preset.MaxOutputTokens > 0 && preset.MaxOutputTokens != defOut {
+		ov.MaxOutputTokens = preset.MaxOutputTokens
+	}
+	ov.ToolCalling = preset.ToolCalling
+	ov.Vision = preset.Vision
+	ov.Thinking = preset.Thinking
+	ov.ThinkingOptions = preset.ThinkingOptions
+	ov.ReasoningHistory = preset.ReasoningHistory
+	ov.Temperature = preset.Temperature
+	ov.VerificationGate = preset.VerificationGate
+	ov.Pricing = preset.Pricing
+	return ov, !ov.IsZero()
 }
 
 // MigrateEmbeddingRoleBinding moves the legacy per-profile embedding role

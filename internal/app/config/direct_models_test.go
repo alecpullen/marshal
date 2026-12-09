@@ -1,0 +1,415 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"marshal/internal/llm/routing"
+)
+
+// TestMigrateLegacyPresetsAndProfiles loads a config written against the old
+// preset/profile schema and checks that the flat slots, the sparse overrides
+// and the embedding/custom-agent model references all come out of it, while a
+// boilerplate preset contributes no override entry.
+func TestMigrateLegacyPresetsAndProfiles(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	writeFile(t, UserConfigPath(home), `
+[profile]
+default = "balanced"
+active_preset = "ollama/big"
+
+[providers.ollama]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+
+[providers.anthropic]
+type = "anthropic"
+base_url = "https://api.anthropic.com"
+
+[models.presets."ollama/big"]
+# Pure boilerplate: no field differs from the synthesized default.
+context_window = 8192
+
+[models.presets."ollama/small"]
+
+[models.presets."ollama/tuned"]
+thinking = "high"
+temperature = 0.3
+
+[agent_profiles.balanced]
+implementer = "ollama/big"
+fast = "ollama/small"
+reviewer = "ollama/tuned"
+
+[indexing]
+embedding_preset = "ollama/embed"
+
+[custom_agents.auditor]
+preset = "anthropic/claude"
+system_prompt = "audit"
+`)
+
+	l, err := LoadLayers(LoadOptions{HomeDir: home, WorkingDir: work})
+	if err != nil {
+		t.Fatalf("LoadLayers: %v", err)
+	}
+	if !l.Migrated {
+		t.Fatal("Migrated should report the legacy schema was migrated")
+	}
+	cfg := l.Merged
+	if cfg.Models.Default != "ollama/big" {
+		t.Fatalf("models.default = %q, want the active preset ollama/big", cfg.Models.Default)
+	}
+	if cfg.Models.Fast != "ollama/small" {
+		t.Fatalf("models.fast = %q, want the profile's fast binding ollama/small", cfg.Models.Fast)
+	}
+	if cfg.Models.Reviewer != "ollama/tuned" {
+		t.Fatalf("models.reviewer = %q, want the profile's reviewer binding ollama/tuned", cfg.Models.Reviewer)
+	}
+	if cfg.Indexing.EmbeddingModel != "ollama/embed" {
+		t.Fatalf("embedding_model = %q, want ollama/embed", cfg.Indexing.EmbeddingModel)
+	}
+	if got := cfg.CustomAgents["auditor"].Model; got != "anthropic/claude" {
+		t.Fatalf("custom agent model = %q, want anthropic/claude", got)
+	}
+
+	// The tuned preset becomes a sparse override; the boilerplate one does not.
+	ov, ok := cfg.Models.Overrides["ollama/tuned"]
+	if !ok {
+		t.Fatal("ollama/tuned should have migrated into [models.overrides]")
+	}
+	if ov.Thinking != "high" || ov.Temperature == nil || *ov.Temperature != 0.3 {
+		t.Fatalf("override = %+v, want thinking high and temperature 0.3", ov)
+	}
+	if _, ok := cfg.Models.Overrides["ollama/big"]; ok {
+		t.Fatal("a boilerplate preset must not become an override entry")
+	}
+	if _, ok := cfg.Models.Overrides["ollama/small"]; ok {
+		t.Fatal("an empty preset must not become an override entry")
+	}
+}
+
+// TestMigrateLegacyRoutingKeepsExistingSlots: a config already on the new
+// schema is not rewritten.
+func TestMigrateLegacyRoutingKeepsExistingSlots(t *testing.T) {
+	cfg := Default()
+	cfg.Providers = map[string]ProviderConfig{"ollama": {BaseURL: "http://localhost:11434/v1"}}
+	cfg.Models.Default = "ollama/explicit"
+	cfg.Models.Presets = map[string]routing.ModelPreset{
+		"ollama/legacy": {Provider: "ollama", Model: "legacy", Thinking: "high"},
+	}
+	cfg.Profile.ActivePreset = "ollama/legacy"
+
+	if !MigrateLegacyRouting(&cfg) {
+		t.Fatal("the preset should still contribute an override")
+	}
+	if cfg.Models.Default != "ollama/explicit" {
+		t.Fatalf("models.default = %q, want the already-set ollama/explicit", cfg.Models.Default)
+	}
+	if _, ok := cfg.Models.Overrides["ollama/legacy"]; !ok {
+		t.Fatal("the legacy preset should have produced an override entry")
+	}
+}
+
+func TestSaveUserConfigModelOverridesPrunesZero(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	temp := 0.3
+	base := map[string]routing.ModelOverride{
+		"ollama/keep": {ContextWindow: 32768},
+		"ollama/zero": {},
+		"ollama/temp": {Temperature: &temp},
+	}
+	if err := SaveUserConfigModelOverrides(path, base); err != nil {
+		t.Fatalf("SaveUserConfigModelOverrides: %v", err)
+	}
+	file, err := loadFile(path)
+	if err != nil {
+		t.Fatalf("loadFile: %v", err)
+	}
+	if _, ok := file.Models.Overrides["ollama/zero"]; ok {
+		t.Fatal("a zero-value override must not be written")
+	}
+	if file.Models.Overrides["ollama/keep"].ContextWindow != 32768 {
+		t.Fatal("a real override must be written")
+	}
+
+	// Resetting every override prunes the keys and drops the empty table.
+	allZero := map[string]routing.ModelOverride{
+		"ollama/keep": {},
+		"ollama/temp": {},
+	}
+	if err := SaveUserConfigModelOverrides(path, allZero); err != nil {
+		t.Fatalf("SaveUserConfigModelOverrides: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if strings.Contains(string(data), "ollama/keep") || strings.Contains(string(data), "ollama/temp") {
+		t.Fatalf("reset overrides survived the save:\n%s", data)
+	}
+}
+
+func TestSaveUserConfigModelOverridesPreservesConcurrentAdditions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	// The snapshot the writer loaded: only ollama/old.
+	baseline := map[string]routing.ModelOverride{
+		"ollama/old": {ContextWindow: 1024},
+	}
+	// Another process then wrote ollama/foreign to the same file.
+	disk := map[string]routing.ModelOverride{
+		"ollama/old":     {ContextWindow: 1024},
+		"ollama/foreign": {ContextWindow: 2048},
+	}
+	writeOverridesFile(t, path, disk)
+
+	// Our write deletes ollama/old and adds ollama/new.
+	next := map[string]routing.ModelOverride{
+		"ollama/new": {ContextWindow: 4096},
+	}
+	if err := SaveUserConfigModelOverrides(path, next, baseline); err != nil {
+		t.Fatalf("SaveUserConfigModelOverrides: %v", err)
+	}
+	file, err := loadFile(path)
+	if err != nil {
+		t.Fatalf("loadFile: %v", err)
+	}
+	if _, ok := file.Models.Overrides["ollama/old"]; ok {
+		t.Fatal("a baseline-only entry is an intentional deletion and must stay gone")
+	}
+	if _, ok := file.Models.Overrides["ollama/foreign"]; !ok {
+		t.Fatal("an entry another process persisted after the snapshot must survive")
+	}
+	if file.Models.Overrides["ollama/new"].ContextWindow != 4096 {
+		t.Fatal("the new entry must be written")
+	}
+}
+
+func TestSaveUserConfigModelsRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	models := ModelsConfig{
+		Default:  "ollama/big",
+		Fast:     "ollama/small",
+		Reviewer: "anthropic/critic",
+		Overrides: map[string]routing.ModelOverride{
+			"ollama/big":           {ContextWindow: 131072, MaxOutputTokens: 16384},
+			"ollama/reset-to-none": {},
+		},
+	}
+	if err := SaveUserConfigModels(path, models, "ollama/embed"); err != nil {
+		t.Fatalf("SaveUserConfigModels: %v", err)
+	}
+	file, err := loadFile(path)
+	if err != nil {
+		t.Fatalf("loadFile: %v", err)
+	}
+	if file.Models == nil {
+		t.Fatal("[models] must be written")
+	}
+	if file.Models.Default == nil || *file.Models.Default != "ollama/big" {
+		t.Fatalf("models.default = %v, want ollama/big", file.Models.Default)
+	}
+	if file.Models.Fast == nil || *file.Models.Fast != "ollama/small" {
+		t.Fatalf("models.fast = %v, want ollama/small", file.Models.Fast)
+	}
+	if file.Models.Reviewer == nil || *file.Models.Reviewer != "anthropic/critic" {
+		t.Fatalf("models.reviewer = %v, want anthropic/critic", file.Models.Reviewer)
+	}
+	if file.Models.Overrides["ollama/big"].ContextWindow != 131072 {
+		t.Fatal("the override must round-trip")
+	}
+	if _, ok := file.Models.Overrides["ollama/reset-to-none"]; ok {
+		t.Fatal("a zero override must be pruned")
+	}
+	if file.Indexing == nil || file.Indexing.EmbeddingModel == nil || *file.Indexing.EmbeddingModel != "ollama/embed" {
+		t.Fatalf("indexing.embedding_model = %v, want ollama/embed", file.Indexing)
+	}
+
+	// A project save never carries [models].
+	projectPath := filepath.Join(t.TempDir(), ".marshal", "config.toml")
+	cfg := Default()
+	cfg.Models = models
+	cfg.Indexing.EmbeddingModel = "ollama/embed"
+	if err := SaveProjectConfig(projectPath, cfg, Layers{}); err != nil {
+		t.Fatalf("SaveProjectConfig: %v", err)
+	}
+	data, err := os.ReadFile(projectPath)
+	if err != nil {
+		t.Fatalf("read project config: %v", err)
+	}
+	if strings.Contains(string(data), "[models") {
+		t.Fatalf("a project save must not emit [models]:\n%s", data)
+	}
+}
+
+func TestRenameProviderRewritesDirectModelRefs(t *testing.T) {
+	temp := 0.2
+	cfg := Default()
+	cfg.Providers = map[string]ProviderConfig{
+		"old": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
+	}
+	cfg.Models.Default = "old/big"
+	cfg.Models.Fast = "old/small"
+	cfg.Models.Reviewer = "old/critic"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"old/tuned": {ToolCalling: "native", Temperature: &temp},
+	}
+	cfg.Indexing.EmbeddingModel = "old/embed"
+	cfg.CustomAgents = map[string]routing.CustomAgent{
+		"auditor": {Name: "auditor", Model: "old/audit"},
+	}
+
+	if err := RenameProvider(&cfg, "old", "new", nil); err != nil {
+		t.Fatalf("RenameProvider: %v", err)
+	}
+	if cfg.Models.Default != "new/big" || cfg.Models.Fast != "new/small" || cfg.Models.Reviewer != "new/critic" {
+		t.Fatalf("slots = %q/%q/%q, want the new/ prefix", cfg.Models.Default, cfg.Models.Fast, cfg.Models.Reviewer)
+	}
+	if _, ok := cfg.Models.Overrides["new/tuned"]; !ok {
+		t.Fatalf("override keys = %v, want new/tuned", cfg.Models.Overrides)
+	}
+	if _, ok := cfg.Models.Overrides["old/tuned"]; ok {
+		t.Fatal("the old override key must be gone")
+	}
+	if cfg.Indexing.EmbeddingModel != "new/embed" {
+		t.Fatalf("embedding_model = %q, want new/embed", cfg.Indexing.EmbeddingModel)
+	}
+	if got := cfg.CustomAgents["auditor"].Model; got != "new/audit" {
+		t.Fatalf("custom agent model = %q, want new/audit", got)
+	}
+}
+
+func TestValidateSessionRoutingDirectModelAndThinking(t *testing.T) {
+	cfg := Default()
+	cfg.Providers = map[string]ProviderConfig{
+		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
+	}
+
+	// A canonical reference on a configured provider validates with no preset
+	// and no override entry.
+	if err := cfg.ValidateSessionRouting(SessionRouting{Model: "ollama/qwen3:8b", Thinking: "high"}); err != nil {
+		t.Fatalf("valid direct routing refused: %v", err)
+	}
+	if err := cfg.ValidateSessionRouting(SessionRouting{Model: "ollama/qwen3:8b", Thinking: "xhigh"}); err != nil {
+		t.Fatalf("an unknown-but-well-formed level should be the provider's call: %v", err)
+	}
+	// Thinking alone is valid too.
+	if err := cfg.ValidateSessionRouting(SessionRouting{Thinking: "low"}); err != nil {
+		t.Fatalf("thinking alone refused: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		r    SessionRouting
+	}{
+		{"unknown provider", SessionRouting{Model: "ghost/model"}},
+		{"malformed ref", SessionRouting{Model: "noslash"}},
+		{"empty model half", SessionRouting{Model: "ollama/"}},
+		{"whitespace thinking", SessionRouting{Thinking: "very high"}},
+	} {
+		if err := cfg.ValidateSessionRouting(tc.r); err == nil {
+			t.Fatalf("%s: expected an error for %+v", tc.name, tc.r)
+		}
+	}
+}
+
+func TestHoistProjectModelOverrides(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	userPath := UserConfigPath(home)
+	projectPath := ProjectConfigPath(work)
+	writeFile(t, projectPath, `
+[providers.ollama]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+
+[models.overrides."ollama/big"]
+context_window = 32768
+`)
+
+	l, err := LoadLayers(LoadOptions{HomeDir: home, WorkingDir: work})
+	if err != nil {
+		t.Fatalf("LoadLayers: %v", err)
+	}
+	if l.HoistError != nil {
+		t.Fatalf("HoistError: %v", l.HoistError)
+	}
+	if len(l.HoistedOverrides) != 1 || l.HoistedOverrides[0] != "ollama/big" {
+		t.Fatalf("HoistedOverrides = %v, want [ollama/big]", l.HoistedOverrides)
+	}
+	if len(l.HoistConflicts) != 0 {
+		t.Fatalf("HoistConflicts = %v", l.HoistConflicts)
+	}
+
+	userFile, err := loadFile(userPath)
+	if err != nil {
+		t.Fatalf("loadFile user: %v", err)
+	}
+	if userFile.Models == nil || userFile.Models.Overrides["ollama/big"].ContextWindow != 32768 {
+		t.Fatalf("the override should have been hoisted into the user config: %+v", userFile.Models)
+	}
+	projectFile, err := loadFile(projectPath)
+	if err != nil {
+		t.Fatalf("loadFile project: %v", err)
+	}
+	if projectFile.Models != nil {
+		t.Fatalf("the project file should no longer carry [models]: %+v", projectFile.Models)
+	}
+}
+
+func TestHoistProjectModelOverrideConflict(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	writeFile(t, UserConfigPath(home), `
+[models.overrides."ollama/big"]
+context_window = 8192
+`)
+	writeFile(t, ProjectConfigPath(work), `
+[providers.ollama]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+
+[models.overrides."ollama/big"]
+context_window = 32768
+`)
+
+	l, err := LoadLayers(LoadOptions{HomeDir: home, WorkingDir: work})
+	if err != nil {
+		t.Fatalf("LoadLayers: %v", err)
+	}
+	if l.HoistError != nil {
+		t.Fatalf("HoistError: %v", l.HoistError)
+	}
+	want := "models.overrides.ollama/big"
+	found := false
+	for _, c := range l.HoistConflicts {
+		if c == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("HoistConflicts = %v, want %s", l.HoistConflicts, want)
+	}
+	// The conflicting project entry stays where its author put it.
+	projectFile, err := loadFile(ProjectConfigPath(work))
+	if err != nil {
+		t.Fatalf("loadFile project: %v", err)
+	}
+	if projectFile.Models == nil || projectFile.Models.Overrides["ollama/big"].ContextWindow != 32768 {
+		t.Fatal("a conflicting project override must stay in the project file")
+	}
+}
+
+// writeOverridesFile writes a user config carrying the given override table.
+func writeOverridesFile(t *testing.T, path string, overrides map[string]routing.ModelOverride) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := SaveUserConfigModelOverrides(path, overrides); err != nil {
+		t.Fatalf("seed overrides: %v", err)
+	}
+}

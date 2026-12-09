@@ -132,6 +132,7 @@ func merge(cfg *Config, file configFile) error {
 			cfg.Indexing.Watch = file.Indexing.Watch
 		}
 		set(&cfg.Indexing.WatchDebounceMs, file.Indexing.WatchDebounceMs)
+		set(&cfg.Indexing.EmbeddingModel, file.Indexing.EmbeddingModel)
 		set(&cfg.Indexing.EmbeddingPreset, file.Indexing.EmbeddingPreset)
 	}
 	if file.Budgets != nil {
@@ -166,6 +167,24 @@ func merge(cfg *Config, file configFile) error {
 	// "<provider>/<model>" form so references in profiles and custom
 	// agents can be rewritten in the same merge pass.
 	legacyRenames := map[string]string{}
+	if file.Models != nil {
+		set(&cfg.Models.Default, file.Models.Default)
+		set(&cfg.Models.Fast, file.Models.Fast)
+		set(&cfg.Models.Reviewer, file.Models.Reviewer)
+		if file.Models.Overrides != nil {
+			if cfg.Models.Overrides == nil {
+				cfg.Models.Overrides = map[string]routing.ModelOverride{}
+			}
+			for ref, ov := range file.Models.Overrides {
+				if ov.IsZero() {
+					// A zero entry is the same as no entry: keep it out of
+					// the merged config so resolution does not have to care.
+					continue
+				}
+				cfg.Models.Overrides[ref] = ov
+			}
+		}
+	}
 	if file.Models != nil && file.Models.Presets != nil {
 		if cfg.Models.Presets == nil {
 			cfg.Models.Presets = map[string]routing.ModelPreset{}
@@ -619,12 +638,26 @@ func merge(cfg *Config, file configFile) error {
 	return nil
 }
 
-// rewritePresetReferences rewrites preset references in agent profiles and
-// custom agents using the old→canonical rename map. This ensures that
-// migrating a legacy key like "fast" to "ollama/qwen3" also updates
-// [agent_profiles.*] bindings and [custom_agents.*] preset fields that
-// pointed at "fast", so routes resolve correctly after load.
+// rewritePresetReferences rewrites preset references in the flat model slots,
+// the embedding model, agent profiles and custom agents using the
+// old→canonical rename map. This ensures that migrating a legacy key like
+// "fast" to "ollama/qwen3" also updates every place that pointed at "fast",
+// so routes resolve correctly after load.
 func rewritePresetReferences(cfg *Config, renames map[string]string) {
+	rewrite := func(ref string) string {
+		if ref == "" {
+			return ""
+		}
+		if canon, ok := renames[ref]; ok {
+			return canon
+		}
+		return ref
+	}
+	cfg.Models.Default = rewrite(cfg.Models.Default)
+	cfg.Models.Fast = rewrite(cfg.Models.Fast)
+	cfg.Models.Reviewer = rewrite(cfg.Models.Reviewer)
+	cfg.Indexing.EmbeddingModel = rewrite(cfg.Indexing.EmbeddingModel)
+
 	for name, profile := range cfg.AgentProfiles {
 		changed := false
 		for role, rb := range profile.Roles {

@@ -17,6 +17,7 @@ func UnmarshalConfigJSON(data []byte, cfg *Config) error {
 		return err
 	}
 	restorePresetPricing(cfg.Models.Presets)
+	restoreModelOverridePricing(cfg.Models.Overrides)
 	return nil
 }
 
@@ -26,9 +27,10 @@ func UnmarshalLayersJSON(data []byte, layers *Layers) error {
 	if err := json.Unmarshal(data, layers); err != nil {
 		return err
 	}
-	restorePresetPricing(layers.Default.Models.Presets)
-	restorePresetPricing(layers.User.Models.Presets)
-	restorePresetPricing(layers.Merged.Models.Presets)
+	for _, cfg := range []*Config{&layers.Default, &layers.User, &layers.Merged} {
+		restorePresetPricing(cfg.Models.Presets)
+		restoreModelOverridePricing(cfg.Models.Overrides)
+	}
 	return nil
 }
 
@@ -39,6 +41,42 @@ func UnmarshalPresetsJSON(data []byte, presets *map[string]routing.ModelPreset) 
 	}
 	restorePresetPricing(*presets)
 	return nil
+}
+
+// UnmarshalModelOverridesJSON decodes a sparse override map that crossed the
+// client seam as JSON, then restores each entry's Pricing to a
+// *pricing.ModelPricing. A JSON decode into ModelOverride's `any` Pricing
+// yields a map[string]any, which the pricing lookup cannot read.
+func UnmarshalModelOverridesJSON(data []byte, overrides *map[string]routing.ModelOverride) error {
+	if err := json.Unmarshal(data, overrides); err != nil {
+		return err
+	}
+	restoreModelOverridePricing(*overrides)
+	return nil
+}
+
+// restoreModelOverridePricing is restorePresetPricing for the sparse
+// override table: it rewrites every Pricing that decoded as a map[string]any
+// into a *pricing.ModelPricing. Anything else is left as it is.
+func restoreModelOverridePricing(overrides map[string]routing.ModelOverride) {
+	for ref, ov := range overrides {
+		if ov.Pricing == nil {
+			continue
+		}
+		if _, ok := ov.Pricing.(*pricing.ModelPricing); ok {
+			continue
+		}
+		m, ok := ov.Pricing.(map[string]any)
+		if !ok {
+			continue
+		}
+		coerced, err := jsonPricingMap(m)
+		if err != nil {
+			continue
+		}
+		ov.Pricing = coerced
+		overrides[ref] = ov
+	}
 }
 
 // restorePresetPricing is coercePresetPricing's JSON counterpart: it rewrites

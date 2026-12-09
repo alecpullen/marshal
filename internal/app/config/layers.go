@@ -29,14 +29,15 @@ type Layers struct {
 	// [agent] subtask_iterations — needed because the merged int cannot
 	// distinguish unset from an explicit 0 ("unlimited").
 	SubtaskIterationsSet bool
-	// HoistedProviders/HoistedPresets name the [providers]/[models.presets]
-	// entries LoadLayers moved out of the project config into the user config
-	// (or dropped as duplicates of user entries); those sections are
-	// user-global only. HoistConflicts names the project entries left in
-	// place because the user config carries a materially different entry
-	// under the same name, as dotted paths ("providers.x",
-	// "models.presets.x/y"). All three are empty unless the project layer
-	// was applied.
+	// HoistedProviders/HoistedPresets/HoistedOverrides name the
+	// [providers]/[models.presets]/[models.overrides] entries LoadLayers
+	// moved out of the project config into the user config (or dropped as
+	// duplicates of user entries); those sections are user-global only.
+	// HoistConflicts names the project entries left in place because the
+	// user config carries a materially different entry under the same name,
+	// as dotted paths ("providers.x", "models.presets.x/y",
+	// "models.overrides.p/m"). All are empty unless the project layer was
+	// applied.
 	HoistedProviders []string
 	// ProjectBudgetsIgnored reports that the project file carried a
 	// [budgets] section, which is user-global only and was not applied.
@@ -64,7 +65,10 @@ type Layers struct {
 	// invalid and replaced by their defaults.
 	BudgetFixes    []string
 	HoistedPresets []string
-	HoistConflicts []string
+	// HoistedOverrides names the [models.overrides] entries the hoist moved
+	// into the user config.
+	HoistedOverrides []string
+	HoistConflicts   []string
 	// HoistError is set when the hoist migration failed to persist. The
 	// merged config is unaffected (it was built from both files before the
 	// hoist ran) and the next load retries.
@@ -236,7 +240,7 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 	// next load retries. The hoist is idempotent: after a successful run the
 	// project file no longer carries the sections, so in-session reloads via
 	// LoadSessionLayers do not rewrite anything.
-	var hoistedProviders, hoistedPresets, hoistConflicts []string
+	var hoistedProviders, hoistedPresets, hoistedOverrides, hoistConflicts []string
 	var hoistError error
 	if hasProject && applyProject {
 		res, herr := hoistProjectGlobals(userPath, projectPath, &userFile, &projectFile)
@@ -244,6 +248,7 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 			hoistError = herr
 		}
 		hoistedProviders, hoistedPresets, hoistConflicts = res.providers, res.presets, res.conflicts
+		hoistedOverrides = res.overrides
 	}
 	// The legacy [agent] provider/model pair is read from the raw file
 	// mirror (the fields no longer exist on AgentConfig — they moved to
@@ -268,7 +273,11 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 	}
 	migrated := MigrateLegacyAgentModel(&cfg, legacyProvider, legacyModel)
 	migrated = MigrateEmbeddingRoleBinding(&cfg) || migrated
+	// MigrateLegacyRouting reads the two migrations above, so it runs after
+	// them and after the raw file's presets have been merged.
+	migrated = MigrateLegacyRouting(&cfg) || migrated
 	coercePresetPricing(&cfg)
+	coerceModelOverridePricing(&cfg)
 	budgetFixes := normalizeBudgets(&cfg.Budgets)
 	if err := normalizeCredentials(&cfg.Credentials); err != nil {
 		return Layers{}, err
@@ -288,6 +297,7 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 		RemoteLimitDiscoverySetBy: remoteLimitDiscoverySetBy(userFile, projectFile),
 		HoistedProviders:          hoistedProviders,
 		HoistedPresets:            hoistedPresets,
+		HoistedOverrides:          hoistedOverrides,
 		HoistConflicts:            hoistConflicts,
 		HoistError:                hoistError,
 		InteractionNotices:        interactionNotices,

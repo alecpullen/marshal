@@ -343,6 +343,16 @@ func (r *StaticRouter) presetProviderBaseURL(providerName string) string {
 func (r *StaticRouter) buildModelPreset(ref string) (ModelPreset, error) {
 	provider, model, ok := ParseModelRef(ref)
 	if !ok {
+		// A legacy non-canonical preset name ("fast", "coder") is still a
+		// valid reference as long as the preset table carries it; only an
+		// unknown name is an error.
+		if preset, exists := r.config.Presets[ref]; exists {
+			if baseURL, known := r.config.ProviderBaseURLs[preset.Provider]; known {
+				preset.LocalOnly = IsLocalProvider(baseURL)
+			}
+			preset.Name = ref
+			return preset, nil
+		}
 		return ModelPreset{}, fmt.Errorf("%w: invalid model reference %q", ErrUnknownProvider, ref)
 	}
 	baseURL, known := r.config.ProviderBaseURLs[provider]

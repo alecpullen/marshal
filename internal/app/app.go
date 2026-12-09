@@ -231,10 +231,25 @@ func WithSubagentSettings(settings session.SubagentSettings) Option {
 // WithSessionRouting gives the runtime's session its own routing: profile
 // (when non-empty) replaces the configured default profile, and overrides
 // rebind roles to presets. Both apply for the life of the session, including
-// across config reloads. The TUI path never sets it.
+// across config reloads.
+//
+// Deprecated: profile routing is transitional; new callers use
+// WithSessionModelRouting, which needs no preset or profile.
 func WithSessionRouting(profile string, overrides map[routing.AgentRole]string) Option {
 	return func(opts *options) {
 		opts.sessionRouting = config.SessionRouting{Profile: profile, Overrides: overrides}
+	}
+}
+
+// WithSessionModelRouting gives the runtime's session its own model and
+// optional initial thinking effort: model is a canonical "<provider>/<model>"
+// reference that replaces models.default for this session's turns, and
+// thinking ("off", "low", "medium", "high", …; "" for none) sets the effort
+// the session starts at. Both survive a config reload. Neither needs a preset
+// or an override entry to exist.
+func WithSessionModelRouting(model, thinking string) Option {
+	return func(opts *options) {
+		opts.sessionRouting = config.SessionRouting{Model: model, Thinking: thinking}
 	}
 }
 
@@ -467,8 +482,13 @@ func (r *routedProviderResolver) withSessionID(sessionID string) *routedProvider
 	if r.sessionID == sessionID {
 		return r
 	}
+	router := routing.NewStaticRouter(r.cfg.RoutingConfig())
+	// Vision facts belong to the runtime, not to the session ID: a copy that
+	// dropped them would fall back to the name heuristic and attempt images
+	// the original had already ruled out for this model.
+	router.Vision = r.router.Vision
 	return &routedProviderResolver{
-		router:    routing.NewStaticRouter(r.cfg.RoutingConfig()),
+		router:    router,
 		cfg:       r.cfg,
 		dataDir:   r.dataDir,
 		mu:        r.mu,
@@ -491,8 +511,12 @@ func (r *routedProviderResolver) withRoleOverrides(overrides map[routing.AgentRo
 	for role, preset := range overrides {
 		rc = rc.WithRoleOverride(role, preset)
 	}
+	router := routing.NewStaticRouter(rc)
+	// A per-run role override changes which model is used, never whether
+	// images may reach the wire: keep the parent's learned vision facts.
+	router.Vision = r.router.Vision
 	return &routedProviderResolver{
-		router:    routing.NewStaticRouter(rc),
+		router:    router,
 		cfg:       r.cfg,
 		dataDir:   r.dataDir,
 		providers: r.providers, // shared cache

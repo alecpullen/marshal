@@ -18,7 +18,12 @@ import (
 // exists) to that sole preset. This keeps the config file pair-only — no
 // [agent_profiles] section is needed for the common single-model case.
 func (c Config) RoutingConfig() routing.Config {
-	if c.SessionRouting.Profile != "" {
+	// A session naming its own model bypasses the profile machinery entirely:
+	// the flat slots below carry it, and synthesizing a preset profile would
+	// only fight it.
+	directModel := c.Models.Default != "" || c.Models.Fast != "" ||
+		c.Models.Reviewer != "" || c.SessionRouting.Model != ""
+	if !directModel && c.SessionRouting.Profile != "" {
 		if _, stored := c.AgentProfiles[c.SessionRouting.Profile]; c.SessionRouting.Profile != c.Profile.Default || stored {
 			// A session profile is used as configured: the active-preset
 			// synthesis below would replace its bindings.
@@ -75,6 +80,17 @@ func (c Config) RoutingConfig() routing.Config {
 		ContextBudgets:   contextBudgets,
 		ProviderBaseURLs: providerBaseURLs,
 		EmbeddingPreset:  c.Indexing.EmbeddingPreset,
+		DefaultModel:     c.Models.Default,
+		FastModel:        c.Models.Fast,
+		ReviewerModel:    c.Models.Reviewer,
+		EmbeddingModel:   c.Indexing.EmbeddingModel,
+		Overrides:        c.Models.Overrides,
+		SessionThinking:  c.SessionRouting.Thinking,
+	}
+	if c.SessionRouting.Model != "" {
+		// The session's own model replaces the default slot for its turns;
+		// the fast and reviewer slots keep serving background work.
+		rc.DefaultModel = c.SessionRouting.Model
 	}
 	for role, preset := range c.SessionRouting.Overrides {
 		rc = rc.WithRoleOverride(role, preset)

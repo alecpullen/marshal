@@ -1130,17 +1130,26 @@ func (rt *Runtime) SetSessionEffort(level string) (string, error) {
 		return "", fmt.Errorf("%s has no effort control", active.Model)
 	}
 	cfg := rt.State.ConfigSnapshot()
-	preset := cfg.Models.Presets[active.Preset]
-	opts := provider.ThinkingOptionsFor(rt.DataDir, active.Provider, cfg.Providers[active.Provider], active.Model, preset.ThinkingOptions)
-	if !provider.ValidEffortLevel(opts, level) {
-		return "", fmt.Errorf("effort %q is not supported by %s (valid: %s)", level, active.Model, strings.Join(opts.Levels, ", "))
+	// Tuning now lives in the sparse [models.overrides] table keyed by the
+	// canonical reference; the legacy preset entry is consulted only when no
+	// override exists, so an unmigrated config keeps working.
+	modelKey := active.Provider + "/" + active.Model
+	thinkingOptions := rt.modelThinkingOptions(cfg, active, modelKey)
+	if !provider.ValidEffortLevel(thinkingOptions, level) {
+		return "", fmt.Errorf("effort %q is not supported by %s (valid: %s)", level, active.Model, strings.Join(thinkingOptions.Levels, ", "))
 	}
 	rt.State.SetEffortOverride(session.EffortOverride{Level: level, Provider: active.Provider, Model: active.Model})
 
 	applies := session.EffortAppliesNextTurn
 	effective := level
 	if level == "" {
-		effective = preset.Thinking
+		// Clearing the interactive effort falls back through the same ladder
+		// resolution uses: the session's own thinking, then the model
+		// override, then nothing (the provider default).
+		effective = cfg.SessionRouting.Thinking
+		if effective == "" {
+			effective = rt.modelThinking(cfg, active, modelKey)
+		}
 	}
 	current := effective
 	if turn, running := rt.State.TurnRoute(); running {
@@ -1156,6 +1165,46 @@ func (rt *Runtime) SetSessionEffort(level string) (string, error) {
 	}
 	rt.State.PublishEffortChange(session.EffortChange{Effective: current, Pending: effective, AppliesFrom: applies})
 	return applies, nil
+}
+
+// modelThinkingOptions resolves the thinking controls advertised for the
+// active route's model. The sparse [models.overrides] entry wins; a legacy
+// [models.presets] entry is the fallback for a config that has not migrated.
+func (rt *Runtime) modelThinkingOptions(cfg config.Config, active session.RouteInfo, modelKey string) *schema.ThinkingOptions {
+	return provider.ThinkingOptionsFor(rt.DataDir, active.Provider, cfg.Providers[active.Provider],
+		active.Model, rt.modelOverrideField(cfg, active, modelKey).ThinkingOptions)
+}
+
+// modelThinking resolves the thinking effort configured for the active
+// route's model: the sparse override first, then the legacy preset. "" means
+// the provider default.
+func (rt *Runtime) modelThinking(cfg config.Config, active session.RouteInfo, modelKey string) string {
+	return rt.modelOverrideField(cfg, active, modelKey).Thinking
+}
+
+// modelOverrideField returns the tuning for the active route as a
+// routing.ModelOverride, reading [models.overrides] first and falling back to
+// the legacy [models.presets] entry. The two shapes carry the same fields, so
+// the caller reads one struct either way.
+func (rt *Runtime) modelOverrideField(cfg config.Config, active session.RouteInfo, modelKey string) routing.ModelOverride {
+	if ov, ok := cfg.Models.Overrides[modelKey]; ok {
+		return ov
+	}
+	if preset, ok := cfg.Models.Presets[active.Preset]; ok {
+		return routing.ModelOverride{
+			ContextWindow:    preset.ContextWindow,
+			MaxOutputTokens:  preset.MaxOutputTokens,
+			ToolCalling:      preset.ToolCalling,
+			Vision:           preset.Vision,
+			Thinking:         preset.Thinking,
+			ThinkingOptions:  preset.ThinkingOptions,
+			ReasoningHistory: preset.ReasoningHistory,
+			Temperature:      preset.Temperature,
+			VerificationGate: preset.VerificationGate,
+			Pricing:          preset.Pricing,
+		}
+	}
+	return routing.ModelOverride{}
 }
 
 // WatchResumeHook is invoked by the watch manager's OnFire closure after
@@ -1781,6 +1830,23 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 	if !runOpts.sessionRouting.Empty() {
 		if err := cfg.ValidateSessionRouting(runOpts.sessionRouting); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrInvalidSessionRouting, err)
+		}
+		// An effort level the target model does not advertise is refused here
+		// rather than silently ignored on the first turn. With no known
+		// controls (nil options) any well-formed level is the provider's call.
+		if level := runOpts.sessionRouting.Thinking; level != "" {
+			modelRef := runOpts.sessionRouting.Model
+			if modelRef == "" {
+				modelRef = cfg.Models.Default
+			}
+			if providerName, model, ok := routing.ParseModelRef(modelRef); ok {
+				ov := cfg.Models.Overrides[modelRef]
+				opts := provider.ThinkingOptionsFor(dataDir, providerName, cfg.Providers[providerName], model, ov.ThinkingOptions)
+				if !provider.ValidEffortLevel(opts, level) {
+					return nil, fmt.Errorf("%w: effort %q is not supported by %s (valid: %s)",
+						ErrInvalidSessionRouting, level, modelRef, strings.Join(opts.Levels, ", "))
+				}
+			}
 		}
 		cfg.SessionRouting = runOpts.sessionRouting
 	}

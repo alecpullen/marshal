@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"sort"
 	"strings"
@@ -1138,7 +1139,13 @@ type FactoryController struct {
 	wake           chan struct{}
 	readyWake      chan struct{}
 	after          func(time.Duration) <-chan time.Time
-	pauseUntil     time.Time
+	// obsMu guards obs and tickObs: the scheduler and the ready monitor both
+	// observe items. See factory_forge_errors.go.
+	obsMu sync.Mutex
+	obs   factoryObserveState
+	// tickObs holds the observations the running tick has already made, by item
+	// id, so one tick reads each item once. It is nil outside a tick.
+	tickObs map[string]factoryObservedResult
 	// projectSettings reads the settings of the project a factory item
 	// belongs to, which is where the effective automatic-assessment
 	// preference lives. A nil seam means no project override is known, and
@@ -1412,25 +1419,61 @@ func (c *FactoryController) Run(ctx context.Context) error {
 	monitorDone := make(chan struct{})
 	go func() { defer close(monitorDone); c.monitorReady(runCtx) }()
 	defer func() { cancel(); <-monitorDone }()
+	failures := 0
 	for {
+		failed := false
 		if c.isReady() {
 			// Assessment intents are served before scheduling: a proposal is
 			// judged while the work it may amend keeps running under the
 			// revision it started under.
+			//
+			// An error from either pass is logged and waited out, never the
+			// end of the scheduler: nothing restarts Run, so returning would
+			// halt every item until the daemon restarted.
 			if err := c.assessPending(runCtx); err != nil {
-				return err
+				if runCtx.Err() != nil {
+					return runCtx.Err()
+				}
+				failed = true
+				c.logItemError("assessment pass", err)
 			}
 			if err := c.tick(runCtx); err != nil {
-				return err
+				if runCtx.Err() != nil {
+					return runCtx.Err()
+				}
+				failed = true
+				c.logItemError("scheduler tick", err)
 			}
+		}
+		delay := c.pollDelay()
+		if failed {
+			failures++
+			if back := factoryTickErrorBackoff(failures); back > delay {
+				delay = back
+			}
+		} else {
+			failures = 0
 		}
 		select {
 		case <-runCtx.Done():
 			return runCtx.Err()
 		case <-c.wake:
-		case <-c.after(c.pollDelay()):
+		case <-c.after(delay):
 		}
 	}
+}
+
+// factoryTickErrorBackoff is the wait, past the poll delay, after the nth
+// consecutive pass that failed: 5s, 10s, 20s, 40s, then a minute.
+func factoryTickErrorBackoff(n int) time.Duration {
+	d := 5 * time.Second
+	for k := 1; k < n && d < factoryTickErrorBackoffMax; k++ {
+		d *= 2
+	}
+	if d > factoryTickErrorBackoffMax {
+		d = factoryTickErrorBackoffMax
+	}
+	return d
 }
 func (c *FactoryController) monitorReady(ctx context.Context) {
 	for {
@@ -1450,8 +1493,22 @@ func (c *FactoryController) monitorReadyOnce(ctx context.Context) {
 		if i.State != "ready" {
 			continue
 		}
-		o, err := c.effects.Observe(ctx, i)
-		if ctx.Err() != nil {
+		// The scheduler's tick observes a ready item as well. When it did so
+		// within the last half poll the monitor leaves the item to it: the
+		// monitor exists for when a tick is held up, not to double the calls.
+		if c.observedWithin(i, c.readyPollInterval(i)/2) {
+			continue
+		}
+		r := c.observeFor(ctx, i)
+		if ctx.Err() != nil || r.skipped {
+			continue
+		}
+		o, err := r.obs, r.err
+		// A failed read of the forge is not evidence about the pull request: a
+		// ready item must not be returned to draft for a 502, a timeout or a
+		// rate limit. Only a failure waiting cannot cure goes on to the
+		// advance below, as it always did.
+		if r.class != observeOK && r.class != observePermanent {
 			continue
 		}
 		if err != nil && o.Error == "" {
@@ -1473,6 +1530,18 @@ func (c *FactoryController) monitorReadyOnce(ctx context.Context) {
 	}
 }
 
+// readyPollInterval is how often a ready item's pull request is read: its
+// approval's ciPollSeconds, or the 15 second default.
+func (c *FactoryController) readyPollInterval(i FactoryItem) time.Duration {
+	d := 15 * time.Second
+	if len(i.Approvals) > 0 {
+		if v := time.Duration(i.Approvals[len(i.Approvals)-1].Config.CIPollSeconds) * time.Second; v > 0 {
+			d = v
+		}
+	}
+	return d
+}
+
 // pollDelay is how long the loop waits before it looks again: the smallest
 // ciPollSeconds among the items waiting for CI or at ready, so the item that
 // wants the closest look sets the pace (spec §3.2).
@@ -1491,8 +1560,16 @@ func (c *FactoryController) pollDelay() time.Duration {
 	if delay <= 0 {
 		delay = 15 * time.Second
 	}
-	if until := time.Until(c.pauseUntil); until > delay {
+	c.obsMu.Lock()
+	pause := c.obs.pauseUntil
+	c.obsMu.Unlock()
+	// A rate limit pause holds off the forge, not the scheduler: the tick
+	// still runs at least once a minute for what does not need the forge.
+	if until := pause.Sub(c.now()); until > delay {
 		delay = until
+		if delay > time.Minute {
+			delay = time.Minute
+		}
 	}
 	return delay
 }
@@ -1779,6 +1856,17 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	if err := c.settleCompletionStops(ctx); err != nil {
 		return err
 	}
+	// One tick reads each item once: the closure pass below and the scheduler
+	// after it share what the first read, for as long as the item has not
+	// moved under it. Each read is two forge calls and a git ls-remote.
+	c.obsMu.Lock()
+	c.tickObs = map[string]factoryObservedResult{}
+	c.obsMu.Unlock()
+	defer func() {
+		c.obsMu.Lock()
+		c.tickObs = nil
+		c.obsMu.Unlock()
+	}()
 	items := c.store.List()
 	// Observe closure even while a turn is dispatched or a stage is prepared.
 	// Persist stopping before cancellation so completion cannot restart stages.
@@ -1786,7 +1874,7 @@ func (c *FactoryController) tick(ctx context.Context) error {
 		if !factoryOwnsState(item.State) || item.State == "stopping" || len(item.PRs) == 0 {
 			continue
 		}
-		o, _ := c.effects.Observe(ctx, item)
+		o := c.observeFor(ctx, item).obs
 		if o.PR == nil || (o.PR.State != "closed" && o.PR.State != "merged") {
 			continue
 		}
@@ -1801,7 +1889,13 @@ func (c *FactoryController) tick(ctx context.Context) error {
 			return nil
 		} // A completion won; observe again next tick.
 		if err != nil {
-			return err
+			// This item's closure could not be journalled. It is retried next
+			// tick, and the other items are still looked at and scheduled.
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			c.logItemError(item.ID, err)
+			continue
 		}
 		if saved.State == "stopping" {
 			if canceler, ok := c.effects.(interface {
@@ -1840,6 +1934,7 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// Every item the factory owns is visited, in the order of spec §3.2. An
 	// item whose own effect is in flight, or which waits for a lane, is
 	// skipped: it is not a reason to stop the items behind it.
+	var itemErrs []error
 	for _, item := range factoryScheduleOrder(items) {
 		if err := c.scheduleItem(ctx, item); err != nil {
 			// Losing a write to another observer of the same item — the ready
@@ -1851,10 +1946,178 @@ func (c *FactoryController) tick(ctx context.Context) error {
 			if errors.Is(err, ErrFactoryConflict) {
 				continue
 			}
-			return err
+			// Any other failure is this item's: the items behind it are still
+			// scheduled, and the tick reports every one it met, so one item
+			// that cannot advance does not starve the rest.
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			c.logItemError(item.ID, err)
+			itemErrs = append(itemErrs, fmt.Errorf("item %s: %w", item.ID, err))
 		}
 	}
-	return nil
+	return errors.Join(itemErrs...)
+}
+
+// logItemError logs a scheduling failure of one item (or of a whole pass, under
+// its name), once per distinct message and again every five minutes while it
+// persists, so a failure that repeats every tick does not fill the log.
+func (c *FactoryController) logItemError(id string, err error) {
+	now := c.now()
+	c.obsMu.Lock()
+	if c.obs.logged == nil {
+		c.obs.logged = map[string]factoryLoggedError{}
+	}
+	prev, seen := c.obs.logged[id]
+	quiet := seen && prev.message == err.Error() && now.Sub(prev.at) < 5*time.Minute
+	if !quiet {
+		c.obs.logged[id] = factoryLoggedError{message: err.Error(), at: now}
+	}
+	c.obsMu.Unlock()
+	if !quiet {
+		slog.Default().Error("webbridge: factory item could not advance", "item", id, "err", err)
+	}
+}
+
+// factoryObservedResult is one item's observation as the scheduler uses it.
+type factoryObservedResult struct {
+	version uint64
+	obs     FactoryObservation
+	err     error
+	class   factoryObserveClass
+	// skipped means nothing was read: the result carries no evidence.
+	skipped bool
+}
+
+// factoryUsesForge reports whether observing the item reaches the forge or the
+// remote. An item with no pull request, no branch and no base to read is
+// observed from local state alone, which a rate limit or a backoff does not
+// hold up.
+func factoryUsesForge(i FactoryItem) bool {
+	return len(i.PRs) > 0 || i.Branch != "" || (i.BaseSHA == "" && i.Stack == nil && len(i.Approvals) > 0)
+}
+
+// observedWithin reports whether the item was read from the forge in the last d.
+func (c *FactoryController) observedWithin(i FactoryItem, d time.Duration) bool {
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	at, ok := c.obs.observed[i.ID]
+	return ok && c.now().Sub(at) < d
+}
+
+// observeFor reads an item for the scheduler: at most once per tick, and not
+// at all while the forge is rate limited, the item's reads are backing off
+// after a failure, or the item waits on a person and was read recently.
+// Everything the result says about a failure — a pause, a backoff — is
+// recorded here, once, however many passes use the result.
+func (c *FactoryController) observeFor(ctx context.Context, i FactoryItem) factoryObservedResult {
+	c.obsMu.Lock()
+	if r, ok := c.tickObs[i.ID]; ok && r.version == i.Version {
+		c.obsMu.Unlock()
+		return r
+	}
+	now := c.now()
+	r := factoryObservedResult{version: i.Version}
+	if c.observationHeldLocked(i, now) {
+		r.skipped = true
+		if c.tickObs != nil {
+			c.tickObs[i.ID] = r
+		}
+		c.obsMu.Unlock()
+		return r
+	}
+	c.obsMu.Unlock()
+
+	r.obs, r.err = c.effects.Observe(ctx, i)
+	failure := factoryObservationFailure(r.obs, r.err)
+	var until time.Time
+	r.class, until = classifyObservationFailure(ctx, failure, c.now())
+
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	now = c.now()
+	if factoryUsesForge(i) && r.class != observeCancelled {
+		if c.obs.observed == nil {
+			c.obs.observed = map[string]time.Time{}
+		}
+		c.obs.observed[i.ID] = now
+	}
+	switch r.class {
+	case observeOK, observePermanent:
+		delete(c.obs.failing, i.ID)
+	case observeRateLimited:
+		if until.After(c.obs.pauseUntil) {
+			c.obs.pauseUntil = until
+			slog.Default().Warn("webbridge: forge rate limit; factory observations paused", "item", i.ID, "until", until.UTC().Format(time.RFC3339), "err", failure)
+		}
+	case observeTransient:
+		if c.obs.failing == nil {
+			c.obs.failing = map[string]*factoryObserveFailing{}
+		}
+		f := c.obs.failing[i.ID]
+		if f == nil {
+			f = &factoryObserveFailing{since: now}
+			c.obs.failing[i.ID] = f
+		}
+		f.count++
+		f.next = now.Add(factoryTransientBackoff(f.count))
+		slog.Default().Warn("webbridge: factory observation failed; will retry", "item", i.ID, "attempt", f.count, "failing_for", now.Sub(f.since).Round(time.Second).String(), "err", failure)
+	}
+	if c.tickObs != nil {
+		c.tickObs[i.ID] = r
+	}
+	return r
+}
+
+// observationHeldLocked says an observation should not be made now. c.obsMu is
+// held.
+func (c *FactoryController) observationHeldLocked(i FactoryItem, now time.Time) bool {
+	if f := c.obs.failing[i.ID]; f != nil && now.Before(f.next) {
+		return true
+	}
+	if !factoryUsesForge(i) {
+		return false
+	}
+	if now.Before(c.obs.pauseUntil) {
+		return true
+	}
+	if factoryWaitsOnPerson(i) {
+		if at, ok := c.obs.observed[i.ID]; ok && now.Sub(at) < factoryWaitingObserveEvery {
+			return true
+		}
+	}
+	return false
+}
+
+// transientObservation handles an observation that failed in a way waiting
+// cures. Nothing is journalled until the failure has lasted
+// factoryTransientWindow, and then only if the item holds no question of its
+// own: a person's decision is never replaced by the forge's trouble.
+func (c *FactoryController) transientObservation(i FactoryItem, r factoryObservedResult) error {
+	if !c.isReady() {
+		return nil
+	}
+	c.obsMu.Lock()
+	f := c.obs.failing[i.ID]
+	var since time.Time
+	if f != nil {
+		since = f.since
+	}
+	c.obsMu.Unlock()
+	now := c.now()
+	if f == nil || i.Decision != nil || now.Sub(since) < factoryTransientWindow {
+		return nil
+	}
+	failure := factoryObservationFailure(r.obs, r.err)
+	reason := factoryTransientReasonPrefix + failure.Error() + " (failing for " + now.Sub(since).Round(time.Minute).String() + "; the item continues by itself when the forge answers again)"
+	_, err := c.internalUpdate(i, "observe_error", func(dst *FactoryItem) error {
+		if dst.Decision != nil {
+			return ErrFactoryConflict
+		}
+		factoryDecision(dst, "ci_unavailable", reason, now)
+		return nil
+	})
+	return err
 }
 
 // parkWaiting journals and dispatches the park that hands an item stopped for
@@ -1999,22 +2262,63 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		})
 		return err
 	}
-	obs, err := c.effects.Observe(ctx, i)
-	if err != nil {
-		if obs.PR != nil && (obs.PR.State == "closed" || obs.PR.State == "merged") {
-			next, _, advanceErr := AdvanceFactory(i, obs, c.now())
-			if advanceErr != nil {
-				return advanceErr
+	r := c.observeFor(ctx, i)
+	if r.skipped {
+		// Nothing was read for this item this pass: the forge is rate
+		// limited, its reads are backing off after a failure, or it waits on
+		// a person and was looked at recently. It is revisited next tick.
+		return nil
+	}
+	obs, err := r.obs, r.err
+	if err != nil && obs.PR != nil && (obs.PR.State == "closed" || obs.PR.State == "merged") {
+		next, _, advanceErr := AdvanceFactory(i, obs, c.now())
+		if advanceErr != nil {
+			return advanceErr
+		}
+		_, updateErr := c.internalUpdate(i, "closed_observe", func(dst *FactoryItem) error { *dst = next; dst.Version = i.Version; return nil })
+		return updateErr
+	}
+	switch r.class {
+	case observeCancelled, observeRateLimited:
+		// The daemon is closing, or the forge asked for time: not a fact about
+		// the item, so nothing is journalled. The pause is already recorded.
+		return nil
+	case observeTransient:
+		return c.transientObservation(i, r)
+	case observePermanent:
+		if err != nil {
+			if i.Decision != nil {
+				// The person's question stands; it is not replaced by the
+				// forge's complaint, nor rewritten on every tick.
+				return nil
 			}
-			_, updateErr := c.internalUpdate(i, "closed_observe", func(dst *FactoryItem) error { *dst = next; dst.Version = i.Version; return nil })
+			_, updateErr := c.internalUpdate(i, "observe_error", func(dst *FactoryItem) error {
+				if dst.Decision != nil {
+					return ErrFactoryConflict
+				}
+				factoryDecision(dst, "ci_unavailable", err.Error(), c.now())
+				return nil
+			})
 			return updateErr
 		}
-		if delay, ok := retryAfterDuration(err); ok {
-			c.pauseUntil = c.now().Add(delay)
-			return nil
+	case observeOK:
+		if factoryTransientDecision(i.Decision) {
+			// The failure the factory raised for has ended: the item goes on
+			// without a Retry.
+			cleared, updateErr := c.internalUpdate(i, "observe_recovered", func(dst *FactoryItem) error {
+				if !factoryTransientDecision(dst.Decision) {
+					return ErrFactoryConflict
+				}
+				dst.Decision = nil
+				dst.State = "checking"
+				dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "ci_unavailable_cleared", Message: "forge evidence is available again; the unavailability was transient, so the item continues"})
+				return nil
+			})
+			if updateErr != nil {
+				return updateErr
+			}
+			i = cleared
 		}
-		_, updateErr := c.internalUpdate(i, "observe_error", func(dst *FactoryItem) error { factoryDecision(dst, "ci_unavailable", err.Error(), c.now()); return nil })
-		return updateErr
 	}
 	if i.Decision != nil {
 		// An item that stopped for the person gives back its slot and lane

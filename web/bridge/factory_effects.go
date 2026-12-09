@@ -82,7 +82,7 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 	}
 	repo, _, forge, cred, err := f.forge(ctx, item)
 	if err != nil {
-		o.Error = err.Error()
+		o.setError(err)
 		return o, err
 	}
 	if item.Branch != "" && o.RemoteHead == "" && f.fleet.git != nil {
@@ -92,7 +92,7 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 		}
 		raw, e := f.fleet.git.runCtx(ctx, "", cred, "ls-remote", gitRepo.URL, "refs/heads/"+item.Branch)
 		if e != nil {
-			o.Error = e.Error()
+			o.setError(e)
 		} else {
 			fields := strings.Fields(string(raw))
 			if len(fields) == 2 && fields[1] == "refs/heads/"+item.Branch {
@@ -107,7 +107,7 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 	if item.BaseSHA == "" && item.Stack == nil && len(item.Approvals) > 0 && f.fleet.git != nil {
 		sha, e := f.targetHead(ctx, item, repo, cred)
 		if e != nil {
-			o.Error = e.Error()
+			o.setError(e)
 		} else if sha != "" {
 			o.BaseSHA = sha
 		}
@@ -115,7 +115,7 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 	if len(item.PRs) > 0 {
 		p, e := forge.GetFactoryPR(ctx, repo, item.PRs[len(item.PRs)-1].Number, cred)
 		if e != nil {
-			o.Error = e.Error()
+			o.setError(e)
 		} else {
 			o.PR = &p
 			// The target branch's head is read only for a delivery PR that
@@ -131,7 +131,7 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 	} else if item.Branch != "" {
 		p, e := forge.FindFactoryPR(ctx, repo, item.Branch, factoryPRBase(item), cred)
 		if e != nil {
-			o.Error = e.Error()
+			o.setError(e)
 		} else {
 			o.PR = p
 		}
@@ -143,7 +143,7 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 	if sha != "" {
 		ci, e := forge.ObserveFactoryCI(ctx, repo, sha, cred)
 		if e != nil {
-			o.Error = e.Error()
+			o.setError(e)
 			return o, e
 		} else {
 			o.CI = &ci
@@ -585,4 +585,15 @@ func factorySpawnFailure(err error) error {
 		return fmt.Errorf("%w: spawn: %v", ErrFactoryRefused, err)
 	}
 	return fmt.Errorf("%w: spawn: %v", ErrFactoryUncertain, err)
+}
+
+// setError records a failed read on the observation, keeping the error beside
+// its text. A rate limit is not overwritten by a later failure: it is the one
+// the scheduler has to act on.
+func (o *FactoryObservation) setError(err error) {
+	if _, limited := forgeRateLimitedUntil(o.ErrorCause, time.Time{}); limited && o.ErrorCause != nil {
+		return
+	}
+	o.Error = err.Error()
+	o.ErrorCause = err
 }

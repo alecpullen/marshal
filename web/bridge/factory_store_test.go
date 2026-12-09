@@ -107,7 +107,10 @@ func TestFactoryStoreInterruptedAppendAndCorruption(t *testing.T) {
 			if b.Title != a.Title || b.Version != 1 {
 				t.Fatal("published failure")
 			}
-			if _, e = s.Create(FactoryCreate{}, time.Now()); !errors.Is(e, ErrFactoryUnavailable) {
+			// The disk is still failing, so the write that follows is refused
+			// again; a store that has recovered would say so by accepting it
+			// once the seam works (TestFactoryStoreRecoversFromAFailedAppend).
+			if _, e = s.Create(factoryReqNamed("retry", "retry"), time.Now()); !errors.Is(e, ErrFactoryUnavailable) {
 				t.Fatal(e)
 			}
 		})

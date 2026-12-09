@@ -59,6 +59,7 @@ class FixtureHost {
     this.queue = const [],
     this.budget,
     this.factoryItems = const [],
+    this.factoryStatuses = const {},
   });
 
   final String name;
@@ -70,6 +71,10 @@ class FixtureHost {
 
   /// The work items its bridge reports (F6).
   final List<FactoryItem> factoryItems;
+
+  /// What its bridge derives about those items (legibility plan 1): the status
+  /// route's answer, keyed by item id.
+  final Map<String, FactoryItemStatus> factoryStatuses;
 }
 
 /// One work item as a test writes one: every field it does not name is the
@@ -321,6 +326,13 @@ class ModelFixture {
           _json({
             'items': [for (final item in host.factoryItems) item.toJson()],
           }),
+        )
+        ..reply(
+          'GET',
+          '/api/factory/statuses',
+          _json(
+            FactoryStatuses(statuses: host.factoryStatuses).toJson(),
+          ),
         )
         ..reply(
           'GET',

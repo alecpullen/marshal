@@ -566,4 +566,73 @@ void main() {
       reason: 'a host that is gone is not one this store has read',
     );
   });
+
+  test('statusOf returns the status the bridge served', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1')],
+        factoryStatuses: {
+          'item-1': FactoryItemStatus(
+            itemID: 'item-1',
+            cause: 'report_rejected',
+            next: 'publish',
+            retryNeedsRounds: false,
+            worker: FactoryWorkerStatus(
+              agentID: 'c09b',
+              role: 'implementer',
+              state: 'parked',
+            ),
+            checkoutHead: '9f2c1ab',
+            unpushed: 2,
+            unpushedKnown: true,
+            mergeable: 'conflicting',
+            observedAt: '2026-11-17T09:45:00Z',
+          ),
+        },
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    await factory.refresh('local');
+
+    final status = factory.statusOf('local', 'item-1');
+    expect(status?.cause, 'report_rejected');
+    expect(status?.next, 'publish');
+    expect(status?.worker?.state, 'parked');
+    expect(status?.checkoutHead, '9f2c1ab');
+    expect(status?.unpushed, 2);
+    expect(status?.unpushedKnown, isTrue);
+    expect(status?.mergeable, 'conflicting');
+    // An item the bridge said nothing about has no status, which is not the
+    // same as a status that says nothing stopped.
+    expect(factory.statusOf('local', 'item-2'), isNull);
+  });
+
+  test('a failed statuses read keeps the items readable', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1')],
+      ),
+    ]);
+    fixture.bridges['local']!.reply(
+      'GET',
+      '/api/factory/statuses',
+      const FakeReply(500, body: '{"error":"derivation failed"}'),
+    );
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    await factory.refresh('local');
+
+    // The items answered, so the host is readable and not failed: the statuses
+    // are what the bridge could not derive, and they are simply absent.
+    expect(factory.byId('local', 'item-1')?.id, 'item-1');
+    expect(factory.failure('local'), isNull);
+    expect(factory.statusOf('local', 'item-1'), isNull);
+  });
 }

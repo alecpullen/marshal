@@ -204,3 +204,42 @@ func TestFactoryStoreStaysUnavailableWhenTheJournalWasAltered(t *testing.T) {
 		})
 	}
 }
+
+// The record that follows a failed one may be shorter than the tail the failure
+// left. Without the cut, the tail's end would survive behind the new record and
+// the journal would not replay.
+func TestFactoryStoreCutsALongerTailBeforeAShorterRecord(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now().UTC()
+	if _, err := s.Create(factoryReqNamed("first", "first"), now); err != nil {
+		t.Fatal(err)
+	}
+	good := len(factoryJournal(t, dir))
+	s.sync = func() error { return os.ErrDeadlineExceeded }
+	long := factoryReqNamed("long", string(bytes.Repeat([]byte("x"), 4000)))
+	if _, err := s.Create(long, now); !errors.Is(err, ErrFactoryUnavailable) {
+		t.Fatal(err)
+	}
+	s.sync = s.file.Sync
+	if got := len(factoryJournal(t, dir)); got < good+4000 {
+		t.Fatalf("the failed record left %d bytes, want a long tail", got-good)
+	}
+
+	if _, err := s.Create(factoryReqNamed("short", "s"), now); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	again, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatalf("the journal does not replay: %v", err)
+	}
+	defer again.Close()
+	if n := len(again.List()); n != 2 {
+		t.Fatalf("replayed %d items, want 2", n)
+	}
+}

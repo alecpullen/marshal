@@ -195,4 +195,3 @@ func TestFactoryControllerRemembersItsLastObservation(t *testing.T) {
 		t.Fatal("an item that was never read reported an observation")
 	}
 }
-

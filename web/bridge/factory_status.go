@@ -220,6 +220,22 @@ type factoryStatusReader interface {
 	Statuses(context.Context) FactoryStatuses
 }
 
+// statusNow is the instant a served `next` is derived at.
+//
+// It is the controller's clock whenever there is one, because the controller
+// derives the same step from the same item at its own clock: a retry's refusal
+// reads factoryResumeTo at c.now() before the route answers what that retry
+// would continue into. Deriving at a second instant would let the note a
+// client prints and the rule that enforces it disagree by a tick, and a clock a
+// test pins pins the route with it. A transport with no controller — an older
+// or narrower one — reads the wall clock, which is all it has.
+func (a *factoryAPI) statusNow() time.Time {
+	if a.controller != nil && a.controller.now != nil {
+		return a.controller.now()
+	}
+	return time.Now()
+}
+
 // Statuses derives one status per item the factory holds (legibility spec D1).
 //
 // It is computed on request from three local sources only: the journal record,
@@ -232,7 +248,7 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 	if a == nil || a.store == nil {
 		return out
 	}
-	now := time.Now()
+	now := a.statusNow()
 	for _, item := range a.store.List() {
 		next := factoryResumeTo(item, now)
 		st := FactoryItemStatus{

@@ -119,6 +119,36 @@ func (f *statuslessFactoryAPI) CommandAuthorized(context.Context, string, Factor
 	return FactoryItem{}, nil
 }
 
+// TestFactoryStatusesDeriveAtTheControllersClock proves the route derives each
+// item's next step at the controller's clock rather than at a second instant of
+// its own (legibility spec D1).
+//
+// The controller derives the same step from the same item when it decides
+// whether a retry needs rounds, so the note a client prints under Retry and the
+// rule that enforces it are read at one moment. Pinning the clock also makes
+// the route's derivation testable, which the wall clock never was.
+func TestFactoryStatusesDeriveAtTheControllersClock(t *testing.T) {
+	x := newResilienceFixture(t, func(_ int, it FactoryItem) (FactoryObservation, error) {
+		return resilienceGoodObservation(it), nil
+	})
+	api := &factoryAPI{store: x.s, controller: x.c}
+	if got := api.statusNow(); !got.Equal(x.clock.now()) {
+		t.Fatalf("statuses derive at %s, want the controller's clock %s", got, x.clock.now())
+	}
+	// A clock that moves moves the route with it, which is what "the same
+	// instant" means: a captured value at construction would pass the check
+	// above and still answer at a stale time.
+	x.clock.advance(90 * time.Minute)
+	if got := api.statusNow(); !got.Equal(x.clock.now()) {
+		t.Fatalf("statuses still derive at %s after the controller's clock moved to %s", got, x.clock.now())
+	}
+	// A transport with no controller keeps working: the wall clock is all it
+	// has, and it is never the frozen fixture time.
+	if got := (&factoryAPI{store: x.s}).statusNow(); time.Since(got) > time.Minute {
+		t.Fatalf("a controllerless route derives at %s, which is not the wall clock", got)
+	}
+}
+
 // TestFactoryStatusesRouteWithoutAReaderIsEmpty proves a service that does not
 // derive statuses answers an empty map rather than a failure: a newer client
 // reads it as "this bridge does not say", and the item routes keep working.

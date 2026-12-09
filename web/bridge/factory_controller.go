@@ -106,6 +106,14 @@ func factoryNext(i *FactoryItem, kind, role string, round int, now time.Time) *F
 // effect kind AdvanceFactory derives for it with the decision cleared, or empty
 // when it derives none. A park records it, so the resume that follows the
 // person's answer continues into the step the wait interrupted (spec §3.3).
+//
+// It derives with no view, because it is asked of one item alone — the item a
+// park is recording, or the one the status route serves as `next`. For an item
+// whose next step depends on another record, that answer is the item's own
+// record's: a stacked item whose base a need moved derives `publish` here, and
+// the scheduler, which holds the journal view, restacks at the boundary
+// instead. `next` is therefore what the item says it continues into, and the
+// restack rule can still revise it at the boundary it belongs to.
 func factoryResumeTo(i FactoryItem, now time.Time) string {
 	cleared := factoryCopy(i)
 	cleared.Decision = nil

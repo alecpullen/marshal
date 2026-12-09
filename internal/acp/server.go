@@ -997,18 +997,21 @@ func (s *Server) dispatch(ctx context.Context, req Request) (result any, err err
 	if s.MarshalOnly && req.Method != "initialize" && !s.marshalClient() {
 		return nil, viewerCapabilityRefusal()
 	}
-	// A viewer learns here which sessions this connection touches, once the
-	// handshake is settled, so it can register itself as a capable
-	// secret-prompt transport for each of them.
-	if s.marshalClient() {
-		s.observeSession(req.Params)
-	}
 	// A restricted viewer refuses every method off its allowlist here, before
 	// the handler is looked up (decision 2), so a refused method's handler
 	// never runs. initialize is on the list, so the marshal handshake still
 	// runs first.
 	if s.Allow != nil && !s.Allow(req.Method) {
 		return nil, s.failure(containerViewerRefusal(req.Method))
+	}
+	// A viewer learns here which sessions this connection touches, once the
+	// handshake is settled and the call is known to be one this connection may
+	// make, so it can register itself as a capable secret-prompt transport for
+	// each of them. It sits below the allowlist so that a refused call has no
+	// side effect: registering on a method the viewer may not call would let a
+	// refused request grant a capability.
+	if s.marshalClient() {
+		s.observeSession(req.Params)
 	}
 	handler, ok := s.handlers[req.Method]
 	if !ok {

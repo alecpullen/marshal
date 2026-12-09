@@ -77,8 +77,12 @@ func dialAgent(ctx context.Context, rt *app.Runtime, host *service.Host, sess *s
 	}()
 
 	// SecretPrompt: this process IS the TUI, so its front-end can raise the
-	// masked sudo dialog. Declaring it is what lets shell.sudo work in an
-	// embedded session; a client that cannot render the dialog never sets it.
+	// masked sudo dialog. An embedded session's capability is actually stamped
+	// in process (internal/app/embedded.go sets it directly, and no viewer
+	// observer runs on this path), so this declaration is inert here today; it
+	// is sent so the connection's answer is truthful and stays correct if this
+	// path ever grows an observer. A client that cannot render the dialog never
+	// sets it.
 	clientHost, err := rpc.Dial(serveCtx, client, rpc.DialOptions{SharedFilesystem: true, AgentVersion: acp.AgentVersion, SecretPrompt: true})
 	if err != nil {
 		_ = c.close(context.Background())

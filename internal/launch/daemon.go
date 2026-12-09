@@ -899,7 +899,9 @@ func dialDaemon(ctx context.Context, opts *options, step daemonStep) (*daemonCon
 		Handlers:         rpc.Handlers{Notify: conn.note},
 		// This process is the TUI attaching to a daemon session, so it can
 		// raise the masked sudo dialog. The capability rides the connection:
-		// the daemon stamps it onto the sessions this attachment starts.
+		// the agent child records it against each session this attachment
+		// names (see serveViewer's session observer) -- a viewer connection
+		// cannot start a session itself.
 		SecretPrompt: true,
 	})
 	if err != nil {

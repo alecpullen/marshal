@@ -115,11 +115,50 @@ func TestFullAutoIsNotABypassWithoutASecretPrompt(t *testing.T) {
 	authorizer := policy.NewAuthorizer(policy.NewEngine(&cfg, nil), state.InteractionAuthority())
 	reg := sudoRegistry(t, state.WorkingDir, state, authorizer)
 	_, err := invokeTool(t, reg, "shell.sudo", `{"command":"id"}`)
-	if err == nil || !strings.Contains(err.Error(), "cannot prompt") {
+	if err == nil || !strings.Contains(err.Error(), "this client cannot prompt") {
 		t.Fatalf("sudo in Full Auto without a secret prompt = %v, want the capability refusal", err)
 	}
 	if state.PendingSudoAuth() != nil {
 		t.Fatal("a refused call must not raise a prompt")
+	}
+}
+
+// TestSudoAdmitsViaADeclaredTransport pins the link this change adds. A
+// session served over ACP is made able to run shell.sudo by a transport that
+// declared a masked secret prompt, not by the in-process embedded flag, so the
+// gate must admit the session on the transport count alone. SecretPromptCapable
+// ORs the two, and this is the composition the fix relies on: the viewer path
+// is only useful if the tool honours it.
+func TestSudoAdmitsViaADeclaredTransport(t *testing.T) {
+	fakeSudo(t, 0, "", true)
+	root := t.TempDir()
+	state := session.New(config.Default(), root, time.Unix(100, 0), session.Persistence{})
+	state.SetSystemAccess(true)
+	// The ACP path only: SetSecretPromptCapable is deliberately not called.
+	state.AddSecretPromptTransport()
+	authorizer, _ := newSudoAuthorizer(t)
+	reg := sudoRegistry(t, root, state, authorizer)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := invokeTool(t, reg, "shell.sudo", `{"command":"id"}`)
+		done <- err
+	}()
+	waitForSudoPrompt(t, state)
+	state.PendingSudoAuth().Respond(session.SudoAuthDecision{OK: true, Password: []byte("pw")})
+	if err := <-done; err != nil {
+		t.Fatalf("shell.sudo via a declared transport = %v, want it admitted", err)
+	}
+
+	// Releasing the transport takes the capability with it, so the admission
+	// above is not a one-way latch.
+	state.RemoveSecretPromptTransport()
+	if state.SecretPromptCapable() {
+		t.Fatal("releasing the transport must take the capability away")
+	}
+	_, err := invokeTool(t, reg, "shell.sudo", `{"command":"id"}`)
+	if err == nil || !strings.Contains(err.Error(), "this client cannot prompt") {
+		t.Fatalf("shell.sudo after the transport left = %v, want the capability refusal", err)
 	}
 }
 

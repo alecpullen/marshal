@@ -90,31 +90,52 @@ func (h *agentHost) serveViewer(ctx context.Context, conn net.Conn) error {
 	// than where the runtime starts matters, because a --viewers process
 	// serves the bridge's own connection (which starts the sessions) and many
 	// viewers from one host, so the answer is per session, not per host.
+	//
+	// The registration records the runtime it took, not just the session id,
+	// because a session id does not name a stable runtime: session/new with
+	// replaces re-homes one runtime under a new id, and session/load or
+	// session/resume install a different runtime under the same id. Re-resolving
+	// the id at release would then decrement a runtime this connection never
+	// incremented, and skip the one it did -- stranding a capable session with
+	// no viewer attached, or stealing another viewer's count. So the release
+	// releases what the add took, and a changed pointer re-registers.
 	var (
 		capMu      sync.Mutex
-		registered = map[string]bool{}
+		registered = map[string]*app.Runtime{}
 	)
 	srv.SetSessionObserver(func(sessionID string) {
+		// A transport that cannot be answered is not a secret prompt: a
+		// restricted container viewer has no allowlisted session/answer_sudo,
+		// so counting it would let the capability gate admit a command whose
+		// prompt nothing on that connection could answer.
+		if srv.Allow != nil && !srv.Allow(acpwire.MethodAnswerSudo) {
+			return
+		}
 		if !srv.secretPromptCapable() {
+			return
+		}
+		rt, ok := h.manager.Get(sessionID)
+		if !ok || rt == nil || rt.State == nil {
 			return
 		}
 		capMu.Lock()
 		defer capMu.Unlock()
-		if registered[sessionID] {
-			return
+		if prior, held := registered[sessionID]; held {
+			if prior == rt {
+				return
+			}
+			if prior != nil && prior.State != nil {
+				prior.State.RemoveSecretPromptTransport()
+			}
 		}
-		rt, ok := h.manager.Get(sessionID)
-		if !ok || rt.State == nil {
-			return
-		}
-		registered[sessionID] = true
+		registered[sessionID] = rt
 		rt.State.AddSecretPromptTransport()
 	})
 	defer func() {
 		capMu.Lock()
 		defer capMu.Unlock()
-		for id := range registered {
-			if rt, ok := h.manager.Get(id); ok && rt.State != nil {
+		for _, rt := range registered {
+			if rt != nil && rt.State != nil {
 				rt.State.RemoveSecretPromptTransport()
 			}
 		}

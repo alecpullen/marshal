@@ -135,6 +135,13 @@ func TestSecretPromptTransportCountIsReleased(t *testing.T) {
 	if s.SecretPromptCapable() {
 		t.Fatal("an extra release must not underflow into capable")
 	}
+	// The clamp is only observable here: an unclamped counter would sit at -1
+	// and swallow the next add, while a clamped one returns to 0 and accepts
+	// it. Without this step the test passes with the clamp deleted.
+	s.AddSecretPromptTransport()
+	if !s.SecretPromptCapable() {
+		t.Fatal("a transport added after an extra release must make the session capable")
+	}
 }
 
 func TestTryLockSudoIsSingleFlight(t *testing.T) {

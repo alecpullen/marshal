@@ -2,6 +2,7 @@ package acp
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"marshal/internal/acpclient/rpc"
@@ -10,9 +11,10 @@ import (
 
 // TestInitializeRecordsTheSecretPromptCapability pins the handshake half of
 // shell.sudo's admission. A client declares whether its front-end can raise a
-// masked secret prompt; the connection records that answer, and the session
-// manager stamps it onto every session the connection starts, because the
-// tool reads the capability from the session it serves.
+// masked secret prompt; the connection records that answer, and a viewer that
+// declared it is what makes a session it attaches to capable (see the viewer
+// test below), because the tool reads the capability from the session it
+// serves.
 //
 // The last case is the security boundary: the field is meaningful only
 // alongside the marshal protocol version, so a stray boolean on a plain ACP
@@ -124,4 +126,105 @@ func TestAViewerThatDeclaredASecretPromptMakesItsSessionCapable(t *testing.T) {
 	if h.state.SecretPromptCapable() {
 		t.Fatal("the last capable viewer leaving must take the capability away")
 	}
+}
+
+// openRawViewerWithSecretPrompt serves one viewer through a raw connection and
+// runs the handshake by hand, declaring the marshal protocol and the masked
+// secret prompt. The tests below need to drive methods the typed host does not
+// expose.
+func (h *viewerHarness) openRawViewerWithSecretPrompt(t *testing.T) *viewerConn {
+	t.Helper()
+	v := h.openRawViewer(t)
+	params := map[string]any{
+		"protocolVersion": acpwire.MarshalProtocolVersion,
+		"clientCapabilities": map[string]any{
+			"marshal": map[string]any{
+				"protocolVersion": acpwire.MarshalProtocolVersion,
+				"secretPrompt":    true,
+			},
+		},
+	}
+	var res json.RawMessage
+	if err := v.conn.Call(context.Background(), "initialize", params, &res); err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	return v
+}
+
+// TestTheCapabilitySurvivesUntilTheLastCapableViewerLeaves pins the counting.
+// Two viewers that declared the capability are attached to one session; the
+// first leaving must not drop it for the second, and the last must drop it.
+// This is also what catches a release that removes more than the registration
+// it took.
+func TestTheCapabilitySurvivesUntilTheLastCapableViewerLeaves(t *testing.T) {
+	h := newViewerHarness(t)
+	first := h.openViewerWithSecretPrompt(t)
+	attachViewer(t, first, "s1")
+	second := h.openViewerWithSecretPrompt(t)
+	attachViewer(t, second, "s1")
+	if !h.state.SecretPromptCapable() {
+		t.Fatal("two attached capable viewers must make the session capable")
+	}
+	first.close()
+	if !h.state.SecretPromptCapable() {
+		t.Fatal("one of two capable viewers leaving must leave the session capable")
+	}
+	second.close()
+	if h.state.SecretPromptCapable() {
+		t.Fatal("the last capable viewer leaving must take the capability away")
+	}
+}
+
+// TestARehomedSessionDoesNotStrandTheCapability pins the release against a
+// session id that stops naming the runtime it named when the viewer registered.
+//
+// session/new with replaces re-homes the SAME runtime under a NEW id and leaves
+// it live. A release that re-resolved the old id would find nothing there and
+// silently drop its decrement, leaving a live session that reports a secret
+// prompt with no viewer attached -- so shell.sudo would raise a prompt nothing
+// could answer.
+func TestARehomedSessionDoesNotStrandTheCapability(t *testing.T) {
+	h := newViewerHarness(t)
+	v := h.openRawViewerWithSecretPrompt(t)
+
+	name := func(id string) {
+		t.Helper()
+		var res json.RawMessage
+		if err := v.conn.Call(context.Background(), "session/status", map[string]any{"sessionId": id}, &res); err != nil {
+			t.Fatalf("session/status %q: %v", id, err)
+		}
+	}
+	name("s1")
+	if !h.state.SecretPromptCapable() {
+		t.Fatal("a viewer that declared it must make the session it names capable")
+	}
+
+	// The embedding harness has no service host to build an in-process
+	// replacement, so this performs the re-home that session/new with replaces
+	// performs: the same runtime pointer, filed under a new id, still live.
+	h.rehome(t, "s1", "s2")
+	// The viewer follows the session to its new id.
+	name("s2")
+
+	v.close()
+	if h.state.SecretPromptCapable() {
+		t.Fatal("the last capable viewer leaving must take the capability away, even after the session moved to a new id")
+	}
+}
+
+// rehome files the runtime registered under from under the id to, exactly as
+// SessionManager.replace does for session/new with replaces: one runtime
+// pointer, a new id, nothing closed.
+func (h *viewerHarness) rehome(t *testing.T, from, to string) {
+	t.Helper()
+	m := h.host.manager
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rt, ok := m.sessions[from]
+	if !ok {
+		t.Fatalf("rehome: no runtime registered under %q", from)
+	}
+	delete(m.sessions, from)
+	m.sessions[to] = rt
+	m.number(rt)
 }

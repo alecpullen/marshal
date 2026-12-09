@@ -103,6 +103,40 @@ func TestFactoryStopCauseIsEmptyWithoutADecision(t *testing.T) {
 	}
 }
 
+// TestFactoryBlockedCheckStopReadsAsChecksBlocked pins the writer of the
+// ci_unavailable reason to the classifier that words it. advanceFactory raises
+// `checks_blocked` for a required check that cannot pass, and the served cause
+// must be that: `forge_unreachable` would tell a person to retry a forge that
+// is answering, when the thing to fix is the cancelled, skipped or timed-out
+// check itself. Before this test the two agreed only by two copies of the same
+// sentence, so rewording the writer silently changed the cause.
+func TestFactoryBlockedCheckStopReadsAsChecksBlocked(t *testing.T) {
+	now := time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC)
+	required := FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 1}
+	i := loopItem()
+	i.State = "checking"
+	i.Approvals[0].Config.ExpectedChecks = []FactoryCheckKey{required}
+	i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, HeadSHA: "head", BaseSHA: "base"}}
+	i.Effects = []FactoryEffect{{ID: "park", Kind: "park", WorkerRole: "implementer", Status: "completed"}}
+	ci := FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{
+		{Key: required, SHA: "head", Status: "completed", Conclusion: "cancelled"},
+	}}
+
+	next, effect, err := AdvanceFactory(i, FactoryObservation{CI: &ci}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if effect != nil {
+		t.Fatalf("a blocked check asked for an effect: %+v", effect)
+	}
+	if next.Decision == nil || next.Decision.Kind != "ci_unavailable" {
+		t.Fatalf("decision = %+v, want a ci_unavailable stop", next.Decision)
+	}
+	if got := factoryStopCause(next); got != factoryCauseChecksBlocked {
+		t.Fatalf("a required check that cannot pass read as %q, want %q", got, factoryCauseChecksBlocked)
+	}
+}
+
 // TestFactoryRetryNeedsRoundsOnlyWhenSpent proves the one-click retry rule
 // (D4): rounds are asked for exactly when the allowance is spent, whether that
 // is visible from the decision or from the step the item continues into.

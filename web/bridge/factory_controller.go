@@ -681,7 +681,11 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 					}
 					return i, nil, nil
 				default:
-					factoryDecision(&i, "ci_unavailable", "CI evidence unavailable or blocked", now)
+					// The reason is shared with factoryStopCause, which classifies
+					// it as `checks_blocked`: a cancelled, skipped or timed-out
+					// required check is not a forge that cannot be reached, and a
+					// person must be told the one thing they can act on.
+					factoryDecision(&i, "ci_unavailable", factoryChecksBlockedReason, now)
 					return i, nil, nil
 				}
 			} else {
@@ -2100,10 +2104,14 @@ func (c *FactoryController) observeFor(ctx context.Context, i FactoryItem) facto
 		}
 		c.obs.observed[i.ID] = now
 	}
-	if r.class == observeOK && r.err == nil {
+	if factoryUsesForge(i) && r.class == observeOK && r.err == nil {
 		// Only a read the forge answered is remembered: a failure leaves the
 		// last good observation in place, so a status served during an outage
-		// reports what was last true rather than nothing or an error.
+		// reports what was last true rather than nothing or an error. The forge
+		// condition matches the one `observed` is written under, so the two maps
+		// describe the same event: an item read from local state alone has no
+		// observation time to report, and reporting one at the zero time would
+		// read as "never observed" for something the controller just read.
 		if c.obs.last == nil {
 			c.obs.last = map[string]FactoryObservation{}
 		}

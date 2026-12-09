@@ -330,9 +330,7 @@ class ModelFixture {
         ..reply(
           'GET',
           '/api/factory/statuses',
-          _json(
-            FactoryStatuses(statuses: host.factoryStatuses).toJson(),
-          ),
+          _json(FactoryStatuses(statuses: host.factoryStatuses).toJson()),
         )
         ..reply(
           'GET',

@@ -375,7 +375,12 @@ void main() {
           inbox: inbox,
           projectFor: (host, root) => _model(),
           handoffFor:
-              (host, project, title, plan, spec, {
+              (
+                host,
+                project,
+                title,
+                plan,
+                spec, {
                 agentID,
                 snapshot,
                 draft,

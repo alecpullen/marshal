@@ -453,6 +453,62 @@ void main() {
   });
 
   group('conversion', () {
+    test('convert creates the draft when nothing has been saved', () async {
+      final routes = _Routes();
+      final model = routes.model(autosave: const Duration(seconds: 30));
+      addTearDown(model.dispose);
+      // An untouched review: the autosave window has not passed, so nothing
+      // has been written and no draft exists yet. Without a create here, an
+      // approval would freeze nothing and say nothing.
+      model.scheduleSave(_content('Reviewed but unsaved'));
+
+      final item = await model.convert(settingsVersion: '"s"');
+
+      expect(
+        routes.creates,
+        hasLength(1),
+        reason: 'the review becomes a draft',
+      );
+      expect(routes.creates.single.content.title, 'Reviewed but unsaved');
+      expect(routes.saves, isEmpty, reason: 'there was none to save over');
+      expect(routes.conversions, hasLength(1));
+      expect(
+        routes.conversions.single.expectedVersion,
+        1,
+        reason: 'the version the create answered',
+      );
+      expect(item, 'item-9');
+    });
+
+    test('convert waits for a save already in flight', () async {
+      final routes = _Routes()..hold = Completer<void>();
+      final model = routes.model(autosave: const Duration(seconds: 30));
+      addTearDown(model.dispose);
+      model.adopt(_draft('d-1', version: 3));
+      model.scheduleSave(_content('Typed'));
+      // The autosave fired and is writing when the person approves: the
+      // conversion must wait for that answer, not read the state before it.
+      final write = model.saveNow();
+      await Future<void>.delayed(Duration.zero);
+
+      final converting = model.convert(settingsVersion: '"s"');
+      await Future<void>.delayed(Duration.zero);
+      routes.hold!.complete();
+      await write;
+      expect(await converting, 'item-9');
+
+      expect(
+        routes.saves,
+        hasLength(1),
+        reason: 'the queued edit was already being written',
+      );
+      expect(
+        routes.conversions.single.expectedVersion,
+        4,
+        reason: 'the version that write produced',
+      );
+    });
+
     test('convert saves what is queued first', () async {
       final routes = _Routes();
       final model = routes.model(autosave: const Duration(seconds: 30));
@@ -551,6 +607,38 @@ void main() {
             'a second',
       );
       expect(routes.conversions.last.expectedVersion, 3);
+    });
+
+    test('drafts saved in one second sort by instant, not by text', () async {
+      // Go writes RFC3339 with whatever fractional precision the time carries,
+      // so "…:00Z" and "…:00.5Z" compare the wrong way round as strings: the
+      // later of the two would be listed first.
+      final model = DraftsModel(
+        projectRoot: '/home/u/marshal',
+        create: (request) async => _draft('d-1'),
+        save: (id, request) async => _draft(id),
+        read: (id) async => _draft(id),
+        list: (root) async => [
+          _draft(
+            'd-whole',
+            title: 'Whole second',
+            updatedAt: '2026-11-17T04:00:00Z',
+          ),
+          _draft(
+            'd-fraction',
+            title: 'Half a second later',
+            updatedAt: '2026-11-17T04:00:00.5Z',
+          ),
+        ],
+        remove: (id, request) async {},
+        convert: (id, request) async =>
+            WorkingDraftConversion(draft: _draft(id)),
+      );
+      addTearDown(model.dispose);
+
+      await model.load();
+
+      expect(model.drafts.map((draft) => draft.id), ['d-fraction', 'd-whole']);
     });
 
     test('the list leaves out converted drafts', () async {

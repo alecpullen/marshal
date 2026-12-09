@@ -849,6 +849,11 @@ class HandoffModel extends ChangeNotifier {
   /// bridge did.
   Future<FactoryItem?> _convertKeptDraft() async {
     final store = drafts!;
+    // The review as it stands is what is converted, whether or not the autosave
+    // window has passed: an approval before the first edit's window closes —
+    // or an untouched review — still names this handoff, and `convert` creates
+    // the draft when nothing has been saved yet.
+    _autosave();
     // The version the review displayed is the one the conversion is bound to,
     // so a project whose settings moved is refused rather than converted
     // against values nobody read.

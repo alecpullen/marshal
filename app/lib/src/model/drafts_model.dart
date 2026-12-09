@@ -191,6 +191,10 @@ class DraftsModel extends ChangeNotifier {
   bool _saving = false;
   int _requests = 0;
 
+  /// The write in flight, so a close or a conversion waits for the version the
+  /// bridge is already taking instead of reading a state it has not answered.
+  Future<void>? _inFlight;
+
   /// Where the last conversion attempt stands, and the item it named.
   DraftConversion _conversion = DraftConversion.none;
   String? _itemID;
@@ -236,7 +240,15 @@ class DraftsModel extends ChangeNotifier {
         if (draft.state == 'editing' || draft.state == 'converting') draft,
     ];
     open.sort((a, b) {
-      final byTime = b.updatedAt.compareTo(a.updatedAt);
+      // Read as instants, not as strings: Go writes RFC3339 with whatever
+      // fractional precision the time carries, so "…:00Z" and "…:00.5Z"
+      // compare the wrong way round lexicographically. Two drafts saved in the
+      // same second would then come back in the wrong order.
+      final left = DateTime.tryParse(b.updatedAt);
+      final right = DateTime.tryParse(a.updatedAt);
+      final byTime = left != null && right != null
+          ? left.compareTo(right)
+          : b.updatedAt.compareTo(a.updatedAt);
       return byTime != 0 ? byTime : a.id.compareTo(b.id);
     });
     return List.unmodifiable([
@@ -396,10 +408,24 @@ class DraftsModel extends ChangeNotifier {
 
   /// Saves the queued content now. Closing the sheet calls this, so a draft is
   /// never lost to a timer that had not fired.
+  ///
+  /// A write already in flight is awaited first: it is the version the bridge
+  /// is taking, and a caller that read the state before it landed would act on
+  /// a draft that does not exist yet.
   Future<void> saveNow() async {
     _timer?.cancel();
+    final inFlight = _inFlight;
+    if (inFlight != null) {
+      await inFlight;
+      // The write that just landed took what was queued for it. Only text
+      // typed while it was in flight still needs writing.
+      if (!_unsaved) return;
+    }
     final content = _pending;
-    if (content == null || _saving) return;
+    // A draft the bridge no longer holds as `editing` — one it is converting,
+    // or has converted — takes no write: saving it would move the version the
+    // conversion was reserved against, which is how a retry stops replaying.
+    if (content == null || _saving || !editable) return;
     await _saveContent(content);
   }
 
@@ -418,8 +444,10 @@ class DraftsModel extends ChangeNotifier {
   /// `editing` with an error is a refusal, and `converted` is done. Nothing is
   /// retried automatically.
   Future<String?> convert({String? settingsVersion}) async {
-    final held = _draft;
-    if (held == null) return null;
+    // The draft is written before it is converted, and a review that has never
+    // been saved becomes a draft here: the autosave window is two seconds, so
+    // an approval before it closes — or before the first edit — would otherwise
+    // find nothing to convert and silently create no item.
     await saveNow();
     final draft = _draft;
     if (draft == null) return null;
@@ -602,7 +630,29 @@ class DraftsModel extends ChangeNotifier {
   /// Writes [content]: a create when there is no draft yet (or [create] is
   /// set), otherwise a versioned save. A refusal is read as the conflict it
   /// is, never as a generic failure.
+  ///
+  /// The write is recorded while it runs, so a caller that must act on the
+  /// bridge's answer — closing the sheet, converting — waits for it rather
+  /// than reading a draft that is still being created.
   Future<void> _saveContent(
+    WorkingDraftContent content, {
+    int? expectedVersion,
+    bool create = false,
+  }) async {
+    final write = _writeContent(
+      content,
+      expectedVersion: expectedVersion,
+      create: create,
+    );
+    _inFlight = write;
+    try {
+      await write;
+    } finally {
+      if (identical(_inFlight, write)) _inFlight = null;
+    }
+  }
+
+  Future<void> _writeContent(
     WorkingDraftContent content, {
     int? expectedVersion,
     bool create = false,

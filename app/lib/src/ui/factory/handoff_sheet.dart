@@ -48,19 +48,26 @@ Future<String?> showHandoffSheet(
 /// can still be handed off as documents alone, which is the sheet that owns
 /// the plan's to do. The plan handoff sheet asks for it; a review that no plan
 /// backs — the new-work dialog's, a working draft's — leaves it off.
-Sheet handoffSheet(HandoffModel model, {bool plansOffWithoutFiles = false}) =>
-    Sheet(
-      title: 'Hand to the factory',
-      actions: [
-        _ApproveAction(model: model),
-        _CheckAgainAction(model: model),
-        _CloseAction(model: model),
-      ],
-      child: HandoffForm(
-        model: model,
-        plansOffWithoutFiles: plansOffWithoutFiles,
-      ),
-    );
+///
+/// [state] is the data state a fixture pumps the sheet in (§7); a sheet opened
+/// for a person has none, and the model is what it says.
+Sheet handoffSheet(
+  HandoffModel model, {
+  bool plansOffWithoutFiles = false,
+  StateKind? state,
+}) => Sheet(
+  title: 'Hand to the factory',
+  actions: [
+    _ApproveAction(model: model),
+    _CheckAgainAction(model: model),
+    _CloseAction(model: model),
+  ],
+  child: HandoffForm(
+    model: model,
+    plansOffWithoutFiles: plansOffWithoutFiles,
+    state: state,
+  ),
+);
 
 /// Approves the review and closes it once there is something to open.
 ///
@@ -156,6 +163,7 @@ class HandoffForm extends StatefulWidget {
     super.key,
     required this.model,
     this.plansOffWithoutFiles = false,
+    this.state,
   });
 
   final HandoffModel model;
@@ -163,6 +171,10 @@ class HandoffForm extends StatefulWidget {
   /// Offers the way out of a handoff its files were refused for: the same plan
   /// frozen again with none, which the sheet that owns the plan does.
   final bool plansOffWithoutFiles;
+
+  /// The data state a fixture pumps this sheet in (§7). Null is the sheet a
+  /// person opened, which says what its model says.
+  final StateKind? state;
 
   @override
   State<HandoffForm> createState() => _HandoffFormState();
@@ -224,10 +236,21 @@ class _HandoffFormState extends State<HandoffForm> {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final model = widget.model;
+    final state = widget.state;
+    if (state != null && state != StateKind.stale) {
+      return _stateMessage(state);
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (state == StateKind.stale) ...[
+          const StateMessage.stale(
+            age: '4m',
+            detail: 'The project may have moved since this review was read',
+          ),
+          const SizedBox(height: Space.s16),
+        ],
         Text('Scope', style: e.strong),
         const SizedBox(height: Space.s4),
         Text(
@@ -674,6 +697,38 @@ class _HandoffFormState extends State<HandoffForm> {
     ).allMatches(text).length;
     if (tasks == 0) return 'A plan without numbered tasks';
     return '$tasks ${tasks == 1 ? 'task' : 'tasks'}';
+  }
+
+  /// One §7 state, shown where the fields would be: a review whose project,
+  /// host or choices could not be read has nothing to fill in, and a fixture
+  /// pumps it here rather than inventing fields.
+  Widget _stateMessage(StateKind state) {
+    final back = StateAction(
+      'Cancel',
+      onTap: () => Navigator.of(context).maybePop(),
+    );
+    return switch (state) {
+      StateKind.loading => const StateMessage.loading(lines: 5),
+      StateKind.empty => StateMessage.empty(
+        message: 'This project has nothing to hand off yet.',
+        action: back,
+      ),
+      StateKind.stale => const StateMessage.stale(age: '4m'),
+      StateKind.error => StateMessage.error(
+        message: widget.model.failure ?? 'The review could not be read.',
+        retry: StateAction('Read it again', onTap: widget.model.checkSettings),
+      ),
+      StateKind.unauthorized => const StateMessage.unauthorized(),
+      StateKind.unavailable => StateMessage.unavailable(
+        host: 'the host',
+        lastSeen: '4m',
+        action: back,
+      ),
+      StateKind.planned => StateMessage.planned(
+        name: 'Hand to the factory',
+        note: 'Not built yet',
+      ),
+    };
   }
 }
 

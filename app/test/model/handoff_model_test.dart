@@ -1350,6 +1350,60 @@ void main() {
       return model;
     }
 
+    test('approving an untouched review converts the draft it creates', () async {
+      // Nothing was edited, so the autosave window never started: the approval
+      // itself has to create the draft, because the bridge builds the item
+      // from the content it stored. Without that, approving answers nothing
+      // and the sheet says nothing.
+      final creates = <WorkingDraftCreateRequest>[];
+      final conversions = <WorkingDraftConvertRequest>[];
+      final drafts = DraftsModel(
+        projectRoot: '/home/u/marshal',
+        autosave: const Duration(seconds: 30),
+        create: (request) async {
+          creates.add(request);
+          return WorkingDraft(
+            id: 'd-9',
+            projectRoot: request.projectRoot,
+            version: 1,
+            state: 'editing',
+            content: request.content,
+            updatedAt: '2026-11-17T04:00:00Z',
+          );
+        },
+        save: (id, request) async => throw UnimplementedError(),
+        read: (id) async => throw UnimplementedError(),
+        list: (root) async => const [],
+        remove: (id, request) async {},
+        convert: (id, request) async {
+          conversions.add(request);
+          return WorkingDraftConversion(
+            draft: WorkingDraft(
+              id: id,
+              projectRoot: '/home/u/marshal',
+              version: 2,
+              state: 'converted',
+              content: creates.single.content,
+              updatedAt: '2026-11-17T04:00:00Z',
+              factoryItemID: 'item-9',
+            ),
+          );
+        },
+      );
+      addTearDown(drafts.dispose);
+      final model = _handoff(drafts: drafts, defaults: _approvable());
+      addTearDown(model.dispose);
+
+      final item = await model.approve();
+
+      expect(creates, hasLength(1), reason: 'the review became a draft');
+      expect(conversions, hasLength(1), reason: 'and that draft converted');
+      expect(conversions.single.expectedVersion, 1);
+      expect(model.convertedItemID, 'item-9');
+      expect(model.failure, isNull);
+      expect(item, isNull, reason: 'the bridge answered an id, not an item');
+    });
+
     test('approving a kept draft converts it', () async {
       final sent = <WorkingDraftConvertRequest>[];
       final drafts = keptDraft(sent: sent);

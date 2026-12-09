@@ -2912,6 +2912,22 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 ///
 /// It owns the model it was built with, so leaving the conversation lets the
 /// lists it read alone rather than leaving a reader running — the same
+/// Whether a composer's drafts must be rebuilt because the scope moved: the
+/// drafts belong to one project on one host, so either chip moving means the
+/// list on screen is another project's — or, for the same root, another
+/// daemon's, which holds different drafts.
+///
+/// It is a value rather than an inline comparison so the host half of the rule
+/// is pinned by a test: leaving the host out keeps a previous host's drafts in
+/// the menu, and a draft read from it cannot be saved on the host a sheet would
+/// then be built for.
+bool draftsScopeMoved({
+  required String? builtRoot,
+  required String? builtHost,
+  required String project,
+  required String host,
+}) => project != builtRoot || host != builtHost;
+
 /// ownership [`_ProjectPlace`] takes.
 class _ComposerPlace extends StatefulWidget {
   const _ComposerPlace({
@@ -2957,11 +2973,12 @@ class _ComposerPlaceState extends State<_ComposerPlace> {
   /// The composer's model: built once for this place, and disposed with it.
   late final NewWorkModel _model = widget.build(widget.host, widget.project);
 
-  /// The project's working drafts, built once and reloaded when the Project
-  /// chip moves to another project: a draft never moves between projects, so
-  /// neither does the list.
+  /// The project's working drafts, built once and reloaded when either chip
+  /// moves: a draft never moves between projects, and a draft listed by one
+  /// host is not on another.
   DraftsModel? _drafts;
   String? _draftsRoot;
+  String? _draftsHost;
 
   @override
   void initState() {
@@ -2981,14 +2998,20 @@ class _ComposerPlaceState extends State<_ComposerPlace> {
   /// The project the composer would start in now, as its chip names it.
   String get _project => _model.choices['Project'] ?? widget.project;
 
-  /// The project whose drafts are loaded, which follows the Project chip.
-  String get _draftsProject => _model.choices['Project'] ?? widget.project;
-
-  /// Follows the Project chip: the drafts of the project the composer moved to
-  /// are what its menu lists.
+  /// Follows the Project and Host chips: the drafts of the project the composer
+  /// moved to are what its menu lists, and the host that lists them is the one
+  /// they are read from. A host change moves the drafts too — the same root on
+  /// another daemon holds other drafts.
   void _projectChanged() {
     if (widget.draftsFor == null) return;
-    if (_draftsProject == _draftsRoot) return;
+    if (!draftsScopeMoved(
+      builtRoot: _draftsRoot,
+      builtHost: _draftsHost,
+      project: _project,
+      host: _model.host,
+    )) {
+      return;
+    }
     setState(_buildDrafts);
   }
 
@@ -2998,11 +3021,12 @@ class _ComposerPlaceState extends State<_ComposerPlace> {
   void _buildDrafts() {
     final build = widget.draftsFor;
     if (build == null) return;
-    final root = _draftsProject;
+    final root = _project;
     _drafts?.dispose();
     final drafts = build(_model.host, root);
     _drafts = drafts;
     _draftsRoot = root;
+    _draftsHost = _model.host;
     unawaited(drafts.load());
   }
 
@@ -3013,6 +3037,10 @@ class _ComposerPlaceState extends State<_ComposerPlace> {
     final drafts = _drafts;
     if (drafts == null) return;
     final root = _draftsRoot ?? widget.project;
+    // The host the list was read from, not the one a chip names by now: the
+    // draft lives on the bridge that listed it, and the sheet built for it must
+    // autosave there.
+    final host = _draftsHost ?? widget.host;
     final WorkingDraft draft;
     try {
       draft = await drafts.read(version.id);
@@ -3022,7 +3050,7 @@ class _ComposerPlaceState extends State<_ComposerPlace> {
       return;
     }
     if (!mounted) return;
-    widget.onOpenDraft?.call(_model.host, root, draft);
+    widget.onOpenDraft?.call(host, root, draft);
   }
 
   @override

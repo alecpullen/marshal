@@ -30,6 +30,7 @@ class ProjectComposer extends StatefulWidget {
     this.onStarted,
     this.onWorkItem,
     this.inSheet = false,
+    this.state,
   });
 
   final NewWorkModel model;
@@ -59,6 +60,10 @@ class ProjectComposer extends StatefulWidget {
   /// supplies the title. When true, the composer omits its own `PageBody`
   /// heading so the modal does not show two headers.
   final bool inSheet;
+
+  /// The data state a fixture pumps this screen in (§7). Null is the composer
+  /// a person opened, which says what its model says.
+  final StateKind? state;
 
   /// The label the non-prompt controls sit behind (design-system.md §5: at
   /// most one primary action, and the prompt is what a person came to write).
@@ -142,6 +147,10 @@ class _ProjectComposerState extends State<ProjectComposer> {
       builder: (context, _) {
         final model = widget.model;
         final e = Ember.of(context);
+        final state = widget.state;
+        if (state != null && state != StateKind.stale) {
+          return _stateMessage(state);
+        }
         final root = model.choices['Project'] ?? widget.project;
         final activeHost = model.choices['Host'] ?? widget.host;
         final failure = model.failure;
@@ -158,6 +167,13 @@ class _ProjectComposerState extends State<ProjectComposer> {
             ? 'Describe the goal, scope, and acceptance criteria'
             : 'Describe the work in a sentence or two';
         final children = <Widget>[
+          if (state == StateKind.stale) ...[
+            const StateMessage.stale(
+              age: '4m',
+              detail: 'The lists that fill the prompt may have moved',
+            ),
+            const SizedBox(height: Space.s16),
+          ],
           _identity(e, root, host: widget.inSheet ? activeHost : null),
           const SizedBox(height: Space.s12),
           Field.multiline(
@@ -392,6 +408,47 @@ class _ProjectComposerState extends State<ProjectComposer> {
     anchor: (context, toggle) =>
         Btn(label, icon: Glyphs.chevron_down, onTap: toggle),
   );
+
+  /// One §7 state, shown where the composer would be: a project that could not
+  /// be read has nothing to start in, and a fixture pumps it here rather than
+  /// inventing a prompt.
+  Widget _stateMessage(StateKind state) {
+    final back = StateAction(
+      'Back',
+      onTap: () => Navigator.of(context).maybePop(),
+    );
+    return PageBody(
+      title: 'Start a new agent',
+      subtitle: projectName(widget.project),
+      children: [
+        switch (state) {
+          StateKind.loading => const StateMessage.loading(lines: 4),
+          StateKind.empty => StateMessage.empty(
+            message: 'This project has nothing to start from yet.',
+            action: back,
+          ),
+          StateKind.stale => const StateMessage.stale(age: '4m'),
+          StateKind.error => StateMessage.error(
+            message: widget.model.failure ?? 'The project could not be read.',
+            retry: StateAction(
+              'Try again',
+              onTap: () => unawaited(widget.model.load()),
+            ),
+          ),
+          StateKind.unauthorized => const StateMessage.unauthorized(),
+          StateKind.unavailable => StateMessage.unavailable(
+            host: widget.host,
+            lastSeen: '4m',
+            action: back,
+          ),
+          StateKind.planned => StateMessage.planned(
+            name: 'Start a new agent',
+            note: 'Not built yet',
+          ),
+        },
+      ],
+    );
+  }
 }
 
 /// The question a start refused for D5's permission asks (external agents,

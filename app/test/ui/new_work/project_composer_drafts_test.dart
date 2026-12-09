@@ -4,6 +4,7 @@ import 'package:marshal_app/src/model/drafts_model.dart';
 import 'package:marshal_app/src/model/new_work_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/new_work/project_composer.dart';
+import 'package:marshal_app/src/ui/shell/shell.dart' show draftsScopeMoved;
 
 /// The moment the drafts were read, so "Saved 5m" is a stated age rather than
 /// whatever the clock said while the test ran.
@@ -116,5 +117,35 @@ void main() {
     await _openDrafts(tester);
 
     expect(find.text('No unfinished drafts'), findsOneWidget);
+  });
+
+  // The drafts belong to one project on one host, so either chip moving has to
+  // rebuild them: the same root on another daemon holds other drafts, and a
+  // draft read from the old host cannot be saved on the host its sheet would
+  // then be built for.
+  test('the drafts follow the project and the host', () {
+    bool moved({
+      String builtRoot = '/home/u/marshal',
+      String builtHost = 'local',
+      String project = '/home/u/marshal',
+      String host = 'local',
+    }) => draftsScopeMoved(
+      builtRoot: builtRoot,
+      builtHost: builtHost,
+      project: project,
+      host: host,
+    );
+
+    expect(moved(), isFalse, reason: 'nothing moved');
+    expect(
+      moved(project: '/home/u/other'),
+      isTrue,
+      reason: 'the Project chip moved',
+    );
+    expect(
+      moved(host: 'studio'),
+      isTrue,
+      reason: 'the same root on another daemon holds other drafts',
+    );
   });
 }

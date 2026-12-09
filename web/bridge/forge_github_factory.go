@@ -30,7 +30,11 @@ func (g *githubForge) factoryPage(ctx context.Context, repo Repo, path string, c
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", &forgeAPIError{statusCode: resp.StatusCode, retryAfter: resp.Header.Get("Retry-After")}
+		var apiErr struct {
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(body, &apiErr)
+		return "", forgeAPIErrorFrom(resp, apiErr.Message)
 	}
 	if err = json.Unmarshal(body, out); err != nil {
 		return "", fmt.Errorf("decode factory evidence: %w", err)

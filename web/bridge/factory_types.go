@@ -157,7 +157,11 @@ type FactoryObservation struct {
 	PR         *FactoryPR            `json:"pr"`
 	CI         *FactoryCI            `json:"ci"`
 	Error      string                `json:"error"`
-	ObservedAt time.Time             `json:"observedAt"`
+	// ErrorCause is the error Error was written from, kept so the scheduler
+	// can tell a forge outage or a rate limit from a rejected credential. It
+	// is bridge-internal and never serialized.
+	ErrorCause error     `json:"-"`
+	ObservedAt time.Time `json:"observedAt"`
 	// TargetHead is the head of the item's target branch as the remote has it
 	// now. It is read only while the delivery PR conflicts with that branch,
 	// because only a repair of that conflict has a use for it; otherwise it is

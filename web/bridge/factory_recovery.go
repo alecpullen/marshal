@@ -96,7 +96,7 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 		if fx, ok := c.effects.(*factoryEffects); ok && fx.fleet != nil {
 			for _, w := range item.Workers {
 				if !w.Parked {
-					_ = fx.fleet.reattachFactoryWorker(ctx, item.ID, w)
+					_ = fx.fleet.reattachFactoryWorker(ctx, item, w)
 				}
 			}
 		}
@@ -417,7 +417,7 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 	if fx, ok := c.effects.(*factoryEffects); ok && fx.fleet != nil {
 		for _, w := range item.Workers {
 			if !w.Parked {
-				_ = fx.fleet.reattachFactoryWorker(ctx, item.ID, w)
+				_ = fx.fleet.reattachFactoryWorker(ctx, item, w)
 			}
 		}
 	}

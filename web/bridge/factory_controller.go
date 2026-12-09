@@ -178,6 +178,21 @@ func factoryRoundBase(i FactoryItem) string {
 	return i.BaseSHA
 }
 
+// factoryRepairBaseUnrecorded reports whether the base the forge reports for
+// the delivery PR is the one a conflict repair published but the journal never
+// recorded on the PR: the latest round stands on it (and has moved off the
+// item's planned base), the PR carries that round's head, and the PR's recorded
+// base is something else. Any other base, or any other head, is not this.
+func factoryRepairBaseUnrecorded(i FactoryItem, recorded, observed FactoryPR) bool {
+	if len(i.Rounds) == 0 || !factoryPRMatches(i, observed) {
+		return false
+	}
+	r := i.Rounds[len(i.Rounds)-1]
+	return factoryRoundMovedOffBase(i, r) &&
+		observed.BaseSHA == r.BaseSHA && recorded.BaseSHA != r.BaseSHA &&
+		observed.HeadSHA != "" && observed.HeadSHA == recorded.HeadSHA && observed.HeadSHA == r.HeadSHA
+}
+
 // factoryRoundPRBase is the base the forge reports for the pull request that
 // stands behind round r. Normally it is the round's own base. A conflict repair
 // moves the round onto the target branch's head, but a forge reports a pull
@@ -414,6 +429,15 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 			return i, nil, nil
 		}
 		p := i.PRs[len(i.PRs)-1]
+		// A repair published before the publish recorded the merged target as
+		// the PR's base left the old base on the record, and the forge reports
+		// the target. That base is the factory's own: the latest round stands
+		// on it, and the PR still carries exactly that round's head.
+		if factoryRepairBaseUnrecorded(i, p, *observed.PR) {
+			i.PRs[len(i.PRs)-1].BaseSHA = observed.PR.BaseSHA
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_base_recorded", Message: fmt.Sprintf("delivery PR #%d reports base %s, the target its conflict repair merged; recorded as the PR's base", p.Number, observed.PR.BaseSHA)})
+			p = i.PRs[len(i.PRs)-1]
+		}
 		// A stacked item's base is a branch its needs move, and the forge never
 		// moves the base it reported, so a difference the stack itself explains
 		// — a restack the journal made, or a head the stack records — is not a

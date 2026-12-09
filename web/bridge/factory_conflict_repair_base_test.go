@@ -242,3 +242,96 @@ func TestFactoryConflictRepairThenReviewRepairKeepsBase(t *testing.T) {
 		t.Fatalf("PR base = %q, want target", got)
 	}
 }
+
+// staleRepairItem is an item shaped like the live one of 2026-12-09: a conflict
+// repair's publish completed before publishes recorded the merged target, so
+// the PR's recorded base is still the old one, the repair round's head is the
+// PR's head, the item stopped on a conflict decision, and the worker is parked.
+func staleRepairItem(t *testing.T) *repairDriver {
+	d := newRepairDriver(t)
+	d.repair("base", "target", "merged-head")
+	e := d.step("park", d.observe("clean", "target", "target"))
+	d.finish(e, nil)
+	d.i.PRs[0].BaseSHA = "base" // what a publish completed before the fix left
+	factoryDecision(&d.i, "conflict", "PR identity, branch, base, or remote head changed outside factory ownership", d.now)
+	return d
+}
+
+func (d *repairDriver) retry() {
+	d.t.Helper()
+	if err := factoryApplyCommand(&d.i, FactoryCommand{RequestID: "retry-1", Kind: "retry", DecisionID: d.i.Decision.ID, AdditionalRounds: 1, Reason: "retry"}, d.now); err != nil {
+		d.t.Fatal(err)
+	}
+	if d.i.Decision != nil {
+		d.t.Fatalf("retry left decision %+v", d.i.Decision)
+	}
+}
+
+// TestFactoryConflictRepairStalePRBaseHealsAndProceeds is the item that stopped
+// live: its repair published before the PR's base was recorded. After a Retry
+// the forge still reports the merged target as base.sha, and main has moved
+// again so the PR conflicts once more. The base is the factory's own, so it is
+// recorded (and journalled) and the item goes on into the next conflict repair
+// rather than raising the same stop.
+func TestFactoryConflictRepairStalePRBaseHealsAndProceeds(t *testing.T) {
+	d := staleRepairItem(t)
+	d.retry()
+
+	e := d.step("resume", d.observe("conflicting", "target", "target-2"))
+	if d.i.Decision != nil {
+		t.Fatalf("decision raised: %+v", d.i.Decision)
+	}
+	if got := d.i.PRs[0].BaseSHA; got != "target" {
+		t.Fatalf("the PR's recorded base = %q, want the base the repair published", got)
+	}
+	if !factoryHistoryHas(d.i, "pr_base_recorded") || !factoryHistoryHas(d.i, "pr_conflicting") {
+		t.Fatalf("history lacks the recorded base or the conflict: %+v", d.i.History)
+	}
+	if e.ExpectedBase != "target-2" {
+		t.Fatalf("the resume expects base %q, want the new target", e.ExpectedBase)
+	}
+	if got := d.i.BaseSHA; got != "base" {
+		t.Fatalf("the item's own base moved to %q", got)
+	}
+}
+
+// TestFactoryConflictRepairStalePRBaseHealIsStrict keeps everything else
+// strict: only the latest repaired round's base, on the head that round
+// published, is the factory's own.
+func TestFactoryConflictRepairStalePRBaseHealIsStrict(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		forgeBase string
+		pushed    string
+	}{
+		{"a base the factory did not merge", "someone-elses-commit", "merged-head"},
+		{"an earlier base", "older-target", "merged-head"},
+		{"the repaired base on a head the factory did not publish", "target", "someone-elses-head"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := staleRepairItem(t)
+			d.retry()
+			d.pushed = tc.pushed
+			got, e, err := AdvanceFactory(d.i, d.observe("clean", tc.forgeBase, "target-2"), d.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e != nil || got.Decision == nil || got.Decision.Kind != "conflict" {
+				t.Fatalf("derived %+v (decision %+v), want a conflict decision", e, got.Decision)
+			}
+			if factoryHistoryHas(got, "pr_base_recorded") || got.PRs[0].BaseSHA != "base" {
+				t.Fatalf("the base was recorded: %+v", got.PRs[0])
+			}
+		})
+	}
+
+	// An item no repair moved never heals: its round stands on the item's base.
+	i, _ := parkedDeliveryItem(60)
+	i.PRs[0].BaseSHA = "stale"
+	obs := waitingObservation(i, "clean", "target")
+	obs.PR.BaseSHA = "base" // the round's own base, but no repair moved the round off it
+	got, e, err := AdvanceFactory(i, obs, time.Now())
+	if err != nil || e != nil || got.Decision == nil || got.Decision.Kind != "conflict" || got.PRs[0].BaseSHA != "stale" {
+		t.Fatalf("unrepaired item: effect=%+v decision=%+v pr=%+v err=%v", e, got.Decision, got.PRs[0], err)
+	}
+}

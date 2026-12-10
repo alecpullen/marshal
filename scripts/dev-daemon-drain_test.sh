@@ -20,10 +20,20 @@
 # or its fake checkout. Nothing here resolves a path from the developer's HOME,
 # starts a real service, or runs a real container build.
 #
-# POSIX sh, no bashisms: run it as `sh scripts/dev-daemon-drain_test.sh`.
+# POSIX sh, no bashisms: run it as `sh scripts/dev-daemon-drain_test.sh`. With no
+# argument it runs every case; name one or more cases to run only those, plus
+# any supporting case they name:
+#
+#   sh scripts/dev-daemon-drain_test.sh                    # all cases
+#   sh scripts/dev-daemon-drain_test.sh legacy-adoption    # the first-adoption
+#                                                          # journey alone
+#
 # Linux only: the fake `uname` answers Linux, so the helper takes the systemd
-# path (a launchd fake exists so a stray call is recorded rather than executed,
-# but no macOS signing case is covered here).
+# path (a launchd fake exists so a stray call is recorded rather than executed).
+# The macOS layout is not faked here: the plist, the stable launcher's path and
+# the launcher's byte-for-byte copy are asserted from the production renderers
+# in internal/daemon/generation_launcher_test.go, which is where a signing case
+# can be read back without a Mac.
 
 set -eu
 
@@ -62,6 +72,15 @@ begin() {
 	mkdir -p "$work/repo/scripts" "$work/repo/app" "$work/repo/build" \
 		"$work/repo/share/marshal/studio" "$work/home" \
 		"$work/log" "$work/state" "$work/tmp"
+	# The two paths production resolves for this fixture's environment: the
+	# unit Manager.UnitPath() writes under XDG_CONFIG_HOME, and the daemon
+	# directory PathsForInstance() derives under XDG_DATA_HOME. Every layout
+	# assertion below is against these, never a path of the fixture's own
+	# invention.
+	daemon_dir=$work/home/.local/share/marshal/daemon
+	unit_file=$work/home/.config/systemd/user/marshal-daemon.service
+	unit_hash=""
+	launcher_argv=""
 	cp "$here/dev-daemon.sh" "$work/repo/scripts/dev-daemon.sh"
 	: >"$work/repo/app/pubspec.yaml"
 	printf 'FROM scratch\n' >"$work/repo/build/Dockerfile.dev"
@@ -79,8 +98,12 @@ begin() {
 }
 
 # write_status is the daemon's own answer: answering, whether the unit is
-# installed, whether it runs, and the capability list.
+# installed, whether it runs, and the capability list. The two optional
+# arguments name the running and staged pairs, so a case can show a managed
+# daemon serving the pair its launcher runs.
 write_status() {
+	running=${5:-pair-running}
+	staged=${6:-pair-staged}
 	cat >"$work/state/status.json" <<JSON
 {
   "schemaVersion": 1,
@@ -90,21 +113,83 @@ write_status() {
   "drain": {
     "instanceId": "fixture",
     "revision": 1,
-    "running": {"id": "pair-running", "version": "dev+pair-running"},
-    "staged": {"id": "pair-staged", "version": "dev+built-1"}
+    "running": {"id": "$running", "version": "dev+pair-running"},
+    "staged": {"id": "$staged", "version": "dev+built-1"}
   }
 }
 JSON
 }
 
+# install_unit writes the unit a release before managed generations installed:
+# the webbridge itself as ExecStart, with its service arguments spelled out and
+# the daemon directory's own paths — the layout internal/daemon's UnitSpec.Args
+# and Manager.UnitPath produce for this HOME and XDG_CONFIG_HOME.
 install_unit() {
-	mkdir -p "$work/home/.config/systemd/user"
-	cat >"$work/home/.config/systemd/user/marshal-daemon.service" <<UNIT
+	mkdir -p "${unit_file%/*}"
+	cat >"$unit_file" <<UNIT
 [Unit]
 Description=Marshal daemon
+
 [Service]
-ExecStart="$work/repo/webbridge"
+ExecStart="$work/repo/webbridge" "--socket" "$daemon_dir/marshal.sock" "--state-dir" "$daemon_dir/state" "--workspace" "$daemon_dir/fleet.json" "--marshal-bin" "$work/repo/marshal" "--idle-session-timeout" "30m0s" "--egress" "off"
+Environment="PATH=/usr/local/bin:/usr/bin:/bin"
+Restart=on-failure
+StandardOutput=append:$daemon_dir/webbridge.log
+StandardError=append:$daemon_dir/webbridge.log
+
+[Install]
+WantedBy=default.target
 UNIT
+}
+
+# write_legacy_status is a daemon from before managed generations: it answers,
+# it serves no durable restart, and its passive selfRestart is already pending
+# because the binaries on disk moved underneath it. That pending restart is the
+# old daemon's own decision, held in its existing waiting reason.
+write_legacy_status() {
+	cat >"$work/state/status.json" <<JSON
+{
+  "schemaVersion": 1,
+  "answering": true,
+  "service": {"installed": true, "running": true, "pid": 4242},
+  "daemon": {
+    "version": "dev+legacy",
+    "capabilities": [],
+    "restart": {
+      "reasons": ["a new webbridge build was found on disk"],
+      "waitingFor": "2 project runs"
+    }
+  }
+}
+JSON
+}
+
+# unit_before and expect_unit_untouched pin the service unit: a helper run that
+# must not become the first adoption has to leave the file byte-identical, not
+# merely leave it mentioning the same program.
+unit_before() {
+	unit_hash=$(hash_of "$unit_file")
+}
+
+expect_unit_untouched() {
+	if [ ! -e "$unit_file" ]; then
+		fail "the unit $unit_file disappeared"
+		return
+	fi
+	now=$(hash_of "$unit_file")
+	if [ "$now" != "$unit_hash" ]; then
+		fail "the unit changed ($unit_hash -> $now): $(tr '\n' ';' <"$unit_file")"
+	fi
+}
+
+# unit_exec_start prints the ExecStart words of the installed unit, one per
+# line, so a case can name the program, the subcommand and the arguments after
+# the separator separately. The fixture's own paths hold no spaces, so splitting
+# on whitespace after stripping the platform's quotes is enough; production
+# reads the same words back with each platform's own escaping
+# (internal/daemon unitProgramArgs).
+unit_exec_start() {
+	sed -n 's/^ExecStart=//p' "$unit_file" | sed -e 's/"//g' | tr -s ' ' '\n' | sed -e '/^$/d'
 }
 
 # live_before records the checksums of every watched artifact, so a case that
@@ -118,7 +203,11 @@ live_before() {
 	done
 }
 
-run_helper() {
+# run_fixture runs one command in the fixture's own environment: its HOME, its
+# config, data and temp directories, its fake PATH and its fake tools' log and
+# state. Every executable a case starts goes through here, so none of them can
+# resolve a path from the developer's machine.
+run_fixture() {
 	rc=0
 	(
 		cd "$work/repo"
@@ -132,8 +221,33 @@ run_helper() {
 		FAKE_STATE="$work/state"
 		FAKE_MARSHAL_TEMPLATE="$root/marshal.tmpl"
 		export HOME PATH XDG_CONFIG_HOME XDG_DATA_HOME TMPDIR FAKE_LOG FAKE_STATE FAKE_MARSHAL_TEMPLATE
-		exec sh scripts/dev-daemon.sh "$@"
+		exec "$@"
 	) >"$work/out.txt" 2>"$work/err.txt" || rc=$?
+}
+
+run_helper() {
+	run_fixture sh scripts/dev-daemon.sh "$@"
+}
+
+# run_marshal runs the checkout's marshal directly, which is how the operator's
+# own commands (stage, install --adopt-generation, status) are exercised: the
+# helper is not the only way to reach the daemon.
+run_marshal() {
+	run_fixture "$work/repo/marshal" "$@"
+}
+
+# run_unit_exec_start runs what the installed unit's ExecStart names. The
+# fixture's paths hold no spaces, so recovering the words is enough; production
+# reads the same words back with each platform's own escaping
+# (internal/daemon/unitProgramArgs).
+run_unit_exec_start() {
+	set --
+	while IFS= read -r word; do
+		set -- "$@" "$word"
+	done <<EOF
+$(unit_exec_start)
+EOF
+	run_fixture "$@"
 }
 
 # -------------------------------------------------------------- assertions --
@@ -298,6 +412,19 @@ daemon)
 			exit 1
 		fi
 		pair=$(cat "$state/stage_id" 2>/dev/null || echo pair-staged)
+		# The pair's private copies, in the layout drainstate.StagePair writes:
+		# <state dir>/gen/<pair id>/{marshal,webbridge}. An adoption installs
+		# the launcher from these bytes and serves this directory, so the
+		# fixture keeps them rather than only naming them.
+		daemon_dir=${XDG_DATA_HOME:?}/marshal/daemon
+		gen="$daemon_dir/state/gen/$pair"
+		mkdir -p "$gen"
+		for file in marshal webbridge; do
+			if [ -x "$from/$file" ]; then
+				cp "$from/$file" "$gen/$file"
+				chmod +x "$gen/$file"
+			fi
+		done
 		if [ "$json" = 1 ]; then
 			printf '{"id":"%s","version":"dev+%s","dir":"%s/pairs/%s","source":"%s","marshal":{"name":"marshal","path":"%s/pairs/%s/marshal","digest":"sha256:aa","version":"dev+%s","size":1},"bridge":{"name":"webbridge","path":"%s/pairs/%s/webbridge","digest":"sha256:bb","version":"dev+%s","size":1}}\n' \
 				"$pair" "$stamp" "$state" "$pair" "$from" "$state" "$pair" "$stamp" "$state" "$pair" "$stamp"
@@ -332,16 +459,101 @@ daemon)
 			exit 1
 		fi
 		printf '%s\n' "$target" >"$state/drain_request"
+		# The fixture daemon has no admitted work, so the drain it accepted
+		# activates at once: the stable entry point serves the target from then
+		# on. This is the pairing the plan asks the scenario to show — the
+		# drain's target and the pair the launcher serves are the same one.
+		daemon_dir=${XDG_DATA_HOME:?}/marshal/daemon
+		mkdir -p "$daemon_dir/state"
+		printf '%s\n' "$target" >"$daemon_dir/state/active"
 		printf 'drain: draining drain-1 (target %s)\n' "$target"
 		printf '  running %s, staged %s\n' "$(cat "$state/generation")" "$target"
 		exit 0
 		;;
 	install)
-		printf 'install\n' >>"$log/marshal.log"
-		: >"$state/installed"
-		cat >"$state/status.json" <<JSON
+		adopt=0
+		for arg in "$@"; do
+			if [ "$arg" = "--adopt-generation" ]; then adopt=1; fi
+		done
+		if [ "$adopt" = 0 ]; then
+			printf 'install\n' >>"$log/marshal.log"
+			: >"$state/installed"
+			cat >"$state/status.json" <<JSON
 {"schemaVersion":1,"answering":true,"service":{"installed":true,"running":true,"pid":4242},"daemon":{"version":"dev+@STAMP@","capabilities":["durableRestartDrain"]}}
 JSON
+			exit 0
+		fi
+		printf 'install adopt-generation\n' >>"$log/marshal.log"
+		: >"$state/installed"
+		# The first adoption: the unit that is already installed is migrated to
+		# the stable entry point. The pair must be staged and verified first, the
+		# launcher is a byte-for-byte copy of that pair's marshal, and the
+		# installed unit's own service arguments are carried forward verbatim
+		# after the launcher's separator — production's AdoptGeneration and
+		# LaunchEntry.Argv.
+		daemon_dir=${XDG_DATA_HOME:?}/marshal/daemon
+		launcher="$daemon_dir/launcher/marshal"
+		unit_file="${XDG_CONFIG_HOME:?}/systemd/user/marshal-daemon.service"
+		pair=$(cat "$state/stage_id" 2>/dev/null || echo pair-staged)
+		gen="$daemon_dir/state/gen/$pair"
+		if [ ! -x "$gen/marshal" ] || [ ! -x "$gen/webbridge" ]; then
+			printf 'fake marshal: install --adopt-generation: no verified pair is staged in %s; stage the candidate with `marshal daemon stage --from DIR` first, so the migration adopts a pair it can verify\n' "$daemon_dir/state" >&2
+			exit 1
+		fi
+		if [ ! -f "$unit_file" ]; then
+			printf 'fake marshal: install --adopt-generation: %s is not installed, so there is no running unit to migrate; install it without the flag\n' "$unit_file" >&2
+			exit 1
+		fi
+		mkdir -p "$daemon_dir/launcher" "$daemon_dir/state"
+		cp "$gen/marshal" "$launcher"
+		chmod 755 "$launcher"
+		printf '%s\n' "$pair" >"$daemon_dir/state/active"
+		# The words the installed unit ran, so they can be carried verbatim. The
+		# fixture's paths hold no spaces, so stripping the platform's quotes is
+		# enough; production reads them with each platform's own escaping.
+		set -- $(sed -n 's/^ExecStart=//p' "$unit_file" | sed -e 's/"//g')
+		{
+			printf '[Unit]\nDescription=Marshal daemon\n\n[Service]\n'
+			printf 'ExecStart="%s" "daemon" "launch-generation" "--daemon-dir" "%s" "--state-dir" "%s/state" "--log" "%s/webbridge.log" "--"' \
+				"$launcher" "$daemon_dir" "$daemon_dir" "$daemon_dir"
+			for word in "$@"; do printf ' "%s"' "$word"; done
+			printf '\n'
+			printf 'Environment="PATH=/usr/local/bin:/usr/bin:/bin"\n'
+			printf 'Restart=on-failure\n'
+			printf 'StandardOutput=append:%s/webbridge.log\n' "$daemon_dir"
+			printf 'StandardError=append:%s/webbridge.log\n' "$daemon_dir"
+			printf '\n[Install]\nWantedBy=default.target\n'
+		} >"$unit_file"
+		cat >"$state/status.json" <<JSON
+{"schemaVersion":1,"answering":true,"service":{"installed":true,"running":true,"pid":4242},"daemon":{"version":"dev+@STAMP@","capabilities":["durableRestartDrain"]},"drain":{"instanceId":"fixture","revision":2,"running":{"id":"$pair","version":"dev+@STAMP@"},"staged":{"id":"$pair","version":"dev+@STAMP@"}}}
+JSON
+		printf 'unit: %s\n' "$unit_file"
+		printf 'launcher: %s\n' "$launcher"
+		printf 'generation: %s (dev+%s)\n' "$pair" "$stamp"
+		exit 0
+		;;
+	launch-generation)
+		# The stable entry point: it decides which verified generation to run
+		# from the instance's private state, not from the unit. The fixture's
+		# daemon records the pair it activated, so the scenario can observe
+		# which generation this entry point serves.
+		state_dir=""
+		while [ $# -gt 0 ]; do
+			case $1 in
+			--state-dir) shift; state_dir=${1:-} ;;
+			--state-dir=*) state_dir=${1#--state-dir=} ;;
+			--daemon-dir | --log | --instance) shift ;;
+			--daemon-dir=* | --log=* | --instance=*) ;;
+			--) shift; break ;;
+			esac
+			if [ $# -gt 0 ]; then shift; fi
+		done
+		pair=$(cat "${state_dir:-$state}/active" 2>/dev/null || true)
+		if [ -z "$pair" ]; then
+			printf 'fake launcher: no verified generation is staged in %s; stage a pair with `marshal daemon stage --from DIR` and adopt it with `marshal daemon install --adopt-generation`\n' "${state_dir:-$state}" >&2
+			exit 1
+		fi
+		printf 'launch-generation serving %s\n' "$pair"
 		exit 0
 		;;
 	esac
@@ -696,20 +908,153 @@ case_bootstrap() {
 	finish_case
 }
 
+# case_legacy_adoption is the first-adoption procedure of
+# docs/daemon/durable-restart-first-adoption.md, run against the fixture's own
+# service layout: a unit a release before managed generations installed, a busy
+# daemon that cannot drain, its passive selfRestart already pending, the
+# operator's controlled migration, and the drain that follows it.
+case_legacy_adoption() {
+	begin legacy-adoption
+	install_unit
+	write_legacy_status
+	live_before
+	unit_before
+	unit_exec_start >"$work/legacy.argv"
+	restart_before=$(hash_of "$work/state/status.json")
+
+	# 1. The normal helper refuses while the legacy daemon is busy. It builds
+	#    nothing, stages nothing, requests no drain and sends no plain restart,
+	#    and every watched artifact — the two binaries, the Studio and the
+	#    unit — is byte-identical afterwards.
+	run_helper
+	expect_rc_nonzero
+	expect_empty "$work/log/go.log"
+	expect_no_log "$work/log/marshal.log" 'stage from='
+	expect_no_log "$work/log/marshal.log" 'drain target='
+	expect_no_log "$work/log/marshal.log" 'restart plain'
+	expect_no_log "$work/log/marshal.log" 'install'
+	expect_no_service_mutation
+	expect_live_untouched
+	expect_unit_untouched
+	expect_err 'durableRestartDrain'
+	expect_err 'adopt-generation'
+
+	# 2. The old build's passive selfRestart is already pending, with its own
+	#    waiting reason. The helper neither turns it into a drain nor sends a
+	#    second restart, and it leaves the daemon's own status untouched.
+	expect_log "$work/state/status.json" 'a new webbridge build was found on disk'
+	expect_log "$work/state/status.json" '2 project runs'
+	if [ "$(hash_of "$work/state/status.json")" != "$restart_before" ]; then
+		fail 'the helper rewrote the legacy daemon status'
+	fi
+
+	# 3. The controlled idle migration. A candidate is built into a private
+	#    directory and staged, and then the candidate's own marshal adopts the
+	#    installed unit — the one planned service transition.
+	run_fixture go build -o "$work/candidate" ./cmd/marshal ./cmd/webbridge
+	expect_rc_zero
+	printf 'pair-adopted\n' >"$work/state/stage_id"
+	run_marshal daemon stage --from "$work/candidate"
+	expect_rc_zero
+	expect_log "$work/log/marshal.log" "stage from=$work/candidate"
+	run_fixture "$work/candidate/marshal" daemon install --adopt-generation
+	expect_rc_zero
+	expect_log "$work/log/marshal.log" 'install adopt-generation'
+
+	# The stable entry point is the launcher production's LauncherPath names,
+	# it is a byte-for-byte copy of the staged marshal (a signed build keeps
+	# its signature), and the unit now starts it instead of the webbridge.
+	launcher="$daemon_dir/launcher/marshal"
+	if [ ! -x "$launcher" ]; then
+		fail "no executable launcher at $launcher"
+	fi
+	if [ ! -e "$launcher" ] || [ "$(hash_of "$launcher")" != "$(hash_of "$work/candidate/marshal")" ]; then
+		fail 'the launcher is not a byte-for-byte copy of the staged marshal'
+	fi
+	if [ "$(unit_exec_start | sed -n 1p)" != "$launcher" ]; then
+		fail "the unit does not start the launcher: $(unit_exec_start | tr '\n' ' ')"
+	fi
+	if [ "$(unit_exec_start | sed -n 2p)" != 'daemon' ] || [ "$(unit_exec_start | sed -n 3p)" != 'launch-generation' ]; then
+		fail 'the unit does not run the launcher subcommand'
+	fi
+	# The installed unit's own service arguments follow the separator verbatim,
+	# so a flag only the old unit knew is not lost to a re-render.
+	unit_exec_start | awk 'seen { print } /^--$/ { seen = 1 }' >"$work/adopted.argv"
+	if ! cmp -s "$work/legacy.argv" "$work/adopted.argv"; then
+		fail "the adopted unit does not carry the installed arguments: $(tr '\n' ' ' <"$work/adopted.argv")"
+	fi
+	# And the entry point the unit now runs serves the pair the migration
+	# adopted, not the binary the old unit started.
+	run_unit_exec_start
+	expect_rc_zero
+	expect_out 'launch-generation serving pair-adopted'
+
+	# 4. The next busy update drains normally through the same helper: it
+	#    stages a new pair and names that pair as the drain target, and the
+	#    stable entry point serves it without the unit changing again.
+	write_status true true true '["durableRestartDrain"]' pair-adopted pair-staged
+	printf 'pair-staged\n' >"$work/state/stage_id"
+	live_before
+	unit_before
+	run_helper
+	expect_rc_zero
+	expect_log "$work/log/marshal.log" 'stage from='
+	expect_log "$work/log/marshal.log" 'drain target=pair-staged'
+	expect_no_log "$work/log/marshal.log" 'restart plain'
+	expect_no_service_mutation
+	expect_live_untouched
+	expect_unit_untouched
+	run_unit_exec_start
+	expect_rc_zero
+	expect_out 'launch-generation serving pair-staged'
+	finish_case
+}
+
+# ------------------------------------------------------------- selection ----
+
+# all_cases lists every case in the order a bare run uses. A case named on the
+# command line runs alone, plus any supporting case it names in needs_<case>.
+all_cases='offline-installed offline-install-options unsupported failed-build
+replaced-target no-build no-restart install-live dev-image studio-only
+studio-only-offline busy bootstrap legacy-adoption'
+
+# needs_of prints the cases a scenario builds on: `legacy-adoption` needs
+# nothing, and the variable exists so a scenario that does can say so.
+needs_of() {
+	name=$(printf '%s' "$1" | tr '-' '_')
+	eval "printf '%s\n' \"\${needs_$name:-}\""
+}
+
+ran_cases=""
+
+run_case() {
+	name=$1
+	case " $ran_cases " in
+	*" $name "*)
+		return 0
+		;;
+	esac
+	fn=case_$(printf '%s' "$name" | tr '-' '_')
+	if ! command -v "$fn" >/dev/null 2>&1; then
+		printf 'not ok - %s: no such case\n' "$name" >&2
+		printf 'cases: %s\n' "$all_cases" >&2
+		failures=$((failures + 1))
+		return 1
+	fi
+	ran_cases="$ran_cases$name "
+	for support in $(needs_of "$name"); do
+		run_case "$support"
+	done
+	"$fn"
+}
+
 init_tools
-case_offline_installed
-case_offline_install_options
-case_unsupported
-case_failed_build
-case_replaced_target
-case_no_build
-case_no_restart
-case_install_live
-case_dev_image
-case_studio_only
-case_studio_only_offline
-case_busy
-case_bootstrap
+if [ $# -eq 0 ]; then
+	set -- $all_cases
+fi
+for name in "$@"; do
+	run_case "$name"
+done
 
 if [ "$failures" -ne 0 ]; then
 	printf '%d assertion(s) failed\n' "$failures" >&2

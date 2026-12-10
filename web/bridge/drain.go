@@ -322,6 +322,13 @@ func (c *drainCoordinator) checkInstance(instanceID string) error {
 	return nil
 }
 
+// identity reports the instance this coordinator decides for and the process
+// generation that owns its transitions, so a caller that holds one needs no
+// second copy of either to name itself in a mutation.
+func (c *drainCoordinator) identity() (instanceID, bootID string) {
+	return c.instanceID, c.bootID
+}
+
 // liveLocked reports whether the committed record is an operation that has not
 // settled: one that still holds admission closed and can still be withdrawn or
 // activated.

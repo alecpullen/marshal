@@ -906,6 +906,10 @@ func daemonUnitSpecInstance(inst daemon.Instance, webbridgeOverride, home string
 		PreviewListen:      previewListen,
 		PreviewURL:         previewURL,
 		ProjectsDir:        projectsDir,
+		// The Studio's durable-restart actions are this destination's own
+		// opt-in, read from the user config above: no project file and no
+		// forwarded request decides them ([daemon] studio_drain_control).
+		StudioDrainControl: cfg.Daemon.StudioDrainControl,
 		SecretsKey:         paths.SecretsKey,
 	}, cfg.Daemon.Retired, nil
 }

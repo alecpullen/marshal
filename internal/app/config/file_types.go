@@ -183,9 +183,13 @@ type fileDaemon struct {
 	PreviewListen *string `toml:"preview_listen"`
 	PreviewURL    *string `toml:"preview_url"`
 	ProjectsDir   *string `toml:"projects_dir"`
-	JoinURL       *string `toml:"join_url"`
-	JoinName      *string `toml:"join_name"`
-	JoinCAFile    *string `toml:"join_ca_file"`
+	// StudioDrainControl is the destination's opt-in to the Studio's durable
+	// restart actions ([daemon] studio_drain_control): read when the daemon is
+	// installed, never at request time.
+	StudioDrainControl *bool   `toml:"studio_drain_control"`
+	JoinURL            *string `toml:"join_url"`
+	JoinName           *string `toml:"join_name"`
+	JoinCAFile         *string `toml:"join_ca_file"`
 }
 
 type fileDesktop struct {

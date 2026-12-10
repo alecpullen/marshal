@@ -473,6 +473,10 @@ func merge(cfg *Config, file configFile) error {
 		if file.Daemon.ProjectsDir != nil && *file.Daemon.ProjectsDir != "" {
 			cfg.Daemon.ProjectsDir = *file.Daemon.ProjectsDir
 		}
+		// The Studio's durable-restart actions are the destination's own
+		// opt-in. A boolean merges by being set, so an explicit false reaches
+		// the daemon the next install writes as plainly as an explicit true.
+		set(&cfg.Daemon.StudioDrainControl, file.Daemon.StudioDrainControl)
 		// The four retired keys (one-daemon D10, D6) are no longer read:
 		// studio_addr, join_url, join_name and join_ca_file only name
 		// themselves in Retired, so the user can be told to drop them. Every

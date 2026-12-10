@@ -71,12 +71,16 @@ type config struct {
 	previewURL string
 	// projectsDir is where a project the Studio makes is put by name.
 	projectsDir string
-	marshalBin  string
-	cwdRoot     string
-	projects    []string
-	workspace   string
-	stateDir    string
-	agentEnv    stringList
+	// studioDrainControl is [daemon] studio_drain_control: whether a browser
+	// may ask this daemon for, and withdraw, a durable restart. Off unless the
+	// destination's own config says so.
+	studioDrainControl bool
+	marshalBin         string
+	cwdRoot            string
+	projects           []string
+	workspace          string
+	stateDir           string
+	agentEnv           stringList
 	// maxConcurrent bounds concurrent agents (0 = default 4).
 	maxConcurrent int
 	// maxDiskMB bounds the state directory size in MB (0 = unlimited).
@@ -134,6 +138,14 @@ func parseConfig(args []string, stderr io.Writer) (config, error) {
 	previewAddr := fs.String("preview-addr", envOr("WEBBRIDGE_PREVIEW_ADDR", ""), "loopback address for previews (default: a free port on 127.0.0.1; \"off\" disables)")
 	previewURL := fs.String("preview-url", envOr("WEBBRIDGE_PREVIEW_URL", ""), "the public origin preview links name, for a proxy that publishes previews")
 	projectsDir := fs.String("projects-dir", envOr("WEBBRIDGE_PROJECTS_DIR", ""), "the folder a project the Studio makes is put in by name (default: ~/projects)")
+	// The Studio's durable-restart actions are the destination's own opt-in
+	// ([daemon] studio_drain_control), so the installed unit carries it and a
+	// request forwarded from another host is decided here, by this config.
+	studioDrainControlDefault, err := strconv.ParseBool(envOr("WEBBRIDGE_STUDIO_DRAIN_CONTROL", "false"))
+	if err != nil {
+		return config{}, fmt.Errorf("WEBBRIDGE_STUDIO_DRAIN_CONTROL: %w", err)
+	}
+	studioDrainControl := fs.Bool("studio-drain-control", studioDrainControlDefault, "let the Studio ask this daemon for, and withdraw, a durable restart ([daemon] studio_drain_control; default: off)")
 	marshalBin := fs.String("marshal-bin", envOr("WEBBRIDGE_MARSHAL_BIN", "marshal"), "marshal binary to supervise")
 	cwdRoot := fs.String("cwd-root", envOr("WEBBRIDGE_CWD_ROOT", ""), "default cwd for session list/load (defaults to the working directory)")
 	var projects stringList
@@ -208,7 +220,7 @@ func parseConfig(args []string, stderr io.Writer) (config, error) {
 	if fs.NArg() > 0 {
 		return config{}, fmt.Errorf("unknown argument %q", fs.Arg(0))
 	}
-	cfg := config{socket: *socket, webListen: *webListen, webGroup: *webGroup, previewAddr: *previewAddr, previewURL: *previewURL, projectsDir: *projectsDir, marshalBin: *marshalBin, cwdRoot: *cwdRoot, projects: projects, workspace: *workspace, stateDir: *stateDir, agentEnv: agentEnv, maxConcurrent: *maxConcurrent, maxDiskMB: *maxDiskMB, maxCloneMB: *maxCloneMB,
+	cfg := config{socket: *socket, webListen: *webListen, webGroup: *webGroup, previewAddr: *previewAddr, previewURL: *previewURL, projectsDir: *projectsDir, studioDrainControl: *studioDrainControl, marshalBin: *marshalBin, cwdRoot: *cwdRoot, projects: projects, workspace: *workspace, stateDir: *stateDir, agentEnv: agentEnv, maxConcurrent: *maxConcurrent, maxDiskMB: *maxDiskMB, maxCloneMB: *maxCloneMB,
 		secrets: *secrets, secretsKeyFile: *secretsKeyFile, baoAddr: *baoAddr, baoMount: *baoMount,
 		baoRoleIDFile: *baoRoleIDFile, baoSecretIDFile: *baoSecretIDFile, baoCAFile: *baoCAFile, egress: *egress, publicURL: *publicURL,
 		idleSessionTimeout: *idleSessionTimeout, oauthRefresh: *oauthRefresh, tunnels: *tunnels, studioDir: *studioDir}
@@ -1182,6 +1194,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		WebListen: webListen,
 		WebError:  webErr,
 	})
+	// The Studio's durable-restart actions answer only where this destination's
+	// own config opted in ([daemon] studio_drain_control). The setting is read
+	// here and nowhere per request: a forwarded request is decided by this
+	// daemon, never by the caller's headers or a project's settings.
+	api.SetStudioDrainControl(cfg.studioDrainControl)
 
 	// Previews get a listener, and so an origin, of their own: a page the
 	// agent serves must not share storage with the UI. They are independent

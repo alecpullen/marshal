@@ -89,6 +89,11 @@ type UnitSpec struct {
 	PreviewURL    string // written as --preview-url
 	// ProjectsDir is where a project the Studio makes is put by name.
 	ProjectsDir string // written as --projects-dir
+	// StudioDrainControl is the destination's opt-in to the Studio's durable
+	// restart actions ([daemon] studio_drain_control). It is written as
+	// --studio-drain-control only where it is on, so a unit that predates the
+	// setting renders byte-for-byte what it always did.
+	StudioDrainControl bool // written as --studio-drain-control
 	// SecretsKey is the key file the local secrets backend seals its store
 	// with; it is written as --secrets local --secrets-key-file <path>.
 	SecretsKey string
@@ -181,6 +186,12 @@ func (u UnitSpec) Args() []string {
 	// unit with no key writes neither flag.
 	if u.SecretsKey != "" {
 		args = append(args, "--secrets", "local", "--secrets-key-file", u.SecretsKey)
+	}
+	// The Studio's durable-restart actions are the destination's own opt-in,
+	// and the flag is written only where it is on: a unit installed before the
+	// setting existed still states no such permission (studio_drain_control).
+	if u.StudioDrainControl {
+		args = append(args, "--studio-drain-control")
 	}
 	// The installed daemon always supervises a refresh helper and a
 	// tunnel helper, so both flags are written rather than configured

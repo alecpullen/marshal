@@ -125,6 +125,12 @@ func (s *Server) capabilities() []string {
 		// there; a daemon that could not finish a request never looks like it
 		// could (durableRestartDrain).
 		caps = append(caps, CapabilityDurableRestartDrain)
+		if s.studioDrainControl {
+			// The Studio's own two actions ride on the same three parts, and on
+			// this destination's opt-in: a browser is offered them only where
+			// this daemon would really take them (SetStudioDrainControl).
+			caps = append(caps, CapabilityStudioDrainControl)
+		}
 	}
 	return caps
 }
@@ -135,6 +141,11 @@ func (s *Server) capabilities() []string {
 // A caller offers `restart --drain` only where it is listed, so a daemon that
 // would answer a request it cannot finish never looks like it could.
 const CapabilityDurableRestartDrain = "durableRestartDrain"
+
+// CapabilityStudioDrainControl is contract.CapabilityStudioDrainControl: the
+// Studio's durable-restart actions, advertised only where this destination
+// opted in and the durable restart above is really installed.
+const CapabilityStudioDrainControl = contract.CapabilityStudioDrainControl
 
 // durableRestartDrain reports whether this daemon can serve a durable restart.
 //

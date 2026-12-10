@@ -213,6 +213,15 @@ const (
 	// offers the control only where it is listed, so a daemon older than the
 	// routes hides it instead of serving a button that answers 404.
 	CapabilityRecoveryControl = "recoveryControl"
+	// CapabilityStudioDrainControl is advertised by a destination that lets the
+	// Studio in a browser ask it for, and withdraw, a durable restart:
+	// POST /api/daemon/update/start and POST /api/daemon/update/withdraw, with
+	// the same bodies and the same answer document as the socket's own drain
+	// routes. It is listed only where that destination's own configuration
+	// opted in ([daemon] studio_drain_control) and a durable restart is really
+	// installed, so a browser is never offered an action the daemon would
+	// refuse.
+	CapabilityStudioDrainControl = "studioDrainControl"
 )
 
 // HostIdentity is what this daemon knows about the identity behind a host

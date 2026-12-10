@@ -62,6 +62,118 @@ def _json_body(resp) -> dict:
     return resp.body if isinstance(resp.body, dict) else {}
 
 
+def _daemon_doc(context, host: str) -> dict:
+    """GET /api/daemon as one host reports it, through the forward or directly."""
+    path = "/api/daemon" if host == "local" else f"/api/hosts/{host}/api/daemon"
+    resp = context.get(path)
+    return _json_body(resp)
+
+
+def _drain_status(context, host: str) -> dict:
+    """The drain one host's daemon reports, or {} when it reports none."""
+    return (_daemon_doc(context, host).get("drain") or {})
+
+
+def _drain_setup(fixture) -> dict:
+    """The drain support the fixture staged for the worker, or a failure.
+
+    A group-J run against a deployment that cannot drain is not a skip: the
+    fixture was asked for a drain-capable destination, and a run that quietly
+    proved nothing is worse than one that says so.
+    """
+    drain_of = (fixture.summary or {}).get("drain") or {}
+    worker = drain_of.get("worker") or {}
+    if not worker.get("staged"):
+        raise Failure(
+            "the fixture staged no drainable pair for the worker: the destination "
+            "advertises no drain to rehearse (remote_operator_fixture.py's stage_drain)"
+        )
+    return worker
+
+
+def _no_unverified_success(body) -> bool:
+    """Whether an answer claims no restart the daemon has not confirmed.
+
+    A drain's documents describe an operation, never its success: `active` is
+    the daemon's own word for a generation that serves, and nothing else in an
+    answer may read as "restarted". A device that lost this answer learns what
+    happened by reading the status, never by assuming the request worked.
+    """
+    if not isinstance(body, dict):
+        return True
+    words = json.dumps(body).lower()
+    drain = body.get("drain") or {}
+    if drain.get("phase") == "active":
+        # The daemon says the requested build serves; that is confirmation.
+        return True
+    for claim in ("restarted", "has restarted", "is now running", "queued"):
+        if claim in words:
+            return False
+    return True
+
+
+def _receipt(fixture, name: str, payload) -> None:
+    """Write one device's observation where a failed run can be read back."""
+    try:
+        fixture.write_receipt(name, payload)
+    except (AttributeError, OSError):
+        return
+
+
+def _park_a_turn(s, fixture) -> tuple[str, str]:
+    """Park one turn on an approval on the worker, and return its ids.
+
+    The scripted agent parks exactly one `session/request_permission` per
+    prompt and writes its durable result only when that ask is answered, so the
+    turn is running until the drain journey answers it.
+    """
+    a = fixture.contexts["A"]
+    marks = fixture.markers_of("worker")
+    for path in marks.values():
+        if os.path.exists(path):
+            os.unlink(path)
+    project = fixture.summary["hosts"]["worker"]["project"]
+    created = s.expect_ok(
+        a.post("/api/hosts/worker/api/sessions", {"cwd": project}),
+        request="POST /api/hosts/worker/api/sessions",
+    )
+    agent_id = (created or {}).get("sessionId") or ""
+    s.expect(bool(agent_id), "creating a session answered no sessionId", response=created)
+    stack = s.expect_ok(
+        a.get(f"/api/hosts/worker/api/sessions/{agent_id}/stack"),
+        request=f"GET /api/hosts/worker/api/sessions/{agent_id}/stack",
+    )
+    session_id = (stack or {}).get("sessionId") or ""
+    s.expect(bool(session_id), "the stack answered no sessionId", response=stack)
+
+    outcome: dict = {}
+
+    def prompt():
+        outcome["response"] = a.post(
+            f"/api/hosts/worker/api/sessions/{agent_id}/prompt",
+            {"text": "a turn the drain has to wait for"},
+            timeout=_WAIT + 60,
+        )
+
+    thread = threading.Thread(target=prompt, daemon=True)
+    thread.start()
+    s.expect(
+        wait_until(lambda: bool(_lines(marks["parked"])), timeout=_WAIT, what="the turn to park"),
+        "the scripted agent never parked the turn the drain must wait for",
+        response=_read(marks["parked"]),
+    )
+    s.expect(
+        wait_until(
+            lambda: bool(_agent_pending(a, agent_id, PARKED_TOOL_CALL)),
+            timeout=_WAIT,
+            what="the daemon to report the parked turn",
+        ),
+        "the daemon never reported the parked turn, so no owner could hold the drain",
+        response=a.get("/api/hosts/worker/api/agents").body,
+    )
+    return agent_id, session_id
+
+
 def register(s: Suite) -> None:
     s.area("J remote operator")
 
@@ -499,6 +611,433 @@ def register(s: Suite) -> None:
         r = Client(fixture.preview_proxy.origin).get("/")
         s.expect_status(r, 401, request="GET / (preview origin, no credential)")
 
+    # The two-device operator journey (release acceptance plan 7, task 2): one
+    # drain, read and acted on by independent Studio clients on the published
+    # origin, against the enrolled host the real tunnel carries.
+    #
+    # The daemon's own documents are the only facts these checks report, and
+    # each device's observation is written into the fixture's private tree, so
+    # what each client saw can be read back after a failure.
+
+    def the_destination_offers_a_drain_of_its_staged_pair(c: Ctx) -> None:
+        """The forwarded host advertises the actions, and names what it staged."""
+        fixture = _fixture(c)
+        drain_of = _drain_setup(fixture)
+        a = fixture.contexts["A"]
+        body = s.expect_ok(
+            a.get("/api/hosts/worker/api/daemon"),
+            request="GET /api/hosts/worker/api/daemon",
+        )
+        caps = body.get("capabilities") or []
+        s.expect(
+            "durableRestartDrain" in caps,
+            f"the forwarded host does not serve durable restarts: capabilities {caps}. "
+            "A destination without a coordinator, a readable drain store and the managed "
+            "launcher has no drain to offer.",
+            request="GET /api/hosts/worker/api/daemon",
+            response=body,
+        )
+        s.expect(
+            "studioDrainControl" in caps,
+            f"the destination did not advertise studioDrainControl: capabilities {caps}. "
+            "The Studio's actions are a host-level opt-in, and this one is on.",
+            request="GET /api/hosts/worker/api/daemon",
+            response=body,
+        )
+        drain = body.get("drain") or {}
+        staged = drain.get("staged") or {}
+        s.expect(
+            staged.get("id") == drain_of["staged"]["id"],
+            f"the host reports staged pair {staged.get('id')!r}, want the one the fixture "
+            f"staged {drain_of['staged']['id']!r}",
+            request="GET /api/hosts/worker/api/daemon",
+            response=drain,
+        )
+        s.expect(
+            drain.get("instanceId") == fixture.summary["hosts"]["worker"]["instanceId"],
+            "the drain is recorded for another daemon instance than the one the tunnel "
+            f"carries: {drain.get('instanceId')!r}",
+            request="GET /api/hosts/worker/api/daemon",
+            response=drain,
+        )
+        c.set("drain_pair", staged.get("id"))
+        c.set("drain_instance", drain.get("instanceId"))
+
+    def one_drain_is_one_operation_on_both_devices(c: Ctx) -> None:
+        """A starts it, B (which never asked) reads the same operation."""
+        fixture = _fixture(c)
+        a, b = fixture.contexts["A"], fixture.contexts["B"]
+        pair = c.get("drain_pair")
+        instance = c.get("drain_instance")
+        if not pair:
+            raise Skip("no staged pair was reported by the forwarded host")
+
+        # Real work, parked on an ask, before the drain is requested: a drain
+        # over an idle fleet proves nothing about waiting for what is running.
+        agent_id, session_id = _park_a_turn(s, fixture)
+        c.set("drain_agent", agent_id)
+        c.set("drain_session", session_id)
+
+        before = _drain_status(a, "worker")
+        revision = int(before.get("revision") or 0)
+        started = a.post(
+            "/api/hosts/worker/api/daemon/update/start",
+            {"instanceId": instance, "targetId": pair},
+            headers={"If-Match": str(revision)},
+        )
+        body = s.expect_ok(
+            started, request="POST /api/hosts/worker/api/daemon/update/start"
+        )
+        drain = body.get("drain") or {}
+        operation = drain.get("operationId") or ""
+        s.expect(bool(operation), "the start was accepted and named no operation", response=body)
+        s.expect(
+            (drain.get("target") or {}).get("id") == pair,
+            f"the accepted drain targets {(drain.get('target') or {}).get('id')!r}, not {pair!r}",
+            response=drain,
+        )
+        s.expect(
+            drain.get("phase") in ("installing", "draining"),
+            f"the recorded drain is already {drain.get('phase')!r}: a request is not an activation",
+            response=drain,
+        )
+        # The answer a device received is the daemon's own document: nothing in
+        # it claims a restart that has not happened.
+        s.expect(
+            _no_unverified_success(body),
+            f"the start's answer claims a restart the daemon has not confirmed: {body}",
+            request="POST /api/hosts/worker/api/daemon/update/start",
+            response=body,
+        )
+        _receipt(fixture, "device-a-start", body)
+        c.set("drain_operation", operation)
+        # B has asked nothing: it reads the daemon's truth, not A's message.
+        # That is what a second device does when the first one is closed.
+        seen = _drain_status(b, "worker")
+        s.expect(
+            seen.get("operationId") == operation,
+            f"the second device reads operation {seen.get('operationId')!r}, not the one "
+            f"the first started {operation!r}",
+            request="GET /api/hosts/worker/api/daemon",
+            response=seen,
+        )
+        s.expect(
+            int(seen.get("revision") or -1) == int(drain.get("revision") or 0),
+            f"the second device reads revision {seen.get('revision')!r}, not the one the "
+            f"start committed {drain.get('revision')!r}",
+            response=seen,
+        )
+        _receipt(fixture, "device-b-read", seen)
+
+        # A retry that carries the revision it observed is the identical
+        # request and answers the same operation — which is how a device whose
+        # answer was lost learns what became of it instead of starting a second
+        # drain. A stale revision is refused with the daemon's own status, and
+        # never reads as success.
+        retry = a.post(
+            "/api/hosts/worker/api/daemon/update/start",
+            {"instanceId": instance, "targetId": pair},
+            headers={"If-Match": str(drain.get("revision") or 0)},
+        )
+        retried = s.expect_ok(
+            retry, request="POST /api/hosts/worker/api/daemon/update/start (retry)"
+        )
+        s.expect(
+            (retried.get("drain") or {}).get("operationId") == operation,
+            f"the identical retry recorded {(retried.get('drain') or {}).get('operationId')!r}, "
+            f"not the operation already in flight {operation!r}",
+            response=retried,
+        )
+        stale = a.post(
+            "/api/hosts/worker/api/daemon/update/start",
+            {"instanceId": instance, "targetId": pair},
+            headers={"If-Match": "0"},
+        )
+        s.expect(
+            stale.status == 409,
+            f"a start naming revision 0 = HTTP {stale.status}, want 409: a request the "
+            "daemon cannot compare is refused, not guessed at",
+            request="POST /api/hosts/worker/api/daemon/update/start (stale)",
+            response=stale,
+        )
+        s.expect(
+            _no_unverified_success(_json_body(stale)),
+            f"the stale start claimed a restart: {stale.body}",
+            response=stale,
+        )
+
+    def the_blocker_names_the_parked_work(c: Ctx) -> None:
+        """The work holding the drain is the session whose ask is open."""
+        fixture = _fixture(c)
+        a = fixture.contexts["A"]
+        session = c.get("drain_session")
+        if not session:
+            raise Skip("no session was parked for the drain")
+        drain = _drain_status(a, "worker")
+        blockers = drain.get("blockers") or []
+        s.expect(
+            bool(blockers),
+            "the drain reports no blockers while a turn is parked on an approval: it would "
+            "activate over work that is still running",
+            request="GET /api/hosts/worker/api/daemon",
+            response=drain,
+        )
+        named = [x for x in blockers if session in str(x.get("detail") or "")]
+        s.expect(
+            bool(named),
+            f"no blocker names the sitting turn: {json.dumps(blockers)[:400]}",
+            response=blockers,
+        )
+        blocker = named[0]
+        s.expect(
+            int(blocker.get("running") or 0) >= 1,
+            f"the blocker reports {blocker.get('running')!r} running operations for a parked "
+            "turn: zero would read as nothing to wait for",
+            response=blocker,
+        )
+        # Following it to its work: the session it names answers on that host.
+        r = a.get(f"/api/hosts/worker/api/sessions/{session}/stack")
+        s.expect_status(
+            r, 200, request=f"GET /api/hosts/worker/api/sessions/{session}/stack"
+        )
+
+    def a_refused_prompt_is_retryable_and_not_queued(c: Ctx) -> None:
+        """A send a drain refuses is typed retryable, and records nothing.
+
+        This is the wire half of the composer's distinction: a draft a drain
+        turned away before its first side effect is the operator's, on that
+        device. Only a daemon's own durable record may be called queued.
+        """
+        fixture = _fixture(c)
+        a = fixture.contexts["A"]
+        project = fixture.summary["hosts"]["worker"]["project"]
+        created = s.expect_ok(
+            a.post("/api/hosts/worker/api/sessions", {"cwd": project}),
+            request="POST /api/hosts/worker/api/sessions",
+        )
+        agent_id = (created or {}).get("sessionId")
+        s.expect(bool(agent_id), "creating a session answered no sessionId", response=created)
+        r = a.post(
+            f"/api/hosts/worker/api/sessions/{agent_id}/prompt",
+            {"text": "this send a drain must refuse"},
+            timeout=_WAIT,
+        )
+        s.expect_status(r, 503, request=f"POST /api/hosts/worker/api/sessions/{agent_id}/prompt")
+        body = _json_body(r)
+        s.expect(
+            body.get("code") == "daemon_draining",
+            f"the refusal answered code {body.get('code')!r}, not daemon_draining: a client "
+            "cannot tell a retryable deferral from a failure",
+            request=f"POST /api/hosts/worker/api/sessions/{agent_id}/prompt",
+            response=body,
+        )
+        s.expect(
+            not body.get("queuedId") and not body.get("receipt"),
+            f"a refused send answered a durable record: {json.dumps(body)[:300]}",
+            response=body,
+        )
+        s.expect(
+            r.header("Retry-After") != "",
+            "the refusal carries no Retry-After: the same request succeeds once the drain "
+            "settles",
+            request=f"POST /api/hosts/worker/api/sessions/{agent_id}/prompt",
+            response=r,
+        )
+
+    def answering_the_ask_lets_the_restart_serve_the_new_generation(c: Ctx) -> None:
+        """The held request fires only once the ask is answered, and reports the new build."""
+        fixture = _fixture(c)
+        a, b = fixture.contexts["A"], fixture.contexts["B"]
+        restarted = getattr(fixture, "request_restart", None)
+        if restarted is None:
+            raise Skip("the fixture cannot drive a restart in this run")
+        before = s.expect_ok(
+            a.get("/api/hosts/worker/api/daemon"), request="GET /api/hosts/worker/api/daemon"
+        )
+        instance = fixture.summary["hosts"]["worker"]["instanceId"]
+        pair = c.get("drain_pair")
+
+        # The deployment's own non-forced restart request, which the drain's
+        # final barrier holds: it is one request the operator can leave here.
+        handle = restarted("worker")
+        s.expect(
+            handle.wait_for(lambda text: "waiting for" in text, timeout=_WAIT),
+            "the restart request did not report a drain holding it: "
+            f"{handle.output()[-500:]}",
+        )
+        s.expect(
+            "restarting" not in handle.output(),
+            f"the daemon restarted while its work was still parked: {handle.output()[-500:]}",
+        )
+
+        # Answering the ask is what lets the gate seal, and only then does the
+        # activation commit.
+        session = c.get("drain_session")
+        resolved = a.post(
+            f"/api/hosts/worker/api/permissions/{PARKED_TOOL_CALL}", {"approved": True}
+        )
+        s.expect_ok(resolved, request=f"POST /api/hosts/worker/api/permissions/{PARKED_TOOL_CALL}")
+        s.expect(
+            handle.wait_for(lambda text: "restarted" in text, timeout=_WAIT + 30),
+            "the restart never completed after the ask was answered: " + handle.output()[-800:],
+        )
+        _receipt(fixture, "restart-output", {"worker": handle.output()})
+
+        # Both devices read the new generation from the daemon itself.
+        for name, context in (("a", a), ("b", b)):
+            after = _daemon_doc(context, "worker")
+            drain = after.get("drain") or {}
+            s.expect(
+                drain.get("phase") == "active",
+                f"device {name.upper()} reads drain phase {drain.get('phase')!r} after the "
+                "restart, not 'active'",
+                request="GET /api/hosts/worker/api/daemon",
+                response=drain,
+            )
+            s.expect(
+                (drain.get("running") or {}).get("id") == pair,
+                f"device {name.upper()} reads running pair "
+                f"{(drain.get('running') or {}).get('id')!r}, not the one requested {pair!r}",
+                response=drain,
+            )
+            s.expect(
+                after.get("instanceId") == instance,
+                f"device {name.upper()} reached instance {after.get('instanceId')!r} after the "
+                f"restart, want the one durable instance {instance!r}",
+                response=after,
+            )
+            s.expect(
+                int(after.get("startedAt") or 0) > int(before.get("startedAt") or 0),
+                f"device {name.upper()} reads startedAt {after.get('startedAt')!r}, not later "
+                f"than the generation it replaced {before.get('startedAt')!r}",
+                response=after,
+            )
+            _receipt(fixture, f"device-{name}-active", after)
+        c.set("drain_active", True)
+
+    def a_withdrawn_drain_reopens_admission(c: Ctx) -> None:
+        """Withdrawal settles the operation and a new prompt is admitted again."""
+        fixture = _fixture(c)
+        a, b = fixture.contexts["A"], fixture.contexts["B"]
+        pair = c.get("drain_pair")
+        instance = c.get("drain_instance")
+        before = _drain_status(a, "worker")
+        started = a.post(
+            "/api/hosts/worker/api/daemon/update/start",
+            {"instanceId": instance, "targetId": pair},
+            headers={"If-Match": str(before.get("revision") or 0)},
+        )
+        body = s.expect_ok(
+            started, request="POST /api/hosts/worker/api/daemon/update/start (second)"
+        )
+        operation = (body.get("drain") or {}).get("operationId") or ""
+        s.expect(bool(operation), "the second start recorded no operation", response=body)
+        s.expect(
+            operation != c.get("drain_operation"),
+            "a request after the previous operation settled reused its identity, so a caller "
+            "cannot tell a retry from a new deployment",
+            response=body,
+        )
+        withdrawn = b.post(
+            "/api/hosts/worker/api/daemon/update/withdraw",
+            {"instanceId": instance, "drainId": operation},
+        )
+        settled = s.expect_ok(
+            withdrawn, request="POST /api/hosts/worker/api/daemon/update/withdraw"
+        )
+        s.expect(
+            (settled.get("drain") or {}).get("phase") in ("withdrawing", "withdrawn"),
+            f"the withdrawal answered phase {(settled.get('drain') or {}).get('phase')!r}",
+            request="POST /api/hosts/worker/api/daemon/update/withdraw",
+            response=settled,
+        )
+        s.expect(
+            wait_until(
+                lambda: _drain_status(a, "worker").get("phase") == "withdrawn",
+                timeout=_WAIT,
+                interval=0.2,
+                what="the withdrawal to settle",
+            ),
+            "the withdrawal never settled: an owner did not thaw or was never asked",
+            request="GET /api/hosts/worker/api/daemon",
+            response=_drain_status(a, "worker"),
+        )
+        # Admission is open again on the old build: the same send is accepted.
+        project = fixture.summary["hosts"]["worker"]["project"]
+        created = s.expect_ok(
+            a.post("/api/hosts/worker/api/sessions", {"cwd": project}),
+            request="POST /api/hosts/worker/api/sessions",
+        )
+        agent_id = (created or {}).get("sessionId")
+        s.expect(bool(agent_id), "creating a session answered no sessionId", response=created)
+        accepted = a.post(
+            f"/api/hosts/worker/api/sessions/{agent_id}/prompt",
+            {"text": "admitted again after the withdrawal"},
+            timeout=_WAIT,
+        )
+        s.expect(
+            accepted.status in (200, 202),
+            f"a send after the withdrawal = HTTP {accepted.status} ({accepted.error()}): the "
+            "withdrawal did not reopen admission",
+            request=f"POST /api/hosts/worker/api/sessions/{agent_id}/prompt",
+            response=accepted,
+        )
+        _receipt(fixture, "withdrawal", {"withdraw": settled, "prompt": accepted.status})
+
+    def a_destination_with_its_opt_in_off_refuses_both_actions(c: Ctx) -> None:
+        """The destination's own setting decides, not the caller's headers."""
+        fixture = _fixture(c)
+        restart = getattr(fixture, "restart_worker", None)
+        if restart is None:
+            raise Skip("the fixture cannot restart the worker in this run")
+        restart(studio_drain_control=False)
+        try:
+            a = fixture.contexts["A"]
+            body = s.expect_ok(
+                a.get("/api/hosts/worker/api/daemon"),
+                request="GET /api/hosts/worker/api/daemon (opt-in off)",
+            )
+            caps = body.get("capabilities") or []
+            s.expect(
+                "durableRestartDrain" in caps,
+                f"the host stopped serving durable restarts: capabilities {caps}",
+                response=body,
+            )
+            s.expect(
+                "studioDrainControl" not in caps,
+                "a destination that has not opted in still advertises studioDrainControl",
+                response=caps,
+            )
+            drain = body.get("drain") or {}
+            s.expect(
+                (drain.get("staged") or {}).get("id") == c.get("drain_pair"),
+                "a destination that has not opted in stopped reporting its staged pair: the "
+                "read-only projection is not the actions",
+                response=drain,
+            )
+            for path, payload, what in (
+                (
+                    "/api/hosts/worker/api/daemon/update/start",
+                    {"instanceId": c.get("drain_instance"), "targetId": c.get("drain_pair")},
+                    "start",
+                ),
+                (
+                    "/api/hosts/worker/api/daemon/update/withdraw",
+                    {"instanceId": c.get("drain_instance"), "drainId": "anything"},
+                    "withdraw",
+                ),
+            ):
+                r = a.post(path, payload, headers={"If-Match": "0"})
+                s.expect_status(r, 404, request=f"POST {path} (opt-in off)")
+                s.expect(
+                    "studio_drain_control" in r.error(),
+                    f"the {what} refusal does not name the setting that offers it: {r.error()}",
+                    request=f"POST {path} (opt-in off)",
+                    response=r,
+                )
+        finally:
+            restart(studio_drain_control=True)
+
     def worker_restart_keeps_its_identity(c: Ctx) -> None:
         """A restarted worker comes back on the same identity and tunnel."""
         fixture = _fixture(c)
@@ -540,6 +1079,14 @@ def register(s: Suite) -> None:
         ("an undeclared preview port is refused, not minted", an_undeclared_preview_port_is_refused),
         ("the preview origin requires a credential", preview_origin_requires_a_credential),
         ("a workspace agent's preview link is not proved here", preview_link_for_a_workspace_agent_is_unproven),
+        # The two-device operator journey (release acceptance plan 7, task 2).
+        ("the forwarded host offers a drain of its staged pair", the_destination_offers_a_drain_of_its_staged_pair),
+        ("one drain is one operation on both devices", one_drain_is_one_operation_on_both_devices),
+        ("the drain's blocker names the parked work", the_blocker_names_the_parked_work),
+        ("a send a drain refuses is retryable, never queued", a_refused_prompt_is_retryable_and_not_queued),
+        ("answering the ask lets the restart serve the new generation", answering_the_ask_lets_the_restart_serve_the_new_generation),
+        ("a withdrawn drain reopens admission", a_withdrawn_drain_reopens_admission),
+        ("a destination with its Studio opt-in off refuses both actions", a_destination_with_its_opt_in_off_refuses_both_actions),
         ("a restarted worker keeps its identity through the tunnel", worker_restart_keeps_its_identity),
     ]:
         s.check(name, fn)

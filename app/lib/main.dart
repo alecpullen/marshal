@@ -607,6 +607,10 @@ HostsModel studioHostsModel({
   // this device's preview reach. A host the document does not name keeps the
   // row it already had.
   hosts: client.hosts,
+  // Each host's own client, so a host's daemon update is read and acted on
+  // where it is: the selected host's operation, never another's
+  // (durable-restart-drain § Marshal Studio).
+  drainClient: (host) => _clientNamed(registry, host),
 );
 
 /// The hosts commands as the daemon this app runs beside reports them, or null

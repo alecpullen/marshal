@@ -28,6 +28,55 @@ class BridgeClient {
   /// GET /api/daemon: what the local daemon reports about itself.
   Future<DaemonInfo> daemon() => _objectOf('/api/daemon', DaemonInfo.fromJson);
 
+  /// POST /api/daemon/update/start: asks the host to drain towards the staged
+  /// pair [targetId], read at [observedRevision] (durable-restart-drain).
+  ///
+  /// The revision travels in `If-Match`, so a status the client has not seen —
+  /// another target staged, another operation recorded, another daemon at this
+  /// alias — is refused rather than acted on. The body names only the instance
+  /// and the pair: the route takes no path, upload, shell command or force
+  /// option.
+  Future<DrainReply> startDrain(
+    String instanceId,
+    String targetId,
+    int observedRevision,
+  ) => _drain('/api/daemon/update/start', {
+    'instanceId': instanceId,
+    'targetId': targetId,
+  }, revision: observedRevision);
+
+  /// POST /api/daemon/update/withdraw: withdraws the operation [drainId] of
+  /// [instanceId], reopening admission on the build that is running.
+  Future<DrainReply> withdrawDrain(String instanceId, String drainId) => _drain(
+    '/api/daemon/update/withdraw',
+    {'instanceId': instanceId, 'drainId': drainId},
+  );
+
+  /// One update route: its body, with [revision] as `If-Match` when the route
+  /// is conditional, answered as the drain status the host then reports.
+  Future<DrainReply> _drain(
+    String path,
+    Map<String, dynamic> body, {
+    int? revision,
+  }) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: path,
+        body: body,
+        headers: {if (revision != null) 'If-Match': '$revision'},
+      ),
+    );
+    final json = response.body.trim().isEmpty
+        ? const <String, dynamic>{}
+        : _object(response);
+    final drain = json['drain'];
+    return DrainReply(
+      drain: drain is Map<String, dynamic> ? DrainStatus.fromJson(drain) : null,
+      error: json['error'] as String?,
+    );
+  }
+
   /// GET /api/hosts: the hosts this daemon keeps a tunnel to, as its tunnel
   /// helper last reported them (one-daemon D10).
   ///
@@ -2216,6 +2265,35 @@ class BridgeClient {
 /// its request ID and answers a receipt for it (contract
 /// `CapabilitySendReceipts`).
 const sendReceiptCapability = 'sendReceipts';
+
+/// The capability a daemon advertises when it records a durable restart
+/// request and reports it in its status (contract
+/// `CapabilityDurableRestartDrain`).
+const durableRestartDrainCapability = 'durableRestartDrain';
+
+/// The capability a host opts into when a Studio may start and withdraw its
+/// drains (contract `CapabilityStudioDrainControl`). A host without it reports
+/// its status read-only, and the operator runs the CLI there instead.
+const studioDrainControlCapability = 'studioDrainControl';
+
+/// What one update route answered: the host's drain status after the request,
+/// and the refusal's words when it made none.
+///
+/// The answer is the status, never a promise: a client shows where the
+/// operation stands from [drain], and reads again after an answer it cannot
+/// confirm (a lost response, a refusal, a conflict).
+class DrainReply {
+  const DrainReply({this.drain, this.error});
+
+  /// The host's status after the request, or null when it answered none.
+  final DrainStatus? drain;
+
+  /// Why the host did not do it, in its own words, or empty.
+  final String? error;
+
+  /// Whether the host refused the request.
+  bool get refused => (error ?? '').isNotEmpty;
+}
 
 /// The codes a send that carried a request ID is refused with. They name what
 /// happened to the payload, so a caller can tell a definite non-send from an

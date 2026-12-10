@@ -2,11 +2,14 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -18,12 +21,476 @@ var (
 // pendingTTL is how long an unconfirmed submission survives.
 const pendingTTL = 24 * time.Hour
 
+// The drain gate's own vocabulary.
+//
+// Independently submitted work — a scheduled or manual run, an inbound MCP or
+// HTTP submission, a recipe dispatch, the issue poller's next issue, a retained
+// agent the start-up recovery would restore — passes through intakeAdmission
+// before its first side effect. The gate is the fleet's drain account, which is
+// the coordinator's decision: while a drain is in flight, no fresh start is
+// admitted, and work that has not been admitted leaves no cursor advanced, no
+// capacity taken and no dispatch claimed behind it.
+//
+// Work that already has a durable record is not a fresh start: the gate answers
+// with that record so the caller reconciles its outcome instead of starting it
+// again. This is what makes a retry under one request id one piece of work.
+const (
+	// intakeCodeDraining is the refusal code a deferred operation answers with.
+	// It is the code acpwire.CodeDraining puts on the wire for the same
+	// decision at an owner (internal/acpwire/drain.go); web/ may not import it,
+	// so the string is repeated here rather than shared.
+	intakeCodeDraining = "daemon_draining"
+
+	// The surfaces an independently submitted operation comes from. The
+	// surface is part of the gate's key, so two surfaces can never resolve to
+	// one another's records.
+	intakeSurfaceSubmission = "submission"
+	intakeSurfaceApproval   = "approval"
+	intakeSurfaceSchedule   = "schedule"
+	intakeSurfaceRecipe     = "recipe"
+	intakeSurfacePoll       = "poll"
+	intakeSurfaceRecovery   = "recovery"
+
+	// intakeHeldStatus is the status a held submission answers with. It is
+	// deliberately not "pending": that status is work waiting for a human,
+	// and a held entry is work waiting for the drain to settle. A client that
+	// knows only the old statuses renders it as neither.
+	intakeHeldStatus = "held"
+
+	// intakeHoldName is the held-intake journal in the daemon's private state
+	// directory. It is a sibling of the coordinator store and the factory
+	// journal, and private for the same reason: a held submission names what a
+	// client asked for.
+	intakeHoldName    = "intake-held.json"
+	intakeHoldVersion = 1
+)
+
+// ErrIntakeDraining is what a deferred operation unwraps to. The typed refusal
+// (intakeRefusal) carries the drain and instance it was deferred by; this
+// sentinel is what a caller branches on when it does not need them.
+var ErrIntakeDraining = errors.New("bridge: the daemon is draining, so new work is deferred")
+
+// intakeKey is one independently submitted operation's identity for the gate:
+// the surface it came from and the idempotency key that surface already uses.
+// The same key twice is the same operation, which is what lets a repeated
+// request resolve to the record the first one left.
+type intakeKey struct {
+	Surface string
+	ID      string
+}
+
+func (k intakeKey) String() string { return k.Surface + ":" + k.ID }
+
+// intakeRefusal is the typed daemon_draining answer: the operation was refused
+// before its first side effect, and the same request succeeds once the drain
+// settles, so the caller keeps its draft and retries.
+type intakeRefusal struct {
+	// Code is intakeCodeDraining, so a client can branch on it without
+	// parsing prose.
+	Code string
+	// Surface is the intake surface that was refused.
+	Surface string
+	// DrainID and InstanceID name the drain that deferred it.
+	DrainID    string
+	InstanceID string
+}
+
+func (e *intakeRefusal) Error() string {
+	return fmt.Sprintf("bridge: %s (%s): %s is deferred until drain %s on %s settles",
+		e.Code, ErrIntakeDraining, e.Surface, e.DrainID, e.InstanceID)
+}
+
+// Unwrap makes errors.Is(err, ErrIntakeDraining) answer for the typed refusal.
+func (e *intakeRefusal) Unwrap() error { return ErrIntakeDraining }
+
+// intakeAdmission is root admission's answer for one key.
+//
+// Exactly one of the three outcomes is set:
+//
+//   - reservation: the work is admitted, and the reservation accounts for it at
+//     the coordinator until release; nil when no coordinator is installed, which
+//     is every build before the restart flow adopts one.
+//   - PendingID: a durable record this key already resolves to. The caller
+//     reconciles that record's outcome and starts nothing.
+//   - Held: the gate deferred a fresh start, and the typed refusal says by what.
+type intakeAdmission struct {
+	Held      bool
+	PendingID string
+	Refusal   *intakeRefusal
+	// release hands the reservation back to the fleet's drain account once the
+	// work has reached its owner, or the operation gave up before it did. It is
+	// safe to call twice and on an admission that took none.
+	release func()
+}
+
+// released completes the reservation the admission took.
+func (a intakeAdmission) released() {
+	if a.release == nil {
+		return
+	}
+	a.release()
+}
+
+// admitIntake is root admission: it decides, before the first side effect of
+// one independently submitted operation, whether it may start, whether its work
+// is already recorded, or whether it has to wait.
+//
+// The decision reads the fleet's drain account, which reads the coordinator's
+// committed record: a build with no coordinator installed admits everything, as
+// it did before this gate existed.
+func (f *Fleet) admitIntake(key intakeKey) (intakeAdmission, error) {
+	// Work that is already recorded is not a fresh start. Only the surface
+	// with a durable intake queue records work this way, so no other surface
+	// can resolve to one.
+	if key.Surface == intakeSurfaceSubmission {
+		if rec, ok := f.heldIntake(key); ok {
+			return intakeAdmission{
+				Held:      true,
+				PendingID: rec.ID,
+				Refusal:   &intakeRefusal{Code: intakeCodeDraining, Surface: key.Surface, DrainID: rec.DrainID, InstanceID: rec.InstanceID},
+			}, nil
+		}
+	}
+	d := f.drainOwners()
+	if d == nil || !d.busy() {
+		res := d.intake(key)
+		return intakeAdmission{release: func() { d.finish(res) }}, nil
+	}
+	st := d.c.Status()
+	refusal := &intakeRefusal{
+		Code:       intakeCodeDraining,
+		Surface:    key.Surface,
+		DrainID:    st.OperationID,
+		InstanceID: st.InstanceID,
+	}
+	return intakeAdmission{Held: true, Refusal: refusal}, refusal
+}
+
+// intakeGateClosed reports whether a drain is holding admission. It is the
+// coarse check the periodic surfaces use: a poller, a scheduler tick or a
+// recovery pass that finds it closed does nothing at all, so no cursor moves
+// and no capacity is taken for work that cannot start.
+func (f *Fleet) intakeGateClosed() bool {
+	d := f.drainOwners()
+	return d != nil && d.busy()
+}
+
+// submissionKey is a submission's idempotency key.
+//
+// It is the request id the caller sent, else the coordinated assignment the
+// submission dispatches, else a fresh identity: two unrelated submissions must
+// never be held under one key, and a caller that names its request must be able
+// to retry it.
+func submissionKey(req SpawnRequest) string {
+	if id := strings.TrimSpace(req.RequestID); id != "" {
+		return id
+	}
+	if id := strings.TrimSpace(req.AssignmentID); id != "" {
+		return id
+	}
+	return newAgentID()
+}
+
+// heldIntake is one operation the drain gate deferred, as it is kept: the
+// dispatcher that was refused, the key it was refused under, the drain that
+// refused it, and the request that dispatcher needs to resume it.
+type heldIntake struct {
+	ID      string `json:"id"`
+	Surface string `json:"surface"`
+	Key     string `json:"key"`
+	// DrainID and InstanceID name the drain that deferred it, for the receipt
+	// and for the record an operator reads.
+	DrainID    string    `json:"drainId,omitempty"`
+	InstanceID string    `json:"instanceId,omitempty"`
+	HeldAt     time.Time `json:"heldAt"`
+	// Request is the submission the original dispatcher re-runs. It is the
+	// whole request, because resuming it must not depend on anything this
+	// process held in memory.
+	Request *SpawnRequest `json:"request,omitempty"`
+}
+
+// intakeHoldFile is the held-intake journal's body.
+type intakeHoldFile struct {
+	Version int          `json:"version"`
+	Records []heldIntake `json:"records"`
+}
+
+// intakeHoldStore is the durable half of the gate's deferral: the entries a
+// drain deferred, saved before the caller is answered, and taken again — once —
+// when admission reopens.
+//
+// It is deliberately not the pending-submission store: a held entry is a start
+// the gate deferred, an entry there is work waiting for a human, and a human
+// approving one must never release the other.
+type intakeHoldStore struct {
+	mu      sync.Mutex
+	path    string
+	loaded  bool
+	loadErr error
+	records map[string]heldIntake
+	order   []string
+	// write is the durable write. It is a field so a test can fail it, which
+	// is how "a record that cannot be saved is never acknowledged" is
+	// exercised with the same request id retried.
+	write func(path string, data []byte, mode os.FileMode) error
+}
+
+// newIntakeHoldStore builds the store over a state directory. No directory
+// means no durable hold: an entry that cannot be saved is refused rather than
+// acknowledged, because a receipt for work the daemon cannot keep is a lie.
+func newIntakeHoldStore(stateDir string) *intakeHoldStore {
+	s := &intakeHoldStore{records: map[string]heldIntake{}, write: writeFileAtomic}
+	if stateDir != "" {
+		s.path = filepath.Join(stateDir, intakeHoldName)
+	}
+	return s
+}
+
+// intakeHolds returns the fleet's held-intake store, creating it once.
+func (f *Fleet) intakeHolds() *intakeHoldStore {
+	f.intakeMu.Lock()
+	defer f.intakeMu.Unlock()
+	if f.intakeStore == nil {
+		f.intakeStore = newIntakeHoldStore(f.stateDir)
+	}
+	return f.intakeStore
+}
+
+// loadLocked reads the journal once.
+func (s *intakeHoldStore) loadLocked() error {
+	if s.loaded {
+		return s.loadErr
+	}
+	s.loaded = true
+	if s.path == "" {
+		s.loadErr = errors.New("bridge: this daemon has no state directory to hold intake in")
+		return s.loadErr
+	}
+	data, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		s.loadErr = fmt.Errorf("bridge: read %s: %w", s.path, err)
+		return s.loadErr
+	}
+	var file intakeHoldFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		s.loadErr = fmt.Errorf("bridge: parse %s: %w", s.path, err)
+		return s.loadErr
+	}
+	for _, rec := range file.Records {
+		if rec.Key == "" || rec.ID == "" {
+			continue
+		}
+		if _, taken := s.records[rec.Key]; taken {
+			continue
+		}
+		s.records[rec.Key] = rec
+		s.order = append(s.order, rec.Key)
+	}
+	return nil
+}
+
+// saveLocked writes the journal atomically.
+func (s *intakeHoldStore) saveLocked() error {
+	file := intakeHoldFile{Version: intakeHoldVersion}
+	for _, key := range s.order {
+		if rec, ok := s.records[key]; ok {
+			file.Records = append(file.Records, rec)
+		}
+	}
+	data, err := json.MarshalIndent(file, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return err
+	}
+	write := s.write
+	if write == nil {
+		write = writeFileAtomic
+	}
+	return write(s.path, data, 0o600)
+}
+
+// put records one held entry, or answers the one the key already has.
+//
+// The save happens before the caller is answered, and a save that fails leaves
+// nothing behind: the entry is not in memory either, so a retry under the same
+// request id resolves to one record.
+func (s *intakeHoldStore) put(rec heldIntake) (heldIntake, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.loadLocked(); err != nil {
+		return heldIntake{}, err
+	}
+	if cur, ok := s.records[rec.Key]; ok {
+		return cur, nil
+	}
+	s.records[rec.Key] = rec
+	s.order = append(s.order, rec.Key)
+	if err := s.saveLocked(); err != nil {
+		delete(s.records, rec.Key)
+		s.order = s.order[:len(s.order)-1]
+		return heldIntake{}, err
+	}
+	return rec, nil
+}
+
+// get answers one held entry by key.
+func (s *intakeHoldStore) get(key string) (heldIntake, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.loadLocked(); err != nil {
+		return heldIntake{}, false
+	}
+	rec, ok := s.records[key]
+	return rec, ok
+}
+
+// snapshot returns the held entries in the order they were taken, and the
+// journal's own error when it cannot be read.
+func (s *intakeHoldStore) snapshot() ([]heldIntake, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.loadLocked(); err != nil {
+		return nil, err
+	}
+	out := make([]heldIntake, 0, len(s.order))
+	for _, key := range s.order {
+		if rec, ok := s.records[key]; ok {
+			out = append(out, rec)
+		}
+	}
+	return out, nil
+}
+
+// takeAll removes every held entry and answers them, so the release that
+// resumes them can never resume one twice: the journal no longer has them
+// before the first dispatcher is called.
+func (s *intakeHoldStore) takeAll() ([]heldIntake, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.loadLocked(); err != nil {
+		return nil, err
+	}
+	recs, err := s.snapshotLocked()
+	if err != nil {
+		return nil, err
+	}
+	if len(recs) == 0 {
+		return nil, nil
+	}
+	s.records, s.order = map[string]heldIntake{}, nil
+	if err := s.saveLocked(); err != nil {
+		// The journal still has the entries, so putting them back is what
+		// keeps the file and this process agreeing.
+		for _, rec := range recs {
+			s.records[rec.Key] = rec
+			s.order = append(s.order, rec.Key)
+		}
+		return nil, err
+	}
+	return recs, nil
+}
+
+// snapshotLocked is snapshot for a caller that holds the lock.
+func (s *intakeHoldStore) snapshotLocked() ([]heldIntake, error) {
+	if err := s.loadLocked(); err != nil {
+		return nil, err
+	}
+	out := make([]heldIntake, 0, len(s.order))
+	for _, key := range s.order {
+		if rec, ok := s.records[key]; ok {
+			out = append(out, rec)
+		}
+	}
+	return out, nil
+}
+
+// heldIntake answers the entry the gate already holds for one key.
+func (f *Fleet) heldIntake(key intakeKey) (heldIntake, bool) {
+	return f.intakeHolds().get(key.String())
+}
+
+// holdIntake records one deferred operation durably and answers the entry the
+// key resolves to. The receipt a caller sends is built from what this returns,
+// so it is never handed out before the record is saved.
+func (f *Fleet) holdIntake(key intakeKey, rec heldIntake) (heldIntake, error) {
+	rec.Key = key.String()
+	if rec.Surface == "" {
+		rec.Surface = key.Surface
+	}
+	if rec.ID == "" {
+		rec.ID = newAgentID()
+	}
+	if rec.HeldAt.IsZero() {
+		rec.HeldAt = f.now().UTC()
+	}
+	return f.intakeHolds().put(rec)
+}
+
+// releaseHeldIntake resumes every entry the gate deferred, once, through the
+// dispatcher that was refused.
+//
+// It does nothing while a drain still holds admission: work deferred by a drain
+// is released when that drain settles (a withdrawal reopens admission; an
+// activation keeps it shut through teardown, and the next generation's start-up
+// release is what resumes it). The entries are taken from the journal before
+// the first dispatcher runs, so a crash mid-release can lose a replay but can
+// never repeat one.
+func (f *Fleet) releaseHeldIntake(ctx context.Context) int {
+	if f.intakeGateClosed() {
+		return 0
+	}
+	recs, err := f.intakeHolds().takeAll()
+	if err != nil {
+		slog.Default().Warn("webbridge: held intake could not be released", "err", err)
+		return 0
+	}
+	resumed := 0
+	for _, rec := range recs {
+		switch rec.Surface {
+		case intakeSurfaceSubmission:
+			if rec.Request == nil {
+				continue
+			}
+			// The original dispatcher, with the request id the entry was held
+			// under: the submission resolves to the work it named, and a gate
+			// that closed again in between re-holds it under the same key.
+			if _, err := f.Submit(ctx, *rec.Request); err != nil {
+				slog.Default().Warn("webbridge: held intake was not resumed",
+					"surface", rec.Surface, "key", rec.Key, "err", err)
+				continue
+			}
+			resumed++
+		default:
+			slog.Default().Warn("webbridge: no dispatcher for held intake",
+				"surface", rec.Surface, "key", rec.Key)
+		}
+	}
+	// A retained record the gate deferred kept its place in the recovery queue;
+	// a release is what admits the next one, so the queue is woken here rather
+	// than waiting for a slot to free. A queue no drain deferred is left alone:
+	// waking it would start a restore nobody asked this release for.
+	if f.takeRecoveryDeferred() {
+		f.wakeRecovery()
+	}
+	return resumed
+}
+
 // SpawnRequest is one submission, whatever adapter produced it.
 type SpawnRequest struct {
 	Origin   string
 	ClientID string
 	RepoID   string
 	Ref      string
+	// RequestID is the caller's idempotency key for this submission, when it
+	// named one: a retry under the same id is the same submission, so a drain
+	// that deferred it holds one entry and resumes that one. Empty for an
+	// adapter that names none, which keeps every such request its own work.
+	RequestID string
 	// Title is what the operator reads when confirming. Required, and
 	// untrusted: it originates from the submitting client.
 	Title  string
@@ -165,6 +632,9 @@ type SubmitResult struct {
 	AgentID   string `json:"agentId,omitempty"`
 	PendingID string `json:"pendingId,omitempty"`
 	Status    string `json:"status"`
+	// DrainID names the drain that deferred a held submission, so a client can
+	// say which operation it is waiting on without parsing the status.
+	DrainID string `json:"drainId,omitempty"`
 }
 
 // Submit is the single origin-tagged intake entry point. Every adapter
@@ -210,21 +680,59 @@ func (f *Fleet) Submit(ctx context.Context, req SpawnRequest) (SubmitResult, err
 		}
 	}
 
-	// Sweeping here as well as on load keeps the queue bounded without a
-	// background timer.
-	f.ws.SweepExpired(time.Now().UTC())
-
 	// Validate the requested starting tuple before anything is queued or
 	// spawned, and canonicalize it in place: a spelling the bridge cannot read
 	// must fail the submission where the client sends it, not surface later
-	// when a pending entry is approved.
+	// when a pending entry is approved. It is a pure check, so it comes before
+	// the drain gate: an unreadable submission is refused as unreadable whether
+	// or not the daemon is draining.
 	mode, auto, _, err := canonicalModeTuple(req.Mode, req.Auto)
 	if err != nil {
 		return SubmitResult{}, err
 	}
 	req.Mode, req.Auto = mode, auto
 
-	if req.Origin != OriginUI && !client.Autonomous {
+	// A submission that would start work is admitted here, before the first
+	// side effect (a sweep, a stored record, a spawn). A submission that only
+	// waits for a human stores the work and starts nothing, so a drain does not
+	// change what intake keeps for it — the approval it eventually gets is
+	// gated in turn.
+	startable := req.Origin == OriginUI || client.Autonomous
+	var admission intakeAdmission
+	if startable {
+		key := intakeKey{Surface: intakeSurfaceSubmission, ID: submissionKey(req)}
+		admission, err = f.admitIntake(key)
+		switch {
+		case err != nil:
+			// The gate deferred this start. This entry point has a durable
+			// intake queue, so the work is queued rather than unsent: the record
+			// is saved before the answer, and it is not a submission awaiting a
+			// human (design, "New interactive prompt, spawn or terminal"). A
+			// record that cannot be saved is refused — nothing is acknowledged
+			// that the daemon cannot keep.
+			held, herr := f.holdIntake(key, heldIntake{
+				DrainID:    admission.Refusal.DrainID,
+				InstanceID: admission.Refusal.InstanceID,
+				Request:    &req,
+			})
+			if herr != nil {
+				return SubmitResult{}, fmt.Errorf("hold submission for the drain: %w: %w", err, herr)
+			}
+			return SubmitResult{PendingID: held.ID, Status: intakeHeldStatus, DrainID: held.DrainID}, nil
+		case admission.PendingID != "":
+			// The same request is already held under this key: answer with the
+			// record it resolves to and start nothing.
+			return SubmitResult{PendingID: admission.PendingID, Status: intakeHeldStatus,
+				DrainID: admission.Refusal.DrainID}, nil
+		}
+		defer admission.released()
+	}
+
+	// Sweeping here as well as on load keeps the queue bounded without a
+	// background timer.
+	f.ws.SweepExpired(time.Now().UTC())
+
+	if !startable {
 		now := time.Now().UTC()
 		p := PendingSpawn{
 			ID: newAgentID(), Origin: req.Origin, ClientID: req.ClientID,
@@ -296,6 +804,15 @@ func (f *Fleet) Approve(ctx context.Context, pendingID string) (string, error) {
 		_ = f.ws.DeletePending(pendingID)
 		return "", fmt.Errorf("%w: %s expired at %s", ErrUnknownPending, pendingID, p.ExpiresAt)
 	}
+
+	// Confirming a submission starts work, so it is admitted here: a drain
+	// defers the start and leaves the record for the human to approve once
+	// admission is open again, which is why the refusal never consumes it.
+	admission, gateErr := f.admitIntake(intakeKey{Surface: intakeSurfaceApproval, ID: pendingID})
+	if gateErr != nil {
+		return "", gateErr
+	}
+	defer admission.released()
 
 	var (
 		agentID string

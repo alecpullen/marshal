@@ -49,6 +49,14 @@ func (f *Fleet) StartPoller(interval time.Duration) {
 // pollOnce checks every watching repo. One repo's failure never stops
 // the others.
 func (f *Fleet) pollOnce(ctx context.Context) {
+	// A poll is independently submitted work: while a drain holds admission the
+	// pass does nothing at all. The cursor is the occurrence, so leaving
+	// LastPolled and the submitted-issue record where they are means the first
+	// poll after the drain settles submits each issue once — never this pass
+	// acknowledging work it did not hand on.
+	if f.intakeGateClosed() {
+		return
+	}
 	for _, r := range f.ws.Repos() {
 		if !r.Watch && !f.pollsAutomations(r) {
 			continue

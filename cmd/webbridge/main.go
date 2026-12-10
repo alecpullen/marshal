@@ -587,7 +587,11 @@ func (a *startupAdmission) pending() bool {
 // loadStartupAdmission reads the instance's drain record, and refuses a record
 // this build cannot interpret: damage is never absence, so a start that cannot
 // read the decision does not serve on a guess.
-func loadStartupAdmission(cfg config) (*startupAdmission, error) {
+//
+// bootID is this process generation's identity, minted once per start and shared
+// with the drain coordinator so the readiness report an activation is closed with
+// and every transition the coordinator commits name the same generation.
+func loadStartupAdmission(cfg config, bootID string) (*startupAdmission, error) {
 	store, rec, err := readDrainRecord(cfg.stateDir)
 	switch {
 	case errors.Is(err, errNoDrainRecord):
@@ -595,10 +599,6 @@ func loadStartupAdmission(cfg config) (*startupAdmission, error) {
 	case err != nil:
 		return nil, fmt.Errorf("webbridge: the drain record in %s needs recovery before the daemon can serve: %w; "+
 			"inspect it, then select a verified pair with `marshal daemon recover --drain ID --target PAIR_ID`", cfg.stateDir, err)
-	}
-	bootID, err := newBootID()
-	if err != nil {
-		return nil, err
 	}
 	return &startupAdmission{store: store, rec: rec, bootID: bootID}, nil
 }
@@ -900,13 +900,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	// This process generation's identity is minted once, here: the readiness
+	// report that closes an activation records it as the generation that
+	// reported, and every drain transition the coordinator commits names it as
+	// the one that owns the transition. One start, one generation.
+	bootID, err := newBootID()
+	if err != nil {
+		return err
+	}
 	// The instance's durable admission decision is restored before the Factory
 	// is opened, a worker is started or a handler that changes work ownership is
 	// published. A committed activation keeps admission closed until this
 	// process has verified it is the bytes the operation validated, reconciled
 	// the retained work and recorded `active` (docs/daemon/durable-restart-drain.md,
 	// "Durability and failed activation").
-	admission, err := loadStartupAdmission(cfg)
+	admission, err := loadStartupAdmission(cfg, bootID)
 	if err != nil {
 		return err
 	}
@@ -999,6 +1007,31 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// Web Push delivery for device subscriptions: internal/push behind the
 	// bridge's sender seam, which web/ may not import itself.
 	fleet.SetPushSender(newPushSender())
+
+	// The instance's drain coordinator is installed here, before the Factory
+	// recovers, a worker starts or a listener publishes a handler that changes
+	// work ownership. The admission decision, the owner inventory and the
+	// restart barrier are one decision from this point on: a child that comes
+	// up below registers with it rather than beside it, and a listener that
+	// arrives later cannot admit work this start has not accounted for
+	// (docs/daemon/durable-restart-drain.md, "Closing the last race").
+	//
+	// It restores the intent the record holds — a retained `installing`,
+	// `draining` or `activating` operation is resumed where it was left — and
+	// writes nothing: the owners are this start's to register as they come up,
+	// and the set is sealed once they have (InstallDrainGates, after start-up
+	// discovery). A fleet that cannot name its instance cannot keep a decision
+	// for one, and serves without durable restarts, as it always has; a fleet
+	// with a retained record has a decision to keep, so there it is a refusal.
+	if err := fleet.InstallDrainCoordinator(bootID); err != nil {
+		if admission != nil {
+			fleet.Close()
+			return fmt.Errorf("webbridge: this instance's drain record in %s cannot be resumed: %w; "+
+				"the daemon does not serve on a decision it cannot keep", cfg.stateDir, err)
+		}
+		slog.Default().Error("webbridge: durable restarts are unavailable", "err", err)
+	}
+
 	// Recovery owns factory workers before ordinary reattachment or scheduled
 	// work is admitted. A journal or ownership failure stops startup.
 	factoryStore, factoryController, err := openRecoveredFactory(ctx, fleet, cfg.stateDir, bridge.NewFactoryEffects(fleet))
@@ -1270,6 +1303,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if err := admission.commitActive(); err != nil {
 			return failStart(err)
 		}
+		// The readiness report is this process's own write of `active`, so the
+		// coordinator adopts the record it now holds. Without this it would keep
+		// deciding on the `activating` record it restored and hold admission
+		// closed for a phase the journal has moved past — an activation that
+		// reported readiness and then admitted nothing at all.
+		if err := fleet.InstallDrainCoordinator(bootID); err != nil {
+			return failStart(fmt.Errorf("webbridge: the drain coordinator cannot adopt the recorded activation of pair %s: %w; "+
+				"admission stays closed; %s", pair, err, admission.remedy()))
+		}
 		slog.Default().Info("webbridge: activation reported ready; admission reopens",
 			"pair", pair, "boot", admission.bootID)
 	}
@@ -1281,7 +1323,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// goroutine, so nothing new is admitted ahead of them; the bounded
 	// attempts are RecoverQueued's work and run beside the daemon.
 	fleet.StartRecovery(ctx)
+	// Owner discovery for a drain this process restored is the two passes
+	// below: the retained records start-up recovery brings back, and the pinned
+	// project children. Each registers itself with the coordinator as it comes
+	// up — that registration is what rebuilds the owner set the restarted
+	// operation is decided over, and it is why the coordinator is installed
+	// before either pass rather than after them.
+	var discovered sync.WaitGroup
+	discovered.Add(2)
 	go func() {
+		defer discovered.Done()
 		for _, err := range fleet.RecoverQueued() {
 			slog.Default().Warn("webbridge: reattach agent", "err", err)
 		}
@@ -1295,7 +1346,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// Each pinned project's child starts on its own goroutine, one after
 	// another (decision 9). A pin is an existing intent, so it is admitted with
 	// the retained records rather than after them.
-	go fleet.StartPinned(ctx)
+	go func() {
+		defer discovered.Done()
+		fleet.StartPinned(ctx)
+	}()
+
+	// Discovery is complete once both passes have run, and only then is the
+	// owner set sealed: sealing a set that is still being discovered would read
+	// as "nothing is running" and let a restored drain activate over work this
+	// start has not found yet (SealOwners). InstallDrainGates does both — it
+	// asks every live owner to enter the operation that is in flight, and
+	// declares the set complete — and it is a no-op when no operation is
+	// recorded, so an ordinary start pays nothing for it.
+	go func() {
+		discovered.Wait()
+		fleet.InstallDrainGates(ctx)
+	}()
 
 	// Watch labelled issues on registered repos. Off by default; only
 	// repos with Watch set are polled.

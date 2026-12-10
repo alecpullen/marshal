@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/composer_model.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 
@@ -14,12 +15,18 @@ class _Routes {
   bool fail = false;
   bool failCancel = false;
 
+  /// What [prompt] and [steer] throw instead of their plain refusal, when the
+  /// test has a shape of its own to carry — a drain's typed answer.
+  Object? failWith;
+
   Future<void> prompt(String text) async {
+    if (failWith != null) throw failWith!;
     if (fail) throw Exception('refused');
     prompts.add(text);
   }
 
   Future<void> steer(String text) async {
+    if (failWith != null) throw failWith!;
     if (fail) throw Exception('refused');
     steers.add(text);
   }

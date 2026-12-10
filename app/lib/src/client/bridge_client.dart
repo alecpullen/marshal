@@ -1343,6 +1343,12 @@ class BridgeClient {
         ? decoded
         : const <String, dynamic>{};
     final receipt = json['receipt'];
+    // A submission the daemon deferred rather than started answers with its
+    // held status and the record it saved (`web/bridge/intake.go`); nothing
+    // else in this answer may be read as queued.
+    final held = json['status'] == 'held';
+    final pendingID = json['pendingId'];
+    final drainID = json['drainId'];
     final answer = SendReply(
       receipt: receipt is Map<String, dynamic>
           ? SendReceipt.fromJson(receipt)
@@ -1352,6 +1358,10 @@ class BridgeClient {
       message:
           json['error'] as String? ??
           'the bridge answered HTTP ${response.status}',
+      queuedID: held && pendingID is String && pendingID.isNotEmpty
+          ? pendingID
+          : null,
+      drainID: drainID is String && drainID.isNotEmpty ? drainID : null,
     );
     if (response.status == 401) {
       // Signed out is terminal: it is not this send's outcome.
@@ -2304,6 +2314,15 @@ const sendCodeRefused = 'send_refused';
 const sendCodeOutcomeUnknown = 'send_outcome_unknown';
 const sendCodeNoReceipt = 'no_send_receipt';
 
+/// The code a daemon that is updating answers an independent send with: the
+/// work was deferred before its first side effect, so nothing was started and
+/// nothing was recorded (`web/bridge/intake.go`'s intakeCodeDraining, which is
+/// `internal/acpwire`'s CodeDraining on the owner's own wire).
+///
+/// It is a refusal, not a queue: the text is still the caller's, and the same
+/// request succeeds once the update finishes.
+const sendCodeDraining = 'daemon_draining';
+
 /// One recorded send's answer: the receipt the bridge holds for it, and the
 /// code that stopped it where something did.
 ///
@@ -2318,6 +2337,8 @@ class SendReply {
     this.replayed = false,
     this.code,
     this.message = '',
+    this.queuedID,
+    this.drainID,
   });
 
   /// What the bridge recorded about this send, when it answered with one.
@@ -2334,6 +2355,17 @@ class SendReply {
   /// The bridge's own words for a refusal, or the status it answered with.
   final String message;
 
+  /// The daemon's durable record of a submission it deferred rather than
+  /// started — a persisted entry in its intake journal, answered with the
+  /// `held` status (`web/bridge/intake.go`) — or null when nothing was kept.
+  ///
+  /// This is the one answer that may be shown to a person as queued: a
+  /// refusal, a lost answer and a timeout all prove nothing was recorded.
+  final String? queuedID;
+
+  /// The drain that deferred this send, when the daemon named one.
+  final String? drainID;
+
   /// Whether the send was admitted: nothing refuses it, and a receipt either
   /// says how far it got or the daemon keeps none.
   bool get accepted => code == null;
@@ -2341,6 +2373,14 @@ class SendReply {
   /// Whether the bridge cannot prove what became of it: the one case a retry
   /// must not resolve by resending the text under the same ID.
   bool get outcomeUnknown => code == sendCodeOutcomeUnknown;
+
+  /// Whether a drain deferred an independent send before its first side
+  /// effect: nothing was started and nothing was recorded, so the text is
+  /// still the caller's.
+  bool get draining => code == sendCodeDraining;
+
+  /// Whether the daemon durably recorded the work under [queuedID].
+  bool get queued => queuedID != null;
 }
 
 /// One project's settings document as the bridge sent it, and the ETag that

@@ -48,6 +48,9 @@ func composeFactoryPRBody(round FactoryRound, preview *PreviewReport, head strin
 	section("## Implementation choice", narration.Choice)
 	section("## Verification", narration.Verification)
 	section("## Limitations", narration.Limitations)
+	// A nit does not block readiness, but it is not lost (spec C1): the review
+	// that let the item become ready leaves its findings here.
+	section("## Review notes", factoryReviewNotes(round))
 	if len(narration.Excerpts) > 0 {
 		b.WriteString("\n## Selected code\n")
 		for _, excerpt := range narration.Excerpts {
@@ -58,6 +61,60 @@ func composeFactoryPRBody(round FactoryRound, preview *PreviewReport, head strin
 		}
 	}
 	return b.String(), nil
+}
+
+// factoryReviewNotes renders the nits of the review that let the round become
+// ready, one line each, and nothing when the round's review did not complete or
+// carried no nit. Nits are the only severity that can reach readiness without a
+// repair (design C1), so the note is where they are kept instead of being lost.
+// A should-fix is not a note: a person accepts one explicitly, and the
+// acceptance records it under "## Known findings".
+func factoryReviewNotes(round FactoryRound) string {
+	if round.Review == nil || round.Review.Outcome != "complete" {
+		return ""
+	}
+	lines := make([]string, 0, len(round.Review.Findings))
+	for _, finding := range round.Review.Findings {
+		if finding.Severity != "nit" {
+			continue
+		}
+		if line := factoryReviewLine(finding); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// factoryReviewLine renders one finding as a single line: its title, its path
+// with the line number when the finding carries both, and its body shortened
+// to one paragraph. Every piece is review text — model output — so each one is
+// neutralised the way the rest of the body neutralises it.
+func factoryReviewLine(finding ReviewFinding) string {
+	segments := make([]string, 0, 3)
+	if title := factoryReviewWords(finding.Title); title != "" {
+		segments = append(segments, factoryInlineCode(title))
+	}
+	// A line number without a path locates nothing, so it renders with the
+	// path it belongs to.
+	if location := factoryReviewWords(finding.Path); location != "" {
+		if finding.Line > 0 {
+			location = fmt.Sprintf("%s:%d", location, finding.Line)
+		}
+		segments = append(segments, factoryInlineCode(location))
+	}
+	if body := factoryReviewWords(finding.Body); body != "" {
+		segments = append(segments, factoryInlineCode(body))
+	}
+	if len(segments) == 0 {
+		return ""
+	}
+	return "- " + strings.Join(segments, " — ")
+}
+
+// factoryReviewWords shortens review text to one paragraph on one line: every
+// run of whitespace becomes a single space.
+func factoryReviewWords(value string) string {
+	return strings.Join(strings.Fields(value), " ")
 }
 
 // factoryCIBody states CI evidence rather than omitting it: a revision whose

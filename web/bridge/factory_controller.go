@@ -687,7 +687,7 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 			} else {
 				if len(i.Rounds) > 0 {
 					r := i.Rounds[len(i.Rounds)-1]
-					if r.Review != nil && r.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && r.Review.Outcome == "complete" && len(r.Review.Findings) == 0 && factoryRoundCIState(i, r) == "passed" {
+					if r.Review != nil && r.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && r.Review.Outcome == "complete" && !factoryReviewBlocks(*r.Review) && factoryRoundCIState(i, r) == "passed" {
 						kind = "set_ready"
 					} else {
 						if r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i) {
@@ -763,11 +763,11 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 		round = len(i.Rounds) + 1
 		if len(i.Rounds) > 0 {
 			prev := i.Rounds[len(i.Rounds)-1]
-			if prev.Review != nil && prev.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && prev.Review.Outcome == "complete" && len(prev.Review.Findings) == 0 && factoryRoundCIState(i, prev) == "passed" {
+			if prev.Review != nil && prev.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && prev.Review.Outcome == "complete" && !factoryReviewBlocks(*prev.Review) && factoryRoundCIState(i, prev) == "passed" {
 				kind = "set_ready"
 				role = ""
 				round = 0
-			} else if prev.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && len(i.Rounds) > 1 && prev.TreeSHA != "" && prev.TreeSHA == i.Rounds[len(i.Rounds)-2].TreeSHA && prev.Review != nil && len(prev.Review.Findings) > 0 && (len(i.Grants) < 2 || !i.Grants[len(i.Grants)-1].At.After(prev.FinishedAt)) {
+			} else if prev.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && len(i.Rounds) > 1 && prev.TreeSHA != "" && prev.TreeSHA == i.Rounds[len(i.Rounds)-2].TreeSHA && prev.Review != nil && factoryReviewBlocks(*prev.Review) && (len(i.Grants) < 2 || !i.Grants[len(i.Grants)-1].At.After(prev.FinishedAt)) {
 				factoryDecision(&i, "no_progress", "repair did not change the tracked tree", now)
 				return i, nil, nil
 			}
@@ -881,15 +881,33 @@ func factoryRestackRepair(e *FactoryEffect) bool {
 	return e != nil && e.Kind == "restack" && e.Outcome != nil && e.Outcome.Error != "" && e.Outcome.BaseSHA != ""
 }
 
+// factoryReviewBlocks reports whether a review blocks the item's readiness: it
+// carries at least one finding a repair has to answer. Only blocking and
+// should-fix findings do — a nit is recorded on the item and never starts a
+// repair round (design C1: "only blocking and should-fix findings block
+// readiness"). Every other severity counts as blocking: ParseFactoryReport
+// refuses one, but a journalled review is read back rather than re-parsed, and a
+// finding the factory cannot classify must not be the one that declares an item
+// ready.
+func factoryReviewBlocks(r FactoryReport) bool {
+	for _, f := range r.Findings {
+		if f.Severity != "nit" {
+			return true
+		}
+	}
+	return false
+}
+
 // factoryRoundReviewed reports whether the round's review describes the head the
 // round stands on, under the approval it stands on: its own review of that head,
 // or a review a restack carried onto it because the rebased commits were the
-// ones that review saw (spec §4.3).
+// ones that review saw (spec §4.3). A review whose findings block readiness is
+// not a review of a head that can be marked ready (design C1).
 func factoryRoundReviewed(i FactoryItem, r FactoryRound) bool {
 	if len(i.Approvals) == 0 || r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision {
 		return false
 	}
-	if r.Review == nil || r.Review.Outcome != "complete" || !r.Review.InputsAccessible || r.Review.Findings == nil || len(r.Review.Findings) != 0 {
+	if r.Review == nil || r.Review.Outcome != "complete" || !r.Review.InputsAccessible || r.Review.Findings == nil || factoryReviewBlocks(*r.Review) {
 		return false
 	}
 	if r.Review.BaseSHA == r.BaseSHA && r.Review.HeadSHA == r.HeadSHA {

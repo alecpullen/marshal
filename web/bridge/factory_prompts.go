@@ -303,6 +303,17 @@ func factoryBuiltOnCut(s string) string {
 	return string(runes[:factoryBuiltOnMaxRunes]) + "…"
 }
 
+// factoryReviewSeveritiesPrompt tells a reviewer what the three severities
+// mean, and what each one does. Only blocking and should-fix findings send the
+// change back for repair (decision C1): a nit is recorded in the pull request
+// and starts no round, so a finding must never be graded higher than it is in
+// order to get it fixed.
+const factoryReviewSeveritiesPrompt = "Grade every finding with one of three severities:\n" +
+	"- blocking: the change breaks something, loses data, or cannot ship.\n" +
+	"- should-fix: a defect in behaviour the approved plan or spec requires, a regression, or a plan task left undone.\n" +
+	"- nit: everything else, including style, naming, comments, duplication, efficiency without a measured cost, and test shape.\n" +
+	"Only blocking and should-fix findings send the change back for repair; nits are recorded in the pull request. Never grade a finding higher than it is in order to get it fixed.\n"
+
 // BuildFactoryPrompt answers a worker's prompt. builtOn names the needs a
 // stacked item is built on, and is read only for a review: a reviewer sees what
 // its candidate stands on, and an implementer never gets that section.
@@ -318,6 +329,7 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...facto
 	fmt.Fprintf(&b, "Factory operation ID: %s\nTask: %s\nApproved plan:\n%s\nApproved spec:\n%s\n", effect.ID, item.Title, a.Plan, a.Spec)
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Use ask mode; do not edit files. Report inputsAccessible, baseSha, headSha, and findings (possibly []).\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
+		b.WriteString(factoryReviewSeveritiesPrompt)
 		b.WriteString(factoryBuiltOnSection(builtOn))
 	} else {
 		b.WriteString("Implement the approved scope, run relevant tests, and provide a concise engineering report. Do not push or merge. If blocked, return needs_input with a question and reason.\n")
@@ -351,15 +363,37 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...facto
 				}
 			}
 			if prev.Review != nil {
-				for _, finding := range prev.Review.Findings {
-					fmt.Fprintf(&b, "Review finding [%s] %s %s:%d: %s\n", finding.Severity, finding.Title, finding.Path, finding.Line, finding.Body)
-				}
+				b.WriteString(factoryRepairFindingsSection(prev.Review))
 			}
 			b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
 		}
 	}
 	b.WriteString(factoryReportFieldsPrompt(effect.Kind, ""))
 	return b.String(), nil
+}
+
+// factoryRepairFindingsSection renders the previous review's findings for a
+// repair round. The blocking and should-fix findings come first, in the order
+// the review reported them, because they are what sends the change back. The
+// nits follow under one sentence: a round repaired for a should-fix must not
+// grow to chase nits, so a nit is optional and worth fixing only in code the
+// repair changes anyway (decision C1).
+func factoryRepairFindingsSection(review *FactoryReport) string {
+	var required, nits strings.Builder
+	for _, finding := range review.Findings {
+		target := &required
+		if finding.Severity == "nit" {
+			target = &nits
+		}
+		fmt.Fprintf(target, "Review finding [%s] %s %s:%d: %s\n", finding.Severity, finding.Title, finding.Path, finding.Line, finding.Body)
+	}
+	var b strings.Builder
+	b.WriteString(required.String())
+	if nits.Len() > 0 {
+		b.WriteString("These nits are optional: fix one only if it lies in code this repair changes anyway, never widen the change for a nit, and never undo an earlier round's fix for one.\n")
+		b.WriteString(nits.String())
+	}
+	return b.String()
 }
 
 // factoryReportFieldsPrompt tells a worker which fields its final JSON block

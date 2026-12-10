@@ -748,7 +748,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // writeErr maps bridge errors onto status codes: unknown session →
 // 404, stale permission/question resolve → 410, unsupported stack →
 // 501, a write to an agent whose recovery is still running → 503 with
-// Retry-After, anything else from the child → 502.
+// Retry-After, a start the drain refused → 503 with Retry-After and the
+// daemon_draining code, anything else from the child → 502.
 func writeErr(w http.ResponseWriter, err error) {
 	var unsupported ErrUnsupported
 	var rpc *rpcError
@@ -774,6 +775,19 @@ func writeErr(w http.ResponseWriter, err error) {
 		w.Header().Set("Retry-After", "2")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error": err.Error(), "code": "agent_recovering",
+		})
+	case errors.Is(err, ErrIntakeDraining):
+		// A drain refused the start, or the account behind an open gate could
+		// not record it: either way nothing was started, published or
+		// persisted, and the same request succeeds once the drain settles. It
+		// is retryable unavailability, not a gateway fault, so the caller keeps
+		// its draft — hence the retry delay and the code, which is what an
+		// owner answers the same decision with on the wire
+		// (acpwire.CodeDraining; web/ may not import it, so intake.go repeats
+		// the string).
+		w.Header().Set("Retry-After", "5")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error": err.Error(), "code": intakeCodeDraining,
 		})
 	case errors.Is(err, ErrSpawnRequestConflict):
 		// A definite rejection: the ID already named different work, and

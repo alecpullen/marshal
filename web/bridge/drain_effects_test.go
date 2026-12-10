@@ -362,6 +362,70 @@ func TestDrainEffects(t *testing.T) {
 		x.withdraw(t, opID)
 	})
 
+	t.Run("a continuation the account cannot reserve is refused, not started", func(t *testing.T) {
+		x := newDrainEffectsFixture(t)
+		ctx := ctlContext(t)
+		effects := newBlockedFactoryEffects(x.f)
+		t.Cleanup(func() { close(effects.release) })
+		controller := NewFactoryController(x.store, effects, time.Now)
+
+		// The worker keeps a child of its own and is running on it, so the
+		// continuation crosses to a live owner and is reserved as a transfer to
+		// it — the shape the factory continuation path takes on a real bridge.
+		root := t.TempDir()
+		if err := x.f.ws.AddProject(root); err != nil {
+			t.Fatal(err)
+		}
+		worker := Agent{ID: "w1", Project: root, OwnerID: DefaultOwnerID, Origin: OriginUI, SessionID: "s1"}
+		if err := x.f.ws.PutAgent(worker); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := x.f.startRuntime(ctx, worker); err != nil {
+			t.Fatalf("start the worker's child: %v", err)
+		}
+		if owner := x.f.drainOwnerForAgent(worker.ID); owner == "" {
+			t.Fatal("the worker has no drain owner, so its continuation would not be transferred")
+		}
+
+		item := x.item(t, "implementing", FactoryEffect{
+			ID: "op1", Kind: "implement", Status: "dispatched", WorkerRole: "implementer",
+			Round: 1, ApprovalRevision: 1, ExpectedBase: "base",
+			Delegated: &FactoryDelegatedTurn{
+				EffectID: "op1", WorkerID: "w1", SessionID: "s1", ParentTurnID: "t1",
+				ChildIDs: []int64{7}, ContinuationID: "c1", State: factoryDelegatedPrepared,
+			},
+		})
+
+		// The gate is open and the account behind it answers no reservation: the
+		// continuation cannot be transferred to the worker, so the prompt is not
+		// sent and the journal keeps it prepared. A nil reservation is not "this
+		// fleet keeps no account" here, because this fleet keeps one.
+		before := len(x.blockers())
+		x.refuseReservations.Store(true)
+		started, err := controller.dispatchContinuation(ctx, item, item.Effects[0])
+		if err != nil || started {
+			t.Fatalf("a continuation the account could not reserve = (%v, %v), want it left prepared", started, err)
+		}
+		effects.neverEntered(t, "a continuation the account could not reserve")
+		if got := x.lastEffect(t, item.ID); got.Delegated == nil || got.Delegated.State != factoryDelegatedPrepared {
+			t.Fatalf("a refused continuation was journalled as dispatched: %+v", got.Delegated)
+		}
+		if got := len(x.blockers()); got > before {
+			t.Fatalf("a refused continuation recorded a blocker: %v", blockerIDs(x.blockers()))
+		}
+
+		// The same continuation is dispatched once the account can reserve again,
+		// and only then is it journalled as sent.
+		x.refuseReservations.Store(false)
+		started, err = controller.dispatchContinuation(ctx, item, item.Effects[0])
+		if err != nil || !started {
+			t.Fatalf("the retried continuation = (%v, %v), want it dispatched", started, err)
+		}
+		if got := x.lastEffect(t, item.ID); got.Delegated == nil || got.Delegated.State != factoryDelegatedDispatched {
+			t.Fatalf("the retried continuation = %+v, want it journalled as dispatched", got.Delegated)
+		}
+	})
+
 	t.Run("an ambiguous peer send keeps its reservation", func(t *testing.T) {
 		x := newDrainEffectsFixture(t)
 
@@ -720,6 +784,65 @@ func TestDrainEffectsOwnership(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDrainEffectsRefusedStartReleasesSlot pins the other half of a refused
+// start: the slot it took before its admission was decided comes back.
+//
+// A start refuses before anything is built, so no runtime is published for the
+// ordinary release path to free the slot through. The lane is one slot wide
+// here, so a leaked slot is the next start on it being blocked — which is what a
+// Fleet, a Factory recovery and the operator would all see as a wedge.
+func TestDrainEffectsRefusedStartReleasesSlot(t *testing.T) {
+	fx := newFactorySubagentWorkerFixture(t)
+	fx.f.slots.limit = 1
+
+	// A drain account that answers no reservation while the test holds it there,
+	// and mints one again once it is released.
+	var refuse atomic.Bool
+	ids := drainTestIDs()
+	c, err := newDrainCoordinator(drainCoordinatorConfig{
+		Journal:    newDrainTestJournal(drainOwnerInstance),
+		InstanceID: drainOwnerInstance,
+		BootID:     drainOwnerBootID,
+		Now:        func() time.Time { return time.Unix(1700000000, 0).UTC() },
+		NewID: func() string {
+			if refuse.Load() {
+				return ""
+			}
+			return ids()
+		},
+	})
+	if err != nil {
+		t.Fatalf("newDrainCoordinator: %v", err)
+	}
+	fx.f.SetDrainCoordinator(c)
+
+	item := fx.item("i-1", fx.approval(FactorySubagentSettings{}, FactorySubagentSettings{}))
+	previous := fx.recoverableWorker(t, item, "implementer", FactoryWorker{})
+
+	// The gate is open and its account answers no reservation, so the worker's
+	// fresh runtime cannot be accounted for: the recovery is refused with the
+	// typed answer rather than started unaccounted.
+	refuse.Store(true)
+	if _, err := fx.f.ResumeFactoryWorkerFresh(ctlContext(t), item, previous); err == nil {
+		t.Fatal("a recovery the account could not reserve was admitted")
+	} else if refusal := refusalOf(t, err); refusal.Surface != intakeSurfaceChild {
+		t.Fatalf("refusal surface = %q, want the refused start", refusal.Surface)
+	}
+
+	// The slot the attempt took is back: the lane has room for the next start of
+	// this agent, and nothing is held.
+	if n, _ := fx.f.slots.stats(); n != 0 {
+		t.Fatalf("a refused recovery left %d slot(s) held on a one-slot lane", n)
+	}
+	if free := fx.f.slots.available(); free != 1 {
+		t.Fatalf("a refused recovery left %d free slot(s), want the lane free", free)
+	}
+	if !fx.f.slots.tryAcquire() {
+		t.Fatal("the next start on this lane is blocked by a refused recovery")
+	}
+	fx.f.slots.release()
 }
 
 // doReqRecord issues one request against the server from a goroutine and

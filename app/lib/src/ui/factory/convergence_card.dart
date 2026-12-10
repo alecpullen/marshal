@@ -166,11 +166,14 @@ class _ConvergenceFindingsState extends State<ConvergenceFindings> {
     final e = Ember.of(context);
     final findings = widget.view.findings;
     final trend = convergenceTrend(widget.view.trend);
-    // The first three findings stay in view; the rest — a review's tail, which
-    // is where its nits are — fold behind one disclosure (design C5).
-    final more = findings.length > 3 ? findings.length - 3 : 0;
-    final folded = !_all && more > 0;
-    final shown = _all ? findings.length : findings.length - more;
+    // Every finding a repair has to answer stays in view: a person deciding
+    // readiness must be able to read the blocking and should-fix ones. The nits
+    // are a review's tail, so the ones past the third fold behind one disclosure
+    // (design C5).
+    final nits = findings.where((finding) => finding.severity == 'nit').length;
+    final foldable = nits > 3 ? nits - 3 : 0;
+    final folded = !_all && foldable > 0;
+    final shown = findings.length - foldable;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -199,14 +202,14 @@ class _ConvergenceFindingsState extends State<ConvergenceFindings> {
               ],
             ),
           ),
-        if (more > 0) ...[
+        if (foldable > 0) ...[
           const SizedBox(height: Space.s8),
           Align(
             alignment: Alignment.centerLeft,
             child: Btn(
               _all
-                  ? 'Show fewer findings'
-                  : 'Show $more more ${more == 1 ? 'finding' : 'findings'}',
+                  ? 'Show fewer nits'
+                  : 'Show $foldable more ${foldable == 1 ? 'nit' : 'nits'}',
               onTap: () => setState(() => _all = !_all),
             ),
           ),

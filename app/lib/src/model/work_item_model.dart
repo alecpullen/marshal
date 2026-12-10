@@ -660,12 +660,13 @@ class WorkItemFinding {
 }
 
 /// One finding of the review a stopped item's card lists (design C5): its
-/// title, the file it names, and the severity the reviewer stated when the
-/// bridge recorded a different one.
+/// title, the file it names, its severity, and the severity the reviewer stated
+/// when the bridge recorded a different one.
 class ConvergenceFinding {
   const ConvergenceFinding({
     required this.title,
     required this.path,
+    required this.severity,
     this.detail = '',
   });
 
@@ -673,6 +674,11 @@ class ConvergenceFinding {
 
   /// The file the finding names, or "" when it names none.
   final String path;
+
+  /// The severity the bridge recorded, as `_severityRank` classifies it:
+  /// `blocking`, `should-fix` or `nit`. A severity this build cannot classify
+  /// is `blocking`, because it ranks and blocks as one.
+  final String severity;
 
   /// "reported as should-fix" when the bridge capped the severity the reviewer
   /// stated, else "". Empty for the ordinary finding, whose severity is the
@@ -753,6 +759,7 @@ List<ConvergenceFinding> _openFindings(FactoryItem item) {
       ConvergenceFinding(
         title: finding.title,
         path: finding.path ?? '',
+        severity: _severityName(finding.severity),
         detail: _reportedDetail(finding),
       ),
   ]);
@@ -766,6 +773,14 @@ int _severityRank(String severity) => switch (severity) {
   'should-fix' => 1,
   'nit' => 2,
   _ => 0,
+};
+
+/// The severity as the card reads it, from the same classification the order
+/// uses: a severity this build cannot classify is `blocking`.
+String _severityName(String severity) => switch (_severityRank(severity)) {
+  1 => 'should-fix',
+  2 => 'nit',
+  _ => 'blocking',
 };
 
 /// The severity the reviewer stated when the bridge recorded a different one,

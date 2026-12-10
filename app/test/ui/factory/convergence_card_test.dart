@@ -146,9 +146,7 @@ void main() {
     expect(find.text(noOpenFindings), findsOneWidget);
   });
 
-  testWidgets('findings past the third are behind one disclosure', (
-    tester,
-  ) async {
+  testWidgets('nits past the third are behind one disclosure', (tester) async {
     await pump(
       tester,
       stoppedItem(
@@ -158,20 +156,43 @@ void main() {
           factoryFinding(severity: 'nit', title: 'a nit'),
           factoryFinding(severity: 'nit', title: 'another nit'),
           factoryFinding(severity: 'nit', title: 'one more nit'),
+          factoryFinding(severity: 'nit', title: 'a fourth nit'),
+          factoryFinding(severity: 'nit', title: 'a fifth nit'),
         ],
       ),
     );
 
-    // Blocking and should-fix first, and the tail of the list folded away.
+    // Blocking and should-fix first, and the nits past the third folded away.
     expect(find.text('the blocker'), findsOneWidget);
     expect(find.text('a should-fix'), findsOneWidget);
-    expect(find.text('one more nit'), findsNothing);
-    expect(find.text('Show 2 more findings'), findsOneWidget);
-
-    await tester.tap(find.text('Show 2 more findings'));
-    await tester.pump();
     expect(find.text('one more nit'), findsOneWidget);
-    expect(find.text('Show fewer findings'), findsOneWidget);
+    expect(find.text('a fourth nit'), findsNothing);
+    expect(find.text('Show 2 more nits'), findsOneWidget);
+
+    await tester.tap(find.text('Show 2 more nits'));
+    await tester.pump();
+    expect(find.text('a fifth nit'), findsOneWidget);
+    expect(find.text('Show fewer nits'), findsOneWidget);
+  });
+
+  // Whatever their number, the findings a repair has to answer stay in view: a
+  // person deciding readiness must be able to read them (design C5).
+  testWidgets('every blocking and should-fix finding stays in view', (
+    tester,
+  ) async {
+    await pump(
+      tester,
+      stoppedItem(
+        findings: [
+          for (var n = 1; n <= 5; n++)
+            factoryFinding(severity: 'should-fix', title: 'should-fix $n'),
+        ],
+      ),
+    );
+    for (var n = 1; n <= 5; n++) {
+      expect(find.text('should-fix $n'), findsOneWidget);
+    }
+    expect(find.textContaining('Show '), findsNothing);
   });
 
   testWidgets('accept is offered with a should-fix and passed checks', (

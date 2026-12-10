@@ -222,6 +222,12 @@ class _ItemAsksState extends State<ItemAsks> {
               ? ask.title
               : convergenceHeadline(widget.item.decisionKind),
           body: body.isEmpty ? null : body,
+          // The findings sit between the reason and the answers: a person
+          // deciding readiness sees what they are accepting before they accept
+          // (design C5).
+          detail: convergence == null
+              ? null
+              : ConvergenceFindings(view: convergence),
           waiting: waiting,
           actions: [
             for (final action in _actions(ask))
@@ -236,10 +242,6 @@ class _ItemAsksState extends State<ItemAsks> {
             message: _acceptError!,
             retry: StateAction('Try again', onTap: () => _accept(context, ask)),
           ),
-        ],
-        if (convergence != null) ...[
-          const SizedBox(height: Space.s12),
-          ConvergenceFindings(view: convergence),
         ],
         if (ask.kind == model.AskKind.decision) ...[
           const SizedBox(height: Space.s8),

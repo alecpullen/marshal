@@ -8,21 +8,20 @@ import '../kit/kit.dart';
 /// The model builds every one of these decisions a generic ask title
 /// ([failedAskTitle]); the card names the situation instead, because the
 /// findings below it are only worth reading against the reason the bridge
-/// stopped the work.
-String convergenceHeadline(String kind) => switch (kind) {
-  'not_converging' => notConvergingHeadline,
-  'exhausted' => 'The rounds are used up',
-  'no_progress' => 'Repairs stopped changing anything',
-  _ => failedAskTitle,
-};
+/// stopped the work. The spelling is the model's, so the thread this card is
+/// reached from names the same stop the same way.
+String convergenceHeadline(String kind) => stopHeadline(kind) ?? failedAskTitle;
 
 /// The trend of the rounds, as one line (design C5): the findings a repair has
 /// to answer in each complete review under the current approval, oldest first,
 /// as the model counted them. Null when the item has no such review yet, so
 /// the card says nothing it cannot support.
+///
+/// The count is every finding but a nit, blocking included, which is what the
+/// bridge's own reason says: the line must not read lower than what is open.
 String? convergenceTrend(List<int> trend) {
   if (trend.isEmpty) return null;
-  return 'Should-fix per review: ${trend.join(' → ')}';
+  return 'Should-fix and blocking per review: ${trend.join(' → ')}';
 }
 
 /// What the card says when a review recorded nothing: a stop on findings whose
@@ -157,9 +156,20 @@ class _ConvergenceFindingsState extends State<ConvergenceFindings> {
   void didUpdateWidget(ConvergenceFindings old) {
     super.didUpdateWidget(old);
     // A stop this build is reading again (a retry, a restack) starts from the
-    // top of its list rather than on whatever was unfolded before.
-    if (!identical(old.view, widget.view)) _all = false;
+    // top of its list rather than on whatever was unfolded before. The parent
+    // rebuilds the view on every build — a store notification, a keystroke — so
+    // identity is not the test: what the list carries is.
+    if (_stopOf(old.view) != _stopOf(widget.view)) _all = false;
   }
+
+  /// What a view says about the stop, as one string: the findings it lists and
+  /// the rounds behind them. Two views with the same signature are the same
+  /// stop, however fresh the object.
+  String _stopOf(ConvergenceView view) => [
+    for (final finding in view.findings)
+      '${finding.severity}\u0000${finding.title}\u0000${finding.path}',
+    ...view.trend.map((count) => '#$count'),
+  ].join('\n');
 
   @override
   Widget build(BuildContext context) {

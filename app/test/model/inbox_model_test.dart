@@ -1278,14 +1278,22 @@ void main() {
   );
 
   test('every stop that raises known findings reads the same way', () async {
-    for (final kind in const ['exhausted', 'not_converging', 'no_progress']) {
+    // The bridge records every decision-stopped item as needs_input
+    // (factory_controller.go), so a fixture that says 'stopped' would let a
+    // fallback headline pass for the decision's own.
+    const headlines = {
+      'exhausted': 'The rounds are used up',
+      'not_converging': notConvergingHeadline,
+      'no_progress': 'Repairs stopped changing anything',
+    };
+    for (final MapEntry(key: kind, value: headline) in headlines.entries) {
       final fixture = await ModelFixture.start([
         FixtureHost(
           name: 'local',
           factoryItems: [
             factoryItem(
               id: 'item-stopped',
-              state: 'stopped',
+              state: 'needs_input',
               decision: FactoryDecision(
                 id: 'd-1',
                 kind: kind,
@@ -1302,7 +1310,8 @@ void main() {
 
       final ask = inbox.asks.single;
 
-      expect(ask.title, ask.thread?.headline, reason: kind);
+      expect(ask.title, headline, reason: kind);
+      expect(ask.thread?.headline, headline, reason: kind);
       expect(ask.actions, hasLength(1), reason: kind);
       expect(ask.actions.single.kind, AskActionKind.open, reason: kind);
     }

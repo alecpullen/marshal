@@ -141,7 +141,10 @@ void main() {
     // The card names the situation, not just that the work stopped.
     expect(find.text(notConvergingHeadline), findsOneWidget);
     // Numbers that line up are mono, and the trend is one line (§3, C5).
-    expect(find.text('Should-fix per review: 2 → 1 → 0'), findsOneWidget);
+    expect(
+      find.text('Should-fix and blocking per review: 2 → 1 → 0'),
+      findsOneWidget,
+    );
     // The latest round's findings are the open ones.
     expect(find.text(noOpenFindings), findsOneWidget);
   });

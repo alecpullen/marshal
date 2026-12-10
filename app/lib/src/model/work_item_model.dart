@@ -152,7 +152,8 @@ String _headline(FactoryItem item) {
   if (decision != null && decision.question.trim().isNotEmpty) {
     return decision.question.trim();
   }
-  if (decision?.kind == 'not_converging') return notConvergingHeadline;
+  final stop = stopHeadline(decision?.kind);
+  if (stop != null) return stop;
   return switch (item.state) {
     'draft' => 'Waiting for approval',
     'implementing' || 'repairing' => 'Implementing',
@@ -723,6 +724,18 @@ class ConvergenceView {
 bool isConvergenceStop(FactoryItem item) => switch (item.decision?.kind) {
   'exhausted' || 'not_converging' || 'no_progress' => true,
   _ => false,
+};
+
+/// The situation a stop on known findings is titled with, in the words design
+/// C5 gives it, or null for a decision that is not one of these stops.
+///
+/// One spelling, used by the item's thread and by the card that answers it: an
+/// inbox ask and the screen it opens must name the same stop the same way.
+String? stopHeadline(String? kind) => switch (kind) {
+  'not_converging' => notConvergingHeadline,
+  'exhausted' => 'The rounds are used up',
+  'no_progress' => 'Repairs stopped changing anything',
+  _ => null,
 };
 
 /// The convergence view of [item], or null when it stopped on something else.

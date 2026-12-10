@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -11,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"marshal/web/bridge"
+	"marshal/web/bridge/contract"
 	"marshal/web/bridge/drainstate"
 )
 
@@ -530,6 +534,355 @@ func TestDrainLauncher(t *testing.T) {
 	})
 }
 
+// TestDrainLauncherFailureRecovery is the recovery half of the managed
+// fixture: a candidate that was staged, verified and executed but never
+// reported readiness. It covers the four things the acceptance plan names —
+// the failed exec, the service manager's second invocation, the offline status
+// an operator reads with the socket down, and the explicit recovery that
+// selects a compatible verified pair — and counts the launches so a relaunch
+// loop cannot hide in a passing assertion.
+func TestDrainLauncherFailureRecovery(t *testing.T) {
+	t.Run("a failed exec is recorded once and never retried", func(t *testing.T) {
+		f := newLaunchFixture(t, DefaultInstance)
+		f.saveRecord(drainstate.PhaseActivating, false, f.candidate.Pair, "drain-5")
+		attempts := failLaunchExec(t, errors.New("exec format error"))
+
+		err := RunGenerationLaunch(f.entry(), io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "exec") {
+			t.Fatalf("launch-generation = %v, want the exec failure reported", err)
+		}
+		if *attempts != 1 {
+			t.Fatalf("the candidate was executed %d times, want exactly one attempt", *attempts)
+		}
+		rec := f.record()
+		if !rec.LaunchAttempt {
+			t.Errorf("the attempt was not recorded as consumed: %+v", rec)
+		}
+		if rec.Phase != drainstate.PhaseActivating {
+			t.Errorf("phase = %q, want %q: a failed exec is not an admission", rec.Phase, drainstate.PhaseActivating)
+		}
+		// The failure is the OS error, naming the copy that could not run, so
+		// the service log a relaunch writes says what happened.
+		if !strings.Contains(rec.Error, f.candidate.Bridge.Path) || !strings.Contains(rec.Error, "exec format error") {
+			t.Errorf("the recorded failure %q does not name the exec and the copy", rec.Error)
+		}
+
+		// The service manager starts the launcher again. The attempt is spent,
+		// so this invocation execs nothing and exits successfully into operator
+		// recovery rather than trying a second time.
+		var stderr strings.Builder
+		if err := RunGenerationLaunch(f.entry(), &stderr); err != nil {
+			t.Fatalf("the relaunch = %v, want a successful exit into operator recovery", err)
+		}
+		if *attempts != 1 {
+			t.Errorf("the relaunch executed the candidate again: %d attempts", *attempts)
+		}
+		for _, want := range []string{"marshal daemon recover --drain drain-5 --target PAIR_ID", f.paths.Log} {
+			if !strings.Contains(stderr.String(), want) {
+				t.Errorf("the relaunch's reason %q does not name %q", stderr.String(), want)
+			}
+		}
+		// No relaunch loop: however often the service manager tries, the count
+		// stays one and every invocation exits successfully.
+		for i := 0; i < 4; i++ {
+			if err := RunGenerationLaunch(f.entry(), io.Discard); err != nil {
+				t.Fatalf("relaunch %d = %v, want success", i+2, err)
+			}
+		}
+		if *attempts != 1 {
+			t.Fatalf("five invocations executed the candidate %d times, want one", *attempts)
+		}
+		if rec := f.record(); rec.Phase != drainstate.PhaseActivating || !rec.LaunchAttempt {
+			t.Errorf("the relaunches changed the record: %+v", rec)
+		}
+	})
+
+	t.Run("the offline status names the failure and the recovery command", func(t *testing.T) {
+		f := newLaunchFixture(t, DefaultInstance)
+		// An adopted instance: the stable launcher is installed and the staged
+		// pair is seeded active, so the offline reader has both to report.
+		legacy := UnitSpec{
+			Webbridge: "/opt/install/webbridge",
+			Marshal:   "/opt/install/marshal",
+			Paths:     f.paths,
+		}
+		adopted, err := AdoptGeneration(f.paths, legacy)
+		if err != nil {
+			t.Fatalf("AdoptGeneration: %v", err)
+		}
+		// The failed activation is the record the launcher leaves behind. The
+		// candidate is a real subprocess, so this launch replaces no test
+		// process and never reports readiness: the record stays activating.
+		f.candidate = f.stage(t.TempDir(), "dev-unready")
+		f.saveRecord(drainstate.PhaseActivating, false, f.candidate.Pair, "drain-6")
+		ran := captureLaunchExec(t)
+		if err := RunGenerationLaunch(f.entry(), io.Discard); err != nil {
+			t.Fatalf("the first launch = %v, want the consumed attempt's recovery exit", err)
+		}
+		if len(*ran) != 1 {
+			t.Fatalf("the first launch ran the candidate %d times, want one", len(*ran))
+		}
+		if err := RunGenerationLaunch(f.entry(), io.Discard); err != nil {
+			t.Fatalf("the relaunch = %v, want success", err)
+		}
+		if len(*ran) != 1 {
+			t.Errorf("the relaunch ran the candidate again: %v", *ran)
+		}
+
+		// The socket is down — that is the state a failed activation leaves —
+		// so status is the private record plus the installed launcher.
+		state := ReadGenerationState(f.paths)
+		if state.Launcher != adopted.Launcher {
+			t.Errorf("offline launcher = %q (%s), want %q", state.Launcher, state.LauncherErr, adopted.Launcher)
+		}
+		if !state.RecordPresent || state.RecordPhase != drainstate.PhaseActivating || !state.Record.LaunchAttempt {
+			t.Errorf("offline record = %+v, want an activating phase with its attempt consumed", state.Record)
+		}
+		if !strings.Contains(state.Record.Error, "readiness") || !strings.Contains(state.Record.Error, f.paths.Log) {
+			t.Errorf("offline failure %q does not name the missing readiness and the service log", state.Record.Error)
+		}
+		st := DrainFromGeneration(state)
+		if st == nil {
+			t.Fatal("the offline status carries no drain projection")
+		}
+		if st.Phase != contract.DrainPhaseActivating {
+			t.Errorf("projected phase = %q, want %q", st.Phase, contract.DrainPhaseActivating)
+		}
+		if st.Target == nil || st.Target.ID != f.candidate.ID {
+			t.Errorf("projected target = %+v, want the pair whose activation failed (%s)", st.Target, f.candidate.ID)
+		}
+		wantAction := "marshal daemon recover --drain drain-6 --target PAIR_ID"
+		if st.Action != wantAction {
+			t.Errorf("projected action = %q, want %q", st.Action, wantAction)
+		}
+		if !strings.Contains(st.Reason, f.paths.Log) {
+			t.Errorf("projected reason %q does not name the service log", st.Reason)
+		}
+		// The document an operator pipes through a reader carries the same
+		// fields, so the procedure can pin them.
+		doc, err := json.Marshal(Status{SchemaVersion: StatusSchema, Drain: st})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			`"schemaVersion":1`,
+			`"phase":"activating"`,
+			`"target":{"id":"`,
+			`"reason":`,
+			`"action":"marshal daemon recover --drain drain-6 --target PAIR_ID"`,
+		} {
+			if !strings.Contains(string(doc), want) {
+				t.Errorf("offline status JSON lacks %s: %s", want, doc)
+			}
+		}
+	})
+
+	t.Run("explicit recovery selects the compatible pair and starts it once", func(t *testing.T) {
+		f := newLaunchFixture(t, DefaultInstance)
+		f.saveRecord(drainstate.PhaseActivating, true, f.candidate.Pair, "drain-7")
+		// The pair staged before the failed one is the way back.
+		previous := f.stage(t.TempDir(), "dev-previous")
+		ran := captureLaunchExec(t)
+
+		recovered, err := RecoverGeneration(f.entry(), "drain-7", previous.ID)
+		if err != nil {
+			t.Fatalf("RecoverGeneration: %v", err)
+		}
+		if recovered.Pair.ID != previous.ID || recovered.Failed.ID != f.candidate.ID {
+			t.Errorf("recovered %q (failed %q), want %q back from %q",
+				recovered.Pair.ID, recovered.Failed.ID, previous.ID, f.candidate.ID)
+		}
+		rec := f.record()
+		if rec.Phase != drainstate.PhaseActive || rec.Target.ID != previous.ID || rec.LaunchAttempt {
+			t.Errorf("record after recovery = %+v, want the previous pair active with a fresh attempt", rec)
+		}
+		// The launcher runs the recovered pair once: a recovery is not a loop,
+		// and the attempt it cleared belongs to a different activation.
+		decision, err := PrepareGeneration(f.entry())
+		if err != nil {
+			t.Fatalf("PrepareGeneration after recovery: %v", err)
+		}
+		if decision.Recovery {
+			t.Fatalf("the recovered launch went to recovery: %s", decision.Reason)
+		}
+		if decision.Bridge != previous.Bridge.Path {
+			t.Errorf("the launch after recovery runs %q, want %q", decision.Bridge, previous.Bridge.Path)
+		}
+		if err := ExecGeneration(decision); err != nil {
+			t.Fatalf("exec the recovered pair: %v", err)
+		}
+		if len(*ran) != 1 || !strings.HasPrefix((*ran)[0], previous.Bridge.Path) {
+			t.Errorf("the recovered pair ran %v, want one run of %q", *ran, previous.Bridge.Path)
+		}
+		// Recovery is explicit: the same operation cannot be recovered twice,
+		// and the record it settled is the active one, not a failed activation.
+		if _, err := RecoverGeneration(f.entry(), "drain-7", previous.ID); err == nil ||
+			!strings.Contains(err.Error(), "failed activation") {
+			t.Fatalf("the second recovery = %v, want the settled record refused", err)
+		}
+		// A pair whose copies do not verify is refused rather than launched.
+		broken := f.stage(t.TempDir(), "dev-broken")
+		f.saveRecord(drainstate.PhaseActivating, true, broken.Pair, "drain-8")
+		info, err := os.Stat(broken.Marshal.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(broken.Marshal.Path, []byte("#!/bin/sh\necho replaced\n"), info.Mode().Perm()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := RecoverGeneration(f.entry(), "drain-8", broken.ID); !errors.Is(err, drainstate.ErrTargetChanged) {
+			t.Fatalf("recovery of a replaced pair = %v, want the changed target refused", err)
+		}
+	})
+}
+
+// TestDrainLauncherAdoptionLayouts checks that an adoption renders the layouts
+// the two platforms actually install: the stable launcher at PathsForInstance's
+// LauncherPath, the unit's own entry point, and the Studio the installed
+// webbridge carries. A macOS signing path cannot be executed on Linux, so the
+// launchd layout is asserted from the production renderer and the launcher's
+// byte-for-byte copy, which is what preserves a signature.
+func TestDrainLauncherAdoptionLayouts(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin"} {
+		goos := goos
+		t.Run(goos, func(t *testing.T) {
+			home := t.TempDir()
+			paths := PathsForInstance(home, DefaultInstance)
+			if err := os.MkdirAll(paths.StateDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			instanceID := strings.Repeat("ef", 16)
+			if err := os.WriteFile(filepath.Join(paths.StateDir, "instance-id"), []byte(instanceID), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			// The installed webbridge, and the Studio beside it that the daemon
+			// serves: this is the location a macOS app bundle installs, and it
+			// is beside the binary, not under the candidate's build directory.
+			prefix := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(prefix, "share", "marshal", "studio"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(prefix, "share", "marshal", "studio", "index.html"), []byte("studio\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			installedWebbridge := filepath.Join(prefix, "webbridge")
+			writeLaunchScript(t, installedWebbridge, "#!/bin/sh\nexit 0\n")
+
+			// The staged candidate: a signed build is a byte-for-byte copy, so
+			// the test copies bytes that are not a valid script at all and
+			// checks they survive unchanged.
+			src := t.TempDir()
+			candidateMarshal := []byte("#!/bin/sh\necho marshal dev-adopt\n# signed: development identity\n")
+			if err := os.WriteFile(filepath.Join(src, "marshal"), candidateMarshal, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeLaunchScript(t, filepath.Join(src, "webbridge"), "#!/bin/sh\necho webbridge dev-adopt\n")
+			candidate, err := drainstate.StagePair(paths.StateDir, src)
+			if err != nil {
+				t.Fatalf("stage the candidate: %v", err)
+			}
+
+			unitDir := filepath.Join(home, "units")
+			if err := os.MkdirAll(unitDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			run := (&fakeRunner{answers: map[string]scripted{
+				"systemctl --user show --property=ActiveState,MainPID,LoadState marshal-daemon.service": {
+					out: "ActiveState=active\nMainPID=4242\nLoadState=loaded\n",
+				},
+				"launchctl print gui/501/dev.marshal.daemon": {out: "state = running\n"},
+			}}).run
+			m := &Manager{GOOS: goos, Home: home, UID: 501, UnitDir: unitDir, Run: run}
+
+			// The unit a release before managed generations installed.
+			legacy := UnitSpec{
+				Webbridge:          installedWebbridge,
+				Marshal:            filepath.Join(prefix, "marshal"),
+				Paths:              paths,
+				Env:                map[string]string{"PATH": "/usr/bin:/bin"},
+				IdleSessionTimeout: 45 * time.Minute,
+				WebListen:          "unix",
+				ProjectsDir:        filepath.Join(home, "projects"),
+				SecretsKey:         paths.SecretsKey,
+			}
+			rendered := SystemdUnit(legacy)
+			if goos == "darwin" {
+				rendered = LaunchdPlist(legacy)
+			}
+			if err := os.WriteFile(m.UnitPath(), rendered, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			installed, ok, err := m.InstalledSpec()
+			if err != nil || !ok {
+				t.Fatalf("InstalledSpec = %+v, %v, %v", installed, ok, err)
+			}
+
+			adopted, err := AdoptGeneration(paths, installed)
+			if err != nil {
+				t.Fatalf("AdoptGeneration: %v", err)
+			}
+			// The migration seeded the pair it verified, and the stable entry
+			// point is the path production resolves, not one the fixture
+			// invents.
+			if adopted.Pair.ID != candidate.ID {
+				t.Errorf("adopted pair = %q, want the staged candidate %q", adopted.Pair.ID, candidate.ID)
+			}
+			if want := LauncherPath(paths.Dir); adopted.Launcher != want || paths.Launcher != want {
+				t.Fatalf("launcher = %q (Paths.Launcher %q), want %q", adopted.Launcher, paths.Launcher, want)
+			}
+			// A launcher that is a byte-for-byte copy is what keeps a signed
+			// build's signature: the bytes are not re-rendered or re-signed.
+			got, err := os.ReadFile(adopted.Launcher)
+			if err != nil {
+				t.Fatalf("read the installed launcher: %v", err)
+			}
+			if !bytes.Equal(got, candidateMarshal) {
+				t.Errorf("the launcher is not a byte-for-byte copy of the staged marshal:\n%q\nwant\n%q", got, candidateMarshal)
+			}
+			if info, err := os.Stat(adopted.Launcher); err != nil || info.Mode().Perm()&0o111 == 0 {
+				t.Errorf("the launcher is not executable: %v, %v", info, err)
+			}
+
+			// The adopted unit's entry point, read back with the platform's own
+			// parsing, is the launcher with the installed arguments verbatim.
+			managed := SystemdUnit(adopted.Spec)
+			if goos == "darwin" {
+				managed = LaunchdPlist(adopted.Spec)
+			}
+			if err := os.WriteFile(m.UnitPath(), managed, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			argv, err := unitProgramArgs(goos, m.UnitPath())
+			if err != nil {
+				t.Fatalf("read the adopted unit back: %v", err)
+			}
+			if argv[0] != adopted.Launcher {
+				t.Errorf("the adopted unit runs %q, want the launcher %q", argv[0], adopted.Launcher)
+			}
+			if argv[1] != "daemon" || argv[2] != LaunchGenerationCommand {
+				t.Errorf("the adopted unit does not start %s: %q", LaunchGenerationCommand, argv[:3])
+			}
+			sep := indexOf(argv, "--")
+			if sep < 0 {
+				t.Fatalf("the adopted unit has no -- separator: %q", argv)
+			}
+			if !equalStrings(argv[sep+1:], legacy.Command()) {
+				t.Errorf("the adopted unit carries\n%q\nwant the installed arguments\n%q", argv[sep+1:], legacy.Command())
+			}
+			// The Studio stays where the installed webbridge put it: the
+			// candidate's directory has none, so resolving it from there would
+			// leave the adopted daemon serving no Studio.
+			if dir, _ := bridge.FindStudioDir(adopted.Spec.Webbridge); dir != filepath.Join(prefix, "share", "marshal", "studio") {
+				t.Errorf("the adopted unit's Studio resolves to %q, want the installed one", dir)
+			}
+			if dir, _ := bridge.FindStudioDir(src); dir != "" {
+				t.Errorf("the candidate directory unexpectedly holds a Studio at %q", dir)
+			}
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // fixture
 // ---------------------------------------------------------------------------
@@ -634,6 +987,22 @@ func (f *launchFixture) entry() LaunchEntry {
 			"--tunnels",
 		},
 	}
+}
+
+// failLaunchExec replaces the exec seam with one that fails the way an
+// unusable copy does — a candidate signed on another machine, a truncated
+// download, a filesystem mounted noexec — and counts the attempts, so a test
+// can prove the launcher tried exactly once.
+func failLaunchExec(t *testing.T, err error) *int {
+	t.Helper()
+	attempts := new(int)
+	old := generationExec
+	generationExec = func(string, []string, []string) error {
+		*attempts++
+		return err
+	}
+	t.Cleanup(func() { generationExec = old })
+	return attempts
 }
 
 // captureLaunchExec replaces the exec seam with a real subprocess, so the

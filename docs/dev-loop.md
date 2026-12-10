@@ -85,6 +85,31 @@ writes `share/marshal/studio`, which the daemon reads on each request, and
 changes no binary, no unit and no service, so it is available even while the
 daemon is silent.
 
+## Checking an update path without touching this machine
+
+`scripts/dev-daemon-drain_test.sh` drives the helper against fake tools in a
+throwaway checkout: fake `go`, `marshal`, `systemctl`/`launchctl`, `uname`,
+`flutter` and `podman`/`docker`, with `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`
+and `TMPDIR` inside the fixture. Nothing it runs reaches this machine's daemon,
+unit, binaries, Studio or images.
+
+```bash
+sh scripts/dev-daemon-drain_test.sh                    # every case
+sh scripts/dev-daemon-drain_test.sh legacy-adoption    # the first-adoption journey alone
+```
+
+`legacy-adoption` is the
+[first-adoption procedure](daemon/durable-restart-first-adoption.md) against a
+unit a release before managed generations installed: a busy legacy daemon the
+helper refuses without touching the binaries or the unit, a passive
+`selfRestart` it does not turn into a drain, the operator's
+`daemon install --adopt-generation`, and the busy update that drains normally
+afterwards. Naming a case runs only it, plus any supporting case it names; a
+bare run is every case. The macOS layout — the plist, `LauncherPath` and the
+launcher's byte-for-byte copy — is asserted from the production renderers in
+`internal/daemon/generation_launcher_test.go`, because the shell fixture is
+Linux.
+
 ## One-time setup
 
 ```bash

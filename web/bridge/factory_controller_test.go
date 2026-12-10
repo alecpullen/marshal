@@ -1050,6 +1050,210 @@ func TestFactoryNoProgressOnlyAfterABlockingReview(t *testing.T) {
 	}
 }
 
+// factoryConvergenceNow is the time the convergence fixtures stand at.
+var factoryConvergenceNow = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+// convergenceRound is one round of a convergence fixture: a complete review
+// under the item's first approval with count findings a repair has to answer,
+// finished at finished. A negative count is a round with no review at all — one
+// that only waited for CI, or a repair of a conflict — which the window does not
+// read (design C3).
+func convergenceRound(number, count int, finished time.Time) FactoryRound {
+	r := FactoryRound{Number: number, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: fmt.Sprintf("head-%d", number), TreeSHA: fmt.Sprintf("tree-%d", number), StartedAt: finished.Add(-time.Minute), FinishedAt: finished}
+	if count < 0 {
+		return r
+	}
+	findings := make([]ReviewFinding, 0, count)
+	for n := 0; n < count; n++ {
+		findings = append(findings, ReviewFinding{Title: fmt.Sprintf("finding %d of round %d", n+1, number), Severity: "should-fix", Path: fmt.Sprintf("web/round%d/finding%d.go", number, n+1)})
+	}
+	r.Review = &FactoryReport{OperationID: fmt.Sprintf("review-%d", number), Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: r.HeadSHA, Findings: findings}
+	return r
+}
+
+// convergenceRounds is one convergenceRound per count, oldest first, a minute
+// apart.
+func convergenceRounds(counts ...int) []FactoryRound {
+	rounds := make([]FactoryRound, 0, len(counts))
+	for n, count := range counts {
+		rounds = append(rounds, convergenceRound(n+1, count, factoryConvergenceNow.Add(time.Duration(n+1)*time.Minute)))
+	}
+	return rounds
+}
+
+// convergenceItem is an item at the implement step after rounds: the resume that
+// follows its newest review completed, so the next step AdvanceFactory derives
+// is another implement round unless a rule stops it first.
+func convergenceItem(rounds ...FactoryRound) FactoryItem {
+	i := loopItem()
+	i.State = "repairing"
+	i.Stage = "resume"
+	i.Effects = []FactoryEffect{{ID: "resume", Kind: "resume", Status: "completed"}}
+	i.Rounds = rounds
+	return i
+}
+
+// TestFactoryNotConvergingStopsRoundsThatDoNotFall pins design C3 at the
+// controller: an item whose blocking and should-fix count has not fallen across
+// its last three reviews stops with its own decision, instead of spending the
+// rest of its allowance on rounds that buy the same repair again. One whose
+// count did fall keeps its round.
+func TestFactoryNotConvergingStopsRoundsThatDoNotFall(t *testing.T) {
+	cases := []struct {
+		name   string
+		counts []int
+		stop   bool
+	}{
+		{"three reviews that found as much as each other", []int{1, 1, 1}, true},
+		{"a review that found more, then less", []int{3, 4, 2}, false},
+		{"a review that found less", []int{2, 1, 1}, false},
+		{"a fourth review that stopped falling", []int{2, 1, 1, 1}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, e, err := AdvanceFactory(convergenceItem(convergenceRounds(tc.counts...)...), FactoryObservation{}, factoryConvergenceNow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.stop {
+				if got.Decision != nil {
+					t.Fatalf("%v stopped: %+v", tc.counts, got.Decision)
+				}
+				if e == nil || e.Kind != "implement" {
+					t.Fatalf("%v derived %+v, want another round", tc.counts, e)
+				}
+				return
+			}
+			if e != nil || got.Decision == nil || got.Decision.Kind != "not_converging" {
+				t.Fatalf("%v: effect=%+v decision=%+v err=%v, want not_converging", tc.counts, e, got.Decision, err)
+			}
+			if got.State != "needs_input" {
+				t.Fatalf("%v stopped in state %q, want the person to be asked", tc.counts, got.State)
+			}
+		})
+	}
+}
+
+// TestFactoryNotConvergingReasonNamesTheCountsAndOpenFindings proves the stop
+// says what it read: the count of findings a repair has to answer in each review
+// of the approval, oldest first, and the findings the newest review left open,
+// bounded so the reason stays one line.
+func TestFactoryNotConvergingReasonNamesTheCountsAndOpenFindings(t *testing.T) {
+	rounds := convergenceRounds(2, 1, 1, 1)
+	rounds[len(rounds)-1].Review.Findings = []ReviewFinding{
+		{Title: "a title a reviewer wrote at length " + strings.Repeat("and on ", 60), Severity: "blocking"},
+		{Title: "tidy the comment", Severity: "nit"},
+	}
+	got, e, err := AdvanceFactory(convergenceItem(rounds...), FactoryObservation{}, factoryConvergenceNow)
+	if err != nil || e != nil || got.Decision == nil || got.Decision.Kind != "not_converging" {
+		t.Fatalf("effect=%+v decision=%+v err=%v", e, got.Decision, err)
+	}
+	reason := got.Decision.Reason
+	if !strings.Contains(reason, "should-fix and blocking per review: 2, 1, 1, 1") {
+		t.Fatalf("the reason does not name the counts: %q", reason)
+	}
+	if !strings.Contains(reason, "a title a reviewer wrote at length") {
+		t.Fatalf("the reason does not name the open findings: %q", reason)
+	}
+	if strings.Contains(reason, "tidy the comment") {
+		t.Fatalf("the reason names a nit as open: %q", reason)
+	}
+	if !strings.Contains(reason, "…") || len([]rune(reason)) > 400 {
+		t.Fatalf("a long finding was not shortened to fit: %q", reason)
+	}
+}
+
+// TestFactoryNotConvergingIgnoresReviewsOfAnEarlierApproval proves the window is
+// the current approval's progress: the reviews of an approval that has been
+// superseded are not this repair's rounds, so they neither trip the stop nor
+// make up the three reviews it needs.
+func TestFactoryNotConvergingIgnoresReviewsOfAnEarlierApproval(t *testing.T) {
+	rounds := convergenceRounds(1, 1, 1, 1, 1)
+	got, e, err := AdvanceFactory(convergenceItem(rounds...), FactoryObservation{}, factoryConvergenceNow)
+	if err != nil || e != nil || got.Decision == nil || got.Decision.Kind != "not_converging" {
+		t.Fatalf("five steady reviews of one approval: effect=%+v decision=%+v err=%v", e, got.Decision, err)
+	}
+
+	superseded := convergenceItem(rounds...)
+	previous := superseded.Approvals[len(superseded.Approvals)-1]
+	previous.Revision = 2
+	superseded.Approvals = append(superseded.Approvals, previous)
+	for n := 0; n < 3; n++ {
+		superseded.Rounds[n].ApprovalRevision = 1
+	}
+	superseded.Grants = append(superseded.Grants, FactoryGrant{ID: "extra", Reason: "more rounds", AdditionalRounds: 3, At: factoryConvergenceNow.Add(-time.Hour)})
+	got, e, err = AdvanceFactory(superseded, FactoryObservation{}, factoryConvergenceNow)
+	if err != nil || e == nil || e.Kind != "implement" {
+		t.Fatalf("two steady reviews of the current approval derived %+v (decision %+v, %v)", e, got.Decision, err)
+	}
+	if got.Decision != nil {
+		t.Fatalf("the earlier approval's reviews stopped the item: %+v", got.Decision)
+	}
+}
+
+// TestFactoryNotConvergingIgnoresRoundsWithoutAReview proves a round that was
+// never reviewed — one that only waited for CI — neither feeds the window nor
+// breaks it: the three reviews either side of it are still the last three.
+func TestFactoryNotConvergingIgnoresRoundsWithoutAReview(t *testing.T) {
+	rounds := []FactoryRound{
+		convergenceRound(1, 1, factoryConvergenceNow.Add(time.Minute)),
+		convergenceRound(2, -1, factoryConvergenceNow.Add(2*time.Minute)),
+		convergenceRound(3, 1, factoryConvergenceNow.Add(3*time.Minute)),
+		convergenceRound(4, 1, factoryConvergenceNow.Add(4*time.Minute)),
+	}
+	got, e, err := AdvanceFactory(convergenceItem(rounds...), FactoryObservation{}, factoryConvergenceNow)
+	if err != nil || e != nil || got.Decision == nil || got.Decision.Kind != "not_converging" {
+		t.Fatalf("a CI-only round broke the window: effect=%+v decision=%+v err=%v", e, got.Decision, err)
+	}
+	if !strings.Contains(got.Decision.Reason, "should-fix and blocking per review: 1, 1, 1") {
+		t.Fatalf("the window read the round without a review: %q", got.Decision.Reason)
+	}
+}
+
+// TestFactoryNotConvergingWaitsForAReviewAfterTheGrant proves a retry that buys
+// rounds is not answered by the reviews the person already saw: the rule fires
+// only on a review completed after the newest grant, so the same three reviews
+// keep the item running, and the next review that stops falling stops it again.
+func TestFactoryNotConvergingWaitsForAReviewAfterTheGrant(t *testing.T) {
+	stopped, e, err := AdvanceFactory(convergenceItem(convergenceRounds(1, 1, 1)...), FactoryObservation{}, factoryConvergenceNow)
+	if err != nil || e != nil || stopped.Decision == nil || stopped.Decision.Kind != "not_converging" {
+		t.Fatalf("three steady reviews: effect=%+v decision=%+v err=%v", e, stopped.Decision, err)
+	}
+
+	granted := stopped
+	grantedAt := factoryConvergenceNow.Add(time.Hour)
+	if err := factoryApplyCommand(&granted, FactoryCommand{RequestID: "retry-1", Kind: "retry", DecisionID: granted.Decision.ID, Reason: "the repair is still landing", AdditionalRounds: 3}, grantedAt); err != nil {
+		t.Fatal(err)
+	}
+	got, e, err := AdvanceFactory(granted, FactoryObservation{}, grantedAt.Add(time.Minute))
+	if err != nil || e == nil || e.Kind != "implement" || got.Decision != nil {
+		t.Fatalf("the granted retry was stopped by the reviews it answered: effect=%+v decision=%+v err=%v", e, got.Decision, err)
+	}
+
+	granted.Rounds = append(granted.Rounds, convergenceRound(4, 1, grantedAt.Add(2*time.Hour)))
+	got, e, err = AdvanceFactory(granted, FactoryObservation{}, grantedAt.Add(3*time.Hour))
+	if err != nil || e != nil || got.Decision == nil || got.Decision.Kind != "not_converging" {
+		t.Fatalf("a review after the grant that still did not fall: effect=%+v decision=%+v err=%v", e, got.Decision, err)
+	}
+}
+
+// TestFactoryNotConvergingLetsANitOnlyReviewGoReady proves the stop reads the
+// findings a repair has to answer and nothing else: three reviews of nits block
+// nothing, so plan 1's readiness rule answers and the item derives set_ready
+// rather than a stop (design C1, C3).
+func TestFactoryNotConvergingLetsANitOnlyReviewGoReady(t *testing.T) {
+	i := convergenceItem(convergenceRounds(0, 0, 0)...)
+	last := len(i.Rounds) - 1
+	i.Rounds[last].Review.Findings = []ReviewFinding{{Title: "tidy the comment", Severity: "nit"}}
+	i.Rounds[last].CI = &FactoryCI{HeadSHA: i.Rounds[last].HeadSHA, Complete: true}
+	i.PRs = []FactoryPR{{Number: 1, HeadRef: i.Branch, BaseRef: "main", State: "open", Draft: true, HeadSHA: i.Rounds[last].HeadSHA, BaseSHA: "base"}}
+	pr := i.PRs[0]
+	got, e, err := AdvanceFactory(i, FactoryObservation{PR: &pr, CI: i.Rounds[last].CI}, factoryConvergenceNow)
+	if err != nil || e == nil || e.Kind != "set_ready" || got.Decision != nil {
+		t.Fatalf("a nit-only review derived %+v (decision %+v, %v), want set_ready", e, got.Decision, err)
+	}
+}
+
 type blockedLoopEffects struct {
 	started   chan struct{}
 	release   chan struct{}

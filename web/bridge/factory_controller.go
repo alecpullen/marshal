@@ -772,6 +772,20 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 				return i, nil, nil
 			}
 		}
+		if kind == "implement" {
+			// The rounds are not converging: the reviews of this approval keep
+			// finding as much as they did, so another round buys the same
+			// repair again. That is said as its own stop, and before the
+			// allowance, which the same rounds would otherwise spend (design
+			// C3). A grant made after the newest review answered it, so a
+			// granted retry is not stopped again by reviews the person has
+			// already seen.
+			reviews := factoryApprovalReviews(i)
+			if factoryReviewsNotConverging(reviews) && !factoryGrantIsAfter(i, reviews[len(reviews)-1].Round.FinishedAt) {
+				factoryDecision(&i, "not_converging", factoryNotConvergingReason(reviews), now)
+				return i, nil, nil
+			}
+		}
 		if kind == "implement" && round > factoryAllowance(i) && !factoryRestackRepair(last) {
 			factoryDecision(&i, "exhausted", "implementation round allowance exhausted", now)
 			return i, nil, nil
@@ -891,11 +905,128 @@ func factoryRestackRepair(e *FactoryEffect) bool {
 // ready.
 func factoryReviewBlocks(r FactoryReport) bool {
 	for _, f := range r.Findings {
-		if f.Severity != "nit" {
+		if factoryFindingBlocks(f) {
 			return true
 		}
 	}
 	return false
+}
+
+// factoryFindingBlocks reports whether one finding is one a repair has to
+// answer: every severity but a nit (design C1).
+func factoryFindingBlocks(f ReviewFinding) bool {
+	return f.Severity != "nit"
+}
+
+// factoryReviewBlockingFindings counts the findings of a review a repair has to
+// answer: the findings and not the severity words around them, so a review that
+// answers two of three reads as two (design C3).
+func factoryReviewBlockingFindings(r FactoryReport) int {
+	n := 0
+	for _, f := range r.Findings {
+		if factoryFindingBlocks(f) {
+			n++
+		}
+	}
+	return n
+}
+
+// factoryConvergenceWindow is how many reviews the not-converging rule reads.
+// It is a constant and not a setting: a repair whose rounds stop falling has
+// failed whatever allowance was granted for it (design C3).
+const factoryConvergenceWindow = 3
+
+// factoryConvergenceTitleLimit and factoryConvergenceOpenLimit bound the
+// findings the not-converging reason names: it is read in a decision line, and
+// the review itself keeps the full text.
+const (
+	factoryConvergenceTitleLimit = 60
+	factoryConvergenceOpenLimit  = 200
+)
+
+// factoryReviewed is one complete review of the item's current approval: the
+// round it was recorded on, and how many findings a repair has to answer.
+type factoryReviewed struct {
+	Round FactoryRound
+	Count int
+}
+
+// factoryApprovalReviews collects the complete reviews of the rounds under the
+// item's current approval, oldest round first (design C3).
+//
+// A round with no review is not a review: a round that only waited for CI, a
+// conflict repair and a restack feed the window nothing. A carried review is
+// the round's own review — a restack keeps it on the round it was made in, and
+// the round says which head the review saw — so it is read once, and a rebase
+// that bought no review does not read as a second one. Rounds of an earlier
+// approval are the earlier approval's progress, and are not read here.
+func factoryApprovalReviews(i FactoryItem) []factoryReviewed {
+	if len(i.Approvals) == 0 {
+		return nil
+	}
+	revision := i.Approvals[len(i.Approvals)-1].Revision
+	var out []factoryReviewed
+	for _, r := range i.Rounds {
+		if r.ApprovalRevision != revision || r.Review == nil || r.Review.Outcome != "complete" {
+			continue
+		}
+		out = append(out, factoryReviewed{Round: r, Count: factoryReviewBlockingFindings(*r.Review)})
+	}
+	return out
+}
+
+// factoryReviewsNotConverging reports whether the reviews have stopped falling
+// (design C3): the last factoryConvergenceWindow of them each counted at least
+// as many findings a repair has to answer as the one before it, and the newest
+// still has one. Counts that are still rising are a repair that is not working,
+// and a newest count of zero blocks nothing — that is plan 1's readiness rule to
+// answer, and not this one.
+func factoryReviewsNotConverging(reviews []factoryReviewed) bool {
+	if len(reviews) < factoryConvergenceWindow {
+		return false
+	}
+	tail := reviews[len(reviews)-factoryConvergenceWindow:]
+	for n := 1; n < len(tail); n++ {
+		if tail[n].Count < tail[n-1].Count {
+			return false
+		}
+	}
+	return tail[len(tail)-1].Count > 0
+}
+
+// factoryGrantIsAfter reports whether the newest grant of rounds came after
+// finished, which is when that grant answered the reviews before it. The rule
+// fires only on a review completed after the newest grant, read the same way
+// the no_progress check reads it: a retry that buys rounds is not answered by
+// the reviews the person already saw.
+func factoryGrantIsAfter(i FactoryItem, finished time.Time) bool {
+	return len(i.Grants) >= 2 && i.Grants[len(i.Grants)-1].At.After(finished)
+}
+
+// factoryNotConvergingReason states the stop: the count of findings a repair has
+// to answer in every review the rule read, oldest first, and the findings the
+// newest of them left open, shortened to one line each.
+func factoryNotConvergingReason(reviews []factoryReviewed) string {
+	counts := make([]string, 0, len(reviews))
+	for _, r := range reviews {
+		counts = append(counts, fmt.Sprint(r.Count))
+	}
+	reason := "should-fix and blocking per review: " + strings.Join(counts, ", ")
+	var open []string
+	for _, f := range reviews[len(reviews)-1].Round.Review.Findings {
+		if !factoryFindingBlocks(f) {
+			continue
+		}
+		title := factoryReviewWords(f.Title)
+		if title == "" {
+			continue
+		}
+		open = append(open, truncateRunes(title, factoryConvergenceTitleLimit))
+	}
+	if len(open) > 0 {
+		reason += "; still open: " + truncateRunes(strings.Join(open, "; "), factoryConvergenceOpenLimit)
+	}
+	return reason
 }
 
 // factoryCappedRepairFindings reports the findings a completed review is

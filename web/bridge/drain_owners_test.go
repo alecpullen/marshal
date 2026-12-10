@@ -5,9 +5,11 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,6 +87,10 @@ type drainOwnerFixture struct {
 	heldAt   chan struct{}
 	heldGo   chan struct{}
 	heldOnce sync.Once
+	// refuseReservations makes the account answer the next reservations with no
+	// identity, which is how a test watches a start the fleet cannot record: the
+	// gate is open, and the account behind it is not answering.
+	refuseReservations atomic.Bool
 }
 
 func newDrainOwnerFixture(t *testing.T) *drainOwnerFixture {
@@ -138,12 +144,21 @@ func (x *drainOwnerFixture) newFake() (*fakeAgent, *drainGateFake) {
 
 func (x *drainOwnerFixture) startCoordinator(t *testing.T) *drainCoordinator {
 	t.Helper()
+	ids := drainTestIDs()
 	c, err := newDrainCoordinator(drainCoordinatorConfig{
 		Journal:    newDrainTestJournal(drainOwnerInstance),
 		InstanceID: drainOwnerInstance,
 		BootID:     drainOwnerBootID,
 		Now:        func() time.Time { return time.Unix(1700000000, 0).UTC() },
-		NewID:      drainTestIDs(),
+		// An account that cannot mint a reservation is the one the fleet must
+		// refuse to start anything behind: returning no identity is how this
+		// fixture makes it answer.
+		NewID: func() string {
+			if x.refuseReservations.Load() {
+				return ""
+			}
+			return ids()
+		},
 	})
 	if err != nil {
 		t.Fatalf("newDrainCoordinator: %v", err)
@@ -499,5 +514,89 @@ func TestDrainOwnerInventory(t *testing.T) {
 	}
 	if b, ok := blockers[shared]; ok && strings.Contains(b.Detail, "withdraw") {
 		t.Fatalf("a thawed owner still reads as an unresolved withdrawal: %+v", b)
+	}
+}
+
+// TestDrainOwnerInventoryChildAdmission pins a child's own admission: a fleet
+// that cannot reserve the work a child is about to run must refuse the start.
+// Nothing is built, nothing is published, and the owner never appears as a
+// member the drain has to account for; the same spawn goes through once the
+// account can reserve again. A fleet with no coordinator installed admits the
+// child exactly as it did before the gate existed.
+func TestDrainOwnerInventoryChildAdmission(t *testing.T) {
+	x := newDrainOwnerFixture(t)
+	f, c := x.f, x.c
+	ctx := ctlContext(t)
+
+	// A drain is in flight, and the account behind it stops answering.
+	if _, err := c.Start(drainOwnerInstance, drainTestPair("target-1"), drainRunningPair, 0); err != nil {
+		t.Fatalf("start the drain: %v", err)
+	}
+	x.refuseReservations.Store(true)
+
+	// An agent's own child is refused before it is built.
+	const gitID = "own-git"
+	if _, err := f.startRuntime(ctx, Agent{ID: gitID, Project: t.TempDir(), SourceKind: "git"}); err == nil {
+		t.Fatal("a child started with no reservation")
+	} else if refusal := refusalOf(t, err); refusal.Surface != intakeSurfaceChild {
+		t.Fatalf("refusal surface = %q, want the child admission", refusal.Surface)
+	}
+	if x.byID[gitID] != nil {
+		t.Fatal("a refused child was built")
+	}
+	if _, err := f.runtimeForAgent(gitID); !errors.Is(err, ErrUnknownAgent) {
+		t.Fatalf("a refused child was published: %v", err)
+	}
+	if ids := f.drainOwners().ownerIDs(); slices.Contains(ids, drainOwnerAgent(gitID)) {
+		t.Fatalf("a refused child appears as a drain member: %v", ids)
+	}
+	if b, ok := drainBlockers(c.Status())[drainOwnerAgent(gitID)]; ok {
+		t.Fatalf("a refused child is a drain blocker: %+v", b)
+	}
+
+	// A project's shared child is refused the same way, and its runtime is not
+	// published as a failed start.
+	root := t.TempDir()
+	const projectAgent = "on-project"
+	if _, err := f.startRuntime(ctx, Agent{ID: projectAgent, Project: root}); err == nil {
+		t.Fatal("a project child started with no reservation")
+	} else {
+		refusalOf(t, err)
+	}
+	if x.byRoot[filepath.Clean(root)] != nil {
+		t.Fatal("a refused project child was built")
+	}
+	if _, err := f.runtimeForAgent(projectAgent); !errors.Is(err, ErrUnknownAgent) {
+		t.Fatalf("a refused project start was published: %v", err)
+	}
+	if ids := f.drainOwners().ownerIDs(); slices.Contains(ids, drainOwnerProject(root)) {
+		t.Fatalf("a refused project child appears as a drain member: %v", ids)
+	}
+
+	// The account answers again, and the same starts go through: the refusal
+	// left nothing behind to block them.
+	x.refuseReservations.Store(false)
+	if _, err := f.startRuntime(ctx, Agent{ID: gitID, Project: t.TempDir(), SourceKind: "git"}); err != nil {
+		t.Fatalf("retry the child after the account recovered: %v", err)
+	}
+	if x.byID[gitID] == nil {
+		t.Fatal("the retried child was never built")
+	}
+	if _, err := f.startRuntime(ctx, Agent{ID: projectAgent, Project: root}); err != nil {
+		t.Fatalf("retry the project child after the account recovered: %v", err)
+	}
+	if x.byRoot[filepath.Clean(root)] == nil {
+		t.Fatal("the retried project child was never built")
+	}
+
+	// With no coordinator installed there is no account to reserve with, and the
+	// child is admitted exactly as it was before the gate existed.
+	f.SetDrainCoordinator(nil)
+	const detachedID = "detached"
+	if _, err := f.startRuntime(ctx, Agent{ID: detachedID, Project: t.TempDir(), SourceKind: "git"}); err != nil {
+		t.Fatalf("a fleet with no drain account refused a child: %v", err)
+	}
+	if x.byID[detachedID] == nil {
+		t.Fatal("a fleet with no drain account never built the child")
 	}
 }

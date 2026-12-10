@@ -249,9 +249,18 @@ func (f *Fleet) startProjectChild(ctx context.Context, pc *projectChild) error {
 	// is being created is accounted for from its first side effect, and one
 	// paused before registration is a blocker rather than an invisible one
 	// (design, "Closing the last race").
+	//
+	// A reservation the account cannot record refuses the start before anything is
+	// built, so the caller answers the same retryable refusal a closed gate
+	// produces rather than attaching to a child no drain can see.
 	drain := f.drainOwners()
 	owner := drainOwnerProject(pc.root)
-	res := drain.begin(owner, "project "+pc.root)
+	res, beginErr := drain.begin(owner, "project "+pc.root)
+	if beginErr != nil {
+		slog.Default().Warn("webbridge: a project child admission could not be reserved, so it is refused",
+			"root", pc.root, "owner", owner, "err", beginErr)
+		return drain.refusal(intakeSurfaceChild)
+	}
 	defer drain.finish(res)
 
 	child, err := f.startProjectChildLocked(ctx, pc)

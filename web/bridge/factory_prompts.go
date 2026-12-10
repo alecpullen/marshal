@@ -363,15 +363,37 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...facto
 				}
 			}
 			if prev.Review != nil {
-				for _, finding := range prev.Review.Findings {
-					fmt.Fprintf(&b, "Review finding [%s] %s %s:%d: %s\n", finding.Severity, finding.Title, finding.Path, finding.Line, finding.Body)
-				}
+				b.WriteString(factoryRepairFindingsSection(prev.Review))
 			}
 			b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
 		}
 	}
 	b.WriteString(factoryReportFieldsPrompt(effect.Kind, ""))
 	return b.String(), nil
+}
+
+// factoryRepairFindingsSection renders the previous review's findings for a
+// repair round. The blocking and should-fix findings come first, in the order
+// the review reported them, because they are what sends the change back. The
+// nits follow under one sentence: a round repaired for a should-fix must not
+// grow to chase nits, so a nit is optional and worth fixing only in code the
+// repair changes anyway (decision C1).
+func factoryRepairFindingsSection(review *FactoryReport) string {
+	var required, nits strings.Builder
+	for _, finding := range review.Findings {
+		target := &required
+		if finding.Severity == "nit" {
+			target = &nits
+		}
+		fmt.Fprintf(target, "Review finding [%s] %s %s:%d: %s\n", finding.Severity, finding.Title, finding.Path, finding.Line, finding.Body)
+	}
+	var b strings.Builder
+	b.WriteString(required.String())
+	if nits.Len() > 0 {
+		b.WriteString("These nits are optional: fix one only if it lies in code this repair changes anyway, never widen the change for a nit, and never undo an earlier round's fix for one.\n")
+		b.WriteString(nits.String())
+	}
+	return b.String()
 }
 
 // factoryReportFieldsPrompt tells a worker which fields its final JSON block

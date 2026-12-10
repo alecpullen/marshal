@@ -395,6 +395,61 @@ func TestFactoryReviewPromptGradesSeverities(t *testing.T) {
 	}
 }
 
+// TestFactoryRepairPromptSeparatesNits pins task 3 of decision C1: a repair
+// round is told the previous review's blocking and should-fix findings first,
+// and its nits after them under one sentence saying they are optional. A round
+// repaired for a should-fix must not grow to chase nits.
+func TestFactoryRepairPromptSeparatesNits(t *testing.T) {
+	i := loopItem()
+	i.Rounds = []FactoryRound{{Number: 1, HeadSHA: "prior-head", Review: &FactoryReport{Findings: []ReviewFinding{
+		{Title: "the gate counts a nit", Severity: "nit", Path: "web/bridge/factory_gate.go", Line: 12, Body: "a nit body"},
+		{Title: "the gate lets a should-fix through", Severity: "should-fix", Path: "web/bridge/factory_gate.go", Line: 40, Body: "a should-fix body"},
+		{Title: "rename the helper", Severity: "nit", Path: "web/bridge/factory_gate.go", Line: 51, Body: "another nit body"},
+	}}}}
+	prompt, err := BuildFactoryPrompt(i, *factoryNext(&i, "implement", "implementer", 2, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const optional = "These nits are optional: fix one only if it lies in code this repair changes anyway, never widen the change for a nit, and never undo an earlier round's fix for one.\n"
+	if got := strings.Count(prompt, optional); got != 1 {
+		t.Fatalf("optional-nits sentence appears %d times, want 1: %s", got, prompt)
+	}
+	optionalAt := strings.Index(prompt, optional)
+	shouldFixAt := strings.Index(prompt, "Review finding [should-fix] the gate lets a should-fix through web/bridge/factory_gate.go:40: a should-fix body")
+	if shouldFixAt < 0 {
+		t.Fatalf("repair prompt does not list the should-fix finding: %s", prompt)
+	}
+	if shouldFixAt > optionalAt {
+		t.Fatalf("the should-fix finding is not before the optional nits: %s", prompt)
+	}
+	for _, nit := range []string{
+		"Review finding [nit] the gate counts a nit web/bridge/factory_gate.go:12: a nit body",
+		"Review finding [nit] rename the helper web/bridge/factory_gate.go:51: another nit body",
+	} {
+		at := strings.Index(prompt, nit)
+		if at < 0 {
+			t.Fatalf("repair prompt does not list the nit %q: %s", nit, prompt)
+		}
+		if at < optionalAt {
+			t.Fatalf("the nit %q is not under the optional sentence: %s", nit, prompt)
+		}
+	}
+	// A review with no nits keeps the shape it always had: findings, no
+	// optional sentence.
+	clean := loopItem()
+	clean.Rounds = []FactoryRound{{Number: 1, HeadSHA: "prior-head", Review: &FactoryReport{Findings: []ReviewFinding{{Title: "the gate is broken", Severity: "blocking", Path: "web/bridge/factory_gate.go", Line: 7, Body: "a blocking body"}}}}}
+	cleanPrompt, err := BuildFactoryPrompt(clean, *factoryNext(&clean, "implement", "implementer", 2, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cleanPrompt, "Review finding [blocking] the gate is broken web/bridge/factory_gate.go:7: a blocking body") {
+		t.Fatalf("repair prompt does not list the blocking finding: %s", cleanPrompt)
+	}
+	if strings.Contains(cleanPrompt, "These nits are optional") {
+		t.Fatalf("a review without nits carries the optional sentence: %s", cleanPrompt)
+	}
+}
+
 func TestFactoryPromptsSplitReportFieldsByRole(t *testing.T) {
 	i := loopItem()
 	implement, err := BuildFactoryPrompt(i, *factoryNext(&i, "implement", "implementer", 1, time.Now()))

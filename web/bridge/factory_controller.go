@@ -898,6 +898,67 @@ func factoryReviewBlocks(r FactoryReport) bool {
 	return false
 }
 
+// factoryCappedRepairFindings reports the findings a completed review is
+// recorded with: a should-fix finding in code the repair did not touch is
+// recorded as a nit, keeping the severity the reviewer stated in
+// ReportedSeverity (decision C2: a repair is reviewed as a repair). The cap
+// reads the paths the repair changed, so a review without a list — an approval's
+// first review, or a repair whose diff could not be computed — records the
+// reviewer's severities as they were given.
+//
+// The path is checked and not the line: lines move between rounds and a model's
+// line numbers are not reliable, so the file is the coarse answer that stays
+// true. Nothing else is capped. A blocking finding always stands, a finding with
+// no path is about the change as a whole rather than a place in it, and a
+// finding whose title an earlier review of this approval already reported is a
+// re-reported unresolved one, which keeps the severity it was first reported
+// with.
+func factoryCappedRepairFindings(i FactoryItem, r FactoryRound, findings []ReviewFinding, changed []string) []ReviewFinding {
+	if len(changed) == 0 {
+		return findings
+	}
+	// The repair a review answers is the earlier reviews of the same approval: a
+	// review with none of them is the approval's first, and there is no repair
+	// for a finding to be outside of.
+	evidence, ok := factoryRepairEvidenceOf(i, FactoryEffect{Round: r.Number, ApprovalRevision: r.ApprovalRevision})
+	if !ok {
+		return findings
+	}
+	repaired := make(map[string]bool, len(changed))
+	for _, path := range changed {
+		repaired[strings.TrimSpace(path)] = true
+	}
+	var out []ReviewFinding
+	for n, f := range findings {
+		if f.Severity != "should-fix" || f.Path == "" || repaired[strings.TrimSpace(f.Path)] || factoryEarlierReportsTitle(evidence, f.Title) {
+			continue
+		}
+		if out == nil {
+			out = append([]ReviewFinding(nil), findings...)
+		}
+		out[n].Severity = "nit"
+		out[n].ReportedSeverity = "should-fix"
+	}
+	if out == nil {
+		return findings
+	}
+	return out
+}
+
+// factoryEarlierReportsTitle reports whether an earlier review of the approval
+// the evidence covers already reported a finding with this title. Titles are
+// compared trimmed and case-folded, because the same defect is often re-worded
+// slightly between rounds, and a re-reported finding keeps its severity.
+func factoryEarlierReportsTitle(evidence factoryRepairEvidence, title string) bool {
+	title = strings.TrimSpace(title)
+	for _, earlier := range evidence.Findings {
+		if strings.EqualFold(strings.TrimSpace(earlier.Finding.Title), title) {
+			return true
+		}
+	}
+	return false
+}
+
 // factoryRoundReviewed reports whether the round's review describes the head the
 // round stands on, under the approval it stands on: its own review of that head,
 // or a review a restack carried onto it because the rebased commits were the
@@ -1129,7 +1190,13 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			r.HeadSHA = outcome.HeadSHA
 			r.TreeSHA = outcome.TreeSHA
 		} else {
-			r.Review = outcome.Report
+			// The round records the review as a review of the repair: a
+			// should-fix finding in code the repair did not touch is recorded
+			// as a nit, and it is capped here — before anything reads the
+			// review for readiness (decision C2).
+			review := *outcome.Report
+			review.Findings = factoryCappedRepairFindings(i, *r, review.Findings, outcome.ChangedPaths)
+			r.Review = &review
 			r.FinishedAt = now
 		}
 	case "park", "resume":

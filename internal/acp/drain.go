@@ -356,12 +356,23 @@ func (h *agentHost) registerDrainFence(srv *Server, methods ...string) {
 	fenced = append(fenced, methods...)
 	fenced = append(fenced, drainRootMethods...)
 	for _, method := range fenced {
-		inner, ok := srv.handlers[method]
-		if !ok || inner == nil {
-			continue
-		}
-		srv.Handle(method, h.admitThroughDrain(method, inner))
+		h.fenceDrainMethod(srv, method)
 	}
+}
+
+// fenceDrainMethod fences one method's handler, if this host serves it.
+//
+// It is separate from registerDrainFence because a handler can be installed
+// after the fence is first applied — session/command is registered with the
+// browser handlers, late in a connection's setup — and re-running the whole
+// fence would wrap the root methods a second time, admitting two reservations
+// for one call. Callers fence a late-registered method exactly once, by name.
+func (h *agentHost) fenceDrainMethod(srv *Server, method string) {
+	inner, ok := srv.handlers[method]
+	if !ok || inner == nil {
+		return
+	}
+	srv.Handle(method, h.admitThroughDrain(method, inner))
 }
 
 // admitThroughDrain is one fenced handler: the gate's reservation is taken
@@ -399,6 +410,8 @@ func drainKind(method string) string {
 		return "a review"
 	case acpwire.MethodSessionNew:
 		return "a session"
+	case acpwire.MethodCommand:
+		return "a command"
 	}
 	return method
 }

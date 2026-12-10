@@ -967,6 +967,13 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		acpwire.MethodSkillsRemove:          skillsMgr.SkillsRemove,
 	})
 
+	// session/command runs a slash command, and a command can start independent
+	// work of its own. It is registered here, after the fence above ran, so it
+	// is fenced by name: a submission after the fence is refused with the typed
+	// daemon_draining rather than reaching a handler that starts a run (durable
+	// restart, plan 2 task 2).
+	h.fenceDrainMethod(srv, acpwire.MethodCommand)
+
 	// Follow-ups doc item #5: this used to overwrite the manager's
 	// single canceller on every connection, so a turn that outlived a
 	// previous connection's bounded shutdown wait became uncancellable

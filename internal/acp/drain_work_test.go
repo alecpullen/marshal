@@ -61,6 +61,9 @@ func workGateRoots() []struct {
 		{"review", acpwire.MethodReview, map[string]any{"sessionId": "sess_a"}},
 		{"session creation", "session/new", map[string]any{"cwd": "/tmp"}},
 		{"session replacement", "session/new", map[string]any{"replaces": "sess_a", "name": "next"}},
+		// A slash command is a root too: its handler runs effectful work, so it
+		// is fenced by name after the browser handlers install it.
+		{"command", acpwire.MethodCommand, map[string]any{"sessionId": "sess_a", "name": "status"}},
 	}
 }
 

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"marshal/web/bridge/contract"
+	"marshal/web/bridge/drainstate"
 )
 
 // parkedRunner is a container-runtime runner that parks the first command it is
@@ -114,7 +115,7 @@ func newDrainEffectsFixture(t *testing.T) *drainEffectsFixture {
 // start closes admission with a drain request and returns its operation id.
 func (x *drainEffectsFixture) start(t *testing.T) string {
 	t.Helper()
-	st, err := x.c.Start(drainOwnerInstance, "target-1", 0)
+	st, err := x.c.Start(drainOwnerInstance, drainTestPair("target-1"), drainstate.Pair{}, 0)
 	if err != nil {
 		t.Fatalf("start the drain: %v", err)
 	}

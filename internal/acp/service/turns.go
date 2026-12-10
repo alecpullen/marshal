@@ -322,7 +322,13 @@ func (s *Session) runTurn(ctx context.Context, spec runSpec) (stopped bool, star
 	// conversation's end pass (stopEndWork) cancels the run's context through
 	// this hook. Without it, a run that outlives its caller would leave the
 	// runtime's quiesce waiting on work nothing can stop (P4 D4).
-	if err := s.state.BeginWorkCancelable(cancel); err != nil {
+	//
+	// The registration is the ROOT constructor and carries the admission the
+	// operation was submitted under (durable restart, plan 2 task 2): the
+	// transport put it on the caller's context, and this turn's children and
+	// commands continue it. A service run with no reservation — an embedded
+	// session, a direct caller — registers exactly as it always did.
+	if err := s.state.BeginRootWorkCancelable(session.WorkReservationFromContext(ctx), cancel); err != nil {
 		s.mu.Lock()
 		if s.turn == slot {
 			s.turn = nil

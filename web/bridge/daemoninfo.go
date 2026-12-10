@@ -201,6 +201,14 @@ func (s *Server) drainStatusOf(d *fleetDrain) contract.DrainStatus {
 			}
 		}
 	}
+	if st.Running == nil && st.Phase == contract.DrainPhaseActive && st.Target != nil {
+		// A settled activation names the pair this generation was launched to
+		// serve, and that pair is what is running. The catalog is the other
+		// witness; when nothing has written its active pair, the record is still
+		// the daemon's own statement, and a status that omitted it would tell an
+		// operator the update is active while claiming nothing is running.
+		st.Running = st.Target
+	}
 	st.Reason, st.Action = drainWords(st)
 	return st
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"marshal/web/bridge/contract"
+	"marshal/web/bridge/drainstate"
 )
 
 // studioDrainDestination is a daemon that lets the Studio ask for and withdraw
@@ -356,4 +357,59 @@ func TestStudioDrainRoutes(t *testing.T) {
 				accepted.Code, accepted.Body.String())
 		}
 	})
+}
+
+// TestASettledActivationNamesThePairItRuns holds the status an operator reads
+// after activation to the pair the daemon is actually serving. The record that
+// committed `active` names it; the catalog's active pair may not have been
+// written yet, and a status that omitted Running would tell a person the update
+// is active while claiming nothing is running.
+func TestASettledActivationNamesThePairItRuns(t *testing.T) {
+	x := newDrainSocketFixture(t)
+
+	if rec := x.start(x.pair.ID, 0); rec.Code != http.StatusOK {
+		t.Fatalf("start = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	started := x.daemon().Drain
+	if started == nil || started.OperationID == "" {
+		t.Fatalf("drain = %+v, want a recorded operation", started)
+	}
+	if started.Running != nil {
+		t.Fatalf("running = %+v before activation, want none", started.Running)
+	}
+
+	sealOwners(t, x.c, x.instance)
+	if _, err := x.c.TryActivate(x.instance, started.OperationID, x.pair.ID); err != nil {
+		t.Fatalf("TryActivate: %v", err)
+	}
+
+	// Readiness is the daemon's own write of `active` once the requested pair is
+	// serving, and the coordinator then adopts the record it now holds. Without
+	// that write the operation is still `activating`, so this is the step that
+	// makes "the update is active" and "this pair runs" the same statement.
+	store := drainstate.New(x.stateDir, x.instance)
+	rec, err := store.Load()
+	if err != nil {
+		t.Fatalf("load the drain record: %v", err)
+	}
+	next := rec
+	next.Phase = drainstate.PhaseActive
+	next.SourceBootID = drainSocketBoot
+	if err := store.CompareAndSave(rec.Revision, next); err != nil {
+		t.Fatalf("record the activation as active: %v", err)
+	}
+	if err := x.c.adoptRecord(); err != nil {
+		t.Fatalf("adopt the readiness report: %v", err)
+	}
+
+	settled := x.daemon().Drain
+	if settled == nil || settled.Phase != contract.DrainPhaseActive {
+		t.Fatalf("drain = %+v, want phase %q", settled, contract.DrainPhaseActive)
+	}
+	if settled.Target == nil || settled.Target.ID != x.pair.ID {
+		t.Fatalf("target = %+v, want the requested pair %s", settled.Target, x.pair.ID)
+	}
+	if settled.Running == nil || settled.Running.ID != x.pair.ID {
+		t.Fatalf("running = %+v, want the activated pair %s", settled.Running, x.pair.ID)
+	}
 }

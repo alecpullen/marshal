@@ -1,0 +1,503 @@
+package bridge
+
+import (
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"marshal/web/bridge/contract"
+)
+
+const (
+	drainOwnerInstance = "inst-drain-owners"
+	drainOwnerBootID   = "boot-1"
+)
+
+// drainGateFake is one fake agent's answer to the owner-control drain gate: the
+// process side of the protocol, reduced to what the fleet's owner inventory
+// needs from it.
+type drainGateFake struct {
+	mu      sync.Mutex
+	gate    string // "draining" or "drained"
+	running int
+	// serves is false for an owner whose process predates the drain protocol: it
+	// answers "no such method", as an older agent does.
+	serves bool
+}
+
+// set is what the process's own work does: it changes the gate the fake answers
+// with when the fleet asks.
+func (g *drainGateFake) set(gate string, running int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.gate, g.running = gate, running
+}
+
+func (g *drainGateFake) answer(method string, params json.RawMessage) (any, *rpcError, bool) {
+	if method != drainInstallMethod && method != drainThawMethod {
+		return nil, nil, false
+	}
+	var p struct {
+		DrainID string `json:"drainId"`
+	}
+	_ = json.Unmarshal(params, &p)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.serves {
+		return nil, &rpcError{Code: -32601, Message: "method not found: " + method}, true
+	}
+	if method == drainThawMethod {
+		g.gate = "open"
+		return map[string]any{"drainId": "", "gate": "open"}, nil, true
+	}
+	return map[string]any{
+		"drainId": p.DrainID,
+		"bootId":  "child-boot",
+		"epoch":   1,
+		"gate":    g.gate,
+		"running": g.running,
+		"drained": g.gate == "drained",
+	}, nil, true
+}
+
+// drainOwnerFixture is a fleet whose children are fakes that answer the drain
+// gate, with the instance's coordinator installed on it.
+type drainOwnerFixture struct {
+	f  *Fleet
+	c  *drainCoordinator
+	mu sync.Mutex
+	// gates is each fake's gate, by the fake that serves it.
+	gates map[*fakeAgent]*drainGateFake
+	byID  map[string]*fakeAgent
+	// byRoot is each project child by its cleaned root.
+	byRoot map[string]*fakeAgent
+	// gateOff names agents whose child does not serve the gate at all.
+	gateOff map[string]bool
+	// heldRoot parks one project child's creation, so a test can look at the
+	// fleet while a spawn is between its admission and its registration.
+	heldRoot string
+	heldAt   chan struct{}
+	heldGo   chan struct{}
+	heldOnce sync.Once
+}
+
+func newDrainOwnerFixture(t *testing.T) *drainOwnerFixture {
+	t.Helper()
+	x := &drainOwnerFixture{
+		gates:   map[*fakeAgent]*drainGateFake{},
+		byID:    map[string]*fakeAgent{},
+		byRoot:  map[string]*fakeAgent{},
+		gateOff: map[string]bool{},
+	}
+	x.f = ctlFleet(t, newFakeAgent())
+	x.f.streamer = (&fakeStreamer{}).start
+	x.f.newProjectChild = func(root, socket string) (*Child, error) {
+		x.awaitCreation(root)
+		fa, _ := x.newFake()
+		fa.mu.Lock()
+		fa.results["session/files"] = map[string]any{"root": filepath.Clean(root), "entries": []any{}}
+		fa.mu.Unlock()
+		x.mu.Lock()
+		x.byRoot[filepath.Clean(root)] = fa
+		x.mu.Unlock()
+		return &Child{Transport: fa}, nil
+	}
+	x.f.newRuntime = func(a Agent) (*Child, error) {
+		fa, gate := x.newFake()
+		x.mu.Lock()
+		off := x.gateOff[a.ID]
+		x.mu.Unlock()
+		gate.mu.Lock()
+		gate.serves = !off
+		gate.mu.Unlock()
+		x.mu.Lock()
+		x.byID[a.ID] = fa
+		x.mu.Unlock()
+		return &Child{Transport: fa, Containerized: a.Workspace != nil}, nil
+	}
+	x.c = x.startCoordinator(t)
+	return x
+}
+
+// newFake builds one agent transport whose drain gate the test drives.
+func (x *drainOwnerFixture) newFake() (*fakeAgent, *drainGateFake) {
+	fa := newFakeAgent()
+	gate := &drainGateFake{gate: "drained", serves: true}
+	fa.handler = gate.answer
+	x.mu.Lock()
+	x.gates[fa] = gate
+	x.mu.Unlock()
+	return fa, gate
+}
+
+func (x *drainOwnerFixture) startCoordinator(t *testing.T) *drainCoordinator {
+	t.Helper()
+	c, err := newDrainCoordinator(drainCoordinatorConfig{
+		Journal:    newDrainTestJournal(drainOwnerInstance),
+		InstanceID: drainOwnerInstance,
+		BootID:     drainOwnerBootID,
+		Now:        func() time.Time { return time.Unix(1700000000, 0).UTC() },
+		NewID:      drainTestIDs(),
+	})
+	if err != nil {
+		t.Fatalf("newDrainCoordinator: %v", err)
+	}
+	x.f.SetDrainCoordinator(c)
+	return c
+}
+
+// holdCreation parks the creation of root's project child until release returns.
+// It reports a channel closed once the builder has arrived, so a test can look at
+// the fleet in the window between admission and registration.
+func (x *drainOwnerFixture) holdCreation(root string) (reached <-chan struct{}, release func()) {
+	x.mu.Lock()
+	x.heldRoot = filepath.Clean(root)
+	x.heldAt = make(chan struct{})
+	x.heldGo = make(chan struct{})
+	at, open := x.heldAt, x.heldGo
+	x.mu.Unlock()
+	return at, func() {
+		x.mu.Lock()
+		x.heldRoot = ""
+		x.heldGo = nil
+		x.mu.Unlock()
+		close(open)
+	}
+}
+
+// awaitCreation parks a project child's builder when the test is holding it.
+func (x *drainOwnerFixture) awaitCreation(root string) {
+	clean := filepath.Clean(root)
+	x.mu.Lock()
+	held := x.heldRoot
+	at, open := x.heldAt, x.heldGo
+	x.mu.Unlock()
+	if held != clean || at == nil || open == nil {
+		return
+	}
+	x.heldOnce.Do(func() { close(at) })
+	<-open
+}
+
+// fake is the transport serving an agent's work: its own child, or its project's.
+func (x *drainOwnerFixture) fake(agentID string) *fakeAgent {
+	x.mu.Lock()
+	fa := x.byID[agentID]
+	x.mu.Unlock()
+	if fa != nil {
+		return fa
+	}
+	a, ok := x.f.ws.Agent(agentID)
+	if !ok {
+		return nil
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.byRoot[filepath.Clean(a.Project)]
+}
+
+// gate is the gate the transport serving agentID answers with.
+func (x *drainOwnerFixture) gate(agentID string) *drainGateFake {
+	fa := x.fake(agentID)
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.gates[fa]
+}
+
+// ask sends a child-initiated request, as a real agent's session/request_permission
+// is: an id is what makes the bridge park it for an answer instead of treating it
+// as a notification.
+func (x *drainOwnerFixture) ask(fa *fakeAgent, id int, method string, params any) {
+	if fa == nil {
+		return
+	}
+	fa.writeMu.Lock()
+	defer fa.writeMu.Unlock()
+	if fa.out == nil {
+		return
+	}
+	_ = json.NewEncoder(fa.out).Encode(map[string]any{
+		"jsonrpc": "2.0", "id": id, "method": method, "params": params,
+	})
+}
+
+// blockers is the coordinator's status reduced to what each owner is blocking
+// with, keyed by owner id.
+func drainBlockers(st contract.DrainStatus) map[string]contract.DrainBlocker {
+	out := make(map[string]contract.DrainBlocker, len(st.Blockers))
+	for _, b := range st.Blockers {
+		out[b.Owner] = b
+	}
+	return out
+}
+
+// blockerIDs is the sorted owner ids of a blocker set.
+func blockerIDs(blockers map[string]contract.DrainBlocker) []string {
+	out := make([]string, 0, len(blockers))
+	for id := range blockers {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// drainMemberState reads one owner's bound process generation, which is what an
+// acknowledgement has to echo to be counted.
+func drainMemberState(d *fleetDrain, owner string) (generation uint64, process string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	o := d.owners[owner]
+	if o == nil {
+		return 0, ""
+	}
+	return o.generation, o.process
+}
+
+func TestDrainOwnerInventory(t *testing.T) {
+	x := newDrainOwnerFixture(t)
+	f, c := x.f, x.c
+	ctx := ctlContext(t)
+
+	// A shared project child, however many agents run on it, is one work owner.
+	root := t.TempDir()
+	first, err := f.Spawn(ctx, root, SpawnOptions{Name: "one"})
+	if err != nil {
+		t.Fatalf("spawn the first shared agent: %v", err)
+	}
+	if _, err := f.Spawn(ctx, root, SpawnOptions{Name: "two"}); err != nil {
+		t.Fatalf("spawn the second shared agent: %v", err)
+	}
+	shared := drainOwnerProject(root)
+
+	// A dedicated git agent and a container agent keep children of their own, so
+	// each is an owner of its own.
+	gitID := "own-git"
+	if _, err := f.startRuntime(ctx, Agent{ID: gitID, Project: t.TempDir(), SourceKind: "git"}); err != nil {
+		t.Fatalf("start the git agent's own child: %v", err)
+	}
+	containerID := "own-container"
+	if _, err := f.startRuntime(ctx, Agent{ID: containerID, Project: t.TempDir(),
+		Workspace: &AgentWorkspace{Name: "ws"}}); err != nil {
+		t.Fatalf("start the container agent's child: %v", err)
+	}
+
+	owned := f.drainOwners().ownerIDs()
+	wantOwners := []string{drainOwnerAgent(containerID), drainOwnerAgent(gitID), shared}
+	if !reflect.DeepEqual(owned, wantOwners) {
+		t.Fatalf("owners = %v, want %v (an idle shared child is counted once)", owned, wantOwners)
+	}
+
+	// A terminal is the fleet's own work on the shared child's agent, outside the
+	// child's session membership.
+	terminalID, err := f.OpenTerminal(ctx, first, 80, 24)
+	if err != nil {
+		t.Fatalf("open a terminal: %v", err)
+	}
+
+	// The drain request closes admission. The shared child has a turn in flight,
+	// so it is waiting rather than sealed; the dedicated children have nothing.
+	x.gate(first).set("draining", 1)
+	if _, err := c.Start(drainOwnerInstance, "target-1", 0); err != nil {
+		t.Fatalf("start the drain: %v", err)
+	}
+	if asked := f.InstallDrainGates(ctx); len(asked) != len(wantOwners) {
+		t.Fatalf("installed the gate on %d owners, want %d: %v", len(asked), len(wantOwners), asked)
+	}
+	blockers := drainBlockers(c.Status())
+	if ids := blockerIDs(blockers); !reflect.DeepEqual(ids, []string{shared}) {
+		t.Fatalf("blockers = %v, want only the shared child", ids)
+	}
+	if b := blockers[shared]; b.Running != 1 || b.Waiting != 1 || b.Installing {
+		t.Fatalf("shared blocker = %+v, want one running turn and one open terminal", b)
+	}
+	if b := blockers[shared]; !strings.Contains(b.Detail, "terminal") {
+		t.Fatalf("shared blocker detail = %q, want it to name the open terminal", b.Detail)
+	}
+
+	// A child that is being created is admitted before its process exists, so it
+	// is a blocker while its creation is paused.
+	pausedRoot := t.TempDir()
+	at, release := x.holdCreation(pausedRoot)
+	created := make(chan error, 1)
+	go func() {
+		_, err := f.projectChildFor(ctx, pausedRoot)
+		created <- err
+	}()
+	<-at
+	paused := drainOwnerProject(pausedRoot)
+	b, ok := drainBlockers(c.Status())[paused]
+	if !ok {
+		t.Fatalf("a paused spawn is invisible to the drain; blockers = %v", blockerIDs(drainBlockers(c.Status())))
+	}
+	if !b.Installing || !strings.Contains(b.Detail, "not registered") {
+		t.Fatalf("paused spawn blocker = %+v, want an installing owner with no process", b)
+	}
+	release()
+	if err := <-created; err != nil {
+		t.Fatalf("start the paused child: %v", err)
+	}
+	if b, ok := drainBlockers(c.Status())[paused]; ok {
+		t.Fatalf("a child that installed its gate is still a blocker: %+v", b)
+	}
+
+	// An owner whose process does not serve the gate is reported, and nothing
+	// evicts it to obtain an acknowledgement.
+	legacyID := "legacy"
+	x.mu.Lock()
+	x.gateOff[legacyID] = true
+	x.mu.Unlock()
+	if _, err := f.startRuntime(ctx, Agent{ID: legacyID, Project: t.TempDir(), SourceKind: "git"}); err != nil {
+		t.Fatalf("start the agent without the gate: %v", err)
+	}
+	b, ok = drainBlockers(c.Status())[drainOwnerAgent(legacyID)]
+	if !ok || !b.Installing || !strings.Contains(b.Detail, "does not serve") {
+		t.Fatalf("unsupported owner blocker = %+v (present %v), want it reported as installing", b, ok)
+	}
+	if _, err := f.runtimeForAgent(legacyID); err != nil {
+		t.Fatalf("an unsupported owner was evicted: %v", err)
+	}
+
+	// A continuation crossing owners is reserved before it is dispatched, so the
+	// destination is not counted on the empty answer it gave a moment ago.
+	d := f.drainOwners()
+	destination := drainOwnerAgent(containerID)
+	res := d.transfer(shared, destination, "agent "+containerID)
+	if res == nil {
+		t.Fatal("a continuation crossing owners was admitted without a reservation")
+	}
+	if b, ok := drainBlockers(c.Status())[destination]; !ok || b.Waiting != 1 || b.Installing {
+		t.Fatalf("destination blocker = %+v (present %v), want it waiting for the continuation", b, ok)
+	}
+
+	// The control connection dies mid-transfer: the process is replaced, and the
+	// acknowledgement its predecessor gave never counts for the new one.
+	oldGeneration, oldProcess := drainMemberState(d, destination)
+	child := f.drainChildFor(destination)
+	if child == nil {
+		t.Fatal("the destination's child is not reachable")
+	}
+	if err := child.Recycle(); err != nil {
+		t.Fatalf("recycle the destination's control connection: %v", err)
+	}
+	// The replacement process exists before its supervision hook runs, so wait for
+	// the owner to be rebound and its gate installed again: the stale answer has to
+	// be judged against a settled owner, not a half-respawned one.
+	waitFor(t, 5*time.Second, "the destination to respawn and install its gate", func() bool {
+		if child.Generation() <= 1 {
+			return false
+		}
+		b, ok := drainBlockers(c.Status())[destination]
+		return ok && !b.Installing
+	})
+	newGeneration, newProcess := drainMemberState(d, destination)
+	if newGeneration == oldGeneration || newProcess == oldProcess {
+		t.Fatalf("the respawned owner kept its old epoch: generation %d -> %d, process %q -> %q",
+			oldGeneration, newGeneration, oldProcess, newProcess)
+	}
+	if _, ok := drainBlockers(c.Status())[res.ID]; !ok {
+		if _, registered := drainBlockers(c.Status())[destination]; !registered {
+			t.Fatalf("an ambiguous transfer stopped being a blocker; blockers = %v",
+				blockerIDs(drainBlockers(c.Status())))
+		}
+	}
+	beforeStale := drainBlockers(c.Status())
+	staleAck := drainOwnerAck{
+		DrainID:    c.Status().OperationID,
+		Owner:      destination,
+		Generation: oldGeneration,
+		Process:    oldProcess,
+		Gate:       drainGateSealed,
+	}
+	if _, err := c.AcknowledgeOwner(drainOwnerInstance, staleAck); !errors.Is(err, ErrDrainIgnored) {
+		t.Fatalf("an acknowledgement from the replaced process was counted: %v", err)
+	}
+	if after := drainBlockers(c.Status()); !reflect.DeepEqual(beforeStale, after) {
+		t.Fatalf("a stale acknowledgement changed the blockers:\n before %+v\n after  %+v", beforeStale, after)
+	}
+
+	// The destination registers the work, so the parent releases the transfer and
+	// the destination is accounted for again.
+	d.finish(res)
+	if b, ok := drainBlockers(c.Status())[destination]; ok {
+		t.Fatalf("the destination is still a blocker after registering the work: %+v", b)
+	}
+
+	// A viewer reconnecting to existing work is not new work: resolving the child
+	// adopts what is already running and neither restarts it nor registers
+	// anything.
+	ownersBefore := f.drainOwners().ownerIDs()
+	blockersBefore := drainBlockers(c.Status())
+	generationBefore := f.drainChildFor(shared).Generation()
+	pc, err := f.projectChildFor(ctx, root)
+	if err != nil {
+		t.Fatalf("attach to the shared child while draining: %v", err)
+	}
+	if got := pc.child.Generation(); got != generationBefore {
+		t.Fatalf("attaching to existing work restarted the child: generation %d -> %d", generationBefore, got)
+	}
+	if ownersAfter := f.drainOwners().ownerIDs(); !reflect.DeepEqual(ownersBefore, ownersAfter) {
+		t.Fatalf("attaching to existing work changed the owners: %v -> %v", ownersBefore, ownersAfter)
+	}
+	if blockersAfter := drainBlockers(c.Status()); !reflect.DeepEqual(blockersBefore, blockersAfter) {
+		t.Fatalf("attaching to existing work changed the blockers:\n before %+v\n after  %+v",
+			blockersBefore, blockersAfter)
+	}
+
+	// A reply to an existing ask reaches the child the drain has blocked. The ask
+	// arrives as a child request; answering it is what an operator does while the
+	// drain waits, and it must not be refused because the gate is closed.
+	askID := "ask-1"
+	x.ask(x.fake(first), 11, "session/request_permission", map[string]any{
+		"sessionId": "s-1", "toolCallId": askID,
+		"toolCall": map[string]any{"toolCallId": askID, "title": "run"},
+	})
+	answered := false
+	waitFor(t, 5*time.Second, "the existing ask to be answerable", func() bool {
+		if err := f.ResolvePermission(askID, Decision{}); err != nil {
+			return false
+		}
+		answered = true
+		return true
+	})
+	if !answered {
+		t.Fatal("an existing ask was never answered")
+	}
+
+	// Closing the terminal ends the fleet's own hold on the shared child; the
+	// child's own report is what is left.
+	if err := f.CloseTerminal(first, terminalID); err != nil {
+		t.Fatalf("close the terminal: %v", err)
+	}
+	waitFor(t, 5*time.Second, "the terminal's hold to lift", func() bool {
+		b, ok := drainBlockers(c.Status())[shared]
+		return ok && b.Waiting == 0 && b.Running == 1 && !strings.Contains(b.Detail, "terminal")
+	})
+
+	// The withdrawal thaws every owner that answers, and the ones that do not are
+	// left visible rather than assumed open: the operation stays withdrawing.
+	if _, err := c.Withdraw(drainOwnerInstance, c.Status().OperationID); err != nil {
+		t.Fatalf("withdraw the drain: %v", err)
+	}
+	f.ThawDrainGates(ctx)
+	st := c.Status()
+	if st.Phase != contract.DrainPhaseWithdrawing {
+		t.Fatalf("phase after an unresolved thaw = %q, want %q", st.Phase, contract.DrainPhaseWithdrawing)
+	}
+	blockers = drainBlockers(st)
+	b, ok = blockers[drainOwnerAgent(legacyID)]
+	if !ok {
+		t.Fatalf("an owner that cannot thaw disappeared from the withdrawal: %v", blockerIDs(blockers))
+	}
+	if !strings.Contains(b.Detail, "withdraw") {
+		t.Fatalf("an unresolved thaw reads as %q, want it named as a withdrawal", b.Detail)
+	}
+	if b, ok := blockers[shared]; ok && strings.Contains(b.Detail, "withdraw") {
+		t.Fatalf("a thawed owner still reads as an unresolved withdrawal: %+v", b)
+	}
+}

@@ -69,9 +69,13 @@ type terminal struct {
 	// agentID is set only for agent terminals. A test shell has no agent
 	// to hold.
 	agentID string
-	key     string
-	proc    streamProc
-	done    chan struct{}
+	// drainOwner is the drain work owner this terminal's agent belongs to: its
+	// project's shared child, or its own. It is recorded when the terminal
+	// opens, because the runtime may be gone by the time the terminal closes.
+	drainOwner string
+	key        string
+	proc       streamProc
+	done       chan struct{}
 
 	// resize applies a size to the shell's PTY from outside the stream.
 	resize func(rows, cols int) error
@@ -310,7 +314,8 @@ func (f *Fleet) OpenTerminal(ctx context.Context, agentID string, cols, rows int
 		return "", err
 	}
 	cols, rows = clampTerm(cols, 80), clampTerm(rows, 24)
-	t := &terminal{id: newTerminalID(), owner: agentID, agentID: agentID, done: make(chan struct{})}
+	t := &terminal{id: newTerminalID(), owner: agentID, agentID: agentID, done: make(chan struct{}),
+		drainOwner: f.drainOwnerForAgent(agentID)}
 	t.key = terminalKeyPrefix + t.id
 	script := terminalScript(cols, rows, "${SHELL:-sh}", t.id)
 
@@ -351,6 +356,10 @@ func (f *Fleet) OpenTerminal(ctx context.Context, agentID string, cols, rows int
 		st.remove(t)
 		return "", err
 	}
+	// An open terminal is the fleet's own work on its owner, outside the child's
+	// session membership, so it is counted from the moment the shell is up until
+	// the terminal closes.
+	f.drainOwners().terminalOpened(t.drainOwner, t.id)
 	f.auditf(AuditEvent{Event: AuditTerminalOpened, AgentID: agentID, Detail: t.id})
 	return t.id, nil
 }
@@ -473,6 +482,9 @@ func (f *Fleet) finishTerminal(t *terminal) {
 		st := f.terminals()
 		st.remove(t)
 		st.log.Forget(t.key)
+		// The terminal's hold on its owner ends with it: the fleet no longer has
+		// work open there, whatever the owner's process last reported.
+		f.drainOwners().terminalClosed(t.drainOwner, t.id)
 		if t.cleanup != nil {
 			t.cleanup()
 		}

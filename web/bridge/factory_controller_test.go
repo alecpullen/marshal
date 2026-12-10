@@ -869,8 +869,9 @@ func TestFactoryRoundReviewedIgnoresNitsOnly(t *testing.T) {
 
 // TestFactoryNoProgressOnlyAfterABlockingReview proves a repair round follows
 // only a blocking review or a CI failure (design C1): a nit-only previous review
-// with an unchanged tree is not "no progress", because there is nothing to
-// repair.
+// with an unchanged tree raises no "no progress", because no repair was called
+// for. The implement round it derives is for the checks the fixture never
+// recorded, not for the nit.
 func TestFactoryNoProgressOnlyAfterABlockingReview(t *testing.T) {
 	now := time.Now().UTC()
 	rounds := func(findings []ReviewFinding) []FactoryRound {

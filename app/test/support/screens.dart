@@ -156,8 +156,10 @@ import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/thread/plan_handoff_sheet.dart';
+import 'package:marshal_app/src/ui/thread/thread_composer.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
+import 'package:marshal_app/src/model/composer_model.dart';
 import 'package:marshal_app/src/client/bridge_client.dart'
     show BridgeClient, ProjectSettingsVersion;
 import 'package:marshal_app/src/client/transport.dart'
@@ -2500,6 +2502,31 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'thread · a send the drain queued',
+    ready: () => _threadScreen(
+      composer: _drainComposer(placement: DraftPlacement.queued),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(
+          state: kind,
+          composer: _drainComposer(placement: DraftPlacement.queued),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · a draft the drain kept',
+    ready: () =>
+        _threadScreen(composer: _drainComposer(placement: DraftPlacement.kept)),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(
+          state: kind,
+          composer: _drainComposer(placement: DraftPlacement.kept),
+        ),
+    },
+  ),
+  ScreenCase(
     name: 'session thread',
     ready: () => _threadScreen(
       thread: _sessionThreadRef,
@@ -2872,6 +2899,7 @@ Widget _threadScreen({
   PullView? pull,
   model.ThreadRef? thread,
   StackStore? store,
+  Widget? composer,
 }) => ThreadScreen(
   thread: thread ?? _threadRef,
   store: store ?? StackStore.seeded(_threadSnapshot()),
@@ -2879,7 +2907,33 @@ Widget _threadScreen({
   inspector: inspector,
   pull: pull,
   state: state,
+  composer: composer,
 );
+
+/// A thread's composer as it draws what a daemon that is updating made of the
+/// last send (durable restart, plan 6 task 3): the work it durably recorded and
+/// will start once its update finishes, or the draft it refused before any side
+/// effect and this device still holds.
+///
+/// The queued receipt names its host and opens that host's update; the kept
+/// draft names no host to open, because nothing was recorded anywhere.
+Widget _drainComposer({required DraftPlacement placement}) {
+  final view = ThreadViewState()
+    ..draft = placement == DraftPlacement.kept
+        ? 'Run the login tests on this branch'
+        : '';
+  final model = ComposerModel.fixture(
+    view: view,
+    host: 'box',
+    draftReceipt: DraftReceipt(
+      placement: placement,
+      host: 'box',
+      queuedID: placement == DraftPlacement.queued ? 'hold-3f1a' : null,
+      drainID: 'op-3f1a',
+    ),
+  );
+  return ThreadComposer(model: model, view: view, onOpenHost: (_) {});
+}
 
 /// One coordinated task as the Marshal fixture names it.
 MarshalTask _marshalTask(

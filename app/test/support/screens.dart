@@ -99,6 +99,7 @@ import 'package:marshal_app/src/model/run_model.dart';
 import 'package:marshal_app/src/model/recipes_model.dart';
 import 'package:marshal_app/src/model/schedules_model.dart';
 import 'package:marshal_app/src/model/source_state.dart';
+import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
@@ -117,6 +118,7 @@ import 'package:marshal_app/src/ui/automations/watches_tab.dart';
 import 'package:marshal_app/src/ui/debug/connection_check.dart';
 import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
+import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
 import 'package:marshal_app/src/ui/library/library_place.dart';
 import 'package:marshal_app/src/ui/library/mcp_tab.dart';
@@ -1830,6 +1832,23 @@ final screens = <ScreenCase>[
     ready: () => _edgesSheet(),
     states: {
       for (final kind in requiredStates) kind: () => _edgesSheet(state: kind),
+    },
+  ),
+  // A parked factory worker's transcript, read without a runtime: the
+  // transcript under a parked-not-live marker, and each state it can be in.
+  ScreenCase(
+    name: 'parked worker transcript',
+    ready: () => _parkedTranscript(ParkedTranscriptStatus.ready),
+    states: {
+      StateKind.loading: () =>
+          _parkedTranscript(ParkedTranscriptStatus.loading),
+      StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
+      StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
+      StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
+      StateKind.unavailable: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unavailable),
+      StateKind.unauthorized: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unauthorized),
     },
   ),
   ScreenCase(
@@ -3884,6 +3903,36 @@ Widget _floorQueue({StateKind? state}) => FloorScreen(
   onOpenTranscript: (_, _) {},
   onMoveQueueRow: (_, {before, after}) {},
 );
+
+/// The parked-worker transcript in [status]. A held transcript is the thread
+/// fixture's, read 4m before the screen's clock.
+Widget _parkedTranscript(ParkedTranscriptStatus status) {
+  final held =
+      status == ParkedTranscriptStatus.ready ||
+      status == ParkedTranscriptStatus.stale;
+  return SizedBox(
+    height: 520,
+    child: ParkedTranscriptBody(
+      store: ParkedTranscriptStore.preset(
+        status: status,
+        snapshot: held ? _threadSnapshot() : null,
+        reason: switch (status) {
+          ParkedTranscriptStatus.error => 'The bridge could not be read.',
+          ParkedTranscriptStatus.stale => 'The bridge could not be read.',
+          ParkedTranscriptStatus.unavailable =>
+            'The worker ran in a container, and its history stays inside it '
+                'while it is not running.',
+          _ => '',
+        },
+        readAt: held ? DateTime.utc(2026, 12, 10, 9, 26) : null,
+      ),
+      density: Density.comfortable,
+      now: DateTime.utc(2026, 12, 10, 9, 30),
+      host: 'studio-box',
+      live: () => const SizedBox.shrink(),
+    ),
+  );
+}
 
 /// The edges sheet's fixture: a draft setting its needs among the other orders
 /// of its repository (queue spec §5.1). It is wrapped in the vertical scroll

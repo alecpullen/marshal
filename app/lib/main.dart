@@ -39,6 +39,7 @@ import 'src/model/queue_model.dart';
 import 'src/model/notifications_model.dart';
 import 'src/model/new_project_model.dart';
 import 'src/model/new_work_model.dart';
+import 'src/model/parked_transcript_store.dart';
 import 'src/model/per_host.dart';
 import 'src/model/place_host.dart' show placeHost, readOwner;
 import 'src/model/plan_handoff_model.dart';
@@ -224,6 +225,18 @@ Future<void> main() async {
               opener: thread.kind == threads.ThreadKind.session
                   ? () => client.openSession(thread.id)
                   : null,
+            );
+          },
+          // A factory worker with no running agent has no session to follow:
+          // the bridge refuses that read so it cannot start the worker behind
+          // its item. Its stored transcript is read another way, and starts
+          // nothing.
+          parkedTranscriptFor: (host, agentId) {
+            final client = hosts.hosts
+                .firstWhere((candidate) => candidate.name == host)
+                .client;
+            return ParkedTranscriptStore(
+              () => client.factoryWorkerTranscript(agentId),
             );
           },
           composerFor: (thread, view) => ComposerModel.forSession(

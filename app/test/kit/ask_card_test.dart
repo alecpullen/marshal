@@ -121,6 +121,31 @@ void main() {
     expect(hasTip(tester, find.text('waiting 12m'), 'Asked at 14:02'), isTrue);
   });
 
+  // The slot a card's answer is read against sits between its context and its
+  // actions: a person sees what they are answering before they answer (§5).
+  testWidgets('its detail sits between the context and the actions', (
+    tester,
+  ) async {
+    await pump(
+      tester,
+      AskCard(
+        kind: AskKind.decision,
+        title: 'Review rounds are not converging',
+        body: 'should-fix and blocking per review: 2, 1, 1',
+        detail: const Text('the open findings'),
+        waiting: '7m',
+        actions: [AskAction('Accept and mark ready', onTap: () {})],
+      ),
+    );
+    final body = tester.getTopLeft(
+      find.text('should-fix and blocking per review: 2, 1, 1'),
+    );
+    final detail = tester.getTopLeft(find.text('the open findings'));
+    final action = tester.getTopLeft(find.text('Accept and mark ready'));
+    expect(detail.dy, greaterThan(body.dy));
+    expect(action.dy, greaterThan(detail.dy));
+  });
+
   testWidgets('on a phone the actions wrap and nothing overflows', (
     tester,
   ) async {

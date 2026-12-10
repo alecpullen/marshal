@@ -77,6 +77,7 @@ class AskCard extends StatelessWidget {
     required this.kind,
     required this.title,
     this.body,
+    this.detail,
     required this.waiting,
     this.waitingSince,
     this.source,
@@ -92,6 +93,12 @@ class AskCard extends StatelessWidget {
 
   /// The context the answer needs.
   final String? body;
+
+  /// What the answer is read against, when a paragraph of [body] cannot carry
+  /// it: a stopped item's open findings, for instance. It sits between the
+  /// context and the actions, so a person sees what they are answering before
+  /// they answer (§5).
+  final Widget? detail;
 
   /// How long it has waited, short and relative: "12m".
   final String waiting;
@@ -168,6 +175,7 @@ class AskCard extends StatelessWidget {
             const SizedBox(height: Space.s4),
             Text(body!, style: e.small.tint(e.muted)),
           ],
+          if (detail != null) ...[const SizedBox(height: Space.s12), detail!],
           const SizedBox(height: Space.s12),
           Wrap(
             spacing: Space.s8,

@@ -25,6 +25,7 @@ import (
 	"marshal/internal/tunnels"
 	"marshal/web/bridge"
 	"marshal/web/bridge/contract"
+	"marshal/web/bridge/drainstate"
 )
 
 // daemonClient is the part of daemon.Client that `status`, `pin` and
@@ -185,7 +186,7 @@ func runDaemon(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return err
 	}
 	if len(args) == 0 {
-		return errors.New("marshal daemon: a subcommand is required (install|start|stop|status|check|restart|pin|unpin|spawn|uninstall)")
+		return errors.New("marshal daemon: a subcommand is required (install|stage|start|stop|status|check|restart|pin|unpin|spawn|uninstall)")
 	}
 	sub, rest := args[0], args[1:]
 	home, err := daemonHome()
@@ -213,8 +214,10 @@ func runDaemon(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return runDaemonRefresh(ctx, home, rest, stderr)
 	case "tunnels":
 		return runDaemonTunnels(ctx, inst, home, rest, stderr)
+	case "stage":
+		return runDaemonStage(ctx, inst, home, rest, stdout, stderr)
 	default:
-		return fmt.Errorf("marshal daemon: unknown subcommand %q (install|start|stop|status|restart|pin|unpin|spawn|uninstall)", sub)
+		return fmt.Errorf("marshal daemon: unknown subcommand %q (install|stage|start|stop|status|restart|pin|unpin|spawn|uninstall)", sub)
 	}
 }
 
@@ -301,6 +304,62 @@ func runDaemonTunnels(ctx context.Context, inst daemon.Instance, home string, ar
 		},
 		Stderr: stderr,
 	})
+}
+
+// ---------------------------------------------------------------------------
+// stage
+// ---------------------------------------------------------------------------
+
+// runDaemonStage implements `marshal daemon stage --from DIR`: it copies the
+// build's marshal and webbridge into this instance's private state directory,
+// verifies both copies with a bounded --version, and makes them the pair the
+// next drain activates.
+//
+// Staging starts nothing and changes nothing the running daemon uses: the
+// installed executables, the service unit, the symlinks a PATH resolves and the
+// Studio it serves are all left alone, so a build can be staged under a busy
+// daemon (docs/daemon/durable-restart-drain.md, "Deployment and first
+// adoption"). It claims no container image either, so an existing container
+// keeps the image it was started with; a later activation is what would start a
+// new one.
+//
+// Usage: marshal daemon stage --from DIR [--json]
+func runDaemonStage(ctx context.Context, inst daemon.Instance, home string, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("daemon stage", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	from := fs.String("from", "", "the build directory holding the new marshal and webbridge (required)")
+	asJSON := fs.Bool("json", false, "write the staged pair as one JSON document")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if rest := fs.Args(); len(rest) != 0 {
+		return fmt.Errorf("marshal daemon stage: unexpected argument %q", rest[0])
+	}
+	if *from == "" {
+		return errors.New("marshal daemon stage: --from is required")
+	}
+	// The pair lives in the instance's own state directory, beside its drain
+	// record: that is the private place a launch and an offline reader both look.
+	paths := daemon.PathsForInstance(home, inst)
+	target, err := drainstate.StagePair(paths.StateDir, *from)
+	if err != nil {
+		return fmt.Errorf("marshal daemon stage: %w", err)
+	}
+	if *asJSON {
+		// The staging receipt the deploy helper reads: one document, no human
+		// lines around it.
+		data, err := json.MarshalIndent(target, "", "  ")
+		if err != nil {
+			return fmt.Errorf("marshal daemon stage: %w", err)
+		}
+		fmt.Fprintln(stdout, string(data))
+		return nil
+	}
+	fmt.Fprintf(stdout, "staged %s (%s)\n", target.ID, target.Version)
+	fmt.Fprintf(stdout, "  %-9s %-12s %s\n", drainstate.ArtifactMarshal, target.Marshal.Version, target.Marshal.Digest)
+	fmt.Fprintf(stdout, "  %-9s %-12s %s\n", drainstate.ArtifactWebbridge, target.Bridge.Version, target.Bridge.Digest)
+	fmt.Fprintf(stdout, "  directory %s\n", target.Dir)
+	return nil
 }
 
 // ---------------------------------------------------------------------------

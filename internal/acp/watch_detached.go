@@ -8,6 +8,7 @@ import (
 	"marshal/internal/acp/service"
 	"marshal/internal/acpwire"
 	"marshal/internal/app"
+	"marshal/internal/app/session"
 	"marshal/internal/watch"
 )
 
@@ -74,7 +75,7 @@ func (v *marshalViewers) any(sessionID string) bool {
 //
 // A non-marshal connection's later binding replaces it, as bindWatchResume
 // already does: the cell is replace-on-write.
-func bindDetachedResume(rt *app.Runtime, svc *service.Session, sessionID string, viewers *marshalViewers) {
+func bindDetachedResume(rt *app.Runtime, svc *service.Session, sessionID string, viewers *marshalViewers, drain *drainGate) {
 	if rt == nil || rt.WatchResume == nil || svc == nil {
 		return
 	}
@@ -98,12 +99,29 @@ func bindDetachedResume(rt *app.Runtime, svc *service.Session, sessionID string,
 		if viewers.any(sessionID) {
 			return
 		}
+		// Record the wake if this fire raced the connection's own forwarder, then
+		// claim it: the run this resume starts must continue the admission the
+		// watch issued (plan 2 task 3), or a drain would report itself empty while
+		// the turn it never counted runs.
+		drain.watchEvent(sessionID, r.WatchID, r.Name, true, r.Mode == watch.ModeRepeat, false)
+		wake := drain.consumeWake(sessionID, r.Name)
+		// Another handler already delivers this fire, or the gate has not admitted
+		// it: starting a second run would double-deliver one fire. A watch the
+		// owner does not hold is no claim at all, and ordinary admission applies.
+		if wake == nil && (drain.closed() || drain.armedWatch(sessionID, r.Name)) {
+			return
+		}
 		go func() {
 			// The watch's goroutine must not wait for a turn: the prompt runs
 			// the session's turn, on the session's own goroutine.
-			_, err := svc.Prompt(context.Background(), acpwire.PromptParams{
+			ctx := context.Background()
+			if wake != nil {
+				ctx = session.WithWorkReservation(ctx, wake)
+			}
+			_, err := svc.Prompt(ctx, acpwire.PromptParams{
 				WatchResume: &acpwire.WatchResume{Name: r.Name, Repeat: r.Mode == watch.ModeRepeat},
 			})
+			drain.settleWake(wake)
 			// A refused resume — the turn busy, the runner not built yet, the
 			// session closing — leaves the report in the session's queue and
 			// starts nothing, so say it: a wake that did nothing otherwise

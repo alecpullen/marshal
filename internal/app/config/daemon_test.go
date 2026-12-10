@@ -388,3 +388,67 @@ func TestASaveDropsTheRetiredDaemonKeys(t *testing.T) {
 		}
 	}
 }
+
+// TestDaemonStudioDrainControlDefaultsOff pins the default of the destination's
+// opt-in to the Studio's durable-restart actions ([daemon]
+// studio_drain_control): a daemon that never asked for it serves neither
+// action, so a browser is offered no control a fresh install would refuse.
+func TestDaemonStudioDrainControlDefaultsOff(t *testing.T) {
+	if cfg := Default(); cfg.Daemon.StudioDrainControl {
+		t.Fatal("Daemon.StudioDrainControl = true by default, want the opt-in off")
+	}
+}
+
+// TestDaemonStudioDrainControlIsReadFromTheUserConfig pins [daemon]
+// studio_drain_control: the setting is read as written, so an operator can turn
+// the Studio's durable-restart actions on for this destination — and turn them
+// off again.
+func TestDaemonStudioDrainControlIsReadFromTheUserConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{name: "on", raw: "true", want: true},
+		{name: "off", raw: "false", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			work := t.TempDir()
+			writeFile(t, filepath.Join(home, ".config", "marshal", "config.toml"),
+				"[daemon]\nstudio_drain_control = "+tc.raw+"\n")
+
+			cfg, err := Load(LoadOptions{HomeDir: home, WorkingDir: work})
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.Daemon.StudioDrainControl != tc.want {
+				t.Fatalf("Daemon.StudioDrainControl = %v, want %v", cfg.Daemon.StudioDrainControl, tc.want)
+			}
+		})
+	}
+}
+
+// TestDaemonStudioDrainControlRoundTripsThroughASave pins that the opt-in a
+// save writes is read back by the next load: the value the operator set is what
+// the next install hands the daemon, which is where the control policy comes
+// from.
+func TestDaemonStudioDrainControlRoundTripsThroughASave(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".marshal", "config.toml")
+
+	cfg := Default()
+	cfg.Daemon.StudioDrainControl = true
+
+	if err := SaveProjectConfig(path, cfg, Layers{}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	loaded, err := Load(LoadOptions{WorkingDir: dir, HomeDir: filepath.Join(dir, "home")})
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if !loaded.Daemon.StudioDrainControl {
+		t.Fatalf("Daemon.StudioDrainControl = %v after round trip, want true", loaded.Daemon.StudioDrainControl)
+	}
+}

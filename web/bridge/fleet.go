@@ -353,6 +353,11 @@ type Fleet struct {
 	// admission points can read it while holding a child's own lock, which is
 	// where a spawn is admitted.
 	drain atomic.Pointer[fleetDrain]
+	// drainWatchOnce starts the sweep that re-reads the staged build under a
+	// waiting operation. It runs once however many times a start installs its
+	// coordinator, because a second install adopts the same account rather than
+	// replacing it (InstallDrainCoordinator).
+	drainWatchOnce sync.Once
 
 	// intakeMu guards intakeStore, the journal of work the drain gate deferred
 	// (plan 3 task 2). It is a pointer rather than a value so a fleet that never
@@ -3712,11 +3717,20 @@ func (d *fleetDrain) exit(owner string) {
 // is asked before the fleet hands it work. A process that does not serve the
 // gate is reported as an unsupported owner and left alone — replacing it to
 // obtain an acknowledgement would violate the drain.
+//
+// Only an operation that has not settled is installed on a child. A retained
+// `active`, `withdrawn`, `overridden` or `failed` record is an operation whose
+// gates were opened again, or whose process is gone: the record outlives the
+// drain it describes (`active` stays on disk for the life of the deployment), so
+// handing its ID to a child started afterwards would close a gate nothing is
+// waiting to reopen, and the daemon would admit work its children refuse. The one
+// exception is a fleet that has already decided to restart — `closing` — where
+// admission stays shut through teardown whatever phase the record settled at.
 func (d *fleetDrain) install(ctx context.Context, owner string, child *Child) {
 	if d == nil || owner == "" || child == nil {
 		return
 	}
-	id := d.operationID()
+	id := d.installID()
 	if id == "" {
 		return
 	}
@@ -3798,13 +3812,64 @@ func (d *fleetDrain) record(owner string, raw json.RawMessage) {
 	d.ackLocked(owner, o)
 }
 
-// operationID is the drain the fleet must install on its owners, "" when none is
-// in flight.
+// operationID is the drain the fleet names to an owner, "" when no record is
+// held.
+//
+// It is the recorded operation whatever phase that record is in, because a thaw
+// has to name the gate a child closed even after the operation settled: a
+// repeated withdrawal asks the child to reopen the gate it was given, and the
+// child answers by ID. Whether an operation is one to *install* is a different
+// question, and installID answers it.
 func (d *fleetDrain) operationID() string {
 	if d == nil {
 		return ""
 	}
 	return d.c.Status().OperationID
+}
+
+// installID is the operation a child started now must be given, and "" when it
+// must start with its gate open.
+//
+// Only an unsettled operation — one admission is still closed for — is installed
+// on a child. A settled record is an operation nobody is waiting on: its gates
+// were opened again, or the process they belonged to is gone. `active` is the
+// case that matters most, because a committed activation leaves it on disk for
+// the life of the deployment: a child started afterwards that was handed that
+// operation would close its gate and refuse every prompt while the bridge's own
+// admission is open (docs/daemon/durable-restart-drain.md, "Durability and failed
+// activation").
+//
+// The one settled phase that still installs is one the fleet has closed
+// admission for itself: `closing` is set the moment this process decides to
+// restart, and an activation or a force override keeps every gate shut through
+// teardown, whatever the record then settles at ("Closing the last race").
+func (d *fleetDrain) installID() string {
+	if d == nil {
+		return ""
+	}
+	st := d.c.Status()
+	if d.closing.Load() || unsettledDrainPhase(st.Phase) {
+		return st.OperationID
+	}
+	return ""
+}
+
+// unsettledDrainPhase reports whether phase is an operation that has not
+// settled, and so one admission stays closed for.
+//
+// `target_changed` is unsettled: the request is on hold for an explicit retarget
+// or withdrawal, so nothing new may start behind it and a child started while it
+// holds must keep its gate shut (docs/daemon/durable-restart-drain.md,
+// "Durability and failed activation"). `withdrawing` keeps it closed until the
+// last owner has thawed, and `activating` through teardown.
+func unsettledDrainPhase(phase contract.DrainPhase) bool {
+	switch phase {
+	case contract.DrainPhaseInstalling, contract.DrainPhaseDraining,
+		contract.DrainPhaseTargetChanged, contract.DrainPhaseWithdrawing,
+		contract.DrainPhaseActivating:
+		return true
+	}
+	return false
 }
 
 // busy reports whether a drain holds the fleet: admission stays closed from the
@@ -3823,12 +3888,7 @@ func (d *fleetDrain) busy() bool {
 	if d.closing.Load() {
 		return true
 	}
-	switch d.c.Status().Phase {
-	case contract.DrainPhaseInstalling, contract.DrainPhaseDraining,
-		contract.DrainPhaseWithdrawing, contract.DrainPhaseActivating:
-		return true
-	}
-	return false
+	return unsettledDrainPhase(d.c.Status().Phase)
 }
 
 // close keeps admission shut from the moment this process decides to restart
@@ -3853,10 +3913,7 @@ func (d *fleetDrain) ackLocked(owner string, o *drainMember) {
 	if st.OperationID == "" {
 		return
 	}
-	switch st.Phase {
-	case contract.DrainPhaseInstalling, contract.DrainPhaseDraining,
-		contract.DrainPhaseWithdrawing, contract.DrainPhaseActivating:
-	default:
+	if !unsettledDrainPhase(st.Phase) {
 		return
 	}
 	waiting := o.waiting + len(o.terminals) + len(o.reservations)
@@ -3970,6 +4027,68 @@ func (f *Fleet) ThawDrainGates(ctx context.Context) []string {
 		f.releaseHeldIntake(context.WithoutCancel(ctx))
 	}
 	return asked
+}
+
+// drainTargetWatchInterval bounds how long a build that changed under a waiting
+// operation goes unreported. It is not a deadline for anything: the same check
+// runs at every activation attempt whatever this is, and it is what actually
+// refuses the launch.
+//
+// A drain normally waits minutes rather than hours, and the check is one
+// catalog read and two SHA-256 passes over the pair's artifacts, all of it
+// already in the page cache. Twenty seconds keeps the report close enough to the
+// change that an operator looking at a host sees it, and runs on nothing at all
+// while no operation is waiting.
+var drainTargetWatchInterval = 20 * time.Second
+
+// startDrainTargetWatch starts the sweep once per fleet, however many times a
+// start installs its coordinator (InstallDrainCoordinator is called again by the
+// readiness report that closes an activation).
+func (f *Fleet) startDrainTargetWatch() {
+	if f == nil || f.done == nil {
+		return
+	}
+	f.drainWatchOnce.Do(func() { go f.RunDrainTargetWatch(context.Background()) })
+}
+
+// RunDrainTargetWatch re-reads the staged build under a waiting operation until
+// ctx ends or the fleet closes, and holds the operation at target_changed when
+// the pair it recorded is no longer the pair on disk.
+//
+// It is the observation half of the design's target-change rule: the record is
+// where that state lives, so a build replaced while nobody is asking for an
+// activation has to be noticed by the daemon itself rather than by the attempt
+// that follows it (docs/daemon/durable-restart-drain.md, "Durability and failed
+// activation"). It never retargets and never activates: it only closes the door
+// harder, which is a transition an admission decision may always take.
+func (f *Fleet) RunDrainTargetWatch(ctx context.Context) {
+	ticker := time.NewTicker(drainTargetWatchInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-f.done:
+			return
+		case <-ticker.C:
+			f.checkDrainTarget()
+		}
+	}
+}
+
+// checkDrainTarget asks the coordinator once whether the pair its waiting
+// operation recorded is still the pair on disk.
+func (f *Fleet) checkDrainTarget() {
+	d := f.drainOwners()
+	if d == nil {
+		return
+	}
+	if _, err := d.c.ObserveTarget(d.inst); err != nil && !errors.Is(err, ErrDrainTargetChanged) {
+		// A hold the journal would not accept is not a hold: the record still
+		// says what it said, and the next tick tries again. It is reported here
+		// because it is not something an operator's status can show.
+		slog.Default().Warn("webbridge: re-read the staged drain target", "err", err)
+	}
 }
 
 // ownerIDs is every owner the fleet has registered, in a stable order.

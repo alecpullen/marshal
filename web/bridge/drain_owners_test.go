@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"marshal/web/bridge/contract"
+	"marshal/web/bridge/drainstate"
 )
 
 const (
@@ -28,6 +29,10 @@ type drainGateFake struct {
 	mu      sync.Mutex
 	gate    string // "draining" or "drained"
 	running int
+	// installs counts the install requests this process was handed: one per
+	// time the fleet asked it to enter an operation. A process started after an
+	// operation settled must never see one.
+	installs int
 	// serves is false for an owner whose process predates the drain protocol: it
 	// answers "no such method", as an older agent does.
 	serves bool
@@ -41,6 +46,14 @@ func (g *drainGateFake) set(gate string, running int) {
 	g.gate, g.running = gate, running
 }
 
+// installRequests is how many times the fleet asked this process to enter an
+// operation.
+func (g *drainGateFake) installRequests() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.installs
+}
+
 func (g *drainGateFake) answer(method string, params json.RawMessage) (any, *rpcError, bool) {
 	if method != drainInstallMethod && method != drainThawMethod {
 		return nil, nil, false
@@ -51,6 +64,9 @@ func (g *drainGateFake) answer(method string, params json.RawMessage) (any, *rpc
 	_ = json.Unmarshal(params, &p)
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if method == drainInstallMethod {
+		g.installs++
+	}
 	if !g.serves {
 		return nil, &rpcError{Code: -32601, Message: "method not found: " + method}, true
 	}
@@ -169,6 +185,40 @@ func (x *drainOwnerFixture) startCoordinator(t *testing.T) *drainCoordinator {
 	}
 	x.f.SetDrainCoordinator(c)
 	return c
+}
+
+// settledDrainCoordinator builds a coordinator over a journal that already holds
+// an operation in phase — the `active` a committed activation leaves on disk, or
+// any other settled outcome — so the fleet sees an operation nobody is waiting on.
+func settledDrainCoordinator(t *testing.T, phase string) *drainCoordinator {
+	t.Helper()
+	j := newDrainTestJournal(drainOwnerInstance)
+	if err := j.CompareAndSave(0, drainstate.Record{
+		RequestID:    "drain-settled",
+		Phase:        phase,
+		SourceBootID: drainOwnerBootID,
+		Target:       drainTestPair("pair-active"),
+	}); err != nil {
+		t.Fatalf("record the %s operation: %v", phase, err)
+	}
+	c, err := newDrainCoordinator(drainCoordinatorConfig{
+		Journal:    j,
+		InstanceID: drainOwnerInstance,
+		BootID:     drainOwnerBootID,
+		Now:        func() time.Time { return time.Unix(1700000000, 0).UTC() },
+		NewID:      drainTestIDs(),
+	})
+	if err != nil {
+		t.Fatalf("newDrainCoordinator: %v", err)
+	}
+	return c
+}
+
+// gateForRoot is the gate the fake serving root's project child answers with.
+func (x *drainOwnerFixture) gateForRoot(root string) *drainGateFake {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.gates[x.byRoot[filepath.Clean(root)]]
 }
 
 // holdCreation parks the creation of root's project child until release returns.
@@ -605,5 +655,90 @@ func TestDrainOwnerInventoryChildAdmission(t *testing.T) {
 	}
 	if x.byID[detachedID] == nil {
 		t.Fatal("a fleet with no drain account never built the child")
+	}
+}
+
+// TestDrainSettledOperationInstallsNoGate pins which record is installed on a
+// child that starts now: only an operation that has not settled.
+//
+// The defect this holds shut is the one a committed activation leaves behind. An
+// activation settles at `active`, and that record stays on disk for the life of
+// the deployment, so every child started afterwards — a project's shared child on
+// a first attach, an agent's own child on its spawn — was handed the retired
+// operation's ID and closed its gate. The bridge's own admission stayed open (its
+// busy set does not include `active`), so the daemon accepted work its children
+// refused: a released submission, a fresh prompt, a reattached session. An
+// unsettled operation still installs, because its admission is shut and a child
+// that started behind it must not admit work either.
+func TestDrainSettledOperationInstallsNoGate(t *testing.T) {
+	for _, tc := range []struct {
+		phase string
+		// want is the install requests a child started now receives: one per
+		// process the operation has a claim on.
+		want int
+	}{
+		{drainstate.PhaseActive, 0},
+		{drainstate.PhaseWithdrawn, 0},
+		{drainstate.PhaseOverridden, 0},
+		{drainstate.PhaseFailed, 0},
+		{drainstate.PhaseDraining, 1},
+		{drainstate.PhaseTargetChanged, 1},
+	} {
+		t.Run(tc.phase, func(t *testing.T) {
+			x := newDrainOwnerFixture(t)
+			x.f.SetDrainCoordinator(settledDrainCoordinator(t, tc.phase))
+			ctx := ctlContext(t)
+
+			root := t.TempDir()
+			if _, err := x.f.projectChildFor(ctx, root); err != nil {
+				t.Fatalf("start a project child under a %q operation: %v", tc.phase, err)
+			}
+			gate := x.gateForRoot(root)
+			if gate == nil {
+				t.Fatal("the project child was never built")
+			}
+			if got := gate.installRequests(); got != tc.want {
+				t.Fatalf("a child started under a %q operation received %d gate installs, want %d",
+					tc.phase, got, tc.want)
+			}
+
+			// The fleet's own admission reads the same record the same way: closed
+			// exactly where a child was asked to close its gate, open where it was
+			// not. A gate installed on a child the bridge has reopened admission for
+			// is what made the daemon accept work it could never run.
+			open := tc.want == 0
+			if got := !x.f.drainOwners().busy(); got != open {
+				t.Fatalf("the fleet's admission is open=%v under a %q operation, want %v", got, tc.phase, open)
+			}
+		})
+	}
+}
+
+// TestDrainSettledOperationLetsAReattachedChildRun is the same rule from the
+// work's side: an operation that has settled holds nothing, so a child started
+// under it registers as ordinary membership and the fleet's admission stays open.
+// Nothing about a settled operation is closed behind the work it already finished.
+func TestDrainSettledOperationLetsAReattachedChildRun(t *testing.T) {
+	x := newDrainOwnerFixture(t)
+	c := settledDrainCoordinator(t, drainstate.PhaseActive)
+	x.f.SetDrainCoordinator(c)
+	ctx := ctlContext(t)
+
+	root := t.TempDir()
+	if _, err := x.f.projectChildFor(ctx, root); err != nil {
+		t.Fatalf("start a project child after the activation settled: %v", err)
+	}
+	owner := drainOwnerProject(root)
+	if gen, _ := drainMemberState(x.f.drainOwners(), owner); gen == 0 {
+		t.Fatal("a child started after the activation never registered with the account")
+	}
+	if gate := x.gateForRoot(root); gate != nil && gate.installRequests() != 0 {
+		t.Fatalf("the child was asked to install a gate %d times after the activation settled", gate.installRequests())
+	}
+	if st := c.Status(); st.Phase != contract.DrainPhaseActive {
+		t.Fatalf("phase = %q, want the settled %q: a start is not a new operation", st.Phase, contract.DrainPhaseActive)
+	}
+	if x.f.drainOwners().busy() {
+		t.Fatal("a settled operation still holds the fleet's admission closed")
 	}
 }

@@ -1380,8 +1380,7 @@ func TestDurableDrainEndToEnd(t *testing.T) {
 
 	// The queued work is neither lost nor duplicated: the receipt the operator
 	// holds still resolves to it, and nothing replayed it. Its release is
-	// TestDurableDrainReleasesHeldWorkAfterActivation's subject, and that run is
-	// skipped against a production defect this fixture found.
+	// TestDurableDrainReleasesHeldWorkAfterActivation's subject.
 	if !strings.Contains(d.heldSubmission, "/agents/") {
 		t.Errorf("the held submission's receipt is %q, want one that names the work it kept", d.heldSubmission)
 	}
@@ -1394,31 +1393,16 @@ func TestDurableDrainEndToEnd(t *testing.T) {
 // rehearsal: once the requested pair serves, the work the drain deferred runs on
 // it, exactly once.
 //
-// It is skipped: the run found a production defect, and the assertion below is
-// the one that fails.
-//
-//	the held submission running after activation did not happen within 3m0s:
-//	the held work's reply was served 0 times, want once
-//	WARN webbridge: held intake was not resumed surface=submission key=submission:…
-//	  err="jsonrpc error -32000: server error: the process is draining: new work
-//	  is refused until the drain is withdrawn"
-//
-// The cause is in the child gate, not the queue. (*fleetDrain).install
-// (web/bridge/fleet.go) asks a child to install a gate whenever
-// d.operationID() is non-empty, and operationID() is the coordinator's
-// statusLocked OperationID, which is reported for any record the coordinator
-// holds — including the settled `active` a committed activation leaves on disk,
-// because adoptRecord sets held for any record at all. So every child started
-// after the activation (a project child on its first attach, an agent runtime on
-// its spawn) is handed the retired operation's drain ID and closes its gate, and
-// every submission to it answers daemon_draining. (*fleetDrain).busy excludes
-// `active`, so the bridge's own admission is open while its children refuse
-// everything: the daemon accepts work it can never run. The same path also
-// gates a fresh prompt on a reattached session, which is how this fixture saw it
-// (a probe prompt after activation answered "the process is draining").
+// Admission is what this run is about. The drain deferred a submission, the
+// activation replaced the process, the new generation released the held work
+// through its ordinary dispatcher — and the child that work runs on is started
+// *after* the committed activation, with the settled `active` record still on
+// disk. Such a child must come up with its gate open: only an operation that has
+// not settled is installed on one, because the daemon's own admission is open
+// again and a child that closed its gate on the retired operation would refuse
+// the work the daemon just released (TestDurableDrainReleasesHeldWorkAfterActivation
+// found exactly that, and (*fleetDrain).installID is the rule it produced).
 func TestDurableDrainReleasesHeldWorkAfterActivation(t *testing.T) {
-	t.Skip("production defect: after a committed activation every newly started child is gated with the settled operation's drain ID, so released and new work alike answer daemon_draining (see TestDurableDrainEndToEnd's comment)")
-
 	gate := make(chan struct{})
 	d := newE2EDrain(t)
 	d.serve(t, map[string][]e2eTurn{
@@ -1653,8 +1637,7 @@ func TestDurableDrainWithdrawal(t *testing.T) {
 	// The waiting operation does not follow the rebuilt pair: it still records
 	// the target the operator asked for, and reports the new one as merely
 	// staged. (Holding the request itself on a replaced target is
-	// TestDurableDrainHoldsAChangedTarget's subject, and that run is skipped
-	// against a production defect this fixture found.)
+	// TestDurableDrainHoldsAChangedTarget's subject.)
 	waiting := d.drainSnapshot("with a rebuild staged under the waiting operation")
 	if waiting.Drain == nil || waiting.Drain.Target == nil || waiting.Drain.Target.ID != d.pair.ID {
 		t.Fatalf("the waiting operation reports target %s, want the requested %s",
@@ -1693,25 +1676,14 @@ func TestDurableDrainWithdrawal(t *testing.T) {
 // at target_changed for an explicit retarget or withdrawal, rather than
 // activating bytes the operator never approved.
 //
-// It is skipped: the run found a production defect, and the assertion below is
-// the one that fails.
-//
-//	the daemon reports drain phase "draining" after 60s, want "target_changed"
-//
-// drainstate.Target.VerifySource is exactly this check — its own doc says "This
-// is the check a waiting drain makes before it commits an activation: a second
-// build appearing at the installed path puts the request on hold for an explicit
-// retarget or withdrawal" — and nothing in production calls it. No bridge code
-// path writes drainstate.PhaseTargetChanged either: (*drainCoordinator).TryActivate
-// compares the *recorded* target ID and never re-reads the source, and
-// restartBarrier asks for the same comparison. So a replaced build under a
-// waiting operation is never detected: the operation stays `draining` and its
-// activation would launch the private copy, silently ignoring the change the
-// design says must stop it. (The private copy pins the bytes, so this is not a
-// wrong-bytes launch; it is the missing hold and its operator report.)
+// Nobody asks for an activation here, which is the point. drainstate's own
+// VerifySource is the check — "a second build appearing at the installed path
+// puts the request on hold for an explicit retarget or withdrawal" — and the
+// daemon makes it itself while the operation waits ((*Fleet).RunDrainTargetWatch),
+// and again behind the final barrier ((*drainCoordinator).TryActivate), so the
+// hold is a phase the record carries rather than a surprise at the next attempt.
+// The operation keeps the pair it recorded: it never retargets.
 func TestDurableDrainHoldsAChangedTarget(t *testing.T) {
-	t.Skip("production defect: nothing calls drainstate.Target.VerifySource, so a replaced build under a waiting operation never commits target_changed (see this test's comment)")
-
 	gate := make(chan struct{})
 	d := newE2EDrain(t)
 	d.serve(t, map[string][]e2eTurn{
@@ -1719,7 +1691,10 @@ func TestDurableDrainHoldsAChangedTarget(t *testing.T) {
 			{Tool: "shell.run", Args: map[string]any{"command": "true"}, Gate: gate},
 			{Text: "held turn finished"},
 		},
-	}, "true")
+		// The confirmation rule names a command this run never issues: the turn
+		// below is scaffolding for a drain that is waiting, and this run answers no
+		// approval, so the tool call must run — and the turn finish — on its own.
+	}, "printf never-confirmed")
 	first := d.generation()
 
 	viewer := d.attach(d.projects[0], "")

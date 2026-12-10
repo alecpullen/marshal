@@ -1,6 +1,12 @@
 package daemon
 
-import "marshal/web/bridge/contract/checks"
+import (
+	"errors"
+	"os"
+
+	"marshal/web/bridge/contract/checks"
+	"marshal/web/bridge/drainstate"
+)
 
 // StatusSchema is the version of the daemon status document. A consumer
 // refuses a version it does not know.
@@ -43,4 +49,69 @@ type CheckReport struct {
 	// Overall is the report's own state: fail if any check failed, else warn,
 	// else unknown, else unverified, else ok.
 	Overall checks.CheckStatus `json:"overall"`
+}
+
+// GenerationState is what the instance's private state says while the socket is
+// down: the stable launcher, the staged and running pairs, and the drain record
+// that decided between them.
+//
+// It is evidence, never permission. Reading it is how an operator finds out why
+// a daemon will not start and which verified pair it could serve; starting a
+// live owner stays the service manager's call.
+type GenerationState struct {
+	// Launcher is the installed stable entry point, and LauncherErr why it is
+	// not usable.
+	Launcher    string
+	LauncherErr string
+	// Catalog is false when no pair has been staged yet, which is absence and
+	// not damage; CatalogErr says when the catalog cannot be read.
+	Catalog    bool
+	CatalogErr string
+	Selected   drainstate.Target
+	Previous   drainstate.Target
+	Active     drainstate.Pair
+	// RecordPresent is false when the instance has no drain record at all;
+	// RecordErr says when it exists but needs recovery.
+	RecordPresent bool
+	Record        drainstate.Record
+	RecordPhase   string
+	RecordErr     string
+}
+
+// ReadGenerationState reads the private generation state offline. Every error
+// is recorded in the result rather than returned: a status that cannot read one
+// file must still report the others.
+func ReadGenerationState(paths Paths) GenerationState {
+	state := GenerationState{}
+	if launcher, err := FindLauncher(paths.Dir); err == nil {
+		state.Launcher = launcher
+	} else {
+		state.LauncherErr = err.Error()
+	}
+	catalog, err := drainstate.LoadCatalog(paths.StateDir)
+	switch {
+	case err == nil:
+		state.Catalog = true
+		state.Selected, state.Previous, state.Active = catalog.Selected, catalog.Previous, catalog.Active
+	case errors.Is(err, drainstate.ErrNoCatalog):
+		// Nothing staged yet: absence, not damage.
+	default:
+		state.CatalogErr = err.Error()
+	}
+	id, err := readInstanceID(paths.StateDir)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			state.RecordErr = err.Error()
+		}
+		return state
+	}
+	rec, err := drainstate.New(paths.StateDir, id).Load()
+	switch {
+	case errors.Is(err, drainstate.ErrNoRecord):
+	case err != nil:
+		state.RecordErr = err.Error()
+	default:
+		state.RecordPresent, state.Record, state.RecordPhase = true, rec, rec.Phase
+	}
+	return state
 }

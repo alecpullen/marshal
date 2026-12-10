@@ -56,6 +56,9 @@ func newReviewPathsFixture(t *testing.T) *reviewPathsFixture {
 	previous := commit("implement")
 	write("app.go", "package app\n\nfunc Run() {}\n")
 	write("web.go", "package web\n")
+	// A path git would C-quote by default: the cap compares a finding's own path
+	// with this list, so a quoted entry would leave that file uncapped.
+	write("café.go", "package cafe\n")
 	head := commit("repair")
 
 	worker := FactoryWorker{AgentID: "agent-reviewer", SessionID: "s-reviewer", Role: "reviewer", SpawnEffectID: "spawn-reviewer", ApprovalRevision: 1}
@@ -130,9 +133,44 @@ func (f *reviewPathsFixture) execute(t *testing.T) FactoryOutcome {
 func TestReviewCarriesThePathsItsRepairChanged(t *testing.T) {
 	f := newReviewPathsFixture(t)
 	out := f.execute(t)
-	want := []string{"app.go", "web.go"}
+	want := []string{"app.go", "café.go", "web.go"}
 	if !reflect.DeepEqual(out.ChangedPaths, want) {
 		t.Fatalf("changed paths = %v, want %v", out.ChangedPaths, want)
+	}
+}
+
+// TestPreviousReviewHeadIsTheOneTheReviewRead proves the base a repair is
+// measured from is the head the previous review read, not the rebased head a
+// restack moved the round onto: otherwise the restack's upstream delta counts as
+// repaired, and a should-fix in a file the repair never touched is capped to a
+// nit (design C2). The repair prompt names this same head.
+func TestPreviousReviewHeadIsTheOneTheReviewRead(t *testing.T) {
+	item := FactoryItem{
+		Approvals: []FactoryApproval{{Revision: 1}},
+		Rounds: []FactoryRound{{
+			Number: 1, ApprovalRevision: 1, HeadSHA: "rebased-head",
+			Review:            &FactoryReport{OperationID: "review-0", Outcome: "complete", HeadSHA: "reviewed-head"},
+			CarriedReviewFrom: "reviewed-head",
+		}},
+	}
+	if got := factoryPreviousReviewHead(item, FactoryEffect{Round: 2, ApprovalRevision: 1}); got != "reviewed-head" {
+		t.Fatalf("previous review head = %q, want the head the review read", got)
+	}
+}
+
+// TestPreviousReviewHeadFallsBackToTheRound pins the older record: a review that
+// recorded no head of its own measures from the round's, and a review under
+// another approval is not the base at all.
+func TestPreviousReviewHeadFallsBackToTheRound(t *testing.T) {
+	item := FactoryItem{
+		Approvals: []FactoryApproval{{Revision: 2}},
+		Rounds: []FactoryRound{
+			{Number: 1, ApprovalRevision: 1, HeadSHA: "old-approval", Review: &FactoryReport{OperationID: "review-0", Outcome: "complete", HeadSHA: "old-approval"}},
+			{Number: 2, ApprovalRevision: 2, HeadSHA: "round-head", Review: &FactoryReport{OperationID: "review-1", Outcome: "complete"}},
+		},
+	}
+	if got := factoryPreviousReviewHead(item, FactoryEffect{Round: 3, ApprovalRevision: 2}); got != "round-head" {
+		t.Fatalf("previous review head = %q, want the round's own head", got)
 	}
 }
 
@@ -158,7 +196,9 @@ func TestReviewWithAMissingPreviousHeadCarriesNoChangedPaths(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
 	f := newReviewPathsFixture(t)
-	f.item.Rounds[0].HeadSHA = strings.Repeat("0", 40)
+	// The head the cap measures from is the one the previous review read, so
+	// that is the one this checkout no longer has.
+	f.item.Rounds[0].Review.HeadSHA = strings.Repeat("0", 40)
 	if out := f.execute(t); len(out.ChangedPaths) != 0 {
 		t.Fatalf("a missing previous head carried %v", out.ChangedPaths)
 	}

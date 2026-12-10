@@ -301,7 +301,12 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 
 // factoryPreviousReviewHead is the head the item's most recent complete review
 // under this effect's approval read, or "" when it has none. It is the base a
-// repair is measured against: the review that sent the change back.
+// repair is measured against: the review that sent the change back. The head is
+// the one the review itself read, not the round's — a restack moves the round to
+// the rebased commit while the review keeps the head it saw, and the repair
+// prompt names that same head. Measuring from the rebased head would count the
+// restack's upstream delta as repaired, and cap a should-fix in a file the
+// repair never touched (design C2).
 func factoryPreviousReviewHead(item FactoryItem, effect FactoryEffect) string {
 	revision := effect.ApprovalRevision
 	if revision == 0 && len(item.Approvals) > 0 {
@@ -309,10 +314,15 @@ func factoryPreviousReviewHead(item FactoryItem, effect FactoryEffect) string {
 	}
 	for n := len(item.Rounds) - 1; n >= 0; n-- {
 		r := item.Rounds[n]
-		if r.Review == nil || r.Review.Outcome != "complete" || r.ApprovalRevision != revision || r.HeadSHA == "" {
+		if r.Review == nil || r.Review.Outcome != "complete" || r.ApprovalRevision != revision {
 			continue
 		}
-		return r.HeadSHA
+		if head := r.Review.HeadSHA; head != "" {
+			return head
+		}
+		if r.HeadSHA != "" {
+			return r.HeadSHA
+		}
 	}
 	return ""
 }
@@ -341,7 +351,10 @@ func (w *factoryWorkers) reviewChangedPaths(ctx context.Context, item FactoryIte
 	}
 	ctx, cancel := context.WithTimeout(ctx, factoryProgressTimeout)
 	defer cancel()
-	out, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "diff", "--name-only", previous+".."+head)
+	// A path with non-ASCII characters would otherwise come back C-quoted
+	// ("caf\303\251.go"), which never matches the finding's own path and would
+	// leave that file silently uncapped.
+	out, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "-c", "core.quotePath=false", "diff", "--name-only", previous+".."+head)
 	if err != nil {
 		slog.Default().Warn("webbridge: factory review changed paths", "item", item.ID, "effect", effect.ID, "previous", previous, "head", head, "err", err)
 		return nil

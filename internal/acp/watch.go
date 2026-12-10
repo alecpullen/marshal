@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"marshal/internal/app/session"
 	"marshal/internal/pubsub"
 	"marshal/internal/viewmodel"
 	"marshal/internal/watch"
@@ -23,12 +24,21 @@ const watchOwnerStudio = "studio"
 // watchLiveCheck is how often a forwarder checks that its session still exists.
 const watchLiveCheck = time.Second
 
+// methodWatchStart is the ACP entry point that arms a watch. It is fenced as an
+// independent root: a watch armed after the drain's fence would be work nothing
+// admitted, and its wake would have no owner to attribute it to.
+const methodWatchStart = "session/watch_start"
+
 // WatchManagerACP serves session/watch_list, session/watch_start and
 // session/watch_stop, and forwards watch events as session/update
 // {kind:"watch"}.
 type WatchManagerACP struct {
 	lookup func(sessionID string) (*watch.Manager, *pubsub.Broker[watch.Event], bool)
 	notify NotifyFunc
+	// drain is the process's admission gate: an armed watch holds its
+	// registration's admission for as long as it is armed, and every fire it
+	// issues records the wake a delivery continues (task 3).
+	drain *drainGate
 
 	mu         sync.Mutex
 	forwarders map[string]context.CancelFunc
@@ -161,18 +171,49 @@ func (m *WatchManagerACP) Start(ctx context.Context, params json.RawMessage) (an
 	if spec.Owner == "" {
 		spec.Owner = watchOwnerStudio
 	}
+	// Register the watch's place in the membership before it is armed. The
+	// admission this registration won is the watch's own — held until it stops
+	// or settles — so a fire the watch issues the instant it starts already has
+	// an owner to attribute its wake to.
+	hold := m.holdWatch(ctx, p.SessionID, spec.Name)
 	id, note, err := wm.Start(spec)
 	if err != nil {
+		m.drain.dropWatch(hold)
 		return nil, invalidParamsError("%v", err)
 	}
 	res := map[string]any{"id": id, "name": spec.Name}
+	name := spec.Name
 	if info, serr := wm.Status(id); serr == nil {
-		res["name"] = info.Name
+		name = info.Name
+		res["name"] = name
 	}
+	m.drain.nameWatch(hold, id, name)
 	if note != "" {
 		res["note"] = note
 	}
 	return res, nil
+}
+
+// holdWatch takes the admission this registration won from the request's
+// context and gives it to the watch it armed. A host with no gate behind the
+// fence passes no reservation, and the watch is armed with no membership of its
+// own, exactly as an embedded session's work always was.
+func (m *WatchManagerACP) holdWatch(ctx context.Context, sessionID, name string) *watchHold {
+	if m.drain == nil {
+		return nil
+	}
+	res, _ := session.WorkReservationFromContext(ctx).(*drainReservation)
+	return m.drain.holdWatch(res, sessionID, name)
+}
+
+// observe carries one watch event into the process's gate: a resume-bearing fire
+// is the wake a delivery runs, and a terminal transition ends the watch's own
+// admission while the wake it already issued keeps its place.
+func (m *WatchManagerACP) observe(sessionID string, e watch.Event) {
+	if m.drain == nil {
+		return
+	}
+	m.drain.watchEvent(sessionID, e.WatchID, e.Name, e.Resume, e.Mode == watch.ModeRepeat, e.Info != nil)
 }
 
 // Stop handles session/watch_stop.
@@ -194,6 +235,10 @@ func (m *WatchManagerACP) Stop(ctx context.Context, params json.RawMessage) (any
 	if _, err := wm.Stop(p.ID); err != nil {
 		return nil, serverErrorf("%v", err)
 	}
+	// An ordinary stop gives the watch's place in the membership back, with any
+	// wake nobody delivered: it is how an operator releases a repeating watch,
+	// which would otherwise hold a drain open indefinitely.
+	m.drain.stopWatch(p.SessionID, p.ID, "")
 	return map[string]any{}, nil
 }
 
@@ -229,7 +274,14 @@ func (m *WatchManagerACP) ensureForwarder(sessionID string, broker *pubsub.Broke
 		defer ticker.Stop()
 		// send writes one event as a session/update. It is shared by the
 		// ordinary event case and the fence's drain.
+		//
+		// Every event also passes through the process's gate before it is sent:
+		// a resume-bearing fire records the wake a delivery runs, and a terminal
+		// transition ends the watch's own admission. That is where ownership
+		// crosses from the watch manager into the membership, so it happens
+		// whichever connection (or none) is reading.
 		send := func(e watch.Event) {
+			m.observe(sessionID, e)
 			_ = m.notify("session/update", SessionUpdateParams{
 				SessionID: sessionID,
 				Update: map[string]any{

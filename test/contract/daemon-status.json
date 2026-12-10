@@ -16,6 +16,7 @@
     "pid": 4321,
     "startedAt": 1763300000000,
     "socket": "/home/u/.local/share/marshal/daemon/daemon.sock",
+    "instanceId": "5f1c9a4e0b7d43c2a1e6f8b90d3c7a51",
     "previewAddr": "127.0.0.1:54321",
     "projects": [
       "/home/u/src/marshal"
@@ -50,6 +51,51 @@
         "previewPort": 54400,
         "since": 1763300000000
       }
-    ]
+    ],
+    "drain": {
+      "instanceId": "5f1c9a4e0b7d43c2a1e6f8b90d3c7a51",
+      "operationId": "op-4c1e",
+      "revision": 9,
+      "phase": "draining",
+      "running": {
+        "id": "pair-0f2a",
+        "version": "0.9.1"
+      },
+      "target": {
+        "id": "pair-3b8c",
+        "version": "0.9.2"
+      },
+      "staged": {
+        "id": "pair-3b8c",
+        "version": "0.9.2"
+      },
+      "observedAt": 1763300000000,
+      "reason": "two projects still hold admitted work",
+      "action": "Finish or stop the work in marshal and webbridge.",
+      "blockers": [
+        {
+          "owner": "owner-1",
+          "name": "marshal",
+          "generation": 3,
+          "running": 0,
+          "waiting": 2,
+          "detail": "two terminals are open",
+          "work": {
+            "instanceId": "5f1c9a4e0b7d43c2a1e6f8b90d3c7a51",
+            "kind": "session",
+            "id": "s1"
+          }
+        },
+        {
+          "owner": "owner-2",
+          "name": "webbridge",
+          "generation": 5,
+          "running": 0,
+          "waiting": 1,
+          "installing": true,
+          "detail": "the gate is not installed yet"
+        }
+      ]
+    }
   }
 }

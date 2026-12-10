@@ -4700,6 +4700,7 @@ class DaemonInfo {
     this.refresh,
     required this.hosts,
     this.restart,
+    this.drain,
     this.studioDir,
     this.recovery,
     this.checks,
@@ -4744,6 +4745,13 @@ class DaemonInfo {
   final List<DaemonHost> hosts;
   /// the daemon's own; filled per request
   final DaemonRestart? restart;
+  /// Drain is the daemon's durable restart intent: the newest operation, where
+  /// it stands and what still holds activation. It is a separate fact from
+  /// Restart, which stays the legacy field it always was and decodes whether or
+  /// not this is filled. It is absent on a daemon older than the field and on
+  /// one that has never recorded a request, so a client keeps what it showed
+  /// before rather than reading absence as "nothing is draining".
+  final DrainStatus? drain;
   /// StudioDir is the directory the Studio is served from, or "" when the
   /// daemon found none (one-daemon D12).
   final String? studioDir;
@@ -4800,6 +4808,10 @@ class DaemonInfo {
         json['restart'],
         DaemonRestart.fromJson,
       ),
+      drain: _objectOrNull(
+        json['drain'],
+        DrainStatus.fromJson,
+      ),
       studioDir: json['studioDir'] as String?,
       recovery: _objectOrNull(
         json['recovery'],
@@ -4847,6 +4859,9 @@ class DaemonInfo {
     ];
     if (restart != null) {
       json['restart'] = restart!.toJson();
+    }
+    if (drain != null) {
+      json['drain'] = drain!.toJson();
     }
     if (studioDir != null) {
       json['studioDir'] = studioDir;
@@ -5901,6 +5916,298 @@ class DaemonRestart {
     }
     if (refused != null) {
       json['refused'] = refused;
+    }
+    return json;
+  }
+}
+
+/// DrainPhase is where one drain operation stands, as its durable record says.
+/// It is the record's phase, not a verdict about safety: a phase that is not
+/// activating with no blockers is not a promise that activation is near.
+enum DrainPhase {
+  drainPhaseInstalling('installing'),
+  drainPhaseDraining('draining'),
+  drainPhaseTargetChanged('target_changed'),
+  drainPhaseWithdrawing('withdrawing'),
+  drainPhaseWithdrawn('withdrawn'),
+  drainPhaseActivating('activating'),
+  drainPhaseActive('active'),
+  drainPhaseFailed('failed'),
+  drainPhaseOverridden('overridden'),
+  unknown('unknown');
+
+  const DrainPhase(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static DrainPhase fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// DrainPair is one build pair's identity: the ID minted for the pair of
+/// artifacts the daemon verified, and the version they report.
+///
+/// The ID is what names a pair. Two builds of one version are different pairs,
+/// so a status that carried only the version could not say whether the build
+/// running now is the one requested. Nothing here is a location: where the pair
+/// is staged or installed is the daemon's private state.
+class DrainPair {
+  const DrainPair({
+    required this.id,
+    this.version,
+  });
+
+  final String id;
+  /// Version is what the pair reports, for display. It is empty when the pair
+  /// could not be asked (a build that exits before opening its socket still
+  /// has an ID, which is how a failure names what it tried).
+  final String? version;
+
+  factory DrainPair.fromJson(Map<String, dynamic> json) {
+    return DrainPair(
+      id: json['id'] as String,
+      version: json['version'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    if (version != null) {
+      json['version'] = version;
+    }
+    return json;
+  }
+}
+
+/// DrainBlocker is one work owner keeping a drain from activating: who it is,
+/// the process generation that must be accounted for, what it still holds, and
+/// — where this build can tell — the session, approval or Factory item to open.
+///
+/// A blocker is a snapshot an owner reported. It is display and identity only,
+/// and it is never a proof of safety: an owner that has not reported is not
+/// known safe, and silence is not an empty answer.
+class DrainBlocker {
+  const DrainBlocker({
+    required this.owner,
+    this.name,
+    this.generation,
+    required this.running,
+    this.waiting,
+    this.installing,
+    this.detail,
+    this.work,
+  });
+
+  /// Owner is the owner's own identity: a project child, a host or container
+  /// agent child, or a bridge reservation. It is opaque, and never a path.
+  final String owner;
+  /// Name is how the owner is shown — a project's name, or an agent's title.
+  /// It is display text, never a path.
+  final String? name;
+  /// Generation is the owner's process generation, as it acknowledged it. A
+  /// different generation invalidates that acknowledgement, which is why the
+  /// generation travels with the blocker rather than being assumed.
+  final int? generation;
+  /// Running is how many agents the owner still has running, and Waiting how
+  /// many other admitted operations it has not yet crossed a safe boundary
+  /// with (open terminals, watches, outstanding answers). Zero running agents
+  /// is written as zero: a client must not read a missing count as none.
+  final int running;
+  final int? waiting;
+  /// Installing is true while the owner has not installed its gate yet: it is
+  /// still admitting new work, rather than waiting for the work it has. Status
+  /// distinguishes the two because they need different things from the reader.
+  final bool? installing;
+  /// Detail is what is still holding it, in the operator's terms.
+  final String? detail;
+  /// Work names an existing session, approval or Factory item the blocker
+  /// belongs to, so a screen can open it.
+  final WorkRef? work;
+
+  factory DrainBlocker.fromJson(Map<String, dynamic> json) {
+    return DrainBlocker(
+      owner: json['owner'] as String,
+      name: json['name'] as String?,
+      generation: (json['generation'] as num?)?.toInt(),
+      running: (json['running'] as num).toInt(),
+      waiting: (json['waiting'] as num?)?.toInt(),
+      installing: json['installing'] as bool?,
+      detail: json['detail'] as String?,
+      work: _objectOrNull(
+        json['work'],
+        WorkRef.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['owner'] = owner;
+    if (name != null) {
+      json['name'] = name;
+    }
+    if (generation != null) {
+      json['generation'] = generation;
+    }
+    json['running'] = running;
+    if (waiting != null) {
+      json['waiting'] = waiting;
+    }
+    if (installing != null) {
+      json['installing'] = installing;
+    }
+    if (detail != null) {
+      json['detail'] = detail;
+    }
+    if (work != null) {
+      json['work'] = work!.toJson();
+    }
+    return json;
+  }
+}
+
+/// DrainStatus is a daemon's durable restart intent as GET /api/daemon reports
+/// it: the newest operation's identity, the journal revision it was read at,
+/// the build pairs involved, its phase and what still holds activation.
+///
+/// It is a projection of the private drain record, not the record: it names no
+/// path, carries no prompt, credential or ownership proof, and nothing in it is
+/// the daemon's own state. An owner's blocker snapshot is what it last reported,
+/// kept for display.
+///
+/// It is additive. A daemon older than the field omits it, and a client keeps
+/// the legacy DaemonInfo.Restart it always read, which stays independently
+/// decodable whether or not this is present.
+class DrainStatus {
+  const DrainStatus({
+    required this.instanceID,
+    this.operationID,
+    required this.revision,
+    required this.phase,
+    this.running,
+    this.target,
+    this.staged,
+    required this.observedAt,
+    this.reason,
+    this.action,
+    this.blockers,
+    this.rawEnums = const {},
+  });
+
+  /// InstanceID is the daemon instance the operation belongs to (its
+  /// DaemonInfo.InstanceID). A record for another instance is not this
+  /// daemon's, so the identity travels with the operation rather than being
+  /// assumed from the daemon answering.
+  final String instanceID;
+  /// OperationID is the newest operation's identity, and Revision is the
+  /// journal revision this status was read at: a client tells a re-read from a
+  /// transition by the revision, and a stale acknowledgement never advances
+  /// past a newer operation. OperationID is empty when no operation has been
+  /// recorded, which is the case where a pair is merely staged.
+  final String? operationID;
+  final int revision;
+  /// Phase is where the operation stands. It is empty when there is none: a
+  /// deployment can publish a pair with no operation asking for it, and that
+  /// is reported by Staged alone rather than as a phase.
+  final DrainPhase phase;
+  /// Running is the pair running now, and Target the pair the newest operation
+  /// asked for. A target is a pair identity, not a version string, so a
+  /// rebuild that reports the same version is still a different target.
+  final DrainPair? running;
+  final DrainPair? target;
+  /// Staged is the pair a deployment has published, with its own identity.
+  /// Staging is a separate fact: it says what is there to activate, not what an
+  /// operation wants. A change under a waiting operation is TargetChanged.
+  final DrainPair? staged;
+  /// ObservedAt is when this status was observed, in Unix milliseconds.
+  final int observedAt;
+  /// Reason says where the operation stands in words meant for a person, and
+  /// Action is the one thing that person does next. Both are empty when
+  /// nothing is wanted.
+  final String? reason;
+  final String? action;
+  /// Blockers are the work owners still holding activation, in the daemon's
+  /// own order. It is empty when no owner reported one, which is not the same
+  /// as every owner being sealed: see DrainBlocker.
+  final List<DrainBlocker>? blockers;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory DrainStatus.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final phaseWire = json['phase'] as String;
+    final phase = DrainPhase.fromWire(phaseWire);
+    if (phase == DrainPhase.unknown) {
+      rawEnums['phase'] = phaseWire;
+    }
+    return DrainStatus(
+      instanceID: json['instanceId'] as String,
+      operationID: json['operationId'] as String?,
+      revision: (json['revision'] as num).toInt(),
+      phase: phase,
+      running: _objectOrNull(
+        json['running'],
+        DrainPair.fromJson,
+      ),
+      target: _objectOrNull(
+        json['target'],
+        DrainPair.fromJson,
+      ),
+      staged: _objectOrNull(
+        json['staged'],
+        DrainPair.fromJson,
+      ),
+      observedAt: (json['observedAt'] as num).toInt(),
+      reason: json['reason'] as String?,
+      action: json['action'] as String?,
+      blockers: _listOrNull(
+        json['blockers'],
+        (value) => _object(value, DrainBlocker.fromJson),
+      ),
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['instanceId'] = instanceID;
+    if (operationID != null) {
+      json['operationId'] = operationID;
+    }
+    json['revision'] = revision;
+    json['phase'] = rawEnums['phase'] ?? phase.wire;
+    if (running != null) {
+      json['running'] = running!.toJson();
+    }
+    if (target != null) {
+      json['target'] = target!.toJson();
+    }
+    if (staged != null) {
+      json['staged'] = staged!.toJson();
+    }
+    json['observedAt'] = observedAt;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    if (action != null) {
+      json['action'] = action;
+    }
+    if (blockers != null) {
+      json['blockers'] = [
+        for (final value in blockers!) value.toJson(),
+      ];
     }
     return json;
   }

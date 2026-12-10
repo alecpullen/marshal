@@ -34,6 +34,13 @@ type DaemonInfo struct {
 	Refresh     *DaemonRefresh `json:"refresh,omitempty"` // filled per request
 	Hosts       []DaemonHost   `json:"hosts"`             // filled per request: the tunnel helper's last report
 	Restart     *DaemonRestart `json:"restart,omitempty"` // the daemon's own; filled per request
+	// Drain is the daemon's durable restart intent: the newest operation, where
+	// it stands and what still holds activation. It is a separate fact from
+	// Restart, which stays the legacy field it always was and decodes whether or
+	// not this is filled. It is absent on a daemon older than the field and on
+	// one that has never recorded a request, so a client keeps what it showed
+	// before rather than reading absence as "nothing is draining".
+	Drain *DrainStatus `json:"drain,omitempty"`
 	// StudioDir is the directory the Studio is served from, or "" when the
 	// daemon found none (one-daemon D12).
 	StudioDir string `json:"studioDir,omitempty"`
@@ -490,6 +497,149 @@ type DaemonRestart struct {
 	Reasons    []string `json:"reasons"`
 	WaitingFor string   `json:"waitingFor,omitempty"` // "" when nothing holds it
 	Refused    string   `json:"refused,omitempty"`    // the new build's failure; "" when none
+}
+
+// DrainPhase is where one drain operation stands, as its durable record says.
+// It is the record's phase, not a verdict about safety: a phase that is not
+// activating with no blockers is not a promise that activation is near.
+type DrainPhase string
+
+// The phases a drain operation moves through. They are the store's phases,
+// spelled once here so the CLI, the Studio and the journal cannot disagree.
+const (
+	// DrainPhaseInstalling means the request is durable and every owner is
+	// installing its admission gate. Work that wins admission before an owner's
+	// gate closes joins the drain.
+	DrainPhaseInstalling DrainPhase = "installing"
+	// DrainPhaseDraining means every current owner has installed its gate: no
+	// new work is admitted, and the drain waits for what is already running.
+	DrainPhaseDraining DrainPhase = "draining"
+	// DrainPhaseTargetChanged means a second build appeared at the installed
+	// path before activation. The request is on hold until an operator retargets
+	// or withdraws it: the pair that was validated is not the pair that is there
+	// now, and a version string would not tell them apart.
+	DrainPhaseTargetChanged DrainPhase = "target_changed"
+	// DrainPhaseWithdrawing means a withdrawal is committed and owners are
+	// thawing. Incomplete thaw stays visible and retryable.
+	DrainPhaseWithdrawing DrainPhase = "withdrawing"
+	// DrainPhaseWithdrawn means the withdrawal settled: outstanding
+	// acknowledgements are void, every reachable owner is thawed and queued work
+	// is released through its own dispatcher.
+	DrainPhaseWithdrawn DrainPhase = "withdrawn"
+	// DrainPhaseActivating means teardown has begun for the exact target, with
+	// every owner sealed and no reservation outstanding. Gates stay closed.
+	DrainPhaseActivating DrainPhase = "activating"
+	// DrainPhaseActive means a process of the requested build is running and has
+	// reconciled retained work; admission is open again.
+	DrainPhaseActive DrainPhase = "active"
+	// DrainPhaseFailed means activation did not complete. Admission stays closed
+	// and the failure and the prior generation are readable here, so an operator
+	// can select a compatible verified pair.
+	DrainPhaseFailed DrainPhase = "failed"
+	// DrainPhaseOverridden means a forced restart overrode the drain. The
+	// operation says so rather than claiming the drain ran to completion.
+	DrainPhaseOverridden DrainPhase = "overridden"
+)
+
+// DrainPair is one build pair's identity: the ID minted for the pair of
+// artifacts the daemon verified, and the version they report.
+//
+// The ID is what names a pair. Two builds of one version are different pairs,
+// so a status that carried only the version could not say whether the build
+// running now is the one requested. Nothing here is a location: where the pair
+// is staged or installed is the daemon's private state.
+type DrainPair struct {
+	ID string `json:"id"`
+	// Version is what the pair reports, for display. It is empty when the pair
+	// could not be asked (a build that exits before opening its socket still
+	// has an ID, which is how a failure names what it tried).
+	Version string `json:"version,omitempty"`
+}
+
+// DrainBlocker is one work owner keeping a drain from activating: who it is,
+// the process generation that must be accounted for, what it still holds, and
+// — where this build can tell — the session, approval or Factory item to open.
+//
+// A blocker is a snapshot an owner reported. It is display and identity only,
+// and it is never a proof of safety: an owner that has not reported is not
+// known safe, and silence is not an empty answer.
+type DrainBlocker struct {
+	// Owner is the owner's own identity: a project child, a host or container
+	// agent child, or a bridge reservation. It is opaque, and never a path.
+	Owner string `json:"owner"`
+	// Name is how the owner is shown — a project's name, or an agent's title.
+	// It is display text, never a path.
+	Name string `json:"name,omitempty"`
+	// Generation is the owner's process generation, as it acknowledged it. A
+	// different generation invalidates that acknowledgement, which is why the
+	// generation travels with the blocker rather than being assumed.
+	Generation uint64 `json:"generation,omitempty"`
+	// Running is how many agents the owner still has running, and Waiting how
+	// many other admitted operations it has not yet crossed a safe boundary
+	// with (open terminals, watches, outstanding answers). Zero running agents
+	// is written as zero: a client must not read a missing count as none.
+	Running int `json:"running"`
+	Waiting int `json:"waiting,omitempty"`
+	// Installing is true while the owner has not installed its gate yet: it is
+	// still admitting new work, rather than waiting for the work it has. Status
+	// distinguishes the two because they need different things from the reader.
+	Installing bool `json:"installing,omitempty"`
+	// Detail is what is still holding it, in the operator's terms.
+	Detail string `json:"detail,omitempty"`
+	// Work names an existing session, approval or Factory item the blocker
+	// belongs to, so a screen can open it.
+	Work *WorkRef `json:"work,omitempty"`
+}
+
+// DrainStatus is a daemon's durable restart intent as GET /api/daemon reports
+// it: the newest operation's identity, the journal revision it was read at,
+// the build pairs involved, its phase and what still holds activation.
+//
+// It is a projection of the private drain record, not the record: it names no
+// path, carries no prompt, credential or ownership proof, and nothing in it is
+// the daemon's own state. An owner's blocker snapshot is what it last reported,
+// kept for display.
+//
+// It is additive. A daemon older than the field omits it, and a client keeps
+// the legacy DaemonInfo.Restart it always read, which stays independently
+// decodable whether or not this is present.
+type DrainStatus struct {
+	// InstanceID is the daemon instance the operation belongs to (its
+	// DaemonInfo.InstanceID). A record for another instance is not this
+	// daemon's, so the identity travels with the operation rather than being
+	// assumed from the daemon answering.
+	InstanceID string `json:"instanceId"`
+	// OperationID is the newest operation's identity, and Revision is the
+	// journal revision this status was read at: a client tells a re-read from a
+	// transition by the revision, and a stale acknowledgement never advances
+	// past a newer operation. OperationID is empty when no operation has been
+	// recorded, which is the case where a pair is merely staged.
+	OperationID string `json:"operationId,omitempty"`
+	Revision    uint64 `json:"revision"`
+	// Phase is where the operation stands. It is empty when there is none: a
+	// deployment can publish a pair with no operation asking for it, and that
+	// is reported by Staged alone rather than as a phase.
+	Phase DrainPhase `json:"phase"`
+	// Running is the pair running now, and Target the pair the newest operation
+	// asked for. A target is a pair identity, not a version string, so a
+	// rebuild that reports the same version is still a different target.
+	Running *DrainPair `json:"running,omitempty"`
+	Target  *DrainPair `json:"target,omitempty"`
+	// Staged is the pair a deployment has published, with its own identity.
+	// Staging is a separate fact: it says what is there to activate, not what an
+	// operation wants. A change under a waiting operation is TargetChanged.
+	Staged *DrainPair `json:"staged,omitempty"`
+	// ObservedAt is when this status was observed, in Unix milliseconds.
+	ObservedAt int64 `json:"observedAt"`
+	// Reason says where the operation stands in words meant for a person, and
+	// Action is the one thing that person does next. Both are empty when
+	// nothing is wanted.
+	Reason string `json:"reason,omitempty"`
+	Action string `json:"action,omitempty"`
+	// Blockers are the work owners still holding activation, in the daemon's
+	// own order. It is empty when no owner reported one, which is not the same
+	// as every owner being sealed: see DrainBlocker.
+	Blockers []DrainBlocker `json:"blockers,omitempty"`
 }
 
 // DaemonSession is one tracked session as GET /api/daemon reports it.

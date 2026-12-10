@@ -106,6 +106,12 @@ type agentHost struct {
 	// container's --listen.
 	restrictViewers bool
 
+	// drain is this process's one admission gate (durable restart, plan 2 task
+	// 1): built with the host, before any listener is ready, and shared by
+	// every connection and session it serves, so a fence installed through the
+	// supervising connection is in force on a viewer attached a moment later.
+	drain *drainGate
+
 	// record is what this child started from, nil when it is not a project
 	// child (decision 1). It answers project/state and feeds every session's
 	// pending restart.
@@ -154,6 +160,7 @@ func newAgentHost(cfg runConfig) (*agentHost, error) {
 		shutdown: cfg.shutdown,
 
 		viewers:         newMarshalViewers(),
+		drain:           newDrainGate(),
 		restrictViewers: cfg.restrictViewers,
 		record:          cfg.record,
 		projectRoot:     cfg.projectRoot,
@@ -588,6 +595,14 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 	})
 
 	registerInitialize(srv)
+	// The drain gate is the process owner's: its control methods and the
+	// capability that names them belong to the supervising connection. A viewer
+	// is told of no capability it cannot use, and is refused the methods below
+	// (durable restart, plan 2 task 1).
+	if !viewer {
+		h.registerDrainCapability(srv)
+		h.registerDrainControl(srv)
+	}
 
 	// workspace/* are stateless and need no session, like the control
 	// agent's other connection-level methods.
@@ -624,6 +639,13 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		// settles it here (plan 6 task 1).
 		srv.Handle(acpwire.MethodProjectTrust, refuse)
 		srv.Handle(acpwire.MethodProjectTrustAccept, refuse)
+		// The drain gate belongs to the process's owner: a viewer may neither
+		// install, read nor withdraw it (durable restart, plan 2 task 1). A
+		// container viewer's allowlist never carries these methods, so its
+		// refusal happens before dispatch.
+		srv.Handle(acpwire.MethodDrainInstall, refuse)
+		srv.Handle(acpwire.MethodDrainState, refuse)
+		srv.Handle(acpwire.MethodDrainThaw, refuse)
 	} else {
 		srv.Handle("session/new", manager.Create)
 		srv.Handle("session/load", manager.Load)
@@ -711,6 +733,14 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		acpwire.MethodSDDStart:   turns.SDDStart,
 		acpwire.MethodSDDAnswer:  turns.SDDAnswer,
 	})
+
+	// Admission to a turn is decided at this process's drain gate before the
+	// prompt handler's first side effect, whichever handler serves it — the
+	// session's service for a marshal client, the turn manager for any other
+	// (durable restart, plan 2 task 1). A submission after the fence is refused
+	// with the typed daemon_draining; one admitted before it is in the drain's
+	// membership until it finishes.
+	h.registerDrainFence(srv, acpwire.MethodPrompt)
 
 	// A marshal client's session call returns only after the updates it caused
 	// are written, so a read after the call sees its effect (P3 R2). Install

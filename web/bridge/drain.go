@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -85,6 +86,28 @@ var (
 	// One coordinator serves one instance, and a record for another instance is
 	// never this daemon's to advance.
 	ErrDrainForeignInstance = errors.New("bridge: drain belongs to another instance")
+	// ErrDrainTargetChanged means the pair the operation recorded is no longer
+	// the pair this instance can launch: the catalog selects another build, the
+	// private copies are not the bytes that were validated, or the build they
+	// were staged from was replaced.
+	//
+	// The operation is held at target_changed for an explicit retarget or
+	// withdrawal, and it never retargets itself. It wraps ErrDrainStale, because a
+	// caller that knows only "this observation is behind the instance" still has
+	// to refuse the activation (docs/daemon/durable-restart-drain.md, "Durability
+	// and failed activation").
+	ErrDrainTargetChanged = fmt.Errorf("%w: the recorded target changed on disk", ErrDrainStale)
+)
+
+// What a `target_changed` hold says about itself, in the operator's terms: why
+// it holds, and the one thing that person does next.
+//
+// The phase's own words are the status document's (drainWords), so this is the
+// record's line: which change was seen, kept in the record's refusal field where
+// an offline reader — `marshal daemon status` with the socket down — reports it.
+const (
+	drainTargetChangedReason = "the staged build changed after the request"
+	drainTargetChangedAction = "withdraw the drain or request the staged pair again"
 )
 
 // drainJournal is the durable record a coordinator commits its transitions to.
@@ -211,6 +234,16 @@ type drainCoordinatorConfig struct {
 	// It is what the record's SourceBootID says, so a record left by an earlier
 	// generation names the generation that last advanced it.
 	BootID string
+	// VerifyTarget re-reads the build the record names from this instance's own
+	// staged catalog, and reports drainstate.ErrTargetChanged when the pair on
+	// disk is no longer that pair.
+	//
+	// It is what puts a waiting operation on hold when a second build appears
+	// before activation. Nil means this coordinator has no staged catalog to
+	// re-read — a unit fixture, not a daemon — and then nothing is verified; a
+	// daemon's coordinator is always built with this set
+	// (InstallDrainCoordinator).
+	VerifyTarget func(target drainstate.Pair) error
 	// Now and NewID are injected: a test drives a fixed clock and deterministic
 	// identities, and nothing here reads a global.
 	Now   func() time.Time
@@ -244,6 +277,9 @@ type drainCoordinator struct {
 	bootID     string
 	now        func() time.Time
 	newID      func() string
+	// verifyTarget re-reads the build a record names from the instance's own
+	// catalog. Nil is a fixture with no catalog, and verifies nothing.
+	verifyTarget func(target drainstate.Pair) error
 
 	// rec is the committed record and held says whether the instance has one.
 	// The record is the intent: a phase it does not have is a phase this
@@ -291,6 +327,7 @@ func newDrainCoordinator(cfg drainCoordinatorConfig) (*drainCoordinator, error) 
 		bootID:       cfg.BootID,
 		now:          cfg.Now,
 		newID:        cfg.NewID,
+		verifyTarget: cfg.VerifyTarget,
 		owners:       map[string]*drainOwner{},
 		reservations: map[string]*drainReservation{},
 	}
@@ -352,14 +389,75 @@ func (f *Fleet) InstallDrainCoordinator(bootID string) error {
 		return errors.New("bridge: a drain coordinator needs an instance identity, and this fleet keeps no private state")
 	}
 	c, err := newDrainCoordinator(drainCoordinatorConfig{
-		Journal:    drainstate.New(f.stateDir, id),
-		InstanceID: id,
-		BootID:     bootID,
+		Journal:      drainstate.New(f.stateDir, id),
+		InstanceID:   id,
+		BootID:       bootID,
+		VerifyTarget: func(target drainstate.Pair) error { return verifyStagedTarget(f.stateDir, target) },
 	})
 	if err != nil {
 		return err
 	}
 	f.SetDrainCoordinator(c)
+	// A build can be replaced under an operation that is already waiting, with
+	// nobody asking for an activation in between. The sweep re-reads the staged
+	// pair so that change becomes a recorded phase of its own rather than a
+	// surprise at the next attempt (RunDrainTargetWatch).
+	f.startDrainTargetWatch()
+	return nil
+}
+
+// verifyStagedTarget reports whether target is still the pair this instance
+// staged and can launch: the catalog selects it, its two private copies are the
+// bytes that were validated, and the build they were staged from still holds
+// them.
+//
+// It is the check the design asks for before an activation commits — "a second
+// build appearing at the installed path before activation puts the request on
+// hold for an explicit retarget or withdrawal" — and it is deliberately a
+// refusal only: nothing here chooses another pair, and nothing launches from a
+// path it has not hashed
+// (docs/daemon/durable-restart-drain.md, "Durability and failed activation").
+//
+// Every refusal is drainstate.ErrTargetChanged, including a catalog or a build
+// directory that cannot be read at all: in those cases the pair cannot be shown
+// to be the pair on disk, and an operation must not activate on a build nobody
+// can re-read.
+func verifyStagedTarget(stateDir string, target drainstate.Pair) error {
+	catalog, err := drainstate.LoadCatalog(stateDir)
+	if err != nil {
+		return fmt.Errorf("%w: the staged catalog cannot be read: %w", drainstate.ErrTargetChanged, err)
+	}
+	if catalog.Selected.ID != target.ID {
+		// The selection is the pair a launch would get, so an operation whose
+		// target is not the selection is one whose build was replaced after the
+		// request.
+		return fmt.Errorf("%w: the catalog selects %q, the operation records %q",
+			drainstate.ErrTargetChanged, catalog.Selected.ID, target.ID)
+	}
+	// The private copies are what an activation launches: they are checked
+	// against the digests the record carries, not against the catalog's, so a
+	// pair directory that was rewritten after staging is refused too.
+	for _, a := range []struct{ name, digest string }{
+		{drainstate.ArtifactMarshal, target.HostDigest},
+		{drainstate.ArtifactWebbridge, target.Digest},
+	} {
+		if a.digest == "" {
+			continue
+		}
+		path := filepath.Join(catalog.Selected.Dir, a.name)
+		if err := drainstate.VerifyInstalled(path, a.digest); err != nil {
+			return err
+		}
+	}
+	// And the build directory the pair was staged from: it is not what a launch
+	// uses, but a different build appearing there is exactly the change an
+	// operator has to see and decide about.
+	if err := catalog.Selected.VerifySource(catalog.Selected.Source); err != nil {
+		if errors.Is(err, drainstate.ErrTargetChanged) {
+			return err
+		}
+		return fmt.Errorf("%w: the build it was staged from cannot be read: %w", drainstate.ErrTargetChanged, err)
+	}
 	return nil
 }
 
@@ -986,6 +1084,67 @@ func (c *drainCoordinator) CompleteReservation(instanceID, reservationID string)
 	return c.statusLocked(), nil
 }
 
+// waitingDrainPhase reports whether phase is an operation still waiting on its
+// owners, and so one a build that changed can still hold. It is the set a
+// target re-read is made for: an operation that is activating has committed, and
+// a settled one has nothing left to refuse.
+func waitingDrainPhase(phase string) bool {
+	return phase == drainstate.PhaseInstalling || phase == drainstate.PhaseDraining
+}
+
+// holdChangedTargetLocked re-reads the build the operation recorded and, when it
+// is no longer the pair on disk, commits `target_changed` and refuses.
+//
+// It is the design's rule made durable: "a second build appearing at the
+// installed path before activation puts the request on hold for an explicit
+// retarget or withdrawal" (docs/daemon/durable-restart-drain.md, "Durability and
+// failed activation"). It never retargets — the record keeps the pair the
+// operator asked for — and admission stays closed for the hold. Only a
+// withdrawal or a fresh explicit request moves the operation off it.
+//
+// A hold the journal would not accept is reported as the commit's own failure,
+// never as this refusal: an unacknowledged transition is not a state the record
+// holds, and the operation must not report a phase it never reached.
+func (c *drainCoordinator) holdChangedTargetLocked() (contract.DrainStatus, error) {
+	if c.verifyTarget == nil {
+		return c.statusLocked(), nil
+	}
+	cause := c.verifyTarget(c.rec.Target)
+	if cause == nil {
+		return c.statusLocked(), nil
+	}
+	next := c.nextRecordLocked(drainstate.PhaseTargetChanged)
+	// The record carries why it holds and what an operator does next, so an
+	// offline reader — `marshal daemon status` with the socket down — reports the
+	// change rather than a bare phase.
+	next.Error = drainTargetChangedReason + "; " + drainTargetChangedAction
+	if err := c.commitLocked(c.rec.Revision, next, nil); err != nil {
+		return c.statusLocked(), err
+	}
+	return c.statusLocked(), fmt.Errorf("%w: %w", ErrDrainTargetChanged, cause)
+}
+
+// ObserveTarget re-reads the build a waiting operation recorded and holds the
+// operation at `target_changed` when it is no longer the pair on disk.
+//
+// It is what turns "a second build appeared" into a recorded phase before anybody
+// asks for an activation: the hold is a state of the operation, not a side effect
+// of the attempt that discovered it, and an operator watching a host has to see
+// it while the drain is still merely waiting (RunDrainTargetWatch calls this). It
+// is not a way to change the target, and an operation that is not waiting —
+// activating, or settled in any phase — is left exactly as it is.
+func (c *drainCoordinator) ObserveTarget(instanceID string) (contract.DrainStatus, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkInstance(instanceID); err != nil {
+		return c.statusLocked(), err
+	}
+	if !c.held || !waitingDrainPhase(c.rec.Phase) {
+		return c.statusLocked(), nil
+	}
+	return c.holdChangedTargetLocked()
+}
+
 // TryActivate is the final barrier: it commits `activating` only for the exact
 // target the operation recorded, with every registered owner sealed or verified
 // gone and no reservation outstanding.
@@ -1016,6 +1175,15 @@ func (c *drainCoordinator) TryActivate(instanceID, drainID, targetID string) (co
 	// says the same version but is another pair is still another build.
 	if targetID != c.rec.Target.ID {
 		return c.statusLocked(), fmt.Errorf("%w: activation names %q, the operation records %q", ErrDrainStale, targetID, c.rec.Target.ID)
+	}
+	// And the pair on disk is re-read before anything commits: a build that
+	// changed after the request holds the operation at `target_changed` for an
+	// explicit retarget or withdrawal. Nothing is ever launched from a path that
+	// is no longer the bytes this operation validated, and the hold is recorded
+	// here whether or not the owners are ready — the change is a fact about the
+	// target, not about the work.
+	if st, err := c.holdChangedTargetLocked(); err != nil {
+		return st, err
 	}
 	// Safety is never inferred from silence. Until the caller has declared the
 	// owner set complete, "no owner has failed to seal" is equally the state of a

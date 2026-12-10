@@ -3,6 +3,8 @@ package bridge
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -1156,6 +1158,344 @@ func TestDrainCoordinator(t *testing.T) {
 		}
 		if got := j.writes(); got != 0 {
 			t.Fatalf("journal writes = %d, want 0", got)
+		}
+	})
+}
+
+// newChangedTargetCoordinator builds a coordinator whose target verification
+// passes until replace is called, so a test can hold an operation without
+// staging anything: the coordinator's only question about a target is whether it
+// still verifies, and this fixture is that answer.
+func newChangedTargetCoordinator(t *testing.T) (c *drainCoordinator, j *drainTestJournal, target drainstate.Pair, replace func()) {
+	t.Helper()
+	j = newDrainTestJournal(drainTestInstance)
+	var mu sync.Mutex
+	changed := false
+	c, err := newDrainCoordinator(drainCoordinatorConfig{
+		Journal:    j,
+		InstanceID: drainTestInstance,
+		BootID:     "boot-1",
+		Now:        func() time.Time { return time.Unix(1700000000, 0).UTC() },
+		NewID:      drainTestIDs(),
+		VerifyTarget: func(drainstate.Pair) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if changed {
+				return fmt.Errorf("%w: the build was replaced", drainstate.ErrTargetChanged)
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("newDrainCoordinator: %v", err)
+	}
+	return c, j, drainTestPair("pair-1"), func() {
+		mu.Lock()
+		changed = true
+		mu.Unlock()
+	}
+}
+
+// heldOperation starts one operation, seals the owner set around a sealed owner,
+// and holds it at target_changed the way a build that changed under a waiting
+// drain does. It returns the owner generation its one owner was registered at, so
+// a caller can answer for it.
+func heldOperation(t *testing.T) (c *drainCoordinator, j *drainTestJournal, target drainstate.Pair, held contract.DrainStatus, generation uint64) {
+	t.Helper()
+	c, j, target, replace := newChangedTargetCoordinator(t)
+	start, err := c.Start(drainTestInstance, target, drainRunningPair, 0)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	generation = registerSealed(t, c, start.OperationID, "owner-1", "boot-1/e1")
+	sealOwners(t, c, drainTestInstance)
+	replace()
+	held, err = c.ObserveTarget(drainTestInstance)
+	if !errors.Is(err, ErrDrainTargetChanged) {
+		t.Fatalf("observing a waiting operation over a changed target = %v, want ErrDrainTargetChanged", err)
+	}
+	return c, j, target, held, generation
+}
+
+// TestDrainHoldsAChangedTarget is the design's target-change rule on the
+// coordinator alone: a waiting operation whose build changed moves to
+// target_changed, holds there, keeps the pair it recorded, and waits for a
+// withdrawal or a fresh explicit request instead of retargeting
+// (docs/daemon/durable-restart-drain.md, "Durability and failed activation").
+func TestDrainHoldsAChangedTarget(t *testing.T) {
+	t.Run("a waiting operation is held, not retargeted", func(t *testing.T) {
+		c, j, target, held, _ := heldOperation(t)
+
+		if held.Phase != contract.DrainPhaseTargetChanged {
+			t.Fatalf("phase after a changed target = %q, want %q", held.Phase, contract.DrainPhaseTargetChanged)
+		}
+		if got := j.phase(); got != drainstate.PhaseTargetChanged {
+			t.Fatalf("journal phase = %q, want %q", got, drainstate.PhaseTargetChanged)
+		}
+		if held.Target == nil || held.Target.ID != target.ID {
+			t.Fatalf("the hold reports target %+v, want the recorded pair %s: it must not retarget",
+				held.Target, target.ID)
+		}
+		if got := j.record().Target; got != target {
+			t.Fatalf("the held record's target = %+v, want the recorded pair %+v", got, target)
+		}
+		// Admission stays closed for the hold: it is not a settled operation.
+		if !unsettledDrainPhase(held.Phase) {
+			t.Fatalf("admission reopens at phase %q, want a phase that still holds it closed", held.Phase)
+		}
+		// The record says why it holds and what an operator does next, so the
+		// reason survives a process that never got to report it.
+		rec := j.record()
+		if !strings.Contains(rec.Error, drainTargetChangedReason) {
+			t.Fatalf("the held record reads %q, want it to name the change (%q)", rec.Error, drainTargetChangedReason)
+		}
+		if !strings.Contains(rec.Error, drainTargetChangedAction) {
+			t.Fatalf("the held record reads %q, want it to name the next step (%q)", rec.Error, drainTargetChangedAction)
+		}
+
+		// It holds: further observation commits nothing and changes nothing, and
+		// activation is refused rather than taken for the pair on disk.
+		writes := j.writes()
+		again, err := c.ObserveTarget(drainTestInstance)
+		if err != nil {
+			t.Fatalf("observing a held operation: %v", err)
+		}
+		if again.Phase != contract.DrainPhaseTargetChanged || again.Revision != held.Revision {
+			t.Fatalf("a second observation reported %q at revision %d, want the held %q at %d",
+				again.Phase, again.Revision, contract.DrainPhaseTargetChanged, held.Revision)
+		}
+		if got := j.writes(); got != writes {
+			t.Fatalf("journal writes = %d after observing a held operation, want %d", got, writes)
+		}
+		if _, err := c.TryActivate(drainTestInstance, held.OperationID, target.ID); !errors.Is(err, ErrDrainGone) {
+			t.Fatalf("activation of a held operation = %v, want ErrDrainGone", err)
+		}
+	})
+
+	t.Run("a fresh explicit request replaces the hold", func(t *testing.T) {
+		c, j, target, held, _ := heldOperation(t)
+
+		fresh, err := c.Start(drainTestInstance, target, drainRunningPair, held.Revision)
+		if err != nil {
+			t.Fatalf("a fresh request after a hold was refused: %v", err)
+		}
+		if fresh.OperationID == held.OperationID {
+			t.Fatalf("the fresh request reused the held operation's identity %q", held.OperationID)
+		}
+		if fresh.Phase != contract.DrainPhaseInstalling {
+			t.Fatalf("the fresh operation's phase = %q, want %q", fresh.Phase, contract.DrainPhaseInstalling)
+		}
+		rec := j.record()
+		if rec.PredecessorID != held.OperationID {
+			t.Fatalf("the fresh request records predecessor %q, want the held %q", rec.PredecessorID, held.OperationID)
+		}
+		// The same pair, asked for again: a new operation, never a retarget.
+		if rec.Target != target {
+			t.Fatalf("the fresh request records target %+v, want the requested %+v", rec.Target, target)
+		}
+	})
+
+	t.Run("withdrawal settles the hold", func(t *testing.T) {
+		c, j, target, held, generation := heldOperation(t)
+
+		// The withdrawal is committed before anything is asked of an owner, and
+		// it thaws this one: the hold settles like any other operation, once the
+		// last owner answers for its gate.
+		withdrawing, err := c.Withdraw(drainTestInstance, held.OperationID)
+		if err != nil {
+			t.Fatalf("withdrawing a held operation: %v", err)
+		}
+		if withdrawing.Phase != contract.DrainPhaseWithdrawing {
+			t.Fatalf("phase after committing the withdrawal = %q, want %q", withdrawing.Phase, contract.DrainPhaseWithdrawing)
+		}
+		withdrawn, err := c.AcknowledgeOwner(drainTestInstance, drainOwnerAck{
+			DrainID:    held.OperationID,
+			Owner:      "owner-1",
+			Generation: generation,
+			Process:    "boot-1/e1",
+			Gate:       drainGateThawed,
+		})
+		if err != nil {
+			t.Fatalf("AcknowledgeOwner after the withdrawal: %v", err)
+		}
+		if withdrawn.Phase != contract.DrainPhaseWithdrawn {
+			t.Fatalf("phase after the thaw = %q, want %q", withdrawn.Phase, contract.DrainPhaseWithdrawn)
+		}
+		if got := j.record().SuppressedTarget; got != target.ID {
+			t.Fatalf("SuppressedTarget = %q, want the held target %q", got, target.ID)
+		}
+		if unsettledDrainPhase(withdrawn.Phase) {
+			t.Fatalf("admission is still closed at %q after the hold was withdrawn", withdrawn.Phase)
+		}
+	})
+
+	t.Run("a committed activation is left alone", func(t *testing.T) {
+		c, j, target, replace := newChangedTargetCoordinator(t)
+		start, err := c.Start(drainTestInstance, target, drainRunningPair, 0)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		registerSealed(t, c, start.OperationID, "owner-1", "boot-1/e1")
+		sealOwners(t, c, drainTestInstance)
+		if _, err := c.TryActivate(drainTestInstance, start.OperationID, target.ID); err != nil {
+			t.Fatalf("activation of a verified target: %v", err)
+		}
+		// Once activation has committed, a build that changes no longer holds
+		// anything: the decision is taken, and a hold here would rewrite it.
+		replace()
+		writes := j.writes()
+		st, err := c.ObserveTarget(drainTestInstance)
+		if err != nil {
+			t.Fatalf("observing a committed activation: %v", err)
+		}
+		if st.Phase != contract.DrainPhaseActivating {
+			t.Fatalf("phase after observing a committed activation = %q, want %q", st.Phase, contract.DrainPhaseActivating)
+		}
+		if got := j.writes(); got != writes {
+			t.Fatalf("journal writes = %d after observing a committed activation, want %d", got, writes)
+		}
+	})
+}
+
+// stageTestPair publishes one verified pair of executable scripts into stateDir
+// and returns it with the build directory it was staged from. The scripts answer
+// --version, which is all a staging probe asks of them.
+func stageTestPair(t *testing.T, stateDir, flavour string) (drainstate.Target, string) {
+	t.Helper()
+	build := filepath.Join(t.TempDir(), "build-"+flavour)
+	if err := os.MkdirAll(build, 0o700); err != nil {
+		t.Fatalf("create the %s build directory: %v", flavour, err)
+	}
+	for _, name := range []string{drainstate.ArtifactMarshal, drainstate.ArtifactWebbridge} {
+		path := filepath.Join(build, name)
+		body := "#!/bin/sh\n# " + flavour + "\necho \"" + name + " 9.9.9\"\n"
+		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	target, err := drainstate.StagePair(stateDir, build)
+	if err != nil {
+		t.Fatalf("stage the %s pair: %v", flavour, err)
+	}
+	return target, build
+}
+
+// TestDrainVerifiesTheStagedPair pins the check the design asks for before an
+// activation commits, against real staged artifacts: the pair a record names has
+// to be the pair this instance can launch, and every way it can stop being that
+// pair is a refusal, never a silent retarget.
+func TestDrainVerifiesTheStagedPair(t *testing.T) {
+	t.Run("a staged pair that has not changed verifies", func(t *testing.T) {
+		stateDir := t.TempDir()
+		target, _ := stageTestPair(t, stateDir, "one")
+		if err := verifyStagedTarget(stateDir, target.Pair); err != nil {
+			t.Fatalf("the pair that is staged and unchanged does not verify: %v", err)
+		}
+	})
+
+	t.Run("a rewritten private copy is a changed target", func(t *testing.T) {
+		stateDir := t.TempDir()
+		target, _ := stageTestPair(t, stateDir, "one")
+		// The private copy is what an activation launches, so its bytes are the
+		// pair's identity: it is checked against the digests the record carries.
+		path := filepath.Join(target.Dir, drainstate.ArtifactWebbridge)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\necho \"webbridge 9.9.9\"\n"), 0o755); err != nil {
+			t.Fatalf("replace the staged copy: %v", err)
+		}
+		err := verifyStagedTarget(stateDir, target.Pair)
+		if !errors.Is(err, drainstate.ErrTargetChanged) {
+			t.Fatalf("verifying a rewritten private copy = %v, want drainstate.ErrTargetChanged", err)
+		}
+	})
+
+	t.Run("a second staged pair is a changed target", func(t *testing.T) {
+		stateDir := t.TempDir()
+		first, _ := stageTestPair(t, stateDir, "one")
+		second, _ := stageTestPair(t, stateDir, "two")
+		if second.ID == first.ID {
+			t.Fatalf("two differently built pairs share the identity %s", second.ID)
+		}
+		err := verifyStagedTarget(stateDir, first.Pair)
+		if !errors.Is(err, drainstate.ErrTargetChanged) {
+			t.Fatalf("verifying the pair the catalog no longer selects = %v, want drainstate.ErrTargetChanged", err)
+		}
+		if !strings.Contains(err.Error(), second.ID) {
+			t.Fatalf("the refusal reads %q, want it to name the selection %s", err, second.ID)
+		}
+	})
+
+	t.Run("a replaced build directory is a changed target", func(t *testing.T) {
+		stateDir := t.TempDir()
+		target, build := stageTestPair(t, stateDir, "one")
+		// A second build appears where the pair was staged from: the bytes there
+		// are not the ones the operation validated.
+		path := filepath.Join(build, drainstate.ArtifactWebbridge)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\necho \"webbridge 9.9.9\"\n"), 0o755); err != nil {
+			t.Fatalf("replace the build directory's copy: %v", err)
+		}
+		if err := verifyStagedTarget(stateDir, target.Pair); !errors.Is(err, drainstate.ErrTargetChanged) {
+			t.Fatalf("verifying a replaced build directory = %v, want drainstate.ErrTargetChanged", err)
+		}
+	})
+
+	t.Run("a vanished build directory is a changed target", func(t *testing.T) {
+		stateDir := t.TempDir()
+		target, build := stageTestPair(t, stateDir, "one")
+		if err := os.RemoveAll(build); err != nil {
+			t.Fatalf("remove the build directory: %v", err)
+		}
+		if err := verifyStagedTarget(stateDir, target.Pair); !errors.Is(err, drainstate.ErrTargetChanged) {
+			t.Fatalf("verifying a gone build directory = %v, want drainstate.ErrTargetChanged", err)
+		}
+	})
+
+	t.Run("the barrier holds instead of activating a changed build", func(t *testing.T) {
+		stateDir := t.TempDir()
+		target, build := stageTestPair(t, stateDir, "one")
+		j := newDrainTestJournal(drainTestInstance)
+		c, err := newDrainCoordinator(drainCoordinatorConfig{
+			Journal:      j,
+			InstanceID:   drainTestInstance,
+			BootID:       "boot-1",
+			Now:          func() time.Time { return time.Unix(1700000000, 0).UTC() },
+			NewID:        drainTestIDs(),
+			VerifyTarget: func(pair drainstate.Pair) error { return verifyStagedTarget(stateDir, pair) },
+		})
+		if err != nil {
+			t.Fatalf("newDrainCoordinator: %v", err)
+		}
+		start, err := c.Start(drainTestInstance, target.Pair, drainstate.Pair{}, 0)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		registerSealed(t, c, start.OperationID, "owner-1", "boot-1/e1")
+		sealOwners(t, c, drainTestInstance)
+
+		// The build is replaced under the operation, and the barrier is asked.
+		path := filepath.Join(build, drainstate.ArtifactMarshal)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\necho \"marshal 9.9.9\"\n"), 0o755); err != nil {
+			t.Fatalf("replace the build directory's marshal: %v", err)
+		}
+		held, err := c.TryActivate(drainTestInstance, start.OperationID, target.ID)
+		if !errors.Is(err, ErrDrainTargetChanged) {
+			t.Fatalf("activating over a changed build = %v, want ErrDrainTargetChanged", err)
+		}
+		// The sentinel wraps the stale-observation refusal, so a caller that knows
+		// only "this observation is behind the instance" still refuses.
+		if !errors.Is(err, ErrDrainStale) {
+			t.Fatalf("the changed-target refusal does not wrap ErrDrainStale: %v", err)
+		}
+		if !errors.Is(err, drainstate.ErrTargetChanged) {
+			t.Fatalf("the changed-target refusal does not name drainstate.ErrTargetChanged: %v", err)
+		}
+		if held.Phase != contract.DrainPhaseTargetChanged {
+			t.Fatalf("phase after the refused activation = %q, want %q", held.Phase, contract.DrainPhaseTargetChanged)
+		}
+		if got := j.record().Phase; got != drainstate.PhaseTargetChanged {
+			t.Fatalf("journal phase = %q, want %q: the hold is the recorded state", got, drainstate.PhaseTargetChanged)
+		}
+		if got := j.record().Target; got != target.Pair {
+			t.Fatalf("the held record's target = %+v, want the pair the operator asked for %+v", got, target.Pair)
 		}
 	})
 }

@@ -3108,7 +3108,8 @@ contract.FactoryItem _stoppedItem({
     {
       'sequence': 4,
       'at': '2026-11-17T04:05:00Z',
-      'kind': 'decision_raised',
+      // factoryDecision records the decision's own kind as the event's.
+      'kind': kind,
       'message': reason,
       'effectId': '',
     },
@@ -3119,14 +3120,15 @@ contract.FactoryItem _stoppedItem({
 });
 
 /// A stop whose reviews stopped falling: the findings a repair has to answer
-/// went 2 → 1 → 1, so another round buys the same repair again (design C3).
+/// went 2 → 1 → 1 → 1, so the last three reviews do not fall and another round
+/// buys the same repair again (design C3).
 ///
 /// Its checks passed on the latest head and no finding blocks it, so the bridge
 /// would take an acceptance: the card draws it as the one primary answer.
 contract.FactoryItem _notConvergingItem() => _stoppedItem(
   kind: 'not_converging',
   reason:
-      'should-fix and blocking per review: 2, 1, 1; still open: The '
+      'should-fix and blocking per review: 2, 1, 1, 1; still open: The '
       'acceptance keeps the reason only while the screen lives',
   rounds: [
     _stopRound(1, [
@@ -3169,6 +3171,16 @@ contract.FactoryItem _notConvergingItem() => _stoppedItem(
         'The findings list repeats the severity the trend counts',
         'app/lib/src/ui/factory/convergence_card.dart',
         146,
+      ),
+    ]),
+    // The fourth review answers the third's should-fix and finds the same
+    // count again: 1, 1, 1 in the window is what the stop is for.
+    _stopRound(4, [
+      _stopFinding(
+        'should-fix',
+        'The acceptance keeps the reason only while the screen lives',
+        'app/lib/src/ui/factory/item_asks.dart',
+        130,
       ),
     ]),
   ],

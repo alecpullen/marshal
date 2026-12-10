@@ -385,8 +385,8 @@ class _ItemAsksState extends State<ItemAsks> {
   /// reason (design C5).
   ///
   /// A refusal is the bridge's own answer — its rules refused the acceptance —
-  /// so it is shown in its own words above the findings, and the reason the
-  /// person typed is offered again when they try once more.
+  /// so it is shown in its own words beneath the card that carries the findings,
+  /// and the reason the person typed is offered again when they try once more.
   Future<void> _accept(BuildContext context, model.Ask ask) async {
     final convergence = _convergenceOf(ask);
     final accept = widget.onAccept;

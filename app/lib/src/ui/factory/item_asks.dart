@@ -1,8 +1,12 @@
+import 'dart:async';
+
+import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/inbox_model.dart' as model;
 import '../../model/merge_target.dart';
 import '../../model/work_item_model.dart';
 import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
+import 'convergence_card.dart';
 import 'recovery_form.dart';
 
 /// What the item waits on a person for, as the cards its thread pins at the
@@ -37,6 +41,7 @@ class ItemAsks extends StatefulWidget {
     this.onProposeChange,
     this.onDropNeed,
     this.onStop,
+    this.onAccept,
   });
 
   final WorkItemView item;
@@ -91,6 +96,12 @@ class ItemAsks extends StatefulWidget {
   /// Stops the work, after the confirmation the screen shows.
   final Future<void> Function()? onStop;
 
+  /// Accepts the findings the item stopped on, with the reason the person
+  /// gives: the answer design C5 gives a stop on known findings. It names the
+  /// decision the item is blocked on itself, since that is the item's own
+  /// record and not the sheet's.
+  final Future<void> Function(String reason)? onAccept;
+
   @override
   State<ItemAsks> createState() => _ItemAsksState();
 }
@@ -111,6 +122,16 @@ class _ItemAsksState extends State<ItemAsks> {
 
   /// The ask whose attestation is waiting for the person to confirm it.
   String? _attesting;
+
+  /// The bridge's refusal of the last acceptance, in its own words (design
+  /// C5). An acceptance is refused on the bridge's own rules — a blocking
+  /// finding, checks that did not pass, a round nobody reviewed — so the card
+  /// says what it said rather than claiming the item moved.
+  String? _acceptError;
+
+  /// The reason the person typed for an acceptance, kept after a refusal so
+  /// deciding again costs no retyping.
+  String _acceptReason = '';
 
   @override
   void initState() {
@@ -136,7 +157,9 @@ class _ItemAsksState extends State<ItemAsks> {
       if (_ownsDraft) _draft.dispose();
       _adopt(widget.draft);
     }
-    // A new version has answered whatever was in flight.
+    // A new version has answered whatever was in flight, and with it any
+    // refusal the card was explaining.
+    if (old.item.version != widget.item.version) _acceptError = null;
     _draft.settle(widget.item.version);
   }
 
@@ -186,19 +209,40 @@ class _ItemAsksState extends State<ItemAsks> {
     final enabled = !pending;
     final waiting = relativeAgeWords(widget.now, ask.since);
     final body = ask.body.trim();
+    final convergence = _convergenceOf(ask);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         AskCard(
           kind: _kind(ask.kind),
           placement: AskPlacement.thread,
-          title: ask.title,
+          // A stop on known findings is titled with the reason the bridge
+          // stopped the work, and the findings below it are read against that.
+          title: convergence == null
+              ? ask.title
+              : convergenceHeadline(widget.item.decisionKind),
           body: body.isEmpty ? null : body,
+          // The findings sit between the reason and the answers: a person
+          // deciding readiness sees what they are accepting before they accept
+          // (design C5).
+          detail: convergence == null
+              ? null
+              : ConvergenceFindings(view: convergence),
           waiting: waiting,
           actions: [
-            for (final action in ask.actions) _action(ask, action, enabled),
+            for (final action in _actions(ask))
+              _action(context, ask, action, enabled),
           ],
         ),
+        if (convergence != null && _acceptError != null) ...[
+          const SizedBox(height: Space.s8),
+          // The bridge's refusal, in its own words, with the one thing that
+          // clears a refusal: deciding again (design C5, §7).
+          StateMessage.error(
+            message: _acceptError!,
+            retry: StateAction('Try again', onTap: () => _accept(context, ask)),
+          ),
+        ],
         if (ask.kind == model.AskKind.decision) ...[
           const SizedBox(height: Space.s8),
           // At most one decision ask is built from asksOf (it is gated on the
@@ -263,11 +307,17 @@ class _ItemAsksState extends State<ItemAsks> {
   /// disabled with its reason when the item cannot take it.
   ///
   /// A completion's merge needs the reviewed identity the item holds, a
-  /// decision's answer needs words, and a retry needs a round and a note.
-  /// With none of them, the action is drawn disabled and says why rather than
-  /// offering a control that would do nothing or a command the bridge would
-  /// refuse (web/bridge/factory_completion_batch.go).
-  AskAction _action(model.Ask ask, model.AskAction action, bool enabled) {
+  /// decision's answer needs words, a retry needs a round and a note, and an
+  /// acceptance needs the bridge's own rules to allow it. With none of them,
+  /// the action is drawn disabled and says why rather than offering a control
+  /// that would do nothing or a command the bridge would refuse
+  /// (web/bridge/factory_completion_batch.go).
+  AskAction _action(
+    BuildContext context,
+    model.Ask ask,
+    model.AskAction action,
+    bool enabled,
+  ) {
     final blocked =
         ask.kind == model.AskKind.completion &&
         action.label == _mergeLabel &&
@@ -283,20 +333,85 @@ class _ItemAsksState extends State<ItemAsks> {
     final problem = _retries(ask) && action.label == retryLabel
         ? retryProblem(_choice)
         : null;
+    // What the bridge would say if this acceptance were sent, when it would
+    // refuse: the card says it before the person decides, never after (§7).
+    final unaccepted = action.label == acceptLabel
+        ? _convergenceOf(ask)?.acceptBlocker
+        : null;
+    final blocked0 = blocked || unaccepted != null;
     return AskAction(
       action.label,
       primary: action.primary,
-      onTap: enabled && !blocked && !noNeed && !unanswered && problem == null
-          ? () => _act(ask, action)
+      onTap: enabled && !blocked0 && !noNeed && !unanswered && problem == null
+          ? () => _act(context, ask, action)
           : null,
       note: blocked
           ? noMergeTargetNote
-          : noNeed
-          ? 'This decision names no need to drop'
-          : unanswered
-          ? _emptyAnswerNote
-          : problem,
+          : unaccepted ??
+                (noNeed
+                    ? 'This decision names no need to drop'
+                    : unanswered
+                    ? _emptyAnswerNote
+                    : problem),
     );
+  }
+
+  /// What a stop on known findings offers (design C5): accept and mark ready,
+  /// the existing retry as more rounds, and stop — and nothing else.
+  ///
+  /// Every other ask keeps the actions the model built for it.
+  List<model.AskAction> _actions(model.Ask ask) {
+    final convergence = _convergenceOf(ask);
+    if (convergence == null) return ask.actions;
+    return [
+      // A host that cannot accept draws no acceptance: a control that would
+      // do nothing is worse than one fewer answer (§7).
+      if (widget.onAccept != null)
+        model.AskAction(acceptLabel, primary: convergence.canAccept),
+      // The retry is the second answer here, so it is never the card's one
+      // primary: accept is, or nothing is while the bridge would refuse it.
+      for (final action in ask.actions)
+        model.AskAction(action.label, kind: action.kind),
+      const model.AskAction(stopLabel),
+    ];
+  }
+
+  /// The convergence view [ask] is the card of, or null when the ask is not a
+  /// stop on known findings (design C5).
+  ConvergenceView? _convergenceOf(model.Ask ask) =>
+      ask.kind == model.AskKind.recovery ? widget.item.convergence : null;
+
+  /// Asks the person why the findings may ship, and accepts them with that
+  /// reason (design C5).
+  ///
+  /// A refusal is the bridge's own answer — its rules refused the acceptance —
+  /// so it is shown in its own words beneath the card that carries the findings,
+  /// and the reason the person typed is offered again when they try once more.
+  Future<void> _accept(BuildContext context, model.Ask ask) async {
+    final convergence = _convergenceOf(ask);
+    final accept = widget.onAccept;
+    if (convergence == null || accept == null) return;
+    if (_draft.isPending(ask.id)) return;
+    final reason = await Sheet.show<String>(
+      context,
+      Sheet(
+        title: acceptSheetTitle,
+        child: AcceptSheet(
+          findings: convergence.findings.length,
+          reason: _acceptReason,
+        ),
+      ),
+    );
+    if (reason == null || !mounted) return;
+    _acceptReason = reason;
+    await _run(ask.id, () async {
+      setState(() => _acceptError = null);
+      try {
+        await accept(reason);
+      } catch (error) {
+        if (mounted) setState(() => _acceptError = describeFailure(error));
+      }
+    });
   }
 
   /// The label the completion ask gives its merge.
@@ -307,7 +422,7 @@ class _ItemAsksState extends State<ItemAsks> {
   static const _emptyAnswerNote = 'Type your answer first';
 
   /// What one action does. A retry sends the fields its form holds.
-  void _act(model.Ask ask, model.AskAction action) {
+  void _act(BuildContext context, model.Ask ask, model.AskAction action) {
     switch (ask.kind) {
       case model.AskKind.approvalDraft:
         if (action.label.toLowerCase().startsWith('approve')) {
@@ -341,8 +456,12 @@ class _ItemAsksState extends State<ItemAsks> {
       case model.AskKind.recovery:
         // A failure is retried, an unknown outcome reconciled, a need that
         // cannot be met dropped or the item stopped, and an attestation
-        // confirmed before it is sent (factory decisions 3 and 7).
+        // confirmed before it is sent (factory decisions 3 and 7). A stop on
+        // known findings accepts them, which asks for a reason first (design
+        // C5).
         switch (action.label) {
+          case acceptLabel:
+            unawaited(_accept(context, ask));
           case retryLabel:
             _run(ask.id, () async {
               await widget.onRetryWork?.call(_choice);

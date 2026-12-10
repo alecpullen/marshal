@@ -56,6 +56,7 @@ class WorkItemScreen extends StatefulWidget {
     this.onSetEdges,
     this.onAddToBacklog,
     this.pullActionsFor,
+    this.onAccept,
   });
 
   final WorkItemView item;
@@ -145,6 +146,11 @@ class WorkItemScreen extends StatefulWidget {
 
   /// What each pull request card's buttons do.
   final PrActions Function(BuildContext context, PullView pull)? pullActionsFor;
+
+  /// Accepts the findings the item stopped on, with the person's reason
+  /// (design C5). The decision it answers is the item's own, so the screen
+  /// names it from the view and not from the sheet.
+  final Future<void> Function(String reason)? onAccept;
 
   @override
   State<WorkItemScreen> createState() => _WorkItemScreenState();
@@ -255,6 +261,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             onReopen: widget.onReopen,
             onProposeChange: widget.onProposeChange,
             onDropNeed: widget.onDropNeed,
+            onAccept: widget.onAccept,
             // Stopping from an ask takes the same confirmation the header's
             // menu does: it is destructive either way (§9).
             onStop: widget.onStop == null ? null : () => _confirmStop(context),

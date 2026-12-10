@@ -154,6 +154,8 @@ import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/factory/approve_together_sheet.dart';
+import 'package:marshal_app/src/ui/factory/convergence_card.dart'
+    show acceptLabel;
 import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
 import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
@@ -1891,6 +1893,34 @@ final screens = <ScreenCase>[
           state: () => _workItemScreen(state: state, decisionKind: kind),
       },
     ),
+  // A stop on known findings (design C5), the three states a person meets it
+  // in: rounds that are not converging, the round allowance used up on a
+  // finding no acceptance may pass, and a card whose acceptance the bridge
+  // refused in its own words.
+  ScreenCase(
+    name: 'work item · not converging',
+    ready: () => _stoppedScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · exhausted with a blocking finding',
+    ready: () => _stoppedScreen(item: _exhaustedOnABlocker()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(state: kind, item: _exhaustedOnABlocker()),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · accept refused',
+    ready: () => _refusedAcceptance(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(state: kind),
+    },
+  ),
   // The plan a planning thread hands to the factory (external agents plan 5,
   // task 7): its form, the files it may carry, a newer answer, the paths a
   // capture refused, and a review refused because the branch moved.
@@ -2913,6 +2943,406 @@ Widget _workItemScreen({StateKind? state, String decisionKind = 'question'}) =>
       // them (factory decision 7).
       profiles: const ['single', 'deep'],
     );
+
+/// One finding a review recorded (design C5): the severity the bridge kept, the
+/// file and line it names, and the reviewer's title.
+Map<String, Object?> _stopFinding(
+  String severity,
+  String title,
+  String path,
+  int line,
+) => {'severity': severity, 'title': title, 'path': path, 'line': line};
+
+/// One reviewed round of a stopped item: a complete review of the head it
+/// pushed, checks that passed on that head, and the findings it left open.
+Map<String, Object?> _stopRound(int number, List<Object?> findings) {
+  final head = 'head-$number';
+  final at = '2026-11-17T04:0$number:00Z';
+  return {
+    'number': number,
+    'approvalRevision': 1,
+    'implementEffectId': 'effect-implementer',
+    'baseSha': 'base-1',
+    'headSha': head,
+    'treeSha': 'tree-$number',
+    'ci': {
+      'headSha': head,
+      'checks': <Object?>[
+        {
+          'key': {'kind': 'check_run', 'name': 'test', 'appId': 7},
+          'id': 'check-test-$number',
+          'sha': head,
+          'status': 'completed',
+          'conclusion': 'success',
+          'url': '',
+          'logTail': '',
+          'observedAt': at,
+        },
+      ],
+      'complete': true,
+      'observedAt': at,
+    },
+    'implementation': null,
+    'review': {
+      'operationId': 'effect-reviewer',
+      'outcome': 'complete',
+      'summary': 'Round $number reviewed.',
+      'question': '',
+      'reason': '',
+      'baseSha': 'base-1',
+      'headSha': head,
+      'inputsAccessible': true,
+      'findings': findings,
+    },
+    'startedAt': '2026-11-17T03:5$number:00Z',
+    'finishedAt': at,
+  };
+}
+
+/// A work item stopped on known findings (design C5): one approval, the rounds
+/// it was implemented and reviewed in, and the decision that stopped it.
+contract.FactoryItem _stoppedItem({
+  required String kind,
+  required String reason,
+  required List<Object?> rounds,
+  int maxRounds = 3,
+}) => contract.FactoryItem.fromJson({
+  'id': 'item-12',
+  'title': 'Accept the findings the rounds left open',
+  'state': 'needs_input',
+  'stage': 'review',
+  'repoId': 'repo-1',
+  'projectRoot': '/home/u/alpha',
+  'hostId': 'local',
+  'branch': 'factory/item-12',
+  'baseSha': 'base-1',
+  'version': 9,
+  'draft': {
+    'requestId': 'req-12',
+    'title': 'Accept the findings the rounds left open',
+    'plan':
+        '## Task 1\nShow the trend and the open findings.\n'
+        '## Task 2\nAccept them and mark the item ready.\n',
+    'spec': 'A stopped item can be read and accepted from its own thread.',
+    'config': {
+      'repoId': 'repo-1',
+      'projectRoot': '/home/u/alpha',
+      'hostId': 'local',
+      'targetBranch': 'main',
+      'workspace': '',
+      'native': true,
+      'implementerRouting': null,
+      'reviewerRouting': null,
+      'reviewerInstructions': '',
+      'implementerAuto': true,
+      'expectedChecks': <Object?>[],
+      'noRequiredCiAcknowledged': true,
+      'maxRounds': maxRounds,
+      'ciPollSeconds': 30,
+      'ciWaitSeconds': 900,
+    },
+  },
+  'approvals': <Object?>[
+    {
+      'revision': 1,
+      'plan':
+          '## Task 1\nShow the trend and the open findings.\n'
+          '## Task 2\nAccept them and mark the item ready.\n',
+      'spec': 'A stopped item can be read and accepted from its own thread.',
+      'planHash': 'hash-1',
+      'config': {
+        'repoId': 'repo-1',
+        'projectRoot': '/home/u/alpha',
+        'hostId': 'local',
+        'targetBranch': 'main',
+        'workspace': '',
+        'native': true,
+        'implementerRouting': null,
+        'reviewerRouting': null,
+        'reviewerInstructions': '',
+        'implementerAuto': true,
+        'expectedChecks': <Object?>[],
+        'noRequiredCiAcknowledged': true,
+        'maxRounds': maxRounds,
+        'ciPollSeconds': 30,
+        'ciWaitSeconds': 900,
+      },
+      'implementerSubagents': {'enabled': false, 'concurrency': 0},
+      'reviewerSubagents': {'enabled': false, 'concurrency': 0},
+      'approvedAt': '2026-11-17T03:45:00Z',
+    },
+  ],
+  'grants': <Object?>[],
+  'rounds': rounds,
+  'workers': <Object?>[
+    {
+      'agentId': 'agent-imp',
+      'sessionId': 'sess-imp',
+      'role': 'implementer',
+      'spawnEffectId': 'effect-implementer',
+      'parked': true,
+      'subagents': {'enabled': false, 'concurrency': 0},
+    },
+    {
+      'agentId': 'agent-rev',
+      'sessionId': 'sess-rev',
+      'role': 'reviewer',
+      'spawnEffectId': 'effect-reviewer',
+      'parked': true,
+      'subagents': {'enabled': false, 'concurrency': 0},
+    },
+  ],
+  'prs': <Object?>[],
+  'effects': <Object?>[],
+  'decision': {
+    'id': 'decision-2',
+    'kind': kind,
+    'question': '',
+    'reason': reason,
+    'effectId': 'effect-reviewer',
+    'createdAt': '2026-11-17T04:05:00Z',
+  },
+  'history': <Object?>[
+    {
+      'sequence': 1,
+      'at': '2026-11-17T03:40:00Z',
+      'kind': 'created',
+      'message': 'the draft was created',
+      'effectId': '',
+    },
+    {
+      'sequence': 2,
+      'at': '2026-11-17T03:50:00Z',
+      'kind': 'implement_started',
+      'message': 'the implementer started',
+      'effectId': 'effect-implementer',
+    },
+    {
+      'sequence': 3,
+      'at': '2026-11-17T04:01:00Z',
+      'kind': 'review_completed',
+      'message': 'the reviewer finished the round',
+      'effectId': 'effect-reviewer',
+    },
+    {
+      'sequence': 4,
+      'at': '2026-11-17T04:05:00Z',
+      // factoryDecision records the decision's own kind as the event's.
+      'kind': kind,
+      'message': reason,
+      'effectId': '',
+    },
+  ],
+  'createdAt': '2026-11-17T03:40:00Z',
+  'approvedAt': '2026-11-17T03:45:00Z',
+  'updatedAt': '2026-11-17T04:05:00Z',
+});
+
+/// A stop whose reviews stopped falling: the findings a repair has to answer
+/// went 2 → 1 → 1 → 1, so the last three reviews do not fall and another round
+/// buys the same repair again (design C3).
+///
+/// Its checks passed on the latest head and no finding blocks it, so the bridge
+/// would take an acceptance: the card draws it as the one primary answer.
+contract.FactoryItem _notConvergingItem() => _stoppedItem(
+  kind: 'not_converging',
+  reason:
+      'should-fix and blocking per review: 2, 1, 1, 1; still open: The '
+      'acceptance keeps the reason only while the screen lives',
+  rounds: [
+    _stopRound(1, [
+      _stopFinding(
+        'should-fix',
+        'The trend counts a finding a repair answered',
+        'app/lib/src/ui/factory/convergence_card.dart',
+        41,
+      ),
+      _stopFinding(
+        'should-fix',
+        'The acceptance keeps the reason only while the screen lives',
+        'app/lib/src/ui/factory/item_asks.dart',
+        130,
+      ),
+    ]),
+    _stopRound(2, [
+      _stopFinding(
+        'should-fix',
+        'The acceptance keeps the reason only while the screen lives',
+        'app/lib/src/ui/factory/item_asks.dart',
+        130,
+      ),
+    ]),
+    _stopRound(3, [
+      _stopFinding(
+        'should-fix',
+        'The acceptance keeps the reason only while the screen lives',
+        'app/lib/src/ui/factory/item_asks.dart',
+        130,
+      ),
+      _stopFinding(
+        'nit',
+        'Name the round the trend starts at',
+        'app/lib/src/ui/factory/convergence_card.dart',
+        30,
+      ),
+      _stopFinding(
+        'nit',
+        'The findings list repeats the severity the trend counts',
+        'app/lib/src/ui/factory/convergence_card.dart',
+        146,
+      ),
+    ]),
+    // The fourth review answers the third's should-fix and finds the same
+    // count again: 1, 1, 1 in the window is what the stop is for.
+    _stopRound(4, [
+      _stopFinding(
+        'should-fix',
+        'The acceptance keeps the reason only while the screen lives',
+        'app/lib/src/ui/factory/item_asks.dart',
+        130,
+      ),
+    ]),
+  ],
+);
+
+/// A stop whose round allowance ran out with a blocking finding open: the
+/// bridge would refuse an acceptance, so the card draws it disabled with the
+/// reason in its tooltip (design C5). Its checks passed on the latest head, so
+/// the blocking finding is the one reason an acceptance cannot be sent.
+contract.FactoryItem _exhaustedOnABlocker() => _stoppedItem(
+  kind: 'exhausted',
+  reason: 'implementation round allowance exhausted',
+  maxRounds: 2,
+  rounds: [
+    _stopRound(1, [
+      _stopFinding(
+        'should-fix',
+        'A repair that changes nothing is counted as converging',
+        'app/lib/src/model/work_item_model.dart',
+        812,
+      ),
+      _stopFinding(
+        'should-fix',
+        'The retry keeps the rounds the item already spent',
+        'app/lib/src/ui/factory/recovery_form.dart',
+        149,
+      ),
+    ]),
+    _stopRound(2, [
+      _stopFinding(
+        'blocking',
+        'The retry starts a second implementer over the same branch',
+        'internal/factory/recovery.go',
+        88,
+      ),
+      _stopFinding(
+        'should-fix',
+        'The retry keeps the rounds the item already spent',
+        'app/lib/src/ui/factory/recovery_form.dart',
+        149,
+      ),
+    ]),
+  ],
+);
+
+/// A stopped item's thread, or one of its §7 states (design C5).
+///
+/// [onAccept] is the host's acceptance: a host that cannot accept draws none,
+/// so every case here offers one. The others are the host's own answers, so a
+/// person reading the shot sees the card a real item draws.
+Widget _stoppedScreen({
+  StateKind? state,
+  contract.FactoryItem? item,
+  Future<void> Function(String reason)? onAccept,
+}) => WorkItemScreen(
+  item: wmodel.WorkItemView.of('local', item ?? _notConvergingItem()),
+  state: state,
+  now: shellNow,
+  profiles: const ['single', 'deep'],
+  onAccept: onAccept ?? (_) async {},
+  onRetryWork: (_) async {},
+  onStop: () async {},
+);
+
+/// The same card after the bridge refused the acceptance it was given (design
+/// C5): its own words under the ask, and the reason the person typed still in
+/// hand for the next attempt.
+///
+/// The refusal is the card's own state — it is what the bridge's answer becomes
+/// — so this fixture reaches it as a person does: it presses the card's one
+/// acceptance, answers its sheet with the reason typed, and lets the host
+/// refuse. The card, the sheet and the words are the screen's own; only the
+/// taps are made here, because a shot is a widget rather than a test's gestures.
+class _RefusedAcceptance extends StatefulWidget {
+  const _RefusedAcceptance();
+
+  /// The reason the person typed into the acceptance's sheet.
+  static const String reason =
+      'Both findings are in code this change already touches, and the next '
+      'plan rewrites them.';
+
+  /// What the bridge answered: the conflict of an acceptance sent against a
+  /// decision someone else answered while the sheet was open
+  /// (web/bridge/factory_controller.go's factoryApplyAcceptance).
+  static const String refusal =
+      'factory conflict: the acceptance answers a decision this item is no '
+      'longer stopped on';
+
+  @override
+  State<_RefusedAcceptance> createState() => _RefusedAcceptanceState();
+}
+
+class _RefusedAcceptanceState extends State<_RefusedAcceptance> {
+  @override
+  void initState() {
+    super.initState();
+    // The tap is made once the card is laid out: the acceptance is the card's
+    // own control, found in the tree the screen built.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _refuse());
+  }
+
+  void _refuse() {
+    if (!mounted) return;
+    final accept = _control(acceptLabel, from: context);
+    if (accept == null) return;
+    // The acceptance, which opens its sheet and waits for the reason typed.
+    accept();
+    // The sheet's own accept answers it with the words (design C5), so the
+    // reason is the one a person typed and the card is the one it draws.
+    Navigator.of(context, rootNavigator: true).pop(_RefusedAcceptance.reason);
+  }
+
+  @override
+  Widget build(BuildContext context) => _stoppedScreen(
+    onAccept: (reason) async => throw BridgeFailure(
+      409,
+      jsonEncode({'error': _RefusedAcceptance.refusal, 'code': 'conflict'}),
+    ),
+  );
+}
+
+/// The first enabled control labelled [label] under [from], or null when the
+/// tree it built offers none.
+VoidCallback? _control(String label, {required BuildContext from}) {
+  VoidCallback? found;
+  void visit(Element element) {
+    if (found != null) return;
+    final widget = element.widget;
+    if (widget is Btn && widget.label == label && widget.onTap != null) {
+      found = widget.onTap;
+      return;
+    }
+    element.visitChildren(visit);
+  }
+
+  (from as Element).visitChildren(visit);
+  return found;
+}
+
+/// The stopped item's thread after the bridge refused an acceptance, with the
+/// bridge's words under the card and the typed reason kept for the next
+/// attempt.
+Widget _refusedAcceptance() => const _RefusedAcceptance();
 
 /// A plan run: two tasks, the first passed with a repair round, the second
 /// running, and a question waiting on a person.

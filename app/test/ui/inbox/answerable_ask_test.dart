@@ -50,6 +50,7 @@ Widget _card(
   model.Ask ask, {
   AskPlacement placement = AskPlacement.inbox,
   AnswerAsk? onAnswer,
+  VoidCallback? onOpenSource,
   VoidCallback? onOpenInbox,
 }) => EmberApp(
   brightness: Brightness.light,
@@ -58,6 +59,7 @@ Widget _card(
     placement: placement,
     now: _now,
     onAnswer: onAnswer,
+    onOpenSource: onOpenSource,
     onOpenInbox: onOpenInbox,
   ),
 );
@@ -217,6 +219,41 @@ void main() {
 
     // The same answer again, not the card's primary one.
     expect(posted, ['Deny', 'Deny']);
+  });
+
+  testWidgets('a stop names the decision and opens the item, accepting nothing '
+      'inline', (tester) async {
+    var opened = 0;
+    final posted = <String>[];
+    await tester.pumpWidget(
+      _card(
+        _ask(
+          kind: model.AskKind.recovery,
+          title: 'Review rounds are not converging',
+          actions: const [
+            model.AskAction(
+              'Open the work item',
+              primary: true,
+              kind: model.AskActionKind.open,
+            ),
+          ],
+        ),
+        onAnswer: (ask, action, {reply, answers}) => posted.add(action.label),
+        onOpenSource: () => opened++,
+      ),
+    );
+
+    // The list names the stop in the decision's own words.
+    expect(find.text('Review rounds are not converging'), findsOneWidget);
+    // It cannot accept findings it does not show, so it does not offer to.
+    expect(find.textContaining('Accept'), findsNothing);
+
+    await tester.tap(find.text('Open the work item'));
+    await tester.pump();
+
+    // The card is one tap away, and opening it posts nothing.
+    expect(opened, 1);
+    expect(posted, isEmpty);
   });
 
   testWidgets('the Overview sends a multi-question ask to Needs you', (

@@ -1048,6 +1048,11 @@ func (f *Fleet) Submit(ctx context.Context, req SpawnRequest) (SubmitResult, err
 	if err != nil {
 		return SubmitResult{}, err
 	}
+	// Spawning an agent is not the same as admitting its work: a startable
+	// submission is work the caller asked to begin now, so its first turn is
+	// delivered here, exactly as an approved pending submission's is. Without
+	// this a release from the drain's held intake leaves the new agent idle.
+	f.deliverInstruction(id, req.Prompt)
 	return SubmitResult{AgentID: id, Status: "running"}, nil
 }
 

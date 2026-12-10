@@ -107,6 +107,14 @@ Serves daemon/drain_install, daemon/drain_state and daemon/drain_thaw itself
 and relays every other frame to the scripted agent unchanged. A turn the agent
 has not finished — a session/prompt whose result is still owed — is the gate's
 member. Writes one JSON line per gate answer to E2E_GATE_LOG when it is set.
+
+The control methods are answered on this process's reading loop, while a
+forwarded prompt's result is still outstanding: a drain asks a child for its
+gate while that child is in the middle of a turn, which is the whole point of
+the gate, and internal/acp serves each request on its own goroutine. Nothing
+here serializes the two: the lock below is held only long enough to read or
+update the gate's state, never across relaying a frame or writing the log, so
+an install can never queue behind a parked turn.
 """
 
 from __future__ import annotations
@@ -188,8 +196,64 @@ def _thaw(drain_id: str) -> dict:
     return {"state": state, "thawed": thawed}
 
 
+# The independent roots internal/acp's fence refuses once a drain is installed
+# (drainRootMethods, internal/acp/drain.go). Reads, session/stack, permission and
+# gate answers, session/cancel and stops are deliberately absent: they act on
+# work that already exists, and a drain keeps them available.
+_FENCED = {
+    "session/prompt",
+    "session/new",
+    "session/command",
+    "session/swarm_start",
+    "session/sdd_start",
+    "session/agent_run",
+    "session/review",
+    "session/watch_start",
+}
+
+
+def _refusal(frame_id, drain_id: str) -> dict:
+    """The typed refusal the real child's fence answers a submission with.
+
+    internal/acp answers acpwire.DrainRefusalError: a JSON-RPC error whose data
+    is the whole acpwire.Error, whose own code is daemon_draining. That data is
+    what the bridge reads the code out of (web/bridge/child.go's
+    childError.refusal), and what it turns into the 503 with a Retry-After a
+    client keeps its draft for.
+    """
+    message = "the process is draining: new work is refused until the drain is withdrawn"
+    return {
+        "jsonrpc": "2.0",
+        "id": frame_id,
+        "error": {
+            "code": -32603,
+            "message": message,
+            "data": {
+                "code": "daemon_draining",
+                "message": message,
+                "data": {"drainId": drain_id, "retryable": True},
+            },
+        },
+    }
+
+
 def _pump(proc) -> None:
+    """Relay the agent's frames, and note which turns have finished.
+
+    A relay that dies has to leave a reason: without one the child silently
+    stops answering, and every later request hangs until a client times out
+    instead of failing with the exception that killed the relay.
+    """
+    try:
+        _relay(proc)
+    except Exception as exc:  # noqa: BLE001 - the log is the only witness left
+        _log({"method": "relay_failed", "error": type(exc).__name__ + ": " + str(exc)})
+        raise
+
+
+def _relay(proc) -> None:
     """Relay the agent's frames, and note which turns have finished."""
+    global _epoch
     for line in proc.stdout:
         line = line.strip()
         if not line:
@@ -201,10 +265,19 @@ def _pump(proc) -> None:
             sys.stdout.flush()
             continue
         if "method" not in frame and "id" in frame:
+            # The gate's new state is computed under the lock and the log line
+            # is written outside it: _gate_locked takes the lock itself, so
+            # calling _gate here while holding it deadlocked this loop and every
+            # later install behind it. The global is what makes this an update
+            # of the gate's epoch rather than a local the loop would fail on.
+            finished = False
             with _lock:
                 if _turns.pop(frame["id"], None) is not None:
                     _epoch += 1
-                    _log({"method": "turn_finished", "id": frame["id"], "state": _gate()})
+                    finished = True
+                    state = _gate_locked()
+            if finished:
+                _log({"method": "turn_finished", "id": frame["id"], "state": state})
         sys.stdout.write(line + "\\n")
         sys.stdout.flush()
 
@@ -239,6 +312,18 @@ def main() -> int:
             if "id" in frame:
                 _out({"jsonrpc": "2.0", "id": frame["id"], "result": result})
             continue
+        if method in _FENCED:
+            # The gate's answer for a submission once a drain is installed: the
+            # real child refuses every independent root before its first side
+            # effect, with the typed refusal above. A prompt already forwarded is
+            # a member of the drain; nothing new is admitted.
+            with _lock:
+                drain_id = _drain
+            if drain_id:
+                if "id" in frame:
+                    _out(_refusal(frame["id"], drain_id))
+                _log({"method": "refused", "drainId": drain_id, "of": method})
+                continue
         if method == "session/prompt" and "id" in frame:
             with _lock:
                 _turns[frame["id"]] = (frame.get("params") or {}).get("sessionId", "")
@@ -1030,6 +1115,10 @@ class RemoteOperatorFixture:
             "E2E_AGENT_PARKED": os.path.join(host.markers, "agent.parked"),
             "E2E_AGENT_PREVIEW_PORT": os.path.join(host.markers, "agent.preview-port"),
             "E2E_AGENT_PREVIEW_BODY": f"{host.name} preview marker",
+            # The gate child's own account: one line per install, thaw and
+            # finished turn, so a drain journey can be read back from what the
+            # child answered instead of guessed at from a timeout.
+            "E2E_GATE_LOG": os.path.join(host.markers, "gate.log"),
             # No developer credential, proxy, SSH agent or service reaches a
             # fixture process.
             "SSH_AUTH_SOCK": "",
@@ -1133,7 +1222,15 @@ class RemoteOperatorFixture:
             "--marshal-bin", host.marshal_bin,
             "--studio-dir", host.studio,
             "--egress", "off",
-            "--max-concurrent", "2",
+            # The journey opens one agent per step on the same project child —
+            # the turn that parks and settles, the turn the drain waits for, and
+            # the session whose send a drain must refuse — and a drain leaves the
+            # parked turn holding its slot for the whole run. A slot is a wait,
+            # not a refusal (internal slots.acquire), so a cap of two turns the
+            # third start into a request that waits behind a turn nothing will
+            # finish. Enough slots for the journey is the point; it proves
+            # nothing about how many a deployment should have.
+            "--max-concurrent", "8",
         ]
         if host.studio_drain_control:
             # The destination's own opt-in ([daemon] studio_drain_control). The
@@ -1380,6 +1477,13 @@ class RemoteOperatorFixture:
                 continue
             tail = "\n".join(_read(host.log).splitlines()[-lines:])
             out.append(f"--- {host.name} daemon log ---\n{tail}")
+            # The gate child's answers, including the reason a relay died: a
+            # drain journey that timed out is usually explained here.
+            gate = "\n".join(
+                _read(os.path.join(host.markers, "gate.log")).splitlines()[-lines:]
+            )
+            if gate.strip():
+                out.append(f"--- {host.name} gate log ---\n{gate}")
         if self.sshd_proc is not None:
             tail = "\n".join(_read(getattr(self, "sshd_log", "")).splitlines()[-lines:])
             out.append(f"--- sshd log ---\n{tail}")

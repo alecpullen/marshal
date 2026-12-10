@@ -4,6 +4,8 @@ import 'package:marshal_app/src/model/attention.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' show ThreadKind;
+import 'package:marshal_app/src/model/work_item_model.dart'
+    show notConvergingHeadline;
 
 import '../support/fake_bridge.dart';
 import 'support.dart';
@@ -1221,6 +1223,121 @@ void main() {
       (ask) => ask.kind == AskKind.approval,
     );
     expect(agentAsk.answeredInThread, isFalse);
+  });
+
+  test(
+    'a stop on known findings names the decision and opens the item',
+    () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          factoryItems: [
+            factoryItem(
+              id: 'item-stopped',
+              state: 'stopped',
+              decision: FactoryDecision(
+                id: 'd-1',
+                kind: 'not_converging',
+                question: '',
+                reason: 'the rounds stopped falling',
+                effectID: 'effect-1',
+                createdAt: now.toIso8601String(),
+              ),
+            ),
+          ],
+        ),
+      ], now: now);
+      final inbox = await inboxWithFactory(fixture);
+
+      final ask = inbox.asks.single;
+
+      // Where the stop appears, the decision is named in the words its thread
+      // uses, and the card that holds the findings is one action away (C5).
+      expect(ask.title, notConvergingHeadline);
+      expect(ask.thread?.headline, notConvergingHeadline);
+      expect(ask.actions, const [
+        AskAction(
+          'Open the work item',
+          primary: true,
+          kind: AskActionKind.open,
+        ),
+      ]);
+      // Nothing accepts the findings inline: accepting needs them in view, and
+      // the list has none of them.
+      expect(
+        ask.actions.where((action) => action.kind == AskActionKind.option),
+        isEmpty,
+      );
+      expect(ask.answeredInThread, isTrue);
+
+      // Opening it is the screen's: the list posts nothing.
+      final before = fixture.requests('local').length;
+      await inbox.answer(ask, ask.actions.single);
+      expect(fixture.requests('local'), hasLength(before));
+    },
+  );
+
+  test('every stop that raises known findings reads the same way', () async {
+    for (final kind in const ['exhausted', 'not_converging', 'no_progress']) {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          factoryItems: [
+            factoryItem(
+              id: 'item-stopped',
+              state: 'stopped',
+              decision: FactoryDecision(
+                id: 'd-1',
+                kind: kind,
+                question: '',
+                reason: 'the rounds stopped falling',
+                effectID: 'effect-1',
+                createdAt: now.toIso8601String(),
+              ),
+            ),
+          ],
+        ),
+      ], now: now);
+      final inbox = await inboxWithFactory(fixture);
+
+      final ask = inbox.asks.single;
+
+      expect(ask.title, ask.thread?.headline, reason: kind);
+      expect(ask.actions, hasLength(1), reason: kind);
+      expect(ask.actions.single.kind, AskActionKind.open, reason: kind);
+    }
+  });
+
+  test('a question decision still answers from the list', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        factoryItems: [
+          factoryItem(
+            id: 'item-question',
+            state: 'needs_input',
+            decision: FactoryDecision(
+              id: 'd-1',
+              kind: 'question',
+              question: 'Should the worker rebase?',
+              reason: 'The branch was cut from an old base.',
+              effectID: 'effect-1',
+              createdAt: now.toIso8601String(),
+            ),
+          ),
+        ],
+      ),
+    ], now: now);
+    final inbox = await inboxWithFactory(fixture);
+
+    final ask = inbox.asks.single;
+
+    // A question is not a stop: it keeps the worker's own words and the one
+    // answer it takes.
+    expect(ask.title, 'Should the worker rebase?');
+    expect(ask.actions, const [
+      AskAction('Answer', primary: true, kind: AskActionKind.reply),
+    ]);
   });
 
   test("a session's parked approval is an ask on its thread", () async {

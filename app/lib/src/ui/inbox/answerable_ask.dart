@@ -140,7 +140,19 @@ class _AnswerableAskState extends State<AnswerableAsk> {
                 : null,
           ),
         ],
-        AskPlacement.inbox => const [],
+        AskPlacement.inbox => [
+          // The one thing the list can do with an ask it does not answer:
+          // open where it is answered. A stop on known findings is drawn
+          // this way, so the acceptance that needs the findings in view is
+          // never offered here (design C5).
+          for (final action in ask.actions)
+            if (action.kind == model.AskActionKind.open)
+              AskAction(
+                action.label,
+                primary: action.primary,
+                onTap: widget.onOpenSource,
+              ),
+        ],
         AskPlacement.thread => _offered(ask),
       };
     }
@@ -218,6 +230,12 @@ class _AnswerableAskState extends State<AnswerableAsk> {
   /// twice, and the collected answer is posted only once every question has
   /// one.
   VoidCallback? _tap(model.Ask ask, model.AskAction action) {
+    // A place is not something a model holds: an ask that opens something is
+    // the screen's to open, and posts nothing (F5 decision 6).
+    if (action.kind == model.AskActionKind.open &&
+        widget.onOpenSource != null) {
+      return widget.onOpenSource;
+    }
     if (widget.onAnswer == null) return null;
     if (ask.state == model.AskState.sending) return null;
     if (action.kind == model.AskActionKind.answer && !_complete(ask)) {

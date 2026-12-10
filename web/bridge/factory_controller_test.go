@@ -3464,3 +3464,279 @@ func TestFactoryUnapprovedNeedWaits(t *testing.T) {
 		t.Fatalf("the dependent did not start once its need was ready: %+v", started.Effects)
 	}
 }
+
+// acceptanceFinding is a review's should-fix finding: the known finding a person
+// accepts when the repair has stopped being able to answer it (design C4).
+func acceptanceFinding() []ReviewFinding {
+	return []ReviewFinding{{Title: "narrow the API", Severity: "should-fix", Path: "api.go"}}
+}
+
+// acceptanceItem is an item stopped on a decision its own review raised, at the
+// round that review describes: the delivery PR is open on the reviewed head as a
+// draft with checks passed, and last is the effect the stop was derived over, so
+// it is also what decides the step the acceptance continues into.
+func acceptanceItem(kind string, last FactoryEffect, findings []ReviewFinding) FactoryItem {
+	i := reviewedRoundItem(findings)
+	i.State = "needs_input"
+	i.Decision = &FactoryDecision{ID: "decision-1", Kind: kind, Reason: "the repair cannot answer what the review found"}
+	last.ApprovalRevision = 1
+	i.Effects = []FactoryEffect{last}
+	return i
+}
+
+// acceptFactoryFindings is the acceptance a test sends for decision-1.
+func acceptFactoryFindings() FactoryCommand {
+	return FactoryCommand{Kind: "accept", DecisionID: "decision-1", Reason: "the narrowing is cosmetic; ship the known finding"}
+}
+
+// TestFactoryAcceptanceGoesReadyAfterExhausted proves an acceptance answers an
+// exhausted stop (design C4): the review's findings are recorded on the round
+// with the person's reason, the decision goes, and the next advance derives the
+// ready step from the accepted round instead of starting another implement one.
+func TestFactoryAcceptanceGoesReadyAfterExhausted(t *testing.T) {
+	now := time.Now().UTC()
+	i := acceptanceItem("exhausted", FactoryEffect{ID: "resume", Kind: "resume", Status: "completed"}, acceptanceFinding())
+	cmd := acceptFactoryFindings()
+	if err := factoryApplyCommand(&i, cmd, now); err != nil {
+		t.Fatalf("accept after exhausted: %v", err)
+	}
+	if i.Decision != nil {
+		t.Fatalf("the decision survived the acceptance: %+v", *i.Decision)
+	}
+	r := i.Rounds[len(i.Rounds)-1]
+	a := r.Acceptance
+	if a == nil || a.DecisionID != "decision-1" || a.HeadSHA != r.HeadSHA || a.Reason != cmd.Reason || a.AcceptedAt.IsZero() {
+		t.Fatalf("acceptance = %+v", a)
+	}
+	if len(a.Findings) != 1 || a.Findings[0].Title != "narrow the API" || a.Findings[0].Severity != "should-fix" {
+		t.Fatalf("the acceptance did not copy the review's findings: %+v", a.Findings)
+	}
+	accepted := false
+	for _, ev := range i.History {
+		if ev.Kind == "accept" && strings.Contains(ev.Message, "accepted with known findings") && strings.Contains(ev.Message, cmd.Reason) {
+			accepted = true
+		}
+	}
+	if !accepted {
+		t.Fatalf("no acceptance event with the reason: %+v", i.History)
+	}
+	p := i.PRs[0]
+	ci := FactoryCI{HeadSHA: "head", Complete: true}
+	next, e, err := AdvanceFactory(i, FactoryObservation{PR: &p, CI: &ci}, now)
+	if err != nil || e == nil || e.Kind != "set_ready" {
+		t.Fatalf("an accepted round derived %+v, %v", e, err)
+	}
+	if e.Round != 0 || len(next.Rounds) != 1 {
+		t.Fatalf("the acceptance started another round: %+v, rounds %d", e, len(next.Rounds))
+	}
+}
+
+// TestFactoryAcceptanceReviewerParkGoesReady proves the reviewer-park path reads
+// the acceptance too: a reviewer's park whose review carries accepted findings
+// derives the ready step rather than resuming the implementer for another
+// round.
+func TestFactoryAcceptanceReviewerParkGoesReady(t *testing.T) {
+	now := time.Now().UTC()
+	i := acceptanceItem("not_converging", FactoryEffect{ID: "park", Kind: "park", WorkerRole: "reviewer", Status: "completed"}, acceptanceFinding())
+	i.State = "reviewing"
+	if err := factoryApplyCommand(&i, acceptFactoryFindings(), now); err != nil {
+		t.Fatalf("accept after not_converging: %v", err)
+	}
+	if i.Rounds[0].Acceptance == nil {
+		t.Fatal("the not-converging acceptance was not recorded on the round")
+	}
+	p := i.PRs[0]
+	ci := FactoryCI{HeadSHA: "head", Complete: true}
+	next, e, err := AdvanceFactory(i, FactoryObservation{PR: &p, CI: &ci}, now)
+	if err != nil || e == nil || e.Kind != "set_ready" || e.WorkerRole != "" {
+		t.Fatalf("the reviewer-park path derived %+v, %v", e, err)
+	}
+	if len(next.Rounds) != 1 {
+		t.Fatalf("the acceptance started another round: rounds %d", len(next.Rounds))
+	}
+}
+
+// TestFactoryAcceptanceRefusals pins what an acceptance never bypasses (design
+// C4): a decision it does not answer, a missing reason, a blocking finding,
+// checks that have not passed, and a round no review describes all leave the
+// decision standing and record nothing.
+func TestFactoryAcceptanceRefusals(t *testing.T) {
+	now := time.Now().UTC()
+	cases := []struct {
+		name       string
+		kind       string
+		findings   []ReviewFinding
+		mutate     func(*FactoryItem)
+		decisionID string
+		reason     string
+	}{
+		{name: "question decision", kind: "question"},
+		{name: "blocking finding", kind: "exhausted", findings: []ReviewFinding{{Title: "broken", Severity: "blocking"}}},
+		{name: "CI not passed", kind: "exhausted", mutate: func(i *FactoryItem) { i.Rounds[0].CI = nil }},
+		{name: "CI failed", kind: "exhausted", mutate: func(i *FactoryItem) {
+			i.Rounds[0].CI = &FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{{Key: FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 1}, SHA: "head", Status: "completed", Conclusion: "failure"}}}
+		}},
+		{name: "no reason", kind: "exhausted", reason: "   "},
+		{name: "another decision", kind: "exhausted", decisionID: "decision-0"},
+		{name: "no round", kind: "exhausted", mutate: func(i *FactoryItem) { i.Rounds = nil }},
+		{name: "review of another head", kind: "exhausted", mutate: func(i *FactoryItem) { i.Rounds[0].Review.HeadSHA = "elsewhere" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			findings := tc.findings
+			if findings == nil {
+				findings = acceptanceFinding()
+			}
+			i := acceptanceItem(tc.kind, FactoryEffect{ID: "resume", Kind: "resume", Status: "completed"}, findings)
+			if tc.mutate != nil {
+				tc.mutate(&i)
+			}
+			decisionID, reason := tc.decisionID, tc.reason
+			if decisionID == "" {
+				decisionID = "decision-1"
+			}
+			if reason == "" {
+				reason = "ship the known finding"
+			}
+			cmd := FactoryCommand{Kind: "accept", DecisionID: decisionID, Reason: reason}
+			if err := factoryApplyCommand(&i, cmd, now); !errors.Is(err, ErrFactoryConflict) {
+				t.Fatalf("accept with %s: %v", tc.name, err)
+			}
+			if i.Decision == nil || i.Decision.ID != "decision-1" {
+				t.Fatalf("a refused acceptance resolved the decision: %+v", i.Decision)
+			}
+			for _, r := range i.Rounds {
+				if r.Acceptance != nil {
+					t.Fatalf("a refused acceptance was recorded: %+v", r.Acceptance)
+				}
+			}
+		})
+	}
+}
+
+// TestFactoryAcceptanceRequiresIdle proves an acceptance is refused while an
+// effect is in flight, by the same guards a retry has (design C4): the findings
+// would be accepted for a head the running turn is about to move.
+func TestFactoryAcceptanceRequiresIdle(t *testing.T) {
+	store, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Now().UTC()
+	created, err := store.Create(factoryReq(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := acceptanceItem("exhausted", FactoryEffect{ID: "resume", Kind: "resume", Status: "completed", ApprovalRevision: 1}, acceptanceFinding())
+	item, err := store.Update(created.ID, "stopped", created.Version, json.RawMessage(`{"stopped":true}`), func(dst *FactoryItem) error {
+		id, version := dst.ID, dst.Version
+		*dst = base
+		dst.ID, dst.Version = id, version
+		dst.Effects = append(dst.Effects, FactoryEffect{ID: "park", Kind: "park", Status: "dispatched", ApprovalRevision: 1})
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewFactoryController(store, &loopEffects{store: store}, func() time.Time { return now })
+	defer c.Quiesce()
+	cmd := acceptFactoryFindings()
+	cmd.RequestID = "accept"
+	cmd.ExpectedVersion = item.Version
+	if _, err := c.Command(context.Background(), item.ID, cmd); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("an acceptance was admitted while an effect was in flight: %v", err)
+	}
+	settled, err := store.Update(item.ID, "settled", item.Version, json.RawMessage(`{"settled":true}`), func(dst *FactoryItem) error {
+		dst.Effects[len(dst.Effects)-1].Status = "completed"
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.ExpectedVersion = settled.Version
+	accepted, err := c.Command(context.Background(), item.ID, cmd)
+	if err != nil {
+		t.Fatalf("an acceptance was refused at a quiet boundary: %v", err)
+	}
+	if accepted.Decision != nil || len(accepted.Rounds) == 0 || accepted.Rounds[len(accepted.Rounds)-1].Acceptance == nil {
+		t.Fatalf("the acceptance was not recorded: %+v", accepted.Rounds)
+	}
+}
+
+// TestFactoryAcceptanceCarriedThroughRestack proves a restack carries the
+// acceptance with the review it answers (design C4): the round stands on the
+// rebased head, the review and the acceptance name the head the rebase came
+// from, and the round still counts as reviewed.
+func TestFactoryAcceptanceCarriedThroughRestack(t *testing.T) {
+	now := time.Now().UTC()
+	i := acceptanceItem("exhausted", FactoryEffect{ID: "resume", Kind: "resume", Status: "completed", ApprovalRevision: 1}, acceptanceFinding())
+	if err := factoryApplyCommand(&i, acceptFactoryFindings(), now); err != nil {
+		t.Fatal(err)
+	}
+	accepted := i.Rounds[0].HeadSHA
+	i.Stack = &FactoryStack{BaseBranch: "main", Kind: "need", State: factoryStackRestacking}
+	i.Effects = append(i.Effects, FactoryEffect{ID: "restack", Kind: "restack", Status: "prepared", ApprovalRevision: 1})
+	item, err := CompleteFactoryEffect(i, "restack", FactoryOutcome{
+		EffectID:  "restack",
+		Confirmed: true,
+		BaseSHA:   "base-2",
+		HeadSHA:   "head-2",
+		TreeSHA:   "tree-2",
+		Report:    &FactoryReport{OperationID: "restack", Outcome: "complete", BaseSHA: "base", HeadSHA: accepted},
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := item.Rounds[len(item.Rounds)-1]
+	if r.HeadSHA != "head-2" || r.CarriedReviewFrom != accepted {
+		t.Fatalf("the restacked round is head %q carried from %q", r.HeadSHA, r.CarriedReviewFrom)
+	}
+	if r.Acceptance == nil || r.Acceptance.HeadSHA != accepted {
+		t.Fatalf("the restack dropped the acceptance: %+v", r.Acceptance)
+	}
+	if !factoryRoundReviewed(item, r) {
+		t.Fatal("the carried acceptance did not keep the round reviewed")
+	}
+	p := item.PRs[0]
+	ci := FactoryCI{HeadSHA: "head-2", Complete: true}
+	if !factoryReadyEvidence(item, FactoryObservation{PR: &p, CI: &ci}) {
+		t.Fatal("the rebased head was not ready under the carried acceptance")
+	}
+}
+
+// TestFactoryAcceptanceDroppedByNewHead proves an acceptance answers one head
+// (design C4): a head a later implement round makes is not the head the person
+// accepted, so the item behaves as it does for any other unreviewed head.
+func TestFactoryAcceptanceDroppedByNewHead(t *testing.T) {
+	now := time.Now().UTC()
+	i := acceptanceItem("exhausted", FactoryEffect{ID: "resume", Kind: "resume", Status: "completed", ApprovalRevision: 1}, acceptanceFinding())
+	if err := factoryApplyCommand(&i, acceptFactoryFindings(), now); err != nil {
+		t.Fatal(err)
+	}
+	accepted := i.Rounds[0].HeadSHA
+	i.Effects = append(i.Effects, FactoryEffect{ID: "impl", Kind: "implement", Status: "prepared", ApprovalRevision: 1})
+	item, err := CompleteFactoryEffect(i, "impl", FactoryOutcome{
+		EffectID:  "impl",
+		Confirmed: true,
+		HeadSHA:   "head-2",
+		TreeSHA:   "tree-2",
+		Report:    &FactoryReport{OperationID: "impl", Outcome: "complete"},
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := item.Rounds[len(item.Rounds)-1]
+	if r.HeadSHA != "head-2" || r.Acceptance != nil {
+		t.Fatalf("the head moved to %q and the acceptance of %q is %+v", r.HeadSHA, accepted, r.Acceptance)
+	}
+	if factoryRoundReviewed(item, r) {
+		t.Fatal("the new head counted as reviewed by the old acceptance")
+	}
+	p := item.PRs[0]
+	ci := FactoryCI{HeadSHA: "head-2", Complete: true}
+	_, e, err := AdvanceFactory(item, FactoryObservation{PR: &p, CI: &ci}, now)
+	if err != nil || e == nil || e.Kind == "set_ready" {
+		t.Fatalf("a head the person did not accept went ready: %+v, %v", e, err)
+	}
+}

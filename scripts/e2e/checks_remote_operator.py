@@ -27,9 +27,10 @@ import threading
 
 from harness import Ctx, Skip, Suite, wait_until
 
-# The tool call the scripted agent parks. It is the id the bridge's permission
-# broker resolves on, so the check names it instead of guessing.
-PARKED_TOOL_CALL = "e2e-scripted-call"
+# The scripted agent gives every park a tool-call id of its own: the id is the
+# key the bridge's permission broker resolves on, so one reused id would make a
+# later park a request that is already settled (410). The agent writes the id it
+# parked to its parked marker, and a check reads it back from there.
 
 # How long a parked approval may take to appear, or a settled one to clear.
 _WAIT = 30.0
@@ -56,6 +57,12 @@ def _read(path: str) -> str:
             return fh.read()
     except OSError:
         return ""
+
+
+def _parked_id(marks: dict) -> str:
+    """The tool-call id of the most recent park the scripted agent wrote."""
+    lines = _lines(marks["parked"])
+    return lines[-1] if lines else ""
 
 
 def _json_body(resp) -> dict:
@@ -120,12 +127,13 @@ def _receipt(fixture, name: str, payload) -> None:
         return
 
 
-def _park_a_turn(s, fixture) -> tuple[str, str]:
+def _park_a_turn(s, fixture) -> tuple[str, str, str]:
     """Park one turn on an approval on the worker, and return its ids.
 
     The scripted agent parks exactly one `session/request_permission` per
     prompt and writes its durable result only when that ask is answered, so the
-    turn is running until the drain journey answers it.
+    turn is running until the drain journey answers it. The third id is the
+    tool call that park reports, which is what an answer has to name.
     """
     a = fixture.contexts["A"]
     marks = fixture.markers_of("worker")
@@ -162,16 +170,22 @@ def _park_a_turn(s, fixture) -> tuple[str, str]:
         "the scripted agent never parked the turn the drain must wait for",
         response=_read(marks["parked"]),
     )
+    tool_call = _parked_id(marks)
+    s.expect(
+        bool(tool_call),
+        "the agent's parked marker named no tool call, so the ask cannot be answered",
+        response=_read(marks["parked"]),
+    )
     s.expect(
         wait_until(
-            lambda: bool(_agent_pending(a, agent_id, PARKED_TOOL_CALL)),
+            lambda: bool(_agent_pending(a, agent_id, tool_call)),
             timeout=_WAIT,
             what="the daemon to report the parked turn",
         ),
         "the daemon never reported the parked turn, so no owner could hold the drain",
         response=a.get("/api/hosts/worker/api/agents").body,
     )
-    return agent_id, session_id
+    return agent_id, session_id, tool_call
 
 
 def register(s: Suite) -> None:
@@ -425,9 +439,18 @@ def register(s: Suite) -> None:
             "the scripted agent never parked an approval: no parked marker appeared",
             response=_read(marks["parked"]),
         )
+        # Every park names a tool call of its own (the broker's pending key),
+        # and the child wrote the one this prompt reports.
+        tool_call = _parked_id(marks)
+        s.expect(
+            bool(tool_call),
+            "the agent's parked marker named no tool call, so no decision could name it",
+            response=_read(marks["parked"]),
+        )
+        c.set("worker_parked_tool_call", tool_call)
         # The daemon's own view of the park, not just the child's file.
         waiting = wait_until(
-            lambda: _agent_pending(a, agent_id, PARKED_TOOL_CALL),
+            lambda: _agent_pending(a, agent_id, tool_call),
             timeout=_WAIT,
             what="the daemon to report the parked approval",
         )
@@ -439,9 +462,9 @@ def register(s: Suite) -> None:
         )
 
         resolved = a.post(
-            f"/api/hosts/worker/api/permissions/{PARKED_TOOL_CALL}", {"approved": True}
+            f"/api/hosts/worker/api/permissions/{tool_call}", {"approved": True}
         )
-        s.expect_ok(resolved, request=f"POST /api/hosts/worker/api/permissions/{PARKED_TOOL_CALL}")
+        s.expect_ok(resolved, request=f"POST /api/hosts/worker/api/permissions/{tool_call}")
         thread.join(timeout=_WAIT)
         s.expect(not thread.is_alive(), "the prompt request never returned")
         # The prompt route admits the turn and answers 202: the turn itself
@@ -466,13 +489,13 @@ def register(s: Suite) -> None:
 
         # The same decision again must not execute the turn again.
         again = a.post(
-            f"/api/hosts/worker/api/permissions/{PARKED_TOOL_CALL}", {"approved": True}
+            f"/api/hosts/worker/api/permissions/{tool_call}", {"approved": True}
         )
         s.expect(
             again.status in (404, 409, 410),
             f"resolving the same approval twice answered HTTP {again.status}, so a retried "
             "decision could execute the turn again",
-            request=f"POST /api/hosts/worker/api/permissions/{PARKED_TOOL_CALL}",
+            request=f"POST /api/hosts/worker/api/permissions/{tool_call}",
             response=again,
         )
         s.expect(
@@ -674,12 +697,70 @@ def register(s: Suite) -> None:
 
         # Real work, parked on an ask, before the drain is requested: a drain
         # over an idle fleet proves nothing about waiting for what is running.
-        agent_id, session_id = _park_a_turn(s, fixture)
+        agent_id, session_id, tool_call = _park_a_turn(s, fixture)
         c.set("drain_agent", agent_id)
         c.set("drain_session", session_id)
+        c.set("drain_tool_call", tool_call)
+        # Every park gets its own tool-call id: the broker keys a pending
+        # request by it, so a park that reused the id an earlier check settled
+        # could never be answered, and this drain would wait on an ask nobody
+        # could resolve.
+        s.expect(
+            tool_call != c.get("worker_parked_tool_call"),
+            f"the drain's park reused tool-call id {tool_call!r}, which the earlier park "
+            "already settled: the broker would refuse to answer it",
+            response=_read(fixture.markers_of("worker")["parked"]),
+        )
+
+        # A session that exists before the drain. Creating one is itself a
+        # submission, and a drain defers a new session the way it defers a send,
+        # so the check that follows needs a session whose send it can offer to a
+        # drain that is already holding admission.
+        refused = s.expect_ok(
+            a.post("/api/hosts/worker/api/sessions", {"cwd": fixture.summary["hosts"]["worker"]["project"]}),
+            request="POST /api/hosts/worker/api/sessions (before the drain)",
+        )
+        refused_agent = (refused or {}).get("sessionId") or ""
+        s.expect(
+            bool(refused_agent),
+            "creating the session the drain will refuse answered no sessionId",
+            response=refused,
+        )
+        c.set("refused_agent", refused_agent)
 
         before = _drain_status(a, "worker")
         revision = int(before.get("revision") or 0)
+        # A start naming a revision this instance is not at is refused with the
+        # daemon's own status, and never reads as success. It is probed before
+        # the operation exists: once a drain is live, a start naming the same
+        # pair is the identical retry the daemon answers with the operation it
+        # already holds — which is exactly how a device whose answer was lost
+        # learns what became of its request.
+        stale = a.post(
+            "/api/hosts/worker/api/daemon/update/start",
+            {"instanceId": instance, "targetId": pair},
+            headers={"If-Match": str(revision + 1)},
+        )
+        s.expect(
+            stale.status == 409,
+            f"a start naming revision {revision + 1} = HTTP {stale.status}, want 409: a "
+            "request the daemon cannot compare is refused, not guessed at",
+            request="POST /api/hosts/worker/api/daemon/update/start (stale)",
+            response=stale,
+        )
+        s.expect(
+            _no_unverified_success(_json_body(stale)),
+            f"the stale start claimed a restart: {stale.body}",
+            response=stale,
+        )
+        s.expect(
+            _drain_status(a, "worker").get("operationId") in (None, ""),
+            "a refused start recorded an operation: a request the daemon could not compare "
+            "must leave nothing behind",
+            request="GET /api/hosts/worker/api/daemon",
+            response=_drain_status(a, "worker"),
+        )
+
         started = a.post(
             "/api/hosts/worker/api/daemon/update/start",
             {"instanceId": instance, "targetId": pair},
@@ -732,8 +813,7 @@ def register(s: Suite) -> None:
         # A retry that carries the revision it observed is the identical
         # request and answers the same operation — which is how a device whose
         # answer was lost learns what became of it instead of starting a second
-        # drain. A stale revision is refused with the daemon's own status, and
-        # never reads as success.
+        # drain.
         retry = a.post(
             "/api/hosts/worker/api/daemon/update/start",
             {"instanceId": instance, "targetId": pair},
@@ -748,22 +828,11 @@ def register(s: Suite) -> None:
             f"not the operation already in flight {operation!r}",
             response=retried,
         )
-        stale = a.post(
-            "/api/hosts/worker/api/daemon/update/start",
-            {"instanceId": instance, "targetId": pair},
-            headers={"If-Match": "0"},
-        )
         s.expect(
-            stale.status == 409,
-            f"a start naming revision 0 = HTTP {stale.status}, want 409: a request the "
-            "daemon cannot compare is refused, not guessed at",
-            request="POST /api/hosts/worker/api/daemon/update/start (stale)",
-            response=stale,
-        )
-        s.expect(
-            _no_unverified_success(_json_body(stale)),
-            f"the stale start claimed a restart: {stale.body}",
-            response=stale,
+            _no_unverified_success(retried),
+            f"the retry's answer claims a restart the daemon has not confirmed: {retried}",
+            request="POST /api/hosts/worker/api/daemon/update/start (retry)",
+            response=retried,
         )
 
     def the_blocker_names_the_parked_work(c: Ctx) -> None:
@@ -810,16 +879,16 @@ def register(s: Suite) -> None:
         """
         fixture = _fixture(c)
         a = fixture.contexts["A"]
-        project = fixture.summary["hosts"]["worker"]["project"]
-        created = s.expect_ok(
-            a.post("/api/hosts/worker/api/sessions", {"cwd": project}),
-            request="POST /api/hosts/worker/api/sessions",
-        )
-        agent_id = (created or {}).get("sessionId")
-        s.expect(bool(agent_id), "creating a session answered no sessionId", response=created)
+        agent_id = c.get("refused_agent")
+        if not agent_id:
+            raise Skip("the drain journey recorded no session to offer a refused send")
+        # A send names its request ID — the Studio's durable send path, whose
+        # admission is decided before dispatch. A prompt with no ID is the older
+        # path that starts a turn without asking the gate at all, so it could
+        # never show a refusal.
         r = a.post(
             f"/api/hosts/worker/api/sessions/{agent_id}/prompt",
-            {"text": "this send a drain must refuse"},
+            {"text": "this send a drain must refuse", "requestId": "refused-send-1"},
             timeout=_WAIT,
         )
         s.expect_status(r, 503, request=f"POST /api/hosts/worker/api/sessions/{agent_id}/prompt")
@@ -871,17 +940,32 @@ def register(s: Suite) -> None:
         )
 
         # Answering the ask is what lets the gate seal, and only then does the
-        # activation commit.
+        # activation commit. The decision names the tool call this drain's park
+        # reported — the one the marker recorded — never a fixed id.
         session = c.get("drain_session")
+        tool_call = c.get("drain_tool_call")
+        if not tool_call:
+            handle.stop()
+            raise Skip("the drain's park recorded no tool call to answer")
         resolved = a.post(
-            f"/api/hosts/worker/api/permissions/{PARKED_TOOL_CALL}", {"approved": True}
+            f"/api/hosts/worker/api/permissions/{tool_call}", {"approved": True}
         )
-        s.expect_ok(resolved, request=f"POST /api/hosts/worker/api/permissions/{PARKED_TOOL_CALL}")
+        s.expect_ok(resolved, request=f"POST /api/hosts/worker/api/permissions/{tool_call}")
         s.expect(
             handle.wait_for(lambda text: "restarted" in text, timeout=_WAIT + 30),
             "the restart never completed after the ask was answered: " + handle.output()[-800:],
         )
         _receipt(fixture, "restart-output", {"worker": handle.output()})
+
+        # The activation replaced the process that served the tunnel, and the
+        # forward reconnects to the new generation. Both devices read it only
+        # once that has happened: this is the journey's "reconnect after
+        # activation", and reading before it would read a closed socket.
+        s.expect(
+            _wait_for_worker_live(a) is not None,
+            "the worker never came back live over its tunnel after the restart",
+            request="GET /api/hosts",
+        )
 
         # Both devices read the new generation from the daemon itself.
         for name, context in (("a", a), ("b", b)):

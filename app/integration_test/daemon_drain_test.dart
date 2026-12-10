@@ -52,7 +52,7 @@ void main() {
     if (staged != null || operation != null)
       'drain': {
         'instanceId': 'daemon-box',
-        if (operation != null) 'operationId': operation,
+        'operationId': ?operation,
         'revision': 7,
         'phase': operation == null ? '' : phase,
         'running': {'id': 'pair-running', 'version': '1.8.2'},
@@ -112,7 +112,10 @@ void main() {
     );
     await tester.pumpAndSettle();
     unawaited(a.observeDrain('worker'));
-    await until(() => a.drainFor('worker').status != null, 'the update arrives');
+    await until(
+      () => a.drainFor('worker').status != null,
+      'the update arrives',
+    );
     expect(a.drainFor('worker').control, HostDrainControl.permitted);
     expect(a.drainFor('worker').status!.staged!.version, '1.9.0');
     expect(a.drainFor('worker').pending, isFalse);
@@ -221,7 +224,10 @@ void main() {
     );
     addTearDown(model.dispose);
     unawaited(model.observeDrain('worker'));
-    await until(() => model.drainFor('worker').status != null, 'the update arrives');
+    await until(
+      () => model.drainFor('worker').status != null,
+      'the update arrives',
+    );
 
     model.selectDrainTarget('worker', 'pair-staged');
     await model.startDrain('worker');
@@ -254,7 +260,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining(want), findsWidgets);
       expect(
-        want == 'Queued on worker' ? 'Draft kept on this device' : 'Queued on worker',
+        want == 'Queued on worker'
+            ? 'Draft kept on this device'
+            : 'Queued on worker',
         isNot(want),
       );
     }

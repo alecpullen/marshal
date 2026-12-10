@@ -65,7 +65,10 @@ jobs:
   app:
     name: App tests and Studio build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The dart tests, the drain journey on a GTK desktop build, the Studio's web
+    # build and its smoke test: the journey's Linux build is the slowest of them
+    # and it is why this is not the 20 minutes the two Dart steps alone need.
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: app
@@ -90,6 +93,20 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
+      # The two-device Studio drain journey (release acceptance plan 7, task 2)
+      # through the real widgets on a device. What it needs is what a GTK
+      # desktop build needs — clang, cmake, ninja, pkg-config and the GTK
+      # headers, none of which the runner image carries — plus a display, so it
+      # runs under Xvfb. A runner that cannot start the device fails this step:
+      # the journey is never reported as passing because nothing ran it.
+      - name: Linux desktop toolchain for the drain journey
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev xvfb
+          flutter config --enable-linux-desktop
+      - name: Studio drain journey (Linux, virtual display)
+        run: xvfb-run -a flutter test integration_test/daemon_drain_test.dart -d linux
       # The Studio's build is what every install ships beside the binaries, at
       # share/marshal/studio, and what a local daemon serves at /. Its base href
       # is `/`, and `--no-web-resources-cdn` makes the build fetch the CanvasKit

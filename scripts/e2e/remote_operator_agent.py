@@ -42,10 +42,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # (internal/acpclient/rpc/dial.go refuses an agent without it).
 MARSHAL_PROTOCOL_VERSION = 1
 
-# The tool call this agent parks. Its id is also the key the bridge's
-# permission broker resolves on, so the checks can name it without reading it
-# back — and a second resolution is a distinct request to the broker.
-TOOL_CALL_ID = "e2e-scripted-call"
+# The prefix of the tool call every park reports. Its id is also the key the
+# bridge's permission broker resolves on (internal/acp/permissions.go), so each
+# park gets one of its own: a park reusing a settled id is a request the broker
+# has already resolved or expired, and a second answer to it is refused with
+# 410 `pending request already resolved or expired`. The checks read the id back
+# from E2E_AGENT_PARKED instead of naming it.
+PARKED_TOOL_CALL_PREFIX = "e2e-scripted-call"
 
 _SESSION = "e2e-scripted-session"
 
@@ -107,10 +110,14 @@ def main() -> int:
 
     # sessionId -> the prompt frame id still owed a result.
     prompts: dict = {}
-    # the permission request id -> the session whose prompt waits on it.
+    # the permission request id -> (the session whose prompt waits on it, the
+    # tool call that park reports). The id travels with the park because a
+    # later park of the same session must not inherit it.
     parked: dict = {}
     # request ids already used, so a retried prompt does not reuse one.
     issued = 0
+    # sessions this child has minted, one per session/new.
+    minted = 0
     # the session this child opened, so a stack read names it back.
     session = _SESSION
 
@@ -128,11 +135,13 @@ def main() -> int:
             decision = parked.pop(frame.get("id"), None)
             if decision is None:
                 continue
-            prompt_id = prompts.pop(decision, None)
+            session_id, tool_call = decision
+            prompt_id = prompts.pop(session_id, None)
             approved = "result" in frame and (frame.get("result") or {}).get("approved")
             if approved and result_path:
-                # The one durable result: one line per approved request.
-                _append(result_path, TOOL_CALL_ID)
+                # The one durable result: one line per approved request, naming
+                # the park it settles.
+                _append(result_path, tool_call)
             if prompt_id is not None:
                 _result(prompt_id, {"stopReason": "end_turn" if approved else "cancelled"})
             continue
@@ -155,15 +164,32 @@ def main() -> int:
 
         if method in ("session/new", "session/load", "session/resume", "session/delete"):
             params = frame.get("params") or {}
-            session = params.get("sessionId") or _SESSION
+            if method == "session/new":
+                # A real child mints a fresh session for every session/new. One
+                # fixed id would make two agents of the same project child share
+                # a session, and a second send would be a turn already in flight
+                # on the first one (the bridge answers that with 409).
+                minted += 1
+                session = f"{_SESSION}-{minted}"
+            else:
+                session = params.get("sessionId") or session
             _result(frame_id, {"sessionId": session})
             continue
 
         if method == "session/stack":
             # The Studio reads this to open a transcript: an answer that is not
             # a snapshot is a session the Studio cannot show, so the fixture's
-            # child answers the one field it is asked for.
-            _result(frame_id, {"sessionId": session, "roots": [], "nodes": []})
+            # child answers the one field it is asked for — naming back the
+            # session the client asked about, not whichever it minted last.
+            params = frame.get("params") or {}
+            _result(
+                frame_id,
+                {
+                    "sessionId": params.get("sessionId") or session,
+                    "roots": [],
+                    "nodes": [],
+                },
+            )
             continue
 
         if method == "session/prompt":
@@ -181,10 +207,11 @@ def main() -> int:
             )
             issued += 1
             request_id = f"req-{issued}"
-            parked[request_id] = session_id
+            tool_call = f"{PARKED_TOOL_CALL_PREFIX}-{issued}"
+            parked[request_id] = (session_id, tool_call)
             prompts[session_id] = frame_id
             if parked_path:
-                _append(parked_path, TOOL_CALL_ID)
+                _append(parked_path, tool_call)
             # The bridge answers this out of band on the same stdin loop; the
             # prompt's own result is written when that answer arrives.
             _write(
@@ -194,7 +221,7 @@ def main() -> int:
                     "method": "session/request_permission",
                     "params": {
                         "sessionId": session_id,
-                        "toolCallId": TOOL_CALL_ID,
+                        "toolCallId": tool_call,
                         "toolName": "shell.run",
                         "command": "printf 'e2e fixture\\n'",
                         "risk": "low",

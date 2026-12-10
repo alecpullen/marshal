@@ -3,6 +3,7 @@ package bridge
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ type drainTestJournal struct {
 	held       bool
 	attempts   int
 	failAt     int
+	unsyncedAt int
 	committed  []drainstate.Record
 }
 
@@ -60,8 +62,15 @@ func (j *drainTestJournal) CompareAndSave(previous uint64, next drainstate.Recor
 	next.Schema = drainstate.SchemaVersion
 	next.InstanceID = j.instanceID
 	next.Revision = previous + 1
+	unsynced := j.unsyncedAt != 0 && j.attempts == j.unsyncedAt
 	j.rec, j.held = next, true
 	j.committed = append(j.committed, next)
+	if unsynced {
+		// The mirror of the store's post-rename path: the record reached its name
+		// at the revision it asked for, and the durability of the directory entry
+		// could not be confirmed.
+		return fmt.Errorf("%w: revision %d is installed but may not be durable: test journal", drainstate.ErrIndeterminate, next.Revision)
+	}
 	return nil
 }
 
@@ -70,6 +79,15 @@ func (j *drainTestJournal) failNextWrite() {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.failAt = j.attempts + 1
+}
+
+// failIndeterminateNextWrite makes the journal install the next record it is asked
+// to write and then report the write indeterminate, which is what the real store
+// does when the rename lands and the directory sync fails.
+func (j *drainTestJournal) failIndeterminateNextWrite() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.unsyncedAt = j.attempts + 1
 }
 
 func (j *drainTestJournal) allowWrites() {
@@ -137,6 +155,39 @@ func newTestDrainCoordinator(t *testing.T, journal drainJournal) *drainCoordinat
 	return c
 }
 
+// drainRunningPair is the pair the fixtures treat as active before a request: the
+// one an operator recovers to. A coordinator has no seam to the deployed catalog,
+// so it is the caller's to supply.
+var drainRunningPair = drainstate.Pair{
+	ID:         "pair-running",
+	Version:    "v-running",
+	Digest:     "sha256:running-bridge",
+	HostDigest: "sha256:running-host",
+}
+
+// drainTestPair is one request's target pair in full: its identity, the version it
+// reports and both executable digests, which is what the process that comes up has
+// to be checked against before an activation is reported ready.
+func drainTestPair(id string) drainstate.Pair {
+	return drainstate.Pair{
+		ID:         id,
+		Version:    "v-" + id,
+		Digest:     "sha256:bridge-" + id,
+		HostDigest: "sha256:host-" + id,
+	}
+}
+
+// sealOwners declares the owner set complete for instance, as a caller does once
+// its owner discovery has finished, and returns the status it reports.
+func sealOwners(t *testing.T, c *drainCoordinator, instance string) contract.DrainStatus {
+	t.Helper()
+	st, err := c.SealOwners(instance)
+	if err != nil {
+		t.Fatalf("SealOwners: %v", err)
+	}
+	return st
+}
+
 // registerSealed registers one owner, acknowledges its gate closed with nothing
 // outstanding, and returns the generation it was registered at.
 func registerSealed(t *testing.T, c *drainCoordinator, drainID, owner, process string) uint64 {
@@ -167,7 +218,7 @@ func TestDrainCoordinator(t *testing.T) {
 		j := newDrainTestJournal(drainTestInstance)
 		c := newTestDrainCoordinator(t, j)
 
-		first, err := c.Start(drainTestInstance, "pair-1", 0)
+		first, err := c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0)
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
@@ -186,7 +237,7 @@ func TestDrainCoordinator(t *testing.T) {
 
 		// The same request retried after a disconnect is the operation that is
 		// already recorded, not a second one.
-		again, err := c.Start(drainTestInstance, "pair-1", 0)
+		again, err := c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0)
 		if err != nil {
 			t.Fatalf("repeated Start: %v", err)
 		}
@@ -195,7 +246,7 @@ func TestDrainCoordinator(t *testing.T) {
 		}
 		// Identity comes from the target, not from the caller's observation: a
 		// duplicate that has fallen behind still names the operation in flight.
-		stale, err := c.Start(drainTestInstance, "pair-1", 41)
+		stale, err := c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 41)
 		if err != nil {
 			t.Fatalf("repeated Start at a passed revision: %v", err)
 		}
@@ -210,10 +261,10 @@ func TestDrainCoordinator(t *testing.T) {
 	t.Run("a different target conflicts with the operation in flight", func(t *testing.T) {
 		j := newDrainTestJournal(drainTestInstance)
 		c := newTestDrainCoordinator(t, j)
-		if _, err := c.Start(drainTestInstance, "pair-1", 0); err != nil {
+		if _, err := c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
-		if _, err := c.Start(drainTestInstance, "pair-2", 1); !errors.Is(err, ErrDrainConflict) {
+		if _, err := c.Start(drainTestInstance, drainTestPair("pair-2"), drainRunningPair, 1); !errors.Is(err, ErrDrainConflict) {
 			t.Fatalf("Start of a second target returned %v, want ErrDrainConflict", err)
 		}
 		if got := j.phase(); got != drainstate.PhaseInstalling {
@@ -230,7 +281,7 @@ func TestDrainCoordinator(t *testing.T) {
 	t.Run("a start bearing a pre-withdrawal revision cannot reopen the drain", func(t *testing.T) {
 		j := newDrainTestJournal(drainTestInstance)
 		c := newTestDrainCoordinator(t, j)
-		start, err := c.Start(drainTestInstance, "pair-1", 0)
+		start, err := c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0)
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
@@ -249,7 +300,7 @@ func TestDrainCoordinator(t *testing.T) {
 
 		// A start that observed the journal before the withdrawal is a delayed
 		// duplicate of the request that was withdrawn. It must not reopen it.
-		if _, err := c.Start(drainTestInstance, "pair-1", beforeWithdrawal); !errors.Is(err, ErrDrainStale) {
+		if _, err := c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, beforeWithdrawal); !errors.Is(err, ErrDrainStale) {
 			t.Fatalf("delayed Start returned %v, want ErrDrainStale", err)
 		}
 		if got := j.phase(); got != drainstate.PhaseWithdrawn {
@@ -261,7 +312,7 @@ func TestDrainCoordinator(t *testing.T) {
 
 		// An explicit retry at the revision the instance is actually at is a new
 		// request, linked to the outcome it retries.
-		retry, err := c.Start(drainTestInstance, "pair-1", j.revision())
+		retry, err := c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, j.revision())
 		if err != nil {
 			t.Fatalf("explicit retry: %v", err)
 		}
@@ -279,7 +330,7 @@ func TestDrainCoordinator(t *testing.T) {
 	t.Run("delayed acknowledgements from another epoch are ignored", func(t *testing.T) {
 		j := newDrainTestJournal(drainTestInstance)
 		c := newTestDrainCoordinator(t, j)
-		start, err := c.Start(drainTestInstance, "pair-1", 0)
+		start, err := c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0)
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
@@ -287,6 +338,9 @@ func TestDrainCoordinator(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RegisterOwner: %v", err)
 		}
+		// Owner discovery is over: this is the complete set, and one installing
+		// member in it.
+		sealOwners(t, c, drainTestInstance)
 		sealed := drainOwnerAck{
 			DrainID:    start.OperationID,
 			Owner:      "child-1",
@@ -376,12 +430,17 @@ func TestDrainCoordinator(t *testing.T) {
 	t.Run("a transfer invalidates an empty acknowledgement", func(t *testing.T) {
 		j := newDrainTestJournal(drainTestInstance)
 		c := newTestDrainCoordinator(t, j)
-		start, err := c.Start(drainTestInstance, "pair-1", 0)
+		start, err := c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0)
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		parentGen := registerSealed(t, c, start.OperationID, "child-parent", "boot-parent")
 		destGen := registerSealed(t, c, start.OperationID, "child-dest", "boot-dest")
+		// Both owners are discovered and have installed their gates, so the
+		// operation is draining before the continuation is admitted.
+		if st := sealOwners(t, c, drainTestInstance); st.Phase != contract.DrainPhaseDraining {
+			t.Fatalf("Phase = %q once the sealed owner set is declared complete, want %q", st.Phase, contract.DrainPhaseDraining)
+		}
 
 		// The destination reported empty: nothing running, nothing waiting.
 		st := c.Status()
@@ -463,11 +522,14 @@ func TestDrainCoordinator(t *testing.T) {
 		for round := 0; round < 8; round++ {
 			j := newDrainTestJournal(drainTestInstance)
 			c := newTestDrainCoordinator(t, j)
-			start, err := c.Start(drainTestInstance, "pair-1", 0)
+			start, err := c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0)
 			if err != nil {
 				t.Fatalf("round %d: Start: %v", round, err)
 			}
 			registerSealed(t, c, start.OperationID, "child-1", "boot-child-1")
+			// The complete owner set has installed its gate: the operation is
+			// draining, and the race is between the two transitions past it.
+			sealOwners(t, c, drainTestInstance)
 
 			type outcome struct {
 				name string
@@ -566,9 +628,9 @@ func TestDrainCoordinator(t *testing.T) {
 			j := newDrainTestJournal(drainTestInstance)
 			c := newTestDrainCoordinator(t, j)
 			failTransition(t, j, func() (contract.DrainStatus, error) {
-				return c.Start(drainTestInstance, "pair-1", 0)
+				return c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0)
 			})
-			st, err := c.Start(drainTestInstance, "pair-1", 0)
+			st, err := c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0)
 			if err != nil {
 				t.Fatalf("Start after a refused write: %v", err)
 			}
@@ -583,7 +645,7 @@ func TestDrainCoordinator(t *testing.T) {
 		t.Run("draining", func(t *testing.T) {
 			j := newDrainTestJournal(drainTestInstance)
 			c := newTestDrainCoordinator(t, j)
-			start, err := c.Start(drainTestInstance, "pair-1", 0)
+			start, err := c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0)
 			if err != nil {
 				t.Fatalf("Start: %v", err)
 			}
@@ -598,6 +660,8 @@ func TestDrainCoordinator(t *testing.T) {
 				Process:    "boot-child-1",
 				Gate:       drainGateSealed,
 			}
+			// The owner set is complete and this owner is the whole of it.
+			sealOwners(t, c, drainTestInstance)
 			failTransition(t, j, func() (contract.DrainStatus, error) {
 				return c.AcknowledgeOwner(drainTestInstance, ack)
 			})
@@ -614,7 +678,7 @@ func TestDrainCoordinator(t *testing.T) {
 		t.Run("withdrawing", func(t *testing.T) {
 			j := newDrainTestJournal(drainTestInstance)
 			c := newTestDrainCoordinator(t, j)
-			start, err := c.Start(drainTestInstance, "pair-1", 0)
+			start, err := c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0)
 			if err != nil {
 				t.Fatalf("Start: %v", err)
 			}
@@ -637,7 +701,7 @@ func TestDrainCoordinator(t *testing.T) {
 		t.Run("withdrawn", func(t *testing.T) {
 			j := newDrainTestJournal(drainTestInstance)
 			c := newTestDrainCoordinator(t, j)
-			start, err := c.Start(drainTestInstance, "pair-1", 0)
+			start, err := c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0)
 			if err != nil {
 				t.Fatalf("Start: %v", err)
 			}
@@ -670,11 +734,12 @@ func TestDrainCoordinator(t *testing.T) {
 		t.Run("activating", func(t *testing.T) {
 			j := newDrainTestJournal(drainTestInstance)
 			c := newTestDrainCoordinator(t, j)
-			start, err := c.Start(drainTestInstance, "pair-1", 0)
+			start, err := c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0)
 			if err != nil {
 				t.Fatalf("Start: %v", err)
 			}
 			registerSealed(t, c, start.OperationID, "child-1", "boot-child-1")
+			sealOwners(t, c, drainTestInstance)
 			failTransition(t, j, func() (contract.DrainStatus, error) {
 				return c.TryActivate(drainTestInstance, start.OperationID, "pair-1")
 			})
@@ -690,7 +755,7 @@ func TestDrainCoordinator(t *testing.T) {
 	t.Run("activation waits for an unresolved thaw and for the exact target", func(t *testing.T) {
 		j := newDrainTestJournal(drainTestInstance)
 		c := newTestDrainCoordinator(t, j)
-		start, err := c.Start(drainTestInstance, "pair-1", 0)
+		start, err := c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0)
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
@@ -722,7 +787,7 @@ func TestDrainCoordinator(t *testing.T) {
 
 		// A fresh operation for another target is the only way forward, and it
 		// can only activate its own target.
-		next, err := c.Start(drainTestInstance, "pair-2", j.revision())
+		next, err := c.Start(drainTestInstance, drainTestPair("pair-2"), drainRunningPair, j.revision())
 		if err != nil {
 			t.Fatalf("Start of a different target after withdrawal: %v", err)
 		}
@@ -739,6 +804,9 @@ func TestDrainCoordinator(t *testing.T) {
 			t.Fatalf("AcknowledgeOwner of the surviving owner: %v", err)
 		}
 		registerSealed(t, c, next.OperationID, "child-2", "boot-child-2")
+		// Both owners of the new operation are known and installed its gate, so
+		// the target check is what the next activation is refused by.
+		sealOwners(t, c, drainTestInstance)
 		if _, err := c.TryActivate(drainTestInstance, next.OperationID, "pair-1"); !errors.Is(err, ErrDrainStale) {
 			t.Fatalf("TryActivate of another target returned %v, want ErrDrainStale", err)
 		}
@@ -757,7 +825,7 @@ func TestDrainCoordinator(t *testing.T) {
 		// The withdrawn operation, seen by the process that comes after it.
 		j := newDrainTestJournal(drainTestInstance)
 		c1 := newTestDrainCoordinator(t, j)
-		start, err := c1.Start(drainTestInstance, "pair-1", 0)
+		start, err := c1.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0)
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
@@ -785,7 +853,7 @@ func TestDrainCoordinator(t *testing.T) {
 		}
 		// A request from the new process links to the outcome it retries, and a
 		// different build is the other way to leave the suppression behind.
-		if _, err := c2.Start(drainTestInstance, "pair-2", revision); err != nil {
+		if _, err := c2.Start(drainTestInstance, drainTestPair("pair-2"), drainRunningPair, revision); err != nil {
 			t.Fatalf("Start after a restart: %v", err)
 		}
 		if got := j.record().PredecessorID; got != start.OperationID {
@@ -802,7 +870,7 @@ func TestDrainCoordinator(t *testing.T) {
 		// a retained drain is never safe because nobody said otherwise.
 		live := newDrainTestJournal(drainTestInstance)
 		c3 := newTestDrainCoordinator(t, live)
-		liveStart, err := c3.Start(drainTestInstance, "pair-9", 0)
+		liveStart, err := c3.Start(drainTestInstance, drainTestPair("pair-9"), drainRunningPair, 0)
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
@@ -836,6 +904,9 @@ func TestDrainCoordinator(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("AcknowledgeOwner: %v", err)
 		}
+		// Discovery is complete: the one owner the restarted daemon found is the
+		// whole owner set, and it has installed its gate.
+		sealOwners(t, c4, drainTestInstance)
 		if _, err := c4.TryActivate(drainTestInstance, liveStart.OperationID, "pair-9"); err != nil {
 			t.Fatalf("TryActivate once the owner sealed: %v", err)
 		}
@@ -857,7 +928,7 @@ func TestDrainCoordinator(t *testing.T) {
 		if err != nil {
 			t.Fatalf("newDrainCoordinator: %v", err)
 		}
-		start, err := c.Start(drainTestInstance, "pair-1", 0)
+		start, err := c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0)
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
@@ -880,10 +951,204 @@ func TestDrainCoordinator(t *testing.T) {
 		}
 	})
 
+	t.Run("an indeterminate write is reconciled instead of wedging the coordinator", func(t *testing.T) {
+		j := newDrainTestJournal(drainTestInstance)
+		c := newTestDrainCoordinator(t, j)
+		start, err := c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		gen := registerSealed(t, c, start.OperationID, "child-1", "boot-child-1")
+		sealOwners(t, c, drainTestInstance)
+
+		// The withdrawal's rename lands and the directory sync fails: the record is
+		// installed at the next revision with the new phase, and the write is
+		// reported as indeterminate.
+		beforeWithdrawal := j.revision()
+		j.failIndeterminateNextWrite()
+		st, err := c.Withdraw(drainTestInstance, start.OperationID)
+		if err != nil {
+			t.Fatalf("Withdraw over an indeterminate write: %v", err)
+		}
+		// The coordinator reconciled: it reports the phase and the revision the
+		// journal holds, not the ones it remembered.
+		if st.Phase != contract.DrainPhaseWithdrawing {
+			t.Fatalf("Phase = %q, want the committed %q", st.Phase, contract.DrainPhaseWithdrawing)
+		}
+		if got, want := st.Revision, beforeWithdrawal+1; got != want || got != j.revision() {
+			t.Fatalf("status revision = %d, want the installed %d (journal at %d)", got, want, j.revision())
+		}
+		// The transition's in-memory effects ran: the committed withdrawal thawed the
+		// owner, rather than the stale record leaving it sealed.
+		blockers := drainBlockers(st)
+		if b, ok := blockers["child-1"]; !ok || !strings.Contains(b.Detail, "withdraw") {
+			t.Fatalf("blockers after the reconciled withdrawal = %+v, want the owner thawing", blockers)
+		}
+
+		// The retried withdrawal proceeds rather than being refused as stale, which is
+		// the state a coordinator left on its old revision would be stuck in.
+		again, err := c.Withdraw(drainTestInstance, start.OperationID)
+		if err != nil {
+			t.Fatalf("retried Withdraw after a reconciled commit: %v", err)
+		}
+		if again.Phase != contract.DrainPhaseWithdrawing {
+			t.Fatalf("Phase = %q on a retried withdrawal, want %q", again.Phase, contract.DrainPhaseWithdrawing)
+		}
+
+		// Every later mutation compares against the adopted revision, so the thaw that
+		// settles the withdrawal can still be committed.
+		if _, err := c.AcknowledgeOwner(drainTestInstance, drainOwnerAck{
+			DrainID:    start.OperationID,
+			Owner:      "child-1",
+			Generation: gen,
+			Process:    "boot-child-1",
+			Gate:       drainGateThawed,
+		}); err != nil {
+			t.Fatalf("thaw acknowledgement after a reconciled commit: %v", err)
+		}
+		if got := j.phase(); got != drainstate.PhaseWithdrawn {
+			t.Fatalf("journal phase = %q after the thaw, want %q", got, drainstate.PhaseWithdrawn)
+		}
+	})
+
+	t.Run("activation refuses an owner set nobody sealed", func(t *testing.T) {
+		// A restarted daemon: the intent survives, the membership does not. A request
+		// already draining is resumed with no owner registered at all.
+		j := newDrainTestJournal(drainTestInstance)
+		c1 := newTestDrainCoordinator(t, j)
+		start, err := c1.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		registerSealed(t, c1, start.OperationID, "child-1", "boot-child-1")
+		sealOwners(t, c1, drainTestInstance)
+		if got := j.phase(); got != drainstate.PhaseDraining {
+			t.Fatalf("journal phase = %q, want %q", got, drainstate.PhaseDraining)
+		}
+
+		c2, err := newDrainCoordinator(drainCoordinatorConfig{
+			Journal:    j,
+			InstanceID: drainTestInstance,
+			BootID:     "boot-2",
+			Now:        func() time.Time { return time.Unix(1700000100, 0).UTC() },
+			NewID:      drainTestIDs(),
+		})
+		if err != nil {
+			t.Fatalf("newDrainCoordinator after a restart: %v", err)
+		}
+		// Discovery has not run. An empty owner set is not an empty world, so an
+		// activation here would tear down work nobody has looked for yet.
+		if _, err := c2.TryActivate(drainTestInstance, start.OperationID, "pair-1"); !errors.Is(err, ErrDrainNotReady) {
+			t.Fatalf("activation with an unsealed, empty owner set = %v, want ErrDrainNotReady", err)
+		}
+		if got := j.phase(); got != drainstate.PhaseDraining {
+			t.Fatalf("journal phase = %q after a refused activation, want %q", got, drainstate.PhaseDraining)
+		}
+		// The explicit call says the empty set is the whole set, and then it may go.
+		if st := sealOwners(t, c2, drainTestInstance); st.Phase != contract.DrainPhaseDraining {
+			t.Fatalf("Phase = %q once the empty owner set was sealed, want %q", st.Phase, contract.DrainPhaseDraining)
+		}
+		if _, err := c2.TryActivate(drainTestInstance, start.OperationID, "pair-1"); err != nil {
+			t.Fatalf("activation once the empty owner set was sealed: %v", err)
+		}
+		if got := j.phase(); got != drainstate.PhaseActivating {
+			t.Fatalf("journal phase = %q, want %q", got, drainstate.PhaseActivating)
+		}
+
+		// A set that grew is not the set that was sealed: an owner discovered after the
+		// seal clears it, and the decision waits for discovery again.
+		grown := newDrainTestJournal(drainTestInstance)
+		c3 := newTestDrainCoordinator(t, grown)
+		grownStart, err := c3.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		sealOwners(t, c3, drainTestInstance)
+		if _, _, err := c3.RegisterOwner(drainTestInstance, "child-late", "late", "boot-late"); err != nil {
+			t.Fatalf("RegisterOwner after the seal: %v", err)
+		}
+		if _, err := c3.TryActivate(drainTestInstance, grownStart.OperationID, "pair-1"); !errors.Is(err, ErrDrainNotReady) {
+			t.Fatalf("activation after an owner joined a sealed set = %v, want ErrDrainNotReady", err)
+		}
+	})
+
+	t.Run("a root reservation invalidates an owner's earlier sealed acknowledgement", func(t *testing.T) {
+		j := newDrainTestJournal(drainTestInstance)
+		c := newTestDrainCoordinator(t, j)
+		start, err := c.Start(drainTestInstance, drainTestPair("pair-1"), drainRunningPair, 0)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		gen := registerSealed(t, c, start.OperationID, "child-1", "boot-child-1")
+		sealOwners(t, c, drainTestInstance)
+
+		// The owner reported itself sealed and empty; the bridge then admits one
+		// operation aimed at it, which is work this owner does not have yet.
+		res, st, err := c.ReserveRoot(drainTestInstance, "child-1")
+		if err != nil {
+			t.Fatalf("ReserveRoot: %v", err)
+		}
+		b, ok := drainBlockers(st)["child-1"]
+		if !ok || b.Waiting != 1 || b.Installing {
+			t.Fatalf("owner after a root reservation = %+v (present %v), want it waiting for the work", b, ok)
+		}
+		// The reservation completes because the work reached the owner. That is not a
+		// fresh report: the acknowledgement it gave before the reservation is stale, and
+		// completing the reservation must not resurrect it.
+		if _, err := c.CompleteReservation(drainTestInstance, res.ID); err != nil {
+			t.Fatalf("CompleteReservation: %v", err)
+		}
+		if _, err := c.TryActivate(drainTestInstance, start.OperationID, "pair-1"); !errors.Is(err, ErrDrainNotReady) {
+			t.Fatalf("activation after a completed root reservation = %v, want ErrDrainNotReady", err)
+		}
+		// Its next report, after registering the work, re-seals it.
+		if _, err := c.AcknowledgeOwner(drainTestInstance, drainOwnerAck{
+			DrainID:    start.OperationID,
+			Owner:      "child-1",
+			Generation: gen,
+			Process:    "boot-child-1",
+			Gate:       drainGateSealed,
+		}); err != nil {
+			t.Fatalf("AcknowledgeOwner after registering the work: %v", err)
+		}
+		if _, err := c.TryActivate(drainTestInstance, start.OperationID, "pair-1"); err != nil {
+			t.Fatalf("activation after the fresh sealed acknowledgement: %v", err)
+		}
+	})
+
+	t.Run("a request records the whole target pair and the pair it replaces", func(t *testing.T) {
+		j := newDrainTestJournal(drainTestInstance)
+		c := newTestDrainCoordinator(t, j)
+		target := drainTestPair("pair-1")
+		st, err := c.Start(drainTestInstance, target, drainRunningPair, 0)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		rec := j.record()
+		if rec.Target != target {
+			t.Fatalf("recorded target = %+v, want the requested %+v", rec.Target, target)
+		}
+		// A readiness report checks the bytes that are running against the digests the
+		// operation recorded, so an identity on its own can never confirm an activation.
+		if rec.Target.Digest == "" || rec.Target.HostDigest == "" {
+			t.Fatalf("recorded target carries no executable digests: %+v", rec.Target)
+		}
+		if rec.Previous != drainRunningPair {
+			t.Fatalf("recorded previous = %+v, want the pair an operator recovers to %+v", rec.Previous, drainRunningPair)
+		}
+		if st.Target == nil || st.Target.Version != target.Version {
+			t.Fatalf("status target = %+v, want the recorded pair's version %q", st.Target, target.Version)
+		}
+		// A request that names no pair is not a request.
+		if _, err := c.Start(drainTestInstance, drainstate.Pair{Version: "v-2"}, drainRunningPair, st.Revision); err == nil {
+			t.Fatal("Start accepted a target with no pair identity")
+		}
+	})
+
 	t.Run("a mutation from another instance is refused", func(t *testing.T) {
 		j := newDrainTestJournal(drainTestInstance)
 		c := newTestDrainCoordinator(t, j)
-		if _, err := c.Start("inst-B", "pair-1", 0); !errors.Is(err, ErrDrainForeignInstance) {
+		if _, err := c.Start("inst-B", drainTestPair("pair-1"), drainRunningPair, 0); !errors.Is(err, ErrDrainForeignInstance) {
 			t.Fatalf("Start for another instance returned %v, want ErrDrainForeignInstance", err)
 		}
 		if _, _, err := c.RegisterOwner("inst-B", "child-1", "alpha", "boot-child-1"); !errors.Is(err, ErrDrainForeignInstance) {

@@ -70,7 +70,7 @@ func (x *drainIntakeFixture) ownChildren() int {
 // start closes admission with a drain request and returns its operation id.
 func (x *drainIntakeFixture) start(t *testing.T) string {
 	t.Helper()
-	st, err := x.c.Start(drainOwnerInstance, "target-1", 0)
+	st, err := x.c.Start(drainOwnerInstance, drainTestPair("target-1"), drainRunningPair, 0)
 	if err != nil {
 		t.Fatalf("start the drain: %v", err)
 	}
@@ -507,7 +507,9 @@ func TestDrainIntake(t *testing.T) {
 		}
 		// Activation commits with nothing outstanding, and admission stays
 		// shut through teardown: the held work is not replayed behind the
-		// barrier.
+		// barrier. Owner discovery found nobody to register and says so: a
+		// silence of the same shape is not an owner set.
+		sealOwners(t, x.c, drainOwnerInstance)
 		if _, err := x.c.TryActivate(drainOwnerInstance, opID, "target-1"); err != nil {
 			t.Fatalf("activate: %v", err)
 		}
@@ -552,6 +554,7 @@ func TestDrainIntake(t *testing.T) {
 		opID := x.start(t)
 
 		// The in-flight spawn holds activation: it is not invisible work.
+		sealOwners(t, x.c, drainOwnerInstance)
 		if _, err := x.c.TryActivate(drainOwnerInstance, opID, "target-1"); !errors.Is(err, ErrDrainNotReady) {
 			t.Fatalf("activation during a spawning owner = %v, want ErrDrainNotReady", err)
 		}

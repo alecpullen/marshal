@@ -303,7 +303,7 @@ func TestDrainOwnerInventory(t *testing.T) {
 	// The drain request closes admission. The shared child has a turn in flight,
 	// so it is waiting rather than sealed; the dedicated children have nothing.
 	x.gate(first).set("draining", 1)
-	if _, err := c.Start(drainOwnerInstance, "target-1", 0); err != nil {
+	if _, err := c.Start(drainOwnerInstance, drainTestPair("target-1"), drainRunningPair, 0); err != nil {
 		t.Fatalf("start the drain: %v", err)
 	}
 	if asked := f.InstallDrainGates(ctx); len(asked) != len(wantOwners) {

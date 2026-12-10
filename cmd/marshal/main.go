@@ -45,6 +45,7 @@ var acpListener = acp.ListenAndServe
 var acpListenerWithViewers = acp.ListenAndServeWithViewers
 var acpViewersRunner = acp.RunWithViewers
 var historyRunner = runHistory
+var transcriptRunner = runTranscript
 var calibrateRunner = runCalibrateTokens
 var pluginRunner = runPlugin
 var snapshotsRunner = runSnapshots
@@ -116,6 +117,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 	if len(args) > 0 && args[0] == "history" {
 		return historyRunner(ctx, args[1:], stdout)
+	}
+	if len(args) > 0 && args[0] == "transcript" {
+		return transcriptRunner(ctx, args[1:], stdout)
 	}
 	if len(args) > 0 && args[0] == "calibrate-tokens" {
 		return calibrateRunner(args[1:], stdout)

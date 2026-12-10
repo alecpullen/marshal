@@ -22,23 +22,22 @@ type (
 	WorkingDraftContent = contract.WorkingDraftContent
 	// WorkingDraft is one durable draft.
 	WorkingDraft = contract.WorkingDraft
+	// WorkingDraftConversion is what a conversion answers: the draft in the
+	// state it reached, and the factory item when one is known.
+	WorkingDraftConversion = contract.WorkingDraftConversion
 	// workingDraftCreateBody is the POST /api/factory/working-drafts body.
 	workingDraftCreateBody = contract.WorkingDraftCreateRequest
 	// workingDraftSaveBody is the PUT .../working-drafts/{id} body.
 	workingDraftSaveBody = contract.WorkingDraftSaveRequest
 	// workingDraftDeleteBody is the DELETE .../working-drafts/{id} body.
 	workingDraftDeleteBody = contract.WorkingDraftDeleteRequest
+	// workingDraftConvertBody is the POST .../working-drafts/{id}/convert body.
+	// It names a factory draft and the settings version it was reviewed
+	// against, so the conversion the bridge performs is the one the person
+	// approved. An omitted FactoryRequest accepts the bridge's own reading of
+	// the stored content.
+	workingDraftConvertBody = contract.WorkingDraftConvertRequest
 )
-
-// workingDraftConvertBody is the POST .../working-drafts/{id}/convert body. It
-// names a factory draft and the settings version it was reviewed against, so
-// the conversion the bridge performs is the one the person approved.
-type workingDraftConvertBody struct {
-	RequestID       string         `json:"requestId"`
-	ExpectedVersion uint64         `json:"expectedVersion"`
-	FactoryRequest  *FactoryCreate `json:"factoryRequest"`
-	SettingsVersion string         `json:"settingsVersion"`
-}
 
 // Working draft lifecycle states. A draft is only ever edited while editing;
 // converting and converted are read-only, and deleted is a tombstone that List

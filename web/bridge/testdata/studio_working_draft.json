@@ -1,0 +1,20 @@
+{
+  "title": "Add the alpha endpoint",
+  "plan": "## Task 1\nAdd the endpoint.\n\n## Task 2\nCover it.\n",
+  "spec": "The alpha service answers GET /health.",
+  "repoId": "",
+  "targetBranchOverride": "main",
+  "workspaceOverride": "",
+  "implementerOverride": "single",
+  "reviewerOverride": "single",
+  "reviewerInstructions": "",
+  "maxRoundsOverride": "",
+  "ciPollOverride": "",
+  "ciWaitOverride": "",
+  "checksMode": "none",
+  "expectedChecksText": "",
+  "native": true,
+  "nativeChosen": true,
+  "implementerAuto": true,
+  "noRequiredCiAcknowledged": true
+}

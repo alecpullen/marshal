@@ -40,13 +40,22 @@ var errWorkingDraftTampered = fmt.Errorf("%w: factory request does not match the
 type frozenFactoryCreator interface {
 	PrepareFrozen(FactoryCreate) (FactoryCreate, string, error)
 	CreateFrozen(FactoryCreate, FactoryCreate) (FactoryItem, error)
+	// FactoryIntakeRepo is the repository a project's intake files work into,
+	// or "" when the project states none. A conversion is the one caller that
+	// applies it, because a blank repository in a draft means "the project's
+	// intake decides"; the create route still requires a repository.
+	FactoryIntakeRepo(root string) string
 }
 
-// settingsVersionSource is the conditional-write token of a project's settings,
-// which is the exact version a conversion is reviewed against. *Workspace
-// implements it.
+// settingsVersionSource is the version a conversion is reviewed against: the
+// same composed token a review surface displays and an approval echoes back.
+// It is not the project's ETag alone — a control session that reports subagent
+// defaults contributes their digest — so this seam and the preflight must read
+// the version through one method or a conversion of a bridge reporting defaults
+// can never match the version it was reviewed at. *factoryAPI implements it.
 type settingsVersionSource interface {
-	ProjectSettingsETag(root string) (string, error)
+	// FactorySettingsVersion is the version PrepareFrozen returns for root.
+	FactorySettingsVersion(root string) (string, error)
 }
 
 // workingDraftConverter converts working drafts into factory drafts. It is
@@ -163,6 +172,15 @@ func (c *workingDraftConverter) Convert(ctx context.Context, id, requestID strin
 		// Nothing is reserved, so the draft is untouched and still editing.
 		return WorkingDraft{}, nil, err
 	}
+	// A draft states a repository only when its person chose one, so a blank
+	// repository means the project's intake decides (spec §2). Applying that
+	// here, before preflight, is what lets such a draft convert without the
+	// repository displayed when it was written being frozen into it. The
+	// create route is untouched: it still requires a repository, which is the
+	// acceptance rule no default may supply (§4.8).
+	if strings.TrimSpace(serverDerived.Config.RepoID) == "" {
+		serverDerived.Config.RepoID = c.factory.FactoryIntakeRepo(draft.ProjectRoot)
+	}
 	resolved, currentSettings, err := c.factory.PrepareFrozen(serverDerived)
 	if err != nil {
 		return WorkingDraft{}, nil, err
@@ -170,7 +188,7 @@ func (c *workingDraftConverter) Convert(ctx context.Context, id, requestID strin
 	if settingsVersion != "" && settingsVersion != currentSettings {
 		return WorkingDraft{}, nil, fmt.Errorf("%w: project settings changed; review required", ErrWorkingDraftConflict)
 	}
-	if err := workingDraftCheckCallerRequest(request, resolved, serverDerived); err != nil {
+	if err := workingDraftCheckCallerRequest(request, serverDerived.Config.RepoID, resolved, serverDerived); err != nil {
 		return WorkingDraft{}, nil, err
 	}
 
@@ -201,7 +219,7 @@ func (c *workingDraftConverter) Convert(ctx context.Context, id, requestID strin
 	// the reservation is released back to editing and the next conversion is
 	// reviewed against the settings that now apply. Leaving it reserved would
 	// admit no save, delete, or conversion until the next restart.
-	current, err := c.settings.ProjectSettingsETag(draft.ProjectRoot)
+	current, err := c.settings.FactorySettingsVersion(draft.ProjectRoot)
 	if err != nil {
 		return c.abandonReservation(id, requestID, "project settings unavailable; review the conversion again")
 	}
@@ -370,6 +388,12 @@ func (c *workingDraftConverter) reconcileOne(ctx context.Context, record working
 // on the way in exactly as they would for a handoff typed in FactoryNew, and a
 // native draft's workspace override is dropped because a native run and a
 // workspace are mutually exclusive — the same choice FactoryNew makes.
+//
+// The repository is the one field the converter fills from the project rather
+// than from default resolution: a draft stores a repository only when its
+// person chose one, so blank means the project's intake decides (spec §2), and
+// Convert applies that before preflight. Every other blank follows the
+// project's factory defaults, which resolve the same way for a typed handoff.
 func workingDraftFactoryRequest(draft WorkingDraft, requestID string) (FactoryCreate, error) {
 	content := draft.Content
 	config := FactoryConfig{
@@ -525,13 +549,24 @@ func workingDraftLimit(text string) int {
 // compared after normalization so that stating an inherited default explicitly
 // is not a mismatch. Both accepted references are the server's own, and the
 // request ID is never taken from the caller.
-func workingDraftCheckCallerRequest(request, resolved, serverDerived FactoryCreate) error {
+//
+// repoID is the repository the draft's request resolves to. A claim that names
+// none inherits it, because a blank repository in a draft is not a choice
+// either — it means "the project's intake decides" (spec §2) — so a caller
+// repeating a draft whose repository is blank is agreeing with it, not claiming
+// a different handoff. A claim that still cannot be normalized names no
+// repository at all, and is refused as the input it is: the mismatch message
+// would hide the field the caller has to fill in.
+func workingDraftCheckCallerRequest(request FactoryCreate, repoID string, resolved, serverDerived FactoryCreate) error {
 	if reflect.DeepEqual(request, FactoryCreate{}) {
 		return nil
 	}
+	if strings.TrimSpace(request.Config.RepoID) == "" {
+		request.Config.RepoID = repoID
+	}
 	claimed, err := workingDraftRequestBytes(request)
 	if err != nil {
-		return errWorkingDraftTampered
+		return fmt.Errorf("%w: factory request: %v", errFactoryInput, err)
 	}
 	for _, candidate := range []FactoryCreate{resolved, serverDerived} {
 		want, err := workingDraftRequestBytes(candidate)

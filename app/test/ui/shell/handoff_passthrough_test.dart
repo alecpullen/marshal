@@ -83,6 +83,7 @@ void main() {
       String spec, {
       String? agentID,
       PlanSnapshot? snapshot,
+      WorkingDraft? draft,
     }) async {
       seen = (host, project, title);
       seenPlan = plan;

@@ -6263,6 +6263,83 @@ class WorkingDraftDeleteRequest {
   }
 }
 
+/// WorkingDraftConvertRequest is the POST /api/factory/working-drafts/{id}/convert
+/// body: one exact reviewed version of a draft, and the settings version the
+/// review displayed. FactoryRequest is omitted to accept the bridge's own
+/// reading of the draft, which is what the Studio sends — an absent request is
+/// the zero value, so the bridge derives the handoff from the stored content.
+class WorkingDraftConvertRequest {
+  const WorkingDraftConvertRequest({
+    required this.requestID,
+    required this.expectedVersion,
+    this.factoryRequest,
+    required this.settingsVersion,
+  });
+
+  final String requestID;
+  final int expectedVersion;
+  final FactoryCreate? factoryRequest;
+  final String settingsVersion;
+
+  factory WorkingDraftConvertRequest.fromJson(Map<String, dynamic> json) {
+    return WorkingDraftConvertRequest(
+      requestID: json['requestId'] as String,
+      expectedVersion: (json['expectedVersion'] as num).toInt(),
+      factoryRequest: _objectOrNull(
+        json['factoryRequest'],
+        FactoryCreate.fromJson,
+      ),
+      settingsVersion: json['settingsVersion'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['requestId'] = requestID;
+    json['expectedVersion'] = expectedVersion;
+    if (factoryRequest != null) {
+      json['factoryRequest'] = factoryRequest!.toJson();
+    }
+    json['settingsVersion'] = settingsVersion;
+    return json;
+  }
+}
+
+/// WorkingDraftConversion is what a conversion answers: the draft in the state
+/// it reached, and the factory item when one is known. An uncertain outcome —
+/// a converting draft, or a refusal — carries no item.
+class WorkingDraftConversion {
+  const WorkingDraftConversion({
+    required this.draft,
+    this.item,
+  });
+
+  final WorkingDraft draft;
+  final FactoryItem? item;
+
+  factory WorkingDraftConversion.fromJson(Map<String, dynamic> json) {
+    return WorkingDraftConversion(
+      draft: _object(
+        json['draft'],
+        WorkingDraft.fromJson,
+      ),
+      item: _objectOrNull(
+        json['item'],
+        FactoryItem.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['draft'] = draft.toJson();
+    if (item != null) {
+      json['item'] = item!.toJson();
+    }
+    return json;
+  }
+}
+
 /// EnvWorkspace is the `[workspace]` layer.
 class EnvWorkspace {
   const EnvWorkspace({

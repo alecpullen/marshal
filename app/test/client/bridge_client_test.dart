@@ -151,6 +151,101 @@ void main() {
     expect(fake.requests.single.uri, '/api/hosts/a%20b');
   });
 
+  test('convert posts the version and no factory request', () async {
+    fake.reply(
+      'POST',
+      '/api/factory/working-drafts/wd-1/convert',
+      const FakeReply(
+        200,
+        body:
+            '{"draft":{"id":"wd-1","projectRoot":"/p","version":4,'
+            '"state":"converted","content":{"title":"t","plan":"p",'
+            '"spec":"s","repoId":"repo-1","targetBranchOverride":"",'
+            '"workspaceOverride":"","implementerOverride":"",'
+            '"reviewerOverride":"","reviewerInstructions":"",'
+            '"maxRoundsOverride":"","ciPollOverride":"","ciWaitOverride":"",'
+            '"checksMode":"none","expectedChecksText":"","native":true,'
+            '"nativeChosen":true,"implementerAuto":false,'
+            '"noRequiredCiAcknowledged":true},'
+            '"updatedAt":"2026-12-03T00:00:00Z"}}',
+      ),
+    );
+
+    final conversion = await client.convertWorkingDraft(
+      'wd-1',
+      const WorkingDraftConvertRequest(
+        requestID: 'convert-1',
+        expectedVersion: 2,
+        settingsVersion: '"etag":"digest"',
+      ),
+    );
+
+    // A request that names no factory request accepts the bridge's own reading
+    // of the draft, so the field is absent rather than null: the bridge's
+    // decoder refuses a body it does not know, and a null names an explicit
+    // request the server would have to compare against.
+    expect(conversion.item, isNull);
+    expect(conversion.draft.state, 'converted');
+    expect(fake.requests.single.method, 'POST');
+    expect(
+      fake.requests.single.uri,
+      '/api/factory/working-drafts/wd-1/convert',
+    );
+    final body = jsonDecode(fake.requests.single.body) as Map<String, dynamic>;
+    expect(body, containsPair('requestId', 'convert-1'));
+    expect(body, containsPair('expectedVersion', 2));
+    expect(body, containsPair('settingsVersion', '"etag":"digest"'));
+    expect(body.containsKey('factoryRequest'), isFalse);
+  });
+
+  test('convert reads the item when there is one', () async {
+    fake.reply(
+      'POST',
+      '/api/factory/working-drafts/wd-1/convert',
+      const FakeReply(
+        200,
+        body:
+            '{"draft":{"id":"wd-1","projectRoot":"/p","version":4,'
+            '"state":"converted","factoryItemId":"item-9","content":{'
+            '"title":"t","plan":"p","spec":"s","repoId":"repo-1",'
+            '"targetBranchOverride":"","workspaceOverride":"",'
+            '"implementerOverride":"","reviewerOverride":"",'
+            '"reviewerInstructions":"","maxRoundsOverride":"",'
+            '"ciPollOverride":"","ciWaitOverride":"","checksMode":"none",'
+            '"expectedChecksText":"","native":true,"nativeChosen":true,'
+            '"implementerAuto":false,"noRequiredCiAcknowledged":true},'
+            '"updatedAt":"2026-12-03T00:00:00Z"},'
+            '"item":{"id":"item-9","title":"t","draft":{"requestId":"wd-abc",'
+            '"title":"t","plan":"p","spec":"s","config":{"repoId":"repo-1",'
+            '"projectRoot":"/p","hostId":"local","targetBranch":"main",'
+            '"workspace":"","native":true,"implementerRouting":null,'
+            '"reviewerRouting":null,"reviewerInstructions":"",'
+            '"implementerAuto":false,"expectedChecks":[],'
+            '"noRequiredCiAcknowledged":true,"maxRounds":0,'
+            '"ciPollSeconds":0,"ciWaitSeconds":0}},'
+            '"repoId":"repo-1","projectRoot":"/p","hostId":"local",'
+            '"branch":"main","baseSha":"","state":"draft",'
+            '"version":1,"approvals":[],"rounds":[],"workers":[],'
+            '"effects":[],"prs":[],"grants":[],"history":[],"decision":null,'
+            '"stage":"","proposals":[],"createdAt":"2026-12-03T00:00:00Z",'
+            '"approvedAt":"0001-01-01T00:00:00Z",'
+            '"updatedAt":"2026-12-03T00:00:00Z"}}',
+      ),
+    );
+
+    final conversion = await client.convertWorkingDraft(
+      'wd-1',
+      const WorkingDraftConvertRequest(
+        requestID: 'convert-1',
+        expectedVersion: 2,
+        settingsVersion: '',
+      ),
+    );
+
+    expect(conversion.item?.id, 'item-9');
+    expect(conversion.draft.factoryItemID, 'item-9');
+  });
+
   test('agents decodes every agent', () async {
     fake.reply(
       'GET',

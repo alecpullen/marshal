@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../model/age.dart';
 import '../../model/drafts_model.dart';
 import '../../model/nav_model.dart' show projectName;
 import '../../model/new_work_model.dart';
@@ -25,9 +26,11 @@ class ProjectComposer extends StatefulWidget {
     required this.host,
     this.drafts = const [],
     this.onOpenDraft,
+    this.now,
     this.onStarted,
     this.onWorkItem,
     this.inSheet = false,
+    this.state,
   });
 
   final NewWorkModel model;
@@ -43,6 +46,10 @@ class ProjectComposer extends StatefulWidget {
   final List<DraftVersion> drafts;
   final void Function(DraftVersion draft)? onOpenDraft;
 
+  /// The clock a draft's saved time is read against. Null reads the device
+  /// clock, which is what the app does outside a test.
+  final DateTime? now;
+
   /// What Send started: the agent — a planning thread included, which is an
   /// agent that plans — or, for a work item, the prompt the handoff review is
   /// opened with.
@@ -53,6 +60,10 @@ class ProjectComposer extends StatefulWidget {
   /// supplies the title. When true, the composer omits its own `PageBody`
   /// heading so the modal does not show two headers.
   final bool inSheet;
+
+  /// The data state a fixture pumps this screen in (§7). Null is the composer
+  /// a person opened, which says what its model says.
+  final StateKind? state;
 
   /// The label the non-prompt controls sit behind (design-system.md §5: at
   /// most one primary action, and the prompt is what a person came to write).
@@ -136,6 +147,10 @@ class _ProjectComposerState extends State<ProjectComposer> {
       builder: (context, _) {
         final model = widget.model;
         final e = Ember.of(context);
+        final state = widget.state;
+        if (state != null && state != StateKind.stale) {
+          return _stateMessage(state);
+        }
         final root = model.choices['Project'] ?? widget.project;
         final activeHost = model.choices['Host'] ?? widget.host;
         final failure = model.failure;
@@ -152,6 +167,10 @@ class _ProjectComposerState extends State<ProjectComposer> {
             ? 'Describe the goal, scope, and acceptance criteria'
             : 'Describe the work in a sentence or two';
         final children = <Widget>[
+          if (state == StateKind.stale) ...[
+            _staleNote(),
+            const SizedBox(height: Space.s16),
+          ],
           _identity(e, root, host: widget.inSheet ? activeHost : null),
           const SizedBox(height: Space.s12),
           Field.multiline(
@@ -325,16 +344,25 @@ class _ProjectComposerState extends State<ProjectComposer> {
                 onSelect: () => model.prefill(prompt),
               ),
           ], empty: 'No recent prompts'),
-          _fillMenu('Drafts', [
-            for (final draft in widget.drafts)
-              MenuChoice(
-                draft.title.trim().isEmpty
-                    ? 'Untitled work'
-                    : draft.title.trim(),
-                'Open version ${draft.version ?? 'unsaved'}',
-                onSelect: () => widget.onOpenDraft?.call(draft),
-              ),
-          ], empty: 'No unfinished drafts'),
+          // Only where a host keeps drafts: a host whose `draftsFor` is null
+          // has no list to offer, and the menu's entries would no-op through a
+          // callback nobody gave. Such a composer looks as it did before.
+          if (widget.onOpenDraft != null)
+            _fillMenu('Drafts', [
+              for (final draft in widget.drafts)
+                MenuChoice(
+                  draft.title.trim().isEmpty
+                      ? 'Untitled work'
+                      : draft.title.trim(),
+                  // Where the draft stands, in the same words the sheet uses: a
+                  // draft whose conversion the bridge has not finished says so
+                  // rather than offering the time it was last saved.
+                  draft.state == 'converting'
+                      ? 'Converting'
+                      : _savedWords(draft),
+                  onSelect: () => widget.onOpenDraft?.call(draft),
+                ),
+            ], empty: 'No unfinished drafts'),
           _fillMenu('Recipes', [
             for (final recipe in model.recipes)
               MenuChoice(
@@ -374,6 +402,66 @@ class _ProjectComposerState extends State<ProjectComposer> {
     anchor: (context, toggle) =>
         Btn(label, icon: Glyphs.chevron_down, onTap: toggle),
   );
+
+  /// "Saved 4m", from the draft's own timestamp: a menu entry says how long
+  /// ago the bridge wrote it. A stamp this build cannot read says only that it
+  /// was saved, never a time it made up.
+  String _savedWords(DraftVersion draft) {
+    final at = DateTime.tryParse(draft.updatedAt);
+    if (at == null) return 'Saved';
+    return 'Saved ${relativeAge(at, widget.now ?? DateTime.now())}';
+  }
+
+  /// The note a stale composer draws above what it can still start, or the
+  /// whole message when a fixture asks for that state.
+  ///
+  /// One description, drawn from both places: a stale composer is usable and a
+  /// stale state is that same note, so there is no second wording to drift.
+  Widget _staleNote() => const StateMessage.stale(
+    age: '4m',
+    detail: 'The lists that fill the prompt may have moved',
+  );
+
+  /// One §7 state, shown where the composer would be: a project that could not
+  /// be read has nothing to start in, and a fixture pumps it here rather than
+  /// inventing a prompt.
+  Widget _stateMessage(StateKind state) {
+    final back = StateAction(
+      'Back',
+      onTap: () => Navigator.of(context).maybePop(),
+    );
+    return PageBody(
+      title: 'Start a new agent',
+      subtitle: projectName(widget.project),
+      children: [
+        switch (state) {
+          StateKind.loading => const StateMessage.loading(lines: 4),
+          StateKind.empty => StateMessage.empty(
+            message: 'This project has nothing to start from yet.',
+            action: back,
+          ),
+          StateKind.stale => _staleNote(),
+          StateKind.error => StateMessage.error(
+            message: widget.model.failure ?? 'The project could not be read.',
+            retry: StateAction(
+              'Try again',
+              onTap: () => unawaited(widget.model.load()),
+            ),
+          ),
+          StateKind.unauthorized => const StateMessage.unauthorized(),
+          StateKind.unavailable => StateMessage.unavailable(
+            host: widget.host,
+            lastSeen: '4m',
+            action: back,
+          ),
+          StateKind.planned => StateMessage.planned(
+            name: 'Start a new agent',
+            note: 'Not built yet',
+          ),
+        },
+      ],
+    );
+  }
 }
 
 /// The question a start refused for D5's permission asks (external agents,

@@ -81,3 +81,23 @@ type WorkingDraftDeleteRequest struct {
 	RequestID       string `json:"requestId"`
 	ExpectedVersion uint64 `json:"expectedVersion"`
 }
+
+// WorkingDraftConvertRequest is the POST /api/factory/working-drafts/{id}/convert
+// body: one exact reviewed version of a draft, and the settings version the
+// review displayed. FactoryRequest is omitted to accept the bridge's own
+// reading of the draft, which is what the Studio sends — an absent request is
+// the zero value, so the bridge derives the handoff from the stored content.
+type WorkingDraftConvertRequest struct {
+	RequestID       string         `json:"requestId"`
+	ExpectedVersion uint64         `json:"expectedVersion"`
+	FactoryRequest  *FactoryCreate `json:"factoryRequest,omitempty"`
+	SettingsVersion string         `json:"settingsVersion"`
+}
+
+// WorkingDraftConversion is what a conversion answers: the draft in the state
+// it reached, and the factory item when one is known. An uncertain outcome —
+// a converting draft, or a refusal — carries no item.
+type WorkingDraftConversion struct {
+	Draft WorkingDraft `json:"draft"`
+	Item  *FactoryItem `json:"item,omitempty"`
+}

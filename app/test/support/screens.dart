@@ -164,10 +164,13 @@ import 'package:marshal_app/src/client/bridge_client.dart'
 import 'package:marshal_app/src/client/transport.dart'
     show BridgeFailure, Request, Response, Transport;
 import 'package:marshal_app/src/model/backlog_model.dart';
+import 'package:marshal_app/src/model/drafts_model.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
+import 'package:marshal_app/src/model/new_work_model.dart';
 import 'package:marshal_app/src/model/plan_handoff_model.dart';
 import 'package:marshal_app/src/model/project_model.dart';
+import 'package:marshal_app/src/ui/new_work/project_composer.dart';
 
 import '../model/support.dart'
     show
@@ -1912,6 +1915,56 @@ final screens = <ScreenCase>[
         kind: () => _planHandoffSheet(state: kind),
     },
   ),
+  // A handoff kept as a working draft (F6 decision 10, task 5): the sheet says
+  // where the draft stands — saved, in conflict, refused by the bridge, or with
+  // an outcome nobody knows — and the composer lists what a person can reopen.
+  ScreenCase(
+    name: 'handoff · a working draft',
+    ready: () => _workingDraftSheet(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workingDraftSheet(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'handoff · a conflict',
+    ready: () => _workingDraftSheet(conflict: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workingDraftSheet(state: kind, conflict: true),
+    },
+  ),
+  ScreenCase(
+    name: 'handoff · a refused conversion',
+    ready: () => _workingDraftSheet(refused: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workingDraftSheet(state: kind, refused: true),
+    },
+  ),
+  ScreenCase(
+    name: 'handoff · an unknown outcome',
+    ready: () => _workingDraftSheet(uncertain: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workingDraftSheet(state: kind, uncertain: true),
+    },
+  ),
+  ScreenCase(
+    name: 'composer · drafts',
+    ready: () => _composer(),
+    states: {
+      for (final kind in requiredStates) kind: () => _composer(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'composer · no drafts',
+    ready: () => _composer(drafts: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _composer(state: kind, drafts: false),
+    },
+  ),
   ScreenCase(
     name: 'plan run',
     ready: () => _runScreen(),
@@ -3068,6 +3121,186 @@ HandoffModel _movedBranchReview() {
   unawaited(review.approve());
   return review;
 }
+
+/// The project's factory defaults for a working draft's review: one repository,
+/// no checks (the review acknowledges that), three rounds.
+const _draftDefaults = ProjectDefaults(repoID: 'repo-1', maxRounds: 3);
+
+/// One draft's stored content, as the Studio saves the review below: the
+/// repository is left blank to follow the project, which states one, and the
+/// checks are acknowledged rather than named.
+const _draftContent = WorkingDraftContent(
+  title: 'Clean up the test fixtures',
+  plan: '## Task 1\nMap the fixtures and who reads them.\n',
+  spec: 'Nothing that reads them is left unbuilt.\n',
+  repoID: '',
+  targetBranchOverride: '',
+  workspaceOverride: '',
+  implementerOverride: '',
+  reviewerOverride: '',
+  reviewerInstructions: '',
+  maxRoundsOverride: '',
+  ciPollOverride: '',
+  ciWaitOverride: '',
+  checksMode: 'none',
+  expectedChecksText: '',
+  native: true,
+  nativeChosen: false,
+  implementerAuto: true,
+  noRequiredCIAcknowledged: true,
+);
+
+/// The draft the fixture's review is editing, as the bridge holds it.
+const _heldDraft = WorkingDraft(
+  id: 'd-1',
+  projectRoot: '/home/u/marshal',
+  version: 2,
+  state: 'editing',
+  content: _draftContent,
+  updatedAt: '2026-11-17T04:00:00Z',
+);
+
+/// One project's drafts, in the state a fixture is about: a version the bridge
+/// holds, and the routes that put it there. [conflict] is a save the bridge
+/// refused, [conversion] a conversion it answered.
+DraftsModel _fixtureDrafts({
+  bool conflict = false,
+  DraftConversion conversion = DraftConversion.none,
+}) {
+  final model = DraftsModel(
+    projectRoot: _heldDraft.projectRoot,
+    // Long enough never to fire on its own: the fixture is what writes.
+    autosave: const Duration(seconds: 30),
+    create: (request) async => _heldDraft,
+    save: (id, request) async {
+      if (conflict) throw BridgeFailure(409, 'conflict');
+      return WorkingDraft(
+        id: id,
+        projectRoot: _heldDraft.projectRoot,
+        version: _heldDraft.version + 1,
+        state: 'editing',
+        content: request.content,
+        updatedAt: '2026-11-17T04:05:00Z',
+      );
+    },
+    // The version the bridge holds after a refusal: `editing` with its reason
+    // for a refusal, `converting` for an outcome it never established.
+    read: (id) async => WorkingDraft(
+      id: id,
+      projectRoot: _heldDraft.projectRoot,
+      version: _heldDraft.version + 2,
+      state: conversion == DraftConversion.uncertain ? 'converting' : 'editing',
+      content: _heldDraft.content,
+      updatedAt: _heldDraft.updatedAt,
+      error: conversion == DraftConversion.refused
+          ? 'The factory refused it: the target branch has moved.'
+          : '',
+    ),
+    list: (root) async => [_heldDraft],
+    remove: (id, request) async {},
+    convert: (id, request) async =>
+        throw BridgeFailure(409, 'the factory refused it'),
+  );
+  model.adopt(_heldDraft);
+  if (conflict) {
+    model.scheduleSave(_draftContent);
+    unawaited(model.saveNow());
+  }
+  return model;
+}
+
+/// A handoff kept as a working draft (F6 decision 10): the sheet a person
+/// opened from the composer, with where its draft stands — saved, in
+/// [conflict], [refused] by the bridge, or [uncertain].
+Widget _workingDraftSheet({
+  StateKind? state,
+  bool conflict = false,
+  bool refused = false,
+  bool uncertain = false,
+}) {
+  final drafts = _fixtureDrafts(
+    conflict: conflict,
+    conversion: refused
+        ? DraftConversion.refused
+        : (uncertain ? DraftConversion.uncertain : DraftConversion.none),
+  );
+  final review = HandoffModel(
+    defaults: _draftDefaults,
+    projectRoot: _heldDraft.projectRoot,
+    title: 'Clean up the test fixtures',
+    plan: '## Task 1\nMap the fixtures and who reads them.\n',
+    spec: 'Nothing that reads them is left unbuilt.\n',
+    choices: _handoffChoices,
+    drafts: drafts,
+    settingsVersion: '"settings-1"',
+    readSettingsVersion: (root) async => '"settings-1"',
+    create: (draft) async => throw StateError('the fixture creates nothing'),
+  );
+  if (refused || uncertain) {
+    // The bridge needs the acknowledgement before it stores an item.
+    review.setNoRequiredCIAcknowledged(true);
+    // The refusal or the unknown outcome is what the sheet is showing:
+    // approving is how it is asked for.
+    unawaited(review.approve());
+  }
+  return handoffSheet(review, state: state);
+}
+
+/// The composer's model for a fixture: a project that is trusted and available,
+/// with no recent prompts, issues or recipes, so the Drafts menu is the
+/// subject.
+NewWorkModel _composerModel() => NewWorkModel(
+  defaults: NewWorkDefaults.fromProject(
+    const contract.ProjectStatus(
+      root: '/home/u/marshal',
+      available: true,
+      trust: contract.TrustState.trustTrusted,
+      isolation: 'available',
+    ),
+  ),
+  recentPrompts: () async => const contract.RecentPrompts(prompts: []),
+  issues: (project) async => const [],
+  recipes: () async => const [],
+  spawn: (request) async => const contract.SpawnResult(agentID: 'a-9'),
+  options: const {},
+  notes: const {},
+);
+
+/// One project's composer (agent-first Studio, task 2) with its unfinished
+/// [drafts] in the Options menu, or with none.
+Widget _composer({StateKind? state, bool drafts = true}) => ProjectComposer(
+  model: _composerModel(),
+  project: '/home/u/marshal',
+  host: 'local',
+  now: shellNow,
+  state: state,
+  drafts: drafts
+      ? [
+          DraftVersion(
+            id: 'd-1',
+            version: 2,
+            title: 'Clean up the test fixtures',
+            plan: '## Task 1\nMap the fixtures and who reads them.\n',
+            spec: '',
+            state: 'editing',
+            updatedAt: shellNow
+                .subtract(const Duration(minutes: 5))
+                .toIso8601String(),
+          ),
+          DraftVersion(
+            id: 'd-2',
+            version: 4,
+            title: 'Waiting on the bridge',
+            plan: '',
+            spec: '',
+            state: 'converting',
+            updatedAt: shellNow
+                .subtract(const Duration(minutes: 2))
+                .toIso8601String(),
+          ),
+        ]
+      : const [],
+);
 
 /// One project's page state as the enforcement tests pump it: settings with an
 /// inherited factory role, a health report, one plan run and a discovery report

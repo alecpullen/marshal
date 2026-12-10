@@ -1,8 +1,11 @@
 import 'dart:async';
 
+import '../../model/drafts_model.dart';
 import '../../model/expected_checks.dart';
 import '../../model/handoff_model.dart';
+import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
+import 'draft_conflict.dart';
 
 /// What a review answered when its sheet closed.
 sealed class HandoffAnswer {
@@ -45,21 +48,44 @@ Future<String?> showHandoffSheet(
 /// can still be handed off as documents alone, which is the sheet that owns
 /// the plan's to do. The plan handoff sheet asks for it; a review that no plan
 /// backs — the new-work dialog's, a working draft's — leaves it off.
-Sheet handoffSheet(HandoffModel model, {bool plansOffWithoutFiles = false}) =>
-    Sheet(
-      title: 'Hand to the factory',
-      actions: [
-        _ApproveAction(model: model),
-        Builder(
-          builder: (context) =>
-              Btn('Cancel', onTap: () => Navigator.of(context).maybePop()),
-        ),
-      ],
-      child: HandoffForm(
-        model: model,
-        plansOffWithoutFiles: plansOffWithoutFiles,
-      ),
-    );
+///
+/// [state] is the data state a fixture pumps the sheet in (§7); a sheet opened
+/// for a person has none, and the model is what it says.
+Sheet handoffSheet(
+  HandoffModel model, {
+  bool plansOffWithoutFiles = false,
+  StateKind? state,
+}) => Sheet(
+  title: 'Hand to the factory',
+  actions: [
+    _ApproveAction(model: model),
+    _CheckAgainAction(model: model),
+    _CloseAction(model: model),
+  ],
+  child: HandoffForm(
+    model: model,
+    plansOffWithoutFiles: plansOffWithoutFiles,
+    state: state,
+  ),
+);
+
+/// Approves the review and closes it once there is something to open.
+///
+/// A refusal or an unknown outcome leaves the sheet where it is, so the person
+/// reads the bridge's reason rather than a closed sheet that said nothing. The
+/// last edit is written before the sheet goes: whoever opened the review
+/// disposes its store when the sheet is gone, and a store disposed before the
+/// flush lands would lose an edit.
+Future<void> _approveAndClose(BuildContext context, HandoffModel model) async {
+  // What approving produced: a created item, or the id a kept draft converted
+  // into. The model's approvedItemID is that one question, so a caller never
+  // has to know which route answered.
+  await model.approve();
+  final opened = model.approvedItemID;
+  if (opened == null) return;
+  await model.flush();
+  if (context.mounted) Navigator.of(context).maybePop(HandoffCreated(opened));
+}
 
 /// The sheet's one primary action: creating the factory draft, disabled while
 /// the model says what stops it, and saying that in its tooltip.
@@ -75,6 +101,23 @@ class _ApproveAction extends StatelessWidget {
   );
 
   Widget _build(BuildContext context) {
+    // An unknown outcome is settled by asking the bridge again, not by
+    // creating: the primary would send the same request under a second label,
+    // and two live controls for one replay invite a double press of what the
+    // model treats as a deliberate retry. So the primary keeps its place and
+    // is disabled, with the model's own words as the reason: a sheet whose
+    // primary vanished would read as "there is nothing left to do", and the
+    // review's own failure line already says where the conversion stands.
+    // "Check again" is the one control that replays.
+    if (model.conversionOutcome == DraftConversion.uncertain) {
+      return Tip(
+        message:
+            model.failure ??
+            'The bridge has not said whether this became a work item. '
+                'Check again settles it.',
+        child: Btn.primary('Create the factory draft', onTap: null),
+      );
+    }
     final blocker = model.blockers.isEmpty ? null : model.blockers.first;
     final approve = Btn.primary(
       // Creating a factory item is not starting work: the item runs when it is
@@ -82,16 +125,55 @@ class _ApproveAction extends StatelessWidget {
       'Create the factory draft',
       onTap: blocker != null
           ? null
-          : () async {
-              final item = await model.approve();
-              if (item != null && context.mounted) {
-                Navigator.of(context).maybePop(HandoffCreated(item.id));
-              }
-            },
+          : () => unawaited(_approveAndClose(context, model)),
     );
     if (blocker == null) return approve;
     return Tip(message: blocker, child: approve);
   }
+}
+
+/// Asking the bridge again after an outcome it could not establish.
+///
+/// The same draft version replays its conversion, so pressing this can never
+/// make a second item; it is offered only while the outcome is unknown.
+class _CheckAgainAction extends StatelessWidget {
+  const _CheckAgainAction({required this.model});
+
+  final HandoffModel model;
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: model,
+    builder: (context, _) =>
+        model.conversionOutcome == DraftConversion.uncertain
+        ? Btn(
+            'Check again',
+            onTap: () => unawaited(_approveAndClose(context, model)),
+          )
+        : const SizedBox.shrink(),
+  );
+}
+
+/// Leaving the review: "Keep as a draft" once the bridge holds one, and
+/// "Cancel" when nothing has been written.
+class _CloseAction extends StatelessWidget {
+  const _CloseAction({required this.model});
+
+  final HandoffModel model;
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: model,
+    builder: (context, _) => Btn(
+      model.keepsDraft && model.drafts?.draft != null
+          ? 'Keep as a draft'
+          : 'Cancel',
+      onTap: () async {
+        await model.flush();
+        if (context.mounted) Navigator.of(context).maybePop();
+      },
+    ),
+  );
 }
 
 /// The sheet's body: every field in order, the blockers, the consequence, and
@@ -101,6 +183,7 @@ class HandoffForm extends StatefulWidget {
     super.key,
     required this.model,
     this.plansOffWithoutFiles = false,
+    this.state,
   });
 
   final HandoffModel model;
@@ -108,6 +191,10 @@ class HandoffForm extends StatefulWidget {
   /// Offers the way out of a handoff its files were refused for: the same plan
   /// frozen again with none, which the sheet that owns the plan does.
   final bool plansOffWithoutFiles;
+
+  /// The data state a fixture pumps this sheet in (§7). Null is the sheet a
+  /// person opened, which says what its model says.
+  final StateKind? state;
 
   @override
   State<HandoffForm> createState() => _HandoffFormState();
@@ -133,6 +220,16 @@ class _HandoffFormState extends State<HandoffForm> {
     return '$value';
   }
 
+  /// Whether the store refuses writes, so the fields must not take them.
+  ///
+  /// A draft the bridge holds as `converting` or `converted`, or one deleted
+  /// elsewhere, takes no write: text typed into it could never be stored, and
+  /// converting would freeze the version from before it. Leaving the controls
+  /// live would let the form hold edits nothing can save — so they are locked,
+  /// and [DraftPersistenceLine] above says which state and why.
+  bool get _locked =>
+      widget.model.keepsDraft && widget.model.drafts?.editable == false;
+
   @override
   void initState() {
     super.initState();
@@ -145,8 +242,9 @@ class _HandoffFormState extends State<HandoffForm> {
 
   @override
   void dispose() {
-    // Closing the sheet saves what the autosave window had not yet written.
-    unawaited(widget.model.flush());
+    // The sheet flushes before it pops (see _approveAndClose and
+    // _CloseAction), so the last edit is written while the store is still
+    // alive; nothing is written from here, where nobody could wait for it.
     widget.model.removeListener(_changed);
     for (final controller in _controllers.values) {
       controller.dispose();
@@ -168,10 +266,18 @@ class _HandoffFormState extends State<HandoffForm> {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final model = widget.model;
+    final state = widget.state;
+    if (state != null && state != StateKind.stale) {
+      return _stateMessage(state);
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (state == StateKind.stale) ...[
+          _staleNote(),
+          const SizedBox(height: Space.s16),
+        ],
         Text('Scope', style: e.strong),
         const SizedBox(height: Space.s4),
         Text(
@@ -180,8 +286,44 @@ class _HandoffFormState extends State<HandoffForm> {
         ),
         const SizedBox(height: Space.s4),
         Text(_planSummary(model), style: e.small.tint(e.muted)),
+        if (model.keepsDraft && model.drafts != null) ...[
+          const SizedBox(height: Space.s8),
+          // Where the draft stands: whether another device sees this text, and
+          // that a review which is never approved is still kept.
+          DraftPersistenceLine(drafts: model.drafts!),
+        ],
         const SizedBox(height: Space.s16),
         _evidence(context, model),
+        if (model.keepsDraft && model.drafts != null) ...[
+          const SizedBox(height: Space.s16),
+          // A save the bridge refused: both versions, and the choice between
+          // them. Taking theirs replaces the form with what the bridge holds.
+          DraftConflictBar(
+            drafts: model.drafts!,
+            onDecision: (choice) {
+              switch (choice) {
+                case DraftConflictDecision.takeTheirs:
+                  // Only taking theirs replaces the form: it is the version
+                  // that won, and leaving the person's overrides in place
+                  // would keep showing values the bridge no longer holds and
+                  // write them back on the next autosave.
+                  final content = model.drafts!.draft?.content;
+                  if (content != null) model.restore(content);
+                case DraftConflictDecision.discard:
+                  // The local work is gone and the draft behind it was deleted
+                  // elsewhere: there is nothing left to review, and a form left
+                  // on screen would look editable while every write to it is
+                  // refused.
+                  Navigator.of(context).maybePop();
+                case DraftConflictDecision.keepMine:
+                case DraftConflictDecision.saveAsNew:
+                  // The form already shows the version that was kept, so it
+                  // needs no restoring.
+                  break;
+              }
+            },
+          ),
+        ],
         const SizedBox(height: Space.s16),
         Box.flush(
           child: Column(
@@ -226,6 +368,10 @@ class _HandoffFormState extends State<HandoffForm> {
               ),
             ),
           ],
+        ],
+        if (model.keepsDraft && model.drafts?.draft != null) ...[
+          const SizedBox(height: Space.s12),
+          _DiscardDraft(model: model),
         ],
       ],
     );
@@ -475,7 +621,7 @@ class _HandoffFormState extends State<HandoffForm> {
           controller: _controllers[HandoffField.checks],
           hint: 'One per line, e.g. check_run:build:42',
           mono: true,
-          enabled: !acknowledged,
+          enabled: !acknowledged && !_locked,
           error: model.checksError,
           onChanged: model.setChecksText,
         ),
@@ -486,7 +632,9 @@ class _HandoffFormState extends State<HandoffForm> {
             acknowledged
                 ? 'Withdraw the acknowledgement'
                 : 'Acknowledge no check is required',
-            onTap: () => model.setNoRequiredCIAcknowledged(!acknowledged),
+            onTap: _locked
+                ? null
+                : () => model.setNoRequiredCIAcknowledged(!acknowledged),
           ),
         ),
         if (acknowledged) ...[
@@ -532,7 +680,7 @@ class _HandoffFormState extends State<HandoffForm> {
                     Btn(
                       'Reset',
                       icon: Glyphs.arrow_counterclockwise,
-                      onTap: () => widget.model.reset(field),
+                      onTap: _locked ? null : () => widget.model.reset(field),
                     ),
                   ],
                 ],
@@ -554,6 +702,7 @@ class _HandoffFormState extends State<HandoffForm> {
     label: null,
     controller: _controllers[field],
     hint: hint,
+    enabled: !_locked,
     onChanged: (text) => widget.model.set(field, _valueOf(field, text)),
   );
 
@@ -571,7 +720,7 @@ class _HandoffFormState extends State<HandoffForm> {
       anchor: (context, toggle) => Btn(
         widget.model.words(field),
         icon: Glyphs.chevron_down,
-        onTap: toggle,
+        onTap: _locked ? null : toggle,
       ),
     );
   }
@@ -596,5 +745,126 @@ class _HandoffFormState extends State<HandoffForm> {
     ).allMatches(text).length;
     if (tasks == 0) return 'A plan without numbered tasks';
     return '$tasks ${tasks == 1 ? 'task' : 'tasks'}';
+  }
+
+  /// The note a stale review draws above fields it can still use, or the whole
+  /// message when a fixture asks for that state.
+  ///
+  /// One description, drawn from both places: a stale review is usable and a
+  /// stale state is that same note, so there is no second wording to drift.
+  Widget _staleNote() => const StateMessage.stale(
+    age: '4m',
+    detail: 'The project may have moved since this review was read',
+  );
+
+  /// One §7 state, shown where the fields would be: a review whose project,
+  /// host or choices could not be read has nothing to fill in, and a fixture
+  /// pumps it here rather than inventing fields.
+  Widget _stateMessage(StateKind state) {
+    final back = StateAction(
+      'Cancel',
+      onTap: () => Navigator.of(context).maybePop(),
+    );
+    return switch (state) {
+      StateKind.loading => const StateMessage.loading(lines: 5),
+      StateKind.empty => StateMessage.empty(
+        message: 'This project has nothing to hand off yet.',
+        action: back,
+      ),
+      StateKind.stale => _staleNote(),
+      StateKind.error => StateMessage.error(
+        message: widget.model.failure ?? 'The review could not be read.',
+        retry: StateAction('Read it again', onTap: widget.model.checkSettings),
+      ),
+      StateKind.unauthorized => const StateMessage.unauthorized(),
+      StateKind.unavailable => StateMessage.unavailable(
+        host: 'the host',
+        lastSeen: '4m',
+        action: back,
+      ),
+      StateKind.planned => StateMessage.planned(
+        name: 'Hand to the factory',
+        note: 'Not built yet',
+      ),
+    };
+  }
+}
+
+/// Deleting the draft behind the review, which confirms in place and names
+/// what it costs (design-system.md §9: a destructive action is plain, and its
+/// confirmation says what will be lost).
+///
+/// It is only drawn once the bridge holds a draft: before the first autosave
+/// there is nothing to discard, and cancelling leaves nothing behind.
+class _DiscardDraft extends StatefulWidget {
+  const _DiscardDraft({required this.model});
+
+  final HandoffModel model;
+
+  @override
+  State<_DiscardDraft> createState() => _DiscardDraftState();
+}
+
+class _DiscardDraftState extends State<_DiscardDraft> {
+  bool _confirming = false;
+
+  /// Why the bridge refused the last delete, or null while none has been
+  /// refused.
+  String? _refusal;
+
+  Future<void> _discard() async {
+    final drafts = widget.model.drafts;
+    await drafts?.delete();
+    if (!mounted) return;
+    // A delete the bridge refused leaves the draft where it was: the model
+    // records the reason rather than throwing, so the draft is still held. The
+    // confirmation closes and the reason is drawn here, beside the control the
+    // person just used. Closing the sheet would report a destructive action as
+    // done that was not (design-system.md §9) and take away the words that
+    // explained it.
+    if (drafts?.draft != null) {
+      setState(() {
+        _confirming = false;
+        _refusal =
+            drafts?.failure ?? 'The bridge refused to delete this draft.';
+      });
+      return;
+    }
+    await widget.model.flush();
+    if (!mounted) return;
+    Navigator.of(context).maybePop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controls = _confirming
+        ? ConfirmAction(
+            question: 'Discard this draft?',
+            loss: 'The plan and its settings are deleted from the bridge.',
+            confirmLabel: 'Discard draft',
+            onConfirm: () => unawaited(_discard()),
+            onCancel: () => setState(() {
+              _confirming = false;
+              _refusal = null;
+            }),
+          )
+        : Btn(
+            'Discard draft',
+            onTap: () => setState(() {
+              _confirming = true;
+              _refusal = null;
+            }),
+          );
+    final refusal = _refusal;
+    if (refusal == null) return controls;
+    final e = Ember.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        controls,
+        const SizedBox(height: Space.s6),
+        Text(refusal, style: e.small.tint(e.err)),
+      ],
+    );
   }
 }

@@ -82,7 +82,11 @@ func (s *Server) workingDraftSetup(api FactoryAPI) {
 		s.backlogSetup(concrete.fleet, nil)
 		return
 	}
-	conversion := newWorkingDraftConverter(store, concrete, concrete.fleet.ws)
+	// The settings source is the factory API itself, so the version a
+	// conversion rechecks is composed exactly as PrepareFrozen composed the
+	// version it was reviewed at: the project's ETag plus, when the control
+	// session reports them, the digest of its subagent defaults.
+	conversion := newWorkingDraftConverter(store, concrete, concrete)
 	_ = conversion.Reconcile(context.Background())
 	if s.fleet != nil {
 		s.fleet.workingDrafts = store

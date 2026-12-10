@@ -102,6 +102,7 @@ FactoryItem factoryItem({
   List<FactoryEvent> history = const [],
   List<String> needs = const [],
   List<String> notAlongside = const [],
+  List<FactoryApproval> approvals = const [],
   FactoryDecision? decision,
   FactoryCompletion? completion,
   DateTime? updatedAt,
@@ -139,7 +140,7 @@ FactoryItem factoryItem({
       'ciWaitSeconds': 900,
     },
   },
-  'approvals': [],
+  'approvals': [for (final approval in approvals) approval.toJson()],
   'grants': [],
   'rounds': [for (final round in rounds) round.toJson()],
   'workers': [for (final worker in workers) worker.toJson()],
@@ -179,26 +180,103 @@ FactoryCheck factoryCheck({
 FactoryCI factoryCI({
   List<FactoryCheck> checks = const [],
   String observedAt = '2026-11-17T09:10:00Z',
+  String headSHA = 'head-1',
 }) => FactoryCI.fromJson({
-  'headSha': 'head-1',
+  'headSha': headSHA,
   'checks': [for (final check in checks) check.toJson()],
   'complete': true,
   'observedAt': observedAt,
 });
 
 /// One round as a test writes one; a null [ci] is a round that recorded none.
-FactoryRound factoryRound({int number = 1, FactoryCI? ci}) =>
-    FactoryRound.fromJson({
-      'number': number,
-      'approvalRevision': 1,
-      'implementEffectId': 'effect-$number',
-      'baseSha': 'base-1',
-      'headSha': 'head-$number',
-      'treeSha': 'tree-$number',
-      'ci': ci?.toJson(),
-      'startedAt': '2026-11-17T09:00:00Z',
-      'finishedAt': '2026-11-17T09:20:00Z',
-    });
+FactoryRound factoryRound({
+  int number = 1,
+  FactoryCI? ci,
+  FactoryReport? review,
+  int approvalRevision = 1,
+  String? carriedReviewFrom,
+}) => FactoryRound.fromJson({
+  'number': number,
+  'approvalRevision': approvalRevision,
+  'implementEffectId': 'effect-$number',
+  'baseSha': 'base-1',
+  'headSha': 'head-$number',
+  'treeSha': 'tree-$number',
+  'ci': ci?.toJson(),
+  'review': review?.toJson(),
+  'carriedReviewFrom': ?carriedReviewFrom,
+  'startedAt': '2026-11-17T09:00:00Z',
+  'finishedAt': '2026-11-17T09:20:00Z',
+});
+
+/// One review finding as a test writes one: a [reportedSeverity] is the
+/// severity the reviewer stated when the bridge recorded [severity] instead.
+ReviewFinding factoryFinding({
+  String severity = 'should-fix',
+  String title = 'a finding',
+  String? path = 'lib/a.dart',
+  int? line,
+  String? reportedSeverity,
+}) => ReviewFinding.fromJson({
+  'severity': severity,
+  'title': title,
+  'path': ?path,
+  'line': ?line,
+  'reportedSeverity': ?reportedSeverity,
+});
+
+/// One completed review as a test writes one: its head is round [number]'s by
+/// default, which is what makes it a review of that round.
+FactoryReport factoryReview({
+  int number = 1,
+  String outcome = 'complete',
+  bool inputsAccessible = true,
+  String? headSHA,
+  String? baseSHA,
+  List<ReviewFinding> findings = const [],
+}) => FactoryReport.fromJson({
+  'operationId': 'review-$number',
+  'outcome': outcome,
+  'summary': '',
+  'question': '',
+  'reason': '',
+  'baseSha': baseSHA ?? 'base-1',
+  'headSha': headSHA ?? 'head-$number',
+  'inputsAccessible': inputsAccessible,
+  'findings': [for (final finding in findings) finding.toJson()],
+});
+
+/// One approval as a test writes one, under the draft's own config.
+FactoryApproval factoryApproval({
+  int revision = 1,
+  List<FactoryCheckKey> expectedChecks = const [],
+  bool noRequiredCIAcknowledged = true,
+}) => FactoryApproval.fromJson({
+  'revision': revision,
+  'plan': '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
+  'spec': 'Ship the work item thread.',
+  'planHash': 'hash-$revision',
+  'config': {
+    'repoId': 'repo-1',
+    'projectRoot': '/home/u/alpha',
+    'hostId': 'local',
+    'targetBranch': 'main',
+    'workspace': '',
+    'native': true,
+    'implementerRouting': null,
+    'reviewerRouting': null,
+    'reviewerInstructions': '',
+    'implementerAuto': true,
+    'expectedChecks': [for (final check in expectedChecks) check.toJson()],
+    'noRequiredCiAcknowledged': noRequiredCIAcknowledged,
+    'maxRounds': 3,
+    'ciPollSeconds': 30,
+    'ciWaitSeconds': 900,
+  },
+  'implementerSubagents': {'enabled': false, 'concurrency': 0},
+  'reviewerSubagents': {'enabled': false, 'concurrency': 0},
+  'approvedAt': '2026-11-17T09:05:00Z',
+});
 
 /// One factory worker as a test writes one.
 FactoryWorker factoryWorker({

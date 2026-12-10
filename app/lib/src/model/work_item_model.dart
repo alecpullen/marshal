@@ -152,6 +152,7 @@ String _headline(FactoryItem item) {
   if (decision != null && decision.question.trim().isNotEmpty) {
     return decision.question.trim();
   }
+  if (decision?.kind == 'not_converging') return notConvergingHeadline;
   return switch (item.state) {
     'draft' => 'Waiting for approval',
     'implementing' || 'repairing' => 'Implementing',
@@ -658,6 +659,231 @@ class WorkItemFinding {
   final int round;
 }
 
+/// One finding of the review a stopped item's card lists (design C5): its
+/// title, the file it names, and the severity the reviewer stated when the
+/// bridge recorded a different one.
+class ConvergenceFinding {
+  const ConvergenceFinding({
+    required this.title,
+    required this.path,
+    this.detail = '',
+  });
+
+  final String title;
+
+  /// The file the finding names, or "" when it names none.
+  final String path;
+
+  /// "reported as should-fix" when the bridge capped the severity the reviewer
+  /// stated, else "". Empty for the ordinary finding, whose severity is the
+  /// reviewer's own.
+  final String detail;
+}
+
+/// What a stopped item's card shows when it stopped on known findings (design
+/// C5): the open findings, the trend of the rounds, and whether the bridge
+/// would take an acceptance now.
+///
+/// The bridge still decides: these three reasons are the rules it applies
+/// (`factoryApplyAcceptance`), stated here so the card can explain a refusal
+/// before it is sent. The model never accepts anything itself.
+class ConvergenceView {
+  const ConvergenceView({
+    required this.findings,
+    required this.trend,
+    this.acceptBlocker,
+  });
+
+  /// The latest round's review findings, blocking first, then should-fix, then
+  /// nit: every finding the review recorded, including the nits a person is
+  /// being asked to live with.
+  final List<ConvergenceFinding> findings;
+
+  /// The findings a repair has to answer in each complete review under the
+  /// current approval, oldest first: the trend the rounds are not converging
+  /// along (design C3).
+  final List<int> trend;
+
+  /// Why the bridge would refuse an acceptance now, in its own words, or null
+  /// when it would take one.
+  final String? acceptBlocker;
+
+  /// Whether the bridge's rules leave an acceptance possible.
+  bool get canAccept => acceptBlocker == null;
+}
+
+/// Whether [item] stopped on known findings an acceptance may answer: one of
+/// the three decision kinds design C4 and C5 give a card (F6 decision 5).
+bool isConvergenceStop(FactoryItem item) => switch (item.decision?.kind) {
+  'exhausted' || 'not_converging' || 'no_progress' => true,
+  _ => false,
+};
+
+/// The convergence view of [item], or null when it stopped on something else.
+///
+/// This is the model's explanation of the bridge's decision, never the decision
+/// itself: the findings it would accept, the trend its rounds have taken, and
+/// why the bridge would refuse one now (design C5).
+ConvergenceView? convergenceOf(FactoryItem item) {
+  if (!isConvergenceStop(item)) return null;
+  return ConvergenceView(
+    findings: _openFindings(item),
+    trend: _reviewTrend(item),
+    acceptBlocker: _acceptBlocker(item),
+  );
+}
+
+/// The latest round's review findings, blocking first, then should-fix, then
+/// nit, with a capped finding's stated severity beside it.
+///
+/// The order is stable: findings of one severity keep the review's own order,
+/// because a review's list is the reviewer's and a re-sort of equals would be
+/// this build's opinion rather than the reviewer's.
+List<ConvergenceFinding> _openFindings(FactoryItem item) {
+  final findings = item.rounds.lastOrNull?.review?.findings;
+  if (findings == null || findings.isEmpty) return const [];
+  final ranked = findings.indexed.toList()
+    ..sort((a, b) {
+      final bySeverity = _severityRank(a.$2.severity)
+          .compareTo(_severityRank(b.$2.severity));
+      return bySeverity != 0 ? bySeverity : a.$1.compareTo(b.$1);
+    });
+  return List.unmodifiable([
+    for (final (_, finding) in ranked)
+      ConvergenceFinding(
+        title: finding.title,
+        path: finding.path ?? '',
+        detail: _reportedDetail(finding),
+      ),
+  ]);
+}
+
+/// Blocking, then should-fix, then nit. A severity this build cannot classify
+/// ranks with blocking, as it does for the bridge's readiness rule: the finding
+/// the factory cannot read must not be the one shown last.
+int _severityRank(String severity) => switch (severity) {
+  'blocking' => 0,
+  'should-fix' => 1,
+  'nit' => 2,
+  _ => 0,
+};
+
+/// The severity the reviewer stated when the bridge recorded a different one,
+/// in the words design C5 gives: "reported as should-fix". Empty otherwise.
+String _reportedDetail(ReviewFinding finding) {
+  final reported = finding.reportedSeverity ?? '';
+  if (reported.isEmpty || reported == finding.severity) return '';
+  return 'reported as $reported';
+}
+
+/// The findings a repair has to answer in each complete review under the
+/// item's current approval, oldest first (design C3, C5): the trend.
+List<int> _reviewTrend(FactoryItem item) {
+  if (item.approvals.isEmpty) return const [];
+  final revision = item.approvals.last.revision;
+  return List.unmodifiable([
+    for (final round in item.rounds)
+      if (round.approvalRevision == revision &&
+          round.review != null &&
+          round.review!.outcome == 'complete')
+        _blockingCount(round.review!),
+  ]);
+}
+
+/// The findings of [review] a repair has to answer: every severity but a nit,
+/// which is the same count the bridge's reason states (design C3).
+int _blockingCount(FactoryReport review) =>
+    review.findings.where((finding) => finding.severity != 'nit').length;
+
+/// Why the bridge would refuse an acceptance of [item] now, in its own words,
+/// or null when it would take one.
+///
+/// The three rules are the bridge's (`factoryApplyAcceptance`), in the order it
+/// reads them: the latest round's review covers the head under the current
+/// approval, it carries no blocking finding, and checks passed on that head.
+String? _acceptBlocker(FactoryItem item) {
+  final round = item.rounds.lastOrNull;
+  if (round == null || !_reviewCovers(item, round)) {
+    return latestRoundNotReviewed;
+  }
+  final review = round.review!;
+  if (review.findings.any(_blocksAcceptance)) return blockingFindingOpen;
+  if (!_checksPassed(item, round)) return checksNotPassed;
+  return null;
+}
+
+/// Whether a review carries a finding no person may accept: a blocking one, or
+/// any severity this build cannot classify, which fails safe as the bridge's
+/// `factoryReviewBlocksAcceptance` does. A nit and a should-fix are accepted.
+bool _blocksAcceptance(ReviewFinding finding) =>
+    finding.severity != 'should-fix' && finding.severity != 'nit';
+
+/// Whether [round]'s review reports on the head it stands on, under the item's
+/// current approval: its own review of that head, or a review a restack carried
+/// onto it (design C4; the bridge's `factoryRoundReviewCovers`).
+bool _reviewCovers(FactoryItem item, FactoryRound round) {
+  if (item.approvals.isEmpty ||
+      round.approvalRevision != item.approvals.last.revision) {
+    return false;
+  }
+  final review = round.review;
+  if (review == null ||
+      review.outcome != 'complete' ||
+      !review.inputsAccessible) {
+    return false;
+  }
+  if (review.baseSHA == round.baseSHA && review.headSHA == round.headSHA) {
+    return true;
+  }
+  final carried = round.carriedReviewFrom ?? '';
+  return carried.isNotEmpty && review.headSHA == carried;
+}
+
+/// Whether checks passed on [round]'s head under the current approval: the
+/// bridge's `factoryRoundCIState` and `EvaluateFactoryCI` read as "passed".
+bool _checksPassed(FactoryItem item, FactoryRound round) {
+  final ci = round.ci;
+  if (ci == null || item.approvals.isEmpty || ci.headSHA != round.headSHA) {
+    return false;
+  }
+  if (!ci.complete || ci.headSHA.isEmpty) return false;
+  final config = item.approvals.last.config;
+  final required = {for (final key in config.expectedChecks) _checkKey(key)};
+  if (required.isEmpty && !config.noRequiredCIAcknowledged) return false;
+  final seen = <String>{};
+  for (final check in ci.checks) {
+    if (check.sha != ci.headSHA) return false;
+    final key = _checkKey(check.key);
+    seen.add(key);
+    if (check.status != 'completed') return false;
+    switch (check.conclusion) {
+      case 'success':
+        break;
+      case 'skipped' || 'neutral':
+        if (required.contains(key)) return false;
+      default:
+        return false;
+    }
+  }
+  for (final key in required) {
+    if (!seen.contains(key)) return false;
+  }
+  return true;
+}
+
+String _checkKey(FactoryCheckKey key) =>
+    '${key.kind}\u0000${key.name}\u0000${key.appID}';
+
+/// The exact words a card uses for an acceptance it cannot offer, so the screen
+/// matches on them rather than spelling them again (design C5).
+const blockingFindingOpen = 'A blocking finding is open';
+const checksNotPassed = 'Checks have not passed';
+const latestRoundNotReviewed = 'The latest round has not been reviewed';
+
+/// The headline a not-converging stop is drawn with (design C3, C5): the rounds
+/// have stopped falling, and another one buys the same repair again.
+const notConvergingHeadline = 'Review rounds are not converging';
+
 /// One of the approved revision's settings, in words.
 class WorkItemSetting {
   const WorkItemSetting(this.name, this.description, this.value);
@@ -832,6 +1058,7 @@ class WorkItemView {
     required this.activity,
     required this.asks,
     required this.proposals,
+    this.convergence,
     this.merge,
     this.decisionNeedID = '',
     this.needs = const [],
@@ -904,6 +1131,7 @@ class WorkItemView {
       ],
       activity: activityOf(item),
       asks: asksOf(host, item),
+      convergence: convergenceOf(item),
       merge: mergeTargetOf(item),
       decisionNeedID: item.decision?.needID ?? '',
       needs: [
@@ -1031,6 +1259,12 @@ class WorkItemView {
 
   /// Its proposed plan revisions, in words.
   final List<String> proposals;
+
+  /// What the card shows when it stopped on known findings (design C5): the
+  /// review's open findings, the trend of the rounds, and whether the bridge
+  /// would take an acceptance now. Null for an item that stopped on anything
+  /// else.
+  final ConvergenceView? convergence;
 
   /// The need this item's pull request waits for before it can merge: the
   /// need whose branch its base is, when that is not the target branch.

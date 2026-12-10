@@ -318,11 +318,17 @@ class FactoryStore extends ChangeNotifier {
   /// records the conflict; the caller keeps the action it offered, because the
   /// person can decide again on what is there now. Any other refusal is thrown
   /// for the screen to say in its own words.
+  ///
+  /// [rethrowConflict] makes a 409 the caller's answer rather than the store's
+  /// record: the item is still read again, and then the bridge's reason is
+  /// thrown. An acceptance is answered that way, because a person deciding
+  /// again on it needs the bridge's own words, not [conflictWords] (design C5).
   Future<FactoryItem> command(
     String host,
     String id,
-    FactoryCommand command,
-  ) async {
+    FactoryCommand command, {
+    bool rethrowConflict = false,
+  }) async {
     final owner = _ownerOf(host);
     if (owner == null) throw StateError('no host named $host');
     final current = byId(host, id);
@@ -341,8 +347,11 @@ class FactoryStore extends ChangeNotifier {
       if (failure.status != 409) rethrow;
       final item = await owner.client.factoryItem(id);
       _apply(host, item);
-      _conflicts[_key(host, id)] = conflictWords;
       notifyListeners();
+      if (rethrowConflict) {
+        throw BridgeFailure(failure.status, describeFailure(failure));
+      }
+      _conflicts[_key(host, id)] = conflictWords;
       return item;
     }
   }
@@ -438,6 +447,25 @@ class FactoryStore extends ChangeNotifier {
       }),
     );
   }
+
+  /// Accepts the known findings the item stopped on (design C4, C5): it
+  /// answers the decision it stopped on and marks the reviewed head ready.
+  ///
+  /// The bridge decides whether the acceptance is allowed — the newest round
+  /// reviewed under the current approval, no blocking finding, checks passed —
+  /// so a refusal is its answer to the person. Its reason is thrown rather than
+  /// recorded as [conflictWords], because the card explains the bridge's rule.
+  Future<FactoryItem> accept(
+    String host,
+    String id,
+    String decisionId,
+    String reason,
+  ) => command(
+    host,
+    id,
+    _command({'kind': 'accept', 'decisionId': decisionId, 'reason': reason}),
+    rethrowConflict: true,
+  );
 
   /// Reconciles an item whose outcome is not known: the bridge reads what
   /// actually happened rather than trusting what was recorded.

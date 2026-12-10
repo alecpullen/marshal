@@ -3752,10 +3752,13 @@ func (d *fleetDrain) record(owner string, raw json.RawMessage) {
 		DrainID string `json:"drainId"`
 		Epoch   uint64 `json:"epoch"`
 		Gate    string `json:"gate"`
-		Running int    `json:"running"`
-		Waiting int    `json:"waiting"`
-		Drained bool   `json:"drained"`
-		Detail  string `json:"detail"`
+		Members []struct {
+			Kind      string `json:"kind"`
+			SessionID string `json:"sessionId"`
+		} `json:"members"`
+		Blockers []string `json:"blockers"`
+		Empty    bool     `json:"empty"`
+		Detail   string   `json:"detail"`
 	}
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return
@@ -3764,7 +3767,7 @@ func (d *fleetDrain) record(owner string, raw json.RawMessage) {
 	defer d.mu.Unlock()
 	o := d.memberLocked(owner, owner)
 	switch {
-	case st.Gate == "drained" || st.Drained:
+	case st.Empty || st.Gate == "drained":
 		o.reportGate = drainGateSealed
 	case st.Gate == "draining":
 		o.reportGate = drainGateWaiting
@@ -3774,8 +3777,15 @@ func (d *fleetDrain) record(owner string, raw json.RawMessage) {
 		// is what holds activation.
 		o.reportGate = drainGateInstalling
 	}
-	o.running, o.waiting = st.Running, st.Waiting
+	// The process reports what it admitted, not the counts an operator reads:
+	// every member is one operation it admitted before the fence that has not
+	// finished, and a child queues no work of its own, so its own waiting count
+	// is zero. The fleet's terminals and reservations add to waiting below.
+	o.running, o.waiting = len(st.Members), 0
 	o.reportDetail = st.Detail
+	if o.reportDetail == "" && len(st.Blockers) > 0 {
+		o.reportDetail = strings.Join(st.Blockers, "; ")
+	}
 	o.gate, o.detail = o.reportGate, o.reportDetail
 	if len(o.terminals) > 0 {
 		o.gate = drainGateWaiting

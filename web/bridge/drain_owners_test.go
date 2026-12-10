@@ -58,13 +58,17 @@ func (g *drainGateFake) answer(method string, params json.RawMessage) (any, *rpc
 		g.gate = "open"
 		return map[string]any{"drainId": "", "gate": "open"}, nil, true
 	}
+	members := make([]map[string]any, g.running)
+	for i := range members {
+		members[i] = map[string]any{"kind": "a turn"}
+	}
 	return map[string]any{
 		"drainId": p.DrainID,
 		"bootId":  "child-boot",
 		"epoch":   1,
 		"gate":    g.gate,
-		"running": g.running,
-		"drained": g.gate == "drained",
+		"members": members,
+		"empty":   g.gate == "drained",
 	}, nil, true
 }
 

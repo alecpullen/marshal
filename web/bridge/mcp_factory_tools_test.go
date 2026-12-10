@@ -279,6 +279,7 @@ func TestMCPFactoryToolsListedWithSchemas(t *testing.T) {
 		factoryToolSubmitPlans:     {"projectId", "requestId", "title", "plans"},
 		factoryToolUpdateDraft:     {"projectId", "itemId", "requestId", "expectedVersion", "title", "plan", "spec", "config"},
 		factoryToolApproveAndQueue: {"projectId", "itemId", "requestId", "expectedVersion", "authority"},
+		factoryToolAccept:          {"projectId", "itemId", "requestId", "expectedVersion", "decisionId", "reason", "authority"},
 		factoryToolAnswerQuestion:  {"projectId", "itemId", "requestId", "expectedVersion", "decisionId", "answer", "authority"},
 	}
 	seen := map[string]bool{}
@@ -2818,4 +2819,103 @@ func TestMCPFactoryQueueToolsNeedTheirCapabilities(t *testing.T) {
 			t.Fatalf("a denied call wrote to the item: rank %q at version %d", untouched.Rank, untouched.Version)
 		}
 	})
+}
+
+// accept builds a factory_accept argument object: the stop the call answers,
+// the person's reason, and the authority it claims.
+func (f *mcpFactoryToolFixture) accept(itemID, requestID string, expectedVersion uint64, decisionID, authority string) map[string]any {
+	return map[string]any{
+		"projectId": f.projectID, "itemId": itemID, "requestId": requestID,
+		"expectedVersion": expectedVersion, "decisionId": decisionID,
+		"reason": "the narrowing is cosmetic; ship the known finding", "authority": authority,
+	}
+}
+
+// TestMCPFactoryAccept proves accepting known findings is the approval
+// authority's act, and that an acceptance records the same provenance an
+// approval does (design C4, task 4): a client whose grant may approve accepts
+// and the round carries its attribution, while a client holding answerQuestion
+// alone is refused and nothing is journalled.
+func TestMCPFactoryAccept(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	const reason = "the narrowing is cosmetic; ship the known finding"
+	stopped := func(requestID string) (string, FactoryItem) {
+		t.Helper()
+		created := factoryToolOK(t, f.srv, f.token, factoryToolCreateDraft, f.proposal(requestID))
+		itemID, _ := created["itemId"].(string)
+		if itemID == "" {
+			t.Fatalf("create_draft returned no item id: %v", created)
+		}
+		current, err := f.store.Get(itemID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return itemID, factoryAcceptanceStop(t, f.store, current, f.root)
+	}
+
+	itemID, item := stopped("create-accept-1")
+	factoryToolOK(t, f.srv, f.token, factoryToolAccept,
+		f.accept(itemID, "accept-1", item.Version, "decision-1", factoryAuthorityUserDirected))
+
+	accepted, err := f.store.Get(itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if accepted.Decision != nil {
+		t.Fatalf("the decision survived the acceptance: %+v", *accepted.Decision)
+	}
+	acceptance := accepted.Rounds[len(accepted.Rounds)-1].Acceptance
+	if acceptance == nil {
+		t.Fatalf("the acceptance was not recorded on the round: %+v", accepted.Rounds)
+	}
+	if acceptance.Reason != reason {
+		t.Fatalf("the acceptance recorded %q, want the person's reason", acceptance.Reason)
+	}
+	want := FactoryProvenance{
+		ClientID: f.clientID, ProjectID: f.projectID,
+		Action: factoryCapabilityApproveAndQueue, RequestID: "accept-1",
+		Authority: factoryAuthorityUserDirected, DecisionID: "decision-1",
+	}
+	if acceptance.Provenance == nil || *acceptance.Provenance != want {
+		t.Fatalf("provenance = %+v, want %+v", acceptance.Provenance, want)
+	}
+	attributed := false
+	for _, ev := range accepted.History {
+		if ev.Kind == "accept" && ev.Provenance != nil && *ev.Provenance == want {
+			attributed = true
+		}
+	}
+	if !attributed {
+		t.Fatalf("the acceptance's own entry carries no provenance: %+v", accepted.History)
+	}
+
+	// Answering a question and accepting known findings are different acts: a
+	// client granted only the answer capability cannot accept.
+	_, answerToken := testAddClient(t, f.srv, MCPClient{
+		ID: "c2", Name: "answerer",
+		FactoryGrants: []MCPFactoryProjectGrant{{
+			ProjectID: f.projectID, Read: true, AnswerQuestion: true,
+			ApprovalAuthority: factoryAuthorityNone,
+		}},
+	})
+	otherID, other := stopped("create-accept-2")
+	// A client that lacks the capability is answered exactly as one that cannot
+	// see the item: a denial may not be used to learn which items exist, so the
+	// refusal is not_found rather than denied.
+	if code := factoryToolErrorCode(t, f.srv, answerToken, factoryToolAccept,
+		f.accept(otherID, "accept-2", other.Version, "decision-1", factoryAuthorityUserDirected)); code != factoryCodeNotFound {
+		t.Fatalf("an answer-only client's acceptance was refused as %q, want %q", code, factoryCodeNotFound)
+	}
+	refused, err := f.store.Get(otherID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refused.Decision == nil || refused.Decision.ID != "decision-1" {
+		t.Fatalf("a refused acceptance resolved the decision: %+v", refused.Decision)
+	}
+	for _, r := range refused.Rounds {
+		if r.Acceptance != nil {
+			t.Fatalf("a refused acceptance was journalled: %+v", r.Acceptance)
+		}
+	}
 }

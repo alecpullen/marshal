@@ -468,6 +468,16 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		copy.RequestID = cmd.RequestID
 		cmd.Replacement = &copy
 	}
+	// An acceptance answers one open stop with the person's own reason (design
+	// C4), so the two fields it cannot be made without are refused here, as a
+	// malformed body, before anything is read or journalled. Whether the item
+	// is actually stopped on that decision is the controller's question, and it
+	// stays a conflict with the item rather than a bad request.
+	if cmd.Kind == "accept" {
+		if strings.TrimSpace(cmd.DecisionID) == "" || strings.TrimSpace(cmd.Reason) == "" {
+			return FactoryItem{}, fmt.Errorf("%w: decisionId and reason required", errFactoryInput)
+		}
+	}
 	if a.priorRequest(cmd.RequestID) {
 		raw, err := json.Marshal(cmd)
 		if err != nil {

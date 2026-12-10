@@ -311,6 +311,82 @@ func newDrainCoordinator(cfg drainCoordinatorConfig) (*drainCoordinator, error) 
 	return c, nil
 }
 
+// InstallDrainCoordinator restores this instance's drain intent from the record
+// in the fleet's private state and installs the coordinator the fleet's owner
+// inventory, intake accounting and restart barrier decide through.
+//
+// It is the seam a daemon's start reaches the coordinator by. The coordinator
+// type itself stays unexported: what a caller outside this package can say is
+// which process generation is deciding, while where the record lives and which
+// instance it belongs to are this package's own — drainstate.New, and the
+// instance identity the Server mints and GET /api/daemon reports. A fleet that
+// keeps no private state has no instance identity, and so no coordinator:
+// durable restarts are then unavailable rather than silently unscoped, which is
+// also what durableRestartDrain reports.
+//
+// Installing is a read plus an install, never a write: a retained `installing`,
+// `draining` or `activating` record is resumed where the process that wrote it
+// left it, and the owners this start finds register themselves as they come up.
+// It must therefore run before anything that can dispatch work — recovery, the
+// Factory, pins, a listener — and before the owner set is sealed.
+//
+// Called again for an instance that already has one, it adopts the record the
+// journal holds now instead of replacing the account: the readiness report that
+// closes an activation is a write the starting process makes itself
+// (startupAdmission.commitActive), and a coordinator still holding the
+// `activating` record it restored a moment ago would keep admission closed for a
+// phase the journal has moved past. The owners this start registered stay
+// registered, because a second install must not forget work the first one found.
+func (f *Fleet) InstallDrainCoordinator(bootID string) error {
+	if f == nil {
+		return errors.New("bridge: a drain coordinator needs a fleet")
+	}
+	if d := f.drainOwners(); d != nil {
+		return d.c.adoptRecord()
+	}
+	id, err := loadOrCreateInstanceID(f.stateDir)
+	if err != nil {
+		return fmt.Errorf("bridge: drain coordinator instance identity: %w", err)
+	}
+	if id == "" {
+		return errors.New("bridge: a drain coordinator needs an instance identity, and this fleet keeps no private state")
+	}
+	c, err := newDrainCoordinator(drainCoordinatorConfig{
+		Journal:    drainstate.New(f.stateDir, id),
+		InstanceID: id,
+		BootID:     bootID,
+	})
+	if err != nil {
+		return err
+	}
+	f.SetDrainCoordinator(c)
+	return nil
+}
+
+// adoptRecord replaces the coordinator's record with the one the journal holds
+// now, leaving the owner membership, the reservations and the seal this process
+// has established exactly as they are.
+//
+// It is the second half of InstallDrainCoordinator: a start that wrote its own
+// transition — the `active` a committed activation is closed with — has to be
+// decided against that transition and not against the one it restored. Nothing
+// is adopted from a journal the process cannot read: the record it already holds
+// stays in force, and admission stays where that record has it.
+func (c *drainCoordinator) adoptRecord() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rec, err := c.journal.Load()
+	switch {
+	case errors.Is(err, drainstate.ErrNoRecord):
+		c.rec, c.held = drainstate.Record{}, false
+		return nil
+	case err != nil:
+		return fmt.Errorf("%w: %w", ErrDrainCommit, err)
+	}
+	c.rec, c.held = rec, true
+	return nil
+}
+
 // randomDrainID mints an opaque identity for an operation or a reservation.
 func randomDrainID() string {
 	var b [16]byte

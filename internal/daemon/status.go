@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 
+	"marshal/web/bridge/contract"
 	"marshal/web/bridge/contract/checks"
 	"marshal/web/bridge/drainstate"
 )
@@ -33,6 +34,54 @@ type Status struct {
 	// (`status --checks`) and omitted otherwise. An older consumer reads the
 	// document it always read.
 	Checks checks.Checks `json:"checks,omitempty"`
+	// Drain is the instance's durable restart intent: the daemon's own answer
+	// when the socket answers, and the private record's projection when it does
+	// not (DrainFromGeneration). It is absent on a daemon that serves no durable
+	// restart and on one that never staged a pair, so an older consumer reads
+	// the document it always read.
+	Drain *contract.DrainStatus `json:"drain,omitempty"`
+}
+
+// DrainFromGeneration projects the instance's private generation state into the
+// drain status a consumer reads, for the socket that does not answer.
+//
+// It is the offline failure state: the phase the record holds, the pair it was
+// for, the pair that ran before it, the failure an operator has to act on and
+// the recovery command that follows it. It is evidence and nothing else: the
+// caller reads it to decide, and starting a live owner stays the service
+// manager's call.
+func DrainFromGeneration(state GenerationState) *contract.DrainStatus {
+	if !state.RecordPresent && state.Selected.ID == "" && state.Active.ID == "" {
+		return nil
+	}
+	st := &contract.DrainStatus{InstanceID: state.Record.InstanceID, Revision: state.Record.Revision}
+	if state.RecordPresent {
+		st.OperationID = state.Record.RequestID
+		st.Phase = contract.DrainPhase(state.RecordPhase)
+		st.Target = drainPairOf(state.Record.Target)
+		st.Reason = state.Record.Error
+		if !state.Record.UpdatedAt.IsZero() {
+			st.ObservedAt = state.Record.UpdatedAt.UnixMilli()
+		}
+		switch {
+		case st.Phase == contract.DrainPhaseActivating && state.Record.LaunchAttempt:
+			st.Action = "marshal daemon recover --drain " + state.Record.RequestID + " --target PAIR_ID"
+		case st.Phase == contract.DrainPhaseFailed:
+			st.Action = "marshal daemon recover --drain " + state.Record.RequestID + " --target PAIR_ID"
+		}
+	}
+	st.Running = drainPairOf(state.Active)
+	st.Staged = drainPairOf(state.Selected.Pair)
+	return st
+}
+
+// drainPairOf is one pair as the contract reports it, or nil when the state
+// holds no such pair.
+func drainPairOf(p drainstate.Pair) *contract.DrainPair {
+	if p.ID == "" {
+		return nil
+	}
+	return &contract.DrainPair{ID: p.ID, Version: p.Version}
 }
 
 // CheckReport is the `marshal daemon check --json` document: the server setup

@@ -289,7 +289,11 @@ func socketOnly(path string) bool {
 		return true
 	}
 	switch path {
-	case attachPath, pinPath, daemonRestartPath, daemonHostsPath, marshalEnrollPath:
+	case attachPath, pinPath, daemonRestartPath, daemonHostsPath, marshalEnrollPath,
+		// The durable restart's two mutations: a drain is the daemon owner's
+		// decision, so a request forwarded from the network never carries one
+		// (plan 5 task 1).
+		daemonDrainStartPath, daemonDrainWithdrawPath:
 		return true
 	}
 	_, ok := agentAttachID(path)
@@ -322,6 +326,17 @@ func (s *Server) SocketHandler() http.Handler {
 			// bridge, so it is the socket's own operation: the network
 			// listener answers it 404 (P6 B5).
 			s.restartDaemon(w, r)
+			return
+		}
+		if r.URL.Path == daemonDrainStartPath {
+			// The durable restart's own mutations are the socket's too: the
+			// network listener and a host forward answer both 404 (plan 5 task
+			// 1, docs/daemon/durable-restart-drain.md).
+			s.startDrain(w, r)
+			return
+		}
+		if r.URL.Path == daemonDrainWithdrawPath {
+			s.withdrawDrain(w, r)
 			return
 		}
 		if r.URL.Path == daemonHostsPath {

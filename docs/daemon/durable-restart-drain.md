@@ -1,6 +1,20 @@
 # Restarting a busy daemon
 
-Design for approval, 10 December 2026.
+Approved design, 10 December 2026.
+
+## Implementation order
+
+| Plan | Milestone |
+| --- | --- |
+| [1. Durable intent and coordinator](plans/2026-12-10-drain-1-coordinator-plan.md) | A request survives disconnect and no stale acknowledgement can commit activation. |
+| [2. ACP owners](plans/2026-12-10-drain-2-acp-owners-plan.md) | Direct viewers, turns, commands and watch wakes respect the same child gate. |
+| [3. Fleet admission](plans/2026-12-10-drain-3-fleet-admission-plan.md) | Fleet, Factory and background producers reach one final restart decision. |
+| [4. Staging and activation](plans/2026-12-10-drain-4-activation-plan.md) | A verified pair launches once and a failed candidate can be diagnosed offline. |
+| [5. Operator controls](plans/2026-12-10-drain-5-operator-api-plan.md) | CLI, host-authorized Studio API and deployment helper reach the same operation. |
+| [6. Marshal Studio](plans/2026-12-10-drain-6-studio-plan.md) | Operators manage a selected host's drain and resolve its blockers across devices. |
+| [7. Release acceptance](plans/2026-12-10-drain-7-acceptance-plan.md) | Real sockets, a forwarded host, two Studio clients and first-install recovery are rehearsed in disposable fixtures. |
+
+Execute the numbered plans in order. The [first-adoption procedure for Strix](durable-restart-first-adoption.md) is a separate operator action after acceptance.
 
 A deployment should be one request the operator can leave running on the host. A turn already doing work gets to finish, including the tool calls and answers it still needs. When all work that depends on the old daemon has finished, Marshal activates the staged build and resumes admission.
 

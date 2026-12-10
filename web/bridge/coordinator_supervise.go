@@ -179,6 +179,11 @@ func (s *Server) coordinatorSuperviseOpenTask(ctx context.Context, task contract
 		if rec.Assignment.State != contract.CoordinatorAssignmentDispatching {
 			continue
 		}
+		// Resuming a remote assignment is a launch, and coordinatorSubmitRemote
+		// reserves it at the shared start every other outgoing assignment passes
+		// through. So an internal tick cannot start work behind a fence: a fenced
+		// resume answers "not sent" and leaves the record dispatching for the first
+		// pass after admission reopens.
 		if _, rerr := s.coordinatorReconcileAssignment(ctx, task, rec, coordinatorTargetOfRecord(rec), true); rerr != nil {
 			slog.Default().Warn("webbridge: coordinator worker could not resume an assignment",
 				"task", task.ID, "assignment", rec.Assignment.ID, "err", rerr)

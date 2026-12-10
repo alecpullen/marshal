@@ -63,15 +63,21 @@ func composeFactoryPRBody(round FactoryRound, preview *PreviewReport, head strin
 	return b.String(), nil
 }
 
-// factoryReviewNotes renders the findings of the review that let the round
-// become ready, one line each, and nothing when the round's review did not
-// complete or carried no findings.
+// factoryReviewNotes renders the nits of the review that let the round become
+// ready, one line each, and nothing when the round's review did not complete or
+// carried no nit. Nits are the only severity that can reach readiness without a
+// repair (design C1), so the note is where they are kept instead of being lost.
+// A should-fix is not a note: a person accepts one explicitly, and the
+// acceptance records it under "## Known findings".
 func factoryReviewNotes(round FactoryRound) string {
 	if round.Review == nil || round.Review.Outcome != "complete" {
 		return ""
 	}
 	lines := make([]string, 0, len(round.Review.Findings))
 	for _, finding := range round.Review.Findings {
+		if finding.Severity != "nit" {
+			continue
+		}
 		if line := factoryReviewLine(finding); line != "" {
 			lines = append(lines, line)
 		}

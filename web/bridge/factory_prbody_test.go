@@ -370,6 +370,24 @@ func TestFactoryPRBodyOmitsReviewNotesWithoutFindings(t *testing.T) {
 	}
 }
 
+// A should-fix is not a note: only a nit is recorded here. The person accepts a
+// should-fix explicitly, and the acceptance lists it under "## Known findings".
+func TestFactoryPRBodyRecordsOnlyNits(t *testing.T) {
+	body, err := composeFactoryPRBody(prBodyReviewRound(
+		ReviewFinding{Severity: "should-fix", Path: "internal/app/x.go", Title: "keep the clock injected"},
+		ReviewFinding{Severity: "nit", Path: "docs/note.md", Title: "tidy the note"},
+	), nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := reviewNotesSection(t, body), "- `tidy the note` — `docs/note.md`"; got != want {
+		t.Fatalf("review notes mismatch:\ngot  %q\nwant %q", got, want)
+	}
+	if strings.Contains(body, "keep the clock injected") {
+		t.Fatalf("a should-fix was recorded as a review note:\n%s", body)
+	}
+}
+
 // Review text is model output: it renders as protected inline code on one
 // line, so it can neither open a heading of its own nor ping a person.
 func TestFactoryPRBodyNeutralisesReviewText(t *testing.T) {

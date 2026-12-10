@@ -294,12 +294,26 @@ func (f *Fleet) admitEffect(key intakeKey) (*drainReservation, error) {
 // settled while the continuation is in flight to it. The parent is the live work
 // the continuation came from, and owner is where it is going — the same owner for
 // a Factory continuation, which is exactly the case the rule exists for.
+//
+// The reservation is the checked form: a transfer the account cannot record is
+// the typed refusal, exactly as a closed gate is, because a continuation that
+// ran unreserved is work a restart would tear down. A nil reservation with no
+// error is only the fleet with no coordinator installed, which has no account to
+// reserve with and admits as it did before the gate existed.
 func (f *Fleet) admitTransfer(key intakeKey, parent, owner, name string) (*drainReservation, error) {
 	d := f.drainOwners()
 	if err := d.admissionClosed(key.Surface); err != nil {
 		return nil, err
 	}
-	return d.transfer(parent, owner, name), nil
+	res, err := d.transferReserved(parent, owner, name)
+	if err != nil {
+		// The continuation stays prepared and is dispatched by the first tick
+		// after admission reopens; nothing is journalled as sent.
+		slog.Default().Warn("webbridge: a continuation could not be reserved, so it is not sent",
+			"surface", key.Surface, "key", key.ID, "owner", owner, "err", err)
+		return nil, d.refusal(key.Surface)
+	}
+	return res, nil
 }
 
 // settleEffect releases the reservation a launch took, once its outcome is

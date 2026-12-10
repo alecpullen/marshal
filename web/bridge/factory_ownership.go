@@ -176,6 +176,11 @@ func (f *Fleet) reattachFactoryWorker(ctx context.Context, item FactoryItem, w F
 	rt, err := f.startRuntime(ctx, a)
 	if err != nil {
 		f.releaseAgent(a.ID, false)
+		if rt == nil {
+			// A refused admission published no runtime for releaseAgent to free
+			// the slot through, so the slot this reattach took is returned here.
+			f.slots.release()
+		}
 		return err
 	}
 	if err := f.restoreSession(ctx, rt, a); err != nil {
@@ -315,6 +320,12 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	rt, err := f.startRuntime(ctx, a)
 	if err != nil {
 		f.releaseAgent(a.ID, false)
+		if rt == nil {
+			// A refused admission published no runtime for releaseAgent to free
+			// the slot through, so the slot this fresh session took is returned
+			// here, exactly as fleet.go's start paths do.
+			f.slots.release()
+		}
 		return FactoryWorker{}, err
 	}
 	cwd, err := rt.agentPath(a.Project)

@@ -9,9 +9,11 @@ import (
 	"os"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"marshal/internal/acpwire"
+	"marshal/internal/app/session"
 )
 
 // DrainEnv names the drain a supervising process was already in when it
@@ -30,6 +32,11 @@ const DrainEnv = "MARSHAL_ACP_DRAIN_ID"
 // take g.mu, so an operation admitted as the fence goes in is either in the
 // membership the draining report shows or refused by it — never unaccounted
 // between them.
+//
+// A continuation (task 2) is minted through the same lock: the parent's
+// reservation and the child's new member are one decision, so a child registers
+// while its parent is still admitted and a child whose parent already finished is
+// refused.
 type drainGate struct {
 	mu sync.Mutex
 
@@ -73,10 +80,85 @@ func newDrainBootID() string {
 
 // drainReservation is one admitted operation's place in the membership. It is
 // released when the operation has crossed a safe boundary.
+//
+// It is also the process's answer to session.WorkReservation: a registration
+// path adopts it for a root operation, mints a continuation's admission from it
+// while it is live, and gives it back when the work it covers finishes. That is
+// what carries one owner-minted identity from a submission through every
+// continuation it starts — a delegated child, a managed command, a detached
+// command that outlives the turn that launched it — so a drain's blockers and a
+// project's work state name the same work.
 type drainReservation struct {
 	gate *drainGate
 	seq  uint64
-	once sync.Once
+	// sessionID is the session the admitted operation was submitted on, carried
+	// onto every continuation so a blocker names the right conversation.
+	sessionID string
+	// adopted marks a reservation a registered operation took over: the call that
+	// admitted it no longer releases it, and the operation's own end gives it
+	// back.
+	adopted atomic.Bool
+	once    sync.Once
+}
+
+// Adopt takes the reservation over for a registered root operation.
+func (r *drainReservation) Adopt() {
+	if r == nil {
+		return
+	}
+	r.adopted.Store(true)
+}
+
+// Continue mints a descendant's admission from this one, as a member of the
+// gate named by kind. It fails once this reservation has been released: a
+// continuation can start only while its parent still holds a live admission.
+func (r *drainReservation) Continue(kind string) (session.WorkReservation, error) {
+	if r == nil || r.gate == nil {
+		return nil, nil
+	}
+	g := r.gate
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, live := g.members[r.seq]; !live {
+		return nil, fmt.Errorf("acp: the operation this work continues has already finished")
+	}
+	g.nextSeq++
+	seq := g.nextSeq
+	g.members[seq] = acpwire.DrainMember{Kind: kind, SessionID: r.sessionID}
+	g.epoch++
+	return &drainReservation{gate: g, seq: seq, sessionID: r.sessionID}, nil
+}
+
+// Release gives the admission back. It is idempotent.
+func (r *drainReservation) Release() {
+	r.release()
+}
+
+// releaseIfUnadopted is the submitting call's release: a reservation a
+// registered operation adopted belongs to that work now, so the call that
+// admitted the operation must not release it on return.
+func (r *drainReservation) releaseIfUnadopted() {
+	if r == nil || r.adopted.Load() {
+		return
+	}
+	r.release()
+}
+
+// release gives the reservation's place in the membership back. A nil
+// reservation and a repeated release are no-ops.
+func (r *drainReservation) release() {
+	if r == nil || r.gate == nil {
+		return
+	}
+	r.once.Do(func() {
+		r.gate.mu.Lock()
+		defer r.gate.mu.Unlock()
+		if _, ok := r.gate.members[r.seq]; !ok {
+			return
+		}
+		delete(r.gate.members, r.seq)
+		r.gate.epoch++
+	})
 }
 
 // admit reserves one independently submitted operation on the gate. It is
@@ -93,24 +175,7 @@ func (g *drainGate) admit(kind, sessionID string) (*drainReservation, error) {
 	seq := g.nextSeq
 	g.members[seq] = acpwire.DrainMember{Kind: kind, SessionID: sessionID}
 	g.epoch++
-	return &drainReservation{gate: g, seq: seq}, nil
-}
-
-// release gives the reservation back: the operation it stands for has finished.
-// A nil reservation and a repeated release are no-ops.
-func (r *drainReservation) release() {
-	if r == nil || r.gate == nil {
-		return
-	}
-	r.once.Do(func() {
-		r.gate.mu.Lock()
-		defer r.gate.mu.Unlock()
-		if _, ok := r.gate.members[r.seq]; !ok {
-			return
-		}
-		delete(r.gate.members, r.seq)
-		r.gate.epoch++
-	})
+	return &drainReservation{gate: g, seq: seq, sessionID: sessionID}, nil
 }
 
 // install closes the gate for id. Installing the gate's current drain again
@@ -260,14 +325,37 @@ func (h *agentHost) registerDrainCapability(srv *Server) {
 	})
 }
 
+// drainRootMethods are the process's independent operation roots: a submission
+// to one of them starts work of its own, so each is decided at the gate before
+// its first side effect, whichever handler serves it and whichever connection
+// submitted it.
+//
+// Reads, session attach and reconnect, replies (a permission or gate answer) and
+// explicit stops are deliberately absent: they act on work that already exists,
+// and a drain must keep them available.
+var drainRootMethods = []string{
+	acpwire.MethodSwarmStart,
+	acpwire.MethodSDDStart,
+	acpwire.MethodAgentRun,
+	acpwire.MethodReview,
+	acpwire.MethodSessionNew,
+}
+
 // registerDrainFence replaces the handlers registered for methods with ones
 // that admit through the process's gate first. Admission is decided before the
 // handler's first side effect, on every connection the host serves — a viewer,
 // the supervising connection, or a client of the stdio path — so a submission
 // after the fence is refused with the typed daemon_draining, and one admitted
 // before it joins the drain's membership until it finishes.
+//
+// It fences the methods it is given, and every independent root the process
+// serves (drainRootMethods), so wrapping the prompt alone still leaves no
+// effectful entry point outside the gate.
 func (h *agentHost) registerDrainFence(srv *Server, methods ...string) {
-	for _, method := range methods {
+	fenced := make([]string, 0, len(methods)+len(drainRootMethods))
+	fenced = append(fenced, methods...)
+	fenced = append(fenced, drainRootMethods...)
+	for _, method := range fenced {
 		inner, ok := srv.handlers[method]
 		if !ok || inner == nil {
 			continue
@@ -279,6 +367,11 @@ func (h *agentHost) registerDrainFence(srv *Server, methods ...string) {
 // admitThroughDrain is one fenced handler: the gate's reservation is taken
 // before inner runs and given back after it returns, and a closed gate refuses
 // the call without running inner at all.
+//
+// The reservation travels on the context, so the work the operation registers —
+// and every continuation it starts, through tools and delegated children — is
+// admitted under the same owner-minted identity. A handler that registers a root
+// operation adopts it; one that registers nothing leaves it to be released here.
 func (h *agentHost) admitThroughDrain(method string, inner Handler) Handler {
 	kind := drainKind(method)
 	return func(ctx context.Context, params json.RawMessage) (any, error) {
@@ -286,15 +379,26 @@ func (h *agentHost) admitThroughDrain(method string, inner Handler) Handler {
 		if err != nil {
 			return nil, err
 		}
-		defer reservation.release()
-		return inner(ctx, params)
+		defer reservation.releaseIfUnadopted()
+		return inner(session.WithWorkReservation(ctx, reservation), params)
 	}
 }
 
 // drainKind names an admitted operation as the drain reports it.
 func drainKind(method string) string {
-	if method == acpwire.MethodPrompt {
+	switch method {
+	case acpwire.MethodPrompt:
 		return "a turn"
+	case acpwire.MethodSDDStart:
+		return "a pipeline run"
+	case acpwire.MethodSwarmStart:
+		return "a swarm run"
+	case acpwire.MethodAgentRun:
+		return "an agent run"
+	case acpwire.MethodReview:
+		return "a review"
+	case acpwire.MethodSessionNew:
+		return "a session"
 	}
 	return method
 }

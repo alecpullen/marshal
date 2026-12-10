@@ -2026,12 +2026,26 @@ func (s *State) BeginWork() error {
 // The hook is invoked with no conversation lock held, so a stop pass never
 // deadlocks against a turn that is finishing.
 func (s *State) BeginWorkCancelable(cancel func()) error {
+	return s.BeginRootWorkCancelable(nil, cancel)
+}
+
+// BeginRootWorkCancelable is BeginWorkCancelable for a ROOT operation — a prompt
+// turn, a slash or pipeline run, a swarm turn, an agent run — that a process's
+// work owner admitted before its first side effect. res is that admission: the
+// registration adopts it, so the call that submitted the operation no longer
+// releases it and the operation's own end is what gives it back. Every
+// continuation the operation starts continues it, which is what keeps a drain
+// waiting for the work this operation leaves running.
+//
+// A nil res is exactly BeginWorkCancelable: an embedded conversation with no
+// daemon has no work owner, and keeps ordinary admission.
+func (s *State) BeginRootWorkCancelable(res WorkReservation, cancel func()) error {
 	s.workMu.Lock()
 	defer s.workMu.Unlock()
 	if s.quiescing {
 		return ErrSessionQuiescing
 	}
-	id, err := s.end.begin(WorkKindParent, s.derivedWorkLabel(), "", "", cancel)
+	id, err := s.end.beginRoot(WorkKindParent, s.derivedWorkLabel(), "", "", cancel, res)
 	if err != nil {
 		return err
 	}
@@ -2332,6 +2346,15 @@ type WorkAdmissionRequest struct {
 	// Scope is the exit-analysis epoch from the launching context, or "" for
 	// ordinary work.
 	Scope string
+	// Reservation is the process-scoped admission the operation that launched
+	// this command carries (see WithWorkReservation): the command continues it,
+	// so the command keeps the process blocked until its exit is recorded even
+	// when the turn that launched it finishes first.
+	//
+	// It is carried internally rather than named by the request: a session ID or
+	// a turn ID in a request is a claim, not membership identity, and a viewer
+	// must never be able to create work on a closed gate by filling one in.
+	Reservation WorkReservation
 }
 
 // WorkLease releases one admitted unit of work from the end controller.
@@ -2349,12 +2372,83 @@ type WorkAdmission interface {
 	AdmitWork(req WorkAdmissionRequest) (WorkLease, error)
 }
 
+// WorkReservation is one operation's process-scoped admission (durable restart,
+// plan 2 task 2): the ticket a process's work owner minted for it before its
+// first side effect, and the only thing a continuation may be minted from.
+//
+// It is deliberately opaque here. The conversation never inspects one and never
+// mints a root: it adopts the reservation a submitted root operation was given,
+// continues it for the work that operation starts (a delegated child, a managed
+// command), and gives it back when that work finishes. Membership identity
+// therefore comes from the owner that admitted the operation, never from a
+// caller-supplied session or parent field.
+type WorkReservation interface {
+	// Adopt takes the reservation over for a registered root operation, so the
+	// call that submitted the operation no longer releases it. A reservation
+	// nobody adopted is released by its submitter when its own work ends.
+	Adopt()
+	// Continue mints a descendant's reservation from this one. It fails when
+	// this reservation has already been released: a continuation can start only
+	// while its parent still holds a live admission.
+	Continue(kind string) (WorkReservation, error)
+	// Release gives the admission back. It is idempotent and safe from any
+	// goroutine.
+	Release()
+}
+
+// workReservationKey carries one operation's reservation on its context, so
+// every operation reachable from it — a provider retry, a tool call, a
+// delegated child — continues the same admission without the request naming it.
+type workReservationKey struct{}
+
+// WithWorkReservation stamps a process-scoped admission onto ctx. A nil
+// reservation returns ctx unchanged, so an embedded conversation with no work
+// owner keeps registering exactly as it always has.
+func WithWorkReservation(ctx context.Context, res WorkReservation) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if res == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, workReservationKey{}, res)
+}
+
+// WorkReservationFromContext reads the admission the operation running on ctx
+// was admitted under. It is nil for an ordinary conversation with no work owner.
+func WorkReservationFromContext(ctx context.Context) WorkReservation {
+	if ctx == nil {
+		return nil
+	}
+	res, _ := ctx.Value(workReservationKey{}).(WorkReservation)
+	return res
+}
+
+// DrainLabel names one kind of registered work the way a process's drain reports
+// it, so the work a project state shows and the work a drain waits for are read
+// as the same identities.
+func (k WorkKind) DrainLabel() string {
+	switch k {
+	case WorkKindChild:
+		return "a subagent"
+	case WorkKindCommand:
+		return "a command"
+	default:
+		return "a turn"
+	}
+}
+
 // endItem is one registered unit of work inside the controller.
 type endItem struct {
 	item WorkItem
 	// cancel stops this item's owning operation when the item registered one
 	// (a runtime turn's work context). It is invoked with no lock held.
 	cancel func()
+	// reservation is this item's process-scoped admission: a root operation's
+	// own, adopted at registration, or a descendant's continuation minted from
+	// its parent's before the parent was released. Nil for a conversation with
+	// no work owner (an embedded session).
+	reservation WorkReservation
 }
 
 // endController is the conversation's end gate: the work registry, the exit
@@ -2427,22 +2521,98 @@ func (c *endController) frozenLocked() bool {
 func (c *endController) begin(kind WorkKind, label, scopeID, turnID string, cancel func()) (WorkID, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := c.admitLocked(scopeID); err != nil {
+		return "", err
+	}
+	return c.reserveLocked(kind, label, scopeID, turnID, cancel, nil), nil
+}
 
+// beginRoot registers a root operation — a prompt turn, a slash or pipeline run,
+// a swarm turn, an agent run — under the process-scoped admission its submission
+// won, and adopts that admission: the call that submitted the operation stops
+// being its owner, and the work item releases it when the operation's work ends.
+//
+// This is the ROOT constructor. Descendant work uses beginContinuation, so the
+// two can never be confused: only a root adopts, and only an existing item's
+// reservation can be continued.
+func (c *endController) beginRoot(kind WorkKind, label, scopeID, turnID string, cancel func(), res WorkReservation) (WorkID, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.admitLocked(scopeID); err != nil {
+		return "", err
+	}
+	if res != nil {
+		res.Adopt()
+	}
+	return c.reserveLocked(kind, label, scopeID, turnID, cancel, res), nil
+}
+
+// beginContinuation registers work continuing an operation the conversation
+// already owns: a delegated child, or a managed command. Its admission is minted
+// from the parent operation's reservation under the same lock that releases that
+// reservation, so child registration always precedes the parent's release — and a
+// continuation whose parent already finished is refused rather than starting
+// unaccounted work.
+//
+// This is the DESCENDANT constructor; beginRoot is the root one.
+func (c *endController) beginContinuation(kind WorkKind, label, scopeID, turnID string, cancel func(), from WorkReservation) (WorkID, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.admitLocked(scopeID); err != nil {
+		return "", err
+	}
+	res, err := c.continuationLocked(kind, from)
+	if err != nil {
+		return "", err
+	}
+	return c.reserveLocked(kind, label, scopeID, turnID, cancel, res), nil
+}
+
+// admisLocked is the one admission decision: ordinary work is refused once an
+// end has been accepted, and scoped exit-analysis work only while its epoch is
+// open. The controller's lock must be held.
+func (c *endController) admitLocked(scopeID string) error {
 	phase := c.phaseLocked()
 	if scopeID == "" {
 		if phase != ExitPhaseOpen {
-			return "", ErrConversationEnding
+			return ErrConversationEnding
 		}
-	} else if phase != ExitPhasePostmortem || scopeID != c.analysisID || c.analysisID == "" {
-		return "", ErrNotPostmortemPhase
+		return nil
 	}
-	return c.reserveLocked(kind, label, scopeID, turnID, cancel), nil
+	if phase != ExitPhasePostmortem || scopeID != c.analysisID || c.analysisID == "" {
+		return ErrNotPostmortemPhase
+	}
+	return nil
+}
+
+// continuationLocked mints a continuation's admission from the reservation the
+// caller carries, or — when the caller carries none — from the newest live
+// operation that holds one. A conversation with no work owner holds none
+// anywhere, so both cases answer nil and registration stays exactly as it was.
+//
+// The controller's lock must be held, so the mint cannot interleave with the
+// release of the reservation it continues.
+func (c *endController) continuationLocked(kind WorkKind, from WorkReservation) (WorkReservation, error) {
+	if from == nil {
+		for i := len(c.order) - 1; i >= 0; i-- {
+			item, ok := c.items[c.order[i]]
+			if !ok || item.reservation == nil {
+				continue
+			}
+			from = item.reservation
+			break
+		}
+	}
+	if from == nil {
+		return nil, nil
+	}
+	return from.Continue(kind.DrainLabel())
 }
 
 // reserveLocked allocates one stable work id and registers its item. The
 // controller's lock must be held, so admission and the end-membership check that
 // accepts an end are one atomic decision.
-func (c *endController) reserveLocked(kind WorkKind, label, scopeID, turnID string, cancel func()) WorkID {
+func (c *endController) reserveLocked(kind WorkKind, label, scopeID, turnID string, cancel func(), res WorkReservation) WorkID {
 	c.next++
 	var id WorkID
 	switch kind {
@@ -2466,7 +2636,7 @@ func (c *endController) reserveLocked(kind WorkKind, label, scopeID, turnID stri
 		TurnID:    turnID,
 		Scope:     scopeID,
 		StartedAt: time.Now(),
-	}, cancel: cancel}
+	}, cancel: cancel, reservation: res}
 	c.order = append(c.order, id)
 	return id
 }
@@ -2474,9 +2644,15 @@ func (c *endController) reserveLocked(kind WorkKind, label, scopeID, turnID stri
 // release drops one registered item, notifying a waiting join when the
 // ordinary membership becomes empty. Unknown ids are ignored: a release that
 // lost a race with the terminal teardown must not panic.
+//
+// The item's process-scoped admission is given back after the controller's lock
+// is released, so releasing it can never be ordered against the registration it
+// blocks. A descendant's own admission is released by its own release, never by
+// its parent's — that is what lets a drain wait for work a finished parent left
+// running.
 func (c *endController) release(id WorkID) {
 	c.mu.Lock()
-	_, ok := c.items[id]
+	released, ok := c.items[id]
 	delete(c.items, id)
 	if ok {
 		c.order = removeWorkID(c.order, id)
@@ -2491,6 +2667,9 @@ func (c *endController) release(id WorkID) {
 	}
 	c.signalDrainedLocked()
 	c.mu.Unlock()
+	if ok && released.reservation != nil {
+		released.reservation.Release()
+	}
 }
 
 // signalDrainedLocked closes the drain channel and clears it when nothing is
@@ -2612,7 +2791,7 @@ func (c *endController) attachTurn(turnID string) {
 // id and releases it when the child exits (ExitSubagent), so pairing is exact
 // even when several children start and finish at once.
 func (c *endController) beginChildWork(label string) (WorkID, error) {
-	return c.begin(WorkKindChild, label, "", "", nil)
+	return c.beginContinuation(WorkKindChild, label, "", "", nil, nil)
 }
 
 // bindChildCard binds a delegated child's subagent view id to the child's own
@@ -2646,7 +2825,7 @@ func (c *endController) bindChildCard(id WorkID, subagentID int64, label string)
 			return existing
 		}
 	}
-	card := c.reserveLocked(WorkKindChild, label, "", "", nil)
+	card := c.reserveLocked(WorkKindChild, label, "", "", nil, nil)
 	c.items[card].item.SubagentID = subagentID
 	c.childCards[subagentID] = card
 	if c.cardOwned == nil {
@@ -2950,8 +3129,15 @@ func (s *State) WorkAdmission() WorkAdmission {
 // decision: the membership check that accepts an end takes the same lock, so a
 // command admitted here is either part of an accepted end's work or was
 // admitted after the end was accepted (which this call refuses).
+//
+// The command continues the admission of the operation that launched it — the
+// reservation carried on the launching context — so a detached command keeps
+// the process blocked until its exit is recorded, even though the turn that
+// launched it has already finished. A request that carries no reservation
+// continues whichever live operation holds one, which is what attaches the
+// command to its turn group without taking identity from the request.
 func (s *State) AdmitWork(req WorkAdmissionRequest) (WorkLease, error) {
-	id, err := s.end.begin(WorkKindCommand, req.Command, req.Scope, req.TurnID, nil)
+	id, err := s.end.beginContinuation(WorkKindCommand, req.Command, req.Scope, req.TurnID, nil, req.Reservation)
 	if err != nil {
 		return nil, err
 	}

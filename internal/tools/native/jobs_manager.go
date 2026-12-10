@@ -1203,6 +1203,11 @@ func (m *JobManager) Launch(ctx context.Context, spec LaunchSpec) (JobInfo, erro
 			Actor:       origin.Actor,
 			TurnID:      origin.TurnID,
 			Scope:       session.ExitAnalysisScopeID(ctx),
+			// The admission the launching operation carries travels with the
+			// command, so a detached command continues the process-scoped
+			// admission its turn held and keeps a drain blocked until its exit
+			// is recorded — even though the turn finished first.
+			Reservation: session.WorkReservationFromContext(ctx),
 		})
 		if err != nil {
 			m.mu.Unlock()

@@ -782,6 +782,118 @@ func TestFactoryLoopFreshEvidenceMarksReady(t *testing.T) {
 	}
 }
 
+// reviewedRoundItem is the item both readiness paths read: one round whose
+// review describes its head, checks passed on the round's head, and the delivery
+// PR open on that same head as a draft. The findings are the only variable.
+func reviewedRoundItem(findings []ReviewFinding) FactoryItem {
+	i := loopItem()
+	i.PRs = []FactoryPR{{Number: 1, HeadRef: "marshal/factory/item", BaseRef: "main", State: "open", Draft: true, HeadSHA: "head", BaseSHA: "base"}}
+	i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head", CI: &FactoryCI{HeadSHA: "head", Complete: true}, Review: &FactoryReport{Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head", Findings: findings}}}
+	return i
+}
+
+// TestFactoryReviewBlocksReadyOnlyOnRepairableFindings pins the one rule that
+// decides whether a review blocks readiness (design C1: only blocking and
+// should-fix findings block readiness): a nit is recorded and never starts a
+// repair round, while blocking, should-fix, and a severity the parse would have
+// refused all keep the item off ready.
+func TestFactoryReviewBlocksReadyOnlyOnRepairableFindings(t *testing.T) {
+	now := time.Now().UTC()
+	cases := []struct {
+		name string
+		// findings is the round's review. parkKind is the effect the reviewer's
+		// park derives: the ready step, or the resume that hands the findings
+		// back to the implementer. stepKind is the implement step the next
+		// round's derivation becomes, or the ready step.
+		findings []ReviewFinding
+		parkKind string
+		parkRole string
+		stepKind string
+	}{
+		{"nit-only", []ReviewFinding{{Title: "tidy the naming", Severity: "nit"}}, "set_ready", "", "set_ready"},
+		{"should-fix", []ReviewFinding{{Title: "narrow the API", Severity: "should-fix"}}, "resume", "implementer", "implement"},
+		{"blocking", []ReviewFinding{{Title: "broken", Severity: "blocking"}}, "resume", "implementer", "implement"},
+		// A journalled review is read back, never re-parsed: an unknown severity
+		// fails safe and blocks.
+		{"unknown severity", []ReviewFinding{{Title: "?", Severity: "mystery"}}, "resume", "implementer", "implement"},
+	}
+	for _, tc := range cases {
+		// The reviewer parked with the round's review in hand.
+		t.Run("reviewer park/"+tc.name, func(t *testing.T) {
+			i := reviewedRoundItem(tc.findings)
+			i.State = "reviewing"
+			i.Effects = []FactoryEffect{{ID: "park", Kind: "park", WorkerRole: "reviewer", Status: "completed"}}
+			p := i.PRs[0]
+			ci := FactoryCI{HeadSHA: "head", Complete: true}
+			_, e, err := AdvanceFactory(i, FactoryObservation{PR: &p, CI: &ci}, now)
+			if err != nil || e == nil || e.Kind != tc.parkKind || e.WorkerRole != tc.parkRole {
+				t.Fatalf("%s: %+v %v", tc.name, e, err)
+			}
+		})
+		// The implementer's next turn is derived over the previous round.
+		t.Run("implement derivation/"+tc.name, func(t *testing.T) {
+			i := reviewedRoundItem(tc.findings)
+			i.State = "repairing"
+			i.Effects = []FactoryEffect{{ID: "resume", Kind: "resume", Status: "completed"}}
+			p := i.PRs[0]
+			ci := FactoryCI{HeadSHA: "head", Complete: true}
+			_, e, err := AdvanceFactory(i, FactoryObservation{PR: &p, CI: &ci}, now)
+			if err != nil || e == nil || e.Kind != tc.stepKind {
+				t.Fatalf("%s: %+v %v", tc.name, e, err)
+			}
+			if tc.stepKind == "implement" && (e.WorkerRole != "implementer" || e.Round != 2) {
+				t.Fatalf("%s: derived %+v", tc.name, e)
+			}
+		})
+	}
+}
+
+// TestFactoryRoundReviewedIgnoresNitsOnly proves the reviewed test itself runs
+// on the same rule: a nit-only review of the round's head is a review, a
+// should-fix one is not.
+func TestFactoryRoundReviewedIgnoresNitsOnly(t *testing.T) {
+	i := loopItem()
+	round := func(findings []ReviewFinding) FactoryRound {
+		return FactoryRound{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head", Review: &FactoryReport{Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head", Findings: findings}}
+	}
+	if !factoryRoundReviewed(i, round([]ReviewFinding{{Title: "tidy", Severity: "nit"}})) {
+		t.Fatal("a nit-only review of the round's head was not a review")
+	}
+	if factoryRoundReviewed(i, round([]ReviewFinding{{Title: "narrow", Severity: "should-fix"}})) {
+		t.Fatal("a should-fix review was taken as a review of a ready head")
+	}
+	if factoryRoundReviewed(i, round([]ReviewFinding{{Title: "broken", Severity: "blocking"}})) {
+		t.Fatal("a blocking review was taken as a review of a ready head")
+	}
+}
+
+// TestFactoryNoProgressOnlyAfterABlockingReview proves a repair round follows
+// only a blocking review or a CI failure (design C1): a nit-only previous review
+// with an unchanged tree is not "no progress", because there is nothing to
+// repair.
+func TestFactoryNoProgressOnlyAfterABlockingReview(t *testing.T) {
+	now := time.Now().UTC()
+	rounds := func(findings []ReviewFinding) []FactoryRound {
+		return []FactoryRound{
+			{Number: 1, ApprovalRevision: 1, TreeSHA: "same"},
+			{Number: 2, ApprovalRevision: 1, TreeSHA: "same", Review: &FactoryReport{Outcome: "complete", Findings: findings}},
+		}
+	}
+	i := loopItem()
+	i.State = "repairing"
+	i.Effects = []FactoryEffect{{ID: "resume", Kind: "resume", Status: "completed"}}
+	i.Rounds = rounds([]ReviewFinding{{Title: "tidy", Severity: "nit"}})
+	got, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil || e == nil || got.Decision != nil || e.Kind != "implement" || e.Round != 3 {
+		t.Fatalf("a nit-only review raised no_progress: %+v %+v %v", got.Decision, e, err)
+	}
+	i.Rounds = rounds([]ReviewFinding{{Title: "narrow", Severity: "should-fix"}})
+	got, e, err = AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil || e != nil || got.Decision == nil || got.Decision.Kind != "no_progress" {
+		t.Fatalf("a should-fix review did not raise no_progress: %+v %+v %v", got.Decision, e, err)
+	}
+}
+
 type blockedLoopEffects struct {
 	started   chan struct{}
 	release   chan struct{}

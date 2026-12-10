@@ -352,6 +352,11 @@ func registerInitialize(srv *Server) {
 		// that does not declare it still sees it.
 		srv.setMarshalClient(declared)
 
+		// Record the client's own claim about its front-end. It is meaningful
+		// only for a client that also declared the marshal protocol, so a
+		// stray field on a plain ACP initialize declares nothing.
+		srv.setSecretPromptCapable(declared && p.ClientCapabilities.Marshal.SecretPrompt)
+
 		return map[string]any{
 			"protocolVersion": 1,
 			"agentCapabilities": map[string]any{

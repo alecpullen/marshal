@@ -157,7 +157,7 @@ func (t *toolSet) sudoTool() registry.Tool {
 			"Pass the BARE command: Marshal adds the leading sudo itself, and a command that invokes sudo/su/doas/pkexec/run0 is refused. " +
 			"Requires system access. The password is delivered to sudo over stdin and is never stored, logged, or placed in argv. " +
 			"stdin is consumed by the password, so interactive commands see EOF — pass non-interactive flags (apt-get -y, --non-interactive) instead of relying on a prompt. " +
-			"Available only in the TUI; other clients cannot prompt for a password.",
+			"Available only to a client that declared a masked secret prompt (the TUI, whether embedded or attached to the daemon); a client with no secret channel is refused rather than left blocking on a prompt.",
 		Schema:   json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","description":"The bare command to run as root, without a leading sudo."},"reason":{"type":"string","description":"Why this command needs root; shown in the password prompt."},"timeout_seconds":{"type":"integer","description":"Timeout in seconds (default 300, max 900)."}},"required":["command"],"additionalProperties":false}`),
 		Risk:     registry.RiskDestructive,
 		Deferred: true,
@@ -183,8 +183,15 @@ func (t *toolSet) runSudo(ctx context.Context, callID string, args sudoArgs) (re
 	if t.sessionState == nil {
 		return registry.ToolResult{}, errors.New("session state not available")
 	}
-	if !t.sessionState.SecretPromptCapable() && !t.sessionState.InteractionState().Auto {
-		return registry.ToolResult{}, errors.New("this client cannot prompt for a password; shell.sudo is available only in the TUI")
+	if !t.sessionState.SecretPromptCapable() {
+		return registry.ToolResult{}, errors.New("this client cannot prompt for a password; shell.sudo needs a transport that can raise a masked secret prompt")
+	}
+	// Full Auto is the opposite of a bypass: it can never raise the password
+	// prompt, and a warm sudo timestamp is a credential, not the consent a
+	// privileged command needs. So it is refused here, before any prompt
+	// could be registered, rather than slipping through on a cached grant.
+	if t.sessionState.InteractionState().Auto {
+		return registry.ToolResult{}, errors.New("privileged command requires a password; Full Auto cannot prompt for credentials")
 	}
 	if _, err := exec.LookPath("sudo"); err != nil {
 		return registry.ToolResult{}, errors.New("sudo not found on PATH")
@@ -312,7 +319,11 @@ func (t *toolSet) requestSudoPassword(ctx context.Context, command, reason strin
 // a credential, never consent.
 func (t *toolSet) runSudoAdmitted(ctx context.Context, callID, command string, args sudoArgs) (registry.ToolResult, error) {
 	timeout := clampTimeout(args.TimeoutSeconds, defaultSudoTimeout, maxSudoTimeout)
-	unlock := t.sessionState.SudoUnlockEnabled() || t.sessionState.InteractionState().Auto
+	// The unlock path relies on sudo's own timestamp record and is opt-in. It
+	// is never granted to Full Auto: a warm ticket is a credential, not
+	// consent, and Full Auto has already refused above rather than slipping
+	// through on a cached grant.
+	unlock := t.sessionState.SudoUnlockEnabled()
 	runner := sudoRunner{fresh: !unlock}
 
 	// Capture the attempt once: the exact command, the directory it will run in

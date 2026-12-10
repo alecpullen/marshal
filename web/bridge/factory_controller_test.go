@@ -3705,6 +3705,41 @@ func TestFactoryAcceptanceCarriedThroughRestack(t *testing.T) {
 	}
 }
 
+// TestFactoryAcceptanceDroppedByARestackThatDoesNotCarry proves a restack that
+// did not replay the reviewed patches does not leave the acceptance describing a
+// round that no longer stands on the head it was made at (design C4): the
+// person's answer is for one head's findings, and this round's head is another.
+func TestFactoryAcceptanceDroppedByARestackThatDoesNotCarry(t *testing.T) {
+	now := time.Now().UTC()
+	i := acceptanceItem("exhausted", FactoryEffect{ID: "resume", Kind: "resume", Status: "completed", ApprovalRevision: 1}, acceptanceFinding())
+	if err := factoryApplyCommand(&i, acceptFactoryFindings(), now); err != nil {
+		t.Fatal(err)
+	}
+	accepted := i.Rounds[0].HeadSHA
+	i.Stack = &FactoryStack{BaseBranch: "main", Kind: "need", State: factoryStackRestacking}
+	i.Effects = append(i.Effects, FactoryEffect{ID: "restack", Kind: "restack", Status: "prepared", ApprovalRevision: 1})
+	item, err := CompleteFactoryEffect(i, "restack", FactoryOutcome{
+		EffectID:  "restack",
+		Confirmed: true,
+		BaseSHA:   "base-2",
+		HeadSHA:   "head-2",
+		TreeSHA:   "tree-2",
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := item.Rounds[len(item.Rounds)-1]
+	if r.HeadSHA != "head-2" || r.CarriedReviewFrom != "" {
+		t.Fatalf("the restacked round is head %q carried from %q", r.HeadSHA, r.CarriedReviewFrom)
+	}
+	if r.Acceptance != nil {
+		t.Fatalf("the acceptance of %q outlived a restack that did not carry it: %+v", accepted, r.Acceptance)
+	}
+	if factoryRoundReviewed(item, r) {
+		t.Fatal("a round whose acceptance went still counted as reviewed")
+	}
+}
+
 // TestFactoryAcceptanceDroppedByNewHead proves an acceptance answers one head
 // (design C4): a head a later implement round makes is not the head the person
 // accepted, so the item behaves as it does for any other unreviewed head.

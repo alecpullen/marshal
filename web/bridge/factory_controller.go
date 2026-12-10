@@ -1365,6 +1365,14 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 				// which head that review saw (spec §4.3).
 				r.CarriedReviewFrom = outcome.Report.HeadSHA
 			}
+			// A restack that replayed the reviewed patches carried the review,
+			// and the acceptance of the head it saw with it. One that did not
+			// leaves the round standing on a head no person accepted, so the
+			// acceptance goes rather than describing a round it no longer
+			// describes (design C4).
+			if !factoryRoundAcceptanceApplies(i, *r) {
+				r.Acceptance = nil
+			}
 		}
 		i.State = "checking"
 	case "create_pr":

@@ -115,6 +115,38 @@ func (e LaunchEntry) Argv() []string {
 	return append(argv, e.Args...)
 }
 
+// ActivationEntry is the launch a running daemon hands a committed activation
+// to: the same entry the instance's unit starts, with the Studio the daemon is
+// serving pinned into the candidate's arguments.
+//
+// The launcher itself is what rewrites --marshal-bin to the pair's own host
+// marshal (candidateArgs), so both halves of the verified pair are the ones that
+// run. The Studio has no such counterpart: a staged pair lives in an
+// instance-private directory that holds no Studio, so the candidate would find
+// none beside itself. Pinning the origin the retiring daemon resolved is what
+// keeps the retained Studio serving across the activation.
+func ActivationEntry(entry LaunchEntry, studioDir string) LaunchEntry {
+	entry.Args = activationArgs(entry.Args, studioDir)
+	return entry
+}
+
+// activationArgs is the candidate's argv with --studio-dir pinned to studioDir.
+// An argument list that already names one keeps it: that is the unit's own
+// setting, and the daemon that is retiring has no better claim to it.
+func activationArgs(args []string, studioDir string) []string {
+	out := append([]string(nil), args...)
+	if strings.TrimSpace(studioDir) == "" {
+		return out
+	}
+	// The first argument is the program; the flags start after it.
+	for i := 1; i < len(out); i++ {
+		if out[i] == "--studio-dir" || strings.HasPrefix(out[i], "--studio-dir=") {
+			return out
+		}
+	}
+	return append(out, "--studio-dir", studioDir)
+}
+
 // checkState refuses an entry that cannot name the instance's private state.
 func (e LaunchEntry) checkState() error {
 	switch {

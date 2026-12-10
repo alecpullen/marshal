@@ -88,6 +88,12 @@ type ReviewFinding struct {
 	Title    string `json:"title"`
 	Body     string `json:"body,omitempty"`
 	StepNode string `json:"stepNode,omitempty"`
+	// ReportedSeverity is the severity the reviewer stated when the bridge
+	// recorded a different one — the cap on a finding that would otherwise
+	// block the round. It is set only then, and appended last, so a finding
+	// journalled before it existed replays unchanged and a reader that meets
+	// none knows the severity is the reviewer's own.
+	ReportedSeverity string `json:"reportedSeverity,omitempty"`
 }
 
 type FactoryConfig struct {

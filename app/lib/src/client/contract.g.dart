@@ -7982,6 +7982,7 @@ class ReviewFinding {
     required this.title,
     this.body,
     this.stepNode,
+    this.reportedSeverity,
   });
 
   final String severity;
@@ -7990,6 +7991,12 @@ class ReviewFinding {
   final String title;
   final String? body;
   final String? stepNode;
+  /// ReportedSeverity is the severity the reviewer stated when the bridge
+  /// recorded a different one — the cap on a finding that would otherwise
+  /// block the round. It is set only then, and appended last, so a finding
+  /// journalled before it existed replays unchanged and a reader that meets
+  /// none knows the severity is the reviewer's own.
+  final String? reportedSeverity;
 
   factory ReviewFinding.fromJson(Map<String, dynamic> json) {
     return ReviewFinding(
@@ -7999,6 +8006,7 @@ class ReviewFinding {
       title: json['title'] as String,
       body: json['body'] as String?,
       stepNode: json['stepNode'] as String?,
+      reportedSeverity: json['reportedSeverity'] as String?,
     );
   }
 
@@ -8017,6 +8025,9 @@ class ReviewFinding {
     }
     if (stepNode != null) {
       json['stepNode'] = stepNode;
+    }
+    if (reportedSeverity != null) {
+      json['reportedSeverity'] = reportedSeverity;
     }
     return json;
   }

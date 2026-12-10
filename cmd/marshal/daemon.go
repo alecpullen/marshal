@@ -216,9 +216,93 @@ func runDaemon(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return runDaemonTunnels(ctx, inst, home, rest, stderr)
 	case "stage":
 		return runDaemonStage(ctx, inst, home, rest, stdout, stderr)
+	case "launch-generation":
+		return runDaemonLaunchGeneration(inst, rest, stderr)
+	case "recover":
+		return runDaemonRecover(ctx, inst, home, rest, stdout, stderr)
 	default:
-		return fmt.Errorf("marshal daemon: unknown subcommand %q (install|stage|start|stop|status|restart|pin|unpin|spawn|uninstall)", sub)
+		return fmt.Errorf("marshal daemon: unknown subcommand %q (install|stage|start|stop|status|restart|pin|unpin|spawn|uninstall|launch-generation|recover)", sub)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// launch-generation
+// ---------------------------------------------------------------------------
+
+// runDaemonLaunchGeneration is the stable service entry point a managed unit
+// starts: it decides which verified generation to run, consumes the single
+// launch attempt of an approved activation, and execs the candidate. The
+// instance it serves was read from the argv by the selection above, as every
+// daemon subcommand reads it.
+//
+// Usage: marshal daemon launch-generation [--instance NAME] --daemon-dir DIR
+// --state-dir DIR [--log PATH] -- ARGS...
+func runDaemonLaunchGeneration(inst daemon.Instance, args []string, stderr io.Writer) error {
+	entry, err := daemon.ParseLaunchGeneration(args)
+	if err != nil {
+		return err
+	}
+	if entry.Instance.IsDefault() {
+		// The selector above consumed --instance wherever it stood, so the
+		// instance it resolved is the launch's.
+		entry.Instance = inst
+	}
+	return daemon.RunGenerationLaunch(entry, stderr)
+}
+
+// ---------------------------------------------------------------------------
+// recover
+// ---------------------------------------------------------------------------
+
+// runDaemonRecover implements `marshal daemon recover --drain ID --target
+// PAIR_ID`: the explicit way back from an activation whose candidate never
+// reported readiness.
+//
+// It works with the socket down — that is the state a failed activation leaves
+// — so it reads and writes the instance's private drain record directly, then
+// starts the unit through its normal service manager. The explicit target is
+// what keeps a recovery from being a guess, and the record's own lock keeps it
+// from racing a live daemon's coordinator.
+//
+// Usage: marshal daemon recover --drain ID --target PAIR_ID
+func runDaemonRecover(ctx context.Context, inst daemon.Instance, home string, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("daemon recover", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	drainID := fs.String("drain", "", "the drain whose activation failed (required)")
+	targetID := fs.String("target", "", "the verified pair to serve (required)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if rest := fs.Args(); len(rest) != 0 {
+		return fmt.Errorf("marshal daemon recover: unexpected argument %q", rest[0])
+	}
+	paths := daemon.PathsForInstance(home, inst)
+	recovered, err := daemon.RecoverGeneration(daemon.LaunchEntry{
+		Instance: inst,
+		Dir:      paths.Dir,
+		StateDir: paths.StateDir,
+		Log:      paths.Log,
+	}, *drainID, *targetID)
+	if err != nil {
+		return err
+	}
+	if !inst.IsDefault() {
+		fmt.Fprintf(stdout, "instance: %s\n", inst)
+	}
+	fmt.Fprintf(stdout, "recovered: %s serves again", recovered.Pair.ID)
+	if failed := strings.TrimSpace(recovered.Failed.ID); failed != "" && failed != recovered.Pair.ID {
+		fmt.Fprintf(stdout, " (activation of %s failed)", failed)
+	}
+	fmt.Fprintln(stdout)
+	m, err := daemonManagerForInst(home, inst)
+	if err != nil {
+		return err
+	}
+	if err := m.Start(ctx); err != nil {
+		return fmt.Errorf("marshal daemon recover: the pair is selected; start the service: %w", err)
+	}
+	daemonReadyNote(ctx, paths, stdout)
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -377,6 +461,7 @@ func runDaemonInstall(ctx context.Context, inst daemon.Instance, home string, ar
 	studio := fs.Bool("studio", false, "set daemon.web_listen to \"unix\" when it is unset")
 	studioURL := fs.String("studio-url", "", "set daemon.web_url to the address your proxy publishes")
 	importConfig := fs.Bool("import-config", false, "copy this account's default config.toml into a named instance that has none")
+	adoptGeneration := fs.Bool("adopt-generation", false, "migrate the installed unit to the managed generation launcher, carrying its instance, configuration, collision identity and Studio location forward")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -393,20 +478,61 @@ func runDaemonInstall(ctx context.Context, inst daemon.Instance, home string, ar
 		}
 	}
 
-	studioSettings, err := daemonPlanStudio(inst, home, *studio, *studioURL)
-	if err != nil {
-		return err
-	}
-	if err := daemonWriteStudio(inst, home, studioSettings); err != nil {
-		return err
-	}
 	m, err := daemonManagerForInst(home, inst)
 	if err != nil {
 		return err
 	}
-	spec, retired, err := daemonUnitSpecInstance(inst, *webbridge, home)
-	if err != nil {
-		return err
+	paths := daemon.PathsForInstance(home, inst)
+
+	var spec daemon.UnitSpec
+	var retired []string
+	var adopted *daemon.AdoptResult
+	var studioSettings daemonStudioConfig
+	if *adoptGeneration {
+		// The first adoption migrates the unit that is already running. Every
+		// resource it carries forward — its instance, configuration, collision
+		// identity, service arguments and the webbridge whose directory holds
+		// the Studio — is read from that unit, never inferred from the scratch
+		// build the candidate pair was staged from.
+		installed, ok, err := m.InstalledSpec()
+		if err != nil {
+			return fmt.Errorf("marshal daemon install: %w", err)
+		}
+		if !ok {
+			return fmt.Errorf("marshal daemon install --adopt-generation: %s is not installed, so there is no running unit to migrate; install it without the flag", m.UnitPath())
+		}
+		result, err := daemon.AdoptGeneration(paths, installed)
+		if err != nil {
+			return fmt.Errorf("marshal daemon install: %w", err)
+		}
+		spec, adopted = result.Spec, &result
+	} else {
+		// Before anything is written: a plain install must not rewrite a
+		// running unit from before managed generations, because that unit has
+		// no verified pair for a launcher to run. An instance whose launcher is
+		// already installed is managed, so there is nothing to protect.
+		launcherInstalled := false
+		if _, err := daemon.FindLauncher(paths.Dir); err == nil {
+			launcherInstalled = true
+		} else if err := m.CheckFirstAdoption(ctx, daemon.UnitSpec{}); err != nil {
+			return fmt.Errorf("marshal daemon install: %w", err)
+		}
+		studioSettings, err = daemonPlanStudio(inst, home, *studio, *studioURL)
+		if err != nil {
+			return err
+		}
+		if err := daemonWriteStudio(inst, home, studioSettings); err != nil {
+			return err
+		}
+		spec, retired, err = daemonUnitSpecInstance(inst, *webbridge, home)
+		if err != nil {
+			return err
+		}
+		// The launcher is installed once and stays the unit's entry point, so
+		// a reinstall only rewrites the unit it starts.
+		if launcherInstalled {
+			spec = spec.WithLauncher()
+		}
 	}
 	// A retired key is read by nothing any more (D10, D6), so naming it is
 	// the only way its author learns to drop it.
@@ -434,6 +560,16 @@ func runDaemonInstall(ctx context.Context, inst daemon.Instance, home string, ar
 	}
 	fmt.Fprintf(stdout, "unit: %s\n", m.UnitPath())
 	fmt.Fprintf(stdout, "socket: %s\n", spec.Paths.Socket)
+	if adopted != nil {
+		// The verified pair the launcher starts, and the Studio the migration
+		// resolved from the installed webbridge — never from the candidate's
+		// build directory.
+		fmt.Fprintf(stdout, "generation: %s (%s)\n", adopted.Pair.ID, adopted.Pair.Version)
+		fmt.Fprintf(stdout, "launcher: %s\n", adopted.Launcher)
+		if dir, _ := bridge.FindStudioDir(spec.Webbridge); dir != "" {
+			fmt.Fprintf(stdout, "studio: %s\n", dir)
+		}
+	}
 	daemonStudioLines(inst, home, studioSettings, stdout)
 	// D12: a daemon with no Studio files serves a page that says so and runs
 	// on. That is worth naming here only because this run turned the listener
@@ -1180,6 +1316,13 @@ func runDaemonStatus(ctx context.Context, inst daemon.Instance, home string, arg
 		fmt.Fprintln(stdout, line)
 	}
 	if infoErr != nil {
+		// The socket is down, so the private state is what there is to read:
+		// the selected and running pairs, the drain that decided between them,
+		// and the failure an operator has to act on. It is evidence, never
+		// permission to start a live owner.
+		for _, line := range daemonGenerationLines(daemon.ReadGenerationState(paths)) {
+			fmt.Fprintln(stdout, line)
+		}
 		fmt.Fprintf(stdout, "socket: %s (not answering)\n", paths.Socket)
 		return fmt.Errorf("the daemon is not answering on %s", paths.Socket)
 	}
@@ -1383,7 +1526,56 @@ func runDaemonPin(ctx context.Context, inst daemon.Instance, home string, args [
 	return nil
 }
 
-// daemonServiceLine is decision 12's first line.
+// daemonGenerationLines is what an offline status can say about the instance's
+// managed generations: the stable launcher, the selected and running pairs, and
+// the drain that decided between them — including the failure an operator has
+// to act on. The socket being down is the state a failed activation leaves, so
+// these lines are the reason it is down; they never start anything themselves.
+func daemonGenerationLines(state daemon.GenerationState) []string {
+	// An instance nobody has migrated has nothing to say here: its status is
+	// the service and socket lines it always printed.
+	if state.Launcher == "" && !state.Catalog && state.CatalogErr == "" &&
+		!state.RecordPresent && state.RecordErr == "" {
+		return nil
+	}
+	var lines []string
+	if state.Launcher != "" {
+		lines = append(lines, "launcher: "+state.Launcher)
+	} else if state.LauncherErr != "" {
+		lines = append(lines, "launcher: none ("+state.LauncherErr+")")
+	}
+	switch {
+	case state.CatalogErr != "":
+		lines = append(lines, "generation: unreadable ("+state.CatalogErr+")")
+	case state.Selected.ID != "":
+		line := "generation: " + state.Selected.ID
+		if state.Selected.Version != "" {
+			line += " (" + state.Selected.Version + ")"
+		}
+		lines = append(lines, line)
+	}
+	switch {
+	case state.RecordErr != "":
+		lines = append(lines, "drain: unreadable ("+state.RecordErr+")")
+	case state.RecordPresent:
+		line := "drain: " + state.RecordPhase
+		if state.Record.RequestID != "" {
+			line += " " + state.Record.RequestID
+		}
+		if state.Record.LaunchAttempt {
+			line += " (launch attempt consumed)"
+		}
+		lines = append(lines, line)
+		if state.Record.Error != "" {
+			lines = append(lines, "  failure: "+state.Record.Error)
+		}
+		if state.RecordPhase == string(drainstate.PhaseActivating) && state.Record.LaunchAttempt {
+			lines = append(lines, fmt.Sprintf("  recovery: marshal daemon recover --drain %s --target PAIR_ID", state.Record.RequestID))
+		}
+	}
+	return lines
+}
+
 func daemonServiceLine(state daemon.ServiceState) string {
 	switch {
 	case !state.Installed:

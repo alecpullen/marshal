@@ -29,6 +29,13 @@ import (
 // creates derives from it, so a test can name the row it later reads back.
 var pipeNow = time.Unix(100, 0)
 
+// connectionEndBudget bounds how long a pass's runner waits for its program's
+// context to end once the agent's connection is closed. It only has to outlast
+// a slow pass noticing the end: a connection whose end is never reported is a
+// failure to report, not a wait to hold the package open with (run 48527458229
+// spent twenty minutes there).
+const connectionEndBudget = 30 * time.Second
+
 // pipeAppOptions is the runtime wiring these tests share: a fixed clock, a
 // provider-less config, an isolated home and working directory, and a trust
 // decision that needs no prompt.
@@ -171,34 +178,79 @@ func TestRunEndsWhenTheAgentsConnectionCloses(t *testing.T) {
 			if err := c.Close(); err != nil {
 				return ProgramResult{Err: fmt.Errorf("close the agent's end: %w", err)}
 			}
-			// Wait for the context, without a budget of its own. Once
-			// this function returns nothing can close ctxEnded any more,
-			// so giving up after a fixed delay turns a merely slow Run
-			// into "the context did not end" however long the test then
-			// waits for it (flake seen on main, run 44265693406, and
-			// again on this branch's CI, where the 2s budget expired
-			// before the pass had noticed the closed connection). The
-			// select below is the only bound.
-			<-ctx.Done()
-			close(ctxEnded)
-			return ProgramResult{}
+			// The wait is bounded here, and generously: a runner that
+			// waited without a budget of its own held the whole package
+			// until the go test timeout (run 48527458229 spent 20 minutes
+			// here), and Run is called on this same goroutine, so the
+			// select below cannot bound it. The budget only has to outlast
+			// a slow pass noticing the closed connection, and a context
+			// that never ends is reported by the assertion after Run.
+			select {
+			case <-ctx.Done():
+				close(ctxEnded)
+				return ProgramResult{}
+			case <-time.After(connectionEndBudget):
+				return ProgramResult{Err: fmt.Errorf("the program's context did not end after the agent's connection closed, %s after it was closed", connectionEndBudget)}
+			}
 		}),
 	)
 
-	// The outer wait has to outlast the runner's own 2s guard: when it was
-	// 1s, a loaded CI runner reported "the context did not end" before the
-	// runner had even given up waiting (flake seen on main, run
-	// 44265693406).
 	select {
 	case <-ctxEnded:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the program's context did not end after the agent's connection closed")
+	default:
+		t.Fatalf("the program's context did not end after the agent's connection closed (Run returned %v)", runErr)
 	}
 	if runErr == nil {
 		t.Fatal("Run returned no error after the agent's connection closed")
 	}
 	if !strings.Contains(runErr.Error(), "the agent's connection closed") {
 		t.Fatalf("Run error = %v, want it to report the agent's connection closed", runErr)
+	}
+}
+
+// TestWatchLossRecordsAServerEndTheClientHasNotSeen pins the order run
+// 48527458229 hit: the server's goroutine returns as soon as its own read
+// fails, before the client's host has seen its EOF. The connection is over all
+// the same, so the loss is recorded and the program's context ends (R11),
+// rather than the program running on against a server that no longer answers.
+func TestWatchLossRecordsAServerEndTheClientHasNotSeen(t *testing.T) {
+	c := &agentConn{done: make(chan struct{}), lostCh: make(chan struct{})}
+	clientDone := make(chan struct{}) // never closed: the client has not seen the end
+
+	go c.watchLoss(clientDone)
+	close(c.done) // the server's goroutine returned first
+
+	select {
+	case <-c.lost():
+	case <-time.After(5 * time.Second):
+		t.Fatal("a connection whose server ended first was not recorded as lost")
+	}
+	if !c.connectionLost() {
+		t.Fatal("connectionLost reports a live connection after the server's end")
+	}
+}
+
+// TestWatchLossLeavesAShutdownCloseClaimedAlone pins the other side: a
+// connection close claimed the shutdown is one the user asked for, so the
+// watcher wakes on it and records no loss for Run to report as the agent
+// disappearing.
+func TestWatchLossLeavesAShutdownCloseClaimedAlone(t *testing.T) {
+	c := &agentConn{done: make(chan struct{}), lostCh: make(chan struct{}), closed: true}
+
+	watched := make(chan struct{})
+	go func() {
+		c.watchLoss(make(chan struct{})) // the client never sees its end either
+		close(watched)
+	}()
+	close(c.done)
+
+	select {
+	case <-watched:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the watcher did not return after the connection ended")
+	}
+	if c.connectionLost() {
+		t.Fatal("a shutdown close claimed was recorded as a lost connection")
 	}
 }
 

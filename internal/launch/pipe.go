@@ -101,19 +101,30 @@ func dialAgent(ctx context.Context, rt *app.Runtime, host *service.Host, sess *s
 	// shutdown. close records a loss that lands in the window between the
 	// caller's last look and the claim (see markLost), so a connection that
 	// dies just as the user quits is still reported.
-	go func() {
-		select {
-		case <-clientHost.Done():
-			c.mu.Lock()
-			claimed := c.closed
-			c.mu.Unlock()
-			if !claimed {
-				c.markLost()
-			}
-		case <-c.done:
-		}
-	}()
+	go c.watchLoss(clientHost.Done())
 	return c, nil
+}
+
+// watchLoss marks the connection lost when either end of it ends, unless close
+// claimed the shutdown first. Both ends have to be watched: the client's host
+// reports the end once its reader reaches EOF, and the server's goroutine
+// returns as soon as its own read fails, and those are separate goroutines
+// either of which can be first. Recording the loss once, outside the select,
+// is what keeps a connection whose server left first from going unnoticed: in
+// run 48527458229 the server's goroutine returned before the client had seen
+// its EOF, the watcher took the done arm and returned, and the program's
+// context was never cancelled (R11).
+func (c *agentConn) watchLoss(clientDone <-chan struct{}) {
+	select {
+	case <-clientDone:
+	case <-c.done:
+	}
+	c.mu.Lock()
+	claimed := c.closed
+	c.mu.Unlock()
+	if !claimed {
+		c.markLost()
+	}
 }
 
 // lost is closed when the connection ended before close claimed the shutdown.

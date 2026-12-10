@@ -1124,6 +1124,12 @@ func (f *Fleet) projectRuntime(ctx context.Context, a Agent) (*agentRuntime, err
 	}
 	pc, err := f.projectChildFor(ctx, a.Project)
 	if err != nil {
+		if errors.Is(err, ErrIntakeDraining) {
+			// A refused admission built nothing and published nothing, and the same
+			// start succeeds once the account can reserve again. Recording it as a
+			// failed runtime would report a start that never happened.
+			return nil, err
+		}
 		return fail(err)
 	}
 	pc.mu.Lock()
@@ -1165,9 +1171,18 @@ func (f *Fleet) startRuntime(ctx context.Context, a Agent) (*agentRuntime, error
 	// that wins admission while a drain is installing is still counted, and one
 	// paused before registration is a blocker rather than an invisible side
 	// effect (design, "Closing the last race").
+	//
+	// A reservation the account cannot record refuses the start before anything is
+	// built: a child no drain can see is work a restart would tear down, so the
+	// caller answers the same retryable refusal a closed gate produces.
 	drain := f.drainOwners()
 	owner := drainOwnerAgent(a.ID)
-	res := drain.begin(owner, "agent "+a.ID)
+	res, beginErr := drain.begin(owner, "agent "+a.ID)
+	if beginErr != nil {
+		slog.Default().Warn("webbridge: a child admission could not be reserved, so it is refused",
+			"agent", a.ID, "owner", owner, "err", beginErr)
+		return nil, drain.refusal(intakeSurfaceChild)
+	}
 	defer drain.finish(res)
 	child, err := f.newRuntime(a)
 	if err != nil {
@@ -1361,6 +1376,11 @@ func (f *Fleet) RuntimeForSession(id string) (*agentRuntime, error) {
 		// session and its checkout for the next attempt.
 		if a.FactoryItemID != "" {
 			f.stopAgent(a.ID) // removes the failed runtime and releases the slot
+			if rt == nil {
+				// A refused admission published no runtime for stopAgent to release
+				// through, so the slot this attempt took is returned here.
+				f.slots.release()
+			}
 		} else if rerr := f.abandonRecovery(a.ID); rerr != nil {
 			return nil, fmt.Errorf("%w; runtime stop unconfirmed: %v", err, rerr)
 		}
@@ -1990,6 +2010,11 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		// the failed runtime is not worth keeping.
 		if src.kind == "git" {
 			f.stopAgent(a.ID)
+			if rt == nil {
+				// A refused admission published no runtime for stopAgent to release
+				// through, so the slot this spawn took is returned here.
+				f.slots.release()
+			}
 		} else {
 			f.slots.release()
 		}
@@ -3416,40 +3441,49 @@ func (d *fleetDrain) memberLocked(owner, name string) *drainMember {
 	return o
 }
 
+// intakeSurfaceChild is the surface a child's own admission answers with: the
+// process the fleet creates before any session exists on it. It is not one of
+// the independently submitted surfaces because a child is started on behalf of
+// whichever operation asked for it, and the refusal names the start itself.
+const intakeSurfaceChild = "child"
+
 // begin registers a placeholder for an owner whose process does not exist yet
 // and takes the reservation that accounts for the work it is about to admit.
 //
-// Registering comes first, so a child being created is visible to the
-// coordinator before it has a process or a socket: work that wins admission
-// while a drain is installing is still counted, and a spawn that is paused
-// before registration is a blocker rather than an invisible side effect. The
-// reservation is released by finish once the owner has the work, and on every
-// path that gives up on it.
-func (d *fleetDrain) begin(owner, name string) *drainReservation {
+// The reservation comes first: an unregistered reservation is its own blocker in
+// the coordinator's status, so a child being created is visible before it has a
+// process, and a start the account cannot record leaves nothing behind. A
+// reservation the account cannot take is an error, never a nil reservation: a
+// nil one would let a child be built that no drain can see. The reservation is
+// released by finish once the owner has the work, and on every path that gives
+// up on it.
+func (d *fleetDrain) begin(owner, name string) (*drainReservation, error) {
 	if d == nil || owner == "" {
-		return nil
+		return nil, nil
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	res, _, err := d.c.ReserveRoot(d.inst, owner)
+	if err != nil {
+		return nil, fmt.Errorf("bridge: reserve %s: %w", owner, err)
+	}
+	if res.ID == "" {
+		return nil, fmt.Errorf("bridge: reserve %s: the account answered no reservation", owner)
+	}
 	o := d.memberLocked(owner, name)
 	o.process = drainProcess(d.bootID, 0)
 	o.gate, o.reportGate = drainGateInstalling, drainGateInstalling
 	o.detail = "the fleet has admitted work for this owner and its process is not registered yet"
 	o.reportDetail = o.detail
 	o.gone = false
+	o.reservations[res.ID] = struct{}{}
 	if gen, _, err := d.c.RegisterOwner(d.inst, owner, o.name, o.process); err == nil {
 		o.generation = gen
 	} else {
 		o.detail = err.Error()
 	}
-	res, _, err := d.c.ReserveRoot(d.inst, owner)
-	if err != nil {
-		d.ackLocked(owner, o)
-		return nil
-	}
-	o.reservations[res.ID] = struct{}{}
 	d.ackLocked(owner, o)
-	return &res
+	return &res, nil
 }
 
 // intake takes the root reservation that accounts for one independently
@@ -3536,17 +3570,34 @@ func (d *fleetDrain) finish(res *drainReservation) {
 // destination has the work or confirmed a refusal before admission. The
 // coordinator invalidates the destination's acknowledgement in the same step, so
 // a destination that reported empty a moment ago is not counted as empty now.
+//
+// It is transferReserved for the factory continuation's seam, whose caller reads
+// a nil reservation as "this fleet keeps no account". A send that leaves the
+// daemon must use the checked form instead: a nil reservation there would mean
+// work no drain can see left unreserved.
 func (d *fleetDrain) transfer(parent, owner, name string) *drainReservation {
+	res, _ := d.transferReserved(parent, owner, name)
+	return res
+}
+
+// transferReserved is transfer with the account's own failure visible to the
+// caller, so a send that could not be reserved is refused rather than leaving
+// unreserved. A nil reservation with no error is the fleet with no coordinator
+// installed, which admits exactly as it did before the gate existed.
+func (d *fleetDrain) transferReserved(parent, owner, name string) (*drainReservation, error) {
 	if d == nil || owner == "" {
-		return nil
+		return nil, nil
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	o := d.memberLocked(owner, name)
 	res, _, err := d.c.ReserveTransfer(d.inst, parent, owner)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("bridge: reserve transfer to %s: %w", owner, err)
 	}
+	if res.ID == "" {
+		return nil, fmt.Errorf("bridge: reserve transfer to %s: the account answered no reservation", owner)
+	}
+	o := d.memberLocked(owner, name)
 	o.reservations[res.ID] = struct{}{}
 	// An owner that reported itself empty a moment ago is not empty now: the
 	// continuation is in flight to it, and the coordinator is told so in the same
@@ -3554,7 +3605,30 @@ func (d *fleetDrain) transfer(parent, owner, name string) *drainReservation {
 	o.gate = drainGateWaiting
 	o.detail = "a continuation is being transferred to this owner"
 	d.ackLocked(owner, o)
-	return &res
+	return &res, nil
+}
+
+// admitPeerTransfer is the transfer admission for an outgoing assignment: the
+// same rule admitTransfer applies, with the account's own failure returned as
+// the typed refusal a caller answers by leaving the send unsent.
+//
+// A fleet with no coordinator installed has no account to reserve with, so the
+// send goes out exactly as it did before the gate existed.
+func (f *Fleet) admitPeerTransfer(key intakeKey, parent, owner, name string) (*drainReservation, error) {
+	d := f.drainOwners()
+	if err := d.admissionClosed(key.Surface); err != nil {
+		return nil, err
+	}
+	if d == nil {
+		return nil, nil
+	}
+	res, err := d.transferReserved(parent, owner, name)
+	if err != nil {
+		slog.Default().Warn("webbridge: a peer transfer could not be reserved, so it is not sent",
+			"surface", key.Surface, "key", key.ID, "owner", owner, "err", err)
+		return nil, d.refusal(key.Surface)
+	}
+	return res, nil
 }
 
 // ambiguous keeps a transfer reservation it cannot complete: an ambiguous

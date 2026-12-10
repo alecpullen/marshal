@@ -2636,11 +2636,15 @@ func (s *Server) coordinatorSubmitRemote(ctx context.Context, task contract.Coor
 	// destination's empty answer from a moment ago is exactly what a drain must not
 	// count on.
 	sendKey := intakeKey{Surface: intakeSurfacePeer, ID: task.ID + "/" + rec.Assignment.ID}
-	sendRes, gateErr := s.fleet.admitTransfer(sendKey, s.instanceIdentity(), host, "assignment "+rec.Assignment.ID)
+	sendRes, gateErr := s.fleet.admitPeerTransfer(sendKey, s.instanceIdentity(), host, "assignment "+rec.Assignment.ID)
 	if gateErr != nil {
-		// The bridge is fenced. The assignment keeps the state it has — still
-		// dispatching — and the first pass after admission reopens sends it under
-		// the same identity, so nothing is lost and nothing is written over.
+		// The bridge is fenced, or its account could not record the transfer. Either
+		// way nothing leaves this daemon: the assignment keeps the state it has —
+		// still dispatching — and the first pass after admission reopens sends it
+		// under the same identity, so nothing is lost and nothing is written over.
+		// The refusal is recorded in the log rather than folded into a send.
+		slog.Default().Warn("webbridge: coordinator peer submit refused",
+			"task", task.ID, "assignment", rec.Assignment.ID, "host", host, "err", gateErr)
 		return rec, nil
 	}
 	status, refusal, err := s.coordinatorPeerCall(ctx, endpoint, http.MethodPost, coordinatorPeerAssignmentsPath, token, req, &receipt)

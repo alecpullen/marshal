@@ -21,8 +21,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -391,6 +393,116 @@ func TestDrainEffects(t *testing.T) {
 		waitFor(t, 5*time.Second, "the peer reservation to settle", func() bool {
 			return len(x.blockers()) == 0
 		})
+	})
+
+	t.Run("a peer send the account cannot reserve is refused, not sent", func(t *testing.T) {
+		x := newDrainEffectsFixture(t)
+		key := intakeKey{Surface: intakeSurfacePeer, ID: "task-1/assignment-1"}
+
+		// The account answers no reservation: the send is refused with the typed
+		// refusal and nothing is recorded, so no transfer is left in flight.
+		x.refuseReservations.Store(true)
+		res, err := x.f.admitPeerTransfer(key, "origin", "host:peer", "assignment task-1")
+		if res != nil {
+			t.Fatalf("a peer send the account could not reserve took %+v as a reservation", res)
+		}
+		if refusal := refusalOf(t, err); refusal.Surface != intakeSurfacePeer {
+			t.Fatalf("refusal surface = %q, want the peer send", refusal.Surface)
+		}
+		if blockers := x.blockers(); len(blockers) != 0 {
+			t.Fatalf("a refused peer send recorded a blocker: %v", blockerIDs(blockers))
+		}
+		if ids := x.f.drainOwners().ownerIDs(); slices.Contains(ids, "host:peer") {
+			t.Fatalf("a refused peer send left an owner behind: %v", ids)
+		}
+
+		// The same send goes out once the account can reserve again.
+		x.refuseReservations.Store(false)
+		res, err = x.f.admitPeerTransfer(key, "origin", "host:peer", "assignment task-1")
+		if err != nil {
+			t.Fatalf("retry the peer send once the account recovered: %v", err)
+		}
+		if res == nil {
+			t.Fatal("the retried peer send took no reservation")
+		}
+		if ids := x.f.drainOwners().ownerIDs(); !slices.Contains(ids, "host:peer") {
+			t.Fatalf("the retried peer send left no destination member: %v", ids)
+		}
+		if blockers := x.blockers(); len(blockers) == 0 {
+			t.Fatal("the retried peer send left no reservation blocking activation")
+		}
+		x.f.settleEffect(res)
+	})
+
+	t.Run("a fleet with no drain account still sends", func(t *testing.T) {
+		x := newDrainEffectsFixture(t)
+		x.f.SetDrainCoordinator(nil)
+		res, err := x.f.admitPeerTransfer(intakeKey{Surface: intakeSurfacePeer, ID: "task-2/assignment-2"},
+			"origin", "host:peer", "assignment task-2")
+		if err != nil || res != nil {
+			t.Fatalf("a fleet with no drain account = (%v, %v), want it admitted with no reservation", res, err)
+		}
+	})
+
+	t.Run("an assignment the account cannot reserve is not submitted", func(t *testing.T) {
+		origin := newCoordinatorPeerFixture(t)
+		dest := newCoordinatorPeerFixture(t)
+		origin.reach(t, "box", dest)
+		_, token := dest.issueGrant(t, origin.instanceID(), dest.projectA, contract.CoordinatorPeerGrantRequest{CreateWorker: true})
+		origin.recordCredential(t, dest.instanceID(), dest.projectA, token)
+
+		// A drain account on the origin that answers no reservation while the test
+		// holds it there, and mints one again once it is released.
+		var refuse atomic.Bool
+		refuse.Store(true)
+		ids := drainTestIDs()
+		c, err := newDrainCoordinator(drainCoordinatorConfig{
+			Journal:    newDrainTestJournal(drainOwnerInstance),
+			InstanceID: drainOwnerInstance,
+			BootID:     drainOwnerBootID,
+			Now:        func() time.Time { return time.Unix(1700000000, 0).UTC() },
+			NewID: func() string {
+				if refuse.Load() {
+					return ""
+				}
+				return ids()
+			},
+		})
+		if err != nil {
+			t.Fatalf("newDrainCoordinator: %v", err)
+		}
+		origin.f.SetDrainCoordinator(c)
+
+		task := origin.createScopedTask("req-peer-reserve", contract.CoordinatorScopeEntry{Host: dest.instanceID(), ProjectID: dest.projectA})
+		req := contract.CoordinatorAssignRequest{
+			RequestID: "dispatch-peer-reserve",
+			Targets: []contract.CoordinatorAssignTarget{{
+				Host: dest.instanceID(), ProjectID: dest.projectA, Instruction: "Fix the parser",
+			}},
+		}
+
+		// Nothing leaves the origin: the assignment stays dispatching, and the
+		// destination never receives it.
+		out := origin.dispatch(task, req)
+		if len(out.Assignments) != 1 {
+			t.Fatalf("dispatch answered %d assignments, want 1", len(out.Assignments))
+		}
+		if got := out.Assignments[0]; got.State != contract.CoordinatorAssignmentDispatching {
+			t.Fatalf("assignment = %s (%s/%s), want it left dispatching", got.State, got.Failure, got.Reason)
+		}
+		if workers := dest.agentsIn(dest.rootA); len(workers) != 0 {
+			t.Fatalf("a send no account could reserve started %d workers at the destination", len(workers))
+		}
+
+		// The first pass after the account answers sends it, once.
+		refuse.Store(false)
+		again := origin.dispatch(task, req)
+		if len(again.Assignments) != 1 || again.Assignments[0].State != contract.CoordinatorAssignmentRunning {
+			t.Fatalf("the retried dispatch answered %+v, want it running", again.Assignments)
+		}
+		if workers := dest.agentsIn(dest.rootA); len(workers) != 1 {
+			t.Fatalf("the destination holds %d workers after the retry, want 1", len(workers))
+		}
 	})
 
 	t.Run("an environment build is refused once fenced", func(t *testing.T) {

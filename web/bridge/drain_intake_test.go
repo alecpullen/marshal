@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -344,6 +345,118 @@ func TestDrainIntake(t *testing.T) {
 		}
 	})
 
+	t.Run("the hold journal is flushed before its receipt is answered", func(t *testing.T) {
+		x := newDrainIntakeFixture(t)
+		f := x.f
+		registerGitRepo(t, f, "r1")
+		if err := f.ws.PutClient(MCPClient{ID: "c1", OwnerID: DefaultOwnerID, Autonomous: true}); err != nil {
+			t.Fatal(err)
+		}
+		req := SpawnRequest{Origin: OriginMCP, ClientID: "c1", RepoID: "r1",
+			Title: "durable", Prompt: "do it", RequestID: "req-durable-1"}
+
+		// The journal's own write, watched at its two durability steps: the
+		// temporary file is flushed while the destination is still the previous
+		// document, and the directory is flushed once the rename has published
+		// the record. A receipt answered between the two would name a record
+		// that a crash can still lose.
+		store := f.intakeHolds()
+		path := filepath.Join(f.stateDir, intakeHoldName)
+		read := func() string {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return ""
+			}
+			return strings.TrimSpace(string(data))
+		}
+		var mu sync.Mutex
+		var steps []string
+		store.mu.Lock()
+		store.syncs = fileSyncs{
+			syncFile: func(fh *os.File) error {
+				mu.Lock()
+				steps = append(steps, "file:"+read())
+				mu.Unlock()
+				return fh.Sync()
+			},
+			syncDir: func(dir string) error {
+				mu.Lock()
+				steps = append(steps, "dir:"+dir+":"+read())
+				mu.Unlock()
+				return syncDir(dir)
+			},
+		}
+		store.mu.Unlock()
+
+		opID := x.start(t)
+		res, err := f.Submit(context.Background(), req)
+		if err != nil {
+			t.Fatalf("Submit while draining: %v", err)
+		}
+		if res.Status != intakeHeldStatus {
+			t.Fatalf("submit = %+v, want the work held durably", res)
+		}
+
+		mu.Lock()
+		got := append([]string(nil), steps...)
+		mu.Unlock()
+		if len(got) != 2 {
+			t.Fatalf("the journal took %d durability steps %q, want a file flush and a directory flush", len(got), got)
+		}
+		if strings.Contains(got[0], "req-durable-1") {
+			t.Fatalf("the temporary file was flushed after it had already been renamed into place: %q", got[0])
+		}
+		if !strings.HasPrefix(got[0], "file:") {
+			t.Fatalf("the first durability step was %q, want the temporary file's flush", got[0])
+		}
+		want := "dir:" + f.stateDir
+		if !strings.HasPrefix(got[1], want) {
+			t.Fatalf("the second durability step was %q, want the journal's directory (%q) synced after the rename", got[1], want)
+		}
+		if !strings.Contains(got[1], "req-durable-1") {
+			t.Fatalf("the directory was flushed before the record was renamed into place: %q", got[1])
+		}
+
+		// A flush that fails leaves nothing to acknowledge and nothing behind:
+		// the record is not on the disk, so no receipt is handed out, and the
+		// temporary file a failed write leaves is removed.
+		store.mu.Lock()
+		store.syncs = fileSyncs{
+			syncFile: func(*os.File) error { return errors.New("the disk would not flush") },
+			syncDir:  syncDir,
+		}
+		store.mu.Unlock()
+		res, err = f.Submit(context.Background(), SpawnRequest{Origin: OriginMCP, ClientID: "c1", RepoID: "r1",
+			Title: "unflushed", Prompt: "do it", RequestID: "req-durable-2"})
+		if err == nil {
+			t.Fatalf("Submit answered %+v although the record could not be flushed", res)
+		}
+		if res.PendingID != "" {
+			t.Fatalf("a receipt was handed out for a record that was not flushed: %+v", res)
+		}
+		if n := x.ownChildren(); n != 0 {
+			t.Fatalf("%d children were spawned by a submission that was not saved", n)
+		}
+		entries, rerr := os.ReadDir(f.stateDir)
+		if rerr != nil {
+			t.Fatalf("read the state directory: %v", rerr)
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".tmp-") {
+				t.Fatalf("a failed write left %q behind", entry.Name())
+			}
+		}
+		if n := len(heldRecords(t, f)); n != 1 {
+			t.Fatalf("%d held entries, want only the flushed one", n)
+		}
+
+		// The flushed record is the one the receipt named, and it is on disk.
+		if !strings.Contains(read(), res.PendingID) && !strings.Contains(read(), "req-durable-1") {
+			t.Fatalf("the journal does not have the acknowledged record: %s", read())
+		}
+		x.withdraw(t, opID)
+	})
+
 	t.Run("a submission awaiting approval stays pending and gated", func(t *testing.T) {
 		x := newDrainIntakeFixture(t)
 		f := x.f
@@ -534,6 +647,166 @@ func TestDrainIntake(t *testing.T) {
 		}
 		if n := len(heldRecords(t, f)); n != 0 {
 			t.Fatalf("%d entries left held after the release", n)
+		}
+	})
+
+	t.Run("an account that cannot reserve refuses every start", func(t *testing.T) {
+		x := newDrainIntakeFixture(t)
+		f := x.f
+		registerGitRepo(t, f, "r1")
+		if err := f.ws.PutClient(MCPClient{ID: "c1", OwnerID: DefaultOwnerID, Autonomous: true}); err != nil {
+			t.Fatal(err)
+		}
+		req := SpawnRequest{Origin: OriginMCP, ClientID: "c1", RepoID: "r1",
+			Title: "unreserved", Prompt: "do it", RequestID: "req-unreserved-1"}
+
+		// The account is installed and open, and it cannot mint a reservation:
+		// a coordinator whose journal is not answering, which is not the same
+		// thing as a fleet that has no coordinator at all.
+		x.c.mu.Lock()
+		x.c.newID = func() string { return "" }
+		x.c.mu.Unlock()
+
+		// The gate answers with the refusal, and the admission it hands back
+		// does not read as admitted: there is no reservation under it to be
+		// released, and no caller could mistake it for one.
+		if admission, aerr := f.admitIntake(intakeKey{Surface: intakeSurfaceSchedule, ID: "s-unreserved"}); aerr == nil {
+			t.Fatalf("admission on an account that cannot reserve = %+v, want the typed refusal", admission)
+		} else if admission.started() {
+			t.Fatalf("an admission with no reservation reads as admitted: %+v", admission)
+		}
+
+		// The queue cannot save the work either, so the client is answered with
+		// the typed refusal — the same document a closed gate produces — and no
+		// receipt for anything.
+		store := f.intakeHolds()
+		store.mu.Lock()
+		store.write = func(string, []byte, os.FileMode) error { return errors.New("the journal is not answering") }
+		store.mu.Unlock()
+
+		res, err := f.Submit(context.Background(), req)
+		if refusal := refusalOf(t, err); refusal.Surface != intakeSurfaceSubmission {
+			t.Fatalf("refusal surface = %q, want the submission", refusal.Surface)
+		}
+		if res.PendingID != "" || res.AgentID != "" {
+			t.Fatalf("an unreserved start was acknowledged: %+v", res)
+		}
+		if n := x.ownChildren() + x.projectChildren(); n != 0 {
+			t.Fatalf("%d children were spawned for an unreserved start", n)
+		}
+		if n := len(f.Snapshot()); n != 0 {
+			t.Fatalf("%d agents were created for an unreserved start", n)
+		}
+
+		// Once the queue answers again the same request is held durably, and it
+		// is still not run: held work is queued, never admitted without an
+		// account.
+		store.mu.Lock()
+		store.write = nil
+		store.mu.Unlock()
+		held, err := f.Submit(context.Background(), req)
+		if err != nil {
+			t.Fatalf("Submit once the queue answers: %v", err)
+		}
+		if held.Status != intakeHeldStatus || held.PendingID == "" {
+			t.Fatalf("submit = %+v, want the work held durably", held)
+		}
+		if n := x.ownChildren(); n != 0 {
+			t.Fatalf("%d children were spawned for work the account does not hold", n)
+		}
+		if n := len(heldRecords(t, f)); n != 1 {
+			t.Fatalf("%d held entries, want the refused start queued", n)
+		}
+
+		// A release while the account still answers nothing re-holds the same
+		// record and starts nothing.
+		if n := f.releaseHeldIntake(context.Background()); n != 0 {
+			t.Fatalf("a release without an account resumed %d entries", n)
+		}
+		if n := x.ownChildren(); n != 0 {
+			t.Fatalf("%d children were spawned for a start the account refused", n)
+		}
+		recs := heldRecords(t, f)
+		if len(recs) != 1 || recs[0].ID != held.PendingID {
+			t.Fatalf("held journal = %+v, want the record the client holds (%q)", recs, held.PendingID)
+		}
+
+		// With the account answering, the release runs the work once.
+		x.c.mu.Lock()
+		x.c.newID = drainTestIDs()
+		x.c.mu.Unlock()
+		if n := f.releaseHeldIntake(context.Background()); n != 1 {
+			t.Fatalf("the release resumed %d entries, want 1", n)
+		}
+		if n := x.ownChildren(); n != 1 {
+			t.Fatalf("%d children after the release, want 1", n)
+		}
+		if n := len(heldRecords(t, f)); n != 0 {
+			t.Fatalf("%d entries left held after the release", n)
+		}
+	})
+
+	t.Run("a replay that fails keeps its record and a resumed one is never resumed twice", func(t *testing.T) {
+		x := newDrainIntakeFixture(t)
+		f := x.f
+		registerGitRepo(t, f, "r1")
+		client := MCPClient{ID: "c1", OwnerID: DefaultOwnerID, Autonomous: true}
+		if err := f.ws.PutClient(client); err != nil {
+			t.Fatal(err)
+		}
+		req := SpawnRequest{Origin: OriginMCP, ClientID: "c1", RepoID: "r1",
+			Title: "retried", Prompt: "do it", RequestID: "req-retry-1"}
+		key := intakeKey{Surface: intakeSurfaceSubmission, ID: "req-retry-1"}
+
+		opID := x.start(t)
+		held, err := f.Submit(context.Background(), req)
+		if err != nil || held.Status != intakeHeldStatus {
+			t.Fatalf("Submit while draining = %+v, %v", held, err)
+		}
+
+		// The dispatcher that was refused cannot resume the work yet: its client
+		// is gone, so the replay fails for a reason that is not the drain. The
+		// record stays, and the receipt the client holds still names it.
+		if err := f.ws.DeleteClient("c1"); err != nil {
+			t.Fatal(err)
+		}
+		x.withdraw(t, opID)
+
+		recs := heldRecords(t, f)
+		if len(recs) != 1 {
+			t.Fatalf("a failed replay left %d records, want the one it could not resume", len(recs))
+		}
+		if recs[0].ID != held.PendingID || recs[0].Key != key.String() {
+			t.Fatalf("held journal = %+v, want the record %q under %q", recs, held.PendingID, key)
+		}
+		if n := x.ownChildren(); n != 0 {
+			t.Fatalf("%d children after a failed replay, want none", n)
+		}
+
+		// The client comes back: the next release resumes that record, once.
+		if err := f.ws.PutClient(client); err != nil {
+			t.Fatal(err)
+		}
+		if n := f.releaseHeldIntake(context.Background()); n != 1 {
+			t.Fatalf("the retry resumed %d entries, want 1", n)
+		}
+		if n := x.ownChildren(); n != 1 {
+			t.Fatalf("%d children after the retry, want 1", n)
+		}
+		if n := len(heldRecords(t, f)); n != 0 {
+			t.Fatalf("%d entries left held after the retry", n)
+		}
+		// Never twice: the resumed entry is gone, and a later release has
+		// nothing left to hand to a dispatcher.
+		if n := f.releaseHeldIntake(context.Background()); n != 0 {
+			t.Fatalf("a second release resumed %d entries, want none", n)
+		}
+		if n := x.ownChildren(); n != 1 {
+			t.Fatalf("%d children after a second release, want 1", n)
+		}
+		agents := f.ws.Agents()
+		if len(agents) != 1 || agents[0].Name != "retried" {
+			t.Fatalf("agents = %+v, want the one released submission", agents)
 		}
 	})
 

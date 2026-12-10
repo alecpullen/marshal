@@ -312,25 +312,83 @@ func (f *Fleet) writeCAFiles(name string) error {
 	return writeFileAtomic(filepath.Join(dir, name+"-bundle.pem"), bundle, 0o644)
 }
 
-func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+// fileSyncs are the two durability steps of an atomic replacement: the
+// temporary file is flushed before its name appears, and the directory is
+// flushed after the rename, because the rename alone only makes the new name
+// visible, not durable.
+//
+// It is a value rather than two calls to the filesystem so a test can watch the
+// order they happen in, and so the hold journal and CA rotation share one
+// implementation of the sequence.
+type fileSyncs struct {
+	syncFile func(*os.File) error
+	syncDir  func(string) error
+}
+
+// durableFileSyncs is the filesystem's.
+var durableFileSyncs = fileSyncs{
+	syncFile: func(f *os.File) error { return f.Sync() },
+	syncDir:  syncDir,
+}
+
+// syncDir makes the directory's own entry changes durable: a renamed file is
+// committed by the directory sync, not by the rename.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
+	err = d.Sync()
+	closeErr := d.Close()
+	if err != nil {
 		return err
+	}
+	return closeErr
+}
+
+// writeFileAtomic replaces path's contents: it writes a temporary file beside
+// the destination, flushes it, renames it over path, and flushes the directory.
+// A failure removes the temporary file and leaves whatever was at path
+// untouched.
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	return writeFileAtomicDurable(path, data, mode, durableFileSyncs)
+}
+
+// writeFileAtomicDurable is writeFileAtomic with its two syncs supplied, which
+// is how the ordering is tested and how a step can be made to fail.
+func writeFileAtomicDurable(path string, data []byte, mode os.FileMode, syncs fileSyncs) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	fail := func(err error) error {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		return fail(err)
+	}
+	// The contents have to be on the disk before the name can point at them:
+	// a rename that lands over a temporary file nobody flushed publishes a
+	// hole after a power loss.
+	if err := syncs.syncFile(tmp); err != nil {
+		return fail(err)
 	}
 	if err := tmp.Close(); err != nil {
-		os.Remove(tmp.Name())
+		_ = os.Remove(name)
 		return err
 	}
-	if err := os.Chmod(tmp.Name(), mode); err != nil {
-		os.Remove(tmp.Name())
+	if err := os.Rename(name, path); err != nil {
+		_ = os.Remove(name)
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	return syncs.syncDir(dir)
 }
 
 // rotateCA creates a new current CA. The old one is retired, not

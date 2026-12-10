@@ -121,9 +121,12 @@ func (e *intakeRefusal) Unwrap() error { return ErrIntakeDraining }
 //
 // Exactly one of the three outcomes is set:
 //
-//   - reservation: the work is admitted, and the reservation accounts for it at
-//     the coordinator until release; nil when no coordinator is installed, which
-//     is every build before the restart flow adopts one.
+//   - start: the work is admitted, and the start records the reservation it was
+//     admitted with — or, on the one build that has no coordinator installed,
+//     that there was no account to reserve with. Nothing else reads as
+//     admitted: a gate whose account cannot record a start answers with the
+//     refusal (see admitIntake), never with an admission that accounts for
+//     nothing.
 //   - PendingID: a durable record this key already resolves to. The caller
 //     reconciles that record's outcome and starts nothing.
 //   - Held: the gate deferred a fresh start, and the typed refusal says by what.
@@ -131,18 +134,44 @@ type intakeAdmission struct {
 	Held      bool
 	PendingID string
 	Refusal   *intakeRefusal
-	// release hands the reservation back to the fleet's drain account once the
-	// work has reached its owner, or the operation gave up before it did. It is
-	// safe to call twice and on an admission that took none.
-	release func()
+	start     intakeStart
+}
+
+// intakeStart is what admits one start: the reservation the fleet's drain
+// account holds for it and the account holding it, or the explicit fact that
+// this fleet keeps no account at all. Its zero value admits nothing, so an
+// admission that lost its reservation cannot read as admitted.
+type intakeStart struct {
+	res   *drainReservation
+	drain *fleetDrain
+	// detached says this fleet has no coordinator installed, so there is no
+	// account to reserve with and no drain that could activate over the work.
+	// It is the only unreserved admitted start, and only admitIntake sets it.
+	detached bool
+}
+
+// started reports whether the admission lets its caller start the work.
+func (a intakeAdmission) started() bool {
+	return a.start.res != nil || a.start.detached
+}
+
+// admitDetached is the admission of a fleet with no coordinator installed: every
+// start is admitted, and there is no account to give anything back to.
+func admitDetached() intakeAdmission {
+	return intakeAdmission{start: intakeStart{detached: true}}
+}
+
+// admitReserved is the admission of a start the fleet's account has recorded.
+func admitReserved(d *fleetDrain, res *drainReservation) intakeAdmission {
+	return intakeAdmission{start: intakeStart{drain: d, res: res}}
 }
 
 // released completes the reservation the admission took.
 func (a intakeAdmission) released() {
-	if a.release == nil {
+	if a.start.res == nil || a.start.drain == nil {
 		return
 	}
-	a.release()
+	a.start.drain.finish(a.start.res)
 }
 
 // admitIntake is root admission: it decides, before the first side effect of
@@ -151,7 +180,14 @@ func (a intakeAdmission) released() {
 //
 // The decision reads the fleet's drain account, which reads the coordinator's
 // committed record: a build with no coordinator installed admits everything, as
-// it did before this gate existed.
+// it did before this gate existed, and says so with admitDetached.
+//
+// A coordinator that is installed and open decides twice. Its gate may be shut,
+// which is the refusal a drain produces; and its account may be unable to record
+// the reservation this start needs, which is the same refusal — the work cannot
+// be accounted for, so it must not start. The two are deliberately one document:
+// the caller keeps its draft and retries either way, and the work it defers is
+// left durably queued by the surfaces that have an intake queue.
 func (f *Fleet) admitIntake(key intakeKey) (intakeAdmission, error) {
 	// Work that is already recorded is not a fresh start. Only the surface
 	// with a durable intake queue records work this way, so no other surface
@@ -166,18 +202,25 @@ func (f *Fleet) admitIntake(key intakeKey) (intakeAdmission, error) {
 		}
 	}
 	d := f.drainOwners()
-	if d == nil || !d.busy() {
-		res := d.intake(key)
-		return intakeAdmission{release: func() { d.finish(res) }}, nil
+	if d == nil {
+		return admitDetached(), nil
 	}
-	st := d.c.Status()
-	refusal := &intakeRefusal{
-		Code:       intakeCodeDraining,
-		Surface:    key.Surface,
-		DrainID:    st.OperationID,
-		InstanceID: st.InstanceID,
+	if d.busy() {
+		refusal := d.refusal(key.Surface)
+		return intakeAdmission{Held: true, Refusal: refusal}, refusal
 	}
-	return intakeAdmission{Held: true, Refusal: refusal}, refusal
+	res, err := d.intake(key)
+	if err != nil {
+		// The gate is open and its account could not record this start. Work
+		// that starts now is work the drain cannot see, so it is refused in the
+		// same terms as a closed gate, and a surface with a queue keeps it
+		// durably for the release that can run it.
+		refusal := d.refusal(key.Surface)
+		slog.Default().Warn("webbridge: intake could not be reserved, so it is refused",
+			"surface", key.Surface, "key", key.ID, "err", err)
+		return intakeAdmission{Held: true, Refusal: refusal}, refusal
+	}
+	return admitReserved(d, res), nil
 }
 
 // intakeGateClosed reports whether a drain is holding admission. It is the
@@ -201,6 +244,16 @@ func (d *fleetDrain) admissionClosed(surface string) error {
 	if d == nil || !d.busy() {
 		return nil
 	}
+	return d.refusal(surface)
+}
+
+// refusal is the typed daemon_draining answer for a surface the gate will not
+// admit through. It names the operation in flight, if one is, and the instance
+// that owns the decision, which is what the caller renders as "waiting on
+// drain X". The same document answers a start the gate's account cannot record:
+// whatever kept it from being accounted for, the work must not begin, and the
+// caller's next move is the same — keep the draft and retry.
+func (d *fleetDrain) refusal(surface string) *intakeRefusal {
 	st := d.c.Status()
 	return &intakeRefusal{Code: intakeCodeDraining, Surface: surface, DrainID: st.OperationID, InstanceID: st.InstanceID}
 }
@@ -223,7 +276,12 @@ func (f *Fleet) admitEffect(key intakeKey) (*drainReservation, error) {
 	if err := d.admissionClosed(key.Surface); err != nil {
 		return nil, err
 	}
-	return d.intake(key), nil
+	if d == nil {
+		// No coordinator installed: nothing to reserve with, so nothing a drain
+		// could activate over. The effect starts unaccounted, as it always did.
+		return nil, nil
+	}
+	return d.intake(key)
 }
 
 // admitTransfer is admitEffect for a continuation that crosses to an owner: a
@@ -326,17 +384,26 @@ type intakeHoldStore struct {
 	loadErr error
 	records map[string]heldIntake
 	order   []string
+	// claimed names the entries a release has handed to a dispatcher and not
+	// yet settled. A claimed entry stays in the journal — the record is what a
+	// failed replay is retried from — but it is invisible to a second release
+	// and to admission, so one entry can never be resumed twice.
+	claimed map[string]struct{}
 	// write is the durable write. It is a field so a test can fail it, which
 	// is how "a record that cannot be saved is never acknowledged" is
 	// exercised with the same request id retried.
 	write func(path string, data []byte, mode os.FileMode) error
+	// syncs are the two durability steps that write takes, injectable so a test
+	// can watch the order they happen in: the temporary file is flushed before
+	// the rename, and the directory after it.
+	syncs fileSyncs
 }
 
 // newIntakeHoldStore builds the store over a state directory. No directory
 // means no durable hold: an entry that cannot be saved is refused rather than
 // acknowledged, because a receipt for work the daemon cannot keep is a lie.
 func newIntakeHoldStore(stateDir string) *intakeHoldStore {
-	s := &intakeHoldStore{records: map[string]heldIntake{}, write: writeFileAtomic}
+	s := &intakeHoldStore{records: map[string]heldIntake{}, claimed: map[string]struct{}{}, syncs: durableFileSyncs}
 	if stateDir != "" {
 		s.path = filepath.Join(stateDir, intakeHoldName)
 	}
@@ -389,7 +456,9 @@ func (s *intakeHoldStore) loadLocked() error {
 	return nil
 }
 
-// saveLocked writes the journal atomically.
+// saveLocked writes the journal atomically, through a fsynced temporary file and
+// a fsynced directory, so a record the caller was answered with is on the disk
+// rather than only in the name it was renamed to.
 func (s *intakeHoldStore) saveLocked() error {
 	file := intakeHoldFile{Version: intakeHoldVersion}
 	for _, key := range s.order {
@@ -406,7 +475,10 @@ func (s *intakeHoldStore) saveLocked() error {
 	}
 	write := s.write
 	if write == nil {
-		write = writeFileAtomic
+		syncs := s.syncs
+		write = func(path string, data []byte, mode os.FileMode) error {
+			return writeFileAtomicDurable(path, data, mode, syncs)
+		}
 	}
 	return write(s.path, data, 0o600)
 }
@@ -436,10 +508,17 @@ func (s *intakeHoldStore) put(rec heldIntake) (heldIntake, error) {
 }
 
 // get answers one held entry by key.
+//
+// An entry a release has claimed is not answered: it is being handed to the very
+// dispatcher that asks, and answering "already held" would send that dispatcher
+// straight back to the receipt instead of starting the work.
 func (s *intakeHoldStore) get(key string) (heldIntake, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.loadLocked(); err != nil {
+		return heldIntake{}, false
+	}
+	if _, busy := s.claimed[key]; busy {
 		return heldIntake{}, false
 	}
 	rec, ok := s.records[key]
@@ -463,33 +542,93 @@ func (s *intakeHoldStore) snapshot() ([]heldIntake, error) {
 	return out, nil
 }
 
-// takeAll removes every held entry and answers them, so the release that
-// resumes them can never resume one twice: the journal no longer has them
-// before the first dispatcher is called.
-func (s *intakeHoldStore) takeAll() ([]heldIntake, error) {
+// entries answers the journal's keys in the order they were held, so a release
+// walks every entry once, oldest first, and a record it decides to keep is still
+// there for the next pass.
+func (s *intakeHoldStore) entries() ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.loadLocked(); err != nil {
 		return nil, err
 	}
-	recs, err := s.snapshotLocked()
-	if err != nil {
-		return nil, err
-	}
-	if len(recs) == 0 {
-		return nil, nil
-	}
-	s.records, s.order = map[string]heldIntake{}, nil
-	if err := s.saveLocked(); err != nil {
-		// The journal still has the entries, so putting them back is what
-		// keeps the file and this process agreeing.
-		for _, rec := range recs {
-			s.records[rec.Key] = rec
-			s.order = append(s.order, rec.Key)
+	out := make([]string, 0, len(s.order))
+	for _, key := range s.order {
+		if _, ok := s.records[key]; ok {
+			out = append(out, key)
 		}
-		return nil, err
 	}
-	return recs, nil
+	return out, nil
+}
+
+// claim marks one entry as being resumed by a release, and answers it. The
+// record stays in the journal until settle removes it, so a replay that fails
+// is retried from the same record; a key already handed to a dispatcher is not
+// handed out again, so two releases can never resume one entry.
+func (s *intakeHoldStore) claim(key string) (heldIntake, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.loadLocked(); err != nil {
+		return heldIntake{}, false, err
+	}
+	rec, ok := s.records[key]
+	if !ok {
+		return heldIntake{}, false, nil
+	}
+	if _, busy := s.claimed[key]; busy {
+		return heldIntake{}, false, nil
+	}
+	s.claimed[key] = struct{}{}
+	return rec, true, nil
+}
+
+// settle removes a claimed entry from the journal, now that a dispatcher has
+// accepted its work — the submission resolved to the agent it named, or was
+// re-held under the same key. The removal is durable before this returns.
+//
+// A save that fails puts the record back where the file still has it, and keeps
+// it claimed: this process must not hand the same accepted work to a second
+// dispatcher because it could not write the removal. The record stays visible in
+// the journal, and a later process reconciles it.
+func (s *intakeHoldStore) settle(key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.records[key]
+	if !ok {
+		delete(s.claimed, key)
+		return nil
+	}
+	at := -1
+	for i, k := range s.order {
+		if k == key {
+			at = i
+			break
+		}
+	}
+	delete(s.records, key)
+	if at >= 0 {
+		s.order = append(s.order[:at], s.order[at+1:]...)
+	}
+	if err := s.saveLocked(); err != nil {
+		s.records[key] = rec
+		if at >= 0 {
+			s.order = append(s.order, "")
+			copy(s.order[at+1:], s.order[at:])
+			s.order[at] = key
+		} else {
+			s.order = append(s.order, key)
+		}
+		return err
+	}
+	delete(s.claimed, key)
+	return nil
+}
+
+// unclaim gives a claimed entry back without removing it: its dispatcher
+// refused it or failed, so the record stays queued for a later release.
+func (s *intakeHoldStore) unclaim(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.claimed, key)
 }
 
 // snapshotLocked is snapshot for a caller that holds the lock.
@@ -528,43 +667,60 @@ func (f *Fleet) holdIntake(key intakeKey, rec heldIntake) (heldIntake, error) {
 	return f.intakeHolds().put(rec)
 }
 
-// releaseHeldIntake resumes every entry the gate deferred, once, through the
-// dispatcher that was refused.
+// releaseHeldIntake resumes the entries the gate deferred, once each, through
+// the dispatcher that was refused.
 //
 // It does nothing while a drain still holds admission: work deferred by a drain
 // is released when that drain settles (a withdrawal reopens admission; an
 // activation keeps it shut through teardown, and the next generation's start-up
-// release is what resumes it). The entries are taken from the journal before
-// the first dispatcher runs, so a crash mid-release can lose a replay but can
-// never repeat one.
+// release is what resumes it).
+//
+// The entries are released one at a time, and an entry leaves the journal only
+// after its dispatcher accepted it: a submission that resolves to the work it
+// named, or one the gate re-held durably under the same key. An entry whose
+// replay fails stays exactly where it is, so the receipt a client holds keeps
+// naming work that is pending, and a later release retries it. The entry is
+// claimed for the length of its replay, so a concurrent second release cannot
+// see it and resume it too.
 func (f *Fleet) releaseHeldIntake(ctx context.Context) int {
 	if f.intakeGateClosed() {
 		return 0
 	}
-	recs, err := f.intakeHolds().takeAll()
+	store := f.intakeHolds()
+	keys, err := store.entries()
 	if err != nil {
 		slog.Default().Warn("webbridge: held intake could not be released", "err", err)
 		return 0
 	}
 	resumed := 0
-	for _, rec := range recs {
-		switch rec.Surface {
-		case intakeSurfaceSubmission:
-			if rec.Request == nil {
-				continue
-			}
-			// The original dispatcher, with the request id the entry was held
-			// under: the submission resolves to the work it named, and a gate
-			// that closed again in between re-holds it under the same key.
-			if _, err := f.Submit(ctx, *rec.Request); err != nil {
-				slog.Default().Warn("webbridge: held intake was not resumed",
+	for _, key := range keys {
+		if f.intakeGateClosed() {
+			// A drain took admission again mid-release: everything left stays
+			// queued for the release that settles it.
+			break
+		}
+		rec, ok, err := store.claim(key)
+		if err != nil {
+			slog.Default().Warn("webbridge: held intake could not be read", "key", key, "err", err)
+			continue
+		}
+		if !ok {
+			// Another release is resuming it, or it has already settled.
+			continue
+		}
+		if accepted, err := f.resumeHeldIntake(ctx, rec); err != nil {
+			slog.Default().Warn("webbridge: held intake was not resumed",
+				"surface", rec.Surface, "key", rec.Key, "err", err)
+			store.unclaim(rec.Key)
+		} else if accepted {
+			if err := store.settle(rec.Key); err != nil {
+				slog.Default().Warn("webbridge: resumed held intake could not be cleared from the journal",
 					"surface", rec.Surface, "key", rec.Key, "err", err)
 				continue
 			}
 			resumed++
-		default:
-			slog.Default().Warn("webbridge: no dispatcher for held intake",
-				"surface", rec.Surface, "key", rec.Key)
+		} else {
+			store.unclaim(rec.Key)
 		}
 	}
 	// A retained record the gate deferred kept its place in the recovery queue;
@@ -575,6 +731,36 @@ func (f *Fleet) releaseHeldIntake(ctx context.Context) int {
 		f.wakeRecovery()
 	}
 	return resumed
+}
+
+// resumeHeldIntake runs one held entry through the dispatcher that refused it,
+// and reports whether that dispatcher accepted the work: the submission either
+// started the agent it named, or the gate deferred it again and re-held the same
+// record under the same key.
+//
+// An accepted entry is one whose record may leave the journal, because the
+// client's receipt now names either running work or a record that is still
+// saved. A refused one must keep its record: the alternative is a receipt for
+// work that is neither pending nor visibly unsent.
+func (f *Fleet) resumeHeldIntake(ctx context.Context, rec heldIntake) (bool, error) {
+	switch rec.Surface {
+	case intakeSurfaceSubmission:
+		if rec.Request == nil {
+			return false, fmt.Errorf("bridge: held %s entry %s carries no request to resume", rec.Surface, rec.Key)
+		}
+		// The original dispatcher, with the request id the entry was held
+		// under: the submission resolves to the work it named, and a gate that
+		// closed again in between re-holds it under the same key.
+		res, err := f.Submit(ctx, *rec.Request)
+		if err != nil {
+			return false, err
+		}
+		// A submission that came back held is the same record, saved again: the
+		// work is durably queued, and its receipt still resolves to it.
+		return res.Status != intakeHeldStatus, nil
+	default:
+		return false, fmt.Errorf("bridge: no dispatcher for held %s intake %s", rec.Surface, rec.Key)
+	}
 }
 
 // SpawnRequest is one submission, whatever adapter produced it.

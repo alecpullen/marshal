@@ -3461,15 +3461,24 @@ func (d *fleetDrain) begin(owner, name string) *drainReservation {
 // outlive the work as a member the fleet never releases. An unregistered
 // reservation is its own blocker in the coordinator's status, so activation
 // waits for the completion that says the work reached its owner.
-func (d *fleetDrain) intake(key intakeKey) *drainReservation {
+//
+// A coordinator that cannot record the reservation is an error, never a nil
+// reservation: a nil one would read as "this start is accounted for by nobody",
+// which is exactly the admitted work a drain would activate over. A fleet with
+// no coordinator installed is the one case where a start takes no reservation,
+// and it says so at its call sites rather than here.
+func (d *fleetDrain) intake(key intakeKey) (*drainReservation, error) {
 	if d == nil {
-		return nil
+		return nil, errors.New("bridge: this fleet has no drain account to reserve with")
 	}
 	res, _, err := d.c.ReserveRoot(d.inst, "intake/"+key.String())
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("bridge: reserve intake %s: %w", key.String(), err)
 	}
-	return &res
+	if res.ID == "" {
+		return nil, fmt.Errorf("bridge: reserve intake %s: the account answered no reservation", key.String())
+	}
+	return &res, nil
 }
 
 // bind records the generation of the process an owner is now running, after its

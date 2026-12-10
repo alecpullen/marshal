@@ -297,6 +297,106 @@ func TestFactoryPRBodyRefusesARoundWithoutNarration(t *testing.T) {
 	}
 }
 
+// prBodyReviewRound is a round whose complete review carried the given
+// findings, so a review-notes case states only what the review found.
+func prBodyReviewRound(findings ...ReviewFinding) FactoryRound {
+	r := prBodyRound(fullNarration())
+	r.Review = &FactoryReport{
+		OperationID: "review-op", Outcome: "complete", Summary: "reviewed",
+		BaseSHA: r.BaseSHA, HeadSHA: r.HeadSHA, InputsAccessible: true, Findings: findings,
+	}
+	return r
+}
+
+// reviewNotesSection returns the rendered text below the review heading and
+// above the section that follows it.
+func reviewNotesSection(t *testing.T, body string) string {
+	t.Helper()
+	at := strings.Index(body, "## Review notes")
+	if at < 0 {
+		t.Fatalf("missing the review notes section in:\n%s", body)
+	}
+	rest := body[at+len("## Review notes"):]
+	if end := strings.Index(rest, "## Selected code"); end >= 0 {
+		rest = rest[:end]
+	}
+	return strings.TrimSpace(rest)
+}
+
+func TestFactoryPRBodyRecordsTheReviewsNits(t *testing.T) {
+	body, err := composeFactoryPRBody(prBodyReviewRound(
+		ReviewFinding{Severity: "nit", Path: "internal/app/x.go", Line: 42, Title: "name it plainly", Body: "call it done"},
+		ReviewFinding{Severity: "nit", Path: "docs/note.md", Title: "tidy the note"},
+	), nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := "- `name it plainly` — `internal/app/x.go:42` — `call it done`"
+	second := "- `tidy the note` — `docs/note.md`"
+	// The section belongs to the narration it follows and precedes the
+	// selected code, and it carries one line per nit in the review's order.
+	assertSubstringOrder(t, body, "## Limitations", "## Review notes", first, second, "## Selected code")
+	if got, want := reviewNotesSection(t, body), first+"\n"+second; got != want {
+		t.Fatalf("review notes mismatch:\ngot  %q\nwant %q", got, want)
+	}
+}
+
+// A review that carried no findings leaves no section, and neither does one
+// that never completed: only a complete review with findings has notes.
+func TestFactoryPRBodyOmitsReviewNotesWithoutFindings(t *testing.T) {
+	cases := []struct {
+		name   string
+		review *FactoryReport
+	}{
+		{name: "a complete review with no findings", review: &FactoryReport{Outcome: "complete", InputsAccessible: true}},
+		{name: "no review at all", review: nil},
+		{
+			name:   "a review that did not complete",
+			review: &FactoryReport{Outcome: "needs_input", Findings: []ReviewFinding{{Severity: "nit", Title: "a nit"}}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := prBodyRound(fullNarration())
+			r.Review = tc.review
+			body, err := composeFactoryPRBody(r, nil, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(body, "## Review notes") {
+				t.Fatalf("a section rendered without findings:\n%s", body)
+			}
+		})
+	}
+}
+
+// Review text is model output: it renders as protected inline code on one
+// line, so it can neither open a heading of its own nor ping a person.
+func TestFactoryPRBodyNeutralisesReviewText(t *testing.T) {
+	body, err := composeFactoryPRBody(prBodyReviewRound(ReviewFinding{
+		Severity: "nit",
+		Path:     "internal/app/x.go",
+		Line:     7,
+		Title:    "see @octocat",
+		Body:     "first line\n\n## Not a heading\nping @octocat and `close` it",
+	}), nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "- `see @octocat` — `internal/app/x.go:7` — ``first line ## Not a heading ping @octocat and `close` it``"
+	if got := reviewNotesSection(t, body); got != want {
+		t.Fatalf("review notes mismatch:\ngot  %q\nwant %q", got, want)
+	}
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "@") || strings.HasPrefix(line, "## Not a heading") {
+			t.Fatalf("review text escaped its span on its own line:\n%s", body)
+		}
+	}
+	if strings.Contains(body, "\n## Not a heading") {
+		t.Fatalf("a finding opened a heading:\n%s", body)
+	}
+}
+
 // The badge compares the provider's revision with the confirmed PR head by
 // case-insensitive equality: no prefix matching, no ancestry, no distance.
 func TestFactoryPreviewBodyBadgesAgainstTheHead(t *testing.T) {

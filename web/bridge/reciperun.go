@@ -106,6 +106,16 @@ func (f *Fleet) RunRecipe(ctx context.Context, name string, req RecipeRunRequest
 	if err := f.budgetGate(""); err != nil {
 		return "", err
 	}
+	// Admission before the budget is spent, before a slot is taken and before
+	// the spawn: a drain refuses the run with nothing recorded and nothing
+	// consumed, and the caller retries it when admission reopens (a scheduled
+	// fire is retained by the scheduler's own window, a manual run by its
+	// caller).
+	admission, err := f.admitIntake(intakeKey{Surface: intakeSurfaceRecipe, ID: rec.Name})
+	if err != nil {
+		return "", err
+	}
+	defer admission.released()
 	origin := req.Origin
 	if origin == "" {
 		origin = OriginUI

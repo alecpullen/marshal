@@ -1,0 +1,592 @@
+package bridge
+
+// This file pins plan 3 task 2: independent intake is held at its durable
+// boundary while a drain is in flight.
+//
+// The intake surfaces it covers are the ones the design's "Work that gets to
+// finish" table names: a scheduled and a manual run, an inbound MCP/HTTP
+// submission, the issue poller's cursor and occurrence, and a retained agent
+// the start-up recovery would restore. For each of them the gate is checked
+// before the first side effect — before a cursor moves, before a slot is
+// taken, before a dispatch is claimed — so a refused operation leaves nothing
+// behind, and an accepted one is accounted for before it starts.
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// drainIntakeFixture is the drain-owner fixture — fakes that answer the owner
+// gate, a coordinator over a test journal, and a hook that parks a project
+// child's creation — with the counters an intake assertion reads.
+type drainIntakeFixture struct {
+	*drainOwnerFixture
+}
+
+func newDrainIntakeFixture(t *testing.T) *drainIntakeFixture {
+	t.Helper()
+	x := &drainIntakeFixture{drainOwnerFixture: newDrainOwnerFixture(t)}
+	t.Cleanup(func() {
+		// A released submission finishes its prompt after the test body ends;
+		// wait for the schedule bookkeeping it writes.
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			x.f.sched.mu.Lock()
+			n := len(x.f.sched.inflight)
+			x.f.sched.mu.Unlock()
+			if n == 0 {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	return x
+}
+
+// projectChildren is how many project children the fleet has created: the
+// spawn counter for everything that runs on a shared child.
+func (x *drainIntakeFixture) projectChildren() int {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return len(x.byRoot)
+}
+
+// ownChildren is how many children an agent kept for itself: the spawn counter
+// for a git or workspace agent.
+func (x *drainIntakeFixture) ownChildren() int {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return len(x.byID)
+}
+
+// start closes admission with a drain request and returns its operation id.
+func (x *drainIntakeFixture) start(t *testing.T) string {
+	t.Helper()
+	st, err := x.c.Start(drainOwnerInstance, "target-1", 0)
+	if err != nil {
+		t.Fatalf("start the drain: %v", err)
+	}
+	if st.OperationID == "" || st.Phase == "" {
+		t.Fatalf("drain request = %+v, want a committed operation", st)
+	}
+	return st.OperationID
+}
+
+// withdraw withdraws the drain and thaws its owners, which is what settles it
+// and reopens admission.
+func (x *drainIntakeFixture) withdraw(t *testing.T, opID string) {
+	t.Helper()
+	if _, err := x.c.Withdraw(drainOwnerInstance, opID); err != nil {
+		t.Fatalf("withdraw the drain: %v", err)
+	}
+	x.f.ThawDrainGates(ctlContext(t))
+	if x.f.intakeGateClosed() {
+		t.Fatalf("the gate is still closed after the withdrawal settled: %+v", x.c.Status())
+	}
+}
+
+// refusal reports the typed daemon_draining answer in err, failing when err is
+// anything else. It returns the refusal so a caller can check what it names.
+func refusalOf(t *testing.T, err error) *intakeRefusal {
+	t.Helper()
+	var refusal *intakeRefusal
+	if !errors.As(err, &refusal) {
+		t.Fatalf("got %v, want a typed daemon_draining refusal", err)
+	}
+	if refusal.Code != "daemon_draining" {
+		t.Fatalf("refusal code = %q, want daemon_draining", refusal.Code)
+	}
+	if !errors.Is(err, ErrIntakeDraining) {
+		t.Fatalf("%v is not ErrIntakeDraining", err)
+	}
+	return refusal
+}
+
+// heldRecords is every entry the gate is holding, as the durable journal has
+// it.
+func heldRecords(t *testing.T, f *Fleet) []heldIntake {
+	t.Helper()
+	recs, err := f.intakeHolds().snapshot()
+	if err != nil {
+		t.Fatalf("read the held intake journal: %v", err)
+	}
+	return recs
+}
+
+// TestDrainIntake holds every independent intake surface at its durable
+// boundary: the gate refuses fresh starts before their first side effect, keeps
+// the work waiting for a human waiting for a human, keeps the work the gate did
+// accept accounted for, and releases what it deferred exactly once through the
+// dispatcher that was refused.
+func TestDrainIntake(t *testing.T) {
+	t.Run("a scheduled run keeps its due occurrence", func(t *testing.T) {
+		x := newDrainIntakeFixture(t)
+		f := x.f
+		scheduleRecipe(t, f)
+		putSchedule(t, f, Schedule{ID: "s1", Project: t.TempDir(), Cron: "*/5 * * * *", Enabled: true})
+		f.sched.lastTick = utc("2026-03-02 12:03")
+
+		opID := x.start(t)
+		f.schedulerTick(utc("2026-03-02 12:05"))
+
+		// Nothing started, nothing consumed, and the fire is still due: the
+		// window did not move past the occurrence the gate refused.
+		if n := len(scheduleAgents(f)); n != 0 {
+			t.Fatalf("%d scheduled runs started while the gate was closed", n)
+		}
+		if n := x.projectChildren(); n != 0 {
+			t.Fatalf("%d project children were spawned for a refused run", n)
+		}
+		if s, _ := f.ws.Schedule("s1"); !s.LastRun.IsZero() || s.LastRunAgent != "" {
+			t.Fatalf("the refused run advanced the schedule's cursor: %+v", s)
+		}
+		f.sched.mu.Lock()
+		last := f.sched.lastTick
+		f.sched.mu.Unlock()
+		if !last.Equal(utc("2026-03-02 12:03")) {
+			t.Fatalf("lastTick advanced to %s while the gate was closed", last)
+		}
+
+		// The withdrawal releases the occurrence once, through the dispatcher
+		// that was refused.
+		x.withdraw(t, opID)
+		f.schedulerTick(utc("2026-03-02 12:05"))
+		if n := len(scheduleAgents(f)); n != 1 {
+			t.Fatalf("%d runs after the drain settled, want 1", n)
+		}
+		waitFor(t, 5*time.Second, "the released run to finish", func() bool {
+			s, _ := f.ws.Schedule("s1")
+			return s.LastResult == "ok"
+		})
+		// The released occurrence prompted its agent once: one run, one turn.
+		if got := fakeCalls(x.fake(scheduleAgents(f)[0].ID), "session/prompt"); got != 1 {
+			t.Fatalf("%d prompts on the released run's agent, want 1", got)
+		}
+		// The next window is not due again until 12:10, so the occurrence was
+		// released once rather than repeated.
+		f.schedulerTick(utc("2026-03-02 12:06"))
+		if n := len(scheduleAgents(f)); n != 1 {
+			t.Fatalf("%d runs, want the released occurrence once", n)
+		}
+	})
+
+	t.Run("a manual run is refused with zero side effects", func(t *testing.T) {
+		x := newDrainIntakeFixture(t)
+		f := x.f
+		scheduleRecipe(t, f)
+		putSchedule(t, f, Schedule{ID: "s1", Project: t.TempDir(), Cron: "*/5 * * * *", Enabled: true})
+
+		opID := x.start(t)
+		id, err := f.runSchedule(context.Background(), "s1", f.now())
+		if id != "" {
+			t.Fatalf("a refused manual run named agent %q", id)
+		}
+		refusal := refusalOf(t, err)
+		if refusal.DrainID != opID || refusal.InstanceID != drainOwnerInstance {
+			t.Fatalf("refusal = %+v, want drain %q on instance %q", refusal, opID, drainOwnerInstance)
+		}
+		if refusal.Surface != intakeSurfaceSchedule {
+			t.Fatalf("refusal surface = %q, want the schedule", refusal.Surface)
+		}
+		if n := len(scheduleAgents(f)); n != 0 {
+			t.Fatalf("%d runs started for a refused manual run", n)
+		}
+		if s, _ := f.ws.Schedule("s1"); !s.LastRun.IsZero() || s.LastResult != "" {
+			t.Fatalf("the refusal wrote a result on the schedule: %+v", s)
+		}
+		f.sched.mu.Lock()
+		inflight := len(f.sched.inflight)
+		f.sched.mu.Unlock()
+		if inflight != 0 {
+			t.Fatalf("the refusal claimed a dispatch slot (%d in flight)", inflight)
+		}
+	})
+
+	t.Run("an autonomous submission is held durably and released once", func(t *testing.T) {
+		x := newDrainIntakeFixture(t)
+		f := x.f
+		registerGitRepo(t, f, "r1")
+		if err := f.ws.PutClient(MCPClient{ID: "c1", OwnerID: DefaultOwnerID, Autonomous: true}); err != nil {
+			t.Fatal(err)
+		}
+		req := SpawnRequest{Origin: OriginMCP, ClientID: "c1", RepoID: "r1",
+			Title: "held work", Prompt: "do it", RequestID: "req-held-1"}
+
+		opID := x.start(t)
+		res, err := f.Submit(context.Background(), req)
+		if err != nil {
+			t.Fatalf("Submit while draining: %v", err)
+		}
+		if res.Status != intakeHeldStatus || res.PendingID == "" {
+			t.Fatalf("submit while draining = %+v, want a held entry with its id", res)
+		}
+		if res.DrainID != opID {
+			t.Fatalf("held receipt names drain %q, want %q", res.DrainID, opID)
+		}
+		// Zero side effects: no agent, no child, no capacity, and the entry is
+		// not a submission awaiting a human either.
+		if n := x.ownChildren() + x.projectChildren(); n != 0 {
+			t.Fatalf("%d children were spawned for a held submission", n)
+		}
+		if n := len(f.Snapshot()); n != 0 {
+			t.Fatalf("%d agents were created for a held submission", n)
+		}
+		if _, ok := f.ws.PendingByID(res.PendingID); ok {
+			t.Fatal("a held entry was queued as a submission awaiting approval")
+		}
+		if running, _ := f.slots.stats(); running != 0 {
+			t.Fatalf("a held submission consumed %d slot(s)", running)
+		}
+		// The record is durable before the receipt: it is on disk, under the
+		// instance's private state, and it survives this process's memory.
+		path := filepath.Join(f.stateDir, intakeHoldName)
+		data, rerr := os.ReadFile(path)
+		if rerr != nil {
+			t.Fatalf("the held entry is not durable: %v", rerr)
+		}
+		if !strings.Contains(string(data), "req-held-1") {
+			t.Fatalf("the held journal does not carry the request id: %s", data)
+		}
+		if held := heldRecords(t, f); len(held) != 1 || held[0].ID != res.PendingID {
+			t.Fatalf("held journal = %+v, want one entry with id %q", held, res.PendingID)
+		}
+
+		// A repeated submit under the same request id resolves to the entry
+		// that is already recorded rather than holding a second copy.
+		again, err := f.Submit(context.Background(), req)
+		if err != nil {
+			t.Fatalf("repeated Submit while draining: %v", err)
+		}
+		if again.PendingID != res.PendingID {
+			t.Fatalf("repeated submit = %q, want the held id %q", again.PendingID, res.PendingID)
+		}
+		if held := heldRecords(t, f); len(held) != 1 {
+			t.Fatalf("the repeated submit held %d entries, want 1", len(held))
+		}
+
+		// The withdrawal releases it through the dispatcher that refused it:
+		// one agent, one prompt, and nothing left held.
+		x.withdraw(t, opID)
+		if held := heldRecords(t, f); len(held) != 0 {
+			t.Fatalf("the settled drain left %d entries held", len(held))
+		}
+		if n := x.ownChildren(); n != 1 {
+			t.Fatalf("%d children after the release, want 1", n)
+		}
+		agents := f.ws.Agents()
+		if len(agents) != 1 || agents[0].Name != "held work" {
+			t.Fatalf("agents = %+v, want the released submission", agents)
+		}
+		// The released submission carries the request it was held with: the
+		// replay resumed that work rather than starting something else.
+		if agents[0].Prompt != "do it" {
+			t.Fatalf("the released agent's prompt = %q, want the held request's", agents[0].Prompt)
+		}
+		// Releasing again is a no-op: each accepted action appears once.
+		if n := f.releaseHeldIntake(context.Background()); n != 0 {
+			t.Fatalf("a second release resumed %d entries, want none", n)
+		}
+		if n := x.ownChildren(); n != 1 {
+			t.Fatalf("%d children after a second release, want 1", n)
+		}
+	})
+
+	t.Run("a held entry that cannot be saved is not acknowledged", func(t *testing.T) {
+		x := newDrainIntakeFixture(t)
+		f := x.f
+		registerGitRepo(t, f, "r1")
+		if err := f.ws.PutClient(MCPClient{ID: "c1", OwnerID: DefaultOwnerID, Autonomous: true}); err != nil {
+			t.Fatal(err)
+		}
+		req := SpawnRequest{Origin: OriginMCP, ClientID: "c1", RepoID: "r1",
+			Title: "storage", Prompt: "do it", RequestID: "req-storage-1"}
+
+		x.start(t)
+		store := f.intakeHolds()
+		store.mu.Lock()
+		store.write = func(string, []byte, os.FileMode) error { return errors.New("disk is on fire") }
+		store.mu.Unlock()
+
+		res, err := f.Submit(context.Background(), req)
+		if err == nil {
+			t.Fatalf("Submit answered %+v although the held entry could not be saved", res)
+		}
+		if res.PendingID != "" {
+			t.Fatalf("a receipt was handed out for an entry that was not saved: %+v", res)
+		}
+		if n := x.ownChildren(); n != 0 {
+			t.Fatalf("%d children were spawned after a failed hold", n)
+		}
+
+		// The same request id retried, once the journal can write, is one
+		// entry: the failure left nothing to duplicate.
+		store.mu.Lock()
+		store.write = nil
+		store.loaded, store.loadErr = false, nil
+		store.mu.Unlock()
+		res, err = f.Submit(context.Background(), req)
+		if err != nil {
+			t.Fatalf("retried Submit: %v", err)
+		}
+		if res.Status != intakeHeldStatus {
+			t.Fatalf("retried submit = %+v, want a held entry", res)
+		}
+		if held := heldRecords(t, f); len(held) != 1 {
+			t.Fatalf("the retry left %d held entries, want 1", len(held))
+		}
+	})
+
+	t.Run("a submission awaiting approval stays pending and gated", func(t *testing.T) {
+		x := newDrainIntakeFixture(t)
+		f := x.f
+		registerGitRepo(t, f, "r1")
+		// A client that is not autonomous: intake stores the work for a
+		// human, and starting it is the human's decision.
+		if err := f.ws.PutClient(MCPClient{ID: "c1", OwnerID: DefaultOwnerID}); err != nil {
+			t.Fatal(err)
+		}
+
+		opID := x.start(t)
+		res, err := f.Submit(context.Background(), SpawnRequest{
+			Origin: OriginMCP, ClientID: "c1", RepoID: "r1", Title: "ask first", Prompt: "do it",
+		})
+		if err != nil {
+			t.Fatalf("Submit while draining: %v", err)
+		}
+		if res.Status != "pending" || res.PendingID == "" {
+			t.Fatalf("submit while draining = %+v, want the submission awaiting approval", res)
+		}
+		if n := len(heldRecords(t, f)); n != 0 {
+			t.Fatalf("%d held entries for work awaiting a human, want 0", n)
+		}
+		// Approval is a fresh start, so the drain refuses it and the record
+		// stays for the human to approve once admission is open again.
+		if id, err := f.Approve(context.Background(), res.PendingID); id != "" || err == nil {
+			t.Fatalf("Approve answered %q, %v while draining", id, err)
+		} else if refusalOf(t, err).DrainID != opID {
+			t.Fatalf("Approve refusal = %v, want drain %q", err, opID)
+		}
+		if _, ok := f.ws.PendingByID(res.PendingID); !ok {
+			t.Fatal("the refusal discarded the submission awaiting approval")
+		}
+		if n := x.ownChildren(); n != 0 {
+			t.Fatalf("%d children were spawned by a refused approval", n)
+		}
+
+		// Human approval is still required after the drain settles: the record
+		// is not started by the release.
+		x.withdraw(t, opID)
+		if n := len(f.Snapshot()); n != 0 {
+			t.Fatalf("%d agents were started without an approval", n)
+		}
+		id, err := f.Approve(context.Background(), res.PendingID)
+		if err != nil {
+			t.Fatalf("Approve after the drain settled: %v", err)
+		}
+		if id == "" {
+			t.Fatal("Approve started nothing after the drain settled")
+		}
+		if n := x.ownChildren(); n != 1 {
+			t.Fatalf("%d children after the approval, want 1", n)
+		}
+	})
+
+	t.Run("the poller keeps its cursor and occurrence", func(t *testing.T) {
+		x := newDrainIntakeFixture(t)
+		f := x.f
+		var calls int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&calls, 1)
+			if strings.HasSuffix(r.URL.Path, "/issues/42") {
+				_, _ = w.Write([]byte(`{"number":42,"title":"fix it","body":"please","html_url":"https://github.com/you/r/issues/42","labels":[{"name":"marshal"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`[{"number":42,"title":"fix it","body":"please","html_url":"https://github.com/you/r/issues/42","labels":[{"name":"marshal"}]}]`))
+		}))
+		defer srv.Close()
+		registerWatchingRepo(t, f, "r1", "marshal")
+		repo, _ := f.ws.Repo("r1")
+		repo.APIBase = srv.URL
+		if err := f.ws.PutRepo(repo); err != nil {
+			t.Fatal(err)
+		}
+
+		opID := x.start(t)
+		f.pollOnce(context.Background())
+		if got := atomic.LoadInt32(&calls); got != 0 {
+			t.Fatalf("the forge was asked %d times while the gate was closed", got)
+		}
+		if n := len(f.ws.Pending()); n != 0 {
+			t.Fatalf("%d submissions were stored by a refused poll", n)
+		}
+		if r, _ := f.ws.Repo("r1"); !r.LastPolled.IsZero() {
+			t.Fatalf("a refused poll advanced the cursor to %s", r.LastPolled)
+		}
+		if got := f.ws.SubmittedIssues("r1"); len(got) != 0 {
+			t.Fatalf("a refused poll recorded issue submission %v", got)
+		}
+
+		// The cursor was the occurrence: once the gate opens the next poll
+		// submits the issue, exactly once.
+		x.withdraw(t, opID)
+		f.pollOnce(context.Background())
+		if n := len(f.ws.Pending()); n != 1 {
+			t.Fatalf("%d submissions after the drain settled, want 1", n)
+		}
+		if got := f.ws.SubmittedIssues("r1"); len(got) != 1 || got[0] != 42 {
+			t.Fatalf("submitted issues = %v, want [42]", got)
+		}
+		if r, _ := f.ws.Repo("r1"); r.LastPolled.IsZero() {
+			t.Fatal("the released poll left the cursor where it was")
+		}
+		f.pollOnce(context.Background())
+		if n := len(f.ws.Pending()); n != 1 {
+			t.Fatalf("%d submissions after a second poll, want 1 — the issue was resubmitted", n)
+		}
+	})
+
+	t.Run("a queued agent is restored after the drain settles", func(t *testing.T) {
+		x := newDrainIntakeFixture(t)
+		f := x.f
+		rec := retainedRecord("a1")
+		rec.Project, rec.Workspace, rec.SourceKind = t.TempDir(), nil, "local"
+		if err := f.ws.PutAgent(rec); err != nil {
+			t.Fatal(err)
+		}
+
+		opID := x.start(t)
+		// The start-up recovery reconciles its retained records and gives this
+		// one its place, exactly as a daemon that comes up during a drain does.
+		f.StartRecovery(ctlContext(t))
+		f.RecoverQueued()
+		if n := x.projectChildren(); n != 0 {
+			t.Fatalf("%d agents were restored while the gate was closed", n)
+		}
+		if state := f.Recovery("a1"); state != RecoveryWaiting {
+			t.Fatalf("recovery state = %q, want the record still waiting", state)
+		}
+		if running, _ := f.slots.stats(); running != 0 {
+			t.Fatalf("a deferred restore consumed %d slot(s)", running)
+		}
+		if q := f.RecoveryQueue(); len(q) != 1 || q[0] != "a1" {
+			t.Fatalf("recovery queue = %v, want the record still queued", q)
+		}
+
+		// The release wakes the queue, so the retained record is restored
+		// once, without waiting for the next daemon start.
+		x.withdraw(t, opID)
+		waitFor(t, 5*time.Second, "the retained agent to be restored", func() bool {
+			return f.Recovery("a1") == RecoveryReady
+		})
+		if n := x.projectChildren(); n != 1 {
+			t.Fatalf("%d restores after the drain settled, want 1", n)
+		}
+	})
+
+	t.Run("activation holds fresh starts and the next daemon releases held work once", func(t *testing.T) {
+		x := newDrainIntakeFixture(t)
+		f := x.f
+		registerGitRepo(t, f, "r1")
+		if err := f.ws.PutClient(MCPClient{ID: "c1", OwnerID: DefaultOwnerID, Autonomous: true}); err != nil {
+			t.Fatal(err)
+		}
+		req := SpawnRequest{Origin: OriginMCP, ClientID: "c1", RepoID: "r1",
+			Title: "after the restart", Prompt: "do it", RequestID: "req-held-2"}
+
+		opID := x.start(t)
+		if _, err := f.Submit(context.Background(), req); err != nil {
+			t.Fatalf("Submit while draining: %v", err)
+		}
+		// Activation commits with nothing outstanding, and admission stays
+		// shut through teardown: the held work is not replayed behind the
+		// barrier.
+		if _, err := x.c.TryActivate(drainOwnerInstance, opID, "target-1"); err != nil {
+			t.Fatalf("activate: %v", err)
+		}
+		if n := f.releaseHeldIntake(context.Background()); n != 0 {
+			t.Fatalf("%d entries were resumed after activation committed", n)
+		}
+		if n := len(heldRecords(t, f)); n != 1 {
+			t.Fatalf("%d held entries after activation, want the work to survive it", n)
+		}
+		if n := x.ownChildren(); n != 0 {
+			t.Fatalf("%d agents started behind the activation barrier", n)
+		}
+
+		// The next generation comes up with no drain in flight and releases
+		// the entry through its original dispatcher.
+		f.SetDrainCoordinator(nil)
+		if n := f.releaseHeldIntake(context.Background()); n != 1 {
+			t.Fatalf("the next daemon resumed %d entries, want 1", n)
+		}
+		if n := x.ownChildren(); n != 1 {
+			t.Fatalf("%d agents after the restart, want 1", n)
+		}
+		if n := len(heldRecords(t, f)); n != 0 {
+			t.Fatalf("%d entries left held after the release", n)
+		}
+	})
+
+	t.Run("a dispatch racing the drain is accounted for", func(t *testing.T) {
+		x := newDrainIntakeFixture(t)
+		f := x.f
+		root := t.TempDir()
+
+		// Park the spawn between its admission and its registration, which is
+		// the window the drain must not lose work in.
+		at, release := x.holdCreation(root)
+		spawned := make(chan error, 1)
+		go func() {
+			_, err := f.Spawn(context.Background(), root, SpawnOptions{Name: "raced"})
+			spawned <- err
+		}()
+		<-at
+		opID := x.start(t)
+
+		// The in-flight spawn holds activation: it is not invisible work.
+		if _, err := x.c.TryActivate(drainOwnerInstance, opID, "target-1"); !errors.Is(err, ErrDrainNotReady) {
+			t.Fatalf("activation during a spawning owner = %v, want ErrDrainNotReady", err)
+		}
+		release()
+		if err := <-spawned; err != nil {
+			t.Fatalf("the raced spawn failed: %v", err)
+		}
+		if n := x.projectChildren(); n != 1 {
+			t.Fatalf("%d children, want the one admitted spawn", n)
+		}
+
+		// Every admitted operation is accounted for at its owner once it has
+		// arrived: no reservation is left behind by the race.
+		f.InstallDrainGates(ctlContext(t))
+		x.c.mu.Lock()
+		outstanding := len(x.c.reservations)
+		x.c.mu.Unlock()
+		if outstanding != 0 {
+			t.Fatalf("%d admission reservations are still outstanding after dispatch", outstanding)
+		}
+	})
+}
+
+// fakeCalls counts how many frames of one method the fake transport saw.
+func fakeCalls(fa *fakeAgent, method string) int {
+	if fa == nil {
+		return 0
+	}
+	fa.mu.Lock()
+	defer fa.mu.Unlock()
+	n := 0
+	for _, frame := range fa.frames {
+		if frame.method == method {
+			n++
+		}
+	}
+	return n
+}

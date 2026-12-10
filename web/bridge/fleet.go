@@ -354,6 +354,13 @@ type Fleet struct {
 	// where a spawn is admitted.
 	drain atomic.Pointer[fleetDrain]
 
+	// intakeMu guards intakeStore, the journal of work the drain gate deferred
+	// (plan 3 task 2). It is a pointer rather than a value so a fleet that never
+	// holds anything never opens the file, and so the store's own lock is never
+	// taken inside another fleet lock.
+	intakeMu    sync.Mutex
+	intakeStore *intakeHoldStore
+
 	mu           sync.Mutex
 	runtimes     map[string]*agentRuntime // keyed by agent id
 	sessionAgent map[string]string        // ACP session id -> agent id
@@ -3441,6 +3448,26 @@ func (d *fleetDrain) begin(owner, name string) *drainReservation {
 	return &res
 }
 
+// intake takes the root reservation that accounts for one independently
+// submitted operation before its first side effect (plan 3 task 2).
+//
+// The reservation names the operation, not a work owner: the owner the work will
+// run on may not exist yet — a submission's agent is created by the spawn the
+// reservation is guarding — and registering a placeholder for it here would
+// outlive the work as a member the fleet never releases. An unregistered
+// reservation is its own blocker in the coordinator's status, so activation
+// waits for the completion that says the work reached its owner.
+func (d *fleetDrain) intake(key intakeKey) *drainReservation {
+	if d == nil {
+		return nil
+	}
+	res, _, err := d.c.ReserveRoot(d.inst, "intake/"+key.String())
+	if err != nil {
+		return nil
+	}
+	return &res
+}
+
 // bind records the generation of the process an owner is now running, after its
 // child has started or respawned.
 //
@@ -3817,6 +3844,13 @@ func (f *Fleet) ThawDrainGates(ctx context.Context) []string {
 			d.unreachable(owner)
 		}
 		asked = append(asked, owner)
+	}
+	// A settled withdrawal reopens admission, and everything it deferred is
+	// released once through the dispatcher that was refused (plan 3 task 2). An
+	// owner that has not thawed yet keeps the gate shut, so the release waits
+	// for it rather than assuming the withdrawal landed.
+	if !d.busy() {
+		f.releaseHeldIntake(context.WithoutCancel(ctx))
 	}
 	return asked
 }

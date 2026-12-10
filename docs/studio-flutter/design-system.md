@@ -413,7 +413,10 @@ test covers each:
 - **Stale** — the last data, plainly marked with its age. Never present old
   data as current, and never infer failure from a lost connection.
 - **Error** — what failed, in plain words, and one action to retry.
-- **Unavailable** — the host is unreachable; say when it was last seen.
+- **Unavailable** — the host is unreachable; say when it was last seen. When
+  the host answered and a thing on it has nothing to show — a parked worker's
+  transcript that cannot be read — `StateMessage.unreadable` names the thing
+  and gives the bridge's reason, and never says the host is down.
 - **Unauthorized** — the operator's proxy refused the request, which no retry
   clears. Name the host, and say to reload the page to sign in again. Never
   drawn as unreachability — that sends the reader to look at the network when

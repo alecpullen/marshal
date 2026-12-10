@@ -9,6 +9,7 @@ import 'package:marshal_app/src/client/host.dart'
 import 'package:marshal_app/src/model/fleet_store.dart'
     show FleetStore, HostView;
 import 'package:marshal_app/src/model/factory_store.dart';
+import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/general_model.dart';
 import 'package:marshal_app/src/model/hosts_model.dart';
 import 'package:marshal_app/src/model/inbox_model.dart' as inbox;
@@ -1855,7 +1856,14 @@ void main() {
 
   group('Floor popup transcript modal', () {
     Future<({ModelFixture fixture, FactoryStore factory, InboxModel inbox})>
-    pumpFloorStudio(WidgetTester tester, {List<String>? clipboard}) async {
+    pumpFloorStudio(
+      WidgetTester tester, {
+      List<String>? clipboard,
+      bool parked = false,
+      ParkedTranscriptStore Function(String host, String agentId)?
+      parkedTranscriptFor,
+      List<String>? sessionReads,
+    }) async {
       tester.view.physicalSize = const Size(1440, 900);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -1887,6 +1895,7 @@ void main() {
             agentId: 'ag-impl',
             sessionId: 'sess-impl',
             role: 'implementer',
+            parked: parked,
           ),
         ],
       );
@@ -1922,7 +1931,11 @@ void main() {
             store: fixture.store,
             inbox: inboxModel,
             factory: factoryStore,
-            threadStore: (thread) => _emptyStore(thread.id),
+            threadStore: (thread) {
+              sessionReads?.add(thread.id);
+              return _emptyStore(thread.id);
+            },
+            parkedTranscriptFor: parkedTranscriptFor,
           ),
         ),
       );
@@ -1995,5 +2008,114 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'a parked worker opens its stored transcript, marked parked, and never follows its session',
+      (tester) async {
+        final sessionReads = <String>[];
+        final asked = <String>[];
+        await pumpFloorStudio(
+          tester,
+          parked: true,
+          sessionReads: sessionReads,
+          parkedTranscriptFor: (host, agentId) {
+            asked.add('$host/$agentId');
+            return ParkedTranscriptStore.preset(
+              status: ParkedTranscriptStatus.ready,
+              snapshot: StackSnapshot(
+                sessionID: 'sess-impl',
+                rev: 1,
+                roots: const [],
+                nodes: const [],
+              ),
+              readAt: DateTime.utc(2026, 11, 17, 11, 56),
+            );
+          },
+        );
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(WorkerRack),
+            matching: find.text('Implementer · parked'),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.byType(Sheet), findsOneWidget);
+        expect(find.text('Parked — not live'), findsOneWidget);
+        expect(find.byType(Transcript), findsOneWidget);
+        expect(asked, ['local/ag-impl']);
+        expect(sessionReads, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'a parked worker whose transcript cannot be read says so, not an error page',
+      (tester) async {
+        final sessionReads = <String>[];
+        await pumpFloorStudio(
+          tester,
+          parked: true,
+          sessionReads: sessionReads,
+          parkedTranscriptFor: (host, agentId) => ParkedTranscriptStore(
+            () async => FactoryWorkerTranscript(
+              agentID: agentId,
+              state: 'unavailable',
+              reason: 'The worker ran in a container.',
+            ),
+          ),
+        );
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(WorkerRack),
+            matching: find.text('Implementer · parked'),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(
+          find.text('The saved transcript is not available'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('The worker ran in a container.'),
+          findsOneWidget,
+        );
+        expect(find.byType(Transcript), findsNothing);
+        expect(sessionReads, isEmpty);
+      },
+    );
+
+    testWidgets('a worker that is running keeps its session read', (
+      tester,
+    ) async {
+      final sessionReads = <String>[];
+      var asked = 0;
+      await pumpFloorStudio(
+        tester,
+        sessionReads: sessionReads,
+        parkedTranscriptFor: (host, agentId) {
+          asked++;
+          return ParkedTranscriptStore.preset(
+            status: ParkedTranscriptStatus.loading,
+          );
+        },
+      );
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(WorkerRack),
+          matching: find.text('Implementer'),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byType(Transcript), findsOneWidget);
+      expect(find.text('Parked — not live'), findsNothing);
+      expect(asked, 0);
+      expect(sessionReads, isNotEmpty);
+    });
   });
 }

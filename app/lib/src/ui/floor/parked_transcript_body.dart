@@ -1,0 +1,163 @@
+import '../../model/age.dart';
+import '../../model/parked_transcript_store.dart';
+import '../../model/thread_view_state.dart';
+import '../kit/kit.dart';
+import '../thread/transcript.dart' show Transcript;
+
+/// The body of the transcript modal for a factory worker with no running
+/// agent: the transcript the bridge stored, under a marker that says the
+/// worker is parked and the words are not live.
+///
+/// The read starts, resumes and attaches nothing, so opening it never runs a
+/// worker behind its work item. A worker the bridge finds running after all is
+/// drawn by [live], the way any live session is.
+class ParkedTranscriptBody extends StatefulWidget {
+  const ParkedTranscriptBody({
+    super.key,
+    required this.store,
+    required this.density,
+    required this.now,
+    required this.live,
+    required this.host,
+    this.what = 'The saved transcript',
+  });
+
+  final ParkedTranscriptStore store;
+  final Density density;
+  final DateTime now;
+
+  /// Draws the worker's session when the bridge says it is running.
+  final Widget Function() live;
+
+  /// The host the worker lives on, named when the Studio is refused.
+  final String host;
+
+  /// What an unavailable message calls the transcript.
+  final String what;
+
+  @override
+  State<ParkedTranscriptBody> createState() => _ParkedTranscriptBodyState();
+}
+
+class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
+  late final ThreadViewState _view = ThreadViewState()
+    ..density = widget.density;
+
+  @override
+  void initState() {
+    super.initState();
+    // A store that already holds an answer is not read again until asked.
+    if (widget.store.status == ParkedTranscriptStatus.loading) {
+      widget.store.load();
+    }
+  }
+
+  @override
+  void dispose() {
+    _view.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.store,
+      builder: (context, _) {
+        final store = widget.store;
+        final padded = const EdgeInsets.all(Space.s16);
+        return switch (store.status) {
+          ParkedTranscriptStatus.live => widget.live(),
+          ParkedTranscriptStatus.loading => Padding(
+            padding: padded,
+            child: const StateMessage.loading(lines: 4),
+          ),
+          ParkedTranscriptStatus.error => _message(
+            padded,
+            StateMessage.error(
+              message: store.reason,
+              retry: StateAction('Try again', onTap: store.load),
+            ),
+          ),
+          ParkedTranscriptStatus.unavailable => _message(
+            padded,
+            StateMessage.unreadable(
+              what: widget.what,
+              reason: '${store.reason} The worker is parked, not live.',
+              action: StateAction('Try again', onTap: store.load),
+            ),
+          ),
+          ParkedTranscriptStatus.unauthorized => _message(
+            padded,
+            StateMessage.unauthorized(host: widget.host),
+          ),
+          ParkedTranscriptStatus.empty => _message(
+            padded,
+            StateMessage.empty(
+              message:
+                  'This worker was parked before it said anything, so there '
+                  'is no transcript to show.',
+              action: StateAction('Read again', onTap: store.load),
+            ),
+          ),
+          ParkedTranscriptStatus.ready ||
+          ParkedTranscriptStatus.stale => _held(context, store),
+        };
+      },
+    );
+  }
+
+  Widget _message(EdgeInsets padding, Widget message) => Center(
+    child: SingleChildScrollView(padding: padding, child: message),
+  );
+
+  Widget _held(BuildContext context, ParkedTranscriptStore store) {
+    final e = Ember.of(context);
+    final readAt = store.readAt;
+    final age = readAt == null ? null : relativeAge(readAt, widget.now);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Space.s12,
+            vertical: Space.s8,
+          ),
+          child: Row(
+            children: [
+              const Pill(
+                'Parked — not live',
+                tooltip:
+                    'This worker is not running. This is the transcript '
+                    'it last saved.',
+              ),
+              const SizedBox(width: Space.s8),
+              Expanded(
+                child: Text(
+                  age == null ? 'Saved transcript' : 'Read $age ago',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: e.small.tint(e.muted),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (store.status == ParkedTranscriptStatus.stale)
+          Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.s12,
+              vertical: Space.s4,
+            ),
+            child: StateMessage.stale(
+              age: age ?? 'a while',
+              detail: store.reason,
+            ),
+          ),
+        const Hairline(),
+        Expanded(
+          child: Transcript(store: store.stack!, view: _view, now: widget.now),
+        ),
+      ],
+    );
+  }
+}

@@ -37,6 +37,7 @@ import '../../model/source_state.dart';
 import '../../model/pulls_model.dart';
 import '../../model/revision_model.dart';
 import '../../model/run_model.dart';
+import '../../model/parked_transcript_store.dart';
 import '../../model/share_model.dart';
 import '../../model/stack_store.dart';
 import '../../model/thread_ref.dart' as model;
@@ -56,6 +57,7 @@ import '../../model/work_item_model.dart'
         workerStateOf;
 import '../floor/floor_inspector.dart';
 import '../floor/floor_screen.dart';
+import '../floor/parked_transcript_body.dart';
 import '../floor/transcript_modal.dart';
 import '../inbox/answerable_ask.dart';
 import '../inbox/inbox.dart' show Inbox;
@@ -803,6 +805,7 @@ class Studio extends StatefulWidget {
     this.readAudit,
     this.readUsage,
     this.threadStore,
+    this.parkedTranscriptFor,
     this.composerFor,
     this.newWorkFor,
     this.marshalFor,
@@ -870,6 +873,13 @@ class Studio extends StatefulWidget {
   /// thread place as planned: a test or an embedded host that supplies none
   /// gets the promise, never a socket.
   final StackStore Function(model.ThreadRef thread)? threadStore;
+
+  /// Builds the read of a factory worker's stored transcript, for a worker
+  /// with no running agent. The bridge answers it without starting anything,
+  /// so a parked worker's transcript opens where its session read is refused.
+  /// Null leaves such a worker with the unavailable state.
+  final ParkedTranscriptStore Function(String host, String agentId)?
+  parkedTranscriptFor;
 
   /// Builds a thread place's composer. Null leaves the thread without one.
   final ComposerModel Function(model.ThreadRef thread, ThreadViewState view)?
@@ -2855,6 +2865,25 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       host: host,
       hostIsProfile: _hostIsProfile(host),
     );
+    final liveBody = _TranscriptModalBody(
+      thread: resolved,
+      now: widget.store.now,
+      density: widget.density,
+      threadStore: widget.threadStore,
+      composerFor: widget.composerFor,
+    );
+    // A factory worker with no running agent has no session the bridge will
+    // read, so its stored transcript is read another way (and starts nothing).
+    // A worker the bridge finds running after all falls back to [liveBody].
+    final parkedFor = widget.parkedTranscriptFor;
+    final worker = _factoryWorkerOn(host, id);
+    // A worker the item's record cannot place — no effect read yet — keeps the
+    // session read, as one that is working does.
+    final stored =
+        worker != null &&
+        (worker.state == WorkerState.parked ||
+            worker.state == WorkerState.finished ||
+            worker.state == WorkerState.failed);
     await Sheet.show<void>(
       context,
       buildTranscriptModalSheet(
@@ -2868,15 +2897,42 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           navigation.go(Place(PlaceKind.thread, host: host, id: id));
         },
         onClose: () => Navigator.of(context).maybePop(),
-        transcript: _TranscriptModalBody(
-          thread: resolved,
-          now: widget.store.now,
-          density: widget.density,
-          threadStore: widget.threadStore,
-          composerFor: widget.composerFor,
-        ),
+        transcript: !stored
+            ? liveBody
+            : parkedFor == null
+            ? Center(
+                child: StateMessage.unreadable(
+                  what: 'The saved transcript',
+                  reason: 'This Studio cannot read a parked worker.',
+                ),
+              )
+            : _ParkedModalTranscript(
+                build: () => parkedFor(host, worker.agentID),
+                density: widget.density,
+                now: widget.store.now,
+                host: host,
+                live: () => liveBody,
+              ),
       ),
     );
+  }
+
+  /// The factory worker whose agent or session is [id] on [host], and the
+  /// state its item's record supports; null for anything that is not one.
+  ({String agentID, WorkerState state})? _factoryWorkerOn(
+    String host,
+    String id,
+  ) {
+    final factory = widget.factory;
+    if (factory == null) return null;
+    for (final item in factory.items(host: host)) {
+      for (final worker in item.workers) {
+        if (worker.agentID == id || worker.sessionID == id) {
+          return (agentID: worker.agentID, state: workerStateOf(item, worker));
+        }
+      }
+    }
+    return null;
   }
 
   /// Whether [host] is a fleet.toml profile this client can name with
@@ -4747,6 +4803,46 @@ Status _modalStatus(model.ThreadStatus status) => switch (status) {
   model.ThreadStatus.failed => Status.failed,
   model.ThreadStatus.idle => Status.idle,
 };
+
+/// Owns the read of a parked worker's stored transcript for the life of the
+/// modal.
+class _ParkedModalTranscript extends StatefulWidget {
+  const _ParkedModalTranscript({
+    required this.build,
+    required this.density,
+    required this.now,
+    required this.host,
+    required this.live,
+  });
+
+  final ParkedTranscriptStore Function() build;
+  final Density density;
+  final DateTime now;
+  final String host;
+  final Widget Function() live;
+
+  @override
+  State<_ParkedModalTranscript> createState() => _ParkedModalTranscriptState();
+}
+
+class _ParkedModalTranscriptState extends State<_ParkedModalTranscript> {
+  late final ParkedTranscriptStore _store = widget.build();
+
+  @override
+  void dispose() {
+    _store.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ParkedTranscriptBody(
+    store: _store,
+    density: widget.density,
+    now: widget.now,
+    host: widget.host,
+    live: widget.live,
+  );
+}
 
 class _TranscriptModalBody extends StatefulWidget {
   const _TranscriptModalBody({

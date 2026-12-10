@@ -21,6 +21,7 @@ const _fixtures = [
   'environments',
   'factory',
   'factoryprogress',
+  'factorytranscript',
   'finish',
   'inbox',
   'intake',
@@ -399,6 +400,9 @@ final _codecs = <String, _Codec>{
   // factoryprogress.json
   'FactoryWorkerProgress': (json) =>
       FactoryWorkerProgress.fromJson(_object(json)).toJson(),
+  // factorytranscript.json
+  'FactoryWorkerTranscript': (json) =>
+      FactoryWorkerTranscript.fromJson(_object(json)).toJson(),
   // statuslinks.json
   'StatusLink': (json) => StatusLink.fromJson(_object(json)).toJson(),
   'StatusLinkCreate': (json) =>

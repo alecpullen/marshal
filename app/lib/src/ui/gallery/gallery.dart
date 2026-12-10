@@ -991,6 +991,11 @@ class _GalleryState extends State<Gallery> {
       lastSeen: '4m',
       action: StateAction('Try again', onTap: () {}),
     ),
+    StateMessage.unreadable(
+      what: 'The saved transcript',
+      reason: 'The worker ran in a container, so its history stays inside it.',
+      action: StateAction('Try again', onTap: () {}),
+    ),
     const StateMessage.unauthorized(host: 'studio-box'),
     const Box.flush(
       child: StateMessage.planned(

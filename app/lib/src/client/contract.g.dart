@@ -7982,6 +7982,7 @@ class ReviewFinding {
     required this.title,
     this.body,
     this.stepNode,
+    this.reportedSeverity,
   });
 
   final String severity;
@@ -7990,6 +7991,12 @@ class ReviewFinding {
   final String title;
   final String? body;
   final String? stepNode;
+  /// ReportedSeverity is the severity the reviewer stated when the bridge
+  /// recorded a different one — the cap on a finding that would otherwise
+  /// block the round. It is set only then, and appended last, so a finding
+  /// journalled before it existed replays unchanged and a reader that meets
+  /// none knows the severity is the reviewer's own.
+  final String? reportedSeverity;
 
   factory ReviewFinding.fromJson(Map<String, dynamic> json) {
     return ReviewFinding(
@@ -7999,6 +8006,7 @@ class ReviewFinding {
       title: json['title'] as String,
       body: json['body'] as String?,
       stepNode: json['stepNode'] as String?,
+      reportedSeverity: json['reportedSeverity'] as String?,
     );
   }
 
@@ -8017,6 +8025,9 @@ class ReviewFinding {
     }
     if (stepNode != null) {
       json['stepNode'] = stepNode;
+    }
+    if (reportedSeverity != null) {
+      json['reportedSeverity'] = reportedSeverity;
     }
     return json;
   }
@@ -8953,6 +8964,7 @@ class FactoryOutcome {
     this.report,
     required this.confirmed,
     this.delegated,
+    this.changedPaths,
   });
 
   final String effectID;
@@ -8970,6 +8982,14 @@ class FactoryOutcome {
   /// it wrote before they settled is early and is never applied. It is omitted
   /// when nil, so a completed outcome keeps the bytes it always wrote.
   final FactoryDelegatedTurn? delegated;
+  /// ChangedPaths is the paths a repair changed, repository-relative, between
+  /// the head the item's previous complete review under this approval saw and
+  /// the head this review read. A completed review carries it so the
+  /// controller can tell a finding the repair answered from one it did not.
+  /// It is omitted when there is no previous review and when the diff could
+  /// not be computed — a head a restack removed, or a git error — because a
+  /// missing list means "no cap": the reviewer's severities stand as given.
+  final List<String>? changedPaths;
 
   factory FactoryOutcome.fromJson(Map<String, dynamic> json) {
     return FactoryOutcome(
@@ -8996,6 +9016,10 @@ class FactoryOutcome {
         json['delegated'],
         FactoryDelegatedTurn.fromJson,
       ),
+      changedPaths: _listOrNull(
+        json['changedPaths'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -9013,6 +9037,9 @@ class FactoryOutcome {
     json['confirmed'] = confirmed;
     if (delegated != null) {
       json['delegated'] = delegated!.toJson();
+    }
+    if (changedPaths != null) {
+      json['changedPaths'] = changedPaths!;
     }
     return json;
   }

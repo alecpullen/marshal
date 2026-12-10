@@ -867,6 +867,161 @@ func TestFactoryRoundReviewedIgnoresNitsOnly(t *testing.T) {
 	}
 }
 
+// repairReviewItem is an item at the review of round 2, the repair of round 1:
+// round 1's review reported earlier, the round's head is the draft PR's head
+// with its checks passed, and the review effect is the one completing. The
+// findings and the paths the repair changed are the only variables.
+func repairReviewItem(earlier []ReviewFinding) FactoryItem {
+	i := loopItem()
+	i.State = "reviewing"
+	i.PRs = []FactoryPR{{Number: 1, HeadRef: "marshal/factory/item", BaseRef: "main", State: "open", Draft: true, HeadSHA: "head-2", BaseSHA: "base"}}
+	i.Rounds = []FactoryRound{
+		{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", TreeSHA: "tree-1", Review: &FactoryReport{OperationID: "impl-1", Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head-1", Findings: earlier}},
+		{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2", TreeSHA: "tree-2", CI: &FactoryCI{HeadSHA: "head-2", Complete: true}},
+	}
+	i.Effects = []FactoryEffect{{ID: "review-2", Kind: "review", WorkerRole: "reviewer", Status: "dispatched", Round: 2, ApprovalRevision: 1}}
+	return i
+}
+
+// completeFactoryReview records the newest effect's review onto the item's
+// newest round with the paths a repair changed, the way the controller records
+// a completed reviewer turn.
+func completeFactoryReview(t *testing.T, i FactoryItem, findings []ReviewFinding, changed []string) FactoryItem {
+	t.Helper()
+	e := i.Effects[len(i.Effects)-1]
+	r := i.Rounds[len(i.Rounds)-1]
+	out, err := CompleteFactoryEffect(i, e.ID, FactoryOutcome{
+		EffectID:     e.ID,
+		Confirmed:    true,
+		HeadSHA:      r.HeadSHA,
+		TreeSHA:      r.TreeSHA,
+		ChangedPaths: changed,
+		Report:       &FactoryReport{OperationID: e.ID, Outcome: "complete", InputsAccessible: true, BaseSHA: r.BaseSHA, HeadSHA: r.HeadSHA, Findings: findings},
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// reviewerParkReady drives a recorded review through the reviewer's park and
+// returns the item and the step it derives next, so a test can see whether the
+// recorded review lets the item go ready.
+func reviewerParkReady(t *testing.T, i FactoryItem) (FactoryItem, *FactoryEffect) {
+	t.Helper()
+	now := time.Now().UTC()
+	n, park, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil || park == nil || park.Kind != "park" || park.WorkerRole != "reviewer" {
+		t.Fatalf("the review's park: %+v %v", park, err)
+	}
+	if n, err = CompleteFactoryEffect(n, park.ID, FactoryOutcome{EffectID: park.ID, Confirmed: true}, now); err != nil {
+		t.Fatal(err)
+	}
+	head := n.Rounds[len(n.Rounds)-1].HeadSHA
+	p := n.PRs[len(n.PRs)-1]
+	n, ready, err := AdvanceFactory(n, FactoryObservation{PR: &p, CI: &FactoryCI{HeadSHA: head, Complete: true}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n, ready
+}
+
+// TestFactoryRepairReviewCapsAShouldFixOutsideTheRepair pins decision C2 at the
+// controller: a repair is reviewed as a repair, so a should-fix finding in code
+// the repair did not touch is recorded as a nit that keeps the severity the
+// reviewer stated, and the item goes ready because nothing blocks it.
+func TestFactoryRepairReviewCapsAShouldFixOutsideTheRepair(t *testing.T) {
+	now := time.Now().UTC()
+	i := completeFactoryReview(t, repairReviewItem(nil),
+		[]ReviewFinding{{Severity: "should-fix", Path: "web/other.go", Title: "narrow the API"}},
+		[]string{"web/repair.go"})
+	f := i.Rounds[1].Review.Findings[0]
+	if f.Severity != "nit" || f.ReportedSeverity != "should-fix" {
+		t.Fatalf("the cap recorded %+v", f)
+	}
+	if f.Path != "web/other.go" || f.Title != "narrow the API" {
+		t.Fatalf("the cap lost the finding: %+v", f)
+	}
+	n, ready := reviewerParkReady(t, i)
+	if ready == nil || ready.Kind != "set_ready" {
+		t.Fatalf("the capped review did not let the item go ready: %+v", ready)
+	}
+	pr := n.PRs[len(n.PRs)-1]
+	pr.Draft = false
+	n, err := CompleteFactoryEffect(n, ready.ID, FactoryOutcome{EffectID: ready.ID, Confirmed: true, PR: &pr}, now)
+	if err != nil || n.State != "ready" {
+		t.Fatalf("the capped review did not take the item to ready: %s %v", n.State, err)
+	}
+}
+
+// TestFactoryRepairReviewKeepsSeverityTheCapDoesNotCover pins the rest of
+// decision C2: only a should-fix finding in a file the repair did not touch is
+// capped. A finding the repair did touch, a blocking one, a finding with no
+// path, and a review whose repair range the bridge could not compute all keep
+// their severities as reported.
+func TestFactoryRepairReviewKeepsSeverityTheCapDoesNotCover(t *testing.T) {
+	cases := []struct {
+		name string
+		// earlier is what round 1's review reported. findings is round 2's, and
+		// changed the paths its repair touched. wantSeverity and wantReported
+		// are the severity the finding is recorded with and the severity it
+		// keeps, empty when the cap did not fire.
+		earlier      []ReviewFinding
+		findings     []ReviewFinding
+		changed      []string
+		wantSeverity string
+		wantReported string
+	}{
+		{"touched path", nil,
+			[]ReviewFinding{{Severity: "should-fix", Path: "web/repair.go", Title: "narrow the API"}},
+			[]string{"web/repair.go"}, "should-fix", ""},
+		{"blocking outside the repair", nil,
+			[]ReviewFinding{{Severity: "blocking", Path: "web/other.go", Title: "broken"}},
+			[]string{"web/repair.go"}, "blocking", ""},
+		{"no path", nil,
+			[]ReviewFinding{{Severity: "should-fix", Title: "narrow the API"}},
+			[]string{"web/repair.go"}, "should-fix", ""},
+		{"no repair range", nil,
+			[]ReviewFinding{{Severity: "should-fix", Path: "web/other.go", Title: "narrow the API"}},
+			nil, "should-fix", ""},
+		// A re-reported unresolved finding keeps its severity, whatever the
+		// repair touched: its title is the same, trimmed and case-folded.
+		{"re-reported", []ReviewFinding{{Severity: "should-fix", Path: "web/other.go", Title: "Narrow the API"}},
+			[]ReviewFinding{{Severity: "should-fix", Path: "web/other.go", Title: "  narrow the api "}},
+			[]string{"web/repair.go"}, "should-fix", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			i := completeFactoryReview(t, repairReviewItem(tc.earlier), tc.findings, tc.changed)
+			got := i.Rounds[len(i.Rounds)-1].Review.Findings
+			if len(got) != 1 || got[0].Severity != tc.wantSeverity || got[0].ReportedSeverity != tc.wantReported {
+				t.Fatalf("recorded %+v, want severity %q keeping %q", got, tc.wantSeverity, tc.wantReported)
+			}
+			if got[0].Title != tc.findings[0].Title || got[0].Path != tc.findings[0].Path {
+				t.Fatalf("the finding lost its subject: %+v", got[0])
+			}
+		})
+	}
+}
+
+// TestFactoryFirstReviewIsNeverCapped proves the cap is about a repair: the
+// first review of an approval has no repair to be outside of, so a changed-paths
+// list — which the worker layer only sends for a repair — caps nothing, and the
+// review keeps the severities the reviewer graded it with.
+func TestFactoryFirstReviewIsNeverCapped(t *testing.T) {
+	i := loopItem()
+	i.State = "reviewing"
+	i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head", TreeSHA: "tree"}}
+	i.Effects = []FactoryEffect{{ID: "review-1", Kind: "review", WorkerRole: "reviewer", Status: "dispatched", Round: 1, ApprovalRevision: 1}}
+	i = completeFactoryReview(t, i,
+		[]ReviewFinding{{Severity: "should-fix", Path: "web/other.go", Title: "narrow the API"}},
+		[]string{"web/repair.go"})
+	f := i.Rounds[0].Review.Findings[0]
+	if f.Severity != "should-fix" || f.ReportedSeverity != "" {
+		t.Fatalf("the approval's first review was capped: %+v", f)
+	}
+}
+
 // TestFactoryNoProgressOnlyAfterABlockingReview proves a repair round follows
 // only a blocking review or a CI failure (design C1): a nit-only previous review
 // with an unchanged tree raises no "no progress", because no repair was called

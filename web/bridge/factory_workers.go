@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -292,7 +293,82 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 		return result, fmt.Errorf("factory: reviewer checkout head changed")
 	}
 	result.Confirmed = true
+	if worker.Role == "reviewer" {
+		result.ChangedPaths = w.reviewChangedPaths(ctx, item, worker, effect, obs.HeadSHA)
+	}
 	return result, nil
+}
+
+// factoryPreviousReviewHead is the head the item's most recent complete review
+// under this effect's approval read, or "" when it has none. It is the base a
+// repair is measured against: the review that sent the change back. The head is
+// the one the review itself read, not the round's — a restack moves the round to
+// the rebased commit while the review keeps the head it saw, and the repair
+// prompt names that same head. Measuring from the rebased head would count the
+// restack's upstream delta as repaired, and cap a should-fix in a file the
+// repair never touched (design C2).
+func factoryPreviousReviewHead(item FactoryItem, effect FactoryEffect) string {
+	revision := effect.ApprovalRevision
+	if revision == 0 && len(item.Approvals) > 0 {
+		revision = item.Approvals[len(item.Approvals)-1].Revision
+	}
+	for n := len(item.Rounds) - 1; n >= 0; n-- {
+		r := item.Rounds[n]
+		if r.Review == nil || r.Review.Outcome != "complete" || r.ApprovalRevision != revision {
+			continue
+		}
+		if head := r.Review.HeadSHA; head != "" {
+			return head
+		}
+		if r.HeadSHA != "" {
+			return r.HeadSHA
+		}
+	}
+	return ""
+}
+
+// reviewChangedPaths lists the repository-relative paths a repair changed
+// between the head the item's previous complete review under this approval saw
+// and the head this review read. It answers nil when there is no previous
+// review, and nil — with one log line — when the difference cannot be computed,
+// which is also what a previous head a restack removed looks like.
+//
+// A nil list means "no cap": the controller records the reviewer's severities
+// as given, so a diff the worker layer could not read never silently discards a
+// finding. The read is `git diff --name-only` over two commits the reviewer's
+// checkout already holds: it fetches nothing and writes nothing.
+func (w *factoryWorkers) reviewChangedPaths(ctx context.Context, item FactoryItem, worker FactoryWorker, effect FactoryEffect, head string) []string {
+	if w == nil || w.fleet == nil || w.fleet.git == nil || head == "" {
+		return nil
+	}
+	previous := factoryPreviousReviewHead(item, effect)
+	if previous == "" || previous == head {
+		return nil
+	}
+	a, ok := w.fleet.ws.Agent(worker.AgentID)
+	if !ok || a.Project == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, factoryProgressTimeout)
+	defer cancel()
+	// A path with non-ASCII characters would otherwise come back C-quoted
+	// ("caf\303\251.go"), which never matches the finding's own path and would
+	// leave that file silently uncapped.
+	out, err := w.fleet.git.runCtx(ctx, a.Project, Credential{}, "-c", "core.quotePath=false", "diff", "--name-only", previous+".."+head)
+	if err != nil {
+		slog.Default().Warn("webbridge: factory review changed paths", "item", item.ID, "effect", effect.ID, "previous", previous, "head", head, "err", err)
+		return nil
+	}
+	paths := make([]string, 0, 4)
+	for _, line := range strings.Split(string(out), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			paths = append(paths, line)
+		}
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	return paths
 }
 
 func factoryFinal(raw json.RawMessage) (id, message string, hasMessage bool) {
@@ -778,6 +854,11 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 		return result, fmt.Errorf("factory: reviewer checkout head changed")
 	}
 	result.Confirmed = true
+	// A continuation completes the same review, so it reports the same repair's
+	// paths: the review is the effect's result whichever turn wrote it.
+	if worker.Role == "reviewer" {
+		result.ChangedPaths = w.reviewChangedPaths(ctx, item, worker, effect, obs.HeadSHA)
+	}
 	return result, nil
 }
 

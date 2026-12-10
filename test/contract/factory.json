@@ -1368,10 +1368,11 @@
     }
   },
   "ReviewFinding": {
-    "severity": "minor",
+    "severity": "nit",
     "path": "app/lib/src/ui/factory/work_item_screen.dart",
     "line": 42,
-    "title": "Name the stage in words as well as the strip"
+    "title": "Name the stage in words as well as the strip",
+    "reportedSeverity": "should-fix"
   },
   "SelectedFile": {
     "path": "app/lib/src/ui/factory/work_item_screen.dart",

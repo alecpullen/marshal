@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,10 @@ const (
 	pinPath           = "/api/projects/pin"
 	daemonRestartPath = "/api/daemon/restart"
 	daemonHostsPath   = "/api/daemon/hosts"
+	// The durable restart's own mutations: peer-only socket routes the daemon
+	// serves and the network listener never does (plan 5 task 1).
+	drainStartPath    = "/api/daemon/drain/start"
+	drainWithdrawPath = "/api/daemon/drain/withdraw"
 
 	// mcpPath is the bridge's MCP endpoint. It authenticates per client with
 	// that client's own credential rather than with the daemon's identity, so
@@ -46,6 +51,15 @@ type ChildInfo = contract.DaemonChild
 
 // DaemonRestart is the contract's DaemonRestart; see that declaration.
 type DaemonRestart = contract.DaemonRestart
+
+// DrainStatus is the contract's DrainStatus; see that declaration.
+type DrainStatus = contract.DrainStatus
+
+// DrainPair is the contract's DrainPair; see that declaration.
+type DrainPair = contract.DrainPair
+
+// DrainBlocker is the contract's DrainBlocker; see that declaration.
+type DrainBlocker = contract.DrainBlocker
 
 // SessionInfo is the contract's DaemonSession; see that declaration.
 type SessionInfo = contract.DaemonSession
@@ -1010,4 +1024,101 @@ func marshalAccessDetail(body []byte, status string) string {
 		return refused.Error
 	}
 	return status
+}
+
+// ErrDrainUnsupported is a daemon that does not serve durable restarts: an
+// older build, or one that answered the routes 404. It is never a reason to
+// fall back to a plain restart (docs/daemon/durable-restart-drain.md).
+var ErrDrainUnsupported = errors.New("the daemon does not serve durable restarts")
+
+// DrainRefusal is a refused drain mutation: the daemon's sentence, the code it
+// answered at, and the operation it authoritatively holds. A caller that lost a
+// race reads what won from Drain rather than guessing.
+type DrainRefusal struct {
+	Status int
+	Reason string
+	Drain  DrainStatus
+}
+
+func (e *DrainRefusal) Error() string {
+	if e.Reason != "" {
+		return e.Reason
+	}
+	return http.StatusText(e.Status)
+}
+
+// drainAnswer is the bridge's answer to both drain mutations: the operation it
+// authoritatively holds, and its sentence when it refused.
+type drainAnswer struct {
+	Drain contract.DrainStatus `json:"drain"`
+	Error string               `json:"error,omitempty"`
+}
+
+// StartDrain asks the daemon to record a durable restart of targetID at the
+// journal revision the caller observed, and answers the operation it holds.
+//
+// The daemon takes the pair's bytes from its own catalog; the caller names only
+// the identity and the revision, so it can neither name a path nor a build that
+// was not staged. A refusal is a *DrainRefusal, and a daemon without the routes
+// is ErrDrainUnsupported; neither is a reason to restart the hard way.
+func (c *Client) StartDrain(ctx context.Context, instanceID, targetID string, observedRevision uint64) (DrainStatus, error) {
+	return c.drain(ctx, drainStartPath, instanceID, observedRevision, struct {
+		InstanceID string `json:"instanceId"`
+		TargetID   string `json:"targetId"`
+	}{InstanceID: instanceID, TargetID: targetID})
+}
+
+// WithdrawDrain withdraws drainID and answers the operation the daemon holds.
+// It names one operation, never "whatever is in flight".
+func (c *Client) WithdrawDrain(ctx context.Context, instanceID, drainID string) (DrainStatus, error) {
+	return c.drain(ctx, drainWithdrawPath, instanceID, 0, struct {
+		InstanceID string `json:"instanceId"`
+		DrainID    string `json:"drainId"`
+	}{InstanceID: instanceID, DrainID: drainID})
+}
+
+// drain issues one drain mutation. observed is carried as If-Match when it is
+// non-zero: the compare-and-start the daemon needs to tell an identical retry
+// from a deliberate new operation.
+func (c *Client) drain(ctx context.Context, path, instanceID string, observed uint64, body any) (DrainStatus, error) {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return DrainStatus{}, fmt.Errorf("encode the drain request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+c.host+path, bytes.NewReader(data))
+	if err != nil {
+		return DrainStatus{}, fmt.Errorf("daemon request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if observed != 0 {
+		req.Header.Set("If-Match", strconv.FormatUint(observed, 10))
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return DrainStatus{}, fmt.Errorf("daemon at %s: %w", c.socket, err)
+	}
+	defer resp.Body.Close()
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return DrainStatus{}, fmt.Errorf("read daemon answer: %w", err)
+	}
+
+	switch resp.StatusCode {
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+		return DrainStatus{}, fmt.Errorf("%w: %s answered %s", ErrDrainUnsupported, c.socket, resp.Status)
+	}
+
+	var decoded drainAnswer
+	if err := json.Unmarshal(answer, &decoded); err != nil {
+		return DrainStatus{}, fmt.Errorf("decode daemon answer: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK || decoded.Error != "" {
+		reason := decoded.Error
+		if reason == "" {
+			reason = strings.TrimSpace(string(answer))
+		}
+		return decoded.Drain, &DrainRefusal{Status: resp.StatusCode, Reason: reason, Drain: decoded.Drain}
+	}
+	return decoded.Drain, nil
 }

@@ -28,13 +28,15 @@ import (
 	"marshal/web/bridge/drainstate"
 )
 
-// daemonClient is the part of daemon.Client that `status`, `pin` and
-// `restart` need, so a test answers with a scripted daemon instead of opening
-// a socket.
+// daemonClient is the part of daemon.Client that `status`, `pin`, `restart` and
+// the durable restart's own commands need, so a test answers with a scripted
+// daemon instead of opening a socket.
 type daemonClient interface {
 	Info(ctx context.Context) (daemon.Info, error)
 	Pin(ctx context.Context, root string, pinned bool) (daemon.PinState, error)
 	Restart(ctx context.Context, now bool, progress func(daemon.RestartProgress)) error
+	StartDrain(ctx context.Context, instanceID, targetID string, observedRevision uint64) (daemon.DrainStatus, error)
+	WithdrawDrain(ctx context.Context, instanceID, drainID string) (daemon.DrainStatus, error)
 }
 
 // The two seams a test replaces: the service manager and the socket client.
@@ -1283,9 +1285,17 @@ func runDaemonStatus(ctx context.Context, inst daemon.Instance, home string, arg
 	infoCtx, cancel := context.WithTimeout(ctx, daemonStatusTimeout)
 	defer cancel()
 	info, infoErr := daemonClientFor(paths.Socket).Info(infoCtx)
+	// generation is the instance's private state, read only when the socket does
+	// not answer. Both the document and the text report the drain from one of
+	// the two sources: the daemon's own answer, or the record it left behind.
+	var generation daemon.GenerationState
 	if infoErr == nil {
 		status.Answering = true
 		status.Daemon = &info
+		status.Drain = info.Drain
+	} else {
+		generation = daemon.ReadGenerationState(paths)
+		status.Drain = daemon.DrainFromGeneration(generation)
 	}
 
 	if *asJSON {
@@ -1320,7 +1330,7 @@ func runDaemonStatus(ctx context.Context, inst daemon.Instance, home string, arg
 		// the selected and running pairs, the drain that decided between them,
 		// and the failure an operator has to act on. It is evidence, never
 		// permission to start a live owner.
-		for _, line := range daemonGenerationLines(daemon.ReadGenerationState(paths)) {
+		for _, line := range daemonGenerationLines(generation) {
 			fmt.Fprintln(stdout, line)
 		}
 		fmt.Fprintf(stdout, "socket: %s (not answering)\n", paths.Socket)
@@ -1330,6 +1340,9 @@ func runDaemonStatus(ctx context.Context, inst daemon.Instance, home string, arg
 	marshalVersion := daemonVersion()
 	fmt.Fprintln(stdout, daemonInfoLine(info, marshalVersion))
 	for _, line := range daemonRestartText(info.Restart, "daemon ") {
+		fmt.Fprintln(stdout, line)
+	}
+	for _, line := range daemonDrainLines(info.Drain) {
 		fmt.Fprintln(stdout, line)
 	}
 	fmt.Fprintln(stdout, daemonRefreshLine(info))
@@ -1373,15 +1386,31 @@ func runDaemonRestart(ctx context.Context, inst daemon.Instance, home string, ar
 	fs := flag.NewFlagSet("daemon restart", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	now := fs.Bool("now", false, "restart now, without waiting for idle")
+	drain := fs.Bool("drain", false, "request a durable restart of the staged pair")
+	target := fs.String("target", "", "the staged pair a drain must name (with --drain)")
+	cancelDrain := fs.String("cancel-drain", "", "withdraw that drain operation")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if rest := fs.Args(); len(rest) != 0 {
 		return fmt.Errorf("marshal daemon restart: unexpected argument %q", rest[0])
 	}
+	if err := drainFlagConflict(*now, *drain, *target, *cancelDrain); err != nil {
+		return err
+	}
 
 	paths := daemon.PathsForInstance(home, inst)
 	socket := paths.Socket
+
+	// The durable restart's two commands are their own requests: neither may
+	// fall back on a plain restart, because that is exactly the restart that
+	// ends the work a drain was asked to let finish.
+	if *cancelDrain != "" {
+		return runDaemonCancelDrain(ctx, socket, *cancelDrain, stdout)
+	}
+	if *drain {
+		return runDaemonDrain(ctx, socket, *target, stdout)
+	}
 
 	infoCtx, cancel := context.WithTimeout(ctx, daemonStatusTimeout)
 	first, infoErr := daemonClientFor(socket).Info(infoCtx)
@@ -1465,6 +1494,275 @@ func daemonWaitsForRestart(ctx context.Context, socket string, restartedFrom int
 		case <-time.After(daemonReadyPoll):
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------
+// restart --drain, --cancel-drain
+// ---------------------------------------------------------------------------
+
+// drainFlagConflict refuses the combinations that would mean two different
+// things at once: a drain never forces the restart it exists to avoid, a
+// withdrawal never restarts anything, and an expected target belongs to the
+// drain that names it.
+func drainFlagConflict(now, drain bool, target, cancelDrain string) error {
+	const prefix = "marshal daemon restart: "
+	switch {
+	case drain && now:
+		return errors.New(prefix + "--drain and --now are different requests: --drain lets the work finish, --now walks over it")
+	case cancelDrain != "" && now:
+		return errors.New(prefix + "--cancel-drain and --now are different requests: a withdrawal never restarts the daemon")
+	case cancelDrain != "" && drain:
+		return errors.New(prefix + "--drain and --cancel-drain are different requests")
+	case cancelDrain != "" && target != "":
+		return errors.New(prefix + "--cancel-drain withdraws the operation it names; --target belongs to --drain")
+	case target != "" && !drain:
+		return errors.New(prefix + "--target belongs to --drain")
+	}
+	return nil
+}
+
+// runDaemonDrain implements `marshal daemon restart --drain [--target PAIR_ID]`:
+// it resolves the daemon's instance and staged pair, checks the target the
+// operator expected, and sends the revision it observed as the compare-and-start
+// the daemon needs. The receipt it prints is the operation the daemon now holds.
+//
+// A daemon that is not answering is an error here, never a service start: a
+// drain exists because the old build is busy, and starting it is the one thing
+// the operator asked not to happen.
+func runDaemonDrain(ctx context.Context, socket, expected string, stdout io.Writer) error {
+	const flag = "--drain"
+	client := daemonClientFor(socket)
+	info, err := daemonDrainInfo(ctx, client, socket, flag)
+	if err != nil {
+		return err
+	}
+	if err := daemonRequiresDrain(info, socket, flag); err != nil {
+		return err
+	}
+	if info.Drain == nil || info.Drain.Staged == nil {
+		return fmt.Errorf("marshal daemon restart %s: the daemon on %s has no staged pair to drain: run `marshal daemon stage --from DIR` first", flag, socket)
+	}
+	staged := info.Drain.Staged
+	if expected != "" && expected != staged.ID {
+		return fmt.Errorf("marshal daemon restart %s: the staged pair is %s, not %s: stage the build you mean, or drop --target", flag, staged.ID, expected)
+	}
+
+	status, err := client.StartDrain(ctx, info.InstanceID, staged.ID, info.Drain.Revision)
+	if err != nil {
+		var refusal *daemon.DrainRefusal
+		if errors.As(err, &refusal) {
+			// The daemon's own sentence, and the operation it authoritatively
+			// holds: a caller that lost a race reads what won, not its own
+			// request back.
+			st := refusal.Drain
+			daemonPrintDrain(stdout, &st)
+			return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+		}
+		if errors.Is(err, daemon.ErrDrainUnsupported) {
+			return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+		}
+		// A lost answer is settled by the record: the status says whether the
+		// request landed, so a caller whose connection dropped does not send a
+		// second one that would be a new operation.
+		if resolved, ok := daemonResolvedDrain(ctx, client, socket, staged.ID); ok {
+			daemonPrintDrain(stdout, resolved)
+			return nil
+		}
+		return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+	}
+	daemonPrintDrain(stdout, &status)
+	return nil
+}
+
+// runDaemonCancelDrain implements `marshal daemon restart --cancel-drain ID`: it
+// withdraws the one operation the operator names, and nothing else.
+func runDaemonCancelDrain(ctx context.Context, socket, drainID string, stdout io.Writer) error {
+	const flag = "--cancel-drain"
+	client := daemonClientFor(socket)
+	info, err := daemonDrainInfo(ctx, client, socket, flag)
+	if err != nil {
+		return err
+	}
+	if err := daemonRequiresDrain(info, socket, flag); err != nil {
+		return err
+	}
+	current := ""
+	if info.Drain != nil {
+		current = info.Drain.OperationID
+	}
+	switch {
+	case current == "":
+		return fmt.Errorf("marshal daemon restart %s: the daemon on %s records no drain operation to withdraw", flag, socket)
+	case current != drainID:
+		return fmt.Errorf("marshal daemon restart %s: the daemon's drain is %s, not %s: %s withdraws the operation it names", flag, current, drainID, flag)
+	}
+
+	status, err := client.WithdrawDrain(ctx, info.InstanceID, drainID)
+	if err != nil {
+		var refusal *daemon.DrainRefusal
+		if errors.As(err, &refusal) {
+			st := refusal.Drain
+			daemonPrintDrain(stdout, &st)
+			return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+		}
+		if errors.Is(err, daemon.ErrDrainUnsupported) {
+			return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+		}
+		if resolved, ok := daemonResolvedWithdrawal(ctx, client, socket, drainID); ok {
+			daemonPrintDrain(stdout, resolved)
+			return nil
+		}
+		return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+	}
+	daemonPrintDrain(stdout, &status)
+	return nil
+}
+
+// daemonDrainInfo reads the daemon's own answer, bounded by daemonStatusTimeout.
+// A daemon that does not answer is an error and nothing else: no drain command
+// starts, stops or restarts a service.
+func daemonDrainInfo(ctx context.Context, client daemonClient, socket, flag string) (daemon.Info, error) {
+	infoCtx, cancel := context.WithTimeout(ctx, daemonStatusTimeout)
+	defer cancel()
+	info, err := client.Info(infoCtx)
+	if err != nil {
+		return daemon.Info{}, fmt.Errorf("marshal daemon restart %s: the daemon on %s is not answering: %w", flag, socket, err)
+	}
+	return info, nil
+}
+
+// daemonRequiresDrain refuses a daemon that does not advertise the durable
+// restart. The capability is the daemon's own statement that it has the
+// coordinator, the store and the launcher the operation needs; without it the
+// command stops rather than restarting the old way.
+func daemonRequiresDrain(info daemon.Info, socket, flag string) error {
+	for _, cap := range info.Capabilities {
+		if cap == bridge.CapabilityDurableRestartDrain {
+			return nil
+		}
+	}
+	return fmt.Errorf("marshal daemon restart %s: the daemon on %s is version %s and does not serve durable restarts (%s is absent): upgrade it, or restart without %s, which walks over the work it is doing",
+		flag, socket, info.Version, bridge.CapabilityDurableRestartDrain, flag)
+}
+
+// daemonResolvedDrain settles a start whose answer was lost: the record holds
+// the operation the answer would have carried, so the caller reads it rather
+// than asking again. It reports false when the status does not hold a live
+// operation for this target — the request did not land, and a retry is the
+// operator's decision.
+func daemonResolvedDrain(ctx context.Context, client daemonClient, socket, target string) (*daemon.DrainStatus, bool) {
+	infoCtx, cancel := context.WithTimeout(ctx, daemonStatusTimeout)
+	defer cancel()
+	info, err := client.Info(infoCtx)
+	if err != nil || info.Drain == nil || info.Drain.OperationID == "" {
+		return nil, false
+	}
+	if info.Drain.Target == nil || info.Drain.Target.ID != target {
+		return nil, false
+	}
+	switch info.Drain.Phase {
+	case contract.DrainPhaseInstalling, contract.DrainPhaseDraining,
+		contract.DrainPhaseActivating, contract.DrainPhaseActive:
+		return info.Drain, true
+	}
+	return nil, false
+}
+
+// daemonResolvedWithdrawal settles a withdrawal whose answer was lost, the same
+// way: the record says whether that operation is withdrawing or withdrawn.
+func daemonResolvedWithdrawal(ctx context.Context, client daemonClient, socket, drainID string) (*daemon.DrainStatus, bool) {
+	infoCtx, cancel := context.WithTimeout(ctx, daemonStatusTimeout)
+	defer cancel()
+	info, err := client.Info(infoCtx)
+	if err != nil || info.Drain == nil || info.Drain.OperationID != drainID {
+		return nil, false
+	}
+	switch info.Drain.Phase {
+	case contract.DrainPhaseWithdrawing, contract.DrainPhaseWithdrawn:
+		return info.Drain, true
+	}
+	return nil, false
+}
+
+// daemonPrintDrain writes one operation's receipt.
+func daemonPrintDrain(stdout io.Writer, st *daemon.DrainStatus) {
+	for _, line := range daemonDrainLines(st) {
+		fmt.Fprintln(stdout, line)
+	}
+}
+
+// daemonDrainLines renders one durable restart operation: its phase and
+// identity, the builds it names, when it was observed, what still holds it and
+// the one thing the operator does next.
+//
+// It is the same account `status` prints, so a receipt and a status line never
+// disagree about what the daemon is doing.
+func daemonDrainLines(st *daemon.DrainStatus) []string {
+	if st == nil {
+		return nil
+	}
+	var lines []string
+	switch {
+	case st.OperationID != "":
+		head := "drain: " + string(st.Phase) + " " + st.OperationID
+		if st.Target != nil {
+			head += " (target " + daemonDrainPair(*st.Target) + ")"
+		}
+		lines = append(lines, head)
+	case st.Staged != nil:
+		lines = append(lines, "drain: staged "+daemonDrainPair(*st.Staged)+" (no request recorded)")
+	default:
+		return nil
+	}
+	var builds []string
+	if st.Running != nil {
+		builds = append(builds, "running "+daemonDrainPair(*st.Running))
+	}
+	if st.Staged != nil {
+		builds = append(builds, "staged "+daemonDrainPair(*st.Staged))
+	}
+	if len(builds) > 0 {
+		lines = append(lines, "  "+strings.Join(builds, ", "))
+	}
+	if st.ObservedAt > 0 {
+		lines = append(lines, "  observed "+time.UnixMilli(st.ObservedAt).UTC().Format(time.RFC3339))
+	}
+	for _, blocker := range st.Blockers {
+		lines = append(lines, "  blocker "+daemonDrainBlocker(blocker))
+	}
+	if st.Reason != "" {
+		lines = append(lines, "  reason: "+st.Reason)
+	}
+	if st.Action != "" {
+		lines = append(lines, "  next: "+st.Action)
+	}
+	return lines
+}
+
+// daemonDrainPair renders one build pair: its identity and, when it reported
+// one, its version.
+func daemonDrainPair(pair daemon.DrainPair) string {
+	if pair.Version == "" {
+		return pair.ID
+	}
+	return pair.ID + " " + pair.Version
+}
+
+// daemonDrainBlocker renders one owner still holding activation: what it is
+// called, what it holds, and what it says about it.
+func daemonDrainBlocker(b daemon.DrainBlocker) string {
+	label := strings.TrimSpace(b.Name)
+	if label == "" {
+		label = b.Owner
+	}
+	if b.Installing {
+		return label + ": installing its drain gate"
+	}
+	line := fmt.Sprintf("%s: %d running, %d waiting", label, b.Running, b.Waiting)
+	if b.Detail != "" {
+		line += " (" + b.Detail + ")"
+	}
+	return line
 }
 
 // ---------------------------------------------------------------------------

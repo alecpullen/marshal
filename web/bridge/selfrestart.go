@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -576,4 +577,220 @@ func (s *Server) restartDaemon(w http.ResponseWriter, r *http.Request) {
 	if err := s.fleet.requestRestart(r.Context(), req.Now, progress); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Default().Warn("webbridge: restart request ended", "err", err)
 	}
+}
+
+// The durable restart's own mutation routes (docs/daemon/durable-restart-drain.md,
+// plan 5 task 1). They are the socket's operations: draining a daemon is its
+// owner's decision, so the network listener answers both 404 and a host forward
+// refuses them (http.go's socketOnly).
+const (
+	daemonDrainStartPath    = "/api/daemon/drain/start"
+	daemonDrainWithdrawPath = "/api/daemon/drain/withdraw"
+)
+
+// daemonDrainStartRequest is POST /api/daemon/drain/start's body: the instance
+// the caller believes it is talking to and the staged pair it asks for. The
+// revision it observed rides If-Match, so a request the daemon cannot compare
+// is refused rather than guessed at.
+type daemonDrainStartRequest struct {
+	InstanceID string `json:"instanceId"`
+	TargetID   string `json:"targetId"`
+}
+
+// daemonDrainWithdrawRequest is POST /api/daemon/drain/withdraw's body: the
+// instance and the one operation the caller withdraws. A withdrawal never names
+// "whatever is in flight".
+type daemonDrainWithdrawRequest struct {
+	InstanceID string `json:"instanceId"`
+	DrainID    string `json:"drainId"`
+}
+
+// drainAnswer is what both routes answer: the operation the daemon
+// authoritatively holds, and its sentence when it refused the mutation. The
+// operation is present either way, so a caller that lost an answer reads the
+// same document a caller that received one did.
+type drainAnswer struct {
+	Drain contract.DrainStatus `json:"drain"`
+	Error string               `json:"error,omitempty"`
+}
+
+// startDrain serves POST /api/daemon/drain/start: it records the operator's
+// request for the staged pair, closing admission for it, and answers with the
+// operation the coordinator now holds.
+//
+// Acceptance means the intent is durable: the record is committed before this
+// answers, so a caller whose connection drops has still asked, and the status
+// route reports what became of it. The request names only the pair's identity;
+// the bytes it records come from the instance's own catalog, so a caller cannot
+// name a path or a build the daemon has not staged.
+func (s *Server) startDrain(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeJSON(w, http.StatusMethodNotAllowed, drainAnswer{Error: "a drain start is a POST"})
+		return
+	}
+	d := s.drainAccount()
+	if d == nil {
+		writeJSON(w, http.StatusNotImplemented, drainAnswer{Error: "this daemon does not serve durable restarts"})
+		return
+	}
+
+	var req daemonDrainStartRequest
+	if !s.decodeDrainBody(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.TargetID) == "" || strings.TrimSpace(req.InstanceID) == "" {
+		writeJSON(w, http.StatusBadRequest, drainAnswer{
+			Drain: s.drainStatusOf(d),
+			Error: "a drain start needs the instance and the staged pair it is for",
+		})
+		return
+	}
+	observed, ok := observedRevision(r.Header.Get("If-Match"))
+	if !ok {
+		// The compare-and-start is the whole point: without the revision the
+		// caller observed, the daemon cannot tell an identical retry from a
+		// deliberate new operation, so it refuses rather than guessing.
+		writeJSON(w, http.StatusPreconditionRequired, drainAnswer{
+			Drain: s.drainStatusOf(d),
+			Error: "a drain start needs the revision it observed in If-Match",
+		})
+		return
+	}
+
+	catalog, err := drainstate.LoadCatalog(s.fleet.stateDir)
+	switch {
+	case errors.Is(err, drainstate.ErrNoCatalog):
+		writeJSON(w, http.StatusConflict, drainAnswer{
+			Drain: s.drainStatusOf(d),
+			Error: "nothing is staged: run `marshal daemon stage --from DIR` first",
+		})
+		return
+	case err != nil:
+		writeJSON(w, http.StatusInternalServerError, drainAnswer{
+			Drain: s.drainStatusOf(d),
+			Error: "read the staged pair: " + headerLine(err.Error()),
+		})
+		return
+	}
+	if catalog.Selected.ID != req.TargetID {
+		// The identity is what names a pair: a caller that names another one is
+		// asking for a build this instance did not stage, which is a conflict
+		// the caller resolves by reading the status again.
+		writeJSON(w, http.StatusConflict, drainAnswer{
+			Drain: s.drainStatusOf(d),
+			Error: "the staged pair is " + catalog.Selected.ID + ", not " + req.TargetID,
+		})
+		return
+	}
+
+	st, err := d.c.Start(req.InstanceID, catalog.Selected.Pair, catalog.Active, observed)
+	if err != nil {
+		s.writeDrainRefusal(w, d, st, err)
+		return
+	}
+	// The intent is durable; asking the owners for their gates is progress, not
+	// acceptance, so a busy turn does not hold this answer up — the request is a
+	// control call each child answers beside its work.
+	s.fleet.InstallDrainGates(r.Context())
+	writeJSON(w, http.StatusOK, drainAnswer{Drain: s.drainStatusOf(d)})
+}
+
+// withdrawDrain serves POST /api/daemon/drain/withdraw: it commits the
+// withdrawal of the one operation the caller names and answers with it.
+//
+// It is idempotent, so a caller that lost the answer repeats it and reads the
+// state the first one reached. Once activation has committed, the withdrawal is
+// refused with the phase that won rather than pretending to take it back.
+func (s *Server) withdrawDrain(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeJSON(w, http.StatusMethodNotAllowed, drainAnswer{Error: "a drain withdrawal is a POST"})
+		return
+	}
+	d := s.drainAccount()
+	if d == nil {
+		writeJSON(w, http.StatusNotImplemented, drainAnswer{Error: "this daemon does not serve durable restarts"})
+		return
+	}
+
+	var req daemonDrainWithdrawRequest
+	if !s.decodeDrainBody(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.DrainID) == "" || strings.TrimSpace(req.InstanceID) == "" {
+		writeJSON(w, http.StatusBadRequest, drainAnswer{
+			Drain: s.drainStatusOf(d),
+			Error: "a drain withdrawal needs the instance and the operation it withdraws",
+		})
+		return
+	}
+
+	st, err := d.c.Withdraw(req.InstanceID, req.DrainID)
+	if err != nil {
+		s.writeDrainRefusal(w, d, st, err)
+		return
+	}
+	// The withdrawal is committed; a reachable owner is asked to thaw, and one
+	// that does not answer stays visible and retryable.
+	s.fleet.ThawDrainGates(r.Context())
+	writeJSON(w, http.StatusOK, drainAnswer{Drain: s.drainStatusOf(d)})
+}
+
+// drainAccount is the fleet's drain account, nil when this server has no
+// coordinator to serve a durable restart with.
+func (s *Server) drainAccount() *fleetDrain {
+	if s.fleet == nil {
+		return nil
+	}
+	return s.fleet.drainOwners()
+}
+
+// decodeDrainBody decodes one drain mutation's body, answering the caller
+// itself when it cannot. It reports whether the caller should carry on.
+func (s *Server) decodeDrainBody(w http.ResponseWriter, r *http.Request, into any) bool {
+	defer r.Body.Close()
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err := dec.Decode(into); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, drainAnswer{Error: "invalid JSON body: " + err.Error()})
+		return false
+	}
+	return true
+}
+
+// writeDrainRefusal answers a refused mutation with the coordinator's own
+// status and sentence, at the code that names the refusal.
+func (s *Server) writeDrainRefusal(w http.ResponseWriter, d *fleetDrain, st contract.DrainStatus, err error) {
+	code := http.StatusConflict
+	switch {
+	case errors.Is(err, ErrDrainGone):
+		code = http.StatusNotFound
+	case errors.Is(err, ErrDrainCommit):
+		code = http.StatusInternalServerError
+	case errors.Is(err, ErrDrainConflict), errors.Is(err, ErrDrainStale),
+		errors.Is(err, ErrDrainWithdrawing), errors.Is(err, ErrDrainActivating),
+		errors.Is(err, ErrDrainNotReady), errors.Is(err, ErrDrainForeignInstance):
+		code = http.StatusConflict
+	}
+	// The refusal carries the operation the daemon authoritatively holds, not
+	// the one the caller asked for: a caller that lost a race reads what won.
+	if st.InstanceID == "" {
+		st = s.drainStatusOf(d)
+	}
+	writeJSON(w, code, drainAnswer{Drain: st, Error: headerLine(err.Error())})
+}
+
+// observedRevision reads the journal revision a caller observed from an
+// If-Match header. An entity tag's quotes are trimmed, so a caller that sends
+// `"4"` as well as `4` is understood.
+func observedRevision(v string) (uint64, bool) {
+	v = strings.Trim(strings.TrimSpace(v), `"`)
+	if v == "" || v == "*" {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(v, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }

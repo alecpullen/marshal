@@ -1,14 +1,15 @@
-# Core Agent & TUI Beta Hardening — Design Specification
+# Marshal Beta Hardening — Design Specification
 
-**Status** — Approved audit scope, 10 December 2026. Authored against `6f933be06`.
+**Status** — Approved audit scope, 10–11 December 2026. Authored against `6f933be06`.
 
 ## 1. Goal & Scope
 
-Resolve all verified P0, P1, and P2 stability, data-integrity, concurrency, resource-leak, and safety bugs discovered in the alpha-to-beta core agent and TUI/client-seam audits so Marshal's single-agent loop, providers, tool/sandbox execution, persistence/rollover, multi-agent pipelines, interactive TUI, and daemon attach/fleet loop are reliable enough for beta release.
+Resolve all verified P0, P1, and P2 stability, security, data-integrity, concurrency, resource-leak, and state-machine bugs discovered in the alpha-to-beta audits across the core agent (`B1`–`B5`), TUI & client seam (`B6`–`B7`), and daemon service (`B8`–`B11`) so Marshal is reliable enough for beta release.
 
 ### Non-goals
 - Do **not** change user-facing configuration schemas or remove model presets/profiles (handled separately by `docs/direct-models/`, which lands ahead of B6 — so B6 intentionally excludes `presetflow/` and `ActivePreset`/`AgentProfiles` panel paths).
-- Do **not** alter Flutter Studio UI (`app/`) or `web/bridge/contract/`.
+- Do **not** alter Flutter Studio UI (`app/`) or `web/bridge/contract/` wire schemas.
+- Do **not** import anything outside the Go standard library under `web/` (`TestWebIsStdlibOnly` must stay green).
 - Do **not** add new features beyond fixing the verified stability, safety, and correctness bugs below.
 
 ---
@@ -124,3 +125,47 @@ Resolve all verified P0, P1, and P2 stability, data-integrity, concurrency, reso
 3. **`/fleet` screen reliability (`internal/app/tui/fleet/`)**:
    - `questionModal.pick` avoids mutating `q.answers` in place on final-question submission so retries never duplicate the final answer.
    - `finishDoneMsg` matches the modal instance ID (not only `agentID`); inline approval binds to `Pending.ID` and clears on `reconcile`; `?` help overlay intercepts keys; Diff tab allows retry after transient RPC errors; `waitForChange` guards `m.fleet == nil`.
+
+### Domain B8 — Daemon Security: Preview Relay, Egress SSRF/Injection, Git/Template Validation & Store Locks
+1. **Preview relay authentication & proxy transport (`web/bridge/previewrelay.go`, `preview.go`, `egress_preview.go`)**:
+   - `previewRelayFor` never relays a host-token preview without a verified credential, and `relayPreview` never synthesizes `out.Host = "p" + rel.Token + ".localhost"` for unauthenticated callers.
+   - Preview reverse proxies use a dedicated `*http.Transport` with `Proxy: nil` and bounded `ResponseHeaderTimeout`; preview cookies honor `X-Forwarded-Proto: https`.
+2. **Egress proxy SSRF, credential injection & fail-closed policy (`egress_proxy.go`, `egress_inject.go`, `egress_fleet.go`, `fleet.go`)**:
+   - `EgressProxy` attaches a `net.Dialer.Control` filter blocking loopback, link-local (`169.254.169.254`, `fe80::/10`), unspecified, multicast, and private/RFC1918/ULA IPs in production.
+   - Credential injection is refused over plain `http://` (`forward`) and restricted to port `443` in `connectInjected` (test-only overrides for loopback `httptest` rigs).
+   - `[setup].run` containers receive `egressPrepare` wiring; workspaces declaring `[network] mode = "off" | "allowlist"` or `[inject]` fail closed whenever `f.egress == nil` regardless of `--egress=off`; `egressWire` checks `, ok` under `h.mu` before reading `policy.Inject`.
+3. **Git flag injection, template symlinks & reserved CA secrets (`repos_http.go`, `mirror.go`, `worktree.go`, `patch.go`, `intake.go`, `wsresolve.go`, `profile.go`, `notify.go`)**:
+   - `Repo.URL` is validated and passed after `"--"` in `EnsureMirror` / `EnsureMirrorCapped`; `SpawnRequest.Ref` and `FormatPatch` `base` are validated against leading `-`, whitespace/control chars, and range syntax.
+   - `ResolveWorkspaceIn` uses symlink-safe bounded `readRepoTemplate` instead of raw `os.ReadFile`; `devcontainerImage` bounds and symlink-checks reads.
+   - Webhook `NotifyConfig.Validate` and `notifier.sign` reject reserved `vault:ca/...` secret paths.
+4. **Atomic store locks & HTTP/Forge hardening (`working_draft_lock_*.go`, `http.go`, `pulls_http.go`, `terminal.go`, `operator_state_http.go`, `webguard.go`, `forge_github.go`)**:
+   - `WorkingDraftStore` and `BacklogStore` use `syscall.Flock` (`LOCK_EX|LOCK_NB`) on Unix without unlinking a live lock file.
+   - `ValidateProjectRoot` ignores filesystem root `/` cwd; `fixPull`, `terminalInputFor`, and `operatorDecode` enforce body limits, `r.Body.Close()`, and trailing-JSON rejection; `webGuard.requestHasBody` covers HTTP/2 streamed bodies; Forge `doJSON` bounds `io.ReadAll`.
+
+### Domain B9 — Daemon Lifecycle, Recovery, Project Child, Terminal, Scheduler & Tunnels
+1. **Runtime races & recovery wakeups (`fleet.go`, `sessions.go`, `recovery.go`)**:
+   - `runtimeForAgent`, `attachTargetFor`, `runtimeForRoot`, and `liveRuntimeForSession` read `rt.spawnErr` inside `f.mu.Lock()`.
+   - `RuntimeForSession` refuses `DesiredPaused` / recovering agents and guards lazy starts with `beginLifecycle` + bounded timeout context.
+   - `drainRecovery` re-signals `wakeRecovery()` if `f.slots.available() > 0` after `requeueRecovery(id)`.
+2. **Project child, self-restart & child JSON-RPC lifecycle (`projectchild.go`, `restart.go`, `selfrestart.go`, `child.go`)**:
+   - Failed `projectChild` cleanup is serialized before concurrent attaches retry; `projectLinger` does not reap during handshake; `recycleProjectChild` unblocks on `<-f.done` and drops unready children on failed reinit; cancelled `requestRestart` clears `ownRestartState`; `Child.answerRequest` cancels its context via `defer cancel()`; `stopConfirmed` waits on `<-c.done` when `Signal` returns `os.ErrProcessDone`.
+3. **Terminal, scheduler, operator store & routes (`terminal.go`, `schedules.go`, `operator_state.go`, `http.go`, `recipes_http.go`, `runs.go`, `review.go`, `events.go`)**:
+   - `finishTerminal` clears `t.log` and prevents late `pumpTerminal` writes/orphaned `TerminalLog` keys; `TerminalInput` nil-checks `Stdin()`; `schedulerTick` launches due `runSchedule` calls asynchronously; `operatorStateStore.persist` uses `os.CreateTemp`; `SocketHandler` routes `trustOwnerPath`; fleet routes guard `s.fleet == nil`; `EventLog.unsub` invokes `OnUnsubscribe` outside `l.mu`.
+4. **Tunnels & daemon CLI (`internal/tunnels/tunnels.go`, `internal/daemon/{units,conflicts}.go`, `internal/fleetprofile/profile.go`, `cmd/webbridge/main.go`)**:
+   - `tunnels.runner.reconcile` checks `h.Instance == t.host.Instance`; systemd units reject newline control chars; `loopbackPort` ignores ephemeral port `"0"`; `fleetprofile.Load` uses `os.Open` + `f.Stat()`; `cmd/webbridge` closes `previewSrv` on `serveErr`.
+
+### Domain B10 — Container Transport, Workspace Builds, Warm Pool, Mounts & Egress Sidecar
+1. **Container stop ordering & wait subprocess cleanup (`container.go`, `terminal.go`)**:
+   - `containerTransport.Signal` marks `stopping` and runs `stop` before closing `c.conn` so `Wait()` waits for container termination before `RemoveTree` runs; `Wait()` cancels `docker wait` via `CommandContext` on `<-lost`; `listAgentContainers` handles exited containers; `OpenWorkspaceShell` pins egress IP.
+2. **Build pipe deadlock, cancellation & mount validation (`wsbuild.go`, `derive.go`, `wsspawn.go`)**:
+   - `buildDerivedStream` closes `pr` via `defer` so >1 MiB lines never wedge `pw`/`buildLimiter`; build and `[setup].run` commands accept `ctx` and clean up `marshal-setup-<id>` on cancel; `doc.Files` rejects `"."`; `validateMountTarget` blocks ancestor directories of reserved paths and `/usr/local/bin/marshal`.
+3. **Warm pool & egress sidecar / `NetLog` (`wspool.go`, `egress_control.go`, `egress_fleet.go`, `netlog.go`)**:
+   - `poolManager.fill` checks a per-template generation counter so concurrent `drop`/`deleteWorkspace` discards superseded containers; `adopt()` cleans up `marshal-pool-*` containers even when scaled to `0`; `discard()` uses `rm -f`; `ensureSidecar` removes `marshal-egress` on `network connect` failure; `EgressSidecar` rate-limits `reportBlocked` and drains `ServeEgress` cleanly; `NetLog` synchronizes `.jsonl` appends and prunes old day aggregates.
+
+### Domain B11 — Factory & Coordinator State-Machine Hardening
+1. **Factory tick liveness & delegated stop settlement (`factory_controller.go`, `factory_recovery.go`)**:
+   - Continued delivery merges no longer append no-op `external_closure` journal entries or return early to starve other factory items; `advanceDelegated` logs per-item cancellation errors without aborting `tick()` and settles `stopping` delegated effects once children exit.
+2. **Error retry, attestation, recovery & dependency correctness (`factory_controller.go`, `factory_recovery.go`)**:
+   - `AdvanceFactory` checks `last.Outcome.Error != ""` in `case "implement"` and `case "review"` instead of jumping to `publish`/parking; in-flight worker attestation parks the worker and records a `"park"` effect with `ResumeTo`; `seed_not_run` guards with `!c.executing(e.ID)`; stacked `create_pr` recovery compares against `factoryPRBase(item)`; started dependent items raise `need_failed` when a need stops/closes without merging.
+3. **Worker slot cleanup & Coordinator stopping/delivery (`factory_ownership.go`, `fleet.go`, `coordinator_supervise.go`, `coordinator_assignments.go`)**:
+   - `ResumeFactoryWorkerFresh` and `Fleet.spawn` release slots/runtimes on every post-`startRuntime` error; `coordinatorSuperviseStoppingTask` resumes unsettled local and remote assignments; `coordinatorRetryAssignment` holds `lockAssignment`; `deliverInstruction` only marks `Prompted = true` once prompt delivery succeeds.

@@ -1349,7 +1349,7 @@
       "reason": "The last one is the naming to keep; I have read it and it can ship.",
       "findings": [
         {
-          "severity": "minor",
+          "severity": "should-fix",
           "path": "app/lib/src/ui/factory/work_item_screen.dart",
           "line": 42,
           "title": "Name the stage in words as well as the strip"

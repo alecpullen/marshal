@@ -4097,6 +4097,11 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
           answer: answer,
         ),
       ),
+      // A refused acceptance is the card's to show, in the bridge's own words and
+      // with the reason the person typed still in the sheet, so it is thrown to
+      // the card rather than swallowed into this screen's banner (design C5).
+      onAccept: (reason) =>
+          store.accept(host, item.id, view.decisionID, reason),
       onRetryWork: (choice) => _command(
         () => store.retry(
           host,
@@ -4701,6 +4706,11 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
                 answer: answer,
               ),
             ),
+      // The Floor answers the same stop as the work item's screen, and a refusal
+      // is the card's to show, so it is thrown rather than caught here (C5).
+      onAccept: store == null
+          ? null
+          : (reason) => store.accept(host, item.id, view.decisionID, reason),
       onRetryWork: store == null
           ? null
           : (choice) => _command(

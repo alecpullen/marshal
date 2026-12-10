@@ -23,6 +23,7 @@ class FloorInspector extends StatefulWidget {
     this.onOpenTranscript,
     this.onApprove,
     this.onAnswer,
+    this.onAccept,
     this.onRetryWork,
     this.onReconcile,
     this.onComplete,
@@ -42,6 +43,10 @@ class FloorInspector extends StatefulWidget {
   final VoidCallback? onOpenTranscript;
   final Future<void> Function()? onApprove;
   final Future<void> Function(String answer)? onAnswer;
+
+  /// Accepts the stopped item's known findings. It is thrown to the card so a
+  /// refusal is shown there, in the bridge's words, with the reason kept.
+  final Future<void> Function(String reason)? onAccept;
   final Future<void> Function(RecoveryChoice choice)? onRetryWork;
   final Future<void> Function({bool stopped})? onReconcile;
   final Future<void> Function()? onComplete;
@@ -123,6 +128,7 @@ class _FloorInspectorState extends State<FloorInspector> {
                   profiles: widget.profiles,
                   onApprove: widget.onApprove,
                   onAnswer: widget.onAnswer,
+                  onAccept: widget.onAccept,
                   onRetryWork: widget.onRetryWork,
                   onReconcile: widget.onReconcile,
                   onComplete: widget.onComplete,

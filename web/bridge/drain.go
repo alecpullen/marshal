@@ -256,6 +256,12 @@ type drainCoordinator struct {
 	// own work and are deliberately not persisted.
 	owners       map[string]*drainOwner
 	reservations map[string]*drainReservation
+	// ownersComplete says whether the caller has declared the owner set
+	// complete (SealOwners). It is what keeps "every registered owner has
+	// installed its gate" from being vacuously true on an owner set that is
+	// merely empty: silence is not an answer, and an empty list is not a
+	// proof that nothing is running.
+	ownersComplete bool
 	// ownerSeq hands out owner generations from one sequence, so a generation is
 	// never reused in this process even by a recycled owner.
 	ownerSeq uint64
@@ -343,25 +349,116 @@ func (c *drainCoordinator) liveLocked() bool {
 	return false
 }
 
-// commitLocked replaces the record at previous and adopts the revision the
-// journal committed.
+// drainCommitEffects is what a transition does to this process's in-memory
+// account once the journal holds it, written as a function of the committed
+// record.
+//
+// It is a function of the record rather than of the caller's intent so that a
+// reconciled commit (see reconcileLocked) applies exactly what a normal one
+// does: both paths run the same code, and neither can be the only correct one.
+type drainCommitEffects func(committed drainstate.Record)
+
+// commitLocked replaces the record at previous, adopts the revision the journal
+// committed, and runs the effects that belong to that transition.
 //
 // An error is never an acceptance: the caller leaves its phase where the record
 // has it, refuses the mutation, and retries when the journal can write again. A
 // revision conflict is reported as a stale observation, because the instance
-// moved on while the caller had its back turned.
-func (c *drainCoordinator) commitLocked(previous uint64, next drainstate.Record) error {
+// moved on while the caller had its back turned. An indeterminate write is
+// reconciled instead, because there the record may already be the one on disk.
+func (c *drainCoordinator) commitLocked(previous uint64, next drainstate.Record, effects drainCommitEffects) error {
 	next.InstanceID = c.instanceID
 	if err := c.journal.CompareAndSave(previous, next); err != nil {
-		if errors.Is(err, drainstate.ErrRevisionConflict) {
+		switch {
+		case errors.Is(err, drainstate.ErrIndeterminate):
+			return c.reconcileLocked(previous, next, effects, err)
+		case errors.Is(err, drainstate.ErrRevisionConflict):
 			return fmt.Errorf("%w: %w", ErrDrainStale, err)
+		default:
+			return fmt.Errorf("%w: %w", ErrDrainCommit, err)
 		}
-		return fmt.Errorf("%w: %w", ErrDrainCommit, err)
 	}
 	// The journal assigns the revision: one past the record it replaced.
 	next.Schema, next.Revision = drainstate.SchemaVersion, previous+1
-	c.rec, c.held = next, true
+	c.adoptLocked(next, effects)
 	return nil
+}
+
+// reconcileLocked settles a write the journal could not confirm.
+//
+// The store reports ErrIndeterminate when the replacement reached the record's
+// name and the directory sync failed, so the transition may already be the one
+// on disk — installed at revision previous+1 with the phase that was asked for.
+// A journal that holds exactly this transition has committed it: the record is
+// adopted with the effects that belong to it, and the mutation is not refused.
+//
+// Refusing while the record says otherwise is what wedges a coordinator: every
+// later mutation would compare against the revision it remembers rather than the
+// one on disk, every one of them would be reported stale, and even the withdrawal
+// that would reopen admission would be refused. Status would report a phase disk
+// does not hold, and the transition's in-memory effects would never run.
+//
+// Anything else is a refusal: a record that is unreadable, is not at previous+1,
+// or holds a transition this coordinator did not ask for leaves the in-memory
+// record where it was, and admission stays closed.
+func (c *drainCoordinator) reconcileLocked(previous uint64, next drainstate.Record, effects drainCommitEffects, cause error) error {
+	committed, err := c.journal.Load()
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrDrainCommit, errors.Join(cause, err))
+	}
+	if committed.Revision != previous+1 || committed.RequestID != next.RequestID || committed.Phase != next.Phase {
+		return fmt.Errorf("%w: %w", ErrDrainCommit, cause)
+	}
+	c.adoptLocked(committed, effects)
+	return nil
+}
+
+// adoptLocked makes rec the committed record and runs the effects that belong to
+// it. A confirmed write and a reconciled one both arrive here, which is why the
+// effects are a function of the record.
+func (c *drainCoordinator) adoptLocked(rec drainstate.Record, effects drainCommitEffects) {
+	c.rec, c.held = rec, true
+	if effects != nil {
+		effects(rec)
+	}
+}
+
+// applyStartLocked is what a recorded request does to the membership: the
+// previous operation's acknowledgements were given for it, and the owners are
+// the same live processes with their generations intact. They are members of
+// this operation until they answer for it, and an unanswered member holds
+// activation.
+func (c *drainCoordinator) applyStartLocked(drainstate.Record) {
+	for _, o := range c.owners {
+		o.gate = drainGateInstalling
+		o.running, o.waiting = 0, 0
+		o.detail, o.work = "", nil
+	}
+}
+
+// applyWithdrawingLocked is what a committed withdrawal does to the membership:
+// it voids every acknowledgement. Each owner is thawing until it says otherwise,
+// and an owner that never says otherwise stays visible.
+func (c *drainCoordinator) applyWithdrawingLocked(drainstate.Record) {
+	for _, o := range c.owners {
+		if o.gate == drainGateExited {
+			continue
+		}
+		o.gate = drainGateThawing
+		o.running, o.waiting = 0, 0
+		o.detail, o.work = "withdrawal: the gate has not thawed yet", nil
+	}
+}
+
+// applyWithdrawnLocked is what a committed withdrawal's outcome does: it releases
+// the queued work the bridge had reserved.
+//
+// The release is this process's own: a reservation that was held through the
+// withdrawal stops holding anything, so the dispatcher that took it may run the
+// work. Nothing about the release is recorded, and a completion that arrives
+// afterwards is a no-op.
+func (c *drainCoordinator) applyWithdrawnLocked(drainstate.Record) {
+	c.reservations = map[string]*drainReservation{}
 }
 
 // nextRecordLocked is the committed record prepared for a new phase, with this
@@ -456,7 +553,16 @@ func reservationDetail(r drainReservation) string {
 	}
 }
 
-// Start records a request to restart into targetID and closes admission for it.
+// Start records a request to restart into target and closes admission for it.
+//
+// target is the pair the operation validated, in full: its identity, the version
+// it reports, and both executable digests. A pair ID alone is not an identity the
+// readiness report can be checked against — the process that comes up has to
+// confirm that the bytes running are the bytes that were validated — so the caller
+// hands over the pair it staged. previous is the pair an operator recovers to; it
+// comes from the deployed catalog's active pair, which this coordinator has no
+// seam to read, so it is the caller's to supply (the zero pair when nothing is
+// known to be running).
 //
 // observedRevision is the journal revision the caller last read; a request that
 // names a revision this instance has moved past is refused, so a duplicate that
@@ -470,17 +576,17 @@ func reservationDetail(r drainReservation) string {
 // a settled one is a new operation linked to the outcome it retries, and it is
 // the explicit request that lifts the suppression of a withdrawn target; a
 // different build is the other way to lift it.
-func (c *drainCoordinator) Start(instanceID, targetID string, observedRevision uint64) (contract.DrainStatus, error) {
+func (c *drainCoordinator) Start(instanceID string, target, previous drainstate.Pair, observedRevision uint64) (contract.DrainStatus, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.checkInstance(instanceID); err != nil {
 		return c.statusLocked(), err
 	}
-	if strings.TrimSpace(targetID) == "" {
+	if strings.TrimSpace(target.ID) == "" {
 		return c.statusLocked(), errors.New("bridge: a drain needs a target pair")
 	}
 	if c.liveLocked() {
-		if c.rec.Target.ID == targetID {
+		if c.rec.Target.ID == target.ID {
 			return c.statusLocked(), nil
 		}
 		return c.statusLocked(), fmt.Errorf("%w: %q is draining towards %q", ErrDrainConflict, c.rec.RequestID, c.rec.Target.ID)
@@ -501,7 +607,8 @@ func (c *drainCoordinator) Start(instanceID, targetID string, observedRevision u
 		RequestID:    requestID,
 		Phase:        drainstate.PhaseInstalling,
 		SourceBootID: c.bootID,
-		Target:       drainstate.Pair{ID: targetID},
+		Target:       target,
+		Previous:     previous,
 		RequestedAt:  now,
 		UpdatedAt:    now,
 	}
@@ -510,17 +617,8 @@ func (c *drainCoordinator) Start(instanceID, targetID string, observedRevision u
 		// reuse of its identity.
 		next.PredecessorID = c.rec.RequestID
 	}
-	if err := c.commitLocked(observed, next); err != nil {
+	if err := c.commitLocked(observed, next, c.applyStartLocked); err != nil {
 		return c.statusLocked(), err
-	}
-	// The previous operation's acknowledgements were given for it, and the
-	// owners are the same live processes with their generations intact. They are
-	// members of this operation until they answer for it, and an unanswered
-	// member holds activation.
-	for _, o := range c.owners {
-		o.gate = drainGateInstalling
-		o.running, o.waiting = 0, 0
-		o.detail, o.work = "", nil
 	}
 	return c.statusLocked(), nil
 }
@@ -555,19 +653,11 @@ func (c *drainCoordinator) Withdraw(instanceID, drainID string) (contract.DrainS
 	}
 	next := c.nextRecordLocked(drainstate.PhaseWithdrawing)
 	next.SuppressedTarget = c.rec.Target.ID
-	if err := c.commitLocked(c.rec.Revision, next); err != nil {
+	// The committed withdrawal voids every acknowledgement: the effects of the
+	// transition thaw the owners, whether the journal confirmed the write or the
+	// record was reconciled to it.
+	if err := c.commitLocked(c.rec.Revision, next, c.applyWithdrawingLocked); err != nil {
 		return c.statusLocked(), err
-	}
-	// The committed withdrawal voids every acknowledgement. Each owner is now
-	// thawing until it says otherwise, and an owner that never says otherwise
-	// stays visible.
-	for _, o := range c.owners {
-		if o.gate == drainGateExited {
-			continue
-		}
-		o.gate = drainGateThawing
-		o.running, o.waiting = 0, 0
-		o.detail, o.work = "withdrawal: the gate has not thawed yet", nil
 	}
 	if err := c.settleWithdrawalLocked(); err != nil {
 		return c.statusLocked(), err
@@ -591,11 +681,7 @@ func (c *drainCoordinator) settleWithdrawalLocked() error {
 			return nil
 		}
 	}
-	if err := c.commitLocked(c.rec.Revision, c.nextRecordLocked(drainstate.PhaseWithdrawn)); err != nil {
-		return err
-	}
-	c.reservations = map[string]*drainReservation{}
-	return nil
+	return c.commitLocked(c.rec.Revision, c.nextRecordLocked(drainstate.PhaseWithdrawn), c.applyWithdrawnLocked)
 }
 
 // RegisterOwner records an owner's current process generation and returns it.
@@ -624,6 +710,10 @@ func (c *drainCoordinator) RegisterOwner(instanceID, owner, name, process string
 	if o == nil {
 		o = &drainOwner{id: owner}
 		c.owners[owner] = o
+		// A set that grew is not the set that was declared complete: an owner the
+		// caller has just discovered was not covered by the seal, so the
+		// activation decision has to wait until discovery finishes again.
+		c.ownersComplete = false
 	}
 	o.name, o.process, o.generation = name, process, c.ownerSeq
 	o.gate = drainGateInstalling
@@ -677,7 +767,7 @@ func (c *drainCoordinator) AcknowledgeOwner(instanceID string, ack drainOwnerAck
 		if !c.installedLocked() {
 			return c.statusLocked(), nil
 		}
-		if err := c.commitLocked(c.rec.Revision, c.nextRecordLocked(drainstate.PhaseDraining)); err != nil {
+		if err := c.commitLocked(c.rec.Revision, c.nextRecordLocked(drainstate.PhaseDraining), nil); err != nil {
 			return c.statusLocked(), err
 		}
 	case drainstate.PhaseWithdrawing:
@@ -688,16 +778,55 @@ func (c *drainCoordinator) AcknowledgeOwner(instanceID string, ack drainOwnerAck
 	return c.statusLocked(), nil
 }
 
-// installedLocked reports whether every registered owner has installed its gate
+// installedLocked reports whether the complete owner set has installed its gate
 // for the operation: it is sealed, waiting for work to cross a boundary, or
 // verified gone. An owner that has not answered is not installed.
+//
+// An owner set the caller has not declared complete is not installed either,
+// however quiet it is: a coordinator that has registered nobody yet cannot tell
+// "no owners exist" from "discovery has not finished", and reading that silence
+// as an empty set is what would let an activation tear down live work.
 func (c *drainCoordinator) installedLocked() bool {
+	if !c.ownersComplete {
+		return false
+	}
 	for _, o := range c.owners {
 		if o.gate == drainGateInstalling {
 			return false
 		}
 	}
 	return true
+}
+
+// SealOwners declares the owner set complete: the caller has registered every
+// work owner it has — every child, every open terminal, every operation it has
+// admitted — and nothing it has not registered can still admit work.
+//
+// It is the explicit call the final decision needs. Requiring acknowledgement from
+// "every registered owner" is vacuous while no owner is registered, which is
+// exactly the state a restarted daemon is in until owner discovery finishes; an
+// activation asked in that window would otherwise commit with an empty set and
+// tear down live work. The seal is taken under this lock, so it cannot interleave
+// with a registration or a gate install: after it returns, every owner the caller
+// found is a member, and registering one it missed clears the seal again rather
+// than leaving an owner nobody counted.
+//
+// It also commits `draining` when the set it seals has already installed every
+// gate, because sealing can be the last thing an installing operation was waiting
+// for.
+func (c *drainCoordinator) SealOwners(instanceID string) (contract.DrainStatus, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkInstance(instanceID); err != nil {
+		return c.statusLocked(), err
+	}
+	c.ownersComplete = true
+	if c.held && c.rec.Phase == drainstate.PhaseInstalling && c.installedLocked() {
+		if err := c.commitLocked(c.rec.Revision, c.nextRecordLocked(drainstate.PhaseDraining), nil); err != nil {
+			return c.statusLocked(), err
+		}
+	}
+	return c.statusLocked(), nil
 }
 
 // ReserveRoot admits one operation the bridge is about to hand to an owner —
@@ -746,12 +875,20 @@ func (c *drainCoordinator) reserve(instanceID, kind, parent, owner string) (drai
 		r.DrainID = c.rec.RequestID
 	}
 	c.reservations[r.ID] = &r
-	if kind == drainReserveTransfer {
-		if o, ok := c.owners[owner]; ok && (o.gate == drainGateSealed || o.gate == drainGateWaiting) {
-			o.gate = drainGateWaiting
-			o.waiting++
-			o.detail = "a continuation is being transferred to this owner"
-		}
+	// Any reservation handed to an owner invalidates what that owner last said
+	// about its gate, whatever the kind: an owner that reported itself sealed and
+	// empty a moment ago is neither now, and its acknowledgement must not outlive
+	// the reservation that contradicts it. It is not only a continuation that
+	// contradicts it — a root reservation hands the owner work it has not
+	// registered yet, and if the acknowledgement survived that, activation would
+	// see a sealed owner with no reservation and commit while the work runs.
+	//
+	// The owner's next report after registering the work re-seals it, so the
+	// invalidation costs one report rather than a stuck drain.
+	if o, ok := c.owners[owner]; ok && (o.gate == drainGateSealed || o.gate == drainGateWaiting) {
+		o.gate = drainGateWaiting
+		o.waiting++
+		o.detail = reservationDetail(r)
 	}
 	return r, c.statusLocked(), nil
 }
@@ -804,6 +941,13 @@ func (c *drainCoordinator) TryActivate(instanceID, drainID, targetID string) (co
 	if targetID != c.rec.Target.ID {
 		return c.statusLocked(), fmt.Errorf("%w: activation names %q, the operation records %q", ErrDrainStale, targetID, c.rec.Target.ID)
 	}
+	// Safety is never inferred from silence. Until the caller has declared the
+	// owner set complete, "no owner has failed to seal" is equally the state of a
+	// coordinator that has registered nobody yet, so an empty set is refused
+	// rather than read as an empty world.
+	if !c.ownersComplete {
+		return c.statusLocked(), fmt.Errorf("%w: no owner set has been sealed: owner discovery has not finished", ErrDrainNotReady)
+	}
 	for _, o := range c.owners {
 		if o.gate != drainGateSealed && o.gate != drainGateExited {
 			return c.statusLocked(), fmt.Errorf("%w: %q has not sealed its gate", ErrDrainNotReady, o.id)
@@ -812,7 +956,7 @@ func (c *drainCoordinator) TryActivate(instanceID, drainID, targetID string) (co
 	if len(c.reservations) > 0 {
 		return c.statusLocked(), fmt.Errorf("%w: %d admission reservation(s) are outstanding", ErrDrainNotReady, len(c.reservations))
 	}
-	if err := c.commitLocked(c.rec.Revision, c.nextRecordLocked(drainstate.PhaseActivating)); err != nil {
+	if err := c.commitLocked(c.rec.Revision, c.nextRecordLocked(drainstate.PhaseActivating), nil); err != nil {
 		return c.statusLocked(), err
 	}
 	return c.statusLocked(), nil

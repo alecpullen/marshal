@@ -29,7 +29,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -440,10 +439,12 @@ func probeVersion(path string) (string, error) {
 	// around its write: the kernel refuses to execute a file that has an open
 	// writer. That is a transient race between two attempts, not a bad build, so
 	// it is retried for a bounded moment and refused only if it persists.
+	// versionBusy names that refusal where the system has one (versionbusy_unix.go)
+	// and never recognises it where it does not.
 	deadline := time.Now().Add(versionBusyGrace)
 	for {
 		version, err := runVersion(ctx, path)
-		if err == nil || !errors.Is(err, syscall.ETXTBSY) || ctx.Err() != nil || time.Now().After(deadline) {
+		if err == nil || !versionBusy(err) || ctx.Err() != nil || time.Now().After(deadline) {
 			return version, err
 		}
 		time.Sleep(versionBusyPoll)

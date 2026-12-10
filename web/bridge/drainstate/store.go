@@ -388,10 +388,19 @@ func (s *Store) acquire() (func(), error) {
 	}
 }
 
-// release removes the lock file this holder created, unless it was broken as
-// stale and taken by another writer in the meantime.
+// release removes the lock file this holder created, and only while the file still
+// carries its token: a lock that was broken as stale and taken by another writer is
+// never removed by the holder it was taken from.
+//
+// A lock file that cannot be read is left alone. Removing it on a read error — the
+// ENOENT of a lock that was broken between the check and the removal, or an I/O
+// error — would remove whatever is at the path, which may be the next holder's
+// lock, and two writers would then hold the exclusion at once. Leaving a lock this
+// holder cannot prove is its own makes the next writer break it as stale, which
+// costs it a wait and never admits a second writer.
 func (s *Store) release(token string) {
-	if data, err := s.ops.readFile(s.lockPath()); err == nil && strings.TrimSpace(string(data)) != token {
+	data, err := s.ops.readFile(s.lockPath())
+	if err != nil || strings.TrimSpace(string(data)) != token {
 		return
 	}
 	s.ops.remove(s.lockPath())

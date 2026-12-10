@@ -371,3 +371,90 @@ func TestDrainStoreTransitions(t *testing.T) {
 		}
 	})
 }
+
+// TestDrainStoreLock holds the compare-and-replace lock to the one thing it is for:
+// exactly one writer of an instance's record at a time, across the stale break that
+// keeps a crashed daemon from locking itself out for good.
+func TestDrainStoreLock(t *testing.T) {
+	t.Run("release leaves a lock another writer has taken", func(t *testing.T) {
+		s := New(t.TempDir(), "inst-a")
+		release, err := s.acquire()
+		if err != nil {
+			t.Fatalf("acquire: %v", err)
+		}
+		held, err := os.ReadFile(s.lockPath())
+		if err != nil {
+			t.Fatalf("read the lock this process holds: %v", err)
+		}
+		token := strings.TrimSpace(string(held))
+
+		// Another writer breaks the lock as stale and takes it: the file now carries
+		// that writer's token, and the original holder must not remove it — removing it
+		// would admit a third writer beside the second.
+		if err := os.Remove(s.lockPath()); err != nil {
+			t.Fatalf("break the lock as stale: %v", err)
+		}
+		if err := os.WriteFile(s.lockPath(), []byte("another-writer\n"), 0o600); err != nil {
+			t.Fatalf("take the lock over: %v", err)
+		}
+		release()
+		got, err := os.ReadFile(s.lockPath())
+		if err != nil {
+			t.Fatalf("the previous holder removed the next holder's lock: %v", err)
+		}
+		if strings.TrimSpace(string(got)) != "another-writer" {
+			t.Fatalf("lock token = %q, want the next holder's", strings.TrimSpace(string(got)))
+		}
+		// A repeated release with the original token is just as harmless.
+		s.release(token)
+		if _, err := os.Stat(s.lockPath()); err != nil {
+			t.Fatalf("a repeated release removed the next holder's lock: %v", err)
+		}
+	})
+
+	t.Run("release leaves a lock it cannot read", func(t *testing.T) {
+		s := New(t.TempDir(), "inst-a")
+		if err := os.WriteFile(s.lockPath(), []byte("mine\n"), 0o600); err != nil {
+			t.Fatalf("write the lock: %v", err)
+		}
+		read := s.ops.readFile
+		s.ops.readFile = func(name string) ([]byte, error) {
+			if name == s.lockPath() {
+				return nil, errors.New("read the lock: input/output error")
+			}
+			return read(name)
+		}
+		s.release("mine")
+		// The lock may be somebody else's by now, and this holder cannot prove
+		// otherwise: it is left for the stale break rather than removed blind.
+		if _, err := os.Stat(s.lockPath()); err != nil {
+			t.Fatalf("a lock that could not be read was removed: %v", err)
+		}
+	})
+
+	t.Run("a stale lock is broken and taken", func(t *testing.T) {
+		s := New(t.TempDir(), "inst-a")
+		if err := os.WriteFile(s.lockPath(), []byte("dead-holder\n"), 0o600); err != nil {
+			t.Fatalf("write the abandoned lock: %v", err)
+		}
+		abandoned := time.Now().Add(-2 * lockStale)
+		if err := os.Chtimes(s.lockPath(), abandoned, abandoned); err != nil {
+			t.Fatalf("age the abandoned lock: %v", err)
+		}
+		release, err := s.acquire()
+		if err != nil {
+			t.Fatalf("acquire did not break a stale lock: %v", err)
+		}
+		held, err := os.ReadFile(s.lockPath())
+		if err != nil {
+			t.Fatalf("read the lock after the break: %v", err)
+		}
+		if strings.TrimSpace(string(held)) == "dead-holder" {
+			t.Fatal("the stale lock's token is still there: the lock was not taken")
+		}
+		release()
+		if _, err := os.Stat(s.lockPath()); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("release left its own lock behind: %v", err)
+		}
+	})
+}

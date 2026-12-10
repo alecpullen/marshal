@@ -59,119 +59,127 @@ func (f *Fleet) SweepRestarts(ctx context.Context, now time.Time) {
 	f.sweepMu.Lock()
 	defer f.sweepMu.Unlock()
 
-	for _, pc := range f.projectChildSnapshot() {
-		pc.mu.Lock()
-		child, reg, ready, recycling := pc.child, pc.reg, pc.ready, pc.recycling
-		pc.mu.Unlock()
-		if child == nil || reg == nil || !ready || recycling != nil {
-			continue
-		}
-
-		state, err := f.askProjectState(ctx, pc)
-		if err != nil {
-			// The child's last view is left as it was: a state the bridge
-			// could not read says nothing about the build on disk.
-			slog.Default().Warn("webbridge: project state failed", "root", pc.root, "err", err)
-			continue
-		}
-		if len(state.Stale) == 0 {
+	// A drain owns every child's lifetime until it settles: recycling a stale
+	// child here would invalidate the acknowledgement that accounted for it, so
+	// the recycling half of the sweep is suspended exactly as the idle sweep and
+	// the linger already are (docs/daemon/durable-restart-drain.md, "Closing the
+	// last race"). The daemon's own restart still runs below, through the final
+	// barrier, because that is the operation's decision to make.
+	if !f.intakeGateClosed() {
+		for _, pc := range f.projectChildSnapshot() {
 			pc.mu.Lock()
-			pc.restart = nil
+			child, reg, ready, recycling := pc.child, pc.reg, pc.ready, pc.recycling
 			pc.mu.Unlock()
-			continue
-		}
-
-		// What holds the restart back: a busy child, or a child someone is
-		// looking at that was active within the quiet window (decision 3).
-		waitingFor := ""
-		switch {
-		case len(state.Busy) > 0:
-			waitingFor = strings.Join(state.Busy, ", ")
-		case !reg.quietSince(now.Add(-restartQuiet)):
-			waitingFor = waitingForQuiet
-		}
-		pc.mu.Lock()
-		// The refused build's sentence is kept beside the file it describes,
-		// so a sweep that saw the child current in between still reports why
-		// the build on disk was refused (decision 8).
-		refused := pc.refusedText
-		pc.restart = &DaemonRestart{Reasons: state.Stale, WaitingFor: waitingFor, Refused: refused}
-		pc.mu.Unlock()
-		if waitingFor != "" {
-			continue
-		}
-
-		// The new build is checked before the note, so a restart that would
-		// spawn a binary that cannot start is refused instead (decision 9).
-		bin, err := exec.LookPath(f.marshalBin)
-		if err != nil {
-			slog.Default().Warn("webbridge: resolve the marshal binary",
-				"root", pc.root, "bin", f.marshalBin, "err", err)
-			continue
-		}
-		info, err := os.Stat(bin)
-		if err != nil {
-			slog.Default().Warn("webbridge: stat the marshal binary",
-				"root", pc.root, "bin", bin, "err", err)
-			continue
-		}
-		pc.mu.Lock()
-		refusedInfo := pc.refused
-		pc.mu.Unlock()
-		if sameBinary(refusedInfo, info) {
-			// This exact binary already failed its check: a restart would
-			// spawn it, so nothing restarts this child for any reason until
-			// the file's identity changes (decision 8).
-			continue
-		}
-
-		cctx, cancel := context.WithTimeout(ctx, buildCheckTimeout)
-		version, err := f.checkNewBuild(cctx, bin)
-		cancel()
-		if err != nil {
-			line := headerLine(err.Error())
-			pc.mu.Lock()
-			pc.refused, pc.refusedText = info, line
-			pc.restart = &DaemonRestart{Reasons: state.Stale, Refused: line}
-			pc.mu.Unlock()
-			staysOn := state.Version
-			if staysOn == "" {
-				staysOn = "its current build"
+			if child == nil || reg == nil || !ready || recycling != nil {
+				continue
 			}
-			f.sendProjectNote(ctx, pc, fmt.Sprintf(
-				"A new marshal build could not start (%s); this project stays on %s.", line, staysOn))
-			slog.Default().Warn("webbridge: new marshal build could not start",
-				"root", pc.root, "bin", bin, "err", line)
-			continue
-		}
-		pc.mu.Lock()
-		pc.refused, pc.refusedText = nil, ""
-		if pc.restart != nil && pc.restart.Refused != "" {
-			// The build that could not start is gone or fixed, so its text
-			// no longer describes anything.
-			pc.restart = &DaemonRestart{Reasons: pc.restart.Reasons, WaitingFor: pc.restart.WaitingFor}
-		}
-		pc.mu.Unlock()
 
-		// Busy is asked again, right before the note, so the window a prompt
-		// can start in is the time a note takes (decision 2).
-		again, err := f.askProjectState(ctx, pc)
-		if err != nil {
-			slog.Default().Warn("webbridge: project state before a restart failed",
-				"root", pc.root, "err", err)
-			continue
-		}
-		if len(again.Busy) > 0 {
-			waitingFor := strings.Join(again.Busy, ", ")
+			state, err := f.askProjectState(ctx, pc)
+			if err != nil {
+				// The child's last view is left as it was: a state the bridge
+				// could not read says nothing about the build on disk.
+				slog.Default().Warn("webbridge: project state failed", "root", pc.root, "err", err)
+				continue
+			}
+			if len(state.Stale) == 0 {
+				pc.mu.Lock()
+				pc.restart = nil
+				pc.mu.Unlock()
+				continue
+			}
+
+			// What holds the restart back: a busy child, or a child someone is
+			// looking at that was active within the quiet window (decision 3).
+			waitingFor := ""
+			switch {
+			case len(state.Busy) > 0:
+				waitingFor = strings.Join(state.Busy, ", ")
+			case !reg.quietSince(now.Add(-restartQuiet)):
+				waitingFor = waitingForQuiet
+			}
 			pc.mu.Lock()
-			if pc.restart != nil {
-				pc.restart = &DaemonRestart{Reasons: pc.restart.Reasons, WaitingFor: waitingFor}
+			// The refused build's sentence is kept beside the file it describes,
+			// so a sweep that saw the child current in between still reports why
+			// the build on disk was refused (decision 8).
+			refused := pc.refusedText
+			pc.restart = &DaemonRestart{Reasons: state.Stale, WaitingFor: waitingFor, Refused: refused}
+			pc.mu.Unlock()
+			if waitingFor != "" {
+				continue
+			}
+
+			// The new build is checked before the note, so a restart that would
+			// spawn a binary that cannot start is refused instead (decision 9).
+			bin, err := exec.LookPath(f.marshalBin)
+			if err != nil {
+				slog.Default().Warn("webbridge: resolve the marshal binary",
+					"root", pc.root, "bin", f.marshalBin, "err", err)
+				continue
+			}
+			info, err := os.Stat(bin)
+			if err != nil {
+				slog.Default().Warn("webbridge: stat the marshal binary",
+					"root", pc.root, "bin", bin, "err", err)
+				continue
+			}
+			pc.mu.Lock()
+			refusedInfo := pc.refused
+			pc.mu.Unlock()
+			if sameBinary(refusedInfo, info) {
+				// This exact binary already failed its check: a restart would
+				// spawn it, so nothing restarts this child for any reason until
+				// the file's identity changes (decision 8).
+				continue
+			}
+
+			cctx, cancel := context.WithTimeout(ctx, buildCheckTimeout)
+			version, err := f.checkNewBuild(cctx, bin)
+			cancel()
+			if err != nil {
+				line := headerLine(err.Error())
+				pc.mu.Lock()
+				pc.refused, pc.refusedText = info, line
+				pc.restart = &DaemonRestart{Reasons: state.Stale, Refused: line}
+				pc.mu.Unlock()
+				staysOn := state.Version
+				if staysOn == "" {
+					staysOn = "its current build"
+				}
+				f.sendProjectNote(ctx, pc, fmt.Sprintf(
+					"A new marshal build could not start (%s); this project stays on %s.", line, staysOn))
+				slog.Default().Warn("webbridge: new marshal build could not start",
+					"root", pc.root, "bin", bin, "err", line)
+				continue
+			}
+			pc.mu.Lock()
+			pc.refused, pc.refusedText = nil, ""
+			if pc.restart != nil && pc.restart.Refused != "" {
+				// The build that could not start is gone or fixed, so its text
+				// no longer describes anything.
+				pc.restart = &DaemonRestart{Reasons: pc.restart.Reasons, WaitingFor: pc.restart.WaitingFor}
 			}
 			pc.mu.Unlock()
-			continue
-		}
 
-		f.recycleProjectChild(ctx, pc, state, version)
+			// Busy is asked again, right before the note, so the window a prompt
+			// can start in is the time a note takes (decision 2).
+			again, err := f.askProjectState(ctx, pc)
+			if err != nil {
+				slog.Default().Warn("webbridge: project state before a restart failed",
+					"root", pc.root, "err", err)
+				continue
+			}
+			if len(again.Busy) > 0 {
+				waitingFor := strings.Join(again.Busy, ", ")
+				pc.mu.Lock()
+				if pc.restart != nil {
+					pc.restart = &DaemonRestart{Reasons: pc.restart.Reasons, WaitingFor: waitingFor}
+				}
+				pc.mu.Unlock()
+				continue
+			}
+
+			f.recycleProjectChild(ctx, pc, state, version)
+		}
 	}
 
 	// The bridge's own binary is checked last, still under sweepMu: every

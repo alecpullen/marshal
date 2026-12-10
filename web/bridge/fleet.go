@@ -3350,6 +3350,10 @@ type fleetDrain struct {
 	inst   string
 	bootID string
 	owners map[string]*drainMember
+	// closing is set once this process has decided to restart: admission stays
+	// shut from that decision until the process is replaced, whatever phase the
+	// durable record then settles at.
+	closing atomic.Bool
 }
 
 func newFleetDrain(c *drainCoordinator, instanceID, bootID string) *fleetDrain {
@@ -3726,12 +3730,32 @@ func (d *fleetDrain) busy() bool {
 	if d == nil {
 		return false
 	}
+	// A fleet that has decided to restart keeps admission shut until the
+	// process it decided for is gone, whatever phase the record settled at: an
+	// activation is `activating`, and a forced restart is `overridden`, which is
+	// not a phase admission reopens on. Work admitted in that window is work the
+	// shutdown ends (docs/daemon/durable-restart-drain.md, "Closing the last
+	// race").
+	if d.closing.Load() {
+		return true
+	}
 	switch d.c.Status().Phase {
 	case contract.DrainPhaseInstalling, contract.DrainPhaseDraining,
 		contract.DrainPhaseWithdrawing, contract.DrainPhaseActivating:
 		return true
 	}
 	return false
+}
+
+// close keeps admission shut from the moment this process decides to restart
+// until it is replaced. It is what makes `overridden` safe to record: the
+// durable outcome says a force request walked over the drain, and the fleet's own
+// account says nothing may start behind it.
+func (d *fleetDrain) close() {
+	if d == nil {
+		return
+	}
+	d.closing.Store(true)
 }
 
 // ackLocked hands the coordinator this owner's current membership. It is a no-op
@@ -3824,6 +3848,15 @@ func (f *Fleet) InstallDrainGates(ctx context.Context) []string {
 			d.unreachable(owner)
 		}
 		asked = append(asked, owner)
+	}
+	// The owner set is complete: every work owner this fleet has is registered
+	// and has been asked for its gate, which is what the final decision needs.
+	// Sealing here is what turns "no registered owner has failed to seal" from a
+	// vacuous truth into an answer about a known set — a coordinator nobody
+	// sealed answers ErrDrainNotReady forever, and an activation over a silence
+	// of that shape would tear down live work (SealOwners).
+	if _, err := d.c.SealOwners(d.inst); err != nil {
+		slog.Default().Warn("webbridge: seal the drain owner set", "err", err)
 	}
 	return asked
 }

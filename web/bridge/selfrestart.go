@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"marshal/web/bridge/contract"
+	"marshal/web/bridge/drainstate"
 )
 
 // daemonRestartPath is the socket's restart route (P6 B5).
@@ -37,9 +38,155 @@ type SelfRestart struct {
 	Path    string // the binary to execute
 	Version string // what its --version reported
 	Reason  string // "a new webbridge build" or "a restart was asked for"
+	// DrainID and Target are the coordinator's one-shot activation decision:
+	// the operation it committed and the pair it committed for. Both are empty
+	// for a legacy restart no drain operation governs, and for an explicit force
+	// request, which walks over a drain rather than settling it.
+	DrainID string
+	Target  string
+}
+
+// restartDecision is the coordinator's one-shot answer to one restart attempt.
+//
+// Exactly one of the three outcomes is set:
+//
+//   - Legacy: no drain operation is recorded, so this is the plain restart the
+//     daemon performed before drains existed.
+//   - Committed: the coordinator committed `activating` for DrainID and Target,
+//     and those two are what the main loop hands over to.
+//   - Waiting: the operation is recorded but the decision is not taken; Waiting
+//     names what holds it, and nothing restarts.
+type restartDecision struct {
+	Legacy    bool
+	Committed bool
+	DrainID   string
+	Target    string
+	Waiting   []string
+}
+
+// restartBarrier asks the instance's coordinator for the one-shot activation
+// decision a restart needs (docs/daemon/durable-restart-drain.md, "Closing the
+// last race").
+//
+// Only the coordinator commits an activation, so every non-forced restart — a
+// passive build sweep and the legacy request alike — comes through here. The
+// barrier installs the operation's gate on every live owner and seals the owner
+// set before it asks, which is what makes the answer a statement about the whole
+// fleet rather than about silence. A decision that cannot be committed is
+// reported, never worked around: the caller keeps waiting.
+//
+// passive says the attempt is automatic build detection. A passive attempt is
+// suppressed for the build a withdrawn or refused operation settled on, until a
+// fresh explicit request or a different build (the design's suppression rule).
+// An explicit request is the fresh request that lifts it.
+func (f *Fleet) restartBarrier(ctx context.Context, passive bool, version string) restartDecision {
+	d := f.drainOwners()
+	if d == nil {
+		return restartDecision{Legacy: true}
+	}
+	st := d.c.Status()
+	if st.OperationID == "" {
+		return restartDecision{Legacy: true}
+	}
+	switch st.Phase {
+	case contract.DrainPhaseInstalling, contract.DrainPhaseDraining:
+		// The operation that is in flight owns the decision. Asking every owner
+		// for its gate and declaring the set complete is part of the barrier:
+		// the coordinator refuses an activation over an owner set nobody sealed,
+		// because that is indistinguishable from an empty one.
+		f.InstallDrainGates(ctx)
+		if st.Target == nil || st.Target.ID == "" {
+			return restartDecision{Waiting: []string{"the drain records no target pair"}}
+		}
+		after, err := d.c.TryActivate(d.inst, st.OperationID, st.Target.ID)
+		switch {
+		case err == nil:
+			return restartDecision{Committed: true, DrainID: after.OperationID, Target: st.Target.ID}
+		case errors.Is(err, ErrDrainNotReady):
+			return restartDecision{Waiting: drainWaitingLines(after)}
+		case errors.Is(err, ErrDrainWithdrawing):
+			return restartDecision{Waiting: []string{"the drain is being withdrawn"}}
+		case errors.Is(err, ErrDrainActivating):
+			return restartDecision{Waiting: []string{"activation is already under way"}}
+		default:
+			// A decision the journal could not commit is not a decision: the
+			// record still says what it said, and nothing restarts.
+			return restartDecision{Waiting: []string{headerLine(err.Error())}}
+		}
+	case contract.DrainPhaseWithdrawing:
+		return restartDecision{Waiting: []string{"the drain is being withdrawn"}}
+	case contract.DrainPhaseActivating, contract.DrainPhaseActive:
+		return restartDecision{Waiting: []string{"activation is already under way"}}
+	}
+	// The operation settled without activating. A passive attempt for the build
+	// it settled on stays suppressed; a different build, or an explicit request,
+	// is the way past it.
+	if !passive {
+		return restartDecision{Legacy: true}
+	}
+	if st.Target != nil && version != "" && st.Target.Version == version {
+		return restartDecision{Waiting: []string{
+			"the drain settled as " + string(st.Phase) + " for this build"}}
+	}
+	return restartDecision{Legacy: true}
+}
+
+// drainWaitingLines renders the coordinator's blockers as the lines a status
+// answer reports: who is holding the restart, in the operator's terms.
+func drainWaitingLines(st contract.DrainStatus) []string {
+	if len(st.Blockers) == 0 {
+		return []string{"the drain is not ready to activate"}
+	}
+	lines := make([]string, 0, len(st.Blockers))
+	for _, b := range st.Blockers {
+		name := b.Name
+		if name == "" {
+			name = b.Owner
+		}
+		switch {
+		case b.Detail != "":
+			lines = append(lines, name+": "+b.Detail)
+		case b.Installing:
+			lines = append(lines, name+" is installing its drain gate")
+		default:
+			lines = append(lines, name+" has not sealed its gate")
+		}
+	}
+	return lines
+}
+
+// override commits `overridden` for the operation an explicit force restart
+// walks over, so the durable outcome says a person chose the restart rather than
+// reading as a drain that ran to completion. It is a no-op when no operation is
+// in flight, and it never walks over an activation that has already committed:
+// that record is what hands the process over, and rewriting it would lose the
+// target the new generation is meant to be.
+func (c *drainCoordinator) override(instanceID, reason string) (contract.DrainStatus, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkInstance(instanceID); err != nil {
+		return c.statusLocked(), err
+	}
+	if !c.held {
+		return c.statusLocked(), nil
+	}
+	switch c.rec.Phase {
+	case drainstate.PhaseInstalling, drainstate.PhaseDraining, drainstate.PhaseWithdrawing:
+	default:
+		return c.statusLocked(), nil
+	}
+	next := c.nextRecordLocked(drainstate.PhaseOverridden)
+	next.Error = reason
+	// No effects: the operation is settled, and the work it was waiting on keeps
+	// running until the process this decision restarted is gone.
+	if err := c.commitLocked(c.rec.Revision, next, nil); err != nil {
+		return c.statusLocked(), err
+	}
+	return c.statusLocked(), nil
 }
 
 // SetOwnBinary records the daemon's own executable for the sweep and the route.
+
 func (f *Fleet) SetOwnBinary(path string) error {
 	path = filepath.Clean(path)
 	info, err := os.Stat(path)
@@ -143,7 +290,7 @@ func (f *Fleet) sweepOwnRestart(ctx context.Context, now time.Time) {
 	if len(holds) > 0 {
 		return
 	}
-	f.fireSelfRestart(ctx, selfRestartNewBuild, true)
+	f.fireSelfRestart(ctx, selfRestartNewBuild, true, false)
 }
 
 // daemonHolds lists what keeps the daemon from restarting at now: every
@@ -207,7 +354,12 @@ func (f *Fleet) daemonHolds(ctx context.Context, now time.Time, quiet bool) []st
 // starts in that window is ended by the restart, which decision 2 promises never
 // to do for a restart nobody asked for — --now passes false because it asks for
 // exactly that. The caller holds sweepMu.
-func (f *Fleet) fireSelfRestart(ctx context.Context, reason string, recheck bool) DaemonRestartProgress {
+//
+// forced is the explicit `--now`: it is the one restart that walks over a drain,
+// and it records that it did. Every other attempt takes the coordinator's final
+// barrier, so only that coordinator can commit the one-shot activation decision
+// a safe restart hands to the main loop.
+func (f *Fleet) fireSelfRestart(ctx context.Context, reason string, recheck, forced bool) DaemonRestartProgress {
 	if f.selfFired {
 		// The decision is already made: the same version is answered, and
 		// nothing is announced or sent a second time.
@@ -250,6 +402,40 @@ func (f *Fleet) fireSelfRestart(ctx context.Context, reason string, recheck bool
 		}
 	}
 
+	// The final barrier (docs/daemon/durable-restart-drain.md, "Closing the last
+	// race"): a restart is committed by the instance's coordinator, over its
+	// complete owner set and with nothing reserved, or it does not begin. The
+	// passive sweep and the legacy request both come through here, so neither can
+	// tear down work the operation still owns. A passive attempt takes no fence of
+	// its own: it installs the operation's gate, which belongs to the operation,
+	// and reports what holds it when it cannot commit.
+	var decision restartDecision
+	if forced {
+		// An explicit force request walks over the drain. That is a durable
+		// outcome of its own: the record says an operator overrode the operation,
+		// rather than that the drain settled.
+		if d := f.drainOwners(); d != nil {
+			if _, err := d.c.override(d.inst, "an explicit force request restarted the daemon"); err != nil {
+				slog.Default().Warn("webbridge: record the force restart", "err", err)
+			}
+		}
+	} else {
+		decision = f.restartBarrier(ctx, reason == selfRestartNewBuild, version)
+		if !decision.Legacy && !decision.Committed {
+			f.setOwnRestart(&DaemonRestart{
+				Reasons:    []string{reason},
+				WaitingFor: strings.Join(decision.Waiting, ", "),
+			})
+			return DaemonRestartProgress{WaitingFor: decision.Waiting}
+		}
+	}
+
+	// Admission stays shut from here to the process's end. An activation says so
+	// in the record (`activating`); a forced restart has to say so itself,
+	// because `overridden` is a settled phase admission would otherwise reopen on
+	// during the shutdown (docs/daemon/durable-restart-drain.md, "Durability and
+	// failed activation").
+	f.drainOwners().close()
 	f.selfFired, f.selfVersion = true, version
 	// The status keeps saying what is happening until the process re-executes:
 	// with nothing left to wait for, the restart on its way would otherwise
@@ -260,7 +446,8 @@ func (f *Fleet) fireSelfRestart(ctx context.Context, reason string, recheck bool
 	// is already on its way; never block a sweep on a main that stopped
 	// listening.
 	select {
-	case f.selfRestart <- SelfRestart{Path: f.ownPath, Version: version, Reason: reason}:
+	case f.selfRestart <- SelfRestart{Path: f.ownPath, Version: version, Reason: reason,
+		DrainID: decision.DrainID, Target: decision.Target}:
 	default:
 	}
 	slog.Default().Info("webbridge: restarting the daemon", "version", version, "reason", reason)
@@ -291,12 +478,17 @@ func (f *Fleet) requestRestart(ctx context.Context, now bool, progress func(Daem
 	if !f.hasOwnBinary() {
 		return errNoOwnBinary
 	}
+	// The poll interval is read once, here: the loop's timing is not a setting
+	// that changes under a request in flight, and reading it every pass would let
+	// a caller that shortened it for this request change the wait under a request
+	// that is already running.
+	interval := restartRequestedInterval
 	if now {
 		f.sweepMu.Lock()
 		// --now asks for the restart now: the busy child holding it is what
 		// the caller asked to walk over, so nothing is asked again after the
 		// build check.
-		line := f.fireSelfRestart(ctx, selfRestartRequested, false)
+		line := f.fireSelfRestart(ctx, selfRestartRequested, false, true)
 		f.sweepMu.Unlock()
 		progress(line)
 		return nil
@@ -313,7 +505,7 @@ func (f *Fleet) requestRestart(ctx context.Context, now bool, progress func(Daem
 				WaitingFor: strings.Join(holds, ", "),
 			})
 		} else {
-			line = f.fireSelfRestart(ctx, selfRestartRequested, true)
+			line = f.fireSelfRestart(ctx, selfRestartRequested, true, false)
 		}
 		f.sweepMu.Unlock()
 		if len(holds) > 0 {
@@ -336,7 +528,7 @@ func (f *Fleet) requestRestart(ctx context.Context, now bool, progress func(Daem
 		case <-f.done:
 			// The fleet is closing: nothing is left to restart.
 			return nil
-		case <-time.After(restartRequestedInterval):
+		case <-time.After(interval):
 		}
 	}
 }

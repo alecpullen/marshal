@@ -780,6 +780,35 @@ func activationEntry(cfg config, args []string, studioDir string) (daemon.Launch
 	return daemon.ActivationEntry(entry, studioDir), true, nil
 }
 
+// verifyRestartDecision refuses a restart the fleet decided on when it is not the
+// activation this instance recorded. Only the coordinator emits the one-shot
+// decision, and the durable record is what the hand-over executes: a decision
+// naming another operation, another pair, or nothing at all is stale, and
+// executing it would launch a generation nobody asked for. Admission stays where
+// the record has it.
+func verifyRestartDecision(stateDir string, sr bridge.SelfRestart) error {
+	if sr.DrainID == "" {
+		// A plain restart, or an explicit force request that walked over a drain:
+		// no operation decided this one, so there is nothing to confirm.
+		return nil
+	}
+	_, rec, err := readDrainRecord(stateDir)
+	if errors.Is(err, errNoDrainRecord) {
+		return fmt.Errorf("webbridge: the restart decision %s for pair %s is not recorded in %s; admission stays closed",
+			sr.DrainID, sr.Target, stateDir)
+	}
+	if err != nil {
+		return fmt.Errorf("webbridge: the restart decision %s for pair %s cannot be confirmed: %w; admission stays closed",
+			sr.DrainID, sr.Target, err)
+	}
+	if rec.Phase != drainstate.PhaseActivating || rec.RequestID != sr.DrainID ||
+		(sr.Target != "" && rec.Target.ID != sr.Target) {
+		return fmt.Errorf("webbridge: the restart decision %s for pair %s is not the activation %s records (phase %q, operation %q, pair %q); admission stays closed",
+			sr.DrainID, sr.Target, stateDir, rec.Phase, rec.RequestID, rec.Target.ID)
+	}
+	return nil
+}
+
 // testAsBinaryEnv makes the test binary run as webbridge (TestMain).
 const testAsBinaryEnv = "WEBBRIDGE_TEST_AS_BINARY"
 
@@ -1317,6 +1346,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		slog.Default().Info("webbridge: restarting on " + sr.Version + ": " + sr.Reason)
 		stop()
 		shutdown()
+		// The decision names the operation and the pair the coordinator
+		// committed. Only the coordinator can emit it, and the durable record is
+		// what the hand-over below executes, so a decision the record does not
+		// name is refused rather than executed: admission stays where the record
+		// has it.
+		if err := verifyRestartDecision(cfg.stateDir, sr); err != nil {
+			return err
+		}
 		// A committed activation is not executed here: this build's bytes are
 		// not the ones the operation validated, so the process retires through
 		// its normal shutdown and hands the launch to the instance's stable
@@ -1327,7 +1364,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return aerr
 		}
 		if activate {
-			slog.Default().Info("webbridge: handing the activation to " + entry.Argv()[0])
+			slog.Default().Info("webbridge: handing the activation to "+entry.Argv()[0],
+				"drain", sr.DrainID, "pair", sr.Target)
 			return &errActivate{entry: entry}
 		}
 		return &errReexec{path: sr.Path}

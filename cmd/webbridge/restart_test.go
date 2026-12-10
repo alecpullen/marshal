@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"marshal/web/bridge"
+	"marshal/web/bridge/drainstate"
 )
 
 // buildScript writes a stand-in webbridge build: a shell script whose
@@ -71,6 +72,54 @@ func restartProgress(t *testing.T, client *http.Client, body string) []bridge.Da
 		t.Fatal("POST /api/daemon/restart answered no line")
 	}
 	return lines
+}
+
+// TestARestartDecisionMustBeTheRecordedActivation: only the activation the
+// instance recorded can be handed over. A decision naming another operation,
+// another pair, or nothing at all is refused, and the record keeps admission
+// where it is.
+func TestARestartDecisionMustBeTheRecordedActivation(t *testing.T) {
+	record := func(t *testing.T, instance, request, phase, pair string) string {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "instance-id"), []byte(instance+"\n"), 0o600); err != nil {
+			t.Fatalf("write the instance id: %v", err)
+		}
+		store := drainstate.New(dir, instance)
+		if err := store.CompareAndSave(0, drainstate.Record{
+			RequestID:    request,
+			Phase:        phase,
+			SourceBootID: "boot-1",
+			Target:       drainstate.Pair{ID: pair, Version: "v1"},
+		}); err != nil {
+			t.Fatalf("record the drain: %v", err)
+		}
+		return dir
+	}
+
+	activating := record(t, "inst-decision", "drain-1", drainstate.PhaseActivating, "pair-1")
+	for _, c := range []struct {
+		name   string
+		dir    string
+		sr     bridge.SelfRestart
+		refuse bool
+	}{
+		{"the recorded activation", activating, bridge.SelfRestart{DrainID: "drain-1", Target: "pair-1"}, false},
+		{"a plain restart", activating, bridge.SelfRestart{}, false},
+		{"another operation", activating, bridge.SelfRestart{DrainID: "drain-2", Target: "pair-1"}, true},
+		{"another pair", activating, bridge.SelfRestart{DrainID: "drain-1", Target: "pair-2"}, true},
+		{"an operation that never committed", record(t, "inst-draining", "drain-1", drainstate.PhaseDraining, "pair-1"),
+			bridge.SelfRestart{DrainID: "drain-1", Target: "pair-1"}, true},
+		{"a decision with no record", t.TempDir(), bridge.SelfRestart{DrainID: "drain-1", Target: "pair-1"}, true},
+	} {
+		err := verifyRestartDecision(c.dir, c.sr)
+		if c.refuse && err == nil {
+			t.Errorf("%s: accepted %+v", c.name, c.sr)
+		}
+		if !c.refuse && err != nil {
+			t.Errorf("%s: refused with %v", c.name, err)
+		}
+	}
 }
 
 // TestARestartReturnsTheReexec: asked to restart now, the local daemon says

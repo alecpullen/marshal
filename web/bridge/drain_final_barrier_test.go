@@ -389,7 +389,10 @@ func TestDrainFinalBarrier(t *testing.T) {
 		// The destination reported itself empty a moment ago; a continuation is
 		// in flight to it, so its empty answer no longer stands.
 		d := f.drainOwners()
-		res := d.transfer(drainOwnerProject(x.roots[0]), drainOwnerProject(x.roots[1]), "project")
+		res, err := d.transferReserved(drainOwnerProject(x.roots[0]), drainOwnerProject(x.roots[1]), "project")
+		if err != nil {
+			t.Fatalf("reserving the continuation: %v", err)
+		}
 		if res == nil {
 			t.Fatal("the continuation was admitted without a reservation")
 		}

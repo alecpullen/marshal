@@ -3565,25 +3565,16 @@ func (d *fleetDrain) finish(res *drainReservation) {
 	_, _ = d.c.CompleteReservation(d.inst, res.ID)
 }
 
-// transfer admits a continuation crossing owners: the live parent holds the
-// reservation from before it dispatches, and releases it only once the
+// transferReserved admits a continuation crossing owners: the live parent holds
+// the reservation from before it dispatches, and releases it only once the
 // destination has the work or confirmed a refusal before admission. The
 // coordinator invalidates the destination's acknowledgement in the same step, so
 // a destination that reported empty a moment ago is not counted as empty now.
 //
-// It is transferReserved for the factory continuation's seam, whose caller reads
-// a nil reservation as "this fleet keeps no account". A send that leaves the
-// daemon must use the checked form instead: a nil reservation there would mean
-// work no drain can see left unreserved.
-func (d *fleetDrain) transfer(parent, owner, name string) *drainReservation {
-	res, _ := d.transferReserved(parent, owner, name)
-	return res
-}
-
-// transferReserved is transfer with the account's own failure visible to the
-// caller, so a send that could not be reserved is refused rather than leaving
-// unreserved. A nil reservation with no error is the fleet with no coordinator
-// installed, which admits exactly as it did before the gate existed.
+// The account's own failure is visible to the caller, so a send that could not be
+// reserved is refused rather than leaving unreserved. A nil reservation with no
+// error is the fleet with no coordinator installed, which admits exactly as it
+// did before the gate existed.
 func (d *fleetDrain) transferReserved(parent, owner, name string) (*drainReservation, error) {
 	if d == nil || owner == "" {
 		return nil, nil

@@ -382,7 +382,10 @@ func TestDrainOwnerInventory(t *testing.T) {
 	// destination is not counted on the empty answer it gave a moment ago.
 	d := f.drainOwners()
 	destination := drainOwnerAgent(containerID)
-	res := d.transfer(shared, destination, "agent "+containerID)
+	res, err := d.transferReserved(shared, destination, "agent "+containerID)
+	if err != nil {
+		t.Fatalf("reserving the continuation: %v", err)
+	}
 	if res == nil {
 		t.Fatal("a continuation crossing owners was admitted without a reservation")
 	}

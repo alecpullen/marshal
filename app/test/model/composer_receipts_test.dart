@@ -1,8 +1,11 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/composer_model.dart';
+import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 
 /// The routes a recording composer posts, with the request IDs it named.
@@ -110,6 +113,60 @@ class _Ledger {
       newRequestID: newRequestID ?? () => 'req-${++seq}',
     );
   }
+}
+
+/// A daemon that holds one session's send and answers nothing else: the routes
+/// [ComposerModel.forSession] needs to build a production composer, with the
+/// held answer a drain gives (`web/bridge/intake.go`).
+///
+/// It stands in for the socket because the composition root's part in a
+/// receipt is the host it hands the composer, and only the real factory
+/// carries that host through.
+class _HeldBridge implements Transport {
+  @override
+  Future<Response> send(Request request) async {
+    switch ('${request.method} ${request.path}') {
+      case 'GET /api/daemon':
+        return Response(
+          status: 200,
+          body: jsonEncode({
+            'version': 'dev',
+            'profile': 'default',
+            'pid': 1,
+            'startedAt': 0,
+            'socket': '/tmp/strix.sock',
+            'capabilities': const [sendReceiptCapability],
+            'projects': const [],
+            'pinned': const [],
+            'children': const [],
+            'hosts': const [],
+          }),
+        );
+      case 'GET /api/operator/state':
+        return Response(
+          status: 200,
+          body: jsonEncode({
+            'daemon': 'strix',
+            'drafts': const [],
+            'dismissals': const [],
+            'destinations': const [],
+          }),
+        );
+      case 'POST /api/sessions/s-1/prompt':
+        return Response(
+          status: 200,
+          body: jsonEncode({
+            'status': 'held',
+            'pendingId': 'hold-1',
+            'drainId': 'drain-9',
+          }),
+        );
+    }
+    return const Response(status: 404, body: '{}');
+  }
+
+  @override
+  Stream<String> lines(Request request) => const Stream.empty();
 }
 
 void main() {
@@ -572,6 +629,31 @@ void main() {
       reason: 'the stale "Queued on …" outlived the draft it described',
     );
     expect(model.canRetrySafely, isTrue);
+    model.dispose();
+  });
+
+  test('a session composer names the host it was built for, and links there',
+      () async {
+    // The composition root builds a thread's composer for the host that owns
+    // the thread (main.dart, `composerFor`). Built without it the receipt drew
+    // "Queued" with no machine named and nowhere to open.
+    final model = ComposerModel.forSession(
+      BridgeClient(_HeldBridge()),
+      's-1',
+      view: view,
+      host: 'strix',
+    );
+    view.draft = 'run the tests';
+
+    await model.send('run the tests');
+
+    final receipt = model.draftReceipt!;
+    expect(receipt.words, 'Queued on strix');
+    expect(
+      receipt.place,
+      const Place(PlaceKind.settings, host: 'strix', section: 'hosts'),
+      reason: 'the receipt opens that host’s own update, never another’s',
+    );
     model.dispose();
   });
 }

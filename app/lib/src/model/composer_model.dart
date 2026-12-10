@@ -152,6 +152,7 @@ class ComposerModel extends ChangeNotifier {
     String sessionId, {
     required ThreadViewState view,
     bool running = false,
+    String host = '',
   }) {
     // The thread's draft is kept on the daemon too, so the same reply can be
     // finished on another device (remote Studio plan 3 task 2). A daemon
@@ -185,6 +186,7 @@ class ComposerModel extends ChangeNotifier {
       recordsSends: client.recordsSends,
       view: view,
       running: running,
+      host: host,
     );
   }
 

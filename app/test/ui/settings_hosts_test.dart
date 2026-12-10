@@ -11,6 +11,9 @@ import 'package:marshal_app/src/model/hosts_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/settings/hosts_section.dart';
+import 'package:marshal_app/src/ui/shell/shell.dart';
+
+import '../support/screens.dart' show shellNavFor;
 
 /// Settings › Hosts: the daemon's own answer about its hosts (plan 2, task 2),
 /// and the daemon update its detail presents (plan 6, task 2).
@@ -407,6 +410,67 @@ void main() {
     expect(opened!.kind, PlaceKind.thread);
     expect(opened!.host, 'box', reason: 'the work is opened where it is');
     expect(opened!.id, 'sess-a');
+  });
+
+  testWidgets('the shell hands the section a way to open what a blocker names',
+      (tester) async {
+    // The composition root builds Settings' sections, not the screen that
+    // opens places, so the shell offers its own way out through the builder it
+    // invokes (main.dart, `settingsFor`). A section wired without one draws the
+    // blocker as a fact — never a link that silently does nothing — which is
+    // what the sibling test above covers.
+    final box = _Bridge(
+      _document(
+        drain: _drain(
+          phase: 'draining',
+          blockers: [
+            _blocker(owner: 'proj-a', name: 'api', waiting: 2, work: 'sess-a'),
+          ],
+        ),
+      ),
+    );
+    final model = _model({'box': box});
+    await model.observeDrain('box');
+
+    final opened = <Place>[];
+    void Function(Place place)? open;
+    const place = Place(PlaceKind.settings, section: 'hosts');
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Shell(
+          nav: shellNavFor(place),
+          hosts: [host('box', reach: HostReach.live, lastContact: now)],
+          place: place,
+          now: now,
+          onSelect: opened.add,
+          onNavigation: (go) => open = go,
+          settingsFor: (name, section, state) =>
+              HostsSection(model: model, now: now, onOpenWork: open),
+          content: (_) => const SizedBox.shrink(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(open, isNotNull, reason: 'the screen offers its way of leaving');
+    await tester.tap(
+      find
+          .descendant(of: find.byType(HostsSection), matching: find.text('box'))
+          .first,
+    );
+    await tester.pumpAndSettle();
+    final blocker = find.text('api');
+    await tester.ensureVisible(blocker);
+    await tester.pumpAndSettle();
+    await tester.tap(blocker);
+    await tester.pumpAndSettle();
+
+    expect(
+      opened,
+      [const Place(PlaceKind.thread, host: 'box', id: 'sess-a')],
+      reason: 'the blocker’s work opens on the host that owns it',
+    );
   });
 
   testWidgets('an older daemon’s restart keeps its own waiting reason', (

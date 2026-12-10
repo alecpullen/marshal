@@ -186,6 +186,7 @@ class Shell extends StatefulWidget {
     this.onDismissNotice,
     this.searchFocus,
     this.onHostScope,
+    this.onNavigation,
   });
 
   final NavModel nav;
@@ -284,6 +285,17 @@ class Shell extends StatefulWidget {
   /// Null leaves the figures read over every host.
   final void Function(String? host)? onHostScope;
 
+  /// Reports this shell's one way of leaving, once it is built, to the screen
+  /// that handed it its places.
+  ///
+  /// Settings' sections are built by the composition root, not by the shell,
+  /// so a section that opens work — Settings › Hosts' blocker rows — has no
+  /// other way to reach the screen's own `_go` (durable restart, plan 6 task
+  /// 2). What is reported is [_place]'s own navigation, guard included. Null
+  /// leaves every such link drawn as a fact, because a link that goes nowhere
+  /// is worse than one that was never offered.
+  final void Function(void Function(Place place) go)? onNavigation;
+
   @override
   State<Shell> createState() => _ShellState();
 }
@@ -296,6 +308,19 @@ class _ShellState extends State<Shell> {
   bool _panel = false;
 
   DateTime get _now => widget.now ?? DateTime.now();
+
+  @override
+  void initState() {
+    super.initState();
+    // Settings' sections are built by the composition root, not here, so the
+    // screen's one way of leaving is offered once for the builders it invokes
+    // (durable restart, plan 6 task 2). It is the same navigation a place is
+    // handed: the one guard is asked first, and then the screen opens the
+    // place. A shell nobody asked reports nothing.
+    final report = widget.onNavigation;
+    if (report == null) return;
+    report((place) => unawaited(_leave(() => widget.onSelect(place))));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -815,6 +840,7 @@ class Studio extends StatefulWidget {
     this.automationsFor,
     this.libraryFor,
     this.settingsFor,
+    this.onNavigation,
     this.signals,
     this.density = Density.comfortable,
     this.initialPlace = const Place.floor(),
@@ -975,6 +1001,14 @@ class Studio extends StatefulWidget {
   /// Builds the Settings place for one host at one of its sections (F7
   /// decision 7).
   final HostPlaceBuilder? settingsFor;
+
+  /// Where this screen opens a place, offered to content the composition root
+  /// builds itself: Settings' sections are built by `main.dart`, not by the
+  /// shell, so a blocker there can only reach this screen's `_go` through the
+  /// shell that invokes the builder (durable restart, plan 6 task 2). Null
+  /// leaves every such link drawn as a fact rather than as one that goes
+  /// nowhere.
+  final void Function(void Function(Place place) go)? onNavigation;
 
   /// Every host's tripped watches, blocked requests and held drafts (spec D4).
   /// Null leaves the Overview's Automations card with nothing to list, so a
@@ -1471,6 +1505,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           automationsFor: widget.automationsFor,
           libraryFor: widget.libraryFor,
           settingsFor: widget.settingsFor,
+          // The way out this screen offers the sections it hands the shell to
+          // build (durable restart, plan 6 task 2).
+          onNavigation: widget.onNavigation,
           signals: widget.signals,
           onAddProject: widget.newProjectFor == null
               ? null
@@ -3339,7 +3376,14 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
           : (id) => _handoff!.retryAssignment(id),
       composer: composer == null
           ? null
-          : ThreadComposer(model: composer, view: _view),
+          : ThreadComposer(
+              model: composer,
+              view: _view,
+              // A draft a drain kept or queued names its host, and the receipt
+              // opens that host's own update (durable restart, plan 6 task 3).
+              // Null on a build with nowhere to send the link.
+              onOpenHost: widget.onOpen,
+            ),
     );
   }
 
@@ -3623,7 +3667,13 @@ class _MarshalRegionState extends State<_MarshalRegion> {
             : Transcript(store: store, view: view, now: widget.now),
         composer: composer == null || view == null
             ? null
-            : ThreadComposer(model: composer, view: view),
+            : ThreadComposer(
+                model: composer,
+                view: view,
+                // The receipt names the host the task's composer posts to, and
+                // opens that host's update (durable restart, plan 6 task 3).
+                onOpenHost: widget.navigation.go,
+              ),
         onOpen: widget.navigation.go,
         onRetry: () => unawaited(_model.refresh()),
         // The task's own Stop, distinct from the composer's turn Stop: it stops

@@ -351,6 +351,50 @@ func TestParseFactoryReportReviewerRefusesMalformedFindings(t *testing.T) {
 	}
 }
 
+// TestFactoryReviewPromptGradesSeverities pins what a reviewer is told the
+// three severities mean, and what each one does (decision C1): only blocking
+// and should-fix findings send the change back for repair, a nit is recorded in
+// the pull request, and no finding is graded higher to get it fixed. An
+// implementer never sees the definitions.
+func TestFactoryReviewPromptGradesSeverities(t *testing.T) {
+	i := loopItem()
+	review, err := BuildFactoryPrompt(i, *factoryNext(&i, "review", "reviewer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"blocking: the change breaks something, loses data, or cannot ship.",
+		"should-fix: a defect in behaviour the approved plan or spec requires, a regression, or a plan task left undone.",
+		"nit: everything else, including style, naming, comments, duplication, efficiency without a measured cost, and test shape.",
+		"Only blocking and should-fix findings send the change back for repair; nits are recorded in the pull request.",
+		"Never grade a finding higher than it is in order to get it fixed.",
+	} {
+		if !strings.Contains(review, want) {
+			t.Fatalf("reviewer prompt does not say %q: %s", want, review)
+		}
+	}
+	// The schema sentence that names the three words is still there, once the
+	// report fields are described.
+	if !strings.Contains(review, "severity (blocking, should-fix or nit)") {
+		t.Fatalf("reviewer prompt lost the finding schema: %s", review)
+	}
+	implement, err := BuildFactoryPrompt(i, *factoryNext(&i, "implement", "implementer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unwanted := range []string{
+		"blocking: the change breaks something",
+		"should-fix: a defect in behaviour",
+		"nit: everything else",
+		"Only blocking and should-fix",
+		"Never grade a finding higher",
+	} {
+		if strings.Contains(implement, unwanted) {
+			t.Fatalf("implementer prompt carries %q: %s", unwanted, implement)
+		}
+	}
+}
+
 func TestFactoryPromptsSplitReportFieldsByRole(t *testing.T) {
 	i := loopItem()
 	implement, err := BuildFactoryPrompt(i, *factoryNext(&i, "implement", "implementer", 1, time.Now()))

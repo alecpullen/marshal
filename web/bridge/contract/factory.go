@@ -333,6 +333,41 @@ type FactoryExcerpt struct {
 	Code string `json:"code"`
 }
 
+// FactoryAcceptance is a person's acceptance of a round's known findings: the
+// decision they answered, the head they accepted, their reason, and the
+// findings the review reported at that head. The findings are copied onto the
+// record rather than referenced, so a later review of the round cannot change
+// what a person said they were accepting.
+//
+// It rides on the round it answers (FactoryRound.Acceptance). A restack that
+// carries the review carries the acceptance with it, because the accepted
+// findings are still the ones the carried review reported; any other new head
+// drops it, because a finding accepted at one head has not been accepted at
+// another.
+//
+// The time and the provenance are spelled as an approval spells them:
+// AcceptedAt is the moment the acceptance was recorded, and Provenance is the
+// attribution a FactoryEvent carries, so an acceptance a client sent names the
+// client that sent it. Provenance is optional and omitted when there is none,
+// so the bytes of an acceptance that records no attribution are its own.
+type FactoryAcceptance struct {
+	// DecisionID is the decision this acceptance answered.
+	DecisionID string `json:"decisionId"`
+	// HeadSHA is the head whose review's findings were accepted.
+	HeadSHA string `json:"headSha"`
+	// Reason is the person's own words for accepting them.
+	Reason string `json:"reason"`
+	// Findings is the review's findings at the accepted head, copied so the
+	// record stands on its own.
+	Findings []ReviewFinding `json:"findings"`
+	// AcceptedAt is when the acceptance was recorded.
+	AcceptedAt time.Time `json:"acceptedAt"`
+	// Provenance is the client the acceptance came from, when one came from a
+	// client rather than a Studio surface. It is optional, like every other
+	// attribution the journal carries.
+	Provenance *FactoryProvenance `json:"provenance,omitempty"`
+}
+
 type FactoryRound struct {
 	Number            int            `json:"number"`
 	ApprovalRevision  uint64         `json:"approvalRevision"`
@@ -351,6 +386,13 @@ type FactoryRound struct {
 	// It is empty for every round that was reviewed on its own head, so a
 	// round journalled before carrying existed replays unchanged.
 	CarriedReviewFrom string `json:"carriedReviewFrom,omitempty"`
+	// Acceptance is the person's acceptance of this round's known findings,
+	// when they gave one: the decision it answered, the head it accepted, the
+	// reason and a copy of the review's findings at that head. A restack that
+	// carries the review carries the acceptance with it; any other new head
+	// drops it. It is omitted when there is none, and appended last, so a
+	// round journalled before acceptance existed replays unchanged.
+	Acceptance *FactoryAcceptance `json:"acceptance,omitempty"`
 }
 
 // FactoryDelegatedTurn is one worker turn's delegated child work: the children
@@ -425,6 +467,30 @@ type FactoryOutcome struct {
 	Continuation string `json:"-"`
 }
 
+// FactoryDecision is the question a work item stops on: its kind, the words a
+// person reads, and the effect it is about. The item is needs_input while one
+// is set, and a client answers it with a command naming ID.
+//
+// Kind is one of the kinds the bridge raises, and it is a plain string rather
+// than a named type because the controller raises them from its own code and
+// a client must render one it does not know:
+//
+//   - question, worker_failed, recovery, invalid_result and exhausted: the run
+//     stopped and needs a person to decide what happens next;
+//   - no_progress: a repair did not change the tracked tree, so another round
+//     would review the same patch again;
+//   - not_converging: the review's findings were not answered by the rounds
+//     spent on them and the allowance is not what is missing, so a person
+//     either accepts the known findings or stops the item (C3);
+//   - conflict, need_failed, need_conflict, ci_wait, ci_unavailable and
+//     retarget_unavailable: the item's pull request, its needs, its checks or
+//     its delivery target need a person;
+//   - delivery_decision: a continued run's delivery pull request merged and a
+//     person decides what the run does next.
+//
+// An acceptance answers the kinds that raise known findings — no_progress and
+// not_converging — and is recorded on the round it answers
+// (FactoryRound.Acceptance) rather than in the decision itself.
 type FactoryDecision struct {
 	ID       string `json:"id"`
 	Kind     string `json:"kind"`

@@ -27,6 +27,11 @@ const (
 	factoryToolUpdateDraft     = "factory_update_draft"
 	factoryToolApproveAndQueue = "factory_approve_and_queue"
 	factoryToolAnswerQuestion  = "factory_answer_question"
+	// factoryToolAccept answers one open stop with a person's readiness
+	// decision: the known findings are accepted and the item carries on to
+	// ready (design C4). It is one command per tool, like approve and answer,
+	// and it is admitted only under the approval authority.
+	factoryToolAccept = "factory_accept"
 	// factoryToolSubmitPlans writes a feature's plans as one set: the plans in
 	// the order they run, their needs written against each other by key, and
 	// every draft of the call carrying one submission identity.
@@ -149,9 +154,10 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 	switch name {
 	case factoryToolProjects, factoryToolList, factoryToolGet, factoryToolCreateDraft,
 		factoryToolSubmitPlans, factoryToolUpdateDraft, factoryToolApproveAndQueue,
-		factoryToolAnswerQuestion, factoryToolRevisionPending, factoryToolRevisionClaim,
-		factoryToolRevisionAssess, factoryToolBacklogList, factoryToolBacklogAdd,
-		factoryToolBacklogUpdate, factoryToolQueue, factoryToolRank, factoryToolSetEdges:
+		factoryToolAccept, factoryToolAnswerQuestion, factoryToolRevisionPending,
+		factoryToolRevisionClaim, factoryToolRevisionAssess, factoryToolBacklogList,
+		factoryToolBacklogAdd, factoryToolBacklogUpdate, factoryToolQueue, factoryToolRank,
+		factoryToolSetEdges:
 	default:
 		return false
 	}
@@ -178,6 +184,8 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 		s.factoryToolApproveAndQueue(w, r, c, id, args)
 	case factoryToolAnswerQuestion:
 		s.factoryToolAnswerQuestion(w, r, c, id, args)
+	case factoryToolAccept:
+		s.factoryToolAccept(w, r, c, id, args)
 	case factoryToolRevisionPending:
 		s.factoryToolRevisionPending(w, c, id, args)
 	case factoryToolRevisionClaim:
@@ -1059,6 +1067,101 @@ func (s *Server) factoryToolAnswerQuestion(w http.ResponseWriter, r *http.Reques
 		p := factoryToolPrincipal(c.ID, a.ProjectID, capability, a.RequestID, authority)
 		return s.factory.CommandAuthorized(r.Context(), a.ItemID, cmd, p)
 	})
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	writeFactoryToolResult(w, id, factoryToolStored(a.ProjectID, s.factoryToolLink(saved.ID), saved))
+}
+
+// factoryToolAccept accepts the newest round's known findings on one item: a
+// person's readiness decision, not a way past CI, a need or a blocking finding
+// (design C4). Accepting is an approval-shaped act, so it needs the approval
+// capability and a configured authority: a grant holding read, createDraft,
+// editDraft or answerQuestion alone is refused, exactly as it is for
+// factory_approve_and_queue.
+func (s *Server) factoryToolAccept(w http.ResponseWriter, r *http.Request, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolAcceptArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	switch {
+	case strings.TrimSpace(a.ItemID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "itemId is required"})
+		return
+	case strings.TrimSpace(a.RequestID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
+		return
+	case a.ExpectedVersion == 0:
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "expectedVersion is required"})
+		return
+	case strings.TrimSpace(a.DecisionID) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "decisionId is required"})
+		return
+	case strings.TrimSpace(a.Reason) == "":
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "reason is required"})
+		return
+	}
+	authority := strings.TrimSpace(a.Authority)
+	if authority != factoryAuthorityUserDirected && authority != factoryAuthorityStanding {
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "authority must be user_directed or standing"})
+		return
+	}
+	root, err := s.factoryToolMutationRoot(a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	item, err := s.factoryToolActionable(a.ItemID, root)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	cmd := FactoryCommand{
+		RequestID:       a.RequestID,
+		Kind:            "accept",
+		DecisionID:      a.DecisionID,
+		Reason:          a.Reason,
+		ExpectedVersion: a.ExpectedVersion,
+	}
+	// A built-in session acts on a person's direction only when the store's own
+	// effective authority says so and, for a user-directed one, a receipt this
+	// bridge minted for exactly this operation is presented. The authority
+	// argument above is a claim in both cases: it selects nothing and is never
+	// the evidence.
+	if principal, ok := mcpPrincipalFrom(r); ok && principal.Builtin {
+		if a.ProjectID != principal.Binding.ProjectID {
+			// A session is scoped by the project its binding names; an
+			// argument may not move it to another one.
+			writeFactoryToolFailure(w, id, factoryFailureOf(errFactoryDenied))
+			return
+		}
+		saved, err := s.factoryAuth.WithAuthorizedMarshalUserDirection(principal.Binding, item.RepoID,
+			factoryCapabilityApproveAndQueue, marshalUserDirectionReceiptID(r),
+			marshalUserDirectionTarget(a.ItemID, a.ExpectedVersion, a.DecisionID), a.RequestID,
+			func(p factoryPrincipal) (FactoryItem, error) {
+				p.RequestID = a.RequestID
+				return s.factory.CommandAuthorized(r.Context(), a.ItemID, cmd, p)
+			})
+		if err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return
+		}
+		writeFactoryToolResult(w, id, factoryToolStored(a.ProjectID, s.factoryToolLink(saved.ID), saved))
+		return
+	}
+	saved, err := s.factoryAuth.WithAuthorizedMutationAuthority(c.ID, a.ProjectID, item.RepoID, factoryCapabilityApproveAndQueue,
+		func(stored string) (FactoryItem, error) {
+			// The acceptance is journalled under the authority that admitted it,
+			// so the client's assertion has to be the configured authority. A
+			// mismatch is a denial, not a silent downgrade.
+			if stored != authority {
+				return FactoryItem{}, errFactoryToolAuthority
+			}
+			return s.factory.CommandAuthorized(r.Context(), a.ItemID, cmd,
+				factoryToolPrincipal(c.ID, a.ProjectID, factoryCapabilityApproveAndQueue, a.RequestID, stored))
+		})
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
@@ -2440,6 +2543,20 @@ type factoryToolAnswerArgs struct {
 	Authority       string `json:"authority"`
 }
 
+// factoryToolAcceptArgs is the argument shape factory_accept takes: the stop it
+// answers, the person's reason, and the authority the call is admitted under.
+// The authority is the client's assertion, matched against the stored grant
+// exactly as factory_approve_and_queue's is.
+type factoryToolAcceptArgs struct {
+	ProjectID       string `json:"projectId"`
+	ItemID          string `json:"itemId"`
+	RequestID       string `json:"requestId"`
+	ExpectedVersion uint64 `json:"expectedVersion"`
+	DecisionID      string `json:"decisionId"`
+	Reason          string `json:"reason"`
+	Authority       string `json:"authority"`
+}
+
 // factoryToolRevisionClaimArgs is the argument shape the claim tool takes, and
 // the shape the assess tool repeats: an assessment answers the assignment a
 // claim named, so both name the same item, proposal, proposal version and
@@ -2747,6 +2864,22 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"authority":       map[string]any{"type": "string", "enum": []string{factoryAuthorityUserDirected, factoryAuthorityStanding}, "description": "Must match the authority configured on this client's grant"},
 				},
 				"required":             []string{"projectId", "itemId", "requestId", "expectedVersion", "authority"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        factoryToolAccept,
+			"description": "Accept the newest round's known findings and carry the item on to ready: a person's readiness decision, never a way past CI, a need or a blocking finding. Requires the approveAndQueue capability and the configured approval authority; read, createDraft, editDraft or answerQuestion alone cannot accept.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"projectId": projectID, "itemId": itemID, "requestId": requestID,
+					"expectedVersion": expectedVersion,
+					"decisionId":      map[string]any{"type": "string", "description": "The stop this acceptance answers, from factory_get"},
+					"reason":          map[string]any{"type": "string", "description": "The person's reason for accepting the known findings"},
+					"authority":       map[string]any{"type": "string", "enum": []string{factoryAuthorityUserDirected, factoryAuthorityStanding}, "description": "Must match the authority configured on this client's grant"},
+				},
+				"required":             []string{"projectId", "itemId", "requestId", "expectedVersion", "decisionId", "reason", "authority"},
 				"additionalProperties": false,
 			},
 		},

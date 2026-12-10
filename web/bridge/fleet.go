@@ -321,6 +321,11 @@ type Fleet struct {
 	listNow     func() time.Time
 	listTimeout time.Duration
 
+	// readTranscript reads a stored session's transcript as a session/stack
+	// snapshot from dir's project database, for a factory worker that has no
+	// running agent. Nil runs `marshal transcript`; tests inject a fake.
+	readTranscript func(ctx context.Context, dir, sessionID string) ([]byte, error)
+
 	// newRuntime builds the Child for an agent. Tests inject a fake
 	// transport here; production returns a container-backed Child.
 	newRuntime func(a Agent) (*Child, error)

@@ -240,6 +240,7 @@ func NewServer(target any, args ...any) *Server {
 			s.factory = factory
 			s.factoryRoutes(factory)
 			s.factoryWorkerProgressRoute(factory)
+			s.factoryWorkerTranscriptRoute()
 			// Working drafts live beside the factory journal, in a store of
 			// their own. Only a factory API with a fleet state directory can
 			// host one; anything else keeps its routes as they were.

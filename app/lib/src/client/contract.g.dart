@@ -10757,6 +10757,65 @@ class FactoryWorkerProgress {
   }
 }
 
+/// FactoryWorkerTranscript is a factory worker's transcript read without a
+/// runtime, for a worker that is not running: parked, or its item finished.
+///
+/// The read starts, resumes, loads and attaches nothing and takes no agent
+/// slot, so it can never run a worker behind its work item. A worker with a
+/// running agent is State "live" and carries no transcript: it is read through
+/// its session, as any live session is.
+class FactoryWorkerTranscript {
+  const FactoryWorkerTranscript({
+    required this.agentID,
+    required this.state,
+    this.stack,
+    this.readAt,
+    this.reason,
+  });
+
+  /// AgentID is the worker's agent.
+  final String agentID;
+  /// State is "live" (read the session instead), "parked" (Stack is the
+  /// stored transcript) or "unavailable" (Reason says why there is none).
+  final String state;
+  /// Stack is the stored transcript, as session/stack would answer it, for
+  /// State "parked". It is the transcript as of the session's last write.
+  final StackSnapshot? stack;
+  /// ReadAt is when the bridge read it, RFC 3339.
+  final String? readAt;
+  /// Reason is the bridge's words for State "unavailable".
+  final String? reason;
+
+  factory FactoryWorkerTranscript.fromJson(Map<String, dynamic> json) {
+    return FactoryWorkerTranscript(
+      agentID: json['agentId'] as String,
+      state: json['state'] as String,
+      stack: _objectOrNull(
+        json['stack'],
+        StackSnapshot.fromJson,
+      ),
+      readAt: json['readAt'] as String?,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['agentId'] = agentID;
+    json['state'] = state;
+    if (stack != null) {
+      json['stack'] = stack!.toJson();
+    }
+    if (readAt != null) {
+      json['readAt'] = readAt;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
 /// FileEntry is one directory entry.
 class FileEntry {
   const FileEntry({

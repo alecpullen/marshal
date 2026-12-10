@@ -1676,6 +1676,17 @@ class BridgeClient {
     FactoryWorkerProgress.fromJson,
   );
 
+  /// GET /api/factory/workers/{agentId}/transcript: a factory worker's
+  /// transcript read without a runtime. A parked worker answers its stored
+  /// transcript, marked `parked`; a worker with a running agent answers `live`
+  /// and is read through its session; one with no readable history answers
+  /// `unavailable` and says why. The read starts and resumes nothing.
+  Future<FactoryWorkerTranscript> factoryWorkerTranscript(String agentId) =>
+      _objectOf(
+        '/api/factory/workers/${Uri.encodeComponent(agentId)}/transcript',
+        FactoryWorkerTranscript.fromJson,
+      );
+
   // A project's backlog (queue spec §7.1): ranked work that is not a plan yet.
   // Every by-id route names a request and the version the caller saw, so a lost
   // answer is replayed and a stale edit is refused rather than overwriting one

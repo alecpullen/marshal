@@ -1,0 +1,19 @@
+{
+  "FactoryWorkerTranscript": {
+    "agentId": "ag-impl-1",
+    "state": "parked",
+    "stack": {
+      "sessionId": "s-1",
+      "rev": 1,
+      "roots": ["turn:1"],
+      "nodes": [
+        {
+          "id": "turn:1",
+          "kind": "turn"
+        }
+      ]
+    },
+    "readAt": "2026-12-10T09:30:00Z",
+    "reason": "kept for the fixture"
+  }
+}

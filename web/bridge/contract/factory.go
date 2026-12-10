@@ -410,6 +410,14 @@ type FactoryOutcome struct {
 	// it wrote before they settled is early and is never applied. It is omitted
 	// when nil, so a completed outcome keeps the bytes it always wrote.
 	Delegated *FactoryDelegatedTurn `json:"delegated,omitempty"`
+	// ChangedPaths is the paths a repair changed, repository-relative, between
+	// the head the item's previous complete review under this approval saw and
+	// the head this review read. A completed review carries it so the
+	// controller can tell a finding the repair answered from one it did not.
+	// It is omitted when there is no previous review and when the diff could
+	// not be computed — a head a restack removed, or a git error — because a
+	// missing list means "no cap": the reviewer's severities stand as given.
+	ChangedPaths []string `json:"changedPaths,omitempty"`
 	// Continuation is the iteration this result was produced for. It is a
 	// bridge-internal carrier and never crosses the wire: the delegated turn
 	// beside the effect is what persists, and a recovered outcome is proved

@@ -8964,6 +8964,7 @@ class FactoryOutcome {
     this.report,
     required this.confirmed,
     this.delegated,
+    this.changedPaths,
   });
 
   final String effectID;
@@ -8981,6 +8982,14 @@ class FactoryOutcome {
   /// it wrote before they settled is early and is never applied. It is omitted
   /// when nil, so a completed outcome keeps the bytes it always wrote.
   final FactoryDelegatedTurn? delegated;
+  /// ChangedPaths is the paths a repair changed, repository-relative, between
+  /// the head the item's previous complete review under this approval saw and
+  /// the head this review read. A completed review carries it so the
+  /// controller can tell a finding the repair answered from one it did not.
+  /// It is omitted when there is no previous review and when the diff could
+  /// not be computed — a head a restack removed, or a git error — because a
+  /// missing list means "no cap": the reviewer's severities stand as given.
+  final List<String>? changedPaths;
 
   factory FactoryOutcome.fromJson(Map<String, dynamic> json) {
     return FactoryOutcome(
@@ -9007,6 +9016,10 @@ class FactoryOutcome {
         json['delegated'],
         FactoryDelegatedTurn.fromJson,
       ),
+      changedPaths: _listOrNull(
+        json['changedPaths'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -9024,6 +9037,9 @@ class FactoryOutcome {
     json['confirmed'] = confirmed;
     if (delegated != null) {
       json['delegated'] = delegated!.toJson();
+    }
+    if (changedPaths != null) {
+      json['changedPaths'] = changedPaths!;
     }
     return json;
   }

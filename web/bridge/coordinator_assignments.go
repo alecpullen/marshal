@@ -2628,13 +2628,36 @@ func (s *Server) coordinatorSubmitRemote(ctx context.Context, task contract.Coor
 		req.ThreadID = rec.Assignment.Thread.ID
 	}
 	var receipt contract.CoordinatorPeerReceipt
+	// Reserve before the send leaves. Another host keeps its own admission policy,
+	// so this is not a claim on the destination: it is this daemon's own local
+	// owner, taken as a continuation into a local child is taken, and it is what
+	// the home holds until the send is answered. The transfer rule is the right one
+	// because the work crosses owners — from this daemon to another — and the
+	// destination's empty answer from a moment ago is exactly what a drain must not
+	// count on.
+	sendKey := intakeKey{Surface: intakeSurfacePeer, ID: task.ID + "/" + rec.Assignment.ID}
+	sendRes, gateErr := s.fleet.admitTransfer(sendKey, s.instanceIdentity(), host, "assignment "+rec.Assignment.ID)
+	if gateErr != nil {
+		// The bridge is fenced. The assignment keeps the state it has — still
+		// dispatching — and the first pass after admission reopens sends it under
+		// the same identity, so nothing is lost and nothing is written over.
+		return rec, nil
+	}
 	status, refusal, err := s.coordinatorPeerCall(ctx, endpoint, http.MethodPost, coordinatorPeerAssignmentsPath, token, req, &receipt)
 	switch {
 	case err != nil:
+		// No answer. Where the work went is unknown: the destination may hold it and
+		// may be running it right now. The reservation is deliberately kept rather
+		// than released, so this daemon cannot activate a restart over work that may
+		// be running on the other side of a tunnel that just went quiet.
+		s.fleet.holdEffect(sendRes, "the destination never answered assignment "+rec.Assignment.ID)
 		slog.Default().Warn("webbridge: coordinator peer submit not answered", "task", task.ID,
 			"assignment", rec.Assignment.ID, "host", endpoint.Host, "err", err)
 		return rec, nil
 	case status == http.StatusOK:
+		// A definite answer: the destination registered the work (or refused it), and
+		// the receipt now carries its own accounting, so the local owner is released.
+		s.fleet.settleEffect(sendRes)
 		if receipt.Host != "" && receipt.Host != host {
 			return fail(contract.CoordinatorFailureUnavailable, "the host answered for another daemon")
 		}
@@ -2649,13 +2672,16 @@ func (s *Server) coordinatorSubmitRemote(ctx context.Context, task contract.Coor
 		s.coordinatorRecordDestination(host, &receipt, rec.Assignment.ID, "")
 		return applied, nil
 	case status == http.StatusForbidden:
+		s.fleet.settleEffect(sendRes)
 		s.coordinatorRecordDestination(host, nil, "", "the destination did not admit this assignment")
 		return fail(contract.CoordinatorFailureUnauthorized, "the destination did not admit this assignment: "+refusal)
 	case status == http.StatusConflict:
+		s.fleet.settleEffect(sendRes)
 		s.coordinatorRecordDestination(host, nil, "", "the destination already holds different work under this assignment's identity")
 		return fail(contract.CoordinatorFailureUnavailable,
 			"the destination already holds different work under this assignment's identity")
 	}
+	s.fleet.settleEffect(sendRes)
 	s.coordinatorRecordDestination(host, nil, "", "the destination refused the assignment")
 	return fail(contract.CoordinatorFailureUnavailable, "the destination refused the assignment: "+
 		firstNonEmpty(refusal, fmt.Sprintf("status %d", status)))

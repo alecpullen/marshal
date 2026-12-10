@@ -51,6 +51,20 @@ const (
 	intakeSurfacePoll       = "poll"
 	intakeSurfaceRecovery   = "recovery"
 
+	// The bridge's own side effects. Each is work the bridge starts itself — a
+	// Factory effect turning from prepared into dispatched, the dependent worker
+	// prompt a settled delegated turn hands back, an environment build, an
+	// external-agent install, an assignment sent to another host — rather than an
+	// operation a client submitted. They take their reservations through the same
+	// coordinator and answer the same typed refusal, so a drain fences them where
+	// they stand and one that already started keeps its owner blocked until its
+	// outcome is durable.
+	intakeSurfaceFactory      = "factory"
+	intakeSurfaceContinuation = "continuation"
+	intakeSurfaceBuild        = "build"
+	intakeSurfaceInstall      = "install"
+	intakeSurfacePeer         = "peer"
+
 	// intakeHeldStatus is the status a held submission answers with. It is
 	// deliberately not "pending": that status is work waiting for a human,
 	// and a held entry is work waiting for the drain to settle. A client that
@@ -173,6 +187,89 @@ func (f *Fleet) admitIntake(key intakeKey) (intakeAdmission, error) {
 func (f *Fleet) intakeGateClosed() bool {
 	d := f.drainOwners()
 	return d != nil && d.busy()
+}
+
+// admissionClosed is the gate a fresh bridge-owned launch answers with: nil
+// while admission is open, and the typed refusal once a drain holds it.
+//
+// It is the check every launch path takes before its first side effect, and the
+// one the surfaces above share, so a Factory effect, a build, an install and an
+// outgoing assignment are all fenced by the same decision rather than by four
+// copies of it. The phase is deliberately the busy set: withdrawal keeps the
+// gate shut until it settles, and activation keeps it shut through teardown.
+func (d *fleetDrain) admissionClosed(surface string) error {
+	if d == nil || !d.busy() {
+		return nil
+	}
+	st := d.c.Status()
+	return &intakeRefusal{Code: intakeCodeDraining, Surface: surface, DrainID: st.OperationID, InstanceID: st.InstanceID}
+}
+
+// admitEffect is the shared start of one bridge-owned side effect that is not an
+// independently submitted operation: a Factory effect turning from prepared into
+// dispatched, an environment build, an external-agent install.
+//
+// It reserves the launch before its first side effect and reports the
+// reservation that keeps the coordinator waiting until its outcome is durable.
+// A drain that is installing or draining refuses it here, which is what makes
+// "no new dispatch after fencing" true for work the bridge starts on its own:
+// the caller leaves its effect prepared, or answers the route with a retryable
+// refusal, and nothing is written.
+//
+// A bridge with no coordinator installed admits everything and reserves nothing,
+// which is what keeps a build with the gate detached behaving as it always did.
+func (f *Fleet) admitEffect(key intakeKey) (*drainReservation, error) {
+	d := f.drainOwners()
+	if err := d.admissionClosed(key.Surface); err != nil {
+		return nil, err
+	}
+	return d.intake(key), nil
+}
+
+// admitTransfer is admitEffect for a continuation that crosses to an owner: a
+// Factory continuation going back to the worker that handed the turn back, or an
+// assignment sent to another daemon's host.
+//
+// It uses the coordinator's transfer rule, so the destination's empty
+// acknowledgement is invalidated in the same serialized step the reservation is
+// taken: an owner that reported itself settled a moment ago is not counted as
+// settled while the continuation is in flight to it. The parent is the live work
+// the continuation came from, and owner is where it is going — the same owner for
+// a Factory continuation, which is exactly the case the rule exists for.
+func (f *Fleet) admitTransfer(key intakeKey, parent, owner, name string) (*drainReservation, error) {
+	d := f.drainOwners()
+	if err := d.admissionClosed(key.Surface); err != nil {
+		return nil, err
+	}
+	return d.transfer(parent, owner, name), nil
+}
+
+// settleEffect releases the reservation a launch took, once its outcome is
+// durable: the effect's journal record, the build's stored status, the child's
+// own install record, or a destination's definite answer.
+//
+// It is idempotent and nil-safe, so a path that gives up before it starts and one
+// that finishes both call it.
+func (f *Fleet) settleEffect(res *drainReservation) {
+	if res == nil {
+		return
+	}
+	f.drainOwners().finish(res)
+}
+
+// holdEffect keeps a reservation whose outcome cannot be proven, because where
+// the work went is unknown: a send whose answer never arrived, a transfer whose
+// destination never registered it.
+//
+// Keeping it is the whole point: releasing it would report that the destination
+// holds the work, and the bridge would then activate a restart over work that may
+// be running there. The reservation stays visible in the coordinator's blockers
+// until somebody can say what happened to it.
+func (f *Fleet) holdEffect(res *drainReservation, detail string) {
+	if res == nil {
+		return
+	}
+	f.drainOwners().ambiguous(res, detail)
 }
 
 // submissionKey is a submission's idempotency key.

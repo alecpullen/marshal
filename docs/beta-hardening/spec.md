@@ -1,13 +1,13 @@
-# Core Agent Beta Hardening — Design Specification
+# Core Agent & TUI Beta Hardening — Design Specification
 
 **Status** — Approved audit scope, 10 December 2026. Authored against `6f933be06`.
 
 ## 1. Goal & Scope
 
-Resolve all verified P0, P1, and P2 stability, data-integrity, concurrency, resource-leak, and safety bugs discovered in the core agent alpha-to-beta audit so Marshal's single-agent loop, providers, tool/sandbox execution, persistence/rollover, and multi-agent pipelines are reliable enough for beta release.
+Resolve all verified P0, P1, and P2 stability, data-integrity, concurrency, resource-leak, and safety bugs discovered in the alpha-to-beta core agent and TUI/client-seam audits so Marshal's single-agent loop, providers, tool/sandbox execution, persistence/rollover, multi-agent pipelines, interactive TUI, and daemon attach/fleet loop are reliable enough for beta release.
 
 ### Non-goals
-- Do **not** change user-facing configuration schemas or remove model presets/profiles (handled separately by `docs/direct-models/`).
+- Do **not** change user-facing configuration schemas or remove model presets/profiles (handled separately by `docs/direct-models/`, which lands ahead of B6 — so B6 intentionally excludes `presetflow/` and `ActivePreset`/`AgentProfiles` panel paths).
 - Do **not** alter Flutter Studio UI (`app/`) or `web/bridge/contract/`.
 - Do **not** add new features beyond fixing the verified stability, safety, and correctness bugs below.
 
@@ -97,3 +97,30 @@ Resolve all verified P0, P1, and P2 stability, data-integrity, concurrency, reso
    - `runJobWatch` subscribes via `SubscribeJobs` *before* calling `checkJobTerminal`, and calls `autoStop` directly on missing `JobLookup`.
    - `sampleFile` resolves relative paths against `s.deps.DirFn()`.
    - `index.Watcher.Run` always waits on `w.wg.Wait()` via `defer` before returning.
+
+### Domain B6 — TUI Core, Modals & Panels Hardening
+*(Assumes Direct Models M4 lands first, so `presetflow/` and `agents.Panel` `ActivePreset`/`AgentProfiles` paths are intentionally omitted.)*
+1. **No slice/nil panics in panels or prompt surfaces**:
+   - `sessionsheet.(*Panel).viewRulesDetail` clamps `shown` to `len(lines)-p.rulesOffset` (and handles `len(lines) == 0`), fixing the P0 slice out-of-bounds panic when allow rules fit the viewport.
+   - `newQuestionModel` / `buildForm` guards `len(q.Questions) == 0` so an empty `QuestionRequest` never panics inside `huh.Form.Init()`.
+2. **Modal & dock lifecycle integrity**:
+   - `acceptEnd` resets `m.endStage` on RPC error so the active-work warning modal never deadlocks on `endStopping`.
+   - `beginEnd` suspends/clears `m.steeringComposer` before mounting `activeworkpanel` (restoring it on `declineEnd`) and `routeWithSuspendedSurface` only runs when `m.dock.Panel() == m.steeringComposer`.
+   - `connect.Panel` and `mcpauth.Panel` implement `dock.CloseAware`, cancelling in-flight OAuth logins on Esc/close; `PrepareProviderLogin` runs off the `Update` goroutine; `mcpauth.AuthDoneMsg` carries panel identity; `skills.Panel` only pops its own install frame on `installResultMsg`.
+3. **Config save & panel correctness**:
+   - `settings.BrowserPanel` preserves `b.baseline` on save error, updates only the saved key on `GlobalTarget` saves without clearing pending project diffs, and calls `RenameModels` before mutating state; all `SaveUserConfig*` writers in `internal/app/config/` share one mutex.
+   - `agents.Panel` creates custom agents via `settings.SetStateCustomAgent` on the heap-owned state, enforces `settingsBlockReason()` via `SetSaveBlocked` without double-saving, and drops empty filtered section headers; `listpanel.FieldList` keeps `g` in bounds on header-only lists and sets `fl.committed = true` on `shift+up`/`shift+down`.
+4. **Async correlation & input/clipboard hygiene**:
+   - `queueBrowse` bumps `m.browseSeq` and clears `m.browsePending` on cached hits; `verifyProposeMsg` carries a `verifyGen` token; `connect.Model.refreshCmd` includes failed providers.
+   - `cursorAtEndOfInput` handles CJK/emoji and soft-wrap accurately; `sudoAuthModel.input` is `Reset()` and cleared when pending sudo ends; `dedentPieces` never slices mid-rune on Unicode whitespace; SDD plan picker passes paths directly without `shlex.Split`; `attachImage` checks `CharLimit` after prepending `" "`.
+
+### Domain B7 — Daemon Launch, Reconnect, RPC Sheet & `/fleet` Hardening
+1. **Daemon session lifecycle & reconnect reliability (`internal/launch/`, `internal/app/tui/pump.go`)**:
+   - `tui.Model.SessionID()` propagates into `launch.ProgramResult.SessionID` so `daemonLoop.sessionStep` uses the active post-`/new` session ID for drafts, reconnects, and `/fleet` selection.
+   - `daemonLoop.reconnect` calls `stopDials()` unconditionally when `programRunner` exits, and `Attach`/`AttachAgent` install `SIGTERM` `signal.NotifyContext`.
+   - `daemonLoop.sessionStep` passes `progCtx` to `daemonTUIOptions`, `pumpFleetChanged` exits on context cancellation / program exit, and `daemonLoop.run` checks `ctx.Err()` before starting another step.
+2. **Race-free RPC sheet mirroring (`internal/acpclient/rpc/transcript.go`)**:
+   - `sheetEntry` coordinates concurrent `Sheet` and `RefreshSheet` calls via a `ready` channel and monotonic `gen` counter so concurrent callers never read an empty placeholder, `Sheet` signals on initial load, and older responses never overwrite or delete fresher refreshes.
+3. **`/fleet` screen reliability (`internal/app/tui/fleet/`)**:
+   - `questionModal.pick` avoids mutating `q.answers` in place on final-question submission so retries never duplicate the final answer.
+   - `finishDoneMsg` matches the modal instance ID (not only `agentID`); inline approval binds to `Pending.ID` and clears on `reconcile`; `?` help overlay intercepts keys; Diff tab allows retry after transient RPC errors; `waitForChange` guards `m.fleet == nil`.

@@ -1388,7 +1388,28 @@
       ]
     },
     "startedAt": "2026-11-17T09:10:00Z",
-    "finishedAt": "2026-11-17T10:05:00Z"
+    "finishedAt": "2026-11-17T10:05:00Z",
+    "acceptance": {
+      "decisionId": "decision-2",
+      "headSha": "head412",
+      "reason": "The last one is the naming to keep; I have read it and it can ship.",
+      "findings": [
+        {
+          "severity": "should-fix",
+          "path": "app/lib/src/ui/factory/work_item_screen.dart",
+          "line": 42,
+          "title": "Name the stage in words as well as the strip"
+        }
+      ],
+      "acceptedAt": "2026-11-17T10:20:00Z",
+      "provenance": {
+        "clientId": "studio",
+        "projectId": "project-1",
+        "action": "factory_command",
+        "requestId": "req-accept-1",
+        "authority": "user_directed"
+      }
+    }
   },
   "FactorySubagentOverrides": {
     "enabled": true,
@@ -1419,10 +1440,11 @@
     }
   },
   "ReviewFinding": {
-    "severity": "minor",
+    "severity": "nit",
     "path": "app/lib/src/ui/factory/work_item_screen.dart",
     "line": 42,
-    "title": "Name the stage in words as well as the strip"
+    "title": "Name the stage in words as well as the strip",
+    "reportedSeverity": "should-fix"
   },
   "SelectedFile": {
     "path": "app/lib/src/ui/factory/work_item_screen.dart",

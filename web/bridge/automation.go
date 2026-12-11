@@ -196,6 +196,14 @@ func (f *Fleet) autoContext() (context.Context, context.CancelFunc) {
 }
 
 func (f *Fleet) autoRunRecipe(ctx context.Context, name string, req RecipeRunRequest) (string, error) {
+	// Admission here as well as in RunRecipe: a test seam, or any future
+	// dispatch that replaces the recipe run, must not be able to start
+	// automation while a drain holds admission.
+	admission, err := f.admitIntake(intakeKey{Surface: intakeSurfaceRecipe, ID: "automation:" + name})
+	if err != nil {
+		return "", err
+	}
+	defer admission.released()
 	if f.auto.runRecipe != nil {
 		return f.auto.runRecipe(ctx, name, req)
 	}

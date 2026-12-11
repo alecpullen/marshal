@@ -139,7 +139,7 @@ contracts in `app/lib/src/client/contract.g.dart` (`FactoryItem`, `FactoryPR`,
 
 1. **Assembly Line stations (`FloorModel`)**:
    - Uses `stageOf(item)` (`work_item_model.dart`) to place every non-historical
-     `FactoryItem` into `Stage.plan`, `Stage.implement`, `Stage.review`, or
+     `FactoryItem` into `Stage.plan`, `Stage.implement`, `Stage.checks`, `Stage.review`, or
      `Stage.ready`.
    - Each `OrderCard` displays: short ID (`item.id`), project name
      (`projectName(item.projectRoot)`), title, status `Dot`, `Segments` bar

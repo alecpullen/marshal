@@ -17,7 +17,7 @@ void main() {
       'implementing': (Stage.implement, ThreadStatus.running, null),
       'repairing': (Stage.implement, ThreadStatus.running, null),
       'reviewing': (Stage.review, ThreadStatus.running, null),
-      'checking': (Stage.review, ThreadStatus.running, null),
+      'checking': (Stage.checks, ThreadStatus.running, null),
       'needs_input': (Stage.implement, ThreadStatus.needsYou, null),
       'recovering': (Stage.implement, ThreadStatus.running, null),
       'ready': (Stage.ready, ThreadStatus.ready, null),
@@ -579,5 +579,136 @@ void main() {
       WorkItemView.of('local', ordinary, items: repo).mergeAfter(),
       isNull,
     );
+  });
+
+  group('the Checks stage', () {
+    FactoryItem checking(List<FactoryCheck>? checks) => factoryItem(
+      state: 'checking',
+      rounds: [
+        factoryRound(
+          number: 1,
+          ci: checks == null ? null : factoryCI(checks: checks),
+        ),
+      ],
+    );
+
+    test(
+      'checking is its own stage, in words, between Implement and Review',
+      () {
+        expect(Stage.values, [
+          Stage.plan,
+          Stage.implement,
+          Stage.checks,
+          Stage.review,
+          Stage.ready,
+        ]);
+        final item = factoryItem(state: 'checking');
+        expect(stageOf(item), Stage.checks);
+        expect(WorkItemView.of('local', item).stageWords, 'Waiting for checks');
+        expect(threadOfItem('local', item).headline, 'Waiting for checks');
+        // Reviewing is still reviewing, and a repair round is implementing.
+        expect(stageOf(factoryItem(state: 'reviewing')), Stage.review);
+        expect(
+          WorkItemView.of('local', factoryItem(state: 'reviewing')).stageWords,
+          'Reviewing',
+        );
+        expect(stageOf(factoryItem(state: 'repairing')), Stage.implement);
+      },
+    );
+
+    test('an interrupted item keeps the Checks stage when it was recorded', () {
+      expect(
+        stageOf(factoryItem(state: 'needs_input', stage: 'checks')),
+        Stage.checks,
+      );
+    });
+
+    test('progress reads the latest round with the check classifier', () {
+      final progress = ChecksProgress.of(
+        checking([
+          factoryCheck(name: 'build'),
+          factoryCheck(name: 'lint', conclusion: 'skipped'),
+          factoryCheck(name: 'unit', status: 'in_progress', conclusion: ''),
+          factoryCheck(name: 'e2e', status: 'queued', conclusion: ''),
+        ]),
+      );
+
+      expect(progress.total, 4);
+      expect(progress.passed, 2);
+      expect(progress.failed, 0);
+      expect(progress.hasFailure, isFalse);
+      expect(progress.words, '2 of 4 checks passed');
+    });
+
+    test('the count agrees with the work item\u2019s own check list', () {
+      final item = checking([
+        factoryCheck(name: 'a'),
+        factoryCheck(name: 'b', conclusion: 'failure'),
+        factoryCheck(name: 'c', status: 'in_progress', conclusion: ''),
+      ]);
+
+      final view = WorkItemView.of('local', item);
+      final progress = ChecksProgress.of(item);
+
+      expect(
+        progress.passed,
+        view.checks.where((c) => c.state == WorkItemCheckState.passed).length,
+      );
+      expect(
+        progress.failed,
+        view.checks.where((c) => c.state == WorkItemCheckState.failed).length,
+      );
+      expect(progress.total, view.checks.length);
+    });
+
+    test('a failed check reads as failed, and the words say how many', () {
+      final progress = ChecksProgress.of(
+        checking([
+          factoryCheck(name: 'build'),
+          factoryCheck(name: 'unit', conclusion: 'failure'),
+          factoryCheck(name: 'lint', conclusion: 'cancelled'),
+        ]),
+      );
+
+      expect(progress.hasFailure, isTrue);
+      expect(progress.words, '1 of 3 checks passed \u00b7 2 failed');
+    });
+
+    test('a single check is not plural', () {
+      expect(
+        ChecksProgress.of(checking([factoryCheck()])).words,
+        '1 of 1 check passed',
+      );
+    });
+
+    test('no evidence waits for the checks to start, never 0 of 0', () {
+      for (final item in [
+        factoryItem(state: 'checking'),
+        checking(null),
+        checking(const []),
+      ]) {
+        final progress = ChecksProgress.of(item);
+        expect(progress.hasEvidence, isFalse);
+        expect(progress.hasFailure, isFalse);
+        expect(progress.words, 'Waiting for checks to start');
+      }
+    });
+
+    test('only the latest round counts', () {
+      final item = factoryItem(
+        state: 'checking',
+        rounds: [
+          factoryRound(
+            number: 1,
+            ci: factoryCI(
+              checks: [factoryCheck(name: 'unit', conclusion: 'failure')],
+            ),
+          ),
+          factoryRound(number: 2, ci: factoryCI(checks: [factoryCheck()])),
+        ],
+      );
+
+      expect(ChecksProgress.of(item).words, '1 of 1 check passed');
+    });
   });
 }

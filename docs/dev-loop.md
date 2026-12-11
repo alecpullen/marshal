@@ -20,22 +20,103 @@ credential of its own, and the operator's proxy is the login (one-daemon D13). A
 listener on a loopback address is reachable by every account on the machine,
 which is why `marshal daemon status` says so beside the address.
 
-One helper owns it: `scripts/dev-daemon.sh`. It builds into the repository
-root and restarts the service; it does not watch the tree, because a restart
-ends running turns. Run it between turns.
+One helper owns it: `scripts/dev-daemon.sh`. On a running daemon it builds
+into a scratch directory, stages the pair and asks the daemon for a drain, so
+the work already in progress finishes first. It does not watch the tree,
+because an automatic update would land mid-turn. Run it between turns, or let
+the drain wait for them.
 
-## Why rebuilding in place is enough
+## What an update does
 
 `marshal daemon install` resolves the absolute paths of `marshal` and the
-`webbridge` beside it **once** and writes those paths into the unit. The
-service manager re-executes whatever sits at those paths on every start, so
-the unit stays valid across rebuilds — no release, no version bump. The
-version string comes from `buildinfo`: `dev+<12 hex of the commit>`, with
-`+dirty` for a modified tree.
+`webbridge` beside it **once**, and the service manager re-executes whatever
+sits at those paths. A rebuild in place therefore published itself the moment
+it landed, and the restart that followed walked over any work in progress.
+`scripts/dev-daemon.sh` no longer publishes that way. Its normal run:
 
-One consequence: two `+dirty` builds of the same commit share a version
-string. The service's start time, which the script prints, is what proves a
-restart actually happened.
+1. **probes the daemon that is actually running** (`marshal daemon status
+   --json`): is it answering, is a service installed, and does it serve a
+   durable restart (`durableRestartDrain`)?
+2. **builds into a scratch directory** outside every watched path, and signs
+   the copies on a Mac;
+3. **stages the pair** with `marshal daemon stage --from DIR`, which copies
+   `marshal` and `webbridge` into the instance's private state, verifies both
+   with `--version`, and names the pair ID in its receipt;
+4. **requests one drain** for exactly that pair: `marshal daemon restart
+   --drain --target PAIR_ID`.
+
+The request is the daemon's. It records it durably and activates that pair when
+the work depending on the old build has finished. Closing the shell, losing
+SSH, or ctrl+c does not withdraw it, and the helper never sends the withdrawal:
+`marshal daemon restart --cancel-drain ID` is a separate, explicit action.
+
+The version string comes from `buildinfo`: `dev+<12 hex of the commit>`, with
+`+dirty` for a modified tree. Two `+dirty` builds of one commit share it, so the
+pair ID (derived from the two executable digests) is what identifies a staged
+build, and the daemon's start time, which `--status` prints, is what proves an
+activation happened.
+
+### When the helper refuses
+
+It refuses before touching any watched artifact, including when `--install`,
+`--studio` or `--dev-image` was passed.
+
+| What the probe found | What the helper does |
+| --- | --- |
+| answering, `durableRestartDrain` present | the staged update above |
+| answering, no `durableRestartDrain` | stops: that build cannot drain, and a plain restart would end its work. Names the first-adoption procedure |
+| a unit installed, nothing answering | stops: an installed-but-down service is not an uninstalled one, and replacing the binaries it would re-exec is the unattended restart the drain exists to avoid |
+| a unit installed for another instance, nothing at the default path | stops: this script drives the default instance only, so a named instance's host reads as uninstalled — but bootstrapping would build over the executables that unit runs. Names the unit it found and that instance's own commands |
+| no unit, nothing answering | builds in place and installs, as the first run always has |
+
+`--install` on a daemon that is answering is refused for the same reason:
+`marshal daemon install` rewrites the unit that names the binaries the live
+process is executing, and restarts the service. The first update of such a host
+is the explicit adoption in
+[`docs/daemon/durable-restart-first-adoption.md`](daemon/durable-restart-first-adoption.md):
+stage a candidate outside every watched path, then `marshal daemon install
+--adopt-generation` in a window you chose.
+
+`--no-restart` stops after staging: it prints the pair ID and the exact
+`marshal daemon restart --drain --target PAIR_ID` to request later, and the
+daemon keeps the generation it is running.
+
+A Studio-only refresh (`--studio --no-build --no-restart`) is the exception: it
+writes `share/marshal/studio`, which the daemon reads on each request, and
+changes no binary, no unit and no service, so it is available even while the
+daemon is silent.
+
+## Checking an update path without touching this machine
+
+`scripts/dev-daemon-drain_test.sh` drives the helper against fake tools in a
+throwaway checkout: fake `go`, `marshal`, `systemctl`/`launchctl`, `uname`,
+`flutter` and `podman`/`docker`, with `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`
+and `TMPDIR` inside the fixture. Nothing it runs reaches this machine's daemon,
+unit, binaries, Studio or images.
+
+```bash
+sh scripts/dev-daemon-drain_test.sh                    # every case
+sh scripts/dev-daemon-drain_test.sh legacy-adoption    # the first-adoption journey alone
+
+# The launcher's own behaviour and both unit renderers, against a real
+# subprocess. The pattern is an RE2 alternation: escaped alternatives
+# (DrainLauncher\|Generation) select nothing and go test still exits 0, so the
+# checks workflow runs this pattern as its own step and fails if it selects
+# nothing.
+scripts/test.sh full ./internal/daemon -run 'DrainLauncher|Generation|Unit|Plist'
+```
+
+`legacy-adoption` is the
+[first-adoption procedure](daemon/durable-restart-first-adoption.md) against a
+unit a release before managed generations installed: a busy legacy daemon the
+helper refuses without touching the binaries or the unit, a passive
+`selfRestart` it does not turn into a drain, the operator's
+`daemon install --adopt-generation`, and the busy update that drains normally
+afterwards. Naming a case runs only it, plus any supporting case it names; a
+bare run is every case. The macOS layout — the plist, `LauncherPath` and the
+launcher's byte-for-byte copy — is asserted from the production renderers in
+`internal/daemon/generation_launcher_test.go`, because the shell fixture is
+Linux.
 
 ## One-time setup
 
@@ -72,7 +153,7 @@ script wraps.
 ## The loop
 
 ```bash
-./scripts/dev-daemon.sh                       # rebuild, restart, print status
+./scripts/dev-daemon.sh                       # build, stage, request a drain, print status
 ./scripts/dev-daemon.sh --studio              # also rebuild the Studio's files
 ./scripts/dev-daemon.sh --studio --dev-image  # ... and the agent image
 ```
@@ -80,19 +161,27 @@ script wraps.
 A Go change needs `--dev-image` for agents the daemon spawns, because the
 agent's `marshal` comes from the **container image**, not from the bridge's
 `--marshal-bin` (that only reaches host-process agents; an agent with a
-workspace containerises when a rootless runtime is present). A change under
-`app/` needs `--studio`, which runs `flutter build web` into
+workspace containerises when a rootless runtime is present). The image is built
+from the marshal this run staged, and the helper reports it separately: a
+container that is already running keeps the image it was started with. A change
+under `app/` needs `--studio`, which runs `flutter build web` into
 `share/marshal/studio`: the daemon reads that directory on each request, so a
 Studio-only change needs `--studio --no-build --no-restart` — no relink, no
-restart, and no turn ended.
+stage, no restart, and no turn ended.
+
+The drain is recorded, not waited on: the helper exits once the daemon has
+accepted it. Watch it with `marshal daemon status`, which names the phase, the
+running and staged builds, the blockers still holding activation and the one
+thing to do next.
 
 ### Artifacts
 
 | Artifact | Produced by | Refreshed when |
 |---|---|---|
-| `./marshal`, `./webbridge` | `dev-daemon.sh` | Go code changes |
+| the staged pair (`marshal` + `webbridge`) | `dev-daemon.sh` (`marshal daemon stage --from DIR`) | Go code changes; the drain activates it when the work finishes |
+| `./marshal`, `./webbridge` | `dev-daemon.sh` on a host with no daemon installed | the first install; afterwards they are only the `--no-build` staging source |
 | `share/marshal/studio/` | built by `dev-daemon.sh --studio` | read on each request, so no restart |
-| `ghcr.io/marshal/agent:latest` | `dev-daemon.sh --dev-image` (`--agent-image` for the release-shaped build) | Go code changes, for daemon-spawned agents |
+| `ghcr.io/marshal/agent:latest` | `dev-daemon.sh --dev-image` (from the staged marshal), `--agent-image` for the release-shaped build | Go code changes, for daemon-spawned agents |
 
 `share/marshal/studio/` is build output and gitignored, so a build never shows
 up as a change to commit. A daemon that finds no files there — one installed
@@ -102,19 +191,19 @@ serves a page naming every directory it looked in instead.
 ### Common invocations
 
 ```bash
-./scripts/dev-daemon.sh --no-build       # restart the binaries already on disk
-./scripts/dev-daemon.sh --no-restart     # build only; the daemon keeps its old binary
-./scripts/dev-daemon.sh --install        # rewrite the unit (repo moved, unit settings changed)
+./scripts/dev-daemon.sh --no-build       # stage the binaries already on disk, then request a drain
+./scripts/dev-daemon.sh --no-restart     # build and stage only; no drain requested
+./scripts/dev-daemon.sh --install        # first install, on a host with no unit
 ./scripts/dev-daemon.sh --status         # query only
 ./scripts/dev-daemon.sh --studio         # also rebuild share/marshal/studio
-./scripts/dev-daemon.sh --studio --no-build --no-restart   # Studio only: no relink, no restart
-./scripts/dev-daemon.sh --dev-image      # fast: agent image from ./marshal
+./scripts/dev-daemon.sh --studio --no-build --no-restart   # Studio only: no relink, no stage, no restart
+./scripts/dev-daemon.sh --dev-image      # fast: agent image from the staged marshal
 ./scripts/dev-daemon.sh --agent-image    # slow: compile marshal inside the image (release-shaped)
 ```
 
-`--status` is a query: it never builds, restarts, or rewrites anything. It also
-prints the agent image's state and the origins another machine can reach the
-web listener on.
+`--status` is a query: it never builds, stages, restarts, or rewrites anything.
+It also prints the agent image's state and the origins another machine can
+reach the web listener on.
 
 Editing the Studio has no hot-reload mode. F8's cutover removed the Svelte
 studio together with the Vite dev server and the dev proxy that let its page
@@ -161,8 +250,10 @@ below.
 
 `dev-daemon.sh` signs `./marshal` as `dev.marshal.marshal` and `./webbridge` as
 `dev.marshal.webbridge` after a build, and only when the keychain and its
-identity are there. A signing failure is a warning: the build is kept and the
-keychain will ask. `--no-build` signs nothing, because there is nothing new.
+identity are there. On a running daemon it signs the scratch copies before
+staging them, so the pair's digests are over the signed bytes. A signing failure
+is a warning: the build is kept and the keychain will ask. `--no-build` signs
+nothing, because there is nothing new.
 
 Two things this identity is not:
 
@@ -186,8 +277,9 @@ Podman or Docker. Without an agent image the Studio serves, but every spawn
 fails, so the image is part of a usable setup.
 
 `dev-daemon.sh --dev-image` builds `build/Dockerfile.dev`, which copies the
-host-built `./marshal` into an image that adds only `git` and `ca-certificates`.
-That is seconds instead of a module compile. Two constraints:
+marshal this run built — the staged pair's, on a running daemon — into an image
+that adds only `git` and `ca-certificates`. That is seconds instead of a module
+compile. Two constraints:
 
 - **The base image must match the host's libc.** marshal links tree-sitter
   through cgo, so the copied binary is dynamically linked against the machine
@@ -378,14 +470,20 @@ launchd gives the daemon the login's agent.
 
 ## Restart cost
 
-- The daemon's restart ends running turns and the agents it spawned. The TUI is
-  told `marshal/restarting`, and its session screen reconnects for up to a
-  minute keeping the draft. Project children are stopped with the daemon (so a
-  stale child cannot outlive it) and respawn from `--marshal-bin` on the next
-  attach. Pinned projects stay pinned.
+- A staged update does not end anything by itself. The daemon records the drain
+  and activates the staged pair when the work depending on the old build has
+  finished; a running turn, a watch or an open approval holds it as a named
+  blocker. The TUI is told `marshal/restarting` when activation starts, and its
+  session screen reconnects for up to a minute keeping the draft. Project
+  children are stopped with the daemon (so a stale child cannot outlive it) and
+  respawn from the activated pair on the next attach. Pinned projects stay
+  pinned. `marshal daemon restart --cancel-drain ID` withdraws a request before
+  activation commits.
 - A Studio rebuild is not a restart: the daemon reads
   `share/marshal/studio` on each request, so `--studio --no-build
   --no-restart` puts a new Studio in front of the same daemon and ends nothing.
+- The legacy path — a host with no daemon installed — still installs and starts
+  the service, which is the first run's one transition.
 
 Neither the service restarts itself when the tree changes. The idle-gated design
 in `docs/daemon/p6-daemon-lifecycle.md` covers that, but the detection half is
@@ -427,8 +525,11 @@ mid-flight.
 
    The run builds the Studio into `share/marshal/studio` with `flutter build
    web`, builds both binaries, writes the unit, enables and starts it.
-   `--install` implies a restart; no separate `start` is needed.
-   `--dev-image` adds the agent image in the same run.
+   `--install` implies a start; no separate `start` is needed.
+   `--dev-image` adds the agent image in the same run. This is the one path
+   that still publishes in place, and it is only for a host with no unit: once
+   a daemon is installed, `--install` is refused and the normal run stages the
+   pair and requests a drain instead (see "What an update does" above).
 4. **Confirm it serves**, and add a host if you have another machine to reach
    (optional: with no other machine, `fleet.toml` is never needed):
 
@@ -440,8 +541,10 @@ mid-flight.
    ./marshal daemon status          # host box (you@box): live
    ```
 
-5. **Verify a rebuild reaches it.** Run the loop once and check the start time
-   moves in `--status` output.
+5. **Verify a rebuild reaches it.** Run the loop once on an idle daemon: the
+   drain is accepted and activation follows, so `daemon status` reports the
+   new pair and a new start time. With work in progress, the same status names
+   the blockers holding activation instead.
 
 ## Retiring the old studio daemon
 
@@ -476,11 +579,15 @@ develop in.
 | Symptom | Cause and fix |
 |---|---|
 | `dev-daemon.sh` exits non-zero after "did not answer" | It tails `$data_dir/daemon/webbridge.log`; also `systemctl --user status marshal-daemon`. Usually a missing `webbridge` beside `marshal`. |
+| `dev-daemon.sh` says the daemon "is not answering" and stops | The unit is installed but nothing answers on the socket. Start it (`marshal daemon start`) and run the loop again; the loop will not replace the binaries a live service would re-exec, and it will not restart it unattended. |
+| `dev-daemon.sh` says the daemon "does not serve durable restarts" | That build has no `durableRestartDrain`, so nothing can be staged and activated under it. It is the explicit first-adoption case: see `docs/daemon/durable-restart-first-adoption.md` (stage a candidate, then `marshal daemon install --adopt-generation`). |
+| `--install` is refused although the checkout moved | A unit already exists, so rewriting it would restart a live daemon. Stop the daemon first, or use the first-adoption procedure. `--install` is only the first install, on a host with no unit. |
+| The loop printed a pair ID but the daemon still runs the old build | That is `--no-restart`, or a drain still waiting on a blocker. `marshal daemon status` names the phase and the blockers; `marshal daemon restart --drain --target PAIR_ID` is the request, and `--cancel-drain ID` withdraws it before activation commits. |
 | Studio answers `401` | Not Marshal: the listener holds no secret, so a `401` comes from the proxy in front of it. Sign in there again (D13). |
 | Studio serves but spawns fail | No `ghcr.io/marshal/agent:latest`; run `--dev-image`. `--status` says when it is missing or stale. Or the runtime is rootful: agents need rootless podman or docker on Linux, and a rootful one answers 501. |
 | Agent exits with `GLIBC_2.x not found` | The dev image's base is older than the host's libc; rebuild with `--build-arg BASE_IMAGE=<host-matching image>`. |
 | `--install` refuses to write a unit | `MARSHAL_CONFIG_DIR`/`MARSHAL_DATA_DIR`/`XDG_*` point outside `$HOME`. The unit bakes those paths, so it would outlive a temp dir. Unset them, or pass `--force` deliberately. |
-| Version line unchanged after a rebuild | Two `+dirty` builds of one commit share a version; compare the start time. |
-| `--dev-image` says the build context is wrong | The script copies only `./marshal` into a temp context on purpose: the repo root would hand `app/build` and `.marshal/worktrees` to the runtime. |
+| Version line unchanged after a rebuild | Two `+dirty` builds of one commit share a version; compare the pair ID in the staging receipt and the start time in `daemon status`. |
+| `--dev-image` says the build context is wrong | The script copies only the marshal it built into a temp context on purpose: the repo root would hand `app/build` and `.marshal/worktrees` to the runtime. |
 | `dev-daemon.sh` says it has no Flutter toolchain | `--studio` needs `flutter build web` from `app/`, and Flutter 3.50+; the Node toolchain left with F8. It looks for `flutter` on PATH, then for `fvm` (`fvm flutter`, which is how a version-managed machine has Flutter without it being on PATH). Install one of them, set `FLUTTER` to the command that runs Flutter, or drop `--studio` to rebuild the binaries only. |
 | The Studio's routes answer `503` | The daemon found no `share/marshal/studio`. The page it serves names every directory it looked in; build them with `dev-daemon.sh --studio`, or reinstall Marshal. No restart is needed once they are there. |

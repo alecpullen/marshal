@@ -294,6 +294,11 @@ func (f *Fleet) failInterruptedBuilds() {
 
 // BuildWorkspace builds template name's version n and waits for it.
 func (f *Fleet) BuildWorkspace(ctx context.Context, name string, n int) error {
+	release, err := f.reserveBuild(name, n)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := f.builds.acquire(name); err != nil {
 		return err
 	}
@@ -304,16 +309,40 @@ func (f *Fleet) BuildWorkspace(ctx context.Context, name string, n int) error {
 // StartBuild validates and claims a build slot, then builds in the
 // background. The slot is held until the build finishes.
 func (f *Fleet) StartBuild(name string, n int) error {
+	release, err := f.reserveBuild(name, n)
+	if err != nil {
+		return err
+	}
 	if err := f.builds.acquire(name); err != nil {
+		release()
 		return err
 	}
 	go func() {
+		// The build's status is the durable settlement a drain waits for: runBuild
+		// stores it before it returns, so the slot and the reservation are released
+		// in that order's wake rather than before it.
+		defer release()
 		defer f.builds.release(name)
 		ctx, cancel := f.lifeContext()
 		defer cancel()
 		_ = f.runBuild(ctx, name, n)
 	}()
 	return nil
+}
+
+// reserveBuild is the shared start an environment build reserves through.
+//
+// An environment build is a side effect the bridge starts on its own: it runs a
+// container runtime, writes layers and takes a build slot. It therefore reserves
+// with the drain coordinator before it claims anything, so a fenced bridge starts
+// no build and holds no slot, and a build that did start keeps its owner blocked
+// until its status is durable.
+func (f *Fleet) reserveBuild(name string, n int) (func(), error) {
+	res, err := f.admitEffect(intakeKey{Surface: intakeSurfaceBuild, ID: buildKey(name, n)})
+	if err != nil {
+		return nil, err
+	}
+	return func() { f.settleEffect(res) }, nil
 }
 
 // runBuild runs a build whose slot the caller holds.

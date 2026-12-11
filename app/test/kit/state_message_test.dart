@@ -75,6 +75,25 @@ void main() {
     expect(find.text('Try again'), findsOneWidget);
   });
 
+  testWidgets('unreadable: what has nothing to show, and why, on a live host', (
+    tester,
+  ) async {
+    await pump(
+      tester,
+      const StateMessage.unreadable(
+        what: 'The saved transcript',
+        reason: 'The worker ran in a container.',
+      ),
+    );
+    expect(find.text('The saved transcript is not available'), findsOneWidget);
+    expect(find.text('The worker ran in a container.'), findsOneWidget);
+    expect(find.textContaining('unreachable'), findsNothing);
+    expect(
+      const StateMessage.unreadable(what: 'x', reason: 'y').kind,
+      StateKind.unavailable,
+    );
+  });
+
   testWidgets('unauthorized: the host, signed out, and what clears it', (
     tester,
   ) async {

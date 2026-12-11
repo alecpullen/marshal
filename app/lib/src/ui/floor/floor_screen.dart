@@ -2,6 +2,7 @@ import '../../model/age.dart';
 import '../../model/dag_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/overview_model.dart' show HostCapacity;
+import '../../model/rack_model.dart' show RackSlot;
 import '../../model/thread_ref.dart';
 import '../../model/tui_command.dart';
 import '../../model/work_item_model.dart';
@@ -142,7 +143,16 @@ class _FloorScreenState extends State<FloorScreen> {
                 children: [
                   bar,
                   Expanded(child: _centeredState(emptyMessage)),
-                  ?rack,
+                  // The rack grows with its workers' lines and the text size,
+                  // so it scrolls inside a share of the screen rather than
+                  // pushing the message out of it.
+                  if (rack != null)
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: constraints.maxHeight * 0.5,
+                      ),
+                      child: SingleChildScrollView(child: rack),
+                    ),
                 ],
               );
             }
@@ -437,7 +447,9 @@ class _FloorScreenState extends State<FloorScreen> {
   }
 
   int _runningCount(FloorModel model) {
-    if (model.rack.isNotEmpty) {
+    // A parked worker is resting, not running: a rack of nothing else says
+    // nothing about the orders, so they are counted instead.
+    if (model.rack.any((s) => !s.parked)) {
       return model.rack.where((s) => s.status == ThreadStatus.running).length;
     }
     return model.allOrders
@@ -775,27 +787,24 @@ class _FloorScreenState extends State<FloorScreen> {
       );
     }
     if (isMedium) {
+      // Two bays to a row: five stations are two, two and one.
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: bays[0]),
-              const SizedBox(width: Space.s12),
-              Expanded(child: bays[1]),
-            ],
-          ),
-          const SizedBox(height: Space.s12),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: bays[2]),
-              const SizedBox(width: Space.s12),
-              Expanded(child: bays[3]),
-            ],
-          ),
+          for (var i = 0; i < bays.length; i += 2) ...[
+            if (i > 0) const SizedBox(height: Space.s12),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: bays[i]),
+                const SizedBox(width: Space.s12),
+                Expanded(
+                  child: i + 1 < bays.length ? bays[i + 1] : const SizedBox(),
+                ),
+              ],
+            ),
+          ],
         ],
       );
     }
@@ -815,8 +824,9 @@ class _FloorScreenState extends State<FloorScreen> {
     const stations = [
       (Stage.plan, '01', 'Plan'),
       (Stage.implement, '02', 'Implement'),
-      (Stage.review, '03', 'Review'),
-      (Stage.ready, '04', 'Ready'),
+      (Stage.checks, '03', 'Checks'),
+      (Stage.review, '04', 'Review'),
+      (Stage.ready, '05', 'Ready'),
     ];
     return [
       for (final (stage, ordinal, label) in stations)
@@ -855,7 +865,7 @@ class _FloorScreenState extends State<FloorScreen> {
             totalSteps: order.totalSteps,
             progressLabel: order.progressLabel,
             summaryLabel: order.summaryLabel,
-            summaryStatus: _status(order.status),
+            summaryStatus: _status(order.summaryStatus),
             selected:
                 model.selectedOrder?.item.id == order.item.id &&
                 model.selectedOrder?.host == order.host,
@@ -966,7 +976,9 @@ class _FloorScreenState extends State<FloorScreen> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.end,
-                  style: e.monoSmall.tint(status.color(e)),
+                  style: e.monoSmall.tint(
+                    _status(order.summaryStatus).color(e),
+                  ),
                 ),
               ),
             ],
@@ -1030,10 +1042,26 @@ class _FloorScreenState extends State<FloorScreen> {
           RackSlotData(
             slotCode: slot.slotCode,
             host: slot.host,
-            role: slot.role,
+            // A parked worker says so in its own words: the idle dot is the
+            // same as an empty lane's, and the role is what tells them apart.
+            role: slot.parked ? '${slot.role} · parked' : slot.role,
             detail: slot.detail,
             status: _status(slot.status),
-            tooltip: '${slot.role} on ${slot.host} · ${slot.detail}',
+            tooltip: _slotTooltip(slot),
+            summary: slot.summary,
+            route: slot.route,
+            // A parked worker is not changing, so it carries no age.
+            age: slot.parked || slot.activityAt == null
+                ? ''
+                : relativeAge(slot.activityAt!, widget.now),
+            progress: [
+              for (final row in slot.progress)
+                RackProgressData(
+                  label: row.label,
+                  total: row.total,
+                  done: row.done,
+                ),
+            ],
             onTap: widget.onOpenTranscript != null
                 ? () => widget.onOpenTranscript!(slot.host, slot.agentId)
                 : widget.onAttachTui != null
@@ -1044,6 +1072,21 @@ class _FloorScreenState extends State<FloorScreen> {
           ),
       ],
     );
+  }
+
+  /// What a worker's slot says on hover: who it is and where, what it is doing
+  /// in full, and the todo in progress. A parked worker says so.
+  String _slotTooltip(RackSlot slot) {
+    final parts = [
+      '${slot.role} on ${slot.host} · ${slot.detail}',
+      if (slot.parked)
+        'parked: its session is saved and its order resumes it'
+      else if (slot.summary.isNotEmpty)
+        slot.summary,
+      if (slot.route.isNotEmpty) 'Model: ${slot.route}',
+      if (slot.todoCurrent.isNotEmpty) 'Todo: ${slot.todoCurrent}',
+    ];
+    return parts.join(' · ');
   }
 
   Widget _buildInspector(FloorOrderSummary order, FloorDagNode node) {

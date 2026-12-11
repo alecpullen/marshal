@@ -22,6 +22,12 @@ type DialOptions struct {
 	SharedFilesystem bool
 	// AgentVersion, when not empty, is the version the agent must report.
 	AgentVersion string
+	// SecretPrompt declares that this client's front-end can raise a masked
+	// secret prompt (the sudo password dialog). Only a client that actually
+	// renders the dialog may set it: the agent refuses privileged auth to a
+	// client that did not declare it, rather than blocking on a prompt
+	// nothing can answer.
+	SecretPrompt bool
 }
 
 // Host is the client's side of the agent host. Each P3 group plan adds its
@@ -85,7 +91,10 @@ func Dial(ctx context.Context, t Transport, opts DialOptions) (*Host, error) {
 	params := acpwire.InitializeParams{
 		ProtocolVersion: acpwire.MarshalProtocolVersion,
 		ClientCapabilities: &acpwire.ClientCapabilities{
-			Marshal: &acpwire.MarshalCapability{ProtocolVersion: acpwire.MarshalProtocolVersion},
+			Marshal: &acpwire.MarshalCapability{
+				ProtocolVersion: acpwire.MarshalProtocolVersion,
+				SecretPrompt:    opts.SecretPrompt,
+			},
 		},
 	}
 	var result acpwire.InitializeResult

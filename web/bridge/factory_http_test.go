@@ -1670,3 +1670,95 @@ func TestFactoryQueueReportsNeedsAndNotAlongside(t *testing.T) {
 		t.Fatalf("served queue = %s, want the controller's %s", got, served)
 	}
 }
+
+// factoryAcceptanceStop moves one stored item into the shape an acceptance
+// answers: stopped on a decision its own review raised, with checks passed on
+// the reviewed head and nothing in flight (design C4). The controller's own
+// acceptance fixture supplies the round; this puts it on the caller's item, so
+// the item keeps its identity and belongs to the project the route resolves.
+func factoryAcceptanceStop(t *testing.T, store *FactoryStore, item FactoryItem, root string) FactoryItem {
+	t.Helper()
+	base := acceptanceItem("exhausted", FactoryEffect{ID: "resume", Kind: "resume", Status: "completed", ApprovalRevision: 1}, acceptanceFinding())
+	seeded, err := store.Update(item.ID, "seed-acceptance-"+item.ID, item.Version, json.RawMessage(`{"seed":"acceptance"}`), func(dst *FactoryItem) error {
+		id, version, requestID := dst.ID, dst.Version, dst.Draft.RequestID
+		*dst = base
+		dst.ID, dst.Version, dst.Draft.RequestID = id, version, requestID
+		dst.RepoID, dst.ProjectRoot = item.RepoID, root
+		dst.Draft.Config.RepoID, dst.Draft.Config.ProjectRoot = item.RepoID, root
+		dst.Approvals[0].Config.RepoID, dst.Approvals[0].Config.ProjectRoot = item.RepoID, root
+		return nil
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("seed an acceptance stop: %v", err)
+	}
+	return seeded
+}
+
+// TestFactoryHTTPAccept proves the Studio's acceptance is admitted through the
+// command route with the body it needs — the decision it answers and the
+// person's reason — and that a request missing either is refused as a malformed
+// body before anything is read or journalled (design C4, task 4).
+func TestFactoryHTTPAccept(t *testing.T) {
+	fx := newFactoryMCPFixture(t, fullGrant())
+	const reason = "the narrowing is cosmetic; ship the known finding"
+	item := factoryAcceptanceStop(t, fx.store, fx.created(t, fx.handoff("create-accept-1")), fx.root)
+
+	rec := fx.approve(t, item.ID, FactoryCommand{
+		RequestID: "accept-1", Kind: "accept", DecisionID: "decision-1",
+		Reason: reason, ExpectedVersion: item.Version,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("accept: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Item FactoryItem `json:"item"`
+	}
+	decodeBody(t, rec, &body)
+	if body.Item.Decision != nil {
+		t.Fatalf("the acceptance left the decision standing: %+v", *body.Item.Decision)
+	}
+	rounds := body.Item.Rounds
+	if len(rounds) == 0 || rounds[len(rounds)-1].Acceptance == nil {
+		t.Fatalf("the acceptance was not recorded on the round: %+v", rounds)
+	}
+	acceptance := rounds[len(rounds)-1].Acceptance
+	if acceptance.DecisionID != "decision-1" || acceptance.Reason != reason {
+		t.Fatalf("acceptance = %+v", acceptance)
+	}
+	if acceptance.Provenance != nil {
+		// The Studio is the person acting directly: its commands carry no MCP
+		// attribution.
+		t.Fatalf("a Studio acceptance carries provenance: %+v", *acceptance.Provenance)
+	}
+
+	// A body without the decision or without the reason is malformed, and the
+	// item it names is left exactly as it was.
+	second := factoryAcceptanceStop(t, fx.store, fx.created(t, fx.handoff("create-accept-2")), fx.root)
+	for _, tc := range []struct {
+		name string
+		cmd  FactoryCommand
+	}{
+		{"no reason", FactoryCommand{RequestID: "accept-2", Kind: "accept", DecisionID: "decision-1", ExpectedVersion: second.Version}},
+		{"blank reason", FactoryCommand{RequestID: "accept-3", Kind: "accept", DecisionID: "decision-1", Reason: "   ", ExpectedVersion: second.Version}},
+		{"no decision", FactoryCommand{RequestID: "accept-4", Kind: "accept", Reason: reason, ExpectedVersion: second.Version}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refused := fx.approve(t, second.ID, tc.cmd)
+			if refused.Code < 400 || refused.Code >= 500 {
+				t.Fatalf("accept with %s: status %d, body %s", tc.name, refused.Code, refused.Body.String())
+			}
+			still, err := fx.store.Get(second.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if still.Decision == nil || still.Decision.ID != "decision-1" {
+				t.Fatalf("a refused acceptance resolved the decision: %+v", still.Decision)
+			}
+			for _, r := range still.Rounds {
+				if r.Acceptance != nil {
+					t.Fatalf("a refused acceptance was journalled: %+v", r.Acceptance)
+				}
+			}
+		})
+	}
+}

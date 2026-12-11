@@ -303,6 +303,122 @@ func factoryBuiltOnCut(s string) string {
 	return string(runes[:factoryBuiltOnMaxRunes]) + "…"
 }
 
+// factoryReviewSeveritiesPrompt tells a reviewer what the three severities
+// mean, and what each one does. Only blocking and should-fix findings send the
+// change back for repair (decision C1): a nit is recorded in the pull request
+// and starts no round, so a finding must never be graded higher than it is in
+// order to get it fixed.
+const factoryReviewSeveritiesPrompt = "Grade every finding with one of three severities:\n" +
+	"- blocking: the change breaks something, loses data, or cannot ship.\n" +
+	"- should-fix: a defect in behaviour the approved plan or spec requires, a regression, or a plan task left undone.\n" +
+	"- nit: everything else, including style, naming, comments, duplication, efficiency without a measured cost, and test shape.\n" +
+	"Only blocking and should-fix findings send the change back for repair; nits are recorded in the pull request. Never grade a finding higher than it is in order to get it fixed.\n"
+
+// factoryRepairFindingsMax bounds the earlier findings a repair review is
+// shown. The newest are kept, because they are the ones the round in front of
+// the reviewer was meant to answer; the older ones are counted and left out, so
+// that a long item cannot crowd the plan out of the prompt.
+const factoryRepairFindingsMax = 40
+
+// factoryEarlierFinding is one finding of an earlier completed review under the
+// approval revision a repair review runs under, with the round that reported
+// it.
+type factoryEarlierFinding struct {
+	Round   int
+	Finding ReviewFinding
+}
+
+// factoryRepairEvidence is what a repair review is told about the reviews
+// before it: the head the most recent of them saw, and every finding every one
+// of them reported, oldest round first.
+type factoryRepairEvidence struct {
+	PreviousHead string
+	Findings     []factoryEarlierFinding
+}
+
+// factoryRepairEvidenceOf collects the earlier reviews of the approval the
+// review effect runs under. A round is an earlier review when it comes before
+// the effect's round, it belongs to the same approval revision, and its review
+// completed: a review that answered needs_input reported no findings, and a
+// review of a superseded revision reviewed a different plan.
+//
+// The second result is false when there is no such round, which is what keeps
+// the first review of an approval — and every review after a new approval — the
+// prompt it always was (decision C2).
+func factoryRepairEvidenceOf(item FactoryItem, effect FactoryEffect) (factoryRepairEvidence, bool) {
+	var out factoryRepairEvidence
+	found := false
+	for _, r := range item.Rounds {
+		if effect.Round > 0 && r.Number >= effect.Round {
+			continue
+		}
+		if r.ApprovalRevision != effect.ApprovalRevision {
+			continue
+		}
+		if r.Review == nil || r.Review.Outcome != "complete" {
+			continue
+		}
+		found = true
+		// The last earlier round is the review the repair answers, and the head
+		// it saw is where the repair's own range starts. A report always names
+		// the head it reviewed; the round's own head is the fallback for an
+		// older record.
+		out.PreviousHead = r.Review.HeadSHA
+		if out.PreviousHead == "" {
+			out.PreviousHead = r.HeadSHA
+		}
+		for _, finding := range r.Review.Findings {
+			out.Findings = append(out.Findings, factoryEarlierFinding{Round: r.Number, Finding: finding})
+		}
+	}
+	return out, found
+}
+
+// factoryRepairReviewSection renders what a repair round's reviewer is told: the
+// range the repair added, every earlier finding of this approval, and the rules
+// a repair review is graded by (decision C2). An approval's first review renders
+// nothing at all, so its prompt is unchanged.
+func factoryRepairReviewSection(item FactoryItem, effect FactoryEffect) string {
+	evidence, ok := factoryRepairEvidenceOf(item, effect)
+	if !ok {
+		return ""
+	}
+	previous := evidence.PreviousHead
+	if previous == "" {
+		previous = "an unrecorded head"
+	}
+	head := effect.ExpectedHead
+	if head == "" {
+		head = "an unrecorded head"
+	}
+	var b strings.Builder
+	b.WriteString("Repair review:\n")
+	fmt.Fprintf(&b, "This is not the first review of this approval. The previous review saw head %s, and the candidate head is %s. Review the repair's own range %s..%s first; the full range from the review base to %s remains available for context.\n", previous, head, previous, head, head)
+	b.WriteString("Earlier rounds of this approval reported:\n")
+	findings := evidence.Findings
+	if len(findings) > factoryRepairFindingsMax {
+		omitted := len(findings) - factoryRepairFindingsMax
+		findings = findings[omitted:]
+		fmt.Fprintf(&b, "%d older findings are left out: only the newest %d of the %d earlier findings are listed.\n", omitted, factoryRepairFindingsMax, len(evidence.Findings))
+	}
+	if len(findings) == 0 {
+		b.WriteString("No earlier review of this approval reported a finding.\n")
+	}
+	for _, earlier := range findings {
+		fmt.Fprintf(&b, "- round %d [%s] %s", earlier.Round, earlier.Finding.Severity, earlier.Finding.Title)
+		if earlier.Finding.Path != "" {
+			fmt.Fprintf(&b, " (%s)", earlier.Finding.Path)
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("Rules for this review:\n")
+	b.WriteString("- Re-report an earlier blocking or should-fix finding that is still unresolved, using the title it was first reported with.\n")
+	b.WriteString("- A new finding in the repair's own changes takes its real severity.\n")
+	b.WriteString("- A new finding outside the repair's own changes is at most a nit, unless it is blocking.\n")
+	b.WriteString("- Do not raise a finding that undoes an earlier finding's fix, unless the fix is itself a blocking defect; when you raise one anyway, say so in the finding's body.\n")
+	return b.String()
+}
+
 // BuildFactoryPrompt answers a worker's prompt. builtOn names the needs a
 // stacked item is built on, and is read only for a review: a reviewer sees what
 // its candidate stands on, and an implementer never gets that section.
@@ -318,7 +434,9 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...facto
 	fmt.Fprintf(&b, "Factory operation ID: %s\nTask: %s\nApproved plan:\n%s\nApproved spec:\n%s\n", effect.ID, item.Title, a.Plan, a.Spec)
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Use ask mode; do not edit files. Report inputsAccessible, baseSha, headSha, and findings (possibly []).\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
+		b.WriteString(factoryReviewSeveritiesPrompt)
 		b.WriteString(factoryBuiltOnSection(builtOn))
+		b.WriteString(factoryRepairReviewSection(item, effect))
 	} else {
 		b.WriteString("Implement the approved scope, run relevant tests, and provide a concise engineering report. Do not push or merge. If blocked, return needs_input with a question and reason.\n")
 		b.WriteString("Narrate the change for the pull request description: the issue and the proposed solution, the approach, the existing behaviour it changes, the alternatives and trade-offs, the implementation choice, how you verified it, and its limitations — with optional code excerpts (path, lang, code). The narration goes in the final JSON report's narration object, described below; prose outside the JSON block is not read.\n")
@@ -351,15 +469,37 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...facto
 				}
 			}
 			if prev.Review != nil {
-				for _, finding := range prev.Review.Findings {
-					fmt.Fprintf(&b, "Review finding [%s] %s %s:%d: %s\n", finding.Severity, finding.Title, finding.Path, finding.Line, finding.Body)
-				}
+				b.WriteString(factoryRepairFindingsSection(prev.Review))
 			}
 			b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
 		}
 	}
 	b.WriteString(factoryReportFieldsPrompt(effect.Kind, ""))
 	return b.String(), nil
+}
+
+// factoryRepairFindingsSection renders the previous review's findings for a
+// repair round. The blocking and should-fix findings come first, in the order
+// the review reported them, because they are what sends the change back. The
+// nits follow under one sentence: a round repaired for a should-fix must not
+// grow to chase nits, so a nit is optional and worth fixing only in code the
+// repair changes anyway (decision C1).
+func factoryRepairFindingsSection(review *FactoryReport) string {
+	var required, nits strings.Builder
+	for _, finding := range review.Findings {
+		target := &required
+		if finding.Severity == "nit" {
+			target = &nits
+		}
+		fmt.Fprintf(target, "Review finding [%s] %s %s:%d: %s\n", finding.Severity, finding.Title, finding.Path, finding.Line, finding.Body)
+	}
+	var b strings.Builder
+	b.WriteString(required.String())
+	if nits.Len() > 0 {
+		b.WriteString("These nits are optional: fix one only if it lies in code this repair changes anyway, never widen the change for a nit, and never undo an earlier round's fix for one.\n")
+		b.WriteString(nits.String())
+	}
+	return b.String()
 }
 
 // factoryReportFieldsPrompt tells a worker which fields its final JSON block

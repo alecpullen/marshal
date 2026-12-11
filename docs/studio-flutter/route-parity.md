@@ -94,6 +94,8 @@ issues, and so does a route the client issues that has no row.
 | POST | `/api/factory/items` | createFactoryItem |  |
 | GET | `/api/factory/items/X` | factoryItem |  |
 | POST | `/api/factory/items/X/commands` | factoryCommand |  |
+| GET | `/api/factory/items/X/progress` | factoryWorkerProgress | which plan tasks the implementer's commits name; read-only git |
+| GET | `/api/factory/workers/X/transcript` | factoryWorkerTranscript | a worker with no running agent: its stored transcript, read without a runtime |
 | GET | `/api/factory/backlog?project=X` | backlog | one project's entries, in rank order |
 | POST | `/api/factory/backlog` | createBacklogEntry |  |
 | GET | `/api/factory/backlog/X` | — | dropped: no screen reads one entry alone; the list carries every field it shows |
@@ -109,6 +111,7 @@ issues, and so does a route the client issues that has no row.
 | GET | `/api/factory/working-drafts/X` | workingDraft |  |
 | PUT | `/api/factory/working-drafts/X` | saveWorkingDraft |  |
 | DELETE | `/api/factory/working-drafts/X` | deleteWorkingDraft |  |
+| POST | `/api/factory/working-drafts/X/convert` | convertWorkingDraft | turns the reviewed draft into its work item |
 | GET | `/api/factory/working-drafts/installation` | — | dropped: the installation draft is the web client’s onboarding; the app has no onboarding screen |
 | GET | `/api/hosts` | hosts | the browser's discovery reads the hosts the daemon forwards to |
 | POST | `/api/hosts` | addHost | the Studio adds a host on the daemon's machine, which runs `marshal fleet add` |

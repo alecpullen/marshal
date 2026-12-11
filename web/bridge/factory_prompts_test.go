@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -351,6 +352,105 @@ func TestParseFactoryReportReviewerRefusesMalformedFindings(t *testing.T) {
 	}
 }
 
+// TestFactoryReviewPromptGradesSeverities pins what a reviewer is told the
+// three severities mean, and what each one does (decision C1): only blocking
+// and should-fix findings send the change back for repair, a nit is recorded in
+// the pull request, and no finding is graded higher to get it fixed. An
+// implementer never sees the definitions.
+func TestFactoryReviewPromptGradesSeverities(t *testing.T) {
+	i := loopItem()
+	review, err := BuildFactoryPrompt(i, *factoryNext(&i, "review", "reviewer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"blocking: the change breaks something, loses data, or cannot ship.",
+		"should-fix: a defect in behaviour the approved plan or spec requires, a regression, or a plan task left undone.",
+		"nit: everything else, including style, naming, comments, duplication, efficiency without a measured cost, and test shape.",
+		"Only blocking and should-fix findings send the change back for repair; nits are recorded in the pull request.",
+		"Never grade a finding higher than it is in order to get it fixed.",
+	} {
+		if !strings.Contains(review, want) {
+			t.Fatalf("reviewer prompt does not say %q: %s", want, review)
+		}
+	}
+	// The schema sentence that names the three words is still there, once the
+	// report fields are described.
+	if !strings.Contains(review, "severity (blocking, should-fix or nit)") {
+		t.Fatalf("reviewer prompt lost the finding schema: %s", review)
+	}
+	implement, err := BuildFactoryPrompt(i, *factoryNext(&i, "implement", "implementer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unwanted := range []string{
+		"blocking: the change breaks something",
+		"should-fix: a defect in behaviour",
+		"nit: everything else",
+		"Only blocking and should-fix",
+		"Never grade a finding higher",
+	} {
+		if strings.Contains(implement, unwanted) {
+			t.Fatalf("implementer prompt carries %q: %s", unwanted, implement)
+		}
+	}
+}
+
+// TestFactoryRepairPromptSeparatesNits pins task 3 of decision C1: a repair
+// round is told the previous review's blocking and should-fix findings first,
+// and its nits after them under one sentence saying they are optional. A round
+// repaired for a should-fix must not grow to chase nits.
+func TestFactoryRepairPromptSeparatesNits(t *testing.T) {
+	i := loopItem()
+	i.Rounds = []FactoryRound{{Number: 1, HeadSHA: "prior-head", Review: &FactoryReport{Findings: []ReviewFinding{
+		{Title: "the gate counts a nit", Severity: "nit", Path: "web/bridge/factory_gate.go", Line: 12, Body: "a nit body"},
+		{Title: "the gate lets a should-fix through", Severity: "should-fix", Path: "web/bridge/factory_gate.go", Line: 40, Body: "a should-fix body"},
+		{Title: "rename the helper", Severity: "nit", Path: "web/bridge/factory_gate.go", Line: 51, Body: "another nit body"},
+	}}}}
+	prompt, err := BuildFactoryPrompt(i, *factoryNext(&i, "implement", "implementer", 2, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const optional = "These nits are optional: fix one only if it lies in code this repair changes anyway, never widen the change for a nit, and never undo an earlier round's fix for one.\n"
+	if got := strings.Count(prompt, optional); got != 1 {
+		t.Fatalf("optional-nits sentence appears %d times, want 1: %s", got, prompt)
+	}
+	optionalAt := strings.Index(prompt, optional)
+	shouldFixAt := strings.Index(prompt, "Review finding [should-fix] the gate lets a should-fix through web/bridge/factory_gate.go:40: a should-fix body")
+	if shouldFixAt < 0 {
+		t.Fatalf("repair prompt does not list the should-fix finding: %s", prompt)
+	}
+	if shouldFixAt > optionalAt {
+		t.Fatalf("the should-fix finding is not before the optional nits: %s", prompt)
+	}
+	for _, nit := range []string{
+		"Review finding [nit] the gate counts a nit web/bridge/factory_gate.go:12: a nit body",
+		"Review finding [nit] rename the helper web/bridge/factory_gate.go:51: another nit body",
+	} {
+		at := strings.Index(prompt, nit)
+		if at < 0 {
+			t.Fatalf("repair prompt does not list the nit %q: %s", nit, prompt)
+		}
+		if at < optionalAt {
+			t.Fatalf("the nit %q is not under the optional sentence: %s", nit, prompt)
+		}
+	}
+	// A review with no nits keeps the shape it always had: findings, no
+	// optional sentence.
+	clean := loopItem()
+	clean.Rounds = []FactoryRound{{Number: 1, HeadSHA: "prior-head", Review: &FactoryReport{Findings: []ReviewFinding{{Title: "the gate is broken", Severity: "blocking", Path: "web/bridge/factory_gate.go", Line: 7, Body: "a blocking body"}}}}}
+	cleanPrompt, err := BuildFactoryPrompt(clean, *factoryNext(&clean, "implement", "implementer", 2, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cleanPrompt, "Review finding [blocking] the gate is broken web/bridge/factory_gate.go:7: a blocking body") {
+		t.Fatalf("repair prompt does not list the blocking finding: %s", cleanPrompt)
+	}
+	if strings.Contains(cleanPrompt, "These nits are optional") {
+		t.Fatalf("a review without nits carries the optional sentence: %s", cleanPrompt)
+	}
+}
+
 func TestFactoryPromptsSplitReportFieldsByRole(t *testing.T) {
 	i := loopItem()
 	implement, err := BuildFactoryPrompt(i, *factoryNext(&i, "implement", "implementer", 1, time.Now()))
@@ -539,6 +639,185 @@ func TestFactoryReviewPromptCutsLongNarration(t *testing.T) {
 	}
 	if !strings.Contains(whole, "Issue: "+atBound+"\n") {
 		t.Fatalf("a field at the bound was cut: %s", whole)
+	}
+}
+
+// reviewPromptWithoutRepair writes out the review prompt an approval's first
+// review gets, byte for byte: the header, the reviewer instructions, the
+// severity definitions and the report fields, with no repair section and no
+// needs passed. It is the prompt the builder rendered before a repair review
+// was told anything about the rounds before it.
+func reviewPromptWithoutRepair(i FactoryItem, e FactoryEffect) string {
+	a := i.Approvals[len(i.Approvals)-1]
+	return "Factory operation ID: " + e.ID + "\nTask: " + i.Title + "\nApproved plan:\n" + a.Plan + "\nApproved spec:\n" + a.Spec + "\n" +
+		"Review base SHA: " + e.ExpectedBase + "\nCandidate head SHA: " + e.ExpectedHead + "\nReviewer instructions:\n" + a.Config.ReviewerInstructions + "\nRead the diff and approved inputs. Use ask mode; do not edit files. Report inputsAccessible, baseSha, headSha, and findings (possibly []).\n" +
+		factoryReviewSeveritiesPrompt +
+		factoryReportFieldsPrompt("review", "")
+}
+
+// TestFactoryFirstReviewPromptIsUnchanged pins the first half of decision C2: a
+// review with no completed earlier review under its approval is exactly the
+// prompt it always was. An earlier round that answered needs_input reported no
+// findings, and a round with no review at all reviewed nothing, so neither is
+// evidence a repair review should be told.
+func TestFactoryFirstReviewPromptIsUnchanged(t *testing.T) {
+	noRounds := loopItem()
+	noReview := loopItem()
+	noReview.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, HeadSHA: "head-1"}}
+	needsInput := loopItem()
+	needsInput.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, HeadSHA: "head-1", Review: &FactoryReport{Outcome: "needs_input", Question: "which way?", Reason: "scope"}}}
+	for name, i := range map[string]FactoryItem{"no rounds": noRounds, "no review": noReview, "needs input": needsInput} {
+		t.Run(name, func(t *testing.T) {
+			e := factoryNext(&i, "review", "reviewer", len(i.Rounds)+1, time.Now())
+			prompt, err := BuildFactoryPrompt(i, *e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := reviewPromptWithoutRepair(i, *e); prompt != want {
+				t.Fatalf("a first review changed:\n got %q\nwant %q", prompt, want)
+			}
+			for _, unwanted := range []string{"Repair review:", "Earlier rounds of this approval", "Rules for this review:"} {
+				if strings.Contains(prompt, unwanted) {
+					t.Fatalf("a first review carries %q: %s", unwanted, prompt)
+				}
+			}
+		})
+	}
+}
+
+// TestFactoryRepairReviewNamesEarlierFindings pins the second half of decision
+// C2: the reviewer of a repair knows the range the repair added and what every
+// earlier review of this approval found, with the round each finding came from,
+// and it is told how to grade a repair review.
+func TestFactoryRepairReviewNamesEarlierFindings(t *testing.T) {
+	i := loopItem()
+	i.Rounds = []FactoryRound{
+		{Number: 1, ApprovalRevision: 1, HeadSHA: "head-1", Review: &FactoryReport{Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true, Findings: []ReviewFinding{
+			{Severity: "blocking", Title: "the gate lets a should-fix through", Path: "web/bridge/factory_gate.go", Line: 40, Body: "a blocking body"},
+			{Severity: "nit", Title: "rename the helper", Path: "web/bridge/factory_gate.go", Line: 51, Body: "a nit body"},
+		}}},
+		{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2", Review: &FactoryReport{Outcome: "complete", BaseSHA: "base", HeadSHA: "head-2", InputsAccessible: true, Findings: []ReviewFinding{
+			{Severity: "should-fix", Title: "the round ignores the plan's second step", Path: "web/bridge/factory_controller.go", Line: 9},
+		}}},
+		{Number: 3, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-3"},
+	}
+	e := factoryNext(&i, "review", "reviewer", 3, time.Now())
+	if e.ExpectedHead != "head-3" {
+		t.Fatalf("the fixture's candidate head is %q", e.ExpectedHead)
+	}
+	prompt, err := BuildFactoryPrompt(i, *e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		// The repair's own range, from the head the previous review saw.
+		"The previous review saw head head-2, and the candidate head is head-3.",
+		"head-2..head-3",
+		"the full range from the review base to head-3 remains available for context",
+		// Every earlier finding, with its round, severity, title and path.
+		"- round 1 [blocking] the gate lets a should-fix through (web/bridge/factory_gate.go)",
+		"- round 1 [nit] rename the helper (web/bridge/factory_gate.go)",
+		"- round 2 [should-fix] the round ignores the plan's second step (web/bridge/factory_controller.go)",
+		// The rules a repair review is graded by.
+		"Re-report an earlier blocking or should-fix finding that is still unresolved, using the title it was first reported with.",
+		"A new finding in the repair's own changes takes its real severity.",
+		"A new finding outside the repair's own changes is at most a nit, unless it is blocking.",
+		"Do not raise a finding that undoes an earlier finding's fix, unless the fix is itself a blocking defect",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("a repair review does not say %q: %s", want, prompt)
+		}
+	}
+	// The section sits after the reviewer instructions and before the report
+	// fields, and the rounds are listed oldest first.
+	section := strings.Index(prompt, "Repair review:")
+	if instructions := strings.Index(prompt, "Reviewer instructions:"); instructions < 0 || instructions > section {
+		t.Fatalf("the repair section is not after the reviewer instructions: %s", prompt)
+	}
+	if fields := strings.Index(prompt, "Finish with a fenced JSON block"); fields < 0 || fields < section {
+		t.Fatalf("the repair section is not before the report fields: %s", prompt)
+	}
+	if first, second := strings.Index(prompt, "- round 1 [blocking]"), strings.Index(prompt, "- round 2 [should-fix]"); first > second {
+		t.Fatalf("the earlier rounds are out of order: %s", prompt)
+	}
+	if rangeAt, findingsAt := strings.Index(prompt, "head-2..head-3"), strings.Index(prompt, "Earlier rounds of this approval reported:"); rangeAt > findingsAt {
+		t.Fatalf("the repair range is not stated before the findings: %s", prompt)
+	}
+	// The repair review still grades its own findings by the three severities,
+	// so the definitions stay in front of the rules that use them.
+	if sev, rules := strings.Index(prompt, factoryReviewSeveritiesPrompt), strings.Index(prompt, "Rules for this review:"); sev < 0 || sev > rules {
+		t.Fatalf("the severity definitions do not come before the repair rules: %s", prompt)
+	}
+}
+
+// TestFactoryReviewAfterNewApprovalIsFirstReview pins the boundary of decision
+// C2: the earlier rounds of a superseded revision reviewed a different plan, so
+// the first review under a new approval is a first review again.
+func TestFactoryReviewAfterNewApprovalIsFirstReview(t *testing.T) {
+	i := loopItem()
+	i.Rounds = []FactoryRound{
+		{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", Review: &FactoryReport{Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true, Findings: []ReviewFinding{
+			{Severity: "blocking", Title: "the old plan's gate", Path: "web/bridge/factory_gate.go"},
+		}}},
+		{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2"},
+	}
+	i.Approvals = append(i.Approvals, FactoryApproval{Revision: 2, Plan: " a second plan\n", Spec: "a second spec", Config: i.Draft.Config, ApprovedAt: i.ApprovedAt})
+	e := factoryNext(&i, "review", "reviewer", 3, time.Now())
+	if e.ApprovalRevision != 2 {
+		t.Fatalf("the fixture's effect is under approval revision %d", e.ApprovalRevision)
+	}
+	prompt, err := BuildFactoryPrompt(i, *e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := reviewPromptWithoutRepair(i, *e); prompt != want {
+		t.Fatalf("a review under a new approval is not a first review:\n got %q\nwant %q", prompt, want)
+	}
+	if strings.Contains(prompt, "Repair review:") || strings.Contains(prompt, "the old plan's gate") {
+		t.Fatalf("a review under a new approval carries the old revision's repair section: %s", prompt)
+	}
+}
+
+// TestFactoryRepairReviewCapsEarlierFindings pins the size bound: only the
+// newest 40 earlier findings are listed, and the prompt says how many it left
+// out, so a long item cannot crowd the plan out of the prompt.
+func TestFactoryRepairReviewCapsEarlierFindings(t *testing.T) {
+	findings := func(round int) []ReviewFinding {
+		out := make([]ReviewFinding, 25)
+		for n := range out {
+			out[n] = ReviewFinding{Severity: "nit", Title: fmt.Sprintf("%d-%02d", round, n+1), Path: "web/bridge/factory_gate.go"}
+		}
+		return out
+	}
+	i := loopItem()
+	i.Rounds = []FactoryRound{
+		{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", Review: &FactoryReport{Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true, Findings: findings(1)}},
+		{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2", Review: &FactoryReport{Outcome: "complete", BaseSHA: "base", HeadSHA: "head-2", InputsAccessible: true, Findings: findings(2)}},
+		{Number: 3, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-3"},
+	}
+	e := factoryNext(&i, "review", "reviewer", 3, time.Now())
+	prompt, err := BuildFactoryPrompt(i, *e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(prompt, "\n- round "); got != factoryRepairFindingsMax {
+		t.Fatalf("the repair review lists %d earlier findings, want %d: %s", got, factoryRepairFindingsMax, prompt)
+	}
+	const missing = "10 older findings are left out: only the newest 40 of the 50 earlier findings are listed."
+	if !strings.Contains(prompt, missing) {
+		t.Fatalf("the repair review does not say what it left out: %s", prompt)
+	}
+	// The newest 40 are rounds 1's last 15 and all of round 2's 25: the oldest
+	// ten are the ones left out.
+	for _, title := range []string{"1-01", "1-02", "1-10"} {
+		if strings.Contains(prompt, "] "+title+" (") {
+			t.Fatalf("the oldest finding %q was listed instead of left out: %s", title, prompt)
+		}
+	}
+	for _, title := range []string{"1-11", "1-25", "2-01", "2-25"} {
+		if !strings.Contains(prompt, "] "+title+" (") {
+			t.Fatalf("the newest finding %q was left out: %s", title, prompt)
+		}
 	}
 }
 

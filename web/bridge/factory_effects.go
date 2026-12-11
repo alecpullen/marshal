@@ -30,6 +30,68 @@ type factoryEffects struct {
 func NewFactoryEffects(fleet *Fleet) FactoryEffects {
 	return &factoryEffects{fleet: fleet, workers: newFactoryWorkers(fleet), git: newFactoryGit(fleet)}
 }
+
+// drainAccount is the fleet whose drain account this adapter's launches reserve
+// against, or nil when it has no bridge behind it (a test's scripted adapter).
+//
+// The controller reaches the account through this seam rather than through a
+// second copy of the fleet, so an adapter that has none — every test double —
+// dispatches exactly as it did before the coordinator existed.
+func (f *factoryEffects) drainAccount() *Fleet {
+	if f == nil {
+		return nil
+	}
+	return f.fleet
+}
+
+// admitDispatch reserves one Factory effect before the journal turns it from
+// prepared into dispatched.
+//
+// The reservation names the effect rather than a worker: at this moment there
+// may be no worker at all (a spawn creates one), so the coordinator sees an
+// admission reservation of its own, which is exactly the work that would
+// otherwise be invisible to a drain. It is released only once the outcome is the
+// journal's, which is what "keep ownership until a durable outcome" means here.
+func (f *factoryEffects) admitDispatch(item FactoryItem, e FactoryEffect) (*drainReservation, error) {
+	fleet := f.drainAccount()
+	if fleet == nil {
+		return nil, nil
+	}
+	return fleet.admitEffect(intakeKey{Surface: intakeSurfaceFactory, ID: item.ID + "/" + e.ID})
+}
+
+// admitContinuation reserves the dependent worker prompt a settled delegated
+// turn hands back, using the coordinator's transfer rule because it crosses from
+// the live turn to the worker that will run it.
+//
+// The destination is the worker's own owner, and the same owner is the parent:
+// the prompt continues the turn that owner just finished. The coordinator
+// invalidates that owner's empty acknowledgement in the same step, so a child
+// that reported itself settled a moment ago is not counted as settled while the
+// continuation is in flight to it.
+func (f *factoryEffects) admitContinuation(item FactoryItem, e FactoryEffect) (*drainReservation, error) {
+	fleet := f.drainAccount()
+	if fleet == nil || e.Delegated == nil {
+		return nil, nil
+	}
+	key := intakeKey{Surface: intakeSurfaceContinuation, ID: item.ID + "/" + e.ID + "/" + e.Delegated.ContinuationID}
+	owner := fleet.drainOwnerForAgent(e.Delegated.WorkerID)
+	if owner == "" {
+		// The worker keeps no child of its own — a parked or completed agent. The
+		// prompt still runs on its session, so the reservation names the
+		// continuation itself rather than a process nobody can ask.
+		return fleet.admitEffect(key)
+	}
+	return fleet.admitTransfer(key, owner, owner, "factory continuation "+e.Delegated.ContinuationID)
+}
+
+// releaseDispatch hands one dispatch's reservation back, once its outcome is
+// durable.
+func (f *factoryEffects) releaseDispatch(res *drainReservation) {
+	if fleet := f.drainAccount(); fleet != nil {
+		fleet.settleEffect(res)
+	}
+}
 func (f *factoryEffects) forge(ctx context.Context, item FactoryItem) (Repo, Forge, FactoryForge, Credential, error) {
 	if f.openForge != nil {
 		return f.openForge(ctx, item)

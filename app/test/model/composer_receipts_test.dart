@@ -1,8 +1,11 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/composer_model.dart';
+import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 
 /// The routes a recording composer posts, with the request IDs it named.
@@ -57,12 +60,14 @@ class _Ledger {
     );
   }
 
-  Future<SendReceipt?> lookup(
-    SendOperation operation,
-    String requestID,
-  ) async =>
-      looked?.call(operation, requestID) ??
-      held['${operation.wire}/$requestID'];
+  Future<SendReceipt?> lookup(SendOperation operation, String requestID) async {
+    lookups++;
+    return looked?.call(operation, requestID) ??
+        held['${operation.wire}/$requestID'];
+  }
+
+  /// How many times the bridge was asked what became of a send.
+  int lookups = 0;
 
   /// A receipt for one send, as the given state.
   SendReceipt receipt(
@@ -88,6 +93,7 @@ class _Ledger {
     bool running = false,
     bool withReceipts = true,
     String Function()? newRequestID,
+    String host = '',
   }) {
     var seq = 0;
     return ComposerModel(
@@ -99,6 +105,7 @@ class _Ledger {
           AccessState(mode: 'act', auto: false, system: false, revision: 1),
       view: view,
       running: running,
+      host: host,
       recordPrompt: withReceipts ? recordPrompt : null,
       recordSteer: withReceipts ? recordSteer : null,
       receipt: withReceipts ? lookup : null,
@@ -106,6 +113,116 @@ class _Ledger {
       newRequestID: newRequestID ?? () => 'req-${++seq}',
     );
   }
+}
+
+/// A daemon that holds one session's send and answers nothing else: the routes
+/// [ComposerModel.forSession] needs to build a production composer, with the
+/// held answer a drain gives (`web/bridge/intake.go`).
+///
+/// It stands in for the socket because the composition root's part in a
+/// receipt is the host it hands the composer, and only the real factory
+/// carries that host through.
+class _HeldBridge implements Transport {
+  @override
+  Future<Response> send(Request request) async {
+    switch ('${request.method} ${request.path}') {
+      case 'GET /api/daemon':
+        return Response(
+          status: 200,
+          body: jsonEncode({
+            'version': 'dev',
+            'profile': 'default',
+            'pid': 1,
+            'startedAt': 0,
+            'socket': '/tmp/strix.sock',
+            'capabilities': const [sendReceiptCapability],
+            'projects': const [],
+            'pinned': const [],
+            'children': const [],
+            'hosts': const [],
+          }),
+        );
+      case 'GET /api/operator/state':
+        return Response(
+          status: 200,
+          body: jsonEncode({
+            'daemon': 'strix',
+            'drafts': const [],
+            'dismissals': const [],
+            'destinations': const [],
+          }),
+        );
+      case 'POST /api/sessions/s-1/prompt':
+        return Response(
+          status: 200,
+          body: jsonEncode({
+            'status': 'held',
+            'pendingId': 'hold-1',
+            'drainId': 'drain-9',
+          }),
+        );
+    }
+    return const Response(status: 404, body: '{}');
+  }
+
+  @override
+  Stream<String> lines(Request request) => const Stream.empty();
+}
+
+/// A daemon whose forward died, or whose alias now reaches another daemon: the
+/// send route answers a bare failure, with no receipt and no code saying what
+/// became of the payload.
+///
+/// It is a [Transport] because "there is no code" is the whole case, and only
+/// the real client's answer shape can show whether the composer read it as an
+/// acceptance.
+class _GatewayBridge implements Transport {
+  _GatewayBridge(this.status);
+
+  /// The status the send route answers with.
+  final int status;
+
+  @override
+  Future<Response> send(Request request) async {
+    switch ('${request.method} ${request.path}') {
+      case 'GET /api/daemon':
+        return Response(
+          status: 200,
+          body: jsonEncode({
+            'version': 'dev',
+            'profile': 'default',
+            'pid': 1,
+            'startedAt': 0,
+            'socket': '/tmp/strix.sock',
+            'capabilities': const [sendReceiptCapability],
+            'projects': const [],
+            'pinned': const [],
+            'children': const [],
+            'hosts': const [],
+          }),
+        );
+      case 'GET /api/operator/state':
+        return Response(
+          status: 200,
+          body: jsonEncode({
+            'daemon': 'strix',
+            'drafts': const [],
+            'dismissals': const [],
+            'destinations': const [],
+          }),
+        );
+      case 'POST /api/sessions/s-1/prompt':
+        // What a stopped forward or a repointed alias says: prose, no code.
+        return Response(
+          status: status,
+          body: jsonEncode({'error': 'upstream connect error'}),
+        );
+    }
+    return const Response(status: 404, body: '{}');
+  }
+
+  @override
+  Stream<String> lines(Request request) => const Stream.empty();
 }
 
 void main() {
@@ -391,5 +508,262 @@ void main() {
       hasLength(SendStanding.values.length),
       reason: 'no two standings may read alike to the operator',
     );
+  });
+
+  // ---- A daemon that is updating (durable restart, plan 6 task 3) --------
+
+  test('a draft a drain refused is kept, and is still editable', () async {
+    final model = ledger.model(view, host: 'strix');
+    ledger.answer = (text, requestID) =>
+        const SendReply(code: sendCodeDraining, drainID: 'drain-9');
+    view.draft = 'fix the login bug';
+
+    await model.send('fix the login bug');
+
+    expect(model.draftReceipt?.kept, isTrue);
+    expect(model.draftReceipt?.words, 'Draft kept on this device');
+    expect(model.draftReceipt?.host, 'strix');
+    expect(model.draftReceipt?.drainID, 'drain-9');
+    expect(
+      view.draft,
+      'fix the login bug',
+      reason: 'nothing was started, so nothing was acknowledged',
+    );
+    expect(view.pendingSend?.standing, SendStanding.refused);
+    // The text is the operator's: an edit stays, and the next send carries it.
+    view.draft = 'fix the login bug and the tests';
+    expect(view.draft, 'fix the login bug and the tests');
+    model.dispose();
+  });
+
+  test(
+    'only a persisted submission reads as queued, and its ID once',
+    () async {
+      final model = ledger.model(view, host: 'strix');
+      ledger.answer = (text, requestID) =>
+          const SendReply(queuedID: 'hold-1', drainID: 'drain-9');
+      view.draft = 'run the tests';
+
+      await model.send('run the tests');
+
+      final receipt = model.draftReceipt!;
+      expect(receipt.queued, isTrue);
+      expect(receipt.words, 'Queued on strix');
+      expect(receipt.queuedID, 'hold-1');
+      expect(
+        view.pendingSend,
+        isNull,
+        reason: 'the daemon holds it; nothing is outstanding here',
+      );
+      expect(view.draft, isEmpty, reason: 'the daemon recorded that text');
+      expect(
+        'hold-1'.allMatches('${receipt.words} $receipt').length,
+        1,
+        reason: 'the record is named once, not by two lines',
+      );
+      model.dispose();
+    },
+  );
+
+  test('a lost answer is read before the text is sent again', () async {
+    final model = ledger.model(view, host: 'strix');
+    ledger.failure = BridgeFailure(502, 'connection lost');
+    view.draft = 'run the tests';
+    await model.send('run the tests');
+    expect(
+      model.draftReceipt,
+      isNull,
+      reason: 'an answer nobody received proves nothing was queued',
+    );
+    // The daemon recorded it and the answer was lost: the read finds it, so
+    // the retry sends nothing.
+    ledger.failure = null;
+    ledger.looked = (operation, requestID) =>
+        ledger.receipt(operation, requestID, SendReceiptState.sendCompleted);
+
+    await model.retry();
+
+    expect(ledger.lookups, greaterThan(0), reason: 'a read happens first');
+    expect(ledger.prompts, hasLength(1), reason: 'it was not sent twice');
+    expect(view.pendingSend?.standing, SendStanding.accepted);
+    model.dispose();
+  });
+
+  test('a receipt belongs to the host that recorded it', () async {
+    final strix = ledger.model(view, host: 'strix');
+    ledger.answer = (text, requestID) =>
+        const SendReply(queuedID: 'hold-1', drainID: 'drain-9');
+    view.draft = 'run the tests';
+    await strix.send('run the tests');
+
+    // Another host's composer, over that host's own thread, inherits neither
+    // the draft nor the receipt.
+    final boxView = ThreadViewState();
+    final box = ledger.model(boxView, host: 'box');
+    expect(box.draftReceipt, isNull);
+    expect(boxView.draft, isEmpty);
+    expect(strix.draftReceipt?.words, 'Queued on strix');
+    expect(
+      ledger.lookups,
+      0,
+      reason: 'a composer that saw no send asks nothing of the bridge',
+    );
+    box.dispose();
+    boxView.dispose();
+    strix.dispose();
+  });
+
+  test('a permitted steer still works while the daemon is updating', () async {
+    final model = ledger.model(view, running: true, host: 'strix');
+
+    await model.send('use the existing store');
+
+    expect(ledger.steers, hasLength(1), reason: 'a steer is not a new start');
+    expect(
+      model.draftReceipt,
+      isNull,
+      reason: 'nothing was deferred: steering joins work already admitted',
+    );
+    expect(model.readOnly, isFalse);
+    model.dispose();
+  });
+
+  test('a drain refusal does not close the composer', () async {
+    final model = ledger.model(view, host: 'strix');
+    ledger.answer = (text, requestID) =>
+        const SendReply(code: sendCodeDraining, drainID: 'drain-9');
+    await model.send('fix it');
+    expect(model.readOnly, isFalse);
+
+    // A reply is answered on its usual route: a drain defers starts, not the
+    // answers to requests already waiting.
+    ledger.answer = null;
+    await model.send('approved');
+    expect(ledger.prompts, hasLength(2));
+    model.dispose();
+  });
+
+  test('an accepted send keeps the words typed while it was in flight', () async {
+    final model = ledger.model(view, host: 'strix');
+    view.draft = 'fix the login bug';
+    // The person keeps typing while the request is out: the daemon acknowledged
+    // the earlier revision, not this one.
+    ledger.answer = (text, requestID) {
+      view.draft = 'fix the login bug and the tests';
+      return SendReply(
+        receipt: ledger.receipt(
+          SendOperation.sendOperationPrompt,
+          requestID,
+          SendReceiptState.sendAccepted,
+        ),
+      );
+    };
+
+    await model.send('fix the login bug');
+
+    expect(view.draft, 'fix the login bug and the tests');
+    expect(view.pendingSend?.standing, SendStanding.accepted);
+    model.dispose();
+  });
+
+  test('a new send supersedes the receipt the last one left', () async {
+    final model = ledger.model(view, host: 'strix');
+    ledger.answer = (text, requestID) =>
+        const SendReply(queuedID: 'hold-1', drainID: 'drain-9');
+    await model.send('first');
+    expect(model.draftReceipt?.queued, isTrue);
+
+    // The next send never reaches the bridge: the queued receipt described the
+    // earlier draft, and must not stand in for an answer this one never got.
+    ledger.answer = null;
+    ledger.failure = BridgeFailure(502, 'connection lost');
+    await model.send('second');
+
+    expect(
+      model.draftReceipt,
+      isNull,
+      reason: 'the stale "Queued on …" outlived the draft it described',
+    );
+    expect(model.canRetrySafely, isTrue);
+    model.dispose();
+  });
+
+  test('a refusal code this build does not know keeps the draft', () async {
+    // A daemon may refuse a send with a code a later Studio introduces. The
+    // send was not accepted — nothing says it was — so the text stays and the
+    // outcome is unproved rather than "delivered".
+    final model = ledger.model(view);
+    ledger.answer = (text, requestID) => const SendReply(
+      code: 'send_deferred_for_a_reason_this_build_cannot_read',
+      message: 'the send was not taken',
+    );
+    view.draft = 'fix the login bug';
+
+    await model.send('fix the login bug');
+
+    expect(view.draft, 'fix the login bug');
+    expect(view.pendingSend?.standing, SendStanding.unknown);
+    expect(
+      view.pendingSend?.standing,
+      isNot(SendStanding.accepted),
+      reason: 'an answer nobody understood is not a delivery',
+    );
+    model.dispose();
+  });
+
+  test('an HTTP failure with no code is never an acceptance', () async {
+    // The client, not a fake of the receipt seam: a 502 from a forward that
+    // died and a 404 from an alias repointed at another daemon are answers
+    // with no code at all, and neither acknowledged the send.
+    for (final status in [502, 503, 404]) {
+      final draftView = ThreadViewState();
+      addTearDown(draftView.dispose);
+      final model = ComposerModel.forSession(
+        BridgeClient(_GatewayBridge(status)),
+        's-1',
+        view: draftView,
+        host: 'strix',
+      );
+      addTearDown(model.dispose);
+      draftView.draft = 'run the tests';
+
+      await model.send('run the tests');
+
+      expect(
+        draftView.draft,
+        'run the tests',
+        reason: 'HTTP $status acknowledged nothing',
+      );
+      expect(
+        draftView.pendingSend?.standing,
+        SendStanding.unknown,
+        reason: 'HTTP $status is a failure this build cannot read',
+      );
+      expect(model.running, isFalse, reason: 'no turn was started');
+    }
+  });
+
+  test('a session composer names the host it was built for, and links there', () async {
+    // The composition root builds a thread's composer for the host that owns
+    // the thread (main.dart, `composerFor`). Built without it the receipt drew
+    // "Queued" with no machine named and nowhere to open.
+    final model = ComposerModel.forSession(
+      BridgeClient(_HeldBridge()),
+      's-1',
+      view: view,
+      host: 'strix',
+    );
+    view.draft = 'run the tests';
+
+    await model.send('run the tests');
+
+    final receipt = model.draftReceipt!;
+    expect(receipt.words, 'Queued on strix');
+    expect(
+      receipt.place,
+      const Place(PlaceKind.settings, host: 'strix', section: 'hosts'),
+      reason: 'the receipt opens that host’s own update, never another’s',
+    );
+    model.dispose();
   });
 }

@@ -102,10 +102,17 @@ class QueueModel extends ChangeNotifier {
     this._factory, {
     required this.host,
     DateTime Function()? now,
+    this.rereadAfter = const Duration(milliseconds: 400),
   }) : _now = now ?? DateTime.now {
     _factory.addListener(_itemsChanged);
+    _seen = _stamp();
     _apply();
   }
+
+  /// How long a change to the store's items settles before the queue is read
+  /// again. A burst of item updates — one poll moves several items — is one
+  /// read, and the wait is what lets it be.
+  final Duration rereadAfter;
 
   final HostRegistry _hosts;
   final FactoryStore _factory;
@@ -125,6 +132,13 @@ class QueueModel extends ChangeNotifier {
   bool _again = false;
   bool _disposed = false;
   int _requests = 0;
+
+  /// The items as they stood when the queue was last matched to them: id,
+  /// version and state of each. A lane, a held count and a waiting reason are
+  /// the scheduler's answer about those items, so an answer is stale exactly
+  /// when this changes.
+  Map<String, String> _seen = const {};
+  Timer? _reread;
 
   /// What a command answered, by item id: the store's copy is only as fresh as
   /// its last poll, so the answer is what the next command is decided against
@@ -507,6 +521,7 @@ class QueueModel extends ChangeNotifier {
   /// receipt the store has caught up with is dropped.
   void _itemsChanged() {
     if (_disposed) return;
+    _scheduleReread();
     for (final id in _answered.keys.toList(growable: false)) {
       final held = _factory.byId(host, id);
       if (held != null && held.version >= _answered[id]!.version) {
@@ -515,6 +530,31 @@ class QueueModel extends ChangeNotifier {
     }
     _apply();
     notifyListeners();
+  }
+
+  /// The id, version and state of every item the store holds for this host.
+  Map<String, String> _stamp() => {
+    for (final item in _factory.items(host: host))
+      item.id: '${item.version}/${item.state}',
+  };
+
+  /// Reads the queue again once the store's items have settled, when they
+  /// changed in a way the queue can answer differently: an item appeared or
+  /// went, or its version or state moved.
+  ///
+  /// The queue read does not feed back into this — it changes this model, not
+  /// the store — and [refresh] never runs two reads at once, so a burst is one
+  /// read and a quiet store is none.
+  void _scheduleReread() {
+    final now = _stamp();
+    if (mapEquals(now, _seen)) return;
+    _seen = now;
+    _reread?.cancel();
+    _reread = Timer(rereadAfter, () {
+      _reread = null;
+      if (_disposed) return;
+      unawaited(refresh());
+    });
   }
 
   String _requestID() =>
@@ -532,7 +572,9 @@ class QueueModel extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_disposed) return;
     _disposed = true;
+    _reread?.cancel();
     _factory.removeListener(_itemsChanged);
     super.dispose();
   }

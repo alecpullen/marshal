@@ -14,10 +14,17 @@ import (
 
 // fakeSettingsVersion is the project-settings version seam with one token a
 // test can move, so a conversion can be raced against a settings write.
+//
+// The token is the project's ETag; digest stands in for the session's reported
+// subagent defaults, which the real seam appends to it. FactorySettingsVersion
+// answers the composed value the preflight returns, so a converter and a fake
+// factory built on the same fake agree on the version unless a test moves one
+// half.
 type fakeSettingsVersion struct {
-	mu    sync.Mutex
-	token string
-	err   error
+	mu     sync.Mutex
+	token  string
+	digest string
+	err    error
 }
 
 func (f *fakeSettingsVersion) ProjectSettingsETag(root string) (string, error) {
@@ -26,10 +33,34 @@ func (f *fakeSettingsVersion) ProjectSettingsETag(root string) (string, error) {
 	return f.token, f.err
 }
 
+func (f *fakeSettingsVersion) FactorySettingsVersion(root string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.composedLocked()
+}
+
+// composedLocked is the version a review displays: the ETag, and the digest of
+// the session's reported defaults when there is one.
+func (f *fakeSettingsVersion) composedLocked() (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
+	if f.digest == "" {
+		return f.token, nil
+	}
+	return f.token + ":" + f.digest, nil
+}
+
 func (f *fakeSettingsVersion) set(token string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.token = token
+}
+
+func (f *fakeSettingsVersion) setDigest(digest string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.digest = digest
 }
 
 // fakeFrozenFactory is the factory seam with a journal of its own, so every
@@ -51,6 +82,9 @@ type fakeFrozenFactory struct {
 
 	prepareErr error
 	createErr  error
+	// intakeRepo is what a project's intake files into: the repository a draft
+	// that names none converts into.
+	intakeRepo string
 	// journalBeforeError journals the item before reporting createErr: the
 	// factory accepted the request and the caller never learned the answer.
 	journalBeforeError bool
@@ -88,7 +122,7 @@ func (f *fakeFrozenFactory) prepareLocked(req FactoryCreate) (FactoryCreate, str
 	if err := factoryNormalize(&resolved); err != nil {
 		return FactoryCreate{}, "", fmt.Errorf("%w: %v", errFactoryInput, err)
 	}
-	token, err := f.settings.ProjectSettingsETag(resolved.Config.ProjectRoot)
+	token, err := f.settings.FactorySettingsVersion(resolved.Config.ProjectRoot)
 	if err != nil {
 		return FactoryCreate{}, "", err
 	}
@@ -137,6 +171,20 @@ func (f *fakeFrozenFactory) failPrepare(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.prepareErr = err
+}
+
+// FactoryIntakeRepo answers what the project's intake files into, so a draft
+// that names no repository converts into it.
+func (f *fakeFrozenFactory) FactoryIntakeRepo(string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.intakeRepo
+}
+
+func (f *fakeFrozenFactory) setIntakeRepo(repo string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.intakeRepo = repo
 }
 
 func (f *fakeFrozenFactory) setDefaults(d FactoryDefaults) {
@@ -441,6 +489,141 @@ func TestWorkingDraftConvertCreatesUnapprovedFactoryDraft(t *testing.T) {
 	}
 	if strings.Contains(string(raw), wantRequestID) {
 		t.Fatalf("the frozen factory request is exposed on the draft: %s", raw)
+	}
+}
+
+// TestWorkingDraftConvertsIntoTheProjectsIntakeRepository: a draft stores a
+// repository only when its person chose one, so a draft that names none
+// converts into the repository the project's intake files into (working-drafts
+// spec §2). Freezing the repository that happened to be displayed when the
+// draft was written would send the work somewhere nobody chose.
+func TestWorkingDraftConvertsIntoTheProjectsIntakeRepository(t *testing.T) {
+	f := newConvertFixture(t)
+	f.factory.setIntakeRepo("repo-intake")
+	content := convertTestContent()
+	content.RepoID = ""
+	draft := f.createDraft(content)
+
+	converted, item, err := f.converter.Convert(context.Background(), draft.ID, "convert-intake", draft.Version, FactoryCreate{}, "")
+	if err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+	if item == nil {
+		t.Fatal("convert created no factory item")
+	}
+	if converted.State != workingDraftConverted {
+		t.Fatalf("draft after conversion: %+v", converted)
+	}
+	if item.RepoID != "repo-intake" {
+		t.Fatalf("item repository = %q, want the project's intake", item.RepoID)
+	}
+	// The frozen request carries it too, so a retry or a reconciliation replays
+	// the repository the conversion actually chose.
+	if item.Draft.Config.RepoID != "repo-intake" {
+		t.Fatalf("frozen repository = %q, want the project's intake", item.Draft.Config.RepoID)
+	}
+}
+
+// TestWorkingDraftRefusesABlankRepositoryTheProjectDoesNotFill: the intake is
+// what fills a blank repository, and nothing else fills it. A project that
+// names none leaves the draft refused exactly as a typed handoff naming no
+// repository is refused, rather than creating work in a repository nobody
+// chose. The create route's rule is the same one (§4.8): a repository is
+// stated, never defaulted.
+func TestWorkingDraftRefusesABlankRepositoryTheProjectDoesNotFill(t *testing.T) {
+	f := newConvertFixture(t)
+	content := convertTestContent()
+	content.RepoID = ""
+	draft := f.createDraft(content)
+
+	_, item, err := f.converter.Convert(context.Background(), draft.ID, "convert-norepo", draft.Version, FactoryCreate{}, "")
+	if err == nil {
+		t.Fatal("a draft naming no repository converted on a project with no intake")
+	}
+	if item != nil {
+		t.Fatalf("refused conversion answered an item: %+v", item)
+	}
+	if !errors.Is(err, errFactoryInput) {
+		t.Fatalf("error = %v, want the factory's own input refusal", err)
+	}
+	if n := f.factory.itemCount(); n != 0 {
+		t.Fatalf("factory journal holds %d items", n)
+	}
+	// Refused before the reservation, so the draft is untouched and still
+	// editable: nothing has to be reconciled later.
+	after, err := f.store.Get(draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.State != workingDraftEditing || after.Version != draft.Version {
+		t.Fatalf("draft after a refused conversion: %+v", after)
+	}
+}
+
+// TestWorkingDraftAcceptsACallerClaimThatNamesNoRepository: a draft stores a
+// repository only when its person chose one, so a caller repeating such a draft
+// is agreeing with it, not claiming a different handoff. A claim that names no
+// repository therefore inherits the one the conversion will actually use — the
+// project's intake — instead of being refused for a field it deliberately left
+// open. The claim decides nothing about what is created: the server's own
+// request is still what the factory sees.
+func TestWorkingDraftAcceptsACallerClaimThatNamesNoRepository(t *testing.T) {
+	f := newConvertFixture(t)
+	f.factory.setIntakeRepo("repo-intake")
+	content := convertTestContent()
+	content.RepoID = ""
+	draft := f.createDraft(content)
+
+	claim, err := workingDraftFactoryRequest(draft, "claim-1")
+	if err != nil {
+		t.Fatalf("derived request: %v", err)
+	}
+	if claim.Config.RepoID != "" {
+		t.Fatalf("fixture claim names a repository: %q", claim.Config.RepoID)
+	}
+
+	_, item, err := f.converter.Convert(context.Background(), draft.ID, "convert-claim", draft.Version, claim, "")
+	if err != nil {
+		t.Fatalf("a claim repeating the draft's blank repository was refused: %v", err)
+	}
+	if item == nil || item.RepoID != "repo-intake" {
+		t.Fatalf("item = %+v, want one in the project's intake", item)
+	}
+}
+
+// TestWorkingDraftNamesTheInputACallerClaimOmits: a claim that is not a
+// well-formed factory request is bad input, and says which field it is missing.
+// It is not a different handoff, so the mismatch message — which would send a
+// caller looking for a value it never stated — is the wrong answer.
+func TestWorkingDraftNamesTheInputACallerClaimOmits(t *testing.T) {
+	f := newConvertFixture(t)
+	draft := f.createDraft(convertTestContent())
+
+	claim, err := workingDraftFactoryRequest(draft, "claim-2")
+	if err != nil {
+		t.Fatalf("derived request: %v", err)
+	}
+	claim.Plan = ""
+
+	_, item, err := f.converter.Convert(context.Background(), draft.ID, "convert-blank", draft.Version, claim, "")
+	if err == nil {
+		t.Fatal("a claim with no plan was accepted")
+	}
+	if !errors.Is(err, errFactoryInput) {
+		t.Fatalf("error = %v, want the factory's input refusal", err)
+	}
+	if errors.Is(err, errWorkingDraftTampered) {
+		t.Fatalf("error = %v, want input rather than a mismatch", err)
+	}
+	if item != nil {
+		t.Fatalf("a refused claim answered an item: %+v", item)
+	}
+	after, err := f.store.Get(draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.State != workingDraftEditing || after.Version != draft.Version {
+		t.Fatalf("a refused claim changed the draft: %+v", after)
 	}
 }
 
@@ -770,6 +953,63 @@ func TestWorkingDraftConvertFactoryUnavailable(t *testing.T) {
 	}
 	if n := f.factory.itemCount(); n != 1 {
 		t.Fatalf("factory journal holds %d items", n)
+	}
+}
+
+// TestWorkingDraftRefusesASettingsChangeDuringReservation changes the version a
+// conversion was reviewed at between the preflight that read it and the recheck
+// that follows the reservation. Nothing has reached the factory, so the draft
+// must come back editable carrying the reason, and no item may exist.
+//
+// Both halves of the composed version are exercised: a write to the project's
+// settings, and a change to what the control session reports. The second is the
+// case a bridge whose control session reports subagent defaults must get right,
+// because it is the half the workspace's ETag does not carry.
+func TestWorkingDraftRefusesASettingsChangeDuringReservation(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(*fakeSettingsVersion)
+	}{
+		{name: "project-settings", change: func(s *fakeSettingsVersion) { s.set(`"settings-2"`) }},
+		{name: "session-digest", change: func(s *fakeSettingsVersion) { s.setDigest("digest-2") }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newConvertFixture(t)
+			f.settings.setDigest("digest-1")
+			draft := f.createDraft(convertTestContent())
+
+			// The review read this version; the settings then move while the
+			// intent is being reserved.
+			reviewed, err := f.settings.FactorySettingsVersion(f.root)
+			if err != nil {
+				t.Fatalf("read the reviewed version: %v", err)
+			}
+			if reviewed != `"settings-1":digest-1` {
+				t.Fatalf("reviewed version = %q, want the composed token", reviewed)
+			}
+			f.factory.prepareHook = func() { tc.change(f.settings) }
+
+			failed, item, err := f.converter.Convert(context.Background(), draft.ID, "convert-1", draft.Version, FactoryCreate{}, reviewed)
+			if !errors.Is(err, ErrWorkingDraftConflict) {
+				t.Fatalf("settings changed during the reserve: %v", err)
+			}
+			if item != nil {
+				t.Fatalf("a conflicted conversion produced an item: %+v", item)
+			}
+			if failed.State != workingDraftEditing || failed.Version != draft.Version+2 {
+				t.Fatalf("the refused reservation was not released: %+v", failed)
+			}
+			if failed.Error == "" {
+				t.Fatal("a refused conversion must carry a reason")
+			}
+			if _, creates := f.factory.calls(); creates != 0 {
+				t.Fatal("a conflicted conversion reached the factory")
+			}
+			if pending, err := f.store.convertingDrafts(); err != nil || len(pending) != 0 {
+				t.Fatalf("a refused reservation was left pending: %v %+v", err, pending)
+			}
+		})
 	}
 }
 

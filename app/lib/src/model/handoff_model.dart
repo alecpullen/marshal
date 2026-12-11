@@ -172,9 +172,9 @@ class HandoffModel extends ChangeNotifier {
   HandoffModel({
     required this.defaults,
     required this.projectRoot,
-    required this.title,
-    required this.plan,
-    required this.spec,
+    required String title,
+    required String plan,
+    required String spec,
     required this.choices,
     required Future<FactoryItem> Function(FactoryCreate draft) create,
     DraftsModel? drafts,
@@ -182,6 +182,7 @@ class HandoffModel extends ChangeNotifier {
     Future<String> Function(String projectRoot)? readSettingsVersion,
     this.reviewedSnapshot,
     this.agentID,
+    WorkingDraftContent? restoring,
     Future<FactoryItem> Function(
       String agentID,
       String snapshotID,
@@ -189,13 +190,25 @@ class HandoffModel extends ChangeNotifier {
     )?
     handoffSnapshot,
     String? failure,
-  }) : _create = create,
+  }) : _title = title,
+       _plan = plan,
+       _spec = spec,
+       _create = create,
        _handoffSnapshot = handoffSnapshot,
        drafts = drafts,
        _reviewed = settingsVersion,
        _readVersion = readSettingsVersion,
        _overrides = {},
-       _failure = failure;
+       _failure = failure {
+    // A review reopened from a working draft shows the draft's choices, not
+    // the project's defaults: every non-blank field the draft stored becomes
+    // this review's own value.
+    if (restoring != null) _applyStored(restoring);
+    // A save the bridge refused turns into a blocker, and a conversion's state
+    // into the action's words: both are the store's, so a conflict arriving
+    // mid-review has to redraw what this review says stops approval.
+    drafts?.addListener(notifyListeners);
+  }
 
   /// The project's factory defaults: what every unset field inherits.
   final ProjectDefaults defaults;
@@ -203,13 +216,21 @@ class HandoffModel extends ChangeNotifier {
   final String projectRoot;
 
   /// What the item is called.
-  final String title;
+  ///
+  /// Not final: the text is part of the editor's input state (spec §2), so
+  /// taking the bridge's version after a conflict replaces it. Leaving the
+  /// review's own words in place would let the next autosave write them back
+  /// over the version the person just chose.
+  String get title => _title;
+  String _title;
 
   /// The plan text the person approved, verbatim.
-  final String plan;
+  String get plan => _plan;
+  String _plan;
 
   /// The specification text, verbatim.
-  final String spec;
+  String get spec => _spec;
+  String _spec;
 
   /// The host's repositories and profiles: what a handoff may choose from.
   final HandoffChoices choices;
@@ -247,10 +268,25 @@ class HandoffModel extends ChangeNotifier {
   /// The working draft this review autosaves as (F6 decision 10). Null leaves
   /// the review unsaved, which a host that keeps no drafts does.
   final DraftsModel? drafts;
+
+  /// Whether this review is kept as a working draft: the host keeps drafts and
+  /// the review is not bound to a capture.
+  ///
+  /// A capture-bound review is not one: its plan and spec are the frozen
+  /// artifacts of a planning thread, which are already durable, and the
+  /// handoff route rewrites them from the capture. Saving an editable copy of
+  /// them would offer a second, different text to approve.
+  bool get keepsDraft => drafts != null && !boundToSnapshot;
+
   final Map<String, Object?> _overrides;
 
   String? _failure;
   FactoryItem? _created;
+
+  /// The item a kept draft became when approving converted it, and where that
+  /// conversion stands.
+  String? _convertedItemID;
+  DraftConversion _conversionOutcome = DraftConversion.none;
 
   /// The request id this review posts, made once and kept for the review's
   /// lifetime: a deliberate retry after an uncertain failure replays the same
@@ -290,6 +326,16 @@ class HandoffModel extends ChangeNotifier {
 
   /// The item the last [approve] created, if it created one.
   FactoryItem? get created => _created;
+
+  /// The id of the item approving produced: the created item's, or the one a
+  /// kept draft became by conversion.
+  ///
+  /// [approve] answers a [FactoryItem] on the create route, where the bridge
+  /// answers with a whole item. A conversion answers only an id, so [created]
+  /// is null there and [approve]'s return says nothing; a caller asking
+  /// "which item is there now" reads this, which is null only when nothing was
+  /// made.
+  String? get approvedItemID => _created?.id ?? _convertedItemID;
 
   /// Whether the person acknowledged that this work requires no checks. The
   /// acknowledgement is theirs to give or take back; it is never read out of
@@ -502,34 +548,227 @@ class HandoffModel extends ChangeNotifier {
   /// made inside the autosave window is not lost to a timer.
   Future<void> flush() async => drafts?.saveNow();
 
-  /// The review as a working draft holds it: the editor's own values, with a
+  /// The review as a working draft holds it: the person's choices, with a
   /// blank override meaning "follow the project's".
+  ///
+  /// A field the project states is stored blank while it is inherited, because
+  /// a blank is what follows the project when the draft is converted — storing
+  /// the displayed value instead would freeze today's default into tomorrow's
+  /// handoff. A value the sheet had to choose because the project states none
+  /// (a repository's own branch, the host's default profile) is stored, because
+  /// a blank there would inherit nothing.
   WorkingDraftContent get draftContent => WorkingDraftContent(
     title: title,
     plan: plan,
     spec: spec,
-    repoID: _repoID,
-    targetBranchOverride: _branch,
+    repoID: _storedRepo,
+    targetBranchOverride: _storedBranch,
     workspaceOverride: _workspace,
-    implementerOverride: _implementer,
-    reviewerOverride: _reviewer,
+    implementerOverride: _storedProfile(
+      HandoffField.implementer,
+      defaults.implementerRouting,
+      _implementer,
+    ),
+    reviewerOverride: _storedProfile(
+      HandoffField.reviewer,
+      defaults.reviewerRouting,
+      _reviewer,
+    ),
     reviewerInstructions: '',
-    maxRoundsOverride: '$_rounds',
+    maxRoundsOverride: isOverridden(HandoffField.rounds) ? '$_rounds' : '',
     ciPollOverride: '',
     ciWaitOverride: '',
     // The checks mode states which of the three shapes the review holds: the
-    // person acknowledged that nothing is required ('none'), the project
-    // states its own checks ('custom'), or neither — the item follows the
-    // project rather than silently requiring nothing ('inherit').
+    // person acknowledged that nothing is required ('none'), they typed checks
+    // of their own ('custom'), or the project's own checks are followed
+    // ('inherit').
     checksMode: _noRequiredCIAcknowledged
         ? 'none'
-        : (_checks.isEmpty ? 'inherit' : 'custom'),
-    expectedChecksText: formatExpectedChecks(_checks),
+        : (isOverridden(HandoffField.checks) ? 'custom' : 'inherit'),
+    expectedChecksText:
+        isOverridden(HandoffField.checks) && !_overriddenChecksEmpty
+        ? checksText
+        : '',
     native: _native,
     nativeChosen: true,
     implementerAuto: true,
     noRequiredCIAcknowledged: _noRequiredCIAcknowledged,
   );
+
+  /// The repository the draft stores: the person's own when they chose one, and
+  /// blank otherwise.
+  ///
+  /// Unlike a branch, a repository has no displayed value to fall back to: the
+  /// sheet shows the project's intake or nothing, so a blank already means
+  /// "whatever the project names". Storing the effective value instead would
+  /// mark the project's repository as the person's choice when they reopen the
+  /// draft, and would keep converting into it after the project's intake moved.
+  String get _storedRepo =>
+      isOverridden(HandoffField.repository) ? _repoID : '';
+
+  /// The branch the draft stores: the person's own when they typed one, else
+  /// the branch the sheet shows only if the project states none. A project
+  /// that states a target branch is followed, so its branch is not frozen.
+  String get _storedBranch {
+    if (isOverridden(HandoffField.branch)) return _branch;
+    return defaults.targetBranch.trim().isEmpty ? _branch : '';
+  }
+
+  /// The profile a role stores: the person's own when they chose one, else the
+  /// profile the sheet falls back to only if neither the project's route nor
+  /// the project's own profile supplies it. The host's default is the only
+  /// value left, and a blank would inherit nothing.
+  String _storedProfile(String field, Object? stored, String shown) {
+    if (isOverridden(field)) return shown;
+    final routed = ProjectDraft.profileOf(stored).trim();
+    if (routed.isNotEmpty || defaults.agentProfile.trim().isNotEmpty) return '';
+    return shown;
+  }
+
+  /// Whether the checks field is overridden by an empty set, which is the
+  /// acknowledgement's own shape rather than typed text.
+  bool get _overriddenChecksEmpty =>
+      _overrides[HandoffField.checks] is List<ExpectedCheck> &&
+      (_overrides[HandoffField.checks] as List<ExpectedCheck>).isEmpty;
+
+  /// Puts back the choices a working draft holds: what a person sees when they
+  /// reopen it, and what taking the bridge's version applies after a conflict.
+  ///
+  /// The review becomes what the draft says rather than gaining what it adds:
+  /// a field the draft stored becomes an override, and one it left blank goes
+  /// back to inherited. The distinction is what makes "take theirs" take
+  /// theirs — a field this form overrode that the bridge's version inherits
+  /// must stop being overridden, or the review would keep showing the person's
+  /// value and the next autosave would write it back over the version they
+  /// just chose.
+  ///
+  /// Nothing is autosaved: reading a draft back is not an edit.
+  void restore(WorkingDraftContent content) {
+    if (!_applyStored(content)) return;
+    notifyListeners();
+  }
+
+  /// The environment [content] names: the host for a native run, the project's
+  /// own workspace when the stored path is the one this project names, and the
+  /// stored path itself when it is not.
+  ///
+  /// That last case is an older draft's workspace. This build only ever stores
+  /// the workspace it derives, so re-deriving it was enough for every draft it
+  /// wrote — but a draft that stored a different one would silently reopen on
+  /// the project's current workspace and autosave the move. A stored value is
+  /// the person's choice, which is what the plan keeps for every other field.
+  String? _storedEnvironment(WorkingDraftContent content) {
+    if (content.native && content.nativeChosen) return nativeEnvironment;
+    final workspace = content.workspaceOverride.trim();
+    if (workspace.isEmpty) return null;
+    return workspace == _projectWorkspace ? workspaceEnvironment : workspace;
+  }
+
+  /// Applies [content]'s choices and answers whether anything changed, so a
+  /// reopening does not notify over a draft identical to the defaults.
+  bool _applyStored(WorkingDraftContent content) {
+    var changed = false;
+
+    // The text is part of the draft, not a heading above it: a version that
+    // won a conflict brings its own title, plan and spec, and restoring the
+    // override fields alone would leave the review showing words that version
+    // does not hold — and writing them back over it on the next autosave.
+    if (_title != content.title) {
+      _title = content.title;
+      changed = true;
+    }
+    if (_plan != content.plan) {
+      _plan = content.plan;
+      changed = true;
+    }
+    if (_spec != content.spec) {
+      _spec = content.spec;
+      changed = true;
+    }
+
+    /// Whether [current] and [next] say the same thing. The checks override is
+    /// a list, which compares by identity, so restoring a draft whose checks
+    /// the review already shows would otherwise look like a change and notify
+    /// over an identical form.
+    bool sameOverride(Object? current, Object? next) =>
+        current is List<ExpectedCheck> && next is List<ExpectedCheck>
+        ? listEquals(current, next)
+        : current == next;
+
+    /// Sets [field] to [value], or puts it back to inherited when [value] is
+    /// null. Restoring states what the review *is*, so a blank field is a
+    /// choice to follow the project, not a field to leave as it was.
+    void choose(String field, Object? value) {
+      final had = _overrides.containsKey(field);
+      if (value == null) {
+        if (had) {
+          _overrides.remove(field);
+          changed = true;
+        }
+        return;
+      }
+      if (!had || !sameOverride(_overrides[field], value)) {
+        _overrides[field] = value;
+        changed = true;
+      }
+    }
+
+    /// Puts the acknowledgement box and the typed text where [content] says
+    /// they belong. Neither is an override, so [choose] cannot see them move,
+    /// and `changed` has to account for them itself: otherwise a restore that
+    /// moved only the box would report no change and leave the review drawing
+    /// the acknowledgement it had. Nothing reachable moves only the box today —
+    /// an empty checks override survives only while it is ticked, and the text
+    /// moves with it — but this is what keeps "restore states what the review
+    /// is" true for the next path that can.
+    void acknowledge({required bool acknowledged, required String? text}) {
+      if (_noRequiredCIAcknowledged != acknowledged) {
+        _noRequiredCIAcknowledged = acknowledged;
+        changed = true;
+      }
+      if (_checksText != text) {
+        _checksText = text;
+        changed = true;
+      }
+    }
+
+    final repo = content.repoID.trim();
+    choose(HandoffField.repository, repo.isEmpty ? null : repo);
+    final branch = content.targetBranchOverride.trim();
+    choose(HandoffField.branch, branch.isEmpty ? null : branch);
+    final implementer = content.implementerOverride.trim();
+    choose(HandoffField.implementer, implementer.isEmpty ? null : implementer);
+    final reviewer = content.reviewerOverride.trim();
+    choose(HandoffField.reviewer, reviewer.isEmpty ? null : reviewer);
+    final rounds = int.tryParse(content.maxRoundsOverride.trim());
+    choose(HandoffField.rounds, rounds);
+    // The environment the draft ran in: a native run is the host, a workspace
+    // run names one, and an unchosen native flag says nothing, exactly as it
+    // does on the wire, so it follows the project.
+    choose(HandoffField.environment, _storedEnvironment(content));
+    switch (content.checksMode) {
+      case 'none':
+        acknowledge(acknowledged: true, text: null);
+        choose(HandoffField.checks, const <ExpectedCheck>[]);
+      case 'custom':
+        // Typed text is kept verbatim, so a draft saved mid-edit reopens with
+        // what the person actually wrote rather than what happened to parse.
+        final text = content.expectedChecksText;
+        if (text.isEmpty) {
+          acknowledge(acknowledged: false, text: null);
+          choose(HandoffField.checks, null);
+        } else {
+          acknowledge(acknowledged: false, text: text);
+          choose(HandoffField.checks, parseExpectedChecks(text).checks);
+        }
+      default:
+        // The project's own checks are followed: the acknowledgement and any
+        // typed text are put back, and the field stops being overridden.
+        acknowledge(acknowledged: false, text: null);
+        choose(HandoffField.checks, null);
+    }
+    return changed;
+  }
 
   /// What stops approval, in plain words. Empty means the action may be
   /// pressed.
@@ -547,13 +786,17 @@ class HandoffModel extends ChangeNotifier {
     // drop every line the parser refused, which is exactly what the sheet
     // shows the person as typed.
     ?checksError,
-    ?settingsConflict,
+    // A conversion the bridge already reserved is not refused for moved
+    // settings: the settlement question is about that reservation, and the
+    // bridge's resume does not read the version.
+    if (!_replayingConversion) ?settingsConflict,
     if (choices.failure != null)
       "The host's repositories and models could not be read: "
           '${choices.failure}',
     if (_repoID.isNotEmpty && _repository == null)
       '$_repoID is not a connected repository.',
     ?_repository?.problem,
+    ?draftConflictBlocker,
     if (_branch.isEmpty) 'Name the branch the pull request lands on.',
     if (_implementer.isEmpty) 'Choose a profile for the implementer.',
     if (_reviewer.isEmpty) 'Choose a profile for the reviewer.',
@@ -567,6 +810,25 @@ class HandoffModel extends ChangeNotifier {
 
   /// Whether every field the bridge needs is stated.
   bool get canApprove => blockers.isEmpty;
+
+  /// What a standing draft conflict stops, in the sheet's words, or null.
+  ///
+  /// Approving a kept draft converts it, and a draft that changed or was
+  /// deleted elsewhere is not one this review may freeze. Without this the
+  /// primary action stays enabled and [DraftsModel.convert] declines to send
+  /// anything — an inert press that reports nothing.
+  String? get draftConflictBlocker {
+    if (!keepsDraft) return null;
+    return switch (drafts!.conflict) {
+      DraftConflict.none => null,
+      DraftConflict.changedElsewhere =>
+        'This draft changed elsewhere. Choose which version to keep before '
+            'creating the item.',
+      DraftConflict.deletedElsewhere =>
+        'This draft was deleted elsewhere. Keep its work as a new draft, or '
+            'discard it.',
+    };
+  }
 
   /// The plan text this review sends. With a capture bound it is the frozen
   /// plan the bridge froze, never the sheet's editable copy: the capture is
@@ -675,19 +937,34 @@ class HandoffModel extends ChangeNotifier {
   /// approval that would freeze settings nobody read is refused, not posted. A
   /// failure leaves [failure] set and posts nothing more: a retry is the
   /// person's decision, and its stable request id makes it a replay.
+  ///
+  /// A review kept as a working draft is approved by converting it, and the
+  /// bridge answers that conversion with an id rather than an item: this
+  /// answers null there, and [approvedItemID] is what names the item.
   Future<FactoryItem?> approve() async {
     if (!canApprove) {
       _failure = blockers.first;
       notifyListeners();
       return null;
     }
-    if (!await checkSettings()) {
+    // Asking the bridge again about a conversion it already reserved does not
+    // re-read the settings: that reservation is bound to the version this
+    // review read, and the bridge's resume ignores it. Reading it here would
+    // turn the one control offered for an unknown outcome into a complaint
+    // about settings the conversion no longer depends on.
+    if (!_replayingConversion && !await checkSettings()) {
       _failure = settingsConflict;
       notifyListeners();
       return null;
     }
     _failure = null;
+    _convertedItemID = null;
     notifyListeners();
+    // A review kept as a working draft is approved by converting that draft:
+    // the bridge builds the item from the content it stored, so the item and
+    // the draft become one handoff instead of two. A review with no draft, or
+    // one bound to a capture, still posts its own request.
+    if (keepsDraft) return _convertKeptDraft();
     final request = draft;
     final snapshot = reviewedSnapshot;
     final agent = agentID;
@@ -705,6 +982,74 @@ class HandoffModel extends ChangeNotifier {
     return _created;
   }
 
+  /// Converts the working draft this review holds and reports what happened.
+  ///
+  /// A refusal leaves the draft editable with the bridge's reason in
+  /// [failure]; an unknown outcome says so and leaves approving available, so
+  /// pressing again replays the same conversion rather than starting a second
+  /// one. The item the conversion names is [approvedItemID]: the bridge
+  /// answers an id, and inventing a whole item here would say more than the
+  /// bridge did.
+  Future<FactoryItem?> _convertKeptDraft() async {
+    final store = drafts!;
+    // The review as it stands is what is converted, whether or not the autosave
+    // window has passed: an approval before the first edit's window closes —
+    // or an untouched review — still names this handoff, and `convert` creates
+    // the draft when nothing has been saved yet.
+    //
+    // Only a draft that takes a write is queued again. A `converting` one has
+    // already stored what it is being converted from, and queueing here would
+    // leave the review holding text nothing can store — which `convert`
+    // declines to freeze, turning "check again" into a refusal to replay.
+    if (store.editable) _autosave();
+    // The version the review displayed is the one the conversion is bound to,
+    // so a project whose settings moved is refused rather than converted
+    // against values nobody read.
+    final String? id;
+    try {
+      id = await store.convert(settingsVersion: _reviewed ?? _current);
+    } catch (error) {
+      _failure = describeFailure(error);
+      _conversionOutcome = DraftConversion.uncertain;
+      notifyListeners();
+      return null;
+    }
+    _conversionOutcome = store.conversion;
+    switch (store.conversion) {
+      case DraftConversion.converted:
+        _convertedItemID = id ?? store.itemID;
+        _failure = null;
+      case DraftConversion.refused:
+        _failure = store.conversionWords ?? store.failure;
+      case DraftConversion.uncertain:
+        _failure = store.conversionWords;
+      case DraftConversion.none:
+        // Nothing was sent. The draft's own failure says why when it has one;
+        // otherwise say what the store already knows, so an approval is never
+        // a press that answers nothing.
+        _failure =
+            store.failure ??
+            draftConflictBlocker ??
+            'Nothing was sent: this draft can no longer be converted.';
+    }
+    notifyListeners();
+    return _created;
+  }
+
+  /// Where the last conversion of a kept draft stands.
+  DraftConversion get conversionOutcome => _conversionOutcome;
+
+  /// Whether approving asks the bridge again about a conversion that already
+  /// reserved its draft.
+  ///
+  /// A draft the bridge holds as `converting` has been reserved against the
+  /// settings this review read, and settling that reservation is not a
+  /// decision about settings: the bridge's resume does not read the version.
+  /// So the one control offered for an unknown outcome is not refused for
+  /// settings that moved after it.
+  bool get _replayingConversion =>
+      keepsDraft && _conversionOutcome == DraftConversion.uncertain;
+
   /// An id or a digest, short enough to read on one line.
   static String _short(String value) =>
       value.length <= 8 ? value : value.substring(0, 8);
@@ -716,14 +1061,26 @@ class HandoffModel extends ChangeNotifier {
   String get _branch => (valueOf(HandoffField.branch) as String).trim();
   String get _environmentValue => valueOf(HandoffField.environment) as String;
 
-  /// The workspace the draft names: the factory's own when the project has
-  /// one, else the project's agent workspace — never a literal this build
-  /// invents — and empty while the work runs on the host.
-  String get _workspace => _environmentValue == workspaceEnvironment
-      ? (defaults.factoryWorkspace.isNotEmpty
-            ? defaults.factoryWorkspace
-            : defaults.agentWorkspace)
-      : '';
+  /// The workspace this project's handoff runs in, when it names one: the
+  /// factory's own, else the project's agent workspace — never a literal this
+  /// build invents.
+  String get _projectWorkspace {
+    final factory = defaults.factoryWorkspace.trim();
+    return factory.isNotEmpty ? factory : defaults.agentWorkspace.trim();
+  }
+
+  /// The workspace the draft names: the project's own while the environment
+  /// follows it, the path a draft stored when it is one this project no longer
+  /// names — an older Studio's, whose value survives as the person's choice
+  /// rather than being rewritten to today's project — and empty while the work
+  /// runs on the host.
+  String get _workspace {
+    final value = _environmentValue;
+    if (value == workspaceEnvironment) return _projectWorkspace;
+    if (value == nativeEnvironment) return '';
+    return value;
+  }
+
   bool get _native => _workspace.isEmpty;
   List<ExpectedCheck> get _checks =>
       (valueOf(HandoffField.checks) as List<ExpectedCheck>).toList();
@@ -740,18 +1097,41 @@ class HandoffModel extends ChangeNotifier {
   /// may still run this work on the host. A project that names neither has
   /// nothing but the host, and no menu offers a workspace it does not have.
   List<String> get environmentOptions {
+    final offered = <String>[];
     if (defaults.factoryWorkspace.trim().isNotEmpty) {
-      return const [workspaceEnvironment];
+      offered.add(workspaceEnvironment);
+    } else if (defaults.agentWorkspace.trim().isNotEmpty) {
+      offered.addAll(const [nativeEnvironment, workspaceEnvironment]);
+    } else {
+      offered.add(nativeEnvironment);
     }
-    if (defaults.agentWorkspace.trim().isNotEmpty) {
-      return const [nativeEnvironment, workspaceEnvironment];
+    // A workspace a draft stored that this project no longer names is still the
+    // review's value, so it is offered beside the project's own: the menu can
+    // mark what is in force, and choosing one of the project's replaces it.
+    // Only an explicit override can add a value, which is what keeps `valueOf`'s
+    // default — `environmentOptions.first` — from recursing through here.
+    final stored = _overrides[HandoffField.environment];
+    if (stored is String &&
+        stored != nativeEnvironment &&
+        !offered.contains(stored)) {
+      offered.add(stored);
     }
-    return const [nativeEnvironment];
+    return offered;
   }
 
   /// The environment's two values: on this host, or in a workspace.
   static const nativeEnvironment = 'On this host';
   static const workspaceEnvironment = 'In a workspace';
+
+  @override
+  void dispose() {
+    // Added in the constructor, so a draft's conflict reaches what this review
+    // says stops approval. Removing it here keeps a store that outlives the
+    // review — the composer's menu holds one — from notifying a disposed
+    // model.
+    drafts?.removeListener(notifyListeners);
+    super.dispose();
+  }
 
   /// A role's route for the draft: the project's stored object while the field
   /// is inherited, and the profile the sheet shows once it is the person's own.

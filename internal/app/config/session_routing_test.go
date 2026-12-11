@@ -99,3 +99,101 @@ func TestSessionRoutingKeepsAStoredDefault(t *testing.T) {
 		t.Fatalf("implementer preset = %q, want the stored binding p/b", got)
 	}
 }
+
+// roleRoutingConfig is a host whose implicit default profile binds every role
+// to the active preset, with the presets a session may be routed to.
+func roleRoutingConfig() Config {
+	cfg := Default()
+	cfg.Models.Presets = map[string]routing.ModelPreset{
+		"p/a": {Name: "p/a", Provider: "p", Model: "a", LocalOnly: true},
+		"p/b": {Name: "p/b", Provider: "p", Model: "b", LocalOnly: true},
+	}
+	cfg.Providers = map[string]ProviderConfig{"p": {BaseURL: "http://localhost:1"}}
+	cfg.Profile.ActivePreset = "p/a"
+	return cfg
+}
+
+func resolveClass(t *testing.T, cfg Config, class string) string {
+	t.Helper()
+	r, err := routing.NewStaticRouter(cfg.RoutingConfig()).Resolve(class)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.Preset.Name
+}
+
+// TestSessionRoutingOverridesBindOnlyTheirOwnRole: the reason a role is named.
+// The implicit default profile binds every role, so an override of one role
+// reaches no other: a reviewer route that also overrides the implementer
+// leaves a question turn, which resolves the repo scout, on the active preset.
+func TestSessionRoutingOverridesBindOnlyTheirOwnRole(t *testing.T) {
+	cfg := roleRoutingConfig()
+	cfg.SessionRouting = SessionRouting{
+		Profile:   cfg.Profile.Default,
+		Overrides: map[routing.AgentRole]string{routing.RoleReviewer: "p/b", routing.RoleImplementer: "p/b"},
+	}
+	if got := resolveClass(t, cfg, "edit"); got != "p/b" {
+		t.Fatalf("edit turn = %s, want p/b", got)
+	}
+	if got := resolveClass(t, cfg, "question"); got != "p/a" {
+		t.Fatalf("question turn = %s, want the active preset p/a (the repo scout is not overridden)", got)
+	}
+}
+
+// TestSessionRoleBindsEveryRoleATurnResolves: with the role named, every task
+// class resolves what that role resolves to, whichever role the overrides
+// named.
+func TestSessionRoleBindsEveryRoleATurnResolves(t *testing.T) {
+	cfg := roleRoutingConfig()
+	cfg.SessionRouting = SessionRouting{
+		Profile:   cfg.Profile.Default,
+		Overrides: map[routing.AgentRole]string{routing.RoleReviewer: "p/b"},
+		Role:      routing.RoleReviewer,
+	}
+	if err := cfg.ValidateSessionRouting(cfg.SessionRouting); err != nil {
+		t.Fatal(err)
+	}
+	for _, class := range []string{"question", "knowledge", "edit", "command", ""} {
+		if got := resolveClass(t, cfg, class); got != "p/b" {
+			t.Errorf("%q turn = %s, want p/b", class, got)
+		}
+	}
+	// Roles a turn does not resolve are left as the profile binds them.
+	r, err := routing.NewStaticRouter(cfg.RoutingConfig()).ResolveRole(routing.RolePlanner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Preset.Name != "p/a" {
+		t.Fatalf("planner = %s, want p/a", r.Preset.Name)
+	}
+}
+
+// TestSessionRoleFollowsTheProfileWhenNoOverrideNamesIt: the role's binding is
+// the profile's own when the overrides do not rebind it.
+func TestSessionRoleFollowsTheProfileWhenNoOverrideNamesIt(t *testing.T) {
+	cfg := roleRoutingConfig()
+	cfg.AgentProfiles = map[string]routing.AgentProfile{
+		"review": {Name: "review", Roles: map[routing.AgentRole]routing.RoleBinding{
+			routing.RoleImplementer: {Preset: "p/a"},
+			routing.RoleReviewer:    {Preset: "p/b"},
+			routing.RoleRepoScout:   {Preset: "p/a"},
+		}},
+	}
+	cfg.SessionRouting = SessionRouting{Profile: "review", Role: routing.RoleReviewer}
+	for _, class := range []string{"question", "edit"} {
+		if got := resolveClass(t, cfg, class); got != "p/b" {
+			t.Errorf("%q turn = %s, want the profile's reviewer binding p/b", class, got)
+		}
+	}
+}
+
+// TestSessionRoleMustBeKnown: a role no profile can bind is refused.
+func TestSessionRoleMustBeKnown(t *testing.T) {
+	cfg := roleRoutingConfig()
+	if err := cfg.ValidateSessionRouting(SessionRouting{Role: "not_a_role"}); err == nil {
+		t.Fatal("unknown role accepted")
+	}
+	if (SessionRouting{Role: routing.RoleReviewer}).Empty() {
+		t.Fatal("a role alone is routing")
+	}
+}

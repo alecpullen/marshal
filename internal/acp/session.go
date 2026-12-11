@@ -178,13 +178,16 @@ type sessionParams struct {
 	// Name is an optional display name used to derive a branch when
 	// isolation.branch is omitted.
 	Name string `json:"name,omitempty"`
-	// Routing gives the new session its own profile and per-role preset
-	// overrides. Honored by session/new only.
+	// Routing gives the session its own profile and per-role preset
+	// overrides. The runtime records it with the session, so session/load and
+	// session/resume restore it without being sent it; one they are sent
+	// replaces the recorded routing, which is how a client re-asserts a route
+	// for a session that was started before routing was recorded.
 	Routing *RoutingParams `json:"routing,omitempty"`
 	// ExternalAgent runs the new session's turns on the named external agent,
 	// which must be configured as [external_agents.<name>]. Honored by
 	// session/new only: a session keeps the agent it was created with, so
-	// session/load and session/resume ignore it, as they do Routing.
+	// session/load and session/resume ignore it.
 	ExternalAgent string `json:"externalAgent,omitempty"`
 	// Policy, when present, sets the new session's approval mode and
 	// pre-approved commands. Honored by session/new only.
@@ -202,10 +205,14 @@ type sessionParams struct {
 }
 
 // RoutingParams is the session/new routing parameter. Overrides maps role
-// names to preset names.
+// names to preset names. Role names the role the session's own turns run as:
+// a turn's role comes from its task class (a reviewer's ask-mode turns are
+// questions, which resolve the repo scout), so a client that starts a session
+// for a role names it here and the session's turns take that role's binding.
 type RoutingParams struct {
 	Profile   string            `json:"profile,omitempty"`
 	Overrides map[string]string `json:"overrides,omitempty"`
+	Role      string            `json:"role,omitempty"`
 }
 
 // NewSessionManager constructs a SessionManager.
@@ -444,6 +451,35 @@ func (m *SessionManager) startRuntime(ctx context.Context, p sessionParams, extr
 	return rt, nil
 }
 
+// routingOptions turns a routing parameter into the runtime options that apply
+// it. A nil or empty parameter applies nothing.
+func routingOptions(r *RoutingParams) []app.Option {
+	if r == nil {
+		return nil
+	}
+	var opts []app.Option
+	if r.Profile != "" || len(r.Overrides) > 0 {
+		overrides := make(map[routing.AgentRole]string, len(r.Overrides))
+		for role, preset := range r.Overrides {
+			overrides[routing.AgentRole(role)] = preset
+		}
+		opts = append(opts, app.WithSessionRouting(r.Profile, overrides))
+	}
+	if r.Role != "" {
+		opts = append(opts, app.WithSessionRole(routing.AgentRole(r.Role)))
+	}
+	return opts
+}
+
+// routingStartError reports a refused routing as invalid params, and any other
+// start failure as it is.
+func routingStartError(err error) error {
+	if errors.Is(err, app.ErrInvalidSessionRouting) {
+		return invalidParamsError("%v", err)
+	}
+	return err
+}
+
 // Create handles session/new. It calls StartRuntime with no session-id
 // option so the runtime allocates a fresh id, then publishes the pointer
 // under that id. If a pointer is already registered for the generated id
@@ -470,14 +506,7 @@ func (m *SessionManager) Create(ctx context.Context, params json.RawMessage) (an
 			return nil, err
 		}
 	}
-	var extra []app.Option
-	if p.Routing != nil && (p.Routing.Profile != "" || len(p.Routing.Overrides) > 0) {
-		overrides := make(map[routing.AgentRole]string, len(p.Routing.Overrides))
-		for role, preset := range p.Routing.Overrides {
-			overrides[routing.AgentRole(role)] = preset
-		}
-		extra = append(extra, app.WithSessionRouting(p.Routing.Profile, overrides))
-	}
+	extra := routingOptions(p.Routing)
 	if p.SubagentSettings != nil {
 		// A resolved snapshot is enforced, not clamped: reject an unusable
 		// limit before any runtime starts, so no approved worker is ever
@@ -614,9 +643,9 @@ func (m *SessionManager) Load(ctx context.Context, params json.RawMessage) (any,
 	if err := m.replaceExisting(ctx, p.SessionID, cancel); err != nil {
 		return nil, err
 	}
-	rt, err := m.startRuntime(ctx, p, app.WithExistingSession(p.SessionID))
+	rt, err := m.startRuntime(ctx, p, append(routingOptions(p.Routing), app.WithExistingSession(p.SessionID))...)
 	if err != nil {
-		return nil, err
+		return nil, routingStartError(err)
 	}
 	m.publishReplacement(ctx, rt.SessionID, rt)
 	if err := m.replay(ctx, rt); err != nil {
@@ -642,9 +671,9 @@ func (m *SessionManager) Resume(ctx context.Context, params json.RawMessage) (an
 	if err := m.replaceExisting(ctx, p.SessionID, cancel); err != nil {
 		return nil, err
 	}
-	rt, err := m.startRuntime(ctx, p, app.WithExistingSession(p.SessionID))
+	rt, err := m.startRuntime(ctx, p, append(routingOptions(p.Routing), app.WithExistingSession(p.SessionID))...)
 	if err != nil {
-		return nil, err
+		return nil, routingStartError(err)
 	}
 	m.publishReplacement(ctx, rt.SessionID, rt)
 	return map[string]any{}, nil

@@ -480,6 +480,14 @@ func (l *occurrenceLedger) reconcile(ctx context.Context) {
 	if l == nil || l.s == nil || l.s.fleet == nil {
 		return
 	}
+	// A delivery is an independent dispatch, so a drain pauses the pass: no
+	// attempt is spent and no target is marked delivered for a notification the
+	// gate refused. The records stay as they are and the next pass delivers
+	// them once, because a delivery is identified by its occurrence, not by
+	// this pass.
+	if l.s.fleet.intakeGateClosed() {
+		return
+	}
 	now := l.s.coordinatorNow()
 	reads := l.readSources(ctx, now)
 

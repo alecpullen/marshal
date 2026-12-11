@@ -238,6 +238,31 @@ func (f *Fleet) startProjectChild(ctx context.Context, pc *projectChild) error {
 	// wait it out rather than start a replacement that cannot bind.
 	pc.waitStop()
 
+	// A child that is already up is not admitted again: resolving or attaching
+	// to existing work is not new work, and re-registering the owner would throw
+	// away the answer its process already gave.
+	if f.projectChildReady(pc) {
+		return nil
+	}
+	// The shared project child is one work owner however many agents run on it,
+	// and it is registered and reserved before its process exists: a child that
+	// is being created is accounted for from its first side effect, and one
+	// paused before registration is a blocker rather than an invisible one
+	// (design, "Closing the last race").
+	//
+	// A reservation the account cannot record refuses the start before anything is
+	// built, so the caller answers the same retryable refusal a closed gate
+	// produces rather than attaching to a child no drain can see.
+	drain := f.drainOwners()
+	owner := drainOwnerProject(pc.root)
+	res, beginErr := drain.begin(owner, "project "+pc.root)
+	if beginErr != nil {
+		slog.Default().Warn("webbridge: a project child admission could not be reserved, so it is refused",
+			"root", pc.root, "owner", owner, "err", beginErr)
+		return drain.refusal(intakeSurfaceChild)
+	}
+	defer drain.finish(res)
+
 	child, err := f.startProjectChildLocked(ctx, pc)
 	if child != nil {
 		// A child whose handshake failed is unusable. It is stopped here, off
@@ -257,6 +282,15 @@ func (f *Fleet) startProjectChild(ctx context.Context, pc *projectChild) error {
 		return err
 	}
 	return nil
+}
+
+// projectChildReady reports whether pc's child has already come up, so an
+// admission that resolves it attaches to existing work instead of starting a new
+// process.
+func (f *Fleet) projectChildReady(pc *projectChild) bool {
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
+	return pc.ready
 }
 
 // projectChildUsable reports whether pc is still the fleet's live entry for
@@ -341,6 +375,10 @@ func (f *Fleet) startProjectChildLocked(ctx context.Context, pc *projectChild) (
 			return nil, fmt.Errorf("bridge: start project child for %s: %w (stderr: %s)",
 				pc.root, err, child.StderrLog())
 		}
+		// The process exists now: its generation is what the coordinator binds,
+		// so an acknowledgement the previous process gave is never carried into
+		// this one.
+		f.drainOwners().bind(drainOwnerProject(pc.root), "project "+pc.root, child.Generation())
 		// A child nothing has attached to yet lingers rather than living on
 		// forever (decision 4).
 		f.armLinger(pc)
@@ -407,6 +445,11 @@ func (f *Fleet) projectHandshake(ctx context.Context, pc *projectChild) error {
 		caps[k] = true
 	}
 	pc.caps = caps
+	// The gate is installed before the child is exposed: nothing resolves this
+	// child or submits work to it until the coordinator knows which owner is
+	// serving, which is what "a new dependent child inherits the gate before it
+	// exposes its socket" means for a child this fleet starts.
+	f.drainOwners().install(ctx, drainOwnerProject(pc.root), child)
 	pc.ready = true
 	return nil
 }
@@ -424,6 +467,11 @@ func (f *Fleet) reinitProjectChild(pc *projectChild) {
 	if pc.child == nil {
 		return
 	}
+	// A restarted generation has no gate, and its process is a new epoch of the
+	// owner: binding it here invalidates the acknowledgement the previous
+	// process gave, so a stale answer cannot outlive the process that gave it.
+	// The handshake below installs the gate again before the child is reused.
+	f.drainOwners().bind(drainOwnerProject(pc.root), "project "+pc.root, pc.child.Generation())
 	ctx, cancel := context.WithTimeout(context.Background(), controlHandshakeTimeout)
 	defer cancel()
 	if err := f.projectHandshake(ctx, pc); err != nil {
@@ -460,6 +508,13 @@ func (f *Fleet) armLinger(pc *projectChild) {
 		return
 	}
 	if f.pinned(pc.root) {
+		return
+	}
+	if f.drainOwners().busy() {
+		// A drain owns the child's lifetime until it settles. Reaping a child
+		// here would invalidate the acknowledgement that says its work is
+		// accounted for, so nothing is armed while an operation is in flight
+		// ("suspend any sweep cleanup that invalidates ownership").
 		return
 	}
 	d := f.lingerDuration()

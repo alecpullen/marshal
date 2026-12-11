@@ -25,6 +25,18 @@ func Open(path string) (*DB, error) {
 	return &DB{sqlDB: sqlDB, locks: NewProjectLocks()}, nil
 }
 
+// OpenReadOnly opens an existing database that nothing may change through
+// this handle: every write is refused, nothing is migrated, and the file is
+// never created. It is how a reader that must not disturb a project's
+// database — a transcript read for a session nobody is running — looks at it.
+func OpenReadOnly(path string) (*DB, error) {
+	sqlDB, err := openReadOnly(path)
+	if err != nil {
+		return nil, err
+	}
+	return &DB{sqlDB: sqlDB, locks: NewProjectLocks()}, nil
+}
+
 func (db *DB) SQLDB() *sql.DB { return db.sqlDB }
 
 func (db *DB) Close() error {

@@ -33,6 +33,7 @@ class StateMessage extends StatelessWidget {
   /// how many lines of content it stands in for.
   const StateMessage.loading({super.key, this.lines = 3})
     : kind = StateKind.loading,
+      hostUp = false,
       message = null,
       detail = null,
       action = null;
@@ -43,6 +44,7 @@ class StateMessage extends StatelessWidget {
     required String this.message,
     required StateAction this.action,
   }) : kind = StateKind.empty,
+       hostUp = false,
        detail = null,
        lines = 0;
 
@@ -50,6 +52,7 @@ class StateMessage extends StatelessWidget {
   /// It never says the data failed: a lost connection is not a failure.
   const StateMessage.stale({super.key, required String age, this.detail})
     : kind = StateKind.stale,
+      hostUp = false,
       message = age,
       action = null,
       lines = 0;
@@ -60,6 +63,7 @@ class StateMessage extends StatelessWidget {
     required String this.message,
     required StateAction retry,
   }) : kind = StateKind.error,
+       hostUp = false,
        action = retry,
        detail = null,
        lines = 0;
@@ -74,8 +78,24 @@ class StateMessage extends StatelessWidget {
     String? lastSeen,
     this.action,
   }) : kind = StateKind.unavailable,
+       hostUp = false,
        message = host,
        detail = lastSeen,
+       lines = 0;
+
+  /// Something on a reachable host has nothing to show, and the bridge says
+  /// why: a stored transcript that cannot be read, say. [what] names it and
+  /// [reason] is the bridge's own words. It is the unavailable state, drawn
+  /// without the claim that the host is down — the host answered.
+  const StateMessage.unreadable({
+    super.key,
+    required String what,
+    required String reason,
+    this.action,
+  }) : kind = StateKind.unavailable,
+       message = what,
+       detail = reason,
+       hostUp = true,
        lines = 0;
 
   /// The operator's proxy refused the request, so the page is signed out:
@@ -84,6 +104,7 @@ class StateMessage extends StatelessWidget {
   /// an answer.
   const StateMessage.unauthorized({super.key, String? host})
     : kind = StateKind.unauthorized,
+      hostUp = false,
       message = host,
       detail = signInAgain,
       action = null,
@@ -96,6 +117,7 @@ class StateMessage extends StatelessWidget {
     required String name,
     required String note,
   }) : kind = StateKind.planned,
+       hostUp = false,
        message = name,
        detail = note,
        action = null,
@@ -111,6 +133,10 @@ class StateMessage extends StatelessWidget {
   final String? detail;
   final StateAction? action;
   final int lines;
+
+  /// True for [StateMessage.unreadable]: the unavailable message names
+  /// something on a host that answered, not a host that did not.
+  final bool hostUp;
 
   /// A placeholder line's thickness.
   static const double placeholder = Space.s8;
@@ -168,13 +194,22 @@ class StateMessage extends StatelessWidget {
         message!,
         null,
       ),
-      StateKind.unavailable => _line(
-        e,
-        Glyphs.wifi_slash,
-        e.muted,
-        '$message is unreachable',
-        detail == null ? 'Not seen yet' : 'Last seen $detail ago',
-      ),
+      StateKind.unavailable =>
+        hostUp
+            ? _line(
+                e,
+                Glyphs.exclamationmark_circle,
+                e.muted,
+                '$message is not available',
+                detail,
+              )
+            : _line(
+                e,
+                Glyphs.wifi_slash,
+                e.muted,
+                '$message is unreachable',
+                detail == null ? 'Not seen yet' : 'Last seen $detail ago',
+              ),
       // A refusal is not a silence: it needs the reader to sign in again, so
       // it carries the warning colour and the sentence that fixes it.
       StateKind.unauthorized => _line(

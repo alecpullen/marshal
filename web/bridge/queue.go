@@ -9,6 +9,13 @@ import (
 // rather than being rejected: the operator asked for the work, and CPU
 // and memory caps mean an unbounded fleet oversubscribes the host.
 //
+// A waiter here is memory only, and it is never a durable record of admitted
+// work: nothing in this pool survives the process, so a start that a drain has
+// to defer is refused at its admission point (intakeAdmission) before a slot is
+// taken. A caller that acquires first and waits for a slot leaves work the
+// daemon cannot account for, which is why the drain gate is always in front of
+// the acquire rather than beside it.
+//
 // A zero limit means unbounded.
 type slots struct {
 	limit int

@@ -8,6 +8,7 @@ import '../client/transport.dart';
 import 'expected_checks.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'merge_target.dart';
+import 'plan_progress.dart';
 
 /// Every factory work item the app knows, per host (F6 decision 14).
 ///
@@ -53,6 +54,18 @@ class FactoryStore extends ChangeNotifier {
   final _generations = <String, int>{};
   Timer? _timer;
   bool _reading = false;
+
+  /// What the bridge last said about each implementer's committed plan tasks,
+  /// by host and item, with the item version and the time it was read at.
+  final _progress =
+      <String, ({int version, DateTime at, FactoryWorkerProgress? read})>{};
+  bool _progressing = false;
+  bool _progressAgain = false;
+
+  /// How long an implementing item's commit count is trusted before it is read
+  /// again: the item's version does not move while one turn commits task after
+  /// task, so the count would otherwise freeze at the first read.
+  static const _progressStale = Duration(seconds: 15);
 
   /// Whether [start] has been called: a host that appears after it is read at
   /// once, rather than at the next poll.
@@ -219,6 +232,71 @@ class FactoryStore extends ChangeNotifier {
     }
     if (_disposed) return;
     notifyListeners();
+    unawaited(_readProgress());
+  }
+
+  /// What the bridge last said about how many of [id]'s plan tasks its
+  /// implementer has committed, or null when it has not been asked, could not
+  /// say, or the item has no implementer to ask about.
+  FactoryWorkerProgress? progressOf(String host, String id) =>
+      _progress[_key(host, id)]?.read;
+
+  /// Whether [item] has plan-task progress worth reading: it is under way, has
+  /// an implementer, and its plan names tasks to count.
+  bool _wantsProgress(FactoryItem item) {
+    if (item.state == 'closed' || item.state == 'stopped') return false;
+    if (item.state == 'draft' || item.state == 'queued') return false;
+    if (!item.workers.any((w) => w.role == 'implementer')) return false;
+    return planTaskNumbers(planOf(item)).isNotEmpty;
+  }
+
+  /// Reads each wanted item's progress once, one request at a time, for the
+  /// items whose version moved or whose reading has gone stale. A read that
+  /// fails is kept as unknown, never as zero.
+  Future<void> _readProgress() async {
+    if (_progressing) {
+      _progressAgain = true;
+      return;
+    }
+    _progressing = true;
+    var changed = false;
+    try {
+      do {
+        _progressAgain = false;
+        for (final name in hosts) {
+          final owner = _ownerOf(name);
+          if (owner == null) continue;
+          for (final item in List.of(_items[name] ?? const <FactoryItem>[])) {
+            if (_disposed) return;
+            if (!_wantsProgress(item)) continue;
+            final key = _key(name, item.id);
+            final held = _progress[key];
+            final live =
+                item.state == 'implementing' || item.state == 'repairing';
+            if (held != null &&
+                held.version == item.version &&
+                !(live && _now().difference(held.at) >= _progressStale)) {
+              continue;
+            }
+            FactoryWorkerProgress? read;
+            try {
+              read = await owner.client.factoryWorkerProgress(item.id);
+            } catch (_) {
+              read = null;
+            }
+            if (_disposed) return;
+            if (held?.read?.known != read?.known ||
+                !listEquals(held?.read?.tasksDone, read?.tasksDone)) {
+              changed = true;
+            }
+            _progress[key] = (version: item.version, at: _now(), read: read);
+          }
+        }
+      } while (_progressAgain && !_disposed);
+    } finally {
+      _progressing = false;
+    }
+    if (changed && !_disposed) notifyListeners();
   }
 
   /// Reads each of [names] once, keeping what answered and why the rest did
@@ -269,11 +347,17 @@ class FactoryStore extends ChangeNotifier {
   /// records the conflict; the caller keeps the action it offered, because the
   /// person can decide again on what is there now. Any other refusal is thrown
   /// for the screen to say in its own words.
+  ///
+  /// [rethrowConflict] makes a 409 the caller's answer rather than the store's
+  /// record: the item is still read again, and then the bridge's reason is
+  /// thrown. An acceptance is answered that way, because a person deciding
+  /// again on it needs the bridge's own words, not [conflictWords] (design C5).
   Future<FactoryItem> command(
     String host,
     String id,
-    FactoryCommand command,
-  ) async {
+    FactoryCommand command, {
+    bool rethrowConflict = false,
+  }) async {
     final owner = _ownerOf(host);
     if (owner == null) throw StateError('no host named $host');
     final current = byId(host, id);
@@ -292,8 +376,11 @@ class FactoryStore extends ChangeNotifier {
       if (failure.status != 409) rethrow;
       final item = await owner.client.factoryItem(id);
       _apply(host, item);
-      _conflicts[_key(host, id)] = conflictWords;
       notifyListeners();
+      if (rethrowConflict) {
+        throw BridgeFailure(failure.status, describeFailure(failure));
+      }
+      _conflicts[_key(host, id)] = conflictWords;
       return item;
     }
   }
@@ -389,6 +476,25 @@ class FactoryStore extends ChangeNotifier {
       }),
     );
   }
+
+  /// Accepts the known findings the item stopped on (design C4, C5): it
+  /// answers the decision it stopped on and marks the reviewed head ready.
+  ///
+  /// The bridge decides whether the acceptance is allowed — the newest round
+  /// reviewed under the current approval, no blocking finding, checks passed —
+  /// so a refusal is its answer to the person. Its reason is thrown rather than
+  /// recorded as [conflictWords], because the card explains the bridge's rule.
+  Future<FactoryItem> accept(
+    String host,
+    String id,
+    String decisionId,
+    String reason,
+  ) => command(
+    host,
+    id,
+    _command({'kind': 'accept', 'decisionId': decisionId, 'reason': reason}),
+    rethrowConflict: true,
+  );
 
   /// Reconciles an item whose outcome is not known: the bridge reads what
   /// actually happened rather than trusting what was recorded.

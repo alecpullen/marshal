@@ -2,7 +2,7 @@ import '../../model/work_item_model.dart';
 import '../kit/kit.dart';
 import 'status.dart';
 
-/// A project's work items in the factory's four stages (F6 decision 12): one
+/// A project's work items in the factory's five stages (F6 decision 12): one
 /// column per stage, left to right, stacked under the reading width.
 ///
 /// A column is a fact, not a control: each item is the kit's [ThreadRow], the
@@ -37,7 +37,7 @@ class ProjectBoard extends StatelessWidget {
     ];
     return LayoutBuilder(
       builder: (context, constraints) {
-        // Below the reading width the four columns are one under another: a
+        // Below the reading width the five columns are one under another: a
         // board that scrolled sideways would break §4.
         if (constraints.maxWidth < Layout.reading) {
           return Column(
@@ -118,6 +118,7 @@ class _Column extends StatelessWidget {
   static String _stageWord(Stage stage) => switch (stage) {
     Stage.plan => 'Plan',
     Stage.implement => 'Implement',
+    Stage.checks => 'Checks',
     Stage.review => 'Review',
     Stage.ready => 'Ready',
   };

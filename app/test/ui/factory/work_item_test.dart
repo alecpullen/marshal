@@ -174,17 +174,34 @@ void main() {
   testWidgets('strip shows the stage', (tester) async {
     await pump(tester, item(state: 'reviewing'));
     final strip = tester.widget<StageStrip>(find.byType(StageStrip));
-    expect(strip.current, 2);
-    expect(strip.labels, ['Plan', 'Implement', 'Review', 'Ready']);
+    expect(strip.current, 3);
+    expect(strip.labels, ['Plan', 'Implement', 'Checks', 'Review', 'Ready']);
     expect(strip.status, Status.running);
     expect(strip.endWord, isNull);
+  });
+
+  testWidgets('an item waiting on CI is at the Checks step, not Review', (
+    tester,
+  ) async {
+    await pump(tester, item(state: 'checking'));
+    final strip = tester.widget<StageStrip>(find.byType(StageStrip));
+    expect(strip.current, 2);
+    expect(strip.labels[strip.current], 'Checks');
+    expect(strip.status, Status.running);
+    expect(
+      find.descendant(
+        of: find.byType(StageStrip),
+        matching: find.text('Checks'),
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('end state is a word, not a stage', (tester) async {
     await pump(tester, item(state: 'stopped', stage: 'ready'));
     final strip = tester.widget<StageStrip>(find.byType(StageStrip));
     // The stage the item reached is still the one it is drawn at.
-    expect(strip.current, 3);
+    expect(strip.current, 4);
     // Stopping, stopped and closed are words beside the strip.
     expect(strip.endWord, 'Stopped');
     expect(find.text('Stopped'), findsWidgets);

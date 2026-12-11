@@ -3,32 +3,49 @@
 # scripts/dev-daemon.sh — put this checkout's build in front of the local
 # daemon, without cutting a release.
 #
-# The daemon's unit pins binary *paths*, not contents: `marshal daemon install`
-# resolves ./marshal and the webbridge beside it once, and systemd/launchd then
-# re-executes whatever sits at those paths. So the loop for testing a working
-# tree on this box is: rebuild in place, restart the service. The unit is
-# written once and stays valid across rebuilds.
+# The unit pins binary *paths*, not contents: `marshal daemon install` resolves
+# ./marshal and the webbridge beside it once, and systemd/launchd re-executes
+# whatever sits at those paths. A rebuild in place therefore publishes itself
+# the moment it lands, and a restart ends whatever the daemon is doing. The
+# normal update no longer does either.
 #
-#   scripts/dev-daemon.sh                 # rebuild both binaries, restart, print status
+# It stages instead. The helper asks the daemon that is actually running what
+# it is, builds into a scratch directory outside every watched path, signs the
+# copies on a Mac, and hands them to `marshal daemon stage --from DIR`, which
+# verifies both and keeps them in the instance's private state. One request,
+# `marshal daemon restart --drain --target PAIR_ID` for exactly the pair the
+# staging receipt named, then asks the daemon to activate that pair once the
+# work it is doing has finished. Nothing under the checkout is replaced, so a
+# half-written build cannot be exec'd by a service restart, and the request is
+# the daemon's: closing this shell, or losing the connection, does not withdraw
+# it, and this helper never sends the withdrawal.
+#
+#   scripts/dev-daemon.sh                 # build, stage, request a drain, print status
 #   scripts/dev-daemon.sh --studio        # also build the Studio into share/marshal/studio
-#   scripts/dev-daemon.sh --no-build      # restart the binaries already on disk
-#   scripts/dev-daemon.sh --no-restart    # build only; the daemon keeps its old binary
-#   scripts/dev-daemon.sh --install       # rewrite the unit, then restart
-#   scripts/dev-daemon.sh --status        # print status; build and restart nothing
-#   scripts/dev-daemon.sh --dev-image     # also refresh the agent image from ./marshal (fast)
+#   scripts/dev-daemon.sh --no-build      # stage the binaries already on disk, then drain
+#   scripts/dev-daemon.sh --no-restart    # build and stage only; no drain is requested
+#   scripts/dev-daemon.sh --install       # the first install, on a host with no unit
+#   scripts/dev-daemon.sh --status        # print status; build, stage and restart nothing
+#   scripts/dev-daemon.sh --dev-image     # also refresh the agent image from the staged marshal
 #   scripts/dev-daemon.sh --agent-image   # also rebuild the container agent image (slow)
 #
-#   --studio         build the Studio, before the Go build. The daemon reads
-#                    those files on each request, so a Studio-only change needs
-#                    `--studio --no-build --no-restart`: no relink, no restart
+#   --studio         build the Studio. The daemon reads those files on each
+#                    request, so a Studio-only change needs
+#                    `--studio --no-build --no-restart`: no relink, no stage,
+#                    no restart, and that one invocation is safe even while the
+#                    daemon is silent
 #   --timeout SECS   how long to wait for the daemon to answer (default 20)
 #   --force          install even though a location variable points outside $HOME
 #   -h, --help       this text
 #
-# Restart is the verb, not `daemon start`: on Linux `start` is `systemctl --user
-# start`, which is a no-op while the unit is active, and the running process
-# keeps the binary it exec'd. There is no `marshal daemon restart`; when idle
-# restart lands, this switch becomes it.
+# A daemon that is not answering, or one that answers without durable restarts,
+# is not updated at all: the helper says why and leaves every watched artifact
+# alone. Replacing the binaries such a process would re-exec, or restarting it,
+# is exactly the unattended restart the drain exists to avoid. The first update
+# of a host in that state is the explicit adoption procedure in
+# docs/daemon/durable-restart-first-adoption.md, run by an operator in a window
+# they chose: stage a candidate, then `marshal daemon install --adopt-generation`.
+# `--install` is refused for the same reason whenever a unit is already there.
 #
 # The browser Studio is this daemon's web listener, set with `[daemon]
 # web_listen`: the daemon serves share/marshal/studio from that address on each
@@ -61,11 +78,13 @@
 # ./marshal, and names the origins another machine can reach the web listener
 # on.
 #
-# A restart ends running turns. A session screen reconnects for up to a minute
-# and keeps its draft, and project children are stopped with the daemon and
-# respawned on the next attach, so a stale child cannot outlive the restart.
-# Nothing here watches the tree — an automatic trigger would restart the daemon
-# mid-turn — so run it between turns.
+# Nothing here restarts the service, and that is structural rather than a
+# promise: every host that has a unit takes the staged route, and one whose
+# daemon is installed but silent stops the run, so the first install is the
+# only service transition this script can perform. The daemon activates a
+# staged pair itself when the work depending on the old build has finished,
+# which is why an update no longer ends running turns. Nothing here watches the
+# tree — an automatic trigger would land mid-turn — so run it between turns.
 #
 # `go build ./cmd/marshal ./cmd/webbridge` without -o only type-checks the two
 # mains and writes nothing; `-o .` is what puts both binaries in the repo root,
@@ -187,16 +206,19 @@ Darwin)
 	exit 1
 	;;
 esac
+unit_dir=${unit_path%/*}
 
 # The daemon's directory mirrors config.DataDir: MARSHAL_DATA_DIR outright,
 # else XDG_DATA_HOME/marshal, else ~/.local/share/marshal.
 if [ -n "${MARSHAL_DATA_DIR:-}" ]; then
-	daemon_log="$MARSHAL_DATA_DIR/daemon/webbridge.log"
+	daemon_dir="$MARSHAL_DATA_DIR/daemon"
 elif [ -n "${XDG_DATA_HOME:-}" ]; then
-	daemon_log="$XDG_DATA_HOME/marshal/daemon/webbridge.log"
+	daemon_dir="$XDG_DATA_HOME/marshal/daemon"
 else
-	daemon_log="$HOME/.local/share/marshal/daemon/webbridge.log"
+	daemon_dir="$HOME/.local/share/marshal/daemon"
 fi
+daemon_log="$daemon_dir/webbridge.log"
+daemon_socket="$daemon_dir/marshal.sock"
 
 # under_home reports whether $1 is $HOME or below it.
 under_home() {
@@ -232,19 +254,17 @@ check_location_env() {
 	fi
 }
 
-# restart_service restarts the unit the path above names.
-restart_service() {
-	if [ "$(uname -s)" = "Darwin" ]; then
-		launchctl kickstart -k "gui/$(id -u)/dev.marshal.daemon"
-		return
-	fi
-	systemctl --user restart marshal-daemon.service
-}
+# There is deliberately no restart here, and that is structural rather than a
+# promise: probe_and_decide sends every host that has a unit down the staged
+# route, and stops a run whose daemon is installed but silent, so the first
+# install is the only service transition left that this script can perform.
+# Restarting a live unit is `marshal daemon restart --drain`, or the operator's
+# first-adoption procedure.
 
 # wait_ready polls until the daemon answers on its socket. `daemon status`
-# exits non-zero exactly when the socket is silent, so it is the probe; a
-# restart stops the old process before starting the new one, so an answer
-# here is always the new binary's.
+# exits non-zero exactly when the socket is silent, so it is the probe; it only
+# runs after a first install, which starts the service itself, so an answer
+# here is always the binary that install just wrote.
 wait_ready() {
 	local deadline
 	deadline=$(($(date +%s) + timeout))
@@ -258,6 +278,187 @@ wait_ready() {
 		sleep 0.2
 	done
 }
+
+# ----------------------------------------------------------------- probe ---
+
+# The daemon that is actually running is asked what it is before anything it
+# could execute is replaced. `daemon status --json` is the one document with
+# all three answers, and it is written even with the socket down, so a silent
+# daemon still reports the state of the unit that names it.
+#
+# The three answers are: does it answer; is a service installed at all; and
+# does it serve a durable restart (`durableRestartDrain`). A daemon that
+# answers without that capability cannot let running work finish, and a
+# daemon that is installed but silent is not the same as one that was never
+# installed — either way there is no staging path this loop may take, and the
+# first update of such a host is the explicit adoption in
+# docs/daemon/durable-restart-first-adoption.md.
+daemon_answering=0
+daemon_installed=0
+daemon_capable=0
+daemon_version=""
+
+# json_has greps one field out of a status document. The daemon writes compact
+# JSON, and a fixture or an older reader may have spaces around the colon, so
+# the pattern allows both.
+json_has() {
+	printf '%s' "$1" | grep -Eq "$2"
+}
+
+probe_daemon() {
+	local doc
+	[ -x "$repo_root/marshal" ] || return 0
+	doc=$("$repo_root/marshal" daemon status --json 2>/dev/null) || doc=""
+	[ -n "$doc" ] || return 0
+	if json_has "$doc" '"answering"[[:space:]]*:[[:space:]]*true'; then
+		daemon_answering=1
+	fi
+	if json_has "$doc" '"installed"[[:space:]]*:[[:space:]]*true'; then
+		daemon_installed=1
+	fi
+	if json_has "$doc" '"durableRestartDrain"'; then
+		daemon_capable=1
+	fi
+	daemon_version=$(printf '%s' "$doc" | awk '
+		/"version"[[:space:]]*:/ {
+			line = $0
+			sub(/.*"version"[[:space:]]*:[[:space:]]*"/, "", line)
+			sub(/".*/, "", line)
+			print line
+			exit
+		}')
+}
+
+# named_instance_units lists the units this host has for daemon instances other
+# than the default one: `marshal daemon install --instance NAME` writes
+# marshal-daemon-NAME.service, or dev.marshal.daemon.NAME.plist on macOS, and
+# that unit names the binaries of whichever checkout installed it.
+named_instance_units() {
+	local unit
+	[ -d "$unit_dir" ] || return 0
+	for unit in "$unit_dir"/marshal-daemon-*.service "$unit_dir"/dev.marshal.daemon.*.plist; do
+		[ -e "$unit" ] || continue
+		printf '%s\n' "$unit"
+	done
+}
+
+# refuse_named_instance stops a run on a host whose daemon is a named instance.
+# This helper drives the default instance only: it probes the default socket
+# (`daemon status --json` asks for no instance) and rewrites the default unit,
+# so such a host reads as one with no daemon installed and the run would
+# bootstrap in place over ./marshal and ./webbridge — the executables that unit
+# names. Nothing is built or written, and the instance's own commands are named.
+refuse_named_instance() {
+	printf 'dev-daemon.sh: this host runs a daemon instance this helper does not drive:\n' >&2
+	printf '%s\n' "$1" | while IFS= read -r unit; do
+		printf 'dev-daemon.sh:   %s\n' "$unit" >&2
+	done
+	printf 'dev-daemon.sh: it is a named instance, and this script drives the default one only, so the run\n' >&2
+	printf 'dev-daemon.sh: would read as an uninstalled host and build over what that unit executes.\n' >&2
+	printf 'dev-daemon.sh: Nothing was built, staged or restarted. Drive that instance with its own commands\n' >&2
+	printf 'dev-daemon.sh: (`marshal daemon stage --instance NAME`, `marshal daemon restart --drain --instance NAME`).\n' >&2
+	exit 1
+}
+
+# refuse_unreachable stops an update of a service that is installed but does
+# not answer. Its replacement binaries would be exec'd by a restart nobody
+# asked for, so nothing is built or written, and the way forward is named.
+refuse_unreachable() {
+	printf 'dev-daemon.sh: %s is installed, but the daemon on %s is not answering.\n' "$unit_path" "$daemon_socket" >&2
+	printf 'dev-daemon.sh: an installed service that is down is not the same as one that was never installed:\n' >&2
+	printf 'dev-daemon.sh: replacing the binaries it would re-exec and starting it again is exactly the\n' >&2
+	printf 'dev-daemon.sh: unattended restart this loop does not do. Nothing was built, staged or restarted.\n' >&2
+	printf 'dev-daemon.sh: start it with `marshal daemon start` and run this again, or, if that build cannot\n' >&2
+	printf 'dev-daemon.sh: drain, follow docs/daemon/durable-restart-first-adoption.md.\n' >&2
+	exit 1
+}
+
+# refuse_unsupported stops an update of a daemon that answers but cannot serve
+# a durable restart. Nothing here is allowed to become a plain service restart.
+refuse_unsupported() {
+	printf 'dev-daemon.sh: the daemon on %s answers%s but does not serve durable restarts\n' \
+		"$daemon_socket" "${daemon_version:+ as $daemon_version}" >&2
+	printf 'dev-daemon.sh: (durableRestartDrain is absent), so there is no way to stage this build and\n' >&2
+	printf 'dev-daemon.sh: let the work it is doing finish. Nothing was built, staged or restarted.\n' >&2
+	printf 'dev-daemon.sh: a daemon this old is updated by the explicit first-adoption procedure in\n' >&2
+	printf 'dev-daemon.sh: docs/daemon/durable-restart-first-adoption.md: stage a candidate outside every\n' >&2
+	printf 'dev-daemon.sh: watched path, then `marshal daemon install --adopt-generation` in a window you chose.\n' >&2
+	exit 1
+}
+
+# refuse_install_live stops `--install` from rewriting the unit of a daemon
+# that is running. The unit names the binaries the live process is executing,
+# so replacing it underneath that process is the first-adoption step, and it
+# also restarts the service, which this loop must never do unattended.
+refuse_install_live() {
+	printf 'dev-daemon.sh: refusing --install: the daemon on %s is running, and the unit at %s names\n' \
+		"$daemon_socket" "$unit_path" >&2
+	printf 'dev-daemon.sh: the binaries it is executing. Rewriting that unit underneath a live daemon is\n' >&2
+	printf 'dev-daemon.sh: the explicit first-adoption step, not a rebuild. Nothing was built, staged or\n' >&2
+	printf 'dev-daemon.sh: restarted. Stop the daemon first, or stage a candidate and run\n' >&2
+	printf 'dev-daemon.sh: `marshal daemon install --adopt-generation` in a window you chose\n' >&2
+	printf 'dev-daemon.sh: (docs/daemon/durable-restart-first-adoption.md).\n' >&2
+	exit 1
+}
+
+# probe_and_decide fixes what this run is, before a watched artifact is built,
+# replaced or handed to a service manager. It is the one place the install and
+# restart options are weighed against what is actually there:
+#
+#   query      --status: read the daemon, write nothing
+#   staged     the daemon serves durable restarts: build outside every watched
+#              path, stage the pair, request a drain for that pair
+#   bootstrap  nothing is installed here: build in place and install, as the
+#              first run always has
+#   studio     neither a binary nor the unit nor the service changes; the
+#              Studio files are read per request, so this is safe even while
+#              the daemon is silent (it is what `--studio --no-build
+#              --no-restart` means)
+mode=query
+probe_and_decide() {
+	# A run that neither builds a binary nor writes the unit nor restarts the
+	# service touches nothing the daemon executes, so it needs no capability
+	# and no service state: it is a Studio refresh (`--studio --no-build
+	# --no-restart`), an image build, or `--status`.
+	if [ "$build" -eq 0 ] && [ "$restart" -eq 0 ] && [ "$install" -eq 0 ]; then
+		mode=studio
+		return 0
+	fi
+
+	probe_daemon
+	# A unit file on disk is the installation, whether or not its service is
+	# answering: it is the state this run must not disturb.
+	if [ -e "$unit_path" ]; then
+		daemon_installed=1
+	fi
+	if [ "$daemon_answering" -eq 1 ]; then
+		if [ "$install" -eq 1 ]; then
+			refuse_install_live
+		fi
+		if [ "$daemon_capable" -eq 0 ]; then
+			refuse_unsupported
+		fi
+		mode=staged
+		return 0
+	fi
+	if [ "$daemon_installed" -eq 1 ]; then
+		refuse_unreachable
+	fi
+	# Nothing is installed at the default instance's path, but a unit for
+	# another instance is still an installation: a named instance's unit names
+	# this checkout's binaries when it was installed from here, and bootstrapping
+	# would build over them. The probe cannot see that — it asks the default
+	# daemon and reads the default unit — so this run refuses rather than guess.
+	# Staging above is unaffected: it writes only the instance's private state.
+	other_instance_units=$(named_instance_units)
+	if [ -n "$other_instance_units" ]; then
+		refuse_named_instance "$other_instance_units"
+	fi
+	mode=bootstrap
+	return 0
+}
+
+probe_and_decide
 
 # ---------------------------------------------------------------- build ----
 
@@ -329,7 +530,12 @@ fi
 # every rebuild (macOS grants access to a program, and an unsigned rebuild is a
 # new one), but it is not worth failing a build over: a warning keeps the
 # binary and says the prompt will come back.
+# sign_development_build signs the two binaries in the directory it is given:
+# $repo_root when this run publishes in place, or the scratch directory a
+# staged pair is copied out of. Signing after the build and before staging
+# means the pair's digests are over the signed bytes.
 sign_development_build() {
+	local dir=${1:-$repo_root}
 	[ "$(uname -s)" = "Darwin" ] || return 0
 	local keychain="$HOME/Library/Keychains/marshal-dev.keychain-db" signer file bundle
 	[ -f "$keychain" ] || return 0
@@ -338,28 +544,73 @@ sign_development_build() {
 		grep -q '"Marshal development"' || return 0
 	signer="$repo_root/scripts/dev-sign.sh"
 	[ -x "$signer" ] || {
-		echo "warning: $signer is missing; ./marshal and ./webbridge are unsigned" >&2
+		echo "warning: $signer is missing; $dir/marshal and $dir/webbridge are unsigned" >&2
 		return 0
 	}
 	for file in marshal webbridge; do
-		[ -f "$repo_root/$file" ] || continue
+		[ -f "$dir/$file" ] || continue
 		case $file in
 		marshal) bundle=dev.marshal.marshal ;;
 		*) bundle=dev.marshal.webbridge ;;
 		esac
-		if ! "$signer" sign "$repo_root/$file" "$bundle"; then
-			echo "warning: could not sign ./$file; the build is kept and the keychain will ask" >&2
+		if ! "$signer" sign "$dir/$file" "$bundle"; then
+			echo "warning: could not sign $dir/$file; the build is kept and the keychain will ask" >&2
 		fi
 	done
 }
 
-if [ "$build" -eq 1 ]; then
+# ---------------------------------------------------------------- build ----
+
+# stage_source is the directory the pair is copied out of, and client is the
+# marshal that stages it and requests the drain. A staged run builds into a
+# scratch directory and talks to the daemon with the build it just made; a
+# --no-build run stages the pair already on disk with the marshal that is
+# there. Nothing here writes the paths the unit names.
+stage_source=""
+scratch=""
+client="$repo_root/marshal"
+cleanup_scratch() {
+	if [ -n "$scratch" ] && [ -d "$scratch" ]; then
+		rm -rf "$scratch"
+	fi
+	return 0
+}
+trap cleanup_scratch EXIT
+
+if [ "$build" -eq 1 ] && [ "$mode" = staged ]; then
+	# Outside every watched path, so a compile that is still running can never
+	# be exec'd by a service restart, and a failed build leaves the running
+	# generation exactly as it was.
+	scratch=$(mktemp -d "${TMPDIR:-/tmp}/dev-daemon-stage.XXXXXX")
+	echo "building marshal and webbridge into $scratch"
+	CGO_ENABLED=1 go build -o "$scratch" ./cmd/marshal ./cmd/webbridge
+	version=$("$scratch/marshal" --version)
+	version=${version#marshal }
+	echo "built marshal ${version%% *}"
+	sign_development_build "$scratch"
+	stage_source=$scratch
+	client="$scratch/marshal"
+elif [ "$build" -eq 1 ]; then
+	# Nothing is installed here, so the checkout's own paths are nobody's
+	# watched artifact yet: this is the first install, and it may publish in
+	# place exactly as it always has.
 	echo "building marshal and webbridge"
 	CGO_ENABLED=1 go build -o . ./cmd/marshal ./cmd/webbridge
 	version=$(./marshal --version)
 	version=${version#marshal }
 	echo "built marshal ${version%% *}"
-	sign_development_build
+	sign_development_build "$repo_root"
+fi
+
+if [ "$mode" = staged ] && [ "$build" -eq 0 ]; then
+	# --no-build stages the pair already on disk: those bytes are what the
+	# running daemon was started from, and staging them is how the loop asks
+	# for a restart without relinking.
+	stage_source=$repo_root
+	if [ ! -x "$repo_root/marshal" ] || [ ! -x "$repo_root/webbridge" ]; then
+		echo "dev-daemon.sh: --no-build stages $repo_root/marshal and $repo_root/webbridge, and one is missing" >&2
+		exit 1
+	fi
 fi
 
 # host_base_image names the container base whose glibc matches this machine's.
@@ -381,16 +632,23 @@ host_base_image() {
 	return 1
 }
 
-# build_dev_image refreshes the agent image from the host build. It copies the
+# build_dev_image refreshes the agent image from a host build. It copies the
 # binary instead of compiling it in the image, so a rebuild is a copy rather
 # than a module compile — which is what makes it usable on every commit.
+#
+# The binary it copies is the one this run would activate: the scratch build a
+# staged pair was made from, or ./marshal when nothing is installed and the
+# checkout's own paths are still the daemon's. The label records that binary's
+# mtime and the caller reports the image separately, because a container that
+# is already running keeps the image it was started with.
 build_dev_image() {
+	local src=${1:-./marshal}
 	if [ -z "$runtime" ]; then
 		echo "dev-daemon.sh: --dev-image needs podman or docker on PATH" >&2
 		exit 1
 	fi
-	if [ ! -x ./marshal ]; then
-		echo "dev-daemon.sh: --dev-image needs ./marshal; drop --no-build" >&2
+	if [ ! -x "$src" ]; then
+		echo "dev-daemon.sh: --dev-image needs a built marshal at $src; drop --no-build" >&2
 		exit 1
 	fi
 	local base ctx stamp
@@ -404,24 +662,24 @@ build_dev_image() {
 	# tree's own artifacts, and .marshal/worktrees to the runtime; the image
 	# needs the one binary.
 	ctx=$(mktemp -d)
-	cp ./marshal "$ctx/marshal" || {
+	cp "$src" "$ctx/marshal" || {
 		rm -rf "$ctx"
 		return 1
 	}
-	# The label records which ./marshal went in, so the status can tell a stale
+	# The label records which marshal went in, so the status can tell a stale
 	# image from a current one by comparing integers. -c is GNU's spelling and
 	# -f is BSD's, and macOS has no -c: probing both keeps --dev-image from
 	# dying under `set -e` on a host this script supports. With neither, there
 	# is no mtime to record, so the label is 0 and the image always reads as
 	# one to rebuild.
-	stamp=$(stat -c %Y ./marshal 2>/dev/null || stat -f %m ./marshal 2>/dev/null || true)
+	stamp=$(stat -c %Y "$src" 2>/dev/null || stat -f %m "$src" 2>/dev/null || true)
 	case $stamp in
 	'' | *[!0-9]*)
-		echo "note:    cannot read ./marshal's mtime (neither stat -c nor stat -f); the image will always read as stale" >&2
+		echo "note:    cannot read $src's mtime (neither stat -c nor stat -f); the image will always read as stale" >&2
 		stamp=0
 		;;
 	esac
-	echo "building the dev agent image from ./marshal on ${base}"
+	echo "building the dev agent image from $src on ${base}"
 	if ! "$runtime" build --build-arg "BASE_IMAGE=$base" \
 		--label "marshal.dev.bin-mtime=$stamp" \
 		-f build/Dockerfile.dev -t "$agent_image_ref" "$ctx"; then
@@ -431,11 +689,10 @@ build_dev_image() {
 	rm -rf "$ctx"
 }
 
-if [ "$dev_image" -eq 1 ]; then
-	build_dev_image
-fi
-
-if [ "$agent_image" -eq 1 ]; then
+# build_agent_image is the slow, release-shaped image: it compiles the module
+# inside a golang builder stage from this checkout, so it is independent of the
+# pair being staged.
+build_agent_image() {
 	if [ -z "$runtime" ]; then
 		echo "dev-daemon.sh: --agent-image needs podman or docker on PATH" >&2
 		exit 1
@@ -446,6 +703,79 @@ if [ "$agent_image" -eq 1 ]; then
 	# step: it compiles marshal inside the image, on the release base.
 	echo "building the agent image (slow; the agent binary is baked in)"
 	"$runtime" build -f build/Dockerfile -t "$agent_image_ref" .
+}
+
+# ----------------------------------------------------- stage and drain ----
+
+# A staged run publishes one verified pair outside every watched path and asks
+# the daemon for it by identity. Nothing here restarts a service, and nothing
+# withdraws a request: an accepted drain is the daemon's, and this shell going
+# away does not end it.
+if [ "$mode" = staged ]; then
+	echo "staging the pair from $stage_source"
+	receipt=$("$client" daemon stage --from "$stage_source" --json) || {
+		echo "dev-daemon.sh: staging $stage_source failed; the daemon keeps the generation it is running" >&2
+		exit 1
+	}
+	pair=$(printf '%s' "$receipt" | awk '
+		/"id"[[:space:]]*:/ {
+			line = $0
+			sub(/.*"id"[[:space:]]*:[[:space:]]*"/, "", line)
+			sub(/".*/, "", line)
+			print line
+			exit
+		}')
+	pair_version=$(printf '%s' "$receipt" | awk '
+		/"version"[[:space:]]*:/ {
+			line = $0
+			sub(/.*"version"[[:space:]]*:[[:space:]]*"/, "", line)
+			sub(/".*/, "", line)
+			print line
+			exit
+		}')
+	if [ -z "$pair" ]; then
+		echo "dev-daemon.sh: the staging receipt named no pair; nothing was requested" >&2
+		exit 1
+	fi
+	echo "staged $pair ${pair_version:+($pair_version)}"
+
+	if [ "$dev_image" -eq 1 ]; then
+		build_dev_image "$stage_source/marshal"
+		printf 'image:   %s built from the staged marshal %s\n' "$agent_image_ref" "$pair"
+	fi
+	if [ "$agent_image" -eq 1 ]; then
+		build_agent_image
+	fi
+
+	if [ "$restart" -eq 0 ]; then
+		echo "note: --no-restart staged the pair and requested no drain"
+		echo "note: the running daemon keeps the generation it has; request this pair with:"
+		echo "  marshal daemon restart --drain --target $pair"
+		exit 0
+	fi
+
+	echo "requesting a drain of $pair"
+	if ! "$client" daemon restart --drain --target "$pair"; then
+		echo "dev-daemon.sh: the daemon did not accept the drain; nothing was restarted" >&2
+		echo "dev-daemon.sh: $pair is staged; request it again with" >&2
+		echo "dev-daemon.sh:   $client daemon restart --drain --target $pair" >&2
+		exit 1
+	fi
+	# The request is durable and belongs to the daemon now. It is never
+	# withdrawn here, and ctrl+c does not withdraw it either: --cancel-drain is
+	# a separate, explicit action. The status below is read-only and its exit
+	# code is not this run's, because an activation may already be underway.
+	echo "note: the drain is recorded; leaving this shell does not withdraw it"
+	./marshal daemon status || true
+	exit 0
+fi
+
+if [ "$dev_image" -eq 1 ]; then
+	build_dev_image ./marshal
+fi
+
+if [ "$agent_image" -eq 1 ]; then
+	build_agent_image
 fi
 
 if [ "$install" -eq 1 ]; then
@@ -462,31 +792,30 @@ if [ "$restart" -eq 1 ] || [ "$install" -eq 1 ]; then
 	fi
 fi
 
-# ------------------------------------------------------- install / restart --
+# ------------------------------------------------------- install -----------
 
-restarted=0
+# The first install is the only service transition left here, and that is
+# structural: a run that reaches this point has no unit on disk, because
+# probe_and_decide sends an answering daemon down the staged route (which
+# exited above) and stops one that is installed but silent. So there is
+# nothing to restart — `daemon install` starts the service it just wrote.
+installed=0
 if [ "$install" -eq 1 ]; then
 	check_location_env
 	echo "rewriting the unit at $unit_path"
 	./marshal daemon install
-	restarted=1
+	installed=1
 elif [ "$restart" -eq 1 ]; then
-	if [ -e "$unit_path" ]; then
-		echo "restarting the daemon"
-		restart_service
-		restarted=1
-	else
-		# Nothing to restart, and the unit has to name this checkout's
-		# binaries anyway, so the first run installs.
-		check_location_env
-		echo "unit not installed; installing it for this checkout"
-		./marshal daemon install
-		restarted=1
-	fi
+	# The unit has to name this checkout's binaries anyway, so the first run
+	# installs rather than restarting anything.
+	check_location_env
+	echo "unit not installed; installing it for this checkout"
+	./marshal daemon install
+	installed=1
 fi
 
-if [ "$restarted" -eq 1 ] && ! wait_ready; then
-	echo "dev-daemon.sh: the daemon did not answer within ${timeout}s of the restart" >&2
+if [ "$installed" -eq 1 ] && ! wait_ready; then
+	echo "dev-daemon.sh: the daemon did not answer within ${timeout}s of the install" >&2
 	echo "dev-daemon.sh: last lines of $daemon_log" >&2
 	tail -n 20 "$daemon_log" >&2 || true
 	echo "dev-daemon.sh: systemctl --user status marshal-daemon.service says why" >&2

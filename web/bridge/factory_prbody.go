@@ -48,6 +48,13 @@ func composeFactoryPRBody(round FactoryRound, preview *PreviewReport, head strin
 	section("## Implementation choice", narration.Choice)
 	section("## Verification", narration.Verification)
 	section("## Limitations", narration.Limitations)
+	// A person who accepted a round's known findings says so here: what they
+	// accepted and why (design C4). A nit is not accepted, it is noted, so the
+	// nit stays in the review notes below rather than being listed twice.
+	section("## Known findings", factoryKnownFindings(round))
+	// A nit does not block readiness, but it is not lost (spec C1): the review
+	// that let the item become ready leaves its findings here.
+	section("## Review notes", factoryReviewNotes(round))
 	if len(narration.Excerpts) > 0 {
 		b.WriteString("\n## Selected code\n")
 		for _, excerpt := range narration.Excerpts {
@@ -58,6 +65,119 @@ func composeFactoryPRBody(round FactoryRound, preview *PreviewReport, head strin
 		}
 	}
 	return b.String(), nil
+}
+
+// factoryReviewNotes renders the nits of the review that let the round become
+// ready, one line each, and nothing when the round's review did not complete or
+// carried no nit. Nits are the only severity that can reach readiness without a
+// repair (design C1), so the note is where they are kept instead of being lost.
+// A should-fix is not a note: a person accepts one explicitly, and the
+// acceptance records it under "## Known findings".
+func factoryReviewNotes(round FactoryRound) string {
+	if round.Review == nil || round.Review.Outcome != "complete" {
+		return ""
+	}
+	lines := make([]string, 0, len(round.Review.Findings))
+	for _, finding := range round.Review.Findings {
+		if finding.Severity != "nit" {
+			continue
+		}
+		if line := factoryReviewLine(finding); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// factoryReviewLine renders one finding as a single line: its title, its path
+// with the line number when the finding carries both, and its body shortened
+// to one paragraph. Every piece is review text — model output — so each one is
+// neutralised the way the rest of the body neutralises it.
+func factoryReviewLine(finding ReviewFinding) string {
+	segments := make([]string, 0, 3)
+	if title := factoryReviewWords(finding.Title); title != "" {
+		segments = append(segments, factoryInlineCode(title))
+	}
+	// A line number without a path locates nothing, so it renders with the
+	// path it belongs to.
+	if location := factoryReviewWords(finding.Path); location != "" {
+		if finding.Line > 0 {
+			location = fmt.Sprintf("%s:%d", location, finding.Line)
+		}
+		segments = append(segments, factoryInlineCode(location))
+	}
+	if body := factoryReviewWords(finding.Body); body != "" {
+		segments = append(segments, factoryInlineCode(body))
+	}
+	if len(segments) == 0 {
+		return ""
+	}
+	return "- " + strings.Join(segments, " — ")
+}
+
+// factoryKnownFindings renders what a person accepted and why (design C4): their
+// own reason, then one line per accepted blocking and should-fix finding. It
+// returns nothing when the round carries no acceptance, and nothing when the
+// acceptance renders no line — a reason is always what an acceptance is for, so
+// that case is only a record without one.
+//
+// A nit is not listed here even when the acceptance's copy of the review holds
+// one: nits were never blocking, so they stay in the review notes rather than
+// being reported as accepted.
+func factoryKnownFindings(round FactoryRound) string {
+	acceptance := round.Acceptance
+	if acceptance == nil {
+		return ""
+	}
+	blocks := make([]string, 0, 2)
+	if reason := factoryReviewWords(acceptance.Reason); reason != "" {
+		blocks = append(blocks, "Accepted: "+factoryInlineCode(reason))
+	}
+	lines := make([]string, 0, len(acceptance.Findings))
+	for _, finding := range acceptance.Findings {
+		if finding.Severity != "blocking" && finding.Severity != "should-fix" {
+			continue
+		}
+		if line := factoryKnownFindingLine(finding); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) > 0 {
+		blocks = append(blocks, strings.Join(lines, "\n"))
+	}
+	return strings.Join(blocks, "\n\n")
+}
+
+// factoryKnownFindingLine renders one accepted finding as a single line: its
+// severity, its title and the path it belongs to. The acceptance's findings are
+// a copy of the review's text — model output — and the reason is the person's,
+// so every piece is neutralised the way the review notes neutralise theirs.
+//
+// The line number is not rendered: the record answers what was accepted, and
+// the severity is what a person reads here first. The body is the reviewer's
+// argument for the finding, which the recorded severity and title already
+// carry to this section.
+func factoryKnownFindingLine(finding ReviewFinding) string {
+	segments := make([]string, 0, 3)
+	if severity := factoryReviewWords(finding.Severity); severity != "" {
+		segments = append(segments, factoryInlineCode(severity))
+	}
+	if title := factoryReviewWords(finding.Title); title != "" {
+		segments = append(segments, factoryInlineCode(title))
+	}
+	if path := factoryReviewWords(finding.Path); path != "" {
+		segments = append(segments, factoryInlineCode(path))
+	}
+	if len(segments) == 0 {
+		return ""
+	}
+	return "- " + strings.Join(segments, " — ")
+}
+
+// factoryReviewWords shortens review text to one paragraph on one line: every
+// run of whitespace becomes a single space.
+func factoryReviewWords(value string) string {
+	return strings.Join(strings.Fields(value), " ")
 }
 
 // factoryCIBody states CI evidence rather than omitting it: a revision whose

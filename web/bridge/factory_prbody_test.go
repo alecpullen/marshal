@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"marshal/web/bridge/contract"
 )
 
 func prBodyCheck(name, conclusion, url, log string) FactoryCheck {
@@ -294,6 +296,249 @@ func TestFactoryPRBodyRefusesARoundWithoutNarration(t *testing.T) {
 	r.Implementation = nil
 	if _, err := composeFactoryPRBody(r, nil, ""); err == nil {
 		t.Fatal("round without an implementation report composed a body")
+	}
+}
+
+// prBodyReviewRound is a round whose complete review carried the given
+// findings, so a review-notes case states only what the review found.
+func prBodyReviewRound(findings ...ReviewFinding) FactoryRound {
+	r := prBodyRound(fullNarration())
+	r.Review = &FactoryReport{
+		OperationID: "review-op", Outcome: "complete", Summary: "reviewed",
+		BaseSHA: r.BaseSHA, HeadSHA: r.HeadSHA, InputsAccessible: true, Findings: findings,
+	}
+	return r
+}
+
+// reviewNotesSection returns the rendered text below the review heading and
+// above the section that follows it.
+func reviewNotesSection(t *testing.T, body string) string {
+	t.Helper()
+	at := strings.Index(body, "## Review notes")
+	if at < 0 {
+		t.Fatalf("missing the review notes section in:\n%s", body)
+	}
+	rest := body[at+len("## Review notes"):]
+	if end := strings.Index(rest, "## Selected code"); end >= 0 {
+		rest = rest[:end]
+	}
+	return strings.TrimSpace(rest)
+}
+
+func TestFactoryPRBodyRecordsTheReviewsNits(t *testing.T) {
+	body, err := composeFactoryPRBody(prBodyReviewRound(
+		ReviewFinding{Severity: "nit", Path: "internal/app/x.go", Line: 42, Title: "name it plainly", Body: "call it done"},
+		ReviewFinding{Severity: "nit", Path: "docs/note.md", Title: "tidy the note"},
+	), nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := "- `name it plainly` — `internal/app/x.go:42` — `call it done`"
+	second := "- `tidy the note` — `docs/note.md`"
+	// The section belongs to the narration it follows and precedes the
+	// selected code, and it carries one line per nit in the review's order.
+	assertSubstringOrder(t, body, "## Limitations", "## Review notes", first, second, "## Selected code")
+	if got, want := reviewNotesSection(t, body), first+"\n"+second; got != want {
+		t.Fatalf("review notes mismatch:\ngot  %q\nwant %q", got, want)
+	}
+}
+
+// A review that carried no findings leaves no section, and neither does one
+// that never completed: only a complete review with findings has notes.
+func TestFactoryPRBodyOmitsReviewNotesWithoutFindings(t *testing.T) {
+	cases := []struct {
+		name   string
+		review *FactoryReport
+	}{
+		{name: "a complete review with no findings", review: &FactoryReport{Outcome: "complete", InputsAccessible: true}},
+		{name: "no review at all", review: nil},
+		{
+			name:   "a review that did not complete",
+			review: &FactoryReport{Outcome: "needs_input", Findings: []ReviewFinding{{Severity: "nit", Title: "a nit"}}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := prBodyRound(fullNarration())
+			r.Review = tc.review
+			body, err := composeFactoryPRBody(r, nil, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(body, "## Review notes") {
+				t.Fatalf("a section rendered without findings:\n%s", body)
+			}
+		})
+	}
+}
+
+// A should-fix is not a note: only a nit is recorded here. The person accepts a
+// should-fix explicitly, and the acceptance lists it under "## Known findings".
+func TestFactoryPRBodyRecordsOnlyNits(t *testing.T) {
+	body, err := composeFactoryPRBody(prBodyReviewRound(
+		ReviewFinding{Severity: "should-fix", Path: "internal/app/x.go", Title: "keep the clock injected"},
+		ReviewFinding{Severity: "nit", Path: "docs/note.md", Title: "tidy the note"},
+	), nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := reviewNotesSection(t, body), "- `tidy the note` — `docs/note.md`"; got != want {
+		t.Fatalf("review notes mismatch:\ngot  %q\nwant %q", got, want)
+	}
+	if strings.Contains(body, "keep the clock injected") {
+		t.Fatalf("a should-fix was recorded as a review note:\n%s", body)
+	}
+}
+
+// Review text is model output: it renders as protected inline code on one
+// line, so it can neither open a heading of its own nor ping a person.
+func TestFactoryPRBodyNeutralisesReviewText(t *testing.T) {
+	body, err := composeFactoryPRBody(prBodyReviewRound(ReviewFinding{
+		Severity: "nit",
+		Path:     "internal/app/x.go",
+		Line:     7,
+		Title:    "see @octocat",
+		Body:     "first line\n\n## Not a heading\nping @octocat and `close` it",
+	}), nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "- `see @octocat` — `internal/app/x.go:7` — ``first line ## Not a heading ping @octocat and `close` it``"
+	if got := reviewNotesSection(t, body); got != want {
+		t.Fatalf("review notes mismatch:\ngot  %q\nwant %q", got, want)
+	}
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "@") || strings.HasPrefix(line, "## Not a heading") {
+			t.Fatalf("review text escaped its span on its own line:\n%s", body)
+		}
+	}
+	if strings.Contains(body, "\n## Not a heading") {
+		t.Fatalf("a finding opened a heading:\n%s", body)
+	}
+}
+
+// prBodyAcceptedRound is a round whose person accepted the given findings with
+// the given reason, so a known-findings case states only what was accepted.
+func prBodyAcceptedRound(reason string, findings ...ReviewFinding) FactoryRound {
+	r := prBodyRound(fullNarration())
+	r.Acceptance = &contract.FactoryAcceptance{DecisionID: "decision-1", HeadSHA: r.HeadSHA, Reason: reason, Findings: findings}
+	return r
+}
+
+// knownFindingsSection returns the rendered text below the known-findings
+// heading and above the section that follows it.
+func knownFindingsSection(t *testing.T, body string) string {
+	t.Helper()
+	at := strings.Index(body, "## Known findings")
+	if at < 0 {
+		t.Fatalf("missing the known findings section in:\n%s", body)
+	}
+	rest := body[at+len("## Known findings"):]
+	end := len(rest)
+	for _, next := range []string{"## Review notes", "## Selected code"} {
+		if k := strings.Index(rest, next); k >= 0 && k < end {
+			end = k
+		}
+	}
+	return strings.TrimSpace(rest[:end])
+}
+
+// An accepted round's description says what was accepted and why: the person's
+// reason, then one line per accepted blocking and should-fix finding, after the
+// limitations it accepted.
+func TestFactoryPRBodyRendersTheAcceptedFindings(t *testing.T) {
+	body, err := composeFactoryPRBody(prBodyAcceptedRound("waiting another round would not change it",
+		ReviewFinding{Severity: "blocking", Path: "internal/app/x.go", Title: "broken API"},
+		ReviewFinding{Severity: "should-fix", Path: "web/other.go", Title: "narrow the API"},
+	), nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason := "Accepted: `waiting another round would not change it`"
+	first := "- `blocking` — `broken API` — `internal/app/x.go`"
+	second := "- `should-fix` — `narrow the API` — `web/other.go`"
+	assertSubstringOrder(t, body, "## Limitations", "## Known findings", reason, first, second, "## Selected code")
+	if got, want := knownFindingsSection(t, body), reason+"\n\n"+first+"\n"+second; got != want {
+		t.Fatalf("known findings mismatch:\ngot  %q\nwant %q", got, want)
+	}
+	if strings.Contains(body, "## Review notes") {
+		t.Fatalf("review notes rendered without a nit:\n%s", body)
+	}
+}
+
+// No acceptance means no section: the known findings are the person's record,
+// not a second rendering of whatever the review happened to report.
+func TestFactoryPRBodyOmitsKnownFindingsWithoutAnAcceptance(t *testing.T) {
+	cases := []struct {
+		name string
+		body FactoryRound
+	}{
+		{name: "a round with no acceptance", body: prBodyReviewRound(ReviewFinding{Severity: "should-fix", Path: "web/other.go", Title: "narrow the API"})},
+		{name: "a round with no review and no acceptance", body: prBodyRound(fullNarration())},
+		{
+			name: "an acceptance that rendered no line",
+			body: func() FactoryRound {
+				r := prBodyRound(fullNarration())
+				r.Acceptance = &contract.FactoryAcceptance{DecisionID: "decision-1", HeadSHA: r.HeadSHA}
+				return r
+			}(),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := composeFactoryPRBody(tc.body, nil, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(body, "## Known findings") {
+				t.Fatalf("a known findings section rendered without an acceptance:\n%s", body)
+			}
+		})
+	}
+}
+
+// A nit is not an accepted finding: it never blocked the round, so it stays in
+// the review notes rather than being reported here as accepted.
+func TestFactoryPRBodyKnownFindingsSkipNits(t *testing.T) {
+	body, err := composeFactoryPRBody(prBodyAcceptedRound("ship it",
+		ReviewFinding{Severity: "blocking", Path: "internal/app/x.go", Title: "broken API"},
+		ReviewFinding{Severity: "nit", Path: "docs/note.md", Title: "tidy the note"},
+	), nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Accepted: `ship it`\n\n- `blocking` — `broken API` — `internal/app/x.go`"
+	if got := knownFindingsSection(t, body); got != want {
+		t.Fatalf("known findings mismatch:\ngot  %q\nwant %q", got, want)
+	}
+	if strings.Contains(body, "tidy the note") {
+		t.Fatalf("a nit was reported as an accepted finding:\n%s", body)
+	}
+}
+
+// The reason is the person's words and the findings are the review's: both
+// render as protected inline code on one line, so neither can open a heading
+// of its own nor ping a person.
+func TestFactoryPRBodyNeutralisesAcceptedText(t *testing.T) {
+	body, err := composeFactoryPRBody(prBodyAcceptedRound(
+		"accepting @octocat's call\n\n## Not a heading",
+		ReviewFinding{Severity: "should-fix", Path: "web/x.go", Title: "see @octocat\n## Not a heading"},
+	), nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Accepted: `accepting @octocat's call ## Not a heading`\n\n" +
+		"- `should-fix` — `see @octocat ## Not a heading` — `web/x.go`"
+	if got := knownFindingsSection(t, body); got != want {
+		t.Fatalf("known findings mismatch:\ngot  %q\nwant %q", got, want)
+	}
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "@") || strings.HasPrefix(line, "## Not a heading") {
+			t.Fatalf("accepted text escaped its span on its own line:\n%s", body)
+		}
+	}
+	if strings.Contains(body, "\n## Not a heading") {
+		t.Fatalf("an acceptance opened a heading:\n%s", body)
 	}
 }
 

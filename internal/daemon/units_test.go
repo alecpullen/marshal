@@ -244,6 +244,73 @@ func TestTheUnitTurnsEgressOn(t *testing.T) {
 	}
 }
 
+// TestTheUnitOfAManagedSpecStartsTheStableLauncher pins the service layout a
+// staged deployment relies on: the unit a managed instance installs starts the
+// stable launcher outside the pair being replaced, never the webbridge at the
+// watched path. A staged pair is copied into the instance's private state and
+// activated under that launcher, so a unit that named the watched webbridge
+// would start an old build, or a half-written one.
+//
+// The unmanaged render is the control: it still starts the webbridge the unit
+// was installed with, byte for byte, because an install that predates managed
+// generations must keep working.
+func TestTheUnitOfAManagedSpecStartsTheStableLauncher(t *testing.T) {
+	direct := awkwardSpec()
+	managed := direct.WithLauncher()
+
+	wantLauncher := LauncherPath(direct.Paths.Dir)
+	if managed.Command()[0] != wantLauncher {
+		t.Fatalf("managed argv starts %q, want the launcher %q", managed.Command()[0], wantLauncher)
+	}
+	if direct.Command()[0] != direct.Webbridge {
+		t.Fatalf("unmanaged argv starts %q, want the webbridge %q", direct.Command()[0], direct.Webbridge)
+	}
+
+	// systemd: the program word of ExecStart is the launcher, quoted the same
+	// way every other word is, and the watched webbridge is only an argument
+	// after the separator.
+	unit := string(SystemdUnit(managed))
+	var execStart string
+	for _, line := range strings.Split(unit, "\n") {
+		if strings.HasPrefix(line, "ExecStart=") {
+			execStart = strings.TrimPrefix(line, "ExecStart=")
+			break
+		}
+	}
+	if execStart == "" {
+		t.Fatalf("the managed unit has no ExecStart:\n%s", unit)
+	}
+	if want := `"` + wantLauncher + `"`; !strings.HasPrefix(execStart, want+" ") {
+		t.Errorf("ExecStart starts %q, want the launcher %q:\n%s", execStart, wantLauncher, unit)
+	}
+	if !strings.Contains(execStart, "-- "+`"`+systemdQuote(direct.Webbridge)+`"`) {
+		// systemdQuote is the renderer's own escaping; compare through it so a
+		// path with a quote does not make this assertion about escaping.
+		if !strings.Contains(execStart, `"--"`) || !strings.Contains(execStart, direct.Webbridge) {
+			t.Errorf("ExecStart does not carry the original service arguments after --:\n%s", execStart)
+		}
+	}
+
+	// launchd: ProgramArguments[0] is the launcher. plistStrings is
+	// document-order, and the Label is the first string.
+	values := plistStrings(t, string(LaunchdPlist(managed)))
+	if len(values) < 3 {
+		t.Fatalf("the managed plist holds %d strings:\n%s", len(values), string(LaunchdPlist(managed)))
+	}
+	if values[1] != wantLauncher {
+		t.Errorf("ProgramArguments starts %q, want the launcher %q", values[1], wantLauncher)
+	}
+	if values[1] == direct.Webbridge {
+		t.Errorf("ProgramArguments starts the watched webbridge %q", direct.Webbridge)
+	}
+
+	// Two renders of one spec are identical: the launcher is carried, not
+	// derived again from whatever is on disk.
+	if again := string(SystemdUnit(managed)); again != unit {
+		t.Errorf("two renders of the managed spec differ")
+	}
+}
+
 // decodeAll reads the whole document as tokens, which is what "parses as
 // XML" means here.
 func decodeAll(doc string) error {

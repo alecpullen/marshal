@@ -66,10 +66,21 @@ type SessionRouting struct {
 	Profile string
 	// Overrides binds roles to preset names within that profile.
 	Overrides map[routing.AgentRole]string
+	// Role names the role this session's own turns run as. A turn resolves
+	// its role from its task class (an editing turn the implementer, a
+	// question turn the repo scout), and a profile that binds each of those
+	// roles itself leaves the binding for any other role, a reviewer's,
+	// unused by the session that was started for it. With Role set, the roles
+	// a turn can resolve are bound to whatever Role resolves to once
+	// Overrides apply, so the session runs on its role's route. Empty leaves
+	// task-class routing as it is.
+	Role routing.AgentRole
 }
 
 // Empty reports whether the routing changes nothing.
-func (r SessionRouting) Empty() bool { return r.Profile == "" && len(r.Overrides) == 0 }
+func (r SessionRouting) Empty() bool {
+	return r.Profile == "" && len(r.Overrides) == 0 && r.Role == ""
+}
 
 // ValidateSessionRouting checks r against the config: the profile must exist,
 // every override role must be a known role and every override value a known
@@ -88,15 +99,11 @@ func (c Config) ValidateSessionRouting(r SessionRouting) error {
 			}
 		}
 	}
+	if r.Role != "" && !knownRole(r.Role) {
+		return fmt.Errorf("unknown role %q", r.Role)
+	}
 	for role, preset := range r.Overrides {
-		known := false
-		for _, ar := range routing.AllRoles {
-			if ar == role {
-				known = true
-				break
-			}
-		}
-		if !known {
+		if !knownRole(role) {
 			return fmt.Errorf("unknown role %q", role)
 		}
 		if _, ok := c.Models.Presets[preset]; !ok {
@@ -104,6 +111,15 @@ func (c Config) ValidateSessionRouting(r SessionRouting) error {
 		}
 	}
 	return nil
+}
+
+func knownRole(role routing.AgentRole) bool {
+	for _, ar := range routing.AllRoles {
+		if ar == role {
+			return true
+		}
+	}
+	return false
 }
 
 // BudgetsConfig holds spend caps. It is user-global only (project configs
@@ -497,6 +513,13 @@ type DaemonConfig struct {
 	// a leading ~ is the daemon user's home. Empty is ~/projects
 	// (docs/studio-flutter/new-project.md).
 	ProjectsDir string `toml:"projects_dir"`
+	// StudioDrainControl lets the Studio in a browser ask this destination to
+	// start and withdraw a durable restart (POST /api/daemon/update/start and
+	// /withdraw). It is the destination's own opt-in: it is read from the user
+	// config when the daemon is installed, so a project file never decides it,
+	// and a request forwarded from another host is decided by the daemon that
+	// would do the work. Default false.
+	StudioDrainControl bool `toml:"studio_drain_control"`
 	// Retired lists the retired [daemon] keys a file still sets, sorted:
 	// studio_addr, join_url, join_name, join_ca_file. No code reads their
 	// values any more (one-daemon D10, D6); the list is what lets Diagnose

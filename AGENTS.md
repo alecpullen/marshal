@@ -49,7 +49,9 @@ scratch are documented in [`docs/dev-loop.md`](docs/dev-loop.md).
 `attach` (reattach to a daemon session), `daemon` (install, drive and restart
 the local daemon), `fleet` (the fleet screen on the local daemon), `history`,
 `mcp` (a stdio relay to `/mcp` over the socket), `plugin`, `snapshots`,
-`calibrate-tokens`. Top-level flags are `--trust`,
+`transcript <session>` (a stored session as a `session/stack` snapshot, read
+from the project database read-only; the bridge runs it for a parked factory
+worker's transcript), `calibrate-tokens`. Top-level flags are `--trust`,
 `--embedded` (run in this process, without the daemon) and `--version`.
 
 ### Web control plane

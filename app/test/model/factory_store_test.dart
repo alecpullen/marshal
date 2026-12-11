@@ -57,6 +57,123 @@ void main() {
     expect(factory.failure('local'), isNull);
   });
 
+  group('an implementer’s plan-task progress', () {
+    const plan = '## Task 1\nOne.\n## Task 2\nTwo.\n';
+
+    int progressReads(ModelFixture fixture) => fixture
+        .requests('local')
+        .where((r) => r.uri == '/api/factory/items/item-1/progress')
+        .length;
+
+    Future<(ModelFixture, FactoryStore)> start({
+      String state = 'reviewing',
+      List<FactoryWorker>? workers,
+    }) async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          factoryItems: [
+            factoryItem(
+              id: 'item-1',
+              state: state,
+              plan: plan,
+              workers:
+                  workers ??
+                  [factoryWorker(agentId: 'a-1', role: 'implementer')],
+            ),
+          ],
+        ),
+      ]);
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      return (fixture, factory);
+    }
+
+    test(
+      'is read once for an item that has an implementer and tasks',
+      () async {
+        final (fixture, factory) = await start();
+        fixture.serve('local', '/api/factory/items/item-1/progress', {
+          'itemId': 'item-1',
+          'known': true,
+          'tasksDone': [1],
+        });
+
+        await factory.refresh('local');
+        await eventually(() => factory.progressOf('local', 'item-1') != null);
+        await factory.refresh('local');
+        await settle();
+
+        expect(factory.progressOf('local', 'item-1')!.tasksDone, [1]);
+        // The item did not move, and it is not being implemented, so the
+        // reading is kept rather than asked for again.
+        expect(progressReads(fixture), 1);
+      },
+    );
+
+    test('is not asked for without an implementer or for a draft', () async {
+      final (fixture, factory) = await start(
+        workers: [factoryWorker(agentId: 'a-1', role: 'reviewer')],
+      );
+      await factory.refresh('local');
+      await settle();
+      expect(progressReads(fixture), 0);
+      expect(factory.progressOf('local', 'item-1'), isNull);
+
+      final (draft, drafts) = await start(state: 'draft');
+      await drafts.refresh('local');
+      await settle();
+      expect(progressReads(draft), 0);
+    });
+
+    test(
+      'an implementing item’s count is read again once it is stale',
+      () async {
+        final (fixture, factory) = await start(state: 'implementing');
+        fixture.serve('local', '/api/factory/items/item-1/progress', {
+          'itemId': 'item-1',
+          'known': true,
+        });
+        await factory.refresh('local');
+        await eventually(() => factory.progressOf('local', 'item-1') != null);
+        expect(progressReads(fixture), 1);
+
+        // A commit lands; the item's version has not moved.
+        fixture.serve('local', '/api/factory/items/item-1/progress', {
+          'itemId': 'item-1',
+          'known': true,
+          'tasksDone': [1],
+        });
+        await factory.refresh('local');
+        await settle();
+        expect(progressReads(fixture), 1, reason: 'a fresh reading is kept');
+
+        fixture.clock.advance(const Duration(seconds: 20));
+        await factory.refresh('local');
+        await eventually(
+          () => factory.progressOf('local', 'item-1')?.tasksDone?.length == 1,
+        );
+        expect(progressReads(fixture), 2);
+      },
+    );
+
+    test('a read that fails is unknown, not zero', () async {
+      final (fixture, factory) = await start();
+      fixture.bridges['local']!.reply(
+        'GET',
+        '/api/factory/items/item-1/progress',
+        const FakeReply(404, body: '{"error":"no such route"}'),
+      );
+
+      await factory.refresh('local');
+      await eventually(() => progressReads(fixture) == 1);
+      await settle();
+
+      expect(factory.progressOf('local', 'item-1'), isNull);
+    });
+  });
+
   test('a worker is not an independent agent', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(

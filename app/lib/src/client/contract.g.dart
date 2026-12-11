@@ -608,6 +608,12 @@ class AgentStatus {
     this.contextPct,
     this.changedFiles,
     this.stepsDone,
+    this.todosDone,
+    this.todosTotal,
+    this.todoCurrent,
+    this.model,
+    this.provider,
+    this.preset,
     this.interrupted,
     this.versionWarning,
     this.held,
@@ -655,6 +661,24 @@ class AgentStatus {
   /// are discovered as the model narrates, so there is no total while it
   /// runs: a client shows a step number, never a fraction.
   final int? stepsDone;
+  /// TodosDone and TodosTotal are how many of the session's todos are
+  /// completed and how many it holds, as the agent last reported its list.
+  /// Both are zero when it has no list (or has not reported one): a client
+  /// shows a progress row only for a non-zero total, never "0 of 0".
+  final int? todosDone;
+  final int? todosTotal;
+  /// TodoCurrent is the content of the first todo in progress, in one line,
+  /// or empty when none is.
+  final String? todoCurrent;
+  /// Model, Provider and Preset are the route the session last reported it
+  /// answers on: the model, the provider serving it, and the preset that
+  /// resolved to them. A preset id can differ from the bare model name
+  /// ("ollama-cloud/deepseek-v4.1-flash:1017"), so it is kept apart. All are
+  /// empty until the agent has resolved a route; a client leaves the route
+  /// out rather than guessing one.
+  final String? model;
+  final String? provider;
+  final String? preset;
   final bool? interrupted;
   /// VersionWarning, when non-empty, says the agent runs a marshal other
   /// than the daemon's, in the daemon's own words: "agent runs marshal
@@ -727,6 +751,12 @@ class AgentStatus {
       contextPct: (json['contextPct'] as num?)?.toInt(),
       changedFiles: (json['changedFiles'] as num?)?.toInt(),
       stepsDone: (json['stepsDone'] as num?)?.toInt(),
+      todosDone: (json['todosDone'] as num?)?.toInt(),
+      todosTotal: (json['todosTotal'] as num?)?.toInt(),
+      todoCurrent: json['todoCurrent'] as String?,
+      model: json['model'] as String?,
+      provider: json['provider'] as String?,
+      preset: json['preset'] as String?,
       interrupted: json['interrupted'] as bool?,
       versionWarning: json['versionWarning'] as String?,
       held: json['held'] as bool?,
@@ -794,6 +824,24 @@ class AgentStatus {
     }
     if (stepsDone != null) {
       json['stepsDone'] = stepsDone;
+    }
+    if (todosDone != null) {
+      json['todosDone'] = todosDone;
+    }
+    if (todosTotal != null) {
+      json['todosTotal'] = todosTotal;
+    }
+    if (todoCurrent != null) {
+      json['todoCurrent'] = todoCurrent;
+    }
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (provider != null) {
+      json['provider'] = provider;
+    }
+    if (preset != null) {
+      json['preset'] = preset;
     }
     if (interrupted != null) {
       json['interrupted'] = interrupted;
@@ -4700,6 +4748,7 @@ class DaemonInfo {
     this.refresh,
     required this.hosts,
     this.restart,
+    this.drain,
     this.studioDir,
     this.recovery,
     this.checks,
@@ -4744,6 +4793,13 @@ class DaemonInfo {
   final List<DaemonHost> hosts;
   /// the daemon's own; filled per request
   final DaemonRestart? restart;
+  /// Drain is the daemon's durable restart intent: the newest operation, where
+  /// it stands and what still holds activation. It is a separate fact from
+  /// Restart, which stays the legacy field it always was and decodes whether or
+  /// not this is filled. It is absent on a daemon older than the field and on
+  /// one that has never recorded a request, so a client keeps what it showed
+  /// before rather than reading absence as "nothing is draining".
+  final DrainStatus? drain;
   /// StudioDir is the directory the Studio is served from, or "" when the
   /// daemon found none (one-daemon D12).
   final String? studioDir;
@@ -4800,6 +4856,10 @@ class DaemonInfo {
         json['restart'],
         DaemonRestart.fromJson,
       ),
+      drain: _objectOrNull(
+        json['drain'],
+        DrainStatus.fromJson,
+      ),
       studioDir: json['studioDir'] as String?,
       recovery: _objectOrNull(
         json['recovery'],
@@ -4847,6 +4907,9 @@ class DaemonInfo {
     ];
     if (restart != null) {
       json['restart'] = restart!.toJson();
+    }
+    if (drain != null) {
+      json['drain'] = drain!.toJson();
     }
     if (studioDir != null) {
       json['studioDir'] = studioDir;
@@ -5906,6 +5969,298 @@ class DaemonRestart {
   }
 }
 
+/// DrainPhase is where one drain operation stands, as its durable record says.
+/// It is the record's phase, not a verdict about safety: a phase that is not
+/// activating with no blockers is not a promise that activation is near.
+enum DrainPhase {
+  drainPhaseInstalling('installing'),
+  drainPhaseDraining('draining'),
+  drainPhaseTargetChanged('target_changed'),
+  drainPhaseWithdrawing('withdrawing'),
+  drainPhaseWithdrawn('withdrawn'),
+  drainPhaseActivating('activating'),
+  drainPhaseActive('active'),
+  drainPhaseFailed('failed'),
+  drainPhaseOverridden('overridden'),
+  unknown('unknown');
+
+  const DrainPhase(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static DrainPhase fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// DrainPair is one build pair's identity: the ID minted for the pair of
+/// artifacts the daemon verified, and the version they report.
+///
+/// The ID is what names a pair. Two builds of one version are different pairs,
+/// so a status that carried only the version could not say whether the build
+/// running now is the one requested. Nothing here is a location: where the pair
+/// is staged or installed is the daemon's private state.
+class DrainPair {
+  const DrainPair({
+    required this.id,
+    this.version,
+  });
+
+  final String id;
+  /// Version is what the pair reports, for display. It is empty when the pair
+  /// could not be asked (a build that exits before opening its socket still
+  /// has an ID, which is how a failure names what it tried).
+  final String? version;
+
+  factory DrainPair.fromJson(Map<String, dynamic> json) {
+    return DrainPair(
+      id: json['id'] as String,
+      version: json['version'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    if (version != null) {
+      json['version'] = version;
+    }
+    return json;
+  }
+}
+
+/// DrainBlocker is one work owner keeping a drain from activating: who it is,
+/// the process generation that must be accounted for, what it still holds, and
+/// — where this build can tell — the session, approval or Factory item to open.
+///
+/// A blocker is a snapshot an owner reported. It is display and identity only,
+/// and it is never a proof of safety: an owner that has not reported is not
+/// known safe, and silence is not an empty answer.
+class DrainBlocker {
+  const DrainBlocker({
+    required this.owner,
+    this.name,
+    this.generation,
+    required this.running,
+    this.waiting,
+    this.installing,
+    this.detail,
+    this.work,
+  });
+
+  /// Owner is the owner's own identity: a project child, a host or container
+  /// agent child, or a bridge reservation. It is opaque, and never a path.
+  final String owner;
+  /// Name is how the owner is shown — a project's name, or an agent's title.
+  /// It is display text, never a path.
+  final String? name;
+  /// Generation is the owner's process generation, as it acknowledged it. A
+  /// different generation invalidates that acknowledgement, which is why the
+  /// generation travels with the blocker rather than being assumed.
+  final int? generation;
+  /// Running is how many agents the owner still has running, and Waiting how
+  /// many other admitted operations it has not yet crossed a safe boundary
+  /// with (open terminals, watches, outstanding answers). Zero running agents
+  /// is written as zero: a client must not read a missing count as none.
+  final int running;
+  final int? waiting;
+  /// Installing is true while the owner has not installed its gate yet: it is
+  /// still admitting new work, rather than waiting for the work it has. Status
+  /// distinguishes the two because they need different things from the reader.
+  final bool? installing;
+  /// Detail is what is still holding it, in the operator's terms.
+  final String? detail;
+  /// Work names an existing session, approval or Factory item the blocker
+  /// belongs to, so a screen can open it.
+  final WorkRef? work;
+
+  factory DrainBlocker.fromJson(Map<String, dynamic> json) {
+    return DrainBlocker(
+      owner: json['owner'] as String,
+      name: json['name'] as String?,
+      generation: (json['generation'] as num?)?.toInt(),
+      running: (json['running'] as num).toInt(),
+      waiting: (json['waiting'] as num?)?.toInt(),
+      installing: json['installing'] as bool?,
+      detail: json['detail'] as String?,
+      work: _objectOrNull(
+        json['work'],
+        WorkRef.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['owner'] = owner;
+    if (name != null) {
+      json['name'] = name;
+    }
+    if (generation != null) {
+      json['generation'] = generation;
+    }
+    json['running'] = running;
+    if (waiting != null) {
+      json['waiting'] = waiting;
+    }
+    if (installing != null) {
+      json['installing'] = installing;
+    }
+    if (detail != null) {
+      json['detail'] = detail;
+    }
+    if (work != null) {
+      json['work'] = work!.toJson();
+    }
+    return json;
+  }
+}
+
+/// DrainStatus is a daemon's durable restart intent as GET /api/daemon reports
+/// it: the newest operation's identity, the journal revision it was read at,
+/// the build pairs involved, its phase and what still holds activation.
+///
+/// It is a projection of the private drain record, not the record: it names no
+/// path, carries no prompt, credential or ownership proof, and nothing in it is
+/// the daemon's own state. An owner's blocker snapshot is what it last reported,
+/// kept for display.
+///
+/// It is additive. A daemon older than the field omits it, and a client keeps
+/// the legacy DaemonInfo.Restart it always read, which stays independently
+/// decodable whether or not this is present.
+class DrainStatus {
+  const DrainStatus({
+    required this.instanceID,
+    this.operationID,
+    required this.revision,
+    required this.phase,
+    this.running,
+    this.target,
+    this.staged,
+    required this.observedAt,
+    this.reason,
+    this.action,
+    this.blockers,
+    this.rawEnums = const {},
+  });
+
+  /// InstanceID is the daemon instance the operation belongs to (its
+  /// DaemonInfo.InstanceID). A record for another instance is not this
+  /// daemon's, so the identity travels with the operation rather than being
+  /// assumed from the daemon answering.
+  final String instanceID;
+  /// OperationID is the newest operation's identity, and Revision is the
+  /// journal revision this status was read at: a client tells a re-read from a
+  /// transition by the revision, and a stale acknowledgement never advances
+  /// past a newer operation. OperationID is empty when no operation has been
+  /// recorded, which is the case where a pair is merely staged.
+  final String? operationID;
+  final int revision;
+  /// Phase is where the operation stands. It is empty when there is none: a
+  /// deployment can publish a pair with no operation asking for it, and that
+  /// is reported by Staged alone rather than as a phase.
+  final DrainPhase phase;
+  /// Running is the pair running now, and Target the pair the newest operation
+  /// asked for. A target is a pair identity, not a version string, so a
+  /// rebuild that reports the same version is still a different target.
+  final DrainPair? running;
+  final DrainPair? target;
+  /// Staged is the pair a deployment has published, with its own identity.
+  /// Staging is a separate fact: it says what is there to activate, not what an
+  /// operation wants. A change under a waiting operation is TargetChanged.
+  final DrainPair? staged;
+  /// ObservedAt is when this status was observed, in Unix milliseconds.
+  final int observedAt;
+  /// Reason says where the operation stands in words meant for a person, and
+  /// Action is the one thing that person does next. Both are empty when
+  /// nothing is wanted.
+  final String? reason;
+  final String? action;
+  /// Blockers are the work owners still holding activation, in the daemon's
+  /// own order. It is empty when no owner reported one, which is not the same
+  /// as every owner being sealed: see DrainBlocker.
+  final List<DrainBlocker>? blockers;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory DrainStatus.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final phaseWire = json['phase'] as String;
+    final phase = DrainPhase.fromWire(phaseWire);
+    if (phase == DrainPhase.unknown) {
+      rawEnums['phase'] = phaseWire;
+    }
+    return DrainStatus(
+      instanceID: json['instanceId'] as String,
+      operationID: json['operationId'] as String?,
+      revision: (json['revision'] as num).toInt(),
+      phase: phase,
+      running: _objectOrNull(
+        json['running'],
+        DrainPair.fromJson,
+      ),
+      target: _objectOrNull(
+        json['target'],
+        DrainPair.fromJson,
+      ),
+      staged: _objectOrNull(
+        json['staged'],
+        DrainPair.fromJson,
+      ),
+      observedAt: (json['observedAt'] as num).toInt(),
+      reason: json['reason'] as String?,
+      action: json['action'] as String?,
+      blockers: _listOrNull(
+        json['blockers'],
+        (value) => _object(value, DrainBlocker.fromJson),
+      ),
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['instanceId'] = instanceID;
+    if (operationID != null) {
+      json['operationId'] = operationID;
+    }
+    json['revision'] = revision;
+    json['phase'] = rawEnums['phase'] ?? phase.wire;
+    if (running != null) {
+      json['running'] = running!.toJson();
+    }
+    if (target != null) {
+      json['target'] = target!.toJson();
+    }
+    if (staged != null) {
+      json['staged'] = staged!.toJson();
+    }
+    json['observedAt'] = observedAt;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    if (action != null) {
+      json['action'] = action;
+    }
+    if (blockers != null) {
+      json['blockers'] = [
+        for (final value in blockers!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
 /// DaemonSession is one tracked session as GET /api/daemon reports it.
 class DaemonSession {
   const DaemonSession({
@@ -6211,6 +6566,83 @@ class WorkingDraftDeleteRequest {
     final json = <String, dynamic>{};
     json['requestId'] = requestID;
     json['expectedVersion'] = expectedVersion;
+    return json;
+  }
+}
+
+/// WorkingDraftConvertRequest is the POST /api/factory/working-drafts/{id}/convert
+/// body: one exact reviewed version of a draft, and the settings version the
+/// review displayed. FactoryRequest is omitted to accept the bridge's own
+/// reading of the draft, which is what the Studio sends — an absent request is
+/// the zero value, so the bridge derives the handoff from the stored content.
+class WorkingDraftConvertRequest {
+  const WorkingDraftConvertRequest({
+    required this.requestID,
+    required this.expectedVersion,
+    this.factoryRequest,
+    required this.settingsVersion,
+  });
+
+  final String requestID;
+  final int expectedVersion;
+  final FactoryCreate? factoryRequest;
+  final String settingsVersion;
+
+  factory WorkingDraftConvertRequest.fromJson(Map<String, dynamic> json) {
+    return WorkingDraftConvertRequest(
+      requestID: json['requestId'] as String,
+      expectedVersion: (json['expectedVersion'] as num).toInt(),
+      factoryRequest: _objectOrNull(
+        json['factoryRequest'],
+        FactoryCreate.fromJson,
+      ),
+      settingsVersion: json['settingsVersion'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['requestId'] = requestID;
+    json['expectedVersion'] = expectedVersion;
+    if (factoryRequest != null) {
+      json['factoryRequest'] = factoryRequest!.toJson();
+    }
+    json['settingsVersion'] = settingsVersion;
+    return json;
+  }
+}
+
+/// WorkingDraftConversion is what a conversion answers: the draft in the state
+/// it reached, and the factory item when one is known. An uncertain outcome —
+/// a converting draft, or a refusal — carries no item.
+class WorkingDraftConversion {
+  const WorkingDraftConversion({
+    required this.draft,
+    this.item,
+  });
+
+  final WorkingDraft draft;
+  final FactoryItem? item;
+
+  factory WorkingDraftConversion.fromJson(Map<String, dynamic> json) {
+    return WorkingDraftConversion(
+      draft: _object(
+        json['draft'],
+        WorkingDraft.fromJson,
+      ),
+      item: _objectOrNull(
+        json['item'],
+        FactoryItem.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['draft'] = draft.toJson();
+    if (item != null) {
+      json['item'] = item!.toJson();
+    }
     return json;
   }
 }
@@ -7857,6 +8289,7 @@ class ReviewFinding {
     required this.title,
     this.body,
     this.stepNode,
+    this.reportedSeverity,
   });
 
   final String severity;
@@ -7865,6 +8298,12 @@ class ReviewFinding {
   final String title;
   final String? body;
   final String? stepNode;
+  /// ReportedSeverity is the severity the reviewer stated when the bridge
+  /// recorded a different one — the cap on a finding that would otherwise
+  /// block the round. It is set only then, and appended last, so a finding
+  /// journalled before it existed replays unchanged and a reader that meets
+  /// none knows the severity is the reviewer's own.
+  final String? reportedSeverity;
 
   factory ReviewFinding.fromJson(Map<String, dynamic> json) {
     return ReviewFinding(
@@ -7874,6 +8313,7 @@ class ReviewFinding {
       title: json['title'] as String,
       body: json['body'] as String?,
       stepNode: json['stepNode'] as String?,
+      reportedSeverity: json['reportedSeverity'] as String?,
     );
   }
 
@@ -7892,6 +8332,9 @@ class ReviewFinding {
     }
     if (stepNode != null) {
       json['stepNode'] = stepNode;
+    }
+    if (reportedSeverity != null) {
+      json['reportedSeverity'] = reportedSeverity;
     }
     return json;
   }
@@ -8589,6 +9032,82 @@ class FactoryExcerpt {
   }
 }
 
+/// FactoryAcceptance is a person's acceptance of a round's known findings: the
+/// decision they answered, the head they accepted, their reason, and the
+/// findings the review reported at that head. The findings are copied onto the
+/// record rather than referenced, so a later review of the round cannot change
+/// what a person said they were accepting.
+///
+/// It rides on the round it answers (FactoryRound.Acceptance). A restack that
+/// carries the review carries the acceptance with it, because the accepted
+/// findings are still the ones the carried review reported; any other new head
+/// drops it, because a finding accepted at one head has not been accepted at
+/// another.
+///
+/// The time and the provenance are spelled as an approval spells them:
+/// AcceptedAt is the moment the acceptance was recorded, and Provenance is the
+/// attribution a FactoryEvent carries, so an acceptance a client sent names the
+/// client that sent it. Provenance is optional and omitted when there is none,
+/// so the bytes of an acceptance that records no attribution are its own.
+class FactoryAcceptance {
+  const FactoryAcceptance({
+    required this.decisionID,
+    required this.headSHA,
+    required this.reason,
+    required this.findings,
+    required this.acceptedAt,
+    this.provenance,
+  });
+
+  /// DecisionID is the decision this acceptance answered.
+  final String decisionID;
+  /// HeadSHA is the head whose review's findings were accepted.
+  final String headSHA;
+  /// Reason is the person's own words for accepting them.
+  final String reason;
+  /// Findings is the review's findings at the accepted head, copied so the
+  /// record stands on its own.
+  final List<ReviewFinding> findings;
+  /// AcceptedAt is when the acceptance was recorded.
+  final String acceptedAt;
+  /// Provenance is the client the acceptance came from, when one came from a
+  /// client rather than a Studio surface. It is optional, like every other
+  /// attribution the journal carries.
+  final FactoryProvenance? provenance;
+
+  factory FactoryAcceptance.fromJson(Map<String, dynamic> json) {
+    return FactoryAcceptance(
+      decisionID: json['decisionId'] as String,
+      headSHA: json['headSha'] as String,
+      reason: json['reason'] as String,
+      findings: _list(
+        json['findings'],
+        (value) => _object(value, ReviewFinding.fromJson),
+      ),
+      acceptedAt: json['acceptedAt'] as String,
+      provenance: _objectOrNull(
+        json['provenance'],
+        FactoryProvenance.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['decisionId'] = decisionID;
+    json['headSha'] = headSHA;
+    json['reason'] = reason;
+    json['findings'] = [
+      for (final value in findings) value.toJson(),
+    ];
+    json['acceptedAt'] = acceptedAt;
+    if (provenance != null) {
+      json['provenance'] = provenance!.toJson();
+    }
+    return json;
+  }
+}
+
 class FactoryRound {
   const FactoryRound({
     required this.number,
@@ -8603,6 +9122,7 @@ class FactoryRound {
     required this.startedAt,
     required this.finishedAt,
     this.carriedReviewFrom,
+    this.acceptance,
   });
 
   final int number;
@@ -8622,6 +9142,13 @@ class FactoryRound {
   /// It is empty for every round that was reviewed on its own head, so a
   /// round journalled before carrying existed replays unchanged.
   final String? carriedReviewFrom;
+  /// Acceptance is the person's acceptance of this round's known findings,
+  /// when they gave one: the decision it answered, the head it accepted, the
+  /// reason and a copy of the review's findings at that head. A restack that
+  /// carries the review carries the acceptance with it; any other new head
+  /// drops it. It is omitted when there is none, and appended last, so a
+  /// round journalled before acceptance existed replays unchanged.
+  final FactoryAcceptance? acceptance;
 
   factory FactoryRound.fromJson(Map<String, dynamic> json) {
     return FactoryRound(
@@ -8646,6 +9173,10 @@ class FactoryRound {
       startedAt: json['startedAt'] as String,
       finishedAt: json['finishedAt'] as String,
       carriedReviewFrom: json['carriedReviewFrom'] as String?,
+      acceptance: _objectOrNull(
+        json['acceptance'],
+        FactoryAcceptance.fromJson,
+      ),
     );
   }
 
@@ -8664,6 +9195,9 @@ class FactoryRound {
     json['finishedAt'] = finishedAt;
     if (carriedReviewFrom != null) {
       json['carriedReviewFrom'] = carriedReviewFrom;
+    }
+    if (acceptance != null) {
+      json['acceptance'] = acceptance!.toJson();
     }
     return json;
   }
@@ -8828,6 +9362,7 @@ class FactoryOutcome {
     this.report,
     required this.confirmed,
     this.delegated,
+    this.changedPaths,
   });
 
   final String effectID;
@@ -8845,6 +9380,14 @@ class FactoryOutcome {
   /// it wrote before they settled is early and is never applied. It is omitted
   /// when nil, so a completed outcome keeps the bytes it always wrote.
   final FactoryDelegatedTurn? delegated;
+  /// ChangedPaths is the paths a repair changed, repository-relative, between
+  /// the head the item's previous complete review under this approval saw and
+  /// the head this review read. A completed review carries it so the
+  /// controller can tell a finding the repair answered from one it did not.
+  /// It is omitted when there is no previous review and when the diff could
+  /// not be computed — a head a restack removed, or a git error — because a
+  /// missing list means "no cap": the reviewer's severities stand as given.
+  final List<String>? changedPaths;
 
   factory FactoryOutcome.fromJson(Map<String, dynamic> json) {
     return FactoryOutcome(
@@ -8871,6 +9414,10 @@ class FactoryOutcome {
         json['delegated'],
         FactoryDelegatedTurn.fromJson,
       ),
+      changedPaths: _listOrNull(
+        json['changedPaths'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -8889,10 +9436,37 @@ class FactoryOutcome {
     if (delegated != null) {
       json['delegated'] = delegated!.toJson();
     }
+    if (changedPaths != null) {
+      json['changedPaths'] = changedPaths!;
+    }
     return json;
   }
 }
 
+/// FactoryDecision is the question a work item stops on: its kind, the words a
+/// person reads, and the effect it is about. The item is needs_input while one
+/// is set, and a client answers it with a command naming ID.
+///
+/// Kind is one of the kinds the bridge raises, and it is a plain string rather
+/// than a named type because the controller raises them from its own code and
+/// a client must render one it does not know:
+///
+///   - question, worker_failed, recovery, invalid_result and exhausted: the run
+///     stopped and needs a person to decide what happens next;
+///   - no_progress: a repair did not change the tracked tree, so another round
+///     would review the same patch again;
+///   - not_converging: the review's findings were not answered by the rounds
+///     spent on them and the allowance is not what is missing, so a person
+///     either accepts the known findings or stops the item (C3);
+///   - conflict, need_failed, need_conflict, ci_wait, ci_unavailable and
+///     retarget_unavailable: the item's pull request, its needs, its checks or
+///     its delivery target need a person;
+///   - delivery_decision: a continued run's delivery pull request merged and a
+///     person decides what the run does next.
+///
+/// An acceptance answers the kinds that raise known findings — no_progress and
+/// not_converging — and is recorded on the round it answers
+/// (FactoryRound.Acceptance) rather than in the decision itself.
 class FactoryDecision {
   const FactoryDecision({
     required this.id,
@@ -10581,6 +11155,57 @@ class FactoryCompletion {
   }
 }
 
+/// FactoryWorkerProgress is how far a work item's implementer has got through
+/// the plan's tasks, as its retained checkout's own commits say.
+///
+/// The factory asks an implementer to commit once per task, titled
+/// "...: task &lt;n&gt; — &lt;title&gt;", so the task numbers named by the commits since the
+/// item's base are the tasks it has finished. The read is local and read-only:
+/// it starts no runtime and asks no forge.
+class FactoryWorkerProgress {
+  const FactoryWorkerProgress({
+    required this.itemID,
+    required this.known,
+    this.tasksDone,
+    this.reason,
+  });
+
+  final String itemID;
+  /// Known is false when the commits could not be read — no implementer, no
+  /// retained checkout, or git could not answer — and a client then says the
+  /// plan's progress is unknown rather than showing zero.
+  final bool known;
+  /// TasksDone is the task numbers the commits name, ascending and distinct.
+  final List<int>? tasksDone;
+  /// Reason says why Known is false, in the bridge's words.
+  final String? reason;
+
+  factory FactoryWorkerProgress.fromJson(Map<String, dynamic> json) {
+    return FactoryWorkerProgress(
+      itemID: json['itemId'] as String,
+      known: json['known'] as bool,
+      tasksDone: _listOrNull(
+        json['tasksDone'],
+        (value) => (value as num).toInt(),
+      ),
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['known'] = known;
+    if (tasksDone != null) {
+      json['tasksDone'] = tasksDone!;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
 /// FactoryItemStatus is what the bridge derives about one factory item when it
 /// is asked: why it stopped, what it continues into, and what its worker and
 /// retained checkout hold. It is served beside the journal record, never stored.
@@ -10735,6 +11360,65 @@ class FactoryStatuses {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['statuses'] = {for (final entry in statuses.entries) entry.key: entry.value.toJson()};
+    return json;
+  }
+}
+
+/// FactoryWorkerTranscript is a factory worker's transcript read without a
+/// runtime, for a worker that is not running: parked, or its item finished.
+///
+/// The read starts, resumes, loads and attaches nothing and takes no agent
+/// slot, so it can never run a worker behind its work item. A worker with a
+/// running agent is State "live" and carries no transcript: it is read through
+/// its session, as any live session is.
+class FactoryWorkerTranscript {
+  const FactoryWorkerTranscript({
+    required this.agentID,
+    required this.state,
+    this.stack,
+    this.readAt,
+    this.reason,
+  });
+
+  /// AgentID is the worker's agent.
+  final String agentID;
+  /// State is "live" (read the session instead), "parked" (Stack is the
+  /// stored transcript) or "unavailable" (Reason says why there is none).
+  final String state;
+  /// Stack is the stored transcript, as session/stack would answer it, for
+  /// State "parked". It is the transcript as of the session's last write.
+  final StackSnapshot? stack;
+  /// ReadAt is when the bridge read it, RFC 3339.
+  final String? readAt;
+  /// Reason is the bridge's words for State "unavailable".
+  final String? reason;
+
+  factory FactoryWorkerTranscript.fromJson(Map<String, dynamic> json) {
+    return FactoryWorkerTranscript(
+      agentID: json['agentId'] as String,
+      state: json['state'] as String,
+      stack: _objectOrNull(
+        json['stack'],
+        StackSnapshot.fromJson,
+      ),
+      readAt: json['readAt'] as String?,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['agentId'] = agentID;
+    json['state'] = state;
+    if (stack != null) {
+      json['stack'] = stack!.toJson();
+    }
+    if (readAt != null) {
+      json['readAt'] = readAt;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
     return json;
   }
 }
@@ -20646,6 +21330,8 @@ enum DeltaKind {
   deltaActivity('activity'),
   deltaMode('mode'),
   deltaTelemetry('telemetry'),
+  deltaTodos('todos'),
+  deltaRoute('route'),
   deltaWatch('watch'),
   deltaRun('run'),
   deltaPending('pending'),
@@ -20686,6 +21372,12 @@ class FleetDelta {
     this.contextPct,
     this.changedFiles,
     this.stepsDone,
+    this.todosDone,
+    this.todosTotal,
+    this.todoCurrent,
+    this.model,
+    this.provider,
+    this.preset,
     this.pendingKind,
     this.gate,
     this.agentID,
@@ -20706,6 +21398,17 @@ class FleetDelta {
   final int? contextPct;
   final int? changedFiles;
   final int? stepsDone;
+  /// TodosDone, TodosTotal and TodoCurrent are the agent's todo summary. A
+  /// delta that carries them replaces all three: a cleared list is reported as
+  /// a zero total and an empty current todo, not by leaving them out.
+  final int? todosDone;
+  final int? todosTotal;
+  final String? todoCurrent;
+  /// Model, Provider and Preset are the route the session answers on. A delta
+  /// that carries a Model replaces all three.
+  final String? model;
+  final String? provider;
+  final String? preset;
   final PendingKind? pendingKind;
   final GateRecord? gate;
   final String? agentID;
@@ -20744,6 +21447,12 @@ class FleetDelta {
       contextPct: (json['contextPct'] as num?)?.toInt(),
       changedFiles: (json['changedFiles'] as num?)?.toInt(),
       stepsDone: (json['stepsDone'] as num?)?.toInt(),
+      todosDone: (json['todosDone'] as num?)?.toInt(),
+      todosTotal: (json['todosTotal'] as num?)?.toInt(),
+      todoCurrent: json['todoCurrent'] as String?,
+      model: json['model'] as String?,
+      provider: json['provider'] as String?,
+      preset: json['preset'] as String?,
       pendingKind: pendingKind,
       gate: _objectOrNull(
         json['gate'],
@@ -20779,6 +21488,24 @@ class FleetDelta {
     }
     if (stepsDone != null) {
       json['stepsDone'] = stepsDone;
+    }
+    if (todosDone != null) {
+      json['todosDone'] = todosDone;
+    }
+    if (todosTotal != null) {
+      json['todosTotal'] = todosTotal;
+    }
+    if (todoCurrent != null) {
+      json['todoCurrent'] = todoCurrent;
+    }
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (provider != null) {
+      json['provider'] = provider;
+    }
+    if (preset != null) {
+      json['preset'] = preset;
     }
     if (pendingKind != null) {
       json['pendingKind'] = rawEnums['pendingKind'] ?? pendingKind!.wire;

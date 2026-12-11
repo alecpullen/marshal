@@ -1,6 +1,25 @@
 import '../../model/drafts_model.dart';
 import '../kit/kit.dart';
 
+/// What a person chose in [DraftConflictBar].
+///
+/// The bar draws a different pair of choices for each conflict; the screen that
+/// owns the form still has to know which one was taken, because only taking
+/// theirs replaces the form and only discarding leaves nothing to review.
+enum DraftConflictDecision {
+  /// This editor's version was saved over the one that won.
+  keepMine,
+
+  /// The version that won replaced the form.
+  takeTheirs,
+
+  /// The local work was kept as a new draft, after the old one was deleted.
+  saveAsNew,
+
+  /// The local work was dropped, and the deleted draft left as it is.
+  discard,
+}
+
 /// What a draft conflict looks like (F6 decision 10): both versions side by
 /// side when the draft changed elsewhere, and the two choices a draft deleted
 /// elsewhere leaves.
@@ -13,9 +32,9 @@ class DraftConflictBar extends StatelessWidget {
 
   final DraftsModel drafts;
 
-  /// Called after a choice was taken, so the screen can close a sheet or
-  /// reload its form.
-  final VoidCallback? onDecision;
+  /// Called with the choice that was taken, so the screen can replace its form
+  /// or close, rather than guessing which of the choices it was.
+  final void Function(DraftConflictDecision choice)? onDecision;
 
   @override
   Widget build(BuildContext context) {
@@ -57,14 +76,14 @@ class DraftConflictBar extends StatelessWidget {
                       'Save as a new draft',
                       onTap: () async {
                         await drafts.saveAsNew();
-                        onDecision?.call();
+                        onDecision?.call(DraftConflictDecision.saveAsNew);
                       },
                     ),
                     Btn(
                       'Discard this work',
                       onTap: () {
                         drafts.discard();
-                        onDecision?.call();
+                        onDecision?.call(DraftConflictDecision.discard);
                       },
                     ),
                   ]
@@ -73,14 +92,14 @@ class DraftConflictBar extends StatelessWidget {
                       'Keep mine',
                       onTap: () async {
                         await drafts.keepMine();
-                        onDecision?.call();
+                        onDecision?.call(DraftConflictDecision.keepMine);
                       },
                     ),
                     Btn(
                       'Take theirs',
                       onTap: () async {
                         await drafts.takeTheirs();
-                        onDecision?.call();
+                        onDecision?.call(DraftConflictDecision.takeTheirs);
                       },
                     ),
                   ],

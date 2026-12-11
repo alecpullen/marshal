@@ -56,6 +56,13 @@ func studioFactoryFixture(t *testing.T) *factoryDefaultsFixture {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// The project names alpha as its intake repository, which is what the
+	// working-draft fixture relies on: that file leaves the repository blank,
+	// because the Studio stores what its person chose and this review chose no
+	// repository — the project did. Blank follows the project at conversion
+	// (working-drafts spec §2), so both fixtures must resolve to one repository
+	// for the comparison between them to mean anything.
+	f.putSettings(t, f.root, ProjectSettings{Intake: ProjectIntake{RepoID: "alpha"}})
 	f.agent.results["config/get"] = map[string]any{
 		"providers":      map[string]any{"test": map[string]any{"type": "openai_compatible", "hasKey": true}},
 		"presets":        map[string]any{"test/model": map[string]any{"provider": "test", "model": "model"}},
@@ -145,5 +152,94 @@ func TestStudioFactoryCreateIsApprovable(t *testing.T) {
 	}
 	if stored.State != "queued" || stored.Version <= created.Item.Version {
 		t.Fatalf("stored item = %q version %s, want queued past %s", stored.State, strconv.FormatUint(stored.Version, 10), strconv.FormatUint(created.Item.Version, 10))
+	}
+}
+
+// studioWorkingDraftContent reads the working draft both sides test: the file
+// app/test/model/handoff_wire_test.dart encodes from the same review
+// studio_factory_create.json describes, kept as a draft instead of posted.
+func studioWorkingDraftContent(t *testing.T) WorkingDraftContent {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "studio_working_draft.json"))
+	if err != nil {
+		t.Fatalf("read the Studio's working-draft fixture: %v", err)
+	}
+	var content WorkingDraftContent
+	if err := json.Unmarshal(raw, &content); err != nil {
+		t.Fatalf("decode the Studio's working-draft fixture: %v", err)
+	}
+	return content
+}
+
+// TestStudioWorkingDraftConvertsAsTheSheetCreates converts the working draft
+// the Studio saves for one review, and compares the item it makes with the item
+// the same review's create request makes.
+//
+// It is the check that the two paths agree: a review that is kept as a draft
+// and one that is posted are one handoff, so a draft that resolved differently
+// would hand over something nobody reviewed. The factory request id is the one
+// difference, and it must differ: the conversion derives its own so a caller
+// can never claim it.
+func TestStudioWorkingDraftConvertsAsTheSheetCreates(t *testing.T) {
+	f := studioFactoryFixture(t)
+
+	// The same handoff, posted: what the sheet sends when it is not kept.
+	rec := doReq(t, f.srv, http.MethodPost, "/api/factory/items", studioFactoryCreateBody(t, f.root), f.headers())
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		Item FactoryItem `json:"item"`
+	}
+	decodeBody(t, rec, &created)
+
+	// The same review, kept: a working draft, converted against the settings
+	// version the review displays.
+	createdDraft := doReq(t, f.srv, http.MethodPost, "/api/factory/working-drafts", workingDraftCreateBody{
+		ProjectRoot: f.root, RequestID: "fixture-draft", Content: studioWorkingDraftContent(t),
+	}, f.headers())
+	if createdDraft.Code != http.StatusCreated {
+		t.Fatalf("create the working draft: status %d, body %s", createdDraft.Code, createdDraft.Body.String())
+	}
+	var draftBody struct {
+		Draft WorkingDraft `json:"draft"`
+	}
+	decodeBody(t, createdDraft, &draftBody)
+
+	var version struct {
+		SettingsVersion string `json:"settingsVersion"`
+	}
+	decodeBody(t, f.readSettingsVersion(t, f.root), &version)
+
+	converted := doReq(t, f.srv, http.MethodPost, "/api/factory/working-drafts/"+draftBody.Draft.ID+"/convert", workingDraftConvertBody{
+		RequestID: "fixture-convert", ExpectedVersion: draftBody.Draft.Version, SettingsVersion: version.SettingsVersion,
+	}, f.headers())
+	if converted.Code != http.StatusOK {
+		t.Fatalf("convert: status %d, body %s", converted.Code, converted.Body.String())
+	}
+	var conversion struct {
+		Draft WorkingDraft `json:"draft"`
+		Item  *FactoryItem `json:"item"`
+	}
+	decodeBody(t, converted, &conversion)
+	if conversion.Item == nil {
+		t.Fatalf("a conversion of the Studio's draft returned no item: %s", converted.Body.String())
+	}
+	if conversion.Draft.State != workingDraftConverted || conversion.Draft.FactoryItemID != conversion.Item.ID {
+		t.Fatalf("converted draft = %+v, want it associated with %s", conversion.Draft, conversion.Item.ID)
+	}
+	assertUnapprovedFactoryDraft(t, *conversion.Item)
+
+	// One handoff, resolved once: the configuration the conversion froze is the
+	// configuration the sheet's own request resolved.
+	sameFactoryConfig(t, conversion.Item.Draft.Config, created.Item.Draft.Config)
+	if conversion.Item.Title != created.Item.Title {
+		t.Fatalf("title = %q, want %q", conversion.Item.Title, created.Item.Title)
+	}
+	if conversion.Item.Draft.Plan != created.Item.Draft.Plan || conversion.Item.Draft.Spec != created.Item.Draft.Spec {
+		t.Fatalf("the conversion lost the reviewed text: %+v", conversion.Item.Draft)
+	}
+	if conversion.Item.Draft.RequestID == created.Item.Draft.RequestID {
+		t.Fatalf("the conversion reused the client's request id %q", created.Item.Draft.RequestID)
 	}
 }

@@ -82,6 +82,11 @@ func (s *Server) hostForward(w http.ResponseWriter, r *http.Request) {
 		// A route only the socket serves stays the socket's: the host's owner
 		// is the caller there, and a forwarded request is not (D10). The host
 		// lookup comes first, so an unknown host answers as an unknown host.
+		//
+		// The Studio's durable-restart actions are not on that list: they are
+		// carried, and the destination decides them from its own configuration
+		// ([daemon] studio_drain_control). Nothing here reads a policy out of
+		// the caller's headers, and nothing here supplies one to the host.
 		http.NotFound(w, r)
 		return
 	}

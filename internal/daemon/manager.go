@@ -88,6 +88,13 @@ func (m *Manager) UnitPath() string {
 	return filepath.Join(m.UnitDir, m.Instance.Unit())
 }
 
+// UnitArgv is the program and arguments the installed unit runs, as the
+// service manager will read them. A unit this package cannot read is an error,
+// and an absent one is fs.ErrNotExist.
+func (m *Manager) UnitArgv() ([]string, error) {
+	return unitProgramArgs(m.GOOS, m.UnitPath())
+}
+
 // label is the launchd label this manager's instance owns.
 func (m *Manager) label() string { return m.Instance.Label() }
 

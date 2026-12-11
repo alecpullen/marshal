@@ -28,6 +28,55 @@ class BridgeClient {
   /// GET /api/daemon: what the local daemon reports about itself.
   Future<DaemonInfo> daemon() => _objectOf('/api/daemon', DaemonInfo.fromJson);
 
+  /// POST /api/daemon/update/start: asks the host to drain towards the staged
+  /// pair [targetId], read at [observedRevision] (durable-restart-drain).
+  ///
+  /// The revision travels in `If-Match`, so a status the client has not seen —
+  /// another target staged, another operation recorded, another daemon at this
+  /// alias — is refused rather than acted on. The body names only the instance
+  /// and the pair: the route takes no path, upload, shell command or force
+  /// option.
+  Future<DrainReply> startDrain(
+    String instanceId,
+    String targetId,
+    int observedRevision,
+  ) => _drain('/api/daemon/update/start', {
+    'instanceId': instanceId,
+    'targetId': targetId,
+  }, revision: observedRevision);
+
+  /// POST /api/daemon/update/withdraw: withdraws the operation [drainId] of
+  /// [instanceId], reopening admission on the build that is running.
+  Future<DrainReply> withdrawDrain(String instanceId, String drainId) => _drain(
+    '/api/daemon/update/withdraw',
+    {'instanceId': instanceId, 'drainId': drainId},
+  );
+
+  /// One update route: its body, with [revision] as `If-Match` when the route
+  /// is conditional, answered as the drain status the host then reports.
+  Future<DrainReply> _drain(
+    String path,
+    Map<String, dynamic> body, {
+    int? revision,
+  }) async {
+    final response = await _send(
+      Request(
+        method: 'POST',
+        path: path,
+        body: body,
+        headers: {if (revision != null) 'If-Match': '$revision'},
+      ),
+    );
+    final json = response.body.trim().isEmpty
+        ? const <String, dynamic>{}
+        : _object(response);
+    final drain = json['drain'];
+    return DrainReply(
+      drain: drain is Map<String, dynamic> ? DrainStatus.fromJson(drain) : null,
+      error: json['error'] as String?,
+    );
+  }
+
   /// GET /api/hosts: the hosts this daemon keeps a tunnel to, as its tunnel
   /// helper last reported them (one-daemon D10).
   ///
@@ -1294,6 +1343,12 @@ class BridgeClient {
         ? decoded
         : const <String, dynamic>{};
     final receipt = json['receipt'];
+    // A submission the daemon deferred rather than started answers with its
+    // held status and the record it saved (`web/bridge/intake.go`); nothing
+    // else in this answer may be read as queued.
+    final held = json['status'] == 'held';
+    final pendingID = json['pendingId'];
+    final drainID = json['drainId'];
     final answer = SendReply(
       receipt: receipt is Map<String, dynamic>
           ? SendReceipt.fromJson(receipt)
@@ -1303,10 +1358,28 @@ class BridgeClient {
       message:
           json['error'] as String? ??
           'the bridge answered HTTP ${response.status}',
+      queuedID: held && pendingID is String && pendingID.isNotEmpty
+          ? pendingID
+          : null,
+      drainID: drainID is String && drainID.isNotEmpty ? drainID : null,
     );
     if (response.status == 401) {
       // Signed out is terminal: it is not this send's outcome.
       throw bridgeFailure(response.status, response.body);
+    }
+    if (!response.ok && answer.code == null && !answer.queued) {
+      // A failure this build cannot read as an answer about the send: a 502
+      // from a forward that died, a 404 from an alias repointed at another
+      // daemon. It proves nothing about the payload — the daemon may never
+      // have seen it — so it is the unknown outcome, never an acceptance, and
+      // the draft stays the operator's (SendStanding.unknown).
+      return SendReply(
+        receipt: answer.receipt,
+        replayed: answer.replayed,
+        code: sendCodeOutcomeUnknown,
+        message: answer.message,
+        drainID: answer.drainID,
+      );
     }
     return answer;
   }
@@ -1685,6 +1758,26 @@ class BridgeClient {
   Future<FactoryQueueStatus> factoryQueue() =>
       _objectOf('/api/factory/queue', FactoryQueueStatus.fromJson);
 
+  /// GET /api/factory/items/{id}/progress: which plan tasks the item's
+  /// implementer has committed, read from its retained checkout. The bridge
+  /// answers `known: false` when it cannot read them, and a Studio then says
+  /// the progress is unknown.
+  Future<FactoryWorkerProgress> factoryWorkerProgress(String id) => _objectOf(
+    '/api/factory/items/${Uri.encodeComponent(id)}/progress',
+    FactoryWorkerProgress.fromJson,
+  );
+
+  /// GET /api/factory/workers/{agentId}/transcript: a factory worker's
+  /// transcript read without a runtime. A parked worker answers its stored
+  /// transcript, marked `parked`; a worker with a running agent answers `live`
+  /// and is read through its session; one with no readable history answers
+  /// `unavailable` and says why. The read starts and resumes nothing.
+  Future<FactoryWorkerTranscript> factoryWorkerTranscript(String agentId) =>
+      _objectOf(
+        '/api/factory/workers/${Uri.encodeComponent(agentId)}/transcript',
+        FactoryWorkerTranscript.fromJson,
+      );
+
   // A project's backlog (queue spec §7.1): ranked work that is not a plan yet.
   // Every by-id route names a request and the version the caller saw, so a lost
   // answer is replayed and a stale edit is refused rather than overwriting one
@@ -2008,6 +2101,27 @@ class BridgeClient {
     body: request,
   );
 
+  /// POST /api/factory/working-drafts/{id}/convert: turn one exact reviewed
+  /// version of a draft into one ordinary factory draft.
+  ///
+  /// A request that names no `factoryRequest` accepts the bridge's own reading
+  /// of the stored content, which is what this client sends: the review on
+  /// screen is the draft the bridge just saved. The settings version is the one
+  /// the review displayed, so a project whose defaults moved is refused rather
+  /// than converted against values nobody looked at.
+  Future<WorkingDraftConversion> convertWorkingDraft(
+    String id,
+    WorkingDraftConvertRequest request,
+  ) async {
+    final answer = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/working-drafts/${Uri.encodeComponent(id)}/convert',
+      (json) => json,
+      method: 'POST',
+      body: request,
+    );
+    return WorkingDraftConversion.fromJson(answer);
+  }
+
   /// The `{"draft": {...}}` envelope every working-draft write answers with.
   Future<WorkingDraft> _draftOf(
     String path, {
@@ -2235,6 +2349,35 @@ class BridgeClient {
 /// `CapabilitySendReceipts`).
 const sendReceiptCapability = 'sendReceipts';
 
+/// The capability a daemon advertises when it records a durable restart
+/// request and reports it in its status (contract
+/// `CapabilityDurableRestartDrain`).
+const durableRestartDrainCapability = 'durableRestartDrain';
+
+/// The capability a host opts into when a Studio may start and withdraw its
+/// drains (contract `CapabilityStudioDrainControl`). A host without it reports
+/// its status read-only, and the operator runs the CLI there instead.
+const studioDrainControlCapability = 'studioDrainControl';
+
+/// What one update route answered: the host's drain status after the request,
+/// and the refusal's words when it made none.
+///
+/// The answer is the status, never a promise: a client shows where the
+/// operation stands from [drain], and reads again after an answer it cannot
+/// confirm (a lost response, a refusal, a conflict).
+class DrainReply {
+  const DrainReply({this.drain, this.error});
+
+  /// The host's status after the request, or null when it answered none.
+  final DrainStatus? drain;
+
+  /// Why the host did not do it, in its own words, or empty.
+  final String? error;
+
+  /// Whether the host refused the request.
+  bool get refused => (error ?? '').isNotEmpty;
+}
+
 /// The codes a send that carried a request ID is refused with. They name what
 /// happened to the payload, so a caller can tell a definite non-send from an
 /// outcome nobody can prove without parsing prose.
@@ -2243,6 +2386,15 @@ const sendCodeTurnInFlight = 'turn_in_flight';
 const sendCodeRefused = 'send_refused';
 const sendCodeOutcomeUnknown = 'send_outcome_unknown';
 const sendCodeNoReceipt = 'no_send_receipt';
+
+/// The code a daemon that is updating answers an independent send with: the
+/// work was deferred before its first side effect, so nothing was started and
+/// nothing was recorded (`web/bridge/intake.go`'s intakeCodeDraining, which is
+/// `internal/acpwire`'s CodeDraining on the owner's own wire).
+///
+/// It is a refusal, not a queue: the text is still the caller's, and the same
+/// request succeeds once the update finishes.
+const sendCodeDraining = 'daemon_draining';
 
 /// One recorded send's answer: the receipt the bridge holds for it, and the
 /// code that stopped it where something did.
@@ -2258,6 +2410,8 @@ class SendReply {
     this.replayed = false,
     this.code,
     this.message = '',
+    this.queuedID,
+    this.drainID,
   });
 
   /// What the bridge recorded about this send, when it answered with one.
@@ -2274,6 +2428,17 @@ class SendReply {
   /// The bridge's own words for a refusal, or the status it answered with.
   final String message;
 
+  /// The daemon's durable record of a submission it deferred rather than
+  /// started — a persisted entry in its intake journal, answered with the
+  /// `held` status (`web/bridge/intake.go`) — or null when nothing was kept.
+  ///
+  /// This is the one answer that may be shown to a person as queued: a
+  /// refusal, a lost answer and a timeout all prove nothing was recorded.
+  final String? queuedID;
+
+  /// The drain that deferred this send, when the daemon named one.
+  final String? drainID;
+
   /// Whether the send was admitted: nothing refuses it, and a receipt either
   /// says how far it got or the daemon keeps none.
   bool get accepted => code == null;
@@ -2281,6 +2446,14 @@ class SendReply {
   /// Whether the bridge cannot prove what became of it: the one case a retry
   /// must not resolve by resending the text under the same ID.
   bool get outcomeUnknown => code == sendCodeOutcomeUnknown;
+
+  /// Whether a drain deferred an independent send before its first side
+  /// effect: nothing was started and nothing was recorded, so the text is
+  /// still the caller's.
+  bool get draining => code == sendCodeDraining;
+
+  /// Whether the daemon durably recorded the work under [queuedID].
+  bool get queued => queuedID != null;
 }
 
 /// One project's settings document as the bridge sent it, and the ETag that

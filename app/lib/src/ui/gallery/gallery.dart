@@ -397,13 +397,19 @@ class _GalleryState extends State<Gallery> {
     Segments(done: 1, total: 4, status: Status.failed),
     Segments(done: 4, total: 4, status: Status.ready),
     StageStrip(
-      labels: ['Plan', 'Implement', 'Review', 'Ready'],
+      labels: ['Plan', 'Implement', 'Checks', 'Review', 'Ready'],
       current: 1,
       status: Status.running,
     ),
+    // Waiting on CI: the item is at the Checks step.
     StageStrip(
-      labels: ['Plan', 'Implement', 'Review', 'Ready'],
-      current: 3,
+      labels: ['Plan', 'Implement', 'Checks', 'Review', 'Ready'],
+      current: 2,
+      status: Status.running,
+    ),
+    StageStrip(
+      labels: ['Plan', 'Implement', 'Checks', 'Review', 'Ready'],
+      current: 4,
       status: Status.idle,
       endWord: 'Closed',
     ),
@@ -985,6 +991,11 @@ class _GalleryState extends State<Gallery> {
       lastSeen: '4m',
       action: StateAction('Try again', onTap: () {}),
     ),
+    StateMessage.unreadable(
+      what: 'The saved transcript',
+      reason: 'The worker ran in a container, so its history stays inside it.',
+      action: StateAction('Try again', onTap: () {}),
+    ),
     const StateMessage.unauthorized(host: 'studio-box'),
     const Box.flush(
       child: StateMessage.planned(
@@ -1439,6 +1450,13 @@ class _GalleryState extends State<Gallery> {
           status: Status.running,
           tooltip: 'marshal attach ag-1 --host studio-box',
           onTap: _noop,
+          summary: 'file.edit',
+          route: 'ollama-cloud/deepseek-v4.1-flash:1017',
+          age: '2m',
+          progress: [
+            RackProgressData(label: 'Todos', total: 7, done: 3),
+            RackProgressData(label: 'Plan tasks', total: 5, done: 2),
+          ],
         ),
         const RackSlotData(
           slotCode: 'W2',
@@ -1447,6 +1465,18 @@ class _GalleryState extends State<Gallery> {
           detail: 'WO-13 · Decision',
           status: Status.needsYou,
           tooltip: 'marshal attach ag-2 --host mac-mini',
+          summary: 'Waiting for you',
+          route: 'gpt-x · openai',
+          progress: [RackProgressData(label: 'Plan tasks', total: 4)],
+        ),
+        const RackSlotData(
+          slotCode: 'W3',
+          host: 'studio-box',
+          role: 'Reviewer · parked',
+          detail: 'WO-14 · Parked',
+          status: Status.idle,
+          tooltip: 'Parked: its session is saved',
+          summary: 'Parked · session saved',
         ),
       ],
     ),

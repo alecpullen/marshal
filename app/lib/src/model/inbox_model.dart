@@ -10,7 +10,7 @@ import 'fleet_store.dart';
 import 'nav_model.dart' show projectName;
 import 'thread_ref.dart';
 import 'factory_store.dart';
-import 'work_item_model.dart' show asksOf;
+import 'work_item_model.dart' show asksOf, isConvergenceStop;
 
 /// What an ask is (F2 decision 7). The fleet contract carries an agent's
 /// approval, an agent's question and an intake submission; F5 adds a pull
@@ -1023,7 +1023,7 @@ class InboxModel extends ChangeNotifier {
       }
       for (final item
           in factory?.items(host: host.name) ?? const <FactoryItem>[]) {
-        for (final ask in asksOf(host.name, item)) {
+        for (final ask in _factoryAsks(host.name, item)) {
           if (seen.add(_key(ask))) asks.add(_withOverlay(ask));
         }
       }
@@ -1035,6 +1035,51 @@ class InboxModel extends ChangeNotifier {
     _asks = List.unmodifiable(asks);
     _overlays.removeWhere((key, _) => !seen.contains(key));
     notifyListeners();
+  }
+
+  /// One work item's asks as the list shows them.
+  ///
+  /// A stop on known findings — `exhausted`, `not_converging` or
+  /// `no_progress` — is answered where those findings are, so the list names
+  /// the decision's headline and opens the item rather than offering the
+  /// answer inline: accepting needs the open findings in view, and the list
+  /// has none of them (design C5). Every other ask is the thread's own.
+  static List<Ask> _factoryAsks(String host, FactoryItem item) {
+    final asks = asksOf(host, item);
+    if (!isConvergenceStop(item)) return asks;
+    // The stop's own ask is the recovery `asksOf` builds for it, named after
+    // the item; a need decision and a worker's question are different asks.
+    final stop = '${item.id}:recovery';
+    return [
+      for (final ask in asks)
+        if (ask.id == stop) _atTheStop(ask) else ask,
+    ];
+  }
+
+  /// The one ask a stop leaves in the list: the headline the item's thread
+  /// carries for it, and the open that leads to the card.
+  ///
+  /// It keeps the ask's kind, source and thread, so the card is drawn, sorted,
+  /// filtered and traced back to its item as any other ask's is.
+  static Ask _atTheStop(Ask ask) {
+    final headline = ask.thread?.headline.trim() ?? '';
+    return Ask(
+      host: ask.host,
+      id: ask.id,
+      kind: ask.kind,
+      thread: ask.thread,
+      title: headline.isEmpty ? ask.title : headline,
+      body: ask.body,
+      actions: const [
+        AskAction(_openItem, primary: true, kind: AskActionKind.open),
+      ],
+      since: ask.since,
+      source: ask.source,
+      project: ask.project,
+      scope: ask.scope,
+      step: ask.step,
+      state: ask.state,
+    );
   }
 
   bool _disposed = false;
@@ -1124,6 +1169,7 @@ class InboxModel extends ChangeNotifier {
   ].join(' · ');
 
   static const _open = 'Open';
+  static const _openItem = 'Open the work item';
   static const _retry = 'Try again';
   static const _dismissPull = 'Dismiss';
 

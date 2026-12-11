@@ -27,6 +27,7 @@ import 'src/model/general_model.dart';
 import 'src/model/handoff_choices.dart';
 import 'src/model/handoff_model.dart';
 import 'src/model/composer_model.dart';
+import 'src/model/drafts_model.dart';
 import 'src/model/hosts_model.dart';
 import 'src/model/inbox_model.dart';
 import 'src/model/inspector_state.dart';
@@ -38,7 +39,9 @@ import 'src/model/queue_model.dart';
 import 'src/model/notifications_model.dart';
 import 'src/model/new_project_model.dart';
 import 'src/model/new_work_model.dart';
+import 'src/model/parked_transcript_store.dart';
 import 'src/model/per_host.dart';
+import 'src/model/place.dart';
 import 'src/model/place_host.dart' show placeHost, readOwner;
 import 'src/model/plan_handoff_model.dart';
 import 'src/model/project_model.dart';
@@ -207,6 +210,11 @@ Future<void> main() async {
           automationsFor: sections.automations,
           libraryFor: sections.library,
           settingsFor: sections.settings,
+          // The screen's one way of opening a place, offered to the sections
+          // it builds here: a blocker in Settings › Hosts opens its work on
+          // the host that owns it, through the same guard every place asks
+          // (durable restart, plan 6 task 2).
+          onNavigation: sections.attachNavigation,
           signals: signals,
           // A thread place opens its own session's transcript on the client
           // that reaches its host (F3): the same client the inbox answers with.
@@ -225,10 +233,27 @@ Future<void> main() async {
                   : null,
             );
           },
+          // A factory worker with no running agent has no session to follow:
+          // the bridge refuses that read so it cannot start the worker behind
+          // its item. Its stored transcript is read another way, and starts
+          // nothing.
+          parkedTranscriptFor: (host, agentId) {
+            final client = hosts.hosts
+                .firstWhere((candidate) => candidate.name == host)
+                .client;
+            return ParkedTranscriptStore(
+              () => client.factoryWorkerTranscript(agentId),
+            );
+          },
           composerFor: (thread, view) => ComposerModel.forSession(
             hosts.hosts.firstWhere((host) => host.name == thread.host).client,
             thread.id,
             view: view,
+            // The composer posts to this thread's own host, and a receipt a
+            // daemon that is updating answers names that host (durable
+            // restart, plan 6 task 3). Without it the receipt drew "Queued"
+            // with no machine named and nothing to open.
+            host: thread.host,
           ),
           // The new-work dialog starts on the thread's own host and may start
           // on any other that answers with a project (spec D10, P8 plan 2
@@ -358,7 +383,16 @@ Future<void> main() async {
           // bytes and verified hashes are what the item is built from. The
           // new-work dialog passes no capture and keeps the create route.
           handoffFor:
-              (host, project, title, plan, spec, {agentID, snapshot}) async {
+              (
+                host,
+                project,
+                title,
+                plan,
+                spec, {
+                agentID,
+                snapshot,
+                draft,
+              }) async {
                 final client = hosts.hosts
                     .firstWhere((owner) => owner.name == host)
                     .client;
@@ -401,6 +435,18 @@ Future<void> main() async {
                 } catch (error) {
                   choices = HandoffChoices(failure: describeFailure(error));
                 }
+                // A review that is not bound to a capture is kept as a working
+                // draft: it autosaves into the project's drafts, and approving
+                // converts that draft rather than posting a second handoff
+                // beside it. A capture-bound review keeps its own route and
+                // saves nothing, because its plan and spec are the capture's.
+                final DraftsModel? drafts = snapshot == null
+                    ? draftsOn(client, project)
+                    : null;
+                // Reopening a draft from the composer's menu adopts exactly
+                // the version the bridge holds, so the sheet's edits go back to
+                // that draft rather than to a new one.
+                if (drafts != null && draft != null) drafts.adopt(draft);
                 return HandoffModel(
                   defaults: defaults,
                   projectRoot: project,
@@ -408,16 +454,24 @@ Future<void> main() async {
                   plan: plan,
                   spec: spec,
                   choices: choices,
+                  drafts: drafts,
+                  restoring: draft?.content,
                   settingsVersion: version,
                   readSettingsVersion: (root) =>
                       client.factorySettingsVersion(root),
-                  create: (draft) => factory.create(host, draft),
+                  create: (request) => factory.create(host, request),
                   reviewedSnapshot: snapshot,
                   agentID: agentID,
                   handoffSnapshot: (agent, snapshotID, request) =>
                       factory.handoff(host, agent, snapshotID, request),
                 );
               },
+          // One project's working drafts, for the composer's Drafts menu: the
+          // same store a review opened from that composer autosaves into.
+          draftsFor: (host, project) => draftsOn(
+            hosts.hosts.firstWhere((owner) => owner.name == host).client,
+            project,
+          ),
           // A planning thread's plan handoff (external agents plan 5, task 7):
           // the plan begins as the thread's newest answer, the files offered
           // are its own worktree's change, and the freeze is the capture route
@@ -607,6 +661,10 @@ HostsModel studioHostsModel({
   // this device's preview reach. A host the document does not name keeps the
   // row it already had.
   hosts: client.hosts,
+  // Each host's own client, so a host's daemon update is read and acted on
+  // where it is: the selected host's operation, never another's
+  // (durable-restart-drain § Marshal Studio).
+  drainClient: (host) => _clientNamed(registry, host),
 );
 
 /// The hosts commands as the daemon this app runs beside reports them, or null
@@ -719,6 +777,23 @@ ProjectStatus _newWorkProject(FleetStore store, String host, String root) {
   );
 }
 
+/// One project's working drafts on [client] (F6 decision 10): the store a
+/// review started from the composer autosaves into, and the list its Drafts
+/// menu reopens.
+///
+/// Every route is the bridge's own, so the draft a review keeps and the draft
+/// it converts are the same document: the autosave writes the editor's
+/// choices, and approving converts exactly the version the sheet displayed.
+DraftsModel draftsOn(BridgeClient client, String project) => DraftsModel(
+  projectRoot: project,
+  create: client.createWorkingDraft,
+  save: client.saveWorkingDraft,
+  read: client.workingDraft,
+  list: client.workingDrafts,
+  remove: client.deleteWorkingDraft,
+  convert: client.convertWorkingDraft,
+);
+
 /// The three sectioned places F7 built, each built for the host that answers.
 ///
 /// Each place reads one bridge, so it reads the host the Studio's switcher
@@ -779,6 +854,18 @@ class _Sections {
   /// Every host's signals, re-read whenever an Automations section writes:
   /// the Overview's card and the inbox's asks are that read's (spec D4).
   final SignalsStore signals;
+
+  /// Where this window opens a place, offered by the shell when it mounts.
+  ///
+  /// Settings' sections are built here rather than by the screen, so the one
+  /// way out of the screen reaches a section that opens work — Settings ›
+  /// Hosts' blocker rows — through this (durable restart, plan 6 task 2). It
+  /// stays null until the shell offers one, and a section built before then
+  /// draws its blocker as a fact rather than as a link that goes nowhere.
+  void Function(Place place)? _open;
+
+  /// Offers the window's one way of opening a place.
+  void attachNavigation(void Function(Place place) go) => _open = go;
 
   late final PerHost<_Automations> _automations;
   late final PerHost<_Library> _library;
@@ -945,8 +1032,15 @@ class _Sections {
       index: section,
       state: state,
       sections: {
-        SettingsSectionKind.hosts: (state) =>
-            HostsSection(model: models.hosts, state: state, now: store.now),
+        SettingsSectionKind.hosts: (state) => HostsSection(
+          model: models.hosts,
+          state: state,
+          now: store.now,
+          // A blocker row names work on the host that owns it, and opening it
+          // is the same leave any place asks the one guard for (durable
+          // restart, plan 6 task 2). Null until the shell offers a way out.
+          onOpenWork: _open,
+        ),
         SettingsSectionKind.environments: (state) => EnvironmentsSection(
           model: models.environments,
           state: state,

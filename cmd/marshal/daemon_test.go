@@ -19,6 +19,8 @@ import (
 	"marshal/internal/daemon"
 	"marshal/internal/fleetprofile"
 	"marshal/internal/tunnels"
+	"marshal/web/bridge"
+	"marshal/web/bridge/contract"
 )
 
 // updateGolden rewrites the checked-in fixtures a currency test compares
@@ -51,6 +53,15 @@ type fakeDaemonClient struct {
 	// pointers because the fake is copied into the seam.
 	restartSteps []daemon.RestartProgress
 	restartNow   *bool
+
+	// startDrain and withdrawDrain are the scripted answers to the durable
+	// restart's mutations, and drainStarts and drainWithdrawals record what
+	// reached them. Like pinCalls these are pointers because the fake is copied
+	// into the seam: an untouched slice is proof the command never asked.
+	startDrain       func(instanceID, targetID string, observed uint64) (daemon.DrainStatus, error)
+	withdrawDrain    func(instanceID, drainID string) (daemon.DrainStatus, error)
+	drainStarts      *[]drainStartCall
+	drainWithdrawals *[]drainWithdrawCall
 }
 
 // pinCall is one Pin the fake saw.
@@ -2923,4 +2934,446 @@ func TestDaemonStatusNamesAHostsPreviewPort(t *testing.T) {
 			t.Errorf("host line %d = %q, want %q", i+1, hostLines[i], line)
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------
+// restart --drain, --cancel-drain
+// ---------------------------------------------------------------------------
+
+// drainStartCall is one durable start the fake daemon saw.
+type drainStartCall struct {
+	instanceID string
+	targetID   string
+	observed   uint64
+}
+
+// drainWithdrawCall is one withdrawal the fake daemon saw.
+type drainWithdrawCall struct {
+	instanceID string
+	drainID    string
+}
+
+// StartDrain is the fake's scripted compare-and-start. The call is recorded on
+// the caller's slice because the fake is copied into the seam.
+func (c fakeDaemonClient) StartDrain(ctx context.Context, instanceID, targetID string, observed uint64) (daemon.DrainStatus, error) {
+	if c.drainStarts != nil {
+		*c.drainStarts = append(*c.drainStarts, drainStartCall{instanceID: instanceID, targetID: targetID, observed: observed})
+	}
+	if c.startDrain != nil {
+		return c.startDrain(instanceID, targetID, observed)
+	}
+	return daemon.DrainStatus{}, errors.New("the fake daemon was not scripted to start a drain")
+}
+
+// WithdrawDrain is the fake's scripted withdrawal.
+func (c fakeDaemonClient) WithdrawDrain(ctx context.Context, instanceID, drainID string) (daemon.DrainStatus, error) {
+	if c.drainWithdrawals != nil {
+		*c.drainWithdrawals = append(*c.drainWithdrawals, drainWithdrawCall{instanceID: instanceID, drainID: drainID})
+	}
+	if c.withdrawDrain != nil {
+		return c.withdrawDrain(instanceID, drainID)
+	}
+	return daemon.DrainStatus{}, errors.New("the fake daemon was not scripted to withdraw a drain")
+}
+
+// drainDaemonInfo is a daemon that serves durable restarts, with that
+// daemon's answer about its drain.
+func drainDaemonInfo(drain *daemon.DrainStatus) daemon.Info {
+	return daemon.Info{
+		Version:      "1.4.0",
+		Profile:      "local",
+		PID:          4242,
+		Socket:       "/run/user/501/marshal/daemon.sock",
+		InstanceID:   "inst-1",
+		Capabilities: []string{bridge.CapabilityDurableRestartDrain},
+		Drain:        drain,
+	}
+}
+
+// stagedDrain is a daemon's answer about a staged pair: the revision a caller
+// observed, the pair that is running and the pair a deployment published.
+func stagedDrain(revision uint64) *daemon.DrainStatus {
+	return &daemon.DrainStatus{
+		InstanceID: "inst-1",
+		Revision:   revision,
+		Running:    &daemon.DrainPair{ID: "pair-run", Version: "0.9.1"},
+		Staged:     &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"},
+		ObservedAt: 1700000000000,
+	}
+}
+
+// refusedDrain is what the daemon answers when it declined a mutation: its
+// sentence and the operation it authoritatively holds.
+func refusedDrain(reason string, phase contract.DrainPhase, op string) error {
+	return &daemon.DrainRefusal{
+		Status: 409,
+		Reason: reason,
+		Drain: daemon.DrainStatus{
+			InstanceID:  "inst-1",
+			OperationID: op,
+			Revision:    6,
+			Phase:       phase,
+			Target:      &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"},
+		},
+	}
+}
+
+// TestDrainCLI holds the durable restart's command line to the contract the
+// plan settles: the flags it accepts, what it does when the daemon cannot
+// serve it, and the receipt it prints.
+func TestDrainCLI(t *testing.T) {
+	t.Run("the flags are checked before the daemon is asked", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			args []string
+		}{
+			{name: "a drain never forces a restart", args: []string{"restart", "--drain", "--now"}},
+			{name: "a withdrawal never forces a restart", args: []string{"restart", "--cancel-drain", "op-1", "--now"}},
+			{name: "a drain and a withdrawal are different requests", args: []string{"restart", "--drain", "--cancel-drain", "op-1"}},
+			{name: "an expected target belongs to a drain", args: []string{"restart", "--target", "pair-next"}},
+			{name: "an expected target belongs to a withdrawal's own operation", args: []string{"restart", "--cancel-drain", "op-1", "--target", "pair-next"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				daemonTestEnv(t)
+				fakeDaemonSocket(t, fakeDaemonClient{onInfo: func(context.Context) {
+					t.Errorf("%v asked the daemon", tc.args)
+				}})
+				err := runDaemon(context.Background(), tc.args, strings.NewReader(""), io.Discard, io.Discard)
+				if err == nil {
+					t.Fatalf("%v succeeded, want an error", tc.args)
+				}
+				if !strings.Contains(err.Error(), "marshal daemon restart:") {
+					t.Errorf("error = %q, want it to name the command", err)
+				}
+			})
+		}
+	})
+
+	t.Run("a daemon that is not answering is not started", func(t *testing.T) {
+		daemonTestEnv(t)
+		var calls []string
+		fakeDaemonManager(t, func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			calls = append(calls, strings.Join(append([]string{name}, args...), " "))
+			return nil, nil
+		})
+		fakeDaemonSocket(t, fakeDaemonClient{err: errors.New("dial unix: connect: no such file or directory")})
+
+		err := runDaemon(context.Background(), []string{"restart", "--drain"}, strings.NewReader(""), io.Discard, io.Discard)
+		if err == nil {
+			t.Fatal("restart --drain with no daemon succeeded, want an error")
+		}
+		if !strings.Contains(err.Error(), "not answering") {
+			t.Errorf("error = %q, want it to report the daemon is not answering", err)
+		}
+		if len(calls) != 0 {
+			t.Errorf("restart --drain reached the service manager: %v", calls)
+		}
+	})
+
+	t.Run("a daemon older than the capability is not restarted", func(t *testing.T) {
+		daemonTestEnv(t)
+		var calls []string
+		fakeDaemonManager(t, func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			calls = append(calls, strings.Join(append([]string{name}, args...), " "))
+			return nil, nil
+		})
+		var starts []drainStartCall
+		fakeDaemonSocket(t, fakeDaemonClient{
+			info: daemon.Info{Version: "0.9.1", Profile: "local", PID: 4242, InstanceID: "inst-1"},
+			// The legacy spy: it records any mutation, so an untouched slice is
+			// proof the command never asked one.
+			drainStarts: &starts,
+		})
+
+		err := runDaemon(context.Background(), []string{"restart", "--drain"}, strings.NewReader(""), io.Discard, io.Discard)
+		if err == nil {
+			t.Fatal("restart --drain against an old daemon succeeded, want an error")
+		}
+		if !strings.Contains(err.Error(), bridge.CapabilityDurableRestartDrain) || !strings.Contains(err.Error(), "0.9.1") {
+			t.Errorf("error = %q, want it to name the capability and the version", err)
+		}
+		if len(starts) != 0 {
+			t.Errorf("a legacy daemon was asked to drain: %v", starts)
+		}
+		if len(calls) != 0 {
+			t.Errorf("a legacy daemon was restarted through the service manager: %v", calls)
+		}
+	})
+
+	t.Run("the staged pair is drained at the observed revision", func(t *testing.T) {
+		daemonTestEnv(t)
+		var starts []drainStartCall
+		fakeDaemonSocket(t, fakeDaemonClient{
+			info:        drainDaemonInfo(stagedDrain(4)),
+			drainStarts: &starts,
+			startDrain: func(instanceID, targetID string, observed uint64) (daemon.DrainStatus, error) {
+				if instanceID != "inst-1" || targetID != "pair-next" || observed != 4 {
+					t.Errorf("start asked for instance %q, target %q at revision %d, want inst-1/pair-next/4", instanceID, targetID, observed)
+				}
+				return daemon.DrainStatus{
+					InstanceID:  "inst-1",
+					OperationID: "op-1",
+					Revision:    5,
+					Phase:       contract.DrainPhaseInstalling,
+					Running:     &daemon.DrainPair{ID: "pair-run", Version: "0.9.1"},
+					Target:      &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"},
+					ObservedAt:  1700000000000,
+					Action:      "let the running work finish, or withdraw it",
+				}, nil
+			},
+		})
+
+		var stdout, stderr bytes.Buffer
+		if err := runDaemon(context.Background(), []string{"restart", "--drain", "--target", "pair-next"},
+			strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("restart --drain: %v\nstderr: %s", err, stderr.String())
+		}
+		if len(starts) != 1 {
+			t.Fatalf("the daemon saw %d starts, want 1: %v", len(starts), starts)
+		}
+		out := stdout.String()
+		for _, want := range []string{"op-1", "pair-next", "0.9.2", "let the running work finish"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("receipt %q does not name %q", out, want)
+			}
+		}
+	})
+
+	t.Run("an unexpected staged pair is refused before the daemon is asked", func(t *testing.T) {
+		daemonTestEnv(t)
+		var starts []drainStartCall
+		fakeDaemonSocket(t, fakeDaemonClient{
+			info:        drainDaemonInfo(stagedDrain(4)),
+			drainStarts: &starts,
+		})
+		err := runDaemon(context.Background(), []string{"restart", "--drain", "--target", "pair-other"},
+			strings.NewReader(""), io.Discard, io.Discard)
+		if err == nil {
+			t.Fatal("restart --drain with an unexpected target succeeded, want an error")
+		}
+		if !strings.Contains(err.Error(), "pair-other") || !strings.Contains(err.Error(), "pair-next") {
+			t.Errorf("error = %q, want it to name both pairs", err)
+		}
+		if len(starts) != 0 {
+			t.Errorf("a refused expected target still asked the daemon: %v", starts)
+		}
+	})
+
+	t.Run("a lost acceptance reply is resolved from the status", func(t *testing.T) {
+		daemonTestEnv(t)
+		infos := []daemon.Info{
+			drainDaemonInfo(stagedDrain(4)),
+			// The second read is the resolution: the operation the lost answer
+			// would have carried is recorded, at the revision it committed.
+			drainDaemonInfo(&daemon.DrainStatus{
+				InstanceID:  "inst-1",
+				OperationID: "op-1",
+				Revision:    5,
+				Phase:       contract.DrainPhaseInstalling,
+				Target:      &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"},
+				ObservedAt:  1700000000000,
+			}),
+		}
+		fakeDaemonSocket(t, fakeDaemonClient{
+			infos: &infos,
+			startDrain: func(instanceID, targetID string, observed uint64) (daemon.DrainStatus, error) {
+				return daemon.DrainStatus{}, errors.New("read daemon answer: unexpected EOF")
+			},
+		})
+
+		var stdout, stderr bytes.Buffer
+		if err := runDaemon(context.Background(), []string{"restart", "--drain"},
+			strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("restart --drain with a lost reply: %v\nstderr: %s", err, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "op-1") {
+			t.Errorf("receipt %q does not report the operation the status holds", stdout.String())
+		}
+	})
+
+	t.Run("a competing target is refused", func(t *testing.T) {
+		daemonTestEnv(t)
+		fakeDaemonSocket(t, fakeDaemonClient{
+			info: drainDaemonInfo(stagedDrain(4)),
+			startDrain: func(instanceID, targetID string, observed uint64) (daemon.DrainStatus, error) {
+				return daemon.DrainStatus{}, refusedDrain("a different drain target is in progress", contract.DrainPhaseInstalling, "op-1")
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		err := runDaemon(context.Background(), []string{"restart", "--drain"},
+			strings.NewReader(""), &stdout, &stderr)
+		if err == nil {
+			t.Fatal("restart --drain with a competing target succeeded, want an error")
+		}
+		if !strings.Contains(err.Error(), "different drain target") {
+			t.Errorf("error = %q, want the daemon's sentence", err)
+		}
+		if !strings.Contains(stdout.String(), "op-1") {
+			t.Errorf("receipt %q does not name the operation the daemon holds", stdout.String())
+		}
+	})
+
+	t.Run("a withdrawal during activation is reported", func(t *testing.T) {
+		daemonTestEnv(t)
+		live := stagedDrain(5)
+		live.OperationID, live.Phase = "op-1", contract.DrainPhaseActivating
+		live.Target = &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"}
+		fakeDaemonSocket(t, fakeDaemonClient{
+			info: drainDaemonInfo(live),
+			withdrawDrain: func(instanceID, drainID string) (daemon.DrainStatus, error) {
+				return daemon.DrainStatus{}, refusedDrain("the drain is activating", contract.DrainPhaseActivating, "op-1")
+			},
+		})
+		err := runDaemon(context.Background(), []string{"restart", "--cancel-drain", "op-1"},
+			strings.NewReader(""), io.Discard, io.Discard)
+		if err == nil {
+			t.Fatal("withdrawing an activating drain succeeded, want an error")
+		}
+		if !strings.Contains(err.Error(), "activating") {
+			t.Errorf("error = %q, want it to report activation", err)
+		}
+	})
+
+	t.Run("a withdrawal targets the operation it names", func(t *testing.T) {
+		daemonTestEnv(t)
+		live := stagedDrain(5)
+		live.OperationID, live.Phase = "op-1", contract.DrainPhaseDraining
+		live.Target = &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"}
+		var withdrawals []drainWithdrawCall
+		fakeDaemonSocket(t, fakeDaemonClient{
+			info:             drainDaemonInfo(live),
+			drainWithdrawals: &withdrawals,
+			withdrawDrain: func(instanceID, drainID string) (daemon.DrainStatus, error) {
+				return daemon.DrainStatus{
+					InstanceID:  "inst-1",
+					OperationID: drainID,
+					Revision:    6,
+					Phase:       contract.DrainPhaseWithdrawn,
+					Target:      &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"},
+					ObservedAt:  1700000000000,
+				}, nil
+			},
+		})
+
+		var stdout, stderr bytes.Buffer
+		if err := runDaemon(context.Background(), []string{"restart", "--cancel-drain", "op-1"},
+			strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("restart --cancel-drain: %v\nstderr: %s", err, stderr.String())
+		}
+		if len(withdrawals) != 1 || withdrawals[0].drainID != "op-1" || withdrawals[0].instanceID != "inst-1" {
+			t.Fatalf("withdrawals = %+v, want one for inst-1/op-1", withdrawals)
+		}
+		if !strings.Contains(stdout.String(), "withdrawn") {
+			t.Errorf("receipt %q does not report the outcome", stdout.String())
+		}
+
+		// A name the daemon does not hold is refused rather than treated as
+		// "withdraw whatever is there".
+		other := drainDaemonInfo(stagedDrain(5))
+		other.Drain.OperationID, other.Drain.Phase = "op-9", contract.DrainPhaseDraining
+		fakeDaemonSocket(t, fakeDaemonClient{info: other, drainWithdrawals: &withdrawals})
+		err := runDaemon(context.Background(), []string{"restart", "--cancel-drain", "op-1"},
+			strings.NewReader(""), io.Discard, io.Discard)
+		if err == nil {
+			t.Fatal("withdrawing an operation the daemon does not hold succeeded, want an error")
+		}
+		if len(withdrawals) != 1 {
+			t.Errorf("withdrawals = %+v, want the refusal to ask the daemon nothing", withdrawals)
+		}
+	})
+
+	t.Run("an explicit retry after a refusal is a new operation", func(t *testing.T) {
+		daemonTestEnv(t)
+		// The operator's first request was refused; by the second they have read
+		// the withdrawn outcome and ask again from that revision.
+		infos := []daemon.Info{drainDaemonInfo(stagedDrain(4)), drainDaemonInfo(stagedDrain(6))}
+		var starts []drainStartCall
+		fakeDaemonSocket(t, fakeDaemonClient{
+			infos:       &infos,
+			drainStarts: &starts,
+			startDrain: func(instanceID, targetID string, observed uint64) (daemon.DrainStatus, error) {
+				if observed == 4 {
+					return daemon.DrainStatus{}, refusedDrain("the drain is stale", contract.DrainPhaseWithdrawn, "op-old")
+				}
+				return daemon.DrainStatus{
+					InstanceID:  "inst-1",
+					OperationID: "op-new",
+					Revision:    7,
+					Phase:       contract.DrainPhaseInstalling,
+					Target:      &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"},
+					ObservedAt:  1700000000000,
+				}, nil
+			},
+		})
+
+		var stdout, stderr bytes.Buffer
+		if err := runDaemon(context.Background(), []string{"restart", "--drain"},
+			strings.NewReader(""), &stdout, &stderr); err == nil {
+			t.Fatal("the first request was refused, want an error")
+		}
+		stdout.Reset()
+		if err := runDaemon(context.Background(), []string{"restart", "--drain"},
+			strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("the explicit retry: %v\nstderr: %s", err, stderr.String())
+		}
+		if len(starts) != 2 || starts[1].observed != 6 {
+			t.Fatalf("starts = %+v, want the retry at revision 6", starts)
+		}
+		if !strings.Contains(stdout.String(), "op-new") {
+			t.Errorf("receipt %q does not name the new operation", stdout.String())
+		}
+	})
+
+	t.Run("status renders the drain and its JSON carries it", func(t *testing.T) {
+		daemonTestEnv(t)
+		fakeDaemonManager(t, func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			return []byte("state = running\npid = 4242\n"), nil
+		})
+		live := stagedDrain(7)
+		live.OperationID, live.Phase = "op-1", contract.DrainPhaseDraining
+		live.Target = &daemon.DrainPair{ID: "pair-next", Version: "0.9.2"}
+		live.Reason = "two projects still hold admitted work"
+		live.Action = "Finish or stop the work in marshal."
+		live.Blockers = []daemon.DrainBlocker{{
+			Owner: "owner-1", Name: "marshal", Running: 2, Waiting: 1,
+			Detail: "two turns are running",
+		}}
+		fakeDaemonSocket(t, fakeDaemonClient{info: drainDaemonInfo(live)})
+
+		var stdout, stderr bytes.Buffer
+		if err := runDaemon(context.Background(), []string{"status"},
+			strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("status: %v\nstderr: %s", err, stderr.String())
+		}
+		out := stdout.String()
+		for _, want := range []string{
+			"drain: draining op-1 (target pair-next 0.9.2)",
+			"running pair-run 0.9.1, staged pair-next 0.9.2",
+			"blocker marshal: 2 running, 1 waiting (two turns are running)",
+			"next: Finish or stop the work in marshal.",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("status %q does not report %q", out, want)
+			}
+		}
+
+		stdout.Reset()
+		if err := runDaemon(context.Background(), []string{"status", "--json"},
+			strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("status --json: %v\nstderr: %s", err, stderr.String())
+		}
+		var status daemon.Status
+		if err := json.Unmarshal(stdout.Bytes(), &status); err != nil {
+			t.Fatalf("decode the status document: %v\n%s", err, stdout.String())
+		}
+		if status.Drain == nil {
+			t.Fatalf("the document carries no drain:\n%s", stdout.String())
+		}
+		if status.Drain.OperationID != "op-1" || status.Drain.Phase != contract.DrainPhaseDraining {
+			t.Errorf("drain = %+v, want op-1 draining", *status.Drain)
+		}
+		if len(status.Drain.Blockers) != 1 || status.Drain.Blockers[0].Running != 2 {
+			t.Errorf("drain blockers = %+v, want the named blocker and its count", status.Drain.Blockers)
+		}
+	})
 }

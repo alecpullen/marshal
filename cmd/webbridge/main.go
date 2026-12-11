@@ -5,6 +5,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,8 +25,10 @@ import (
 
 	appconfig "marshal/internal/app/config"
 	"marshal/internal/buildinfo"
+	"marshal/internal/daemon"
 	"marshal/internal/procenv"
 	"marshal/web/bridge"
+	"marshal/web/bridge/drainstate"
 )
 
 // version is stamped at release time via -ldflags -X (see .goreleaser.yaml).
@@ -67,12 +71,16 @@ type config struct {
 	previewURL string
 	// projectsDir is where a project the Studio makes is put by name.
 	projectsDir string
-	marshalBin  string
-	cwdRoot     string
-	projects    []string
-	workspace   string
-	stateDir    string
-	agentEnv    stringList
+	// studioDrainControl is [daemon] studio_drain_control: whether a browser
+	// may ask this daemon for, and withdraw, a durable restart. Off unless the
+	// destination's own config says so.
+	studioDrainControl bool
+	marshalBin         string
+	cwdRoot            string
+	projects           []string
+	workspace          string
+	stateDir           string
+	agentEnv           stringList
 	// maxConcurrent bounds concurrent agents (0 = default 4).
 	maxConcurrent int
 	// maxDiskMB bounds the state directory size in MB (0 = unlimited).
@@ -130,6 +138,14 @@ func parseConfig(args []string, stderr io.Writer) (config, error) {
 	previewAddr := fs.String("preview-addr", envOr("WEBBRIDGE_PREVIEW_ADDR", ""), "loopback address for previews (default: a free port on 127.0.0.1; \"off\" disables)")
 	previewURL := fs.String("preview-url", envOr("WEBBRIDGE_PREVIEW_URL", ""), "the public origin preview links name, for a proxy that publishes previews")
 	projectsDir := fs.String("projects-dir", envOr("WEBBRIDGE_PROJECTS_DIR", ""), "the folder a project the Studio makes is put in by name (default: ~/projects)")
+	// The Studio's durable-restart actions are the destination's own opt-in
+	// ([daemon] studio_drain_control), so the installed unit carries it and a
+	// request forwarded from another host is decided here, by this config.
+	studioDrainControlDefault, err := strconv.ParseBool(envOr("WEBBRIDGE_STUDIO_DRAIN_CONTROL", "false"))
+	if err != nil {
+		return config{}, fmt.Errorf("WEBBRIDGE_STUDIO_DRAIN_CONTROL: %w", err)
+	}
+	studioDrainControl := fs.Bool("studio-drain-control", studioDrainControlDefault, "let the Studio ask this daemon for, and withdraw, a durable restart ([daemon] studio_drain_control; default: off)")
 	marshalBin := fs.String("marshal-bin", envOr("WEBBRIDGE_MARSHAL_BIN", "marshal"), "marshal binary to supervise")
 	cwdRoot := fs.String("cwd-root", envOr("WEBBRIDGE_CWD_ROOT", ""), "default cwd for session list/load (defaults to the working directory)")
 	var projects stringList
@@ -204,7 +220,7 @@ func parseConfig(args []string, stderr io.Writer) (config, error) {
 	if fs.NArg() > 0 {
 		return config{}, fmt.Errorf("unknown argument %q", fs.Arg(0))
 	}
-	cfg := config{socket: *socket, webListen: *webListen, webGroup: *webGroup, previewAddr: *previewAddr, previewURL: *previewURL, projectsDir: *projectsDir, marshalBin: *marshalBin, cwdRoot: *cwdRoot, projects: projects, workspace: *workspace, stateDir: *stateDir, agentEnv: agentEnv, maxConcurrent: *maxConcurrent, maxDiskMB: *maxDiskMB, maxCloneMB: *maxCloneMB,
+	cfg := config{socket: *socket, webListen: *webListen, webGroup: *webGroup, previewAddr: *previewAddr, previewURL: *previewURL, projectsDir: *projectsDir, studioDrainControl: *studioDrainControl, marshalBin: *marshalBin, cwdRoot: *cwdRoot, projects: projects, workspace: *workspace, stateDir: *stateDir, agentEnv: agentEnv, maxConcurrent: *maxConcurrent, maxDiskMB: *maxDiskMB, maxCloneMB: *maxCloneMB,
 		secrets: *secrets, secretsKeyFile: *secretsKeyFile, baoAddr: *baoAddr, baoMount: *baoMount,
 		baoRoleIDFile: *baoRoleIDFile, baoSecretIDFile: *baoSecretIDFile, baoCAFile: *baoCAFile, egress: *egress, publicURL: *publicURL,
 		idleSessionTimeout: *idleSessionTimeout, oauthRefresh: *oauthRefresh, tunnels: *tunnels, studioDir: *studioDir}
@@ -517,9 +533,293 @@ type errReexec struct{ path string }
 
 func (e *errReexec) Error() string { return e.path + ": re-execute requested" }
 
+// errActivate is run's answer when a committed activation hands this process to
+// the instance's stable launch entry point instead of to the build it was
+// started from.
+type errActivate struct{ entry daemon.LaunchEntry }
+
+func (e *errActivate) Error() string { return e.entry.Argv()[0] + ": activation requested" }
+
 // The seams a test replaces.
 var ownExecutable = os.Executable
 var execSelf = syscall.Exec
+
+// activationGateHold, when set, runs after a gated start's socket answers and
+// before it records readiness. It is a test seam: the crash-point fixture holds
+// a start there so it can die at exactly that point. Production leaves it nil.
+var activationGateHold func()
+
+// ---------------------------------------------------------------------------
+// the instance's admission decision, restored before anything dispatches
+// ---------------------------------------------------------------------------
+
+// socketReadyTimeout bounds how long a gated start waits for its own listener to
+// answer before it refuses to report readiness.
+const socketReadyTimeout = 10 * time.Second
+
+// bootIDBytes is the entropy in one process generation's identity: an activation
+// is reported ready by a later generation than the one that recorded it, and a
+// 128-bit value cannot collide with the predecessor's.
+const bootIDBytes = 16
+
+// startupAdmission is the instance's durable admission decision, read before the
+// Factory is opened, a worker is started or a handler that changes work
+// ownership is published.
+//
+// A committed activation (`activating`) holds admission closed until this
+// process has verified that it is the bytes the operation validated, reconciled
+// the retained work and recorded `active`. Nothing here decides an activation:
+// the coordinator owns that barrier, and this is the readiness report that
+// closes it (docs/daemon/durable-restart-drain.md, "Durability and failed
+// activation").
+type startupAdmission struct {
+	store  *drainstate.Store
+	rec    drainstate.Record
+	bootID string
+}
+
+// pending reports whether an activation holds admission closed through this
+// start.
+func (a *startupAdmission) pending() bool {
+	return a != nil && a.rec.Phase == drainstate.PhaseActivating
+}
+
+// loadStartupAdmission reads the instance's drain record, and refuses a record
+// this build cannot interpret: damage is never absence, so a start that cannot
+// read the decision does not serve on a guess.
+//
+// bootID is this process generation's identity, minted once per start and shared
+// with the drain coordinator so the readiness report an activation is closed with
+// and every transition the coordinator commits name the same generation.
+func loadStartupAdmission(cfg config, bootID string) (*startupAdmission, error) {
+	store, rec, err := readDrainRecord(cfg.stateDir)
+	switch {
+	case errors.Is(err, errNoDrainRecord):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("webbridge: the drain record in %s needs recovery before the daemon can serve: %w; "+
+			"inspect it, then select a verified pair with `marshal daemon recover --drain ID --target PAIR_ID`", cfg.stateDir, err)
+	}
+	return &startupAdmission{store: store, rec: rec, bootID: bootID}, nil
+}
+
+// errNoDrainRecord is the absence of a decision: the instance has no identity,
+// or has never recorded a drain.
+var errNoDrainRecord = errors.New("webbridge: no drain record")
+
+// readDrainRecord reads the instance's record from its private state. A state
+// directory with no instance identity cannot name one, so it has no record.
+func readDrainRecord(stateDir string) (*drainstate.Store, drainstate.Record, error) {
+	id, err := readDrainInstanceID(stateDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, drainstate.Record{}, errNoDrainRecord
+	}
+	if err != nil {
+		return nil, drainstate.Record{}, err
+	}
+	store := drainstate.New(stateDir, id)
+	rec, err := store.Load()
+	if errors.Is(err, drainstate.ErrNoRecord) {
+		return store, drainstate.Record{}, errNoDrainRecord
+	}
+	if err != nil {
+		return store, drainstate.Record{}, err
+	}
+	return store, rec, nil
+}
+
+// readDrainInstanceID reads the identity the bridge minted in this state
+// directory. An unreadable or blank one is a fault rather than an absence:
+// minting a second identity over it would orphan every record the first named.
+func readDrainInstanceID(stateDir string) (string, error) {
+	path := filepath.Join(stateDir, "instance-id")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(data))
+	if id == "" {
+		return "", fmt.Errorf("webbridge: %s holds no instance identity", path)
+	}
+	return id, nil
+}
+
+// newBootID mints this process generation's identity.
+func newBootID() (string, error) {
+	var b [bootIDBytes]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("webbridge: generate this process generation's identity: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// verifyActivation refuses an activation this process cannot be the readiness
+// report for.
+//
+// The requested bytes must be the ones running: both halves of the pair are
+// checked against the digests the operation recorded, so a build that replaced
+// either at its installed path is a different target rather than a silent
+// success. The report also has to come from a later process generation than the
+// one that recorded the intent, which is what makes a restart, rather than a
+// retry inside the same process, the thing that reports readiness.
+func (a *startupAdmission) verifyActivation(own, marshalBin string) error {
+	if !a.pending() {
+		return nil
+	}
+	if a.rec.Target.ID == "" {
+		return fmt.Errorf("webbridge: the drain record holds an activation with no target pair; %s", a.remedy())
+	}
+	if a.rec.SourceBootID != "" && a.rec.SourceBootID == a.bootID {
+		return fmt.Errorf("webbridge: this process generation (%s) owns the activation it is reporting ready; %s", a.bootID, a.remedy())
+	}
+	if err := drainstate.VerifyInstalled(own, a.rec.Target.Digest); err != nil {
+		return fmt.Errorf("webbridge: the activation of pair %s cannot be reported ready by %s: %w; %s",
+			a.rec.Target.ID, own, err, a.remedy())
+	}
+	if err := drainstate.VerifyInstalled(marshalBin, a.rec.Target.HostDigest); err != nil {
+		return fmt.Errorf("webbridge: the activation of pair %s cannot be reported ready: it does not have that pair's host marshal: %w; %s",
+			a.rec.Target.ID, err, a.remedy())
+	}
+	return nil
+}
+
+// commitActive records the readiness report: `active` for the pair, written by
+// this process generation, before any queued work is released.
+//
+// It is persisted ahead of reopening dispatch on purpose. A crash between the
+// two leaves a record that says the pair is active, so the next start releases
+// the queued work once, whereas the opposite order would release it and then
+// lose the record of having done so.
+func (a *startupAdmission) commitActive() error {
+	next := a.rec
+	next.Phase = drainstate.PhaseActive
+	next.SourceBootID = a.bootID
+	next.Error = ""
+	next.UpdatedAt = time.Now().UTC()
+	if err := a.store.CompareAndSave(a.rec.Revision, next); err != nil {
+		return fmt.Errorf("webbridge: record the activation of pair %s as active: %w; admission stays closed; %s",
+			a.rec.Target.ID, err, a.remedy())
+	}
+	next.Revision = a.rec.Revision + 1
+	a.rec = next
+	return nil
+}
+
+// remedy is the named remediation for an activation that cannot be reported
+// ready: the operator selects a verified pair, which is the only way back.
+func (a *startupAdmission) remedy() string {
+	drainID := a.rec.RequestID
+	if drainID == "" {
+		drainID = "ID"
+	}
+	return "inspect the service log, then select a verified pair: marshal daemon recover --drain " + drainID + " --target PAIR_ID"
+}
+
+// awaitSocketServing waits until the daemon's own listener answers. It is the
+// readiness evidence itself: an activation is committed once the requested bytes
+// are serving, not once they have decided to.
+func awaitSocketServing(socket string) error {
+	client := &http.Client{
+		Timeout: 2 * time.Second,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", socket)
+			},
+		},
+	}
+	defer client.CloseIdleConnections()
+	deadline := time.Now().Add(socketReadyTimeout)
+	var last error
+	for time.Now().Before(deadline) {
+		resp, err := client.Get("http://daemon/api/daemon")
+		if err == nil {
+			_, cerr := io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if cerr == nil && resp.StatusCode == http.StatusOK {
+				return nil
+			}
+			last = fmt.Errorf("GET /api/daemon answered %d", resp.StatusCode)
+		} else {
+			last = err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return fmt.Errorf("webbridge: %s did not answer within %s, so the activation cannot report readiness: %w",
+		socket, socketReadyTimeout, last)
+}
+
+// activationEntry is the launch a committed activation hands this process to:
+// the instance's stable launcher, started with its private state and the
+// candidate's own arguments.
+//
+// The launcher is the only thing that may choose the generation, because it is
+// outside the pair being replaced. A committed activation with no launcher
+// installed is therefore refused rather than executed here: this build's bytes
+// are not the ones the operation validated.
+func activationEntry(cfg config, args []string, studioDir string) (daemon.LaunchEntry, bool, error) {
+	_, rec, err := readDrainRecord(cfg.stateDir)
+	switch {
+	case errors.Is(err, errNoDrainRecord):
+		return daemon.LaunchEntry{}, false, nil
+	case err != nil:
+		return daemon.LaunchEntry{}, false, fmt.Errorf("webbridge: the drain record in %s needs recovery: %w; "+
+			"inspect it, then select a verified pair with `marshal daemon recover --drain ID --target PAIR_ID`", cfg.stateDir, err)
+	}
+	if rec.Phase != drainstate.PhaseActivating {
+		// A pair that already reported readiness, and one that has not been
+		// committed, are ordinary starts: the daemon re-executes the build it
+		// was started from, exactly as it did before generations existed.
+		return daemon.LaunchEntry{}, false, nil
+	}
+	dir := filepath.Dir(cfg.socket)
+	launcher := daemon.LauncherPath(dir)
+	if info, serr := os.Stat(launcher); serr != nil || info.Mode().Perm()&0o111 == 0 {
+		return daemon.LaunchEntry{}, false, fmt.Errorf("webbridge: the activation of pair %s cannot be handed to its stable launcher: %s is not an installed program; "+
+			"install the managed entry point with `marshal daemon install --adopt-generation`, or select another pair with `marshal daemon recover --drain %s --target PAIR_ID`",
+			rec.Target.ID, launcher, rec.RequestID)
+	}
+	own, err := ownExecutable()
+	if err != nil {
+		return daemon.LaunchEntry{}, false, fmt.Errorf("webbridge: the activation cannot name the program it retires: %w", err)
+	}
+	entry := daemon.LaunchEntry{
+		Dir:      dir,
+		StateDir: cfg.stateDir,
+		Log:      filepath.Join(dir, "webbridge.log"),
+		Args:     append([]string{own}, args...),
+	}
+	return daemon.ActivationEntry(entry, studioDir), true, nil
+}
+
+// verifyRestartDecision refuses a restart the fleet decided on when it is not the
+// activation this instance recorded. Only the coordinator emits the one-shot
+// decision, and the durable record is what the hand-over executes: a decision
+// naming another operation, another pair, or nothing at all is stale, and
+// executing it would launch a generation nobody asked for. Admission stays where
+// the record has it.
+func verifyRestartDecision(stateDir string, sr bridge.SelfRestart) error {
+	if sr.DrainID == "" {
+		// A plain restart, or an explicit force request that walked over a drain:
+		// no operation decided this one, so there is nothing to confirm.
+		return nil
+	}
+	_, rec, err := readDrainRecord(stateDir)
+	if errors.Is(err, errNoDrainRecord) {
+		return fmt.Errorf("webbridge: the restart decision %s for pair %s is not recorded in %s; admission stays closed",
+			sr.DrainID, sr.Target, stateDir)
+	}
+	if err != nil {
+		return fmt.Errorf("webbridge: the restart decision %s for pair %s cannot be confirmed: %w; admission stays closed",
+			sr.DrainID, sr.Target, err)
+	}
+	if rec.Phase != drainstate.PhaseActivating || rec.RequestID != sr.DrainID ||
+		(sr.Target != "" && rec.Target.ID != sr.Target) {
+		return fmt.Errorf("webbridge: the restart decision %s for pair %s is not the activation %s records (phase %q, operation %q, pair %q); admission stays closed",
+			sr.DrainID, sr.Target, stateDir, rec.Phase, rec.RequestID, rec.Target.ID)
+	}
+	return nil
+}
 
 // testAsBinaryEnv makes the test binary run as webbridge (TestMain).
 const testAsBinaryEnv = "WEBBRIDGE_TEST_AS_BINARY"
@@ -535,6 +835,18 @@ func main() {
 	procenv.ScrubMallocDebugEnv()
 	err := run(context.Background(), os.Args[1:], os.Stdout, os.Stderr)
 	if err == nil {
+		return
+	}
+	// A committed activation is handed to the stable launch entry point: it
+	// consumes the one launch attempt and executes the verified pair, so this
+	// build never decides a generation. Exec only returns on failure, and then
+	// there is no daemon left to keep serving.
+	if activate, ok := err.(*errActivate); ok {
+		argv := activate.entry.Argv()
+		if xerr := execSelf(argv[0], argv, os.Environ()); xerr != nil {
+			fmt.Fprintf(os.Stderr, "webbridge: activate through %s: %v\n", argv[0], xerr)
+			os.Exit(1)
+		}
 		return
 	}
 	// A daemon that decided to restart replaces this process image with the
@@ -586,6 +898,36 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	cfg, err := parseConfig(args, stderr)
 	if err != nil {
 		return err
+	}
+
+	// This process generation's identity is minted once, here: the readiness
+	// report that closes an activation records it as the generation that
+	// reported, and every drain transition the coordinator commits names it as
+	// the one that owns the transition. One start, one generation.
+	bootID, err := newBootID()
+	if err != nil {
+		return err
+	}
+	// The instance's durable admission decision is restored before the Factory
+	// is opened, a worker is started or a handler that changes work ownership is
+	// published. A committed activation keeps admission closed until this
+	// process has verified it is the bytes the operation validated, reconciled
+	// the retained work and recorded `active` (docs/daemon/durable-restart-drain.md,
+	// "Durability and failed activation").
+	admission, err := loadStartupAdmission(cfg, bootID)
+	if err != nil {
+		return err
+	}
+	gated := admission.pending()
+	if gated {
+		own, oerr := ownExecutable()
+		if oerr != nil {
+			return fmt.Errorf("webbridge: the pending activation of pair %s cannot be verified: %w; %s",
+				admission.rec.Target.ID, oerr, admission.remedy())
+		}
+		if err := admission.verifyActivation(own, cfg.marshalBin); err != nil {
+			return err
+		}
 	}
 
 	ws := bridge.NewWorkspace(cfg.workspace)
@@ -665,6 +1007,31 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// Web Push delivery for device subscriptions: internal/push behind the
 	// bridge's sender seam, which web/ may not import itself.
 	fleet.SetPushSender(newPushSender())
+
+	// The instance's drain coordinator is installed here, before the Factory
+	// recovers, a worker starts or a listener publishes a handler that changes
+	// work ownership. The admission decision, the owner inventory and the
+	// restart barrier are one decision from this point on: a child that comes
+	// up below registers with it rather than beside it, and a listener that
+	// arrives later cannot admit work this start has not accounted for
+	// (docs/daemon/durable-restart-drain.md, "Closing the last race").
+	//
+	// It restores the intent the record holds — a retained `installing`,
+	// `draining` or `activating` operation is resumed where it was left — and
+	// writes nothing: the owners are this start's to register as they come up,
+	// and the set is sealed once they have (InstallDrainGates, after start-up
+	// discovery). A fleet that cannot name its instance cannot keep a decision
+	// for one, and serves without durable restarts, as it always has; a fleet
+	// with a retained record has a decision to keep, so there it is a refusal.
+	if err := fleet.InstallDrainCoordinator(bootID); err != nil {
+		if admission != nil {
+			fleet.Close()
+			return fmt.Errorf("webbridge: this instance's drain record in %s cannot be resumed: %w; "+
+				"the daemon does not serve on a decision it cannot keep", cfg.stateDir, err)
+		}
+		slog.Default().Error("webbridge: durable restarts are unavailable", "err", err)
+	}
+
 	// Recovery owns factory workers before ordinary reattachment or scheduled
 	// work is admitted. A journal or ownership failure stops startup.
 	factoryStore, factoryController, err := openRecoveredFactory(ctx, fleet, cfg.stateDir, bridge.NewFactoryEffects(fleet))
@@ -860,6 +1227,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		WebListen: webListen,
 		WebError:  webErr,
 	})
+	// The Studio's durable-restart actions answer only where this destination's
+	// own config opted in ([daemon] studio_drain_control). The setting is read
+	// here and nowhere per request: a forwarded request is decided by this
+	// daemon, never by the caller's headers or a project's settings.
+	api.SetStudioDrainControl(cfg.studioDrainControl)
 
 	// Previews get a listener, and so an origin, of their own: a page the
 	// agent serves must not share storage with the UI. They are independent
@@ -905,6 +1277,45 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}()
 	}
 
+	// A committed activation holds admission closed until this process reports
+	// readiness. The management reads above are bound while it is gated, so an
+	// operator can see the instance; nothing that dispatches has started, and
+	// the retained work below is released only once `active` is persisted.
+	if gated {
+		pair := admission.rec.Target.ID
+		failStart := func(err error) error {
+			if socketSrv != nil {
+				_ = socketSrv.Close()
+			}
+			if webSrv != nil {
+				_ = webSrv.Close()
+			}
+			shutdownFactory()
+			fleet.Close()
+			return err
+		}
+		if err := awaitSocketServing(cfg.socket); err != nil {
+			return failStart(err)
+		}
+		if activationGateHold != nil {
+			activationGateHold()
+		}
+		if err := admission.commitActive(); err != nil {
+			return failStart(err)
+		}
+		// The readiness report is this process's own write of `active`, so the
+		// coordinator adopts the record it now holds. Without this it would keep
+		// deciding on the `activating` record it restored and hold admission
+		// closed for a phase the journal has moved past — an activation that
+		// reported readiness and then admitted nothing at all.
+		if err := fleet.InstallDrainCoordinator(bootID); err != nil {
+			return failStart(fmt.Errorf("webbridge: the drain coordinator cannot adopt the recorded activation of pair %s: %w; "+
+				"admission stays closed; %s", pair, err, admission.remedy()))
+		}
+		slog.Default().Info("webbridge: activation reported ready; admission reopens",
+			"pair", pair, "boot", admission.bootID)
+	}
+
 	// The listeners answer from here, so start-up recovery is started behind
 	// them: a restore that blocks — a cold container, an unresponsive child —
 	// must not keep the Studio dark (F02). StartRecovery reconciles the
@@ -912,7 +1323,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// goroutine, so nothing new is admitted ahead of them; the bounded
 	// attempts are RecoverQueued's work and run beside the daemon.
 	fleet.StartRecovery(ctx)
+	// Owner discovery for a drain this process restored is the two passes
+	// below: the retained records start-up recovery brings back, and the pinned
+	// project children. Each registers itself with the coordinator as it comes
+	// up — that registration is what rebuilds the owner set the restarted
+	// operation is decided over, and it is why the coordinator is installed
+	// before either pass rather than after them.
+	var discovered sync.WaitGroup
+	discovered.Add(2)
 	go func() {
+		defer discovered.Done()
 		for _, err := range fleet.RecoverQueued() {
 			slog.Default().Warn("webbridge: reattach agent", "err", err)
 		}
@@ -926,7 +1346,30 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// Each pinned project's child starts on its own goroutine, one after
 	// another (decision 9). A pin is an existing intent, so it is admitted with
 	// the retained records rather than after them.
-	go fleet.StartPinned(ctx)
+	go func() {
+		defer discovered.Done()
+		fleet.StartPinned(ctx)
+	}()
+
+	// Discovery is complete once both passes have run, and only then is the
+	// owner set sealed: sealing a set that is still being discovered would read
+	// as "nothing is running" and let a restored drain activate over work this
+	// start has not found yet (SealOwners). InstallDrainGates does both — it
+	// asks every live owner to enter the operation that is in flight, and
+	// declares the set complete — and it is a no-op when no operation is
+	// recorded, so an ordinary start pays nothing for it.
+	//
+	// A withdrawal this start inherited is finished here too. The record says
+	// admission stays shut until every owner has thawed, and the process that
+	// committed the withdrawal can stop before the last acknowledgement
+	// arrives; nothing else would ever ask those owners to open their gates, so
+	// a deployment an operator withdrew would go on refusing work until the
+	// daemon was restarted again (FinishRestoredWithdrawal).
+	go func() {
+		discovered.Wait()
+		fleet.InstallDrainGates(ctx)
+		fleet.FinishRestoredWithdrawal(ctx)
+	}()
 
 	// Watch labelled issues on registered repos. Off by default; only
 	// repos with Watch set are polled.
@@ -994,6 +1437,28 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		slog.Default().Info("webbridge: restarting on " + sr.Version + ": " + sr.Reason)
 		stop()
 		shutdown()
+		// The decision names the operation and the pair the coordinator
+		// committed. Only the coordinator can emit it, and the durable record is
+		// what the hand-over below executes, so a decision the record does not
+		// name is refused rather than executed: admission stays where the record
+		// has it.
+		if err := verifyRestartDecision(cfg.stateDir, sr); err != nil {
+			return err
+		}
+		// A committed activation is not executed here: this build's bytes are
+		// not the ones the operation validated, so the process retires through
+		// its normal shutdown and hands the launch to the instance's stable
+		// entry point, which consumes the one attempt and runs the verified
+		// pair. Anything else keeps re-executing the build it was started from.
+		entry, activate, aerr := activationEntry(cfg, args, studioDir)
+		if aerr != nil {
+			return aerr
+		}
+		if activate {
+			slog.Default().Info("webbridge: handing the activation to "+entry.Argv()[0],
+				"drain", sr.DrainID, "pair", sr.Target)
+			return &errActivate{entry: entry}
+		}
 		return &errReexec{path: sr.Path}
 	case <-sigCtx.Done():
 	}

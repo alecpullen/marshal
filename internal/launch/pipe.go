@@ -76,7 +76,14 @@ func dialAgent(ctx context.Context, rt *app.Runtime, host *service.Host, sess *s
 		c.mu.Unlock()
 	}()
 
-	clientHost, err := rpc.Dial(serveCtx, client, rpc.DialOptions{SharedFilesystem: true, AgentVersion: acp.AgentVersion})
+	// SecretPrompt: this process IS the TUI, so its front-end can raise the
+	// masked sudo dialog. An embedded session's capability is actually stamped
+	// in process (internal/app/embedded.go sets it directly, and no viewer
+	// observer runs on this path), so this declaration is inert here today; it
+	// is sent so the connection's answer is truthful and stays correct if this
+	// path ever grows an observer. A client that cannot render the dialog never
+	// sets it.
+	clientHost, err := rpc.Dial(serveCtx, client, rpc.DialOptions{SharedFilesystem: true, AgentVersion: acp.AgentVersion, SecretPrompt: true})
 	if err != nil {
 		_ = c.close(context.Background())
 		return nil, fmt.Errorf("launch: dial the agent: %w", err)
@@ -94,19 +101,30 @@ func dialAgent(ctx context.Context, rt *app.Runtime, host *service.Host, sess *s
 	// shutdown. close records a loss that lands in the window between the
 	// caller's last look and the claim (see markLost), so a connection that
 	// dies just as the user quits is still reported.
-	go func() {
-		select {
-		case <-clientHost.Done():
-			c.mu.Lock()
-			claimed := c.closed
-			c.mu.Unlock()
-			if !claimed {
-				c.markLost()
-			}
-		case <-c.done:
-		}
-	}()
+	go c.watchLoss(clientHost.Done())
 	return c, nil
+}
+
+// watchLoss marks the connection lost when either end of it ends, unless close
+// claimed the shutdown first. Both ends have to be watched: the client's host
+// reports the end once its reader reaches EOF, and the server's goroutine
+// returns as soon as its own read fails, and those are separate goroutines
+// either of which can be first. Recording the loss once, outside the select,
+// is what keeps a connection whose server left first from going unnoticed: in
+// run 48527458229 the server's goroutine returned before the client had seen
+// its EOF, the watcher took the done arm and returned, and the program's
+// context was never cancelled (R11).
+func (c *agentConn) watchLoss(clientDone <-chan struct{}) {
+	select {
+	case <-clientDone:
+	case <-c.done:
+	}
+	c.mu.Lock()
+	claimed := c.closed
+	c.mu.Unlock()
+	if !claimed {
+		c.markLost()
+	}
 }
 
 // lost is closed when the connection ended before close claimed the shutdown.

@@ -18,7 +18,7 @@ func LaunchdPlist(u UnitSpec) []byte {
 	b.WriteString("\t<key>Label</key>\n\t<string>" + xmlEscape(u.instance().Label()) + "</string>\n")
 
 	b.WriteString("\t<key>ProgramArguments</key>\n\t<array>\n")
-	for _, arg := range append([]string{u.Webbridge}, u.Args()...) {
+	for _, arg := range u.Command() {
 		b.WriteString("\t\t<string>" + xmlEscape(arg) + "</string>\n")
 	}
 	b.WriteString("\t</array>\n")
@@ -58,7 +58,7 @@ func SystemdUnit(u UnitSpec) []byte {
 	b.WriteString("Description=" + description + "\n")
 
 	b.WriteString("\n[Service]\n")
-	argv := append([]string{u.Webbridge}, u.Args()...)
+	argv := u.Command()
 	quoted := make([]string, len(argv))
 	for i, arg := range argv {
 		quoted[i] = systemdQuote(arg)

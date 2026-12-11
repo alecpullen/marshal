@@ -117,9 +117,18 @@ class Env:
 class Suite:
     """Registers and runs checks, collecting results and defects."""
 
-    def __init__(self, ctx: Ctx, *, verbose: bool = False):
+    def __init__(
+        self, ctx: Ctx, *, verbose: bool = False, require_fixtures: bool = False
+    ):
         self.ctx = ctx
         self.verbose = verbose
+        # require_fixtures is `--require-fixtures`: state the run declared it
+        # must have is a defect when it is missing, not a skip. A check opts in
+        # with required=True, and only the checks that would otherwise prove
+        # something do: a check that documents what this environment cannot
+        # prove at all stays a skip, because the flag is about the fixture the
+        # run needs, not about pretending every assertion was exercised.
+        self.require_fixtures = require_fixtures
         self.results: list[Result] = []
         self.defects: list[Defect] = []
         self._area = "general"
@@ -127,12 +136,27 @@ class Suite:
     def area(self, name: str) -> None:
         self._area = name
 
-    def check(self, name: str, fn: Callable[[Ctx], None]) -> None:
-        """Run one check, recording pass, skip or defect."""
+    def check(
+        self, name: str, fn: Callable[[Ctx], None], *, required: bool = False
+    ) -> None:
+        """Run one check, recording pass, skip or defect.
+
+        With require_fixtures, a *required* check that skips is a defect: its
+        fixture was declared available, so a skip means the state the run
+        needed was not there and nothing was proved. Without that flag, and for
+        a check that is not required, a skip stays a skip.
+        """
         started = time.monotonic()
         try:
             fn(self.ctx)
         except Skip as exc:
+            if required and self.require_fixtures:
+                ms = (time.monotonic() - started) * 1000
+                detail = f"required fixture missing: {exc}"
+                self.results.append(Result(self._area, name, False, detail, ms=ms))
+                self.defects.append(Defect(self._area, name, detail))
+                self._emit(f"  FAIL {name}: {detail}")
+                return
             self.results.append(Result(self._area, name, True, str(exc), skipped=True))
             self._emit(f"  SKIP {name}: {exc}")
             return

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 func factoryRoundCIState(i FactoryItem, r FactoryRound) string {
@@ -699,7 +701,7 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 			} else {
 				if len(i.Rounds) > 0 {
 					r := i.Rounds[len(i.Rounds)-1]
-					if r.Review != nil && r.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && r.Review.Outcome == "complete" && len(r.Review.Findings) == 0 && factoryRoundCIState(i, r) == "passed" {
+					if r.Review != nil && r.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && r.Review.Outcome == "complete" && factoryRoundReviewClears(i, r) && factoryRoundCIState(i, r) == "passed" {
 						kind = "set_ready"
 					} else {
 						if r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i) {
@@ -775,12 +777,26 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 		round = len(i.Rounds) + 1
 		if len(i.Rounds) > 0 {
 			prev := i.Rounds[len(i.Rounds)-1]
-			if prev.Review != nil && prev.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && prev.Review.Outcome == "complete" && len(prev.Review.Findings) == 0 && factoryRoundCIState(i, prev) == "passed" {
+			if prev.Review != nil && prev.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && prev.Review.Outcome == "complete" && factoryRoundReviewClears(i, prev) && factoryRoundCIState(i, prev) == "passed" {
 				kind = "set_ready"
 				role = ""
 				round = 0
-			} else if prev.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && len(i.Rounds) > 1 && prev.TreeSHA != "" && prev.TreeSHA == i.Rounds[len(i.Rounds)-2].TreeSHA && prev.Review != nil && len(prev.Review.Findings) > 0 && factoryNoRoundGrantSince(i, prev.FinishedAt) {
+			} else if prev.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && len(i.Rounds) > 1 && prev.TreeSHA != "" && prev.TreeSHA == i.Rounds[len(i.Rounds)-2].TreeSHA && prev.Review != nil && factoryReviewBlocks(*prev.Review) && factoryNoRoundGrantSince(i, prev.FinishedAt) {
 				factoryDecision(&i, "no_progress", "repair did not change the tracked tree", now)
+				return i, nil, nil
+			}
+		}
+		if kind == "implement" {
+			// The rounds are not converging: the reviews of this approval keep
+			// finding as much as they did, so another round buys the same
+			// repair again. That is said as its own stop, and before the
+			// allowance, which the same rounds would otherwise spend (design
+			// C3). A grant made after the newest review answered it, so a
+			// granted retry is not stopped again by reviews the person has
+			// already seen.
+			reviews := factoryApprovalReviews(i)
+			if factoryReviewsNotConverging(reviews) && !factoryGrantIsAfter(i, reviews[len(reviews)-1].Round.FinishedAt) {
+				factoryDecision(&i, "not_converging", factoryNotConvergingReason(reviews), now)
 				return i, nil, nil
 			}
 		}
@@ -893,15 +909,221 @@ func factoryRestackRepair(e *FactoryEffect) bool {
 	return e != nil && e.Kind == "restack" && e.Outcome != nil && e.Outcome.Error != "" && e.Outcome.BaseSHA != ""
 }
 
+// factoryReviewBlocks reports whether a review blocks the item's readiness: it
+// carries at least one finding a repair has to answer. Only blocking and
+// should-fix findings do — a nit is recorded on the item and never starts a
+// repair round (design C1: "only blocking and should-fix findings block
+// readiness"). Every other severity counts as blocking: ParseFactoryReport
+// refuses one, but a journalled review is read back rather than re-parsed, and a
+// finding the factory cannot classify must not be the one that declares an item
+// ready.
+func factoryReviewBlocks(r FactoryReport) bool {
+	for _, f := range r.Findings {
+		if factoryFindingBlocks(f) {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryFindingBlocks reports whether one finding is one a repair has to
+// answer: every severity but a nit (design C1).
+func factoryFindingBlocks(f ReviewFinding) bool {
+	return f.Severity != "nit"
+}
+
+// factoryReviewBlockingFindings counts the findings of a review a repair has to
+// answer: the findings and not the severity words around them, so a review that
+// answers two of three reads as two (design C3).
+func factoryReviewBlockingFindings(r FactoryReport) int {
+	n := 0
+	for _, f := range r.Findings {
+		if factoryFindingBlocks(f) {
+			n++
+		}
+	}
+	return n
+}
+
+// factoryConvergenceWindow is how many reviews the not-converging rule reads.
+// It is a constant and not a setting: a repair whose rounds stop falling has
+// failed whatever allowance was granted for it (design C3).
+const factoryConvergenceWindow = 3
+
+// factoryConvergenceTitleLimit and factoryConvergenceOpenLimit bound the
+// findings the not-converging reason names: it is read in a decision line, and
+// the review itself keeps the full text.
+const (
+	factoryConvergenceTitleLimit = 60
+	factoryConvergenceOpenLimit  = 200
+)
+
+// factoryReviewed is one complete review of the item's current approval: the
+// round it was recorded on, and how many findings a repair has to answer.
+type factoryReviewed struct {
+	Round FactoryRound
+	Count int
+}
+
+// factoryApprovalReviews collects the complete reviews of the rounds under the
+// item's current approval, oldest round first (design C3).
+//
+// A round with no review is not a review: a round that only waited for CI, a
+// conflict repair and a restack feed the window nothing. A carried review is
+// the round's own review — a restack keeps it on the round it was made in, and
+// the round says which head the review saw — so it is read once, and a rebase
+// that bought no review does not read as a second one. Rounds of an earlier
+// approval are the earlier approval's progress, and are not read here.
+func factoryApprovalReviews(i FactoryItem) []factoryReviewed {
+	if len(i.Approvals) == 0 {
+		return nil
+	}
+	revision := i.Approvals[len(i.Approvals)-1].Revision
+	var out []factoryReviewed
+	for _, r := range i.Rounds {
+		if r.ApprovalRevision != revision || r.Review == nil || r.Review.Outcome != "complete" {
+			continue
+		}
+		out = append(out, factoryReviewed{Round: r, Count: factoryReviewBlockingFindings(*r.Review)})
+	}
+	return out
+}
+
+// factoryReviewsNotConverging reports whether the reviews have stopped falling
+// (design C3): the last factoryConvergenceWindow of them each counted at least
+// as many findings a repair has to answer as the one before it, and the newest
+// still has one. Counts that are still rising are a repair that is not working,
+// and a newest count of zero blocks nothing — that is plan 1's readiness rule to
+// answer, and not this one.
+func factoryReviewsNotConverging(reviews []factoryReviewed) bool {
+	if len(reviews) < factoryConvergenceWindow {
+		return false
+	}
+	tail := reviews[len(reviews)-factoryConvergenceWindow:]
+	for n := 1; n < len(tail); n++ {
+		if tail[n].Count < tail[n-1].Count {
+			return false
+		}
+	}
+	return tail[len(tail)-1].Count > 0
+}
+
+// factoryGrantIsAfter reports whether the newest grant of rounds came after
+// finished, which is when that grant answered the reviews before it. The rule
+// fires only on a review completed after the newest grant, read the same way
+// the no_progress check reads it: a retry that buys rounds is not answered by
+// the reviews the person already saw.
+func factoryGrantIsAfter(i FactoryItem, finished time.Time) bool {
+	return len(i.Grants) >= 2 && i.Grants[len(i.Grants)-1].At.After(finished)
+}
+
+// factoryNotConvergingReason states the stop: the count of findings a repair has
+// to answer in every review the rule read, oldest first, and the findings the
+// newest of them left open, shortened to one line each.
+func factoryNotConvergingReason(reviews []factoryReviewed) string {
+	counts := make([]string, 0, len(reviews))
+	for _, r := range reviews {
+		counts = append(counts, fmt.Sprint(r.Count))
+	}
+	reason := "should-fix and blocking per review: " + strings.Join(counts, ", ")
+	var open []string
+	for _, f := range reviews[len(reviews)-1].Round.Review.Findings {
+		if !factoryFindingBlocks(f) {
+			continue
+		}
+		title := factoryReviewWords(f.Title)
+		if title == "" {
+			continue
+		}
+		open = append(open, truncateRunes(title, factoryConvergenceTitleLimit))
+	}
+	if len(open) > 0 {
+		reason += "; still open: " + truncateRunes(strings.Join(open, "; "), factoryConvergenceOpenLimit)
+	}
+	return reason
+}
+
+// factoryCappedRepairFindings reports the findings a completed review is
+// recorded with: a should-fix finding in code the repair did not touch is
+// recorded as a nit, keeping the severity the reviewer stated in
+// ReportedSeverity (decision C2: a repair is reviewed as a repair). The cap
+// reads the paths the repair changed, so a review without a list — an approval's
+// first review, or a repair whose diff could not be computed — records the
+// reviewer's severities as they were given.
+//
+// The path is checked and not the line: lines move between rounds and a model's
+// line numbers are not reliable, so the file is the coarse answer that stays
+// true. Nothing else is capped. A blocking finding always stands, a finding with
+// no path is about the change as a whole rather than a place in it, and a
+// finding whose title an earlier review of this approval already reported is a
+// re-reported unresolved one, which keeps the severity it was first reported
+// with.
+func factoryCappedRepairFindings(i FactoryItem, r FactoryRound, findings []ReviewFinding, changed []string) []ReviewFinding {
+	if len(changed) == 0 {
+		return findings
+	}
+	// The repair a review answers is the earlier reviews of the same approval: a
+	// review with none of them is the approval's first, and there is no repair
+	// for a finding to be outside of.
+	evidence, ok := factoryRepairEvidenceOf(i, FactoryEffect{Round: r.Number, ApprovalRevision: r.ApprovalRevision})
+	if !ok {
+		return findings
+	}
+	repaired := make(map[string]bool, len(changed))
+	for _, path := range changed {
+		repaired[strings.TrimSpace(path)] = true
+	}
+	var out []ReviewFinding
+	for n, f := range findings {
+		if f.Severity != "should-fix" || f.Path == "" || repaired[strings.TrimSpace(f.Path)] || factoryEarlierReportsTitle(evidence, f.Title) {
+			continue
+		}
+		if out == nil {
+			out = append([]ReviewFinding(nil), findings...)
+		}
+		out[n].Severity = "nit"
+		out[n].ReportedSeverity = "should-fix"
+	}
+	if out == nil {
+		return findings
+	}
+	return out
+}
+
+// factoryEarlierReportsTitle reports whether an earlier review of the approval
+// the evidence covers already reported a finding with this title. Titles are
+// compared trimmed and case-folded, because the same defect is often re-worded
+// slightly between rounds, and a re-reported finding keeps its severity.
+func factoryEarlierReportsTitle(evidence factoryRepairEvidence, title string) bool {
+	title = strings.TrimSpace(title)
+	for _, earlier := range evidence.Findings {
+		if strings.EqualFold(strings.TrimSpace(earlier.Finding.Title), title) {
+			return true
+		}
+	}
+	return false
+}
+
 // factoryRoundReviewed reports whether the round's review describes the head the
 // round stands on, under the approval it stands on: its own review of that head,
 // or a review a restack carried onto it because the rebased commits were the
-// ones that review saw (spec §4.3).
+// ones that review saw (spec §4.3). A review whose findings block readiness is
+// not a review of a head that can be marked ready, unless a person accepted
+// exactly those findings at this head (design C1, C4).
 func factoryRoundReviewed(i FactoryItem, r FactoryRound) bool {
+	return factoryRoundReviewCovers(i, r) && factoryRoundReviewClears(i, r)
+}
+
+// factoryRoundReviewCovers reports whether the round's review reports on the head
+// the round stands on, under the approval it stands on: its own review of that
+// head, or a review a restack carried onto it, by the patch-id reasoning above.
+// It says nothing about the findings, which is what lets an acceptance answer
+// them (design C4).
+func factoryRoundReviewCovers(i FactoryItem, r FactoryRound) bool {
 	if len(i.Approvals) == 0 || r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision {
 		return false
 	}
-	if r.Review == nil || r.Review.Outcome != "complete" || !r.Review.InputsAccessible || r.Review.Findings == nil || len(r.Review.Findings) != 0 {
+	if r.Review == nil || r.Review.Outcome != "complete" || !r.Review.InputsAccessible || r.Review.Findings == nil {
 		return false
 	}
 	if r.Review.BaseSHA == r.BaseSHA && r.Review.HeadSHA == r.HeadSHA {
@@ -910,6 +1132,65 @@ func factoryRoundReviewed(i FactoryItem, r FactoryRound) bool {
 	// A carried review saw the head the restack rebased from: the patch ids
 	// matched, which is what makes it the review of this head too.
 	return r.CarriedReviewFrom != "" && r.Review.HeadSHA == r.CarriedReviewFrom
+}
+
+// factoryRoundReviewClears reports whether the round's review leaves readiness
+// possible: it carries no finding a repair has to answer, or a person accepted
+// the findings it carries at this head (design C1, C4). An acceptance never
+// clears a blocking finding, so the review's blocking ones always stand.
+func factoryRoundReviewClears(i FactoryItem, r FactoryRound) bool {
+	if r.Review == nil {
+		return false
+	}
+	if !factoryReviewBlocks(*r.Review) {
+		return true
+	}
+	return factoryRoundAcceptanceApplies(i, r) && !factoryReviewBlocksAcceptance(*r.Review)
+}
+
+// factoryRoundAcceptanceApplies reports whether a person accepted this round's
+// known findings at the head the round now stands on, under the approval it
+// stands on (design C4). A restack that carried the review carried the
+// acceptance with it: the accepted findings are the ones that review reported,
+// and the round says which head it saw, so an acceptance of that head is an
+// acceptance of the rebased commits too. Any other moved head leaves the
+// acceptance behind, because a finding accepted at one head has not been
+// accepted at another.
+func factoryRoundAcceptanceApplies(i FactoryItem, r FactoryRound) bool {
+	a := r.Acceptance
+	if a == nil || a.HeadSHA == "" || len(i.Approvals) == 0 || r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision {
+		return false
+	}
+	if a.HeadSHA == r.HeadSHA {
+		return true
+	}
+	return r.CarriedReviewFrom != "" && a.HeadSHA == r.CarriedReviewFrom
+}
+
+// factoryReviewBlocksAcceptance reports whether a review carries a finding no
+// person may accept: a blocking one, and any severity the factory cannot
+// classify, which fails safe exactly as factoryFindingBlocks does. A should-fix
+// finding is what an acceptance is for (design C4).
+func factoryReviewBlocksAcceptance(r FactoryReport) bool {
+	for _, f := range r.Findings {
+		switch f.Severity {
+		case "should-fix", "nit":
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// factoryRoundMovesTo records the head a round now stands on. An acceptance is a
+// person's answer for one head's findings, so a head that moves for any reason
+// other than a carried restack takes the acceptance with it (design C4): the
+// item then behaves as it does for any other unreviewed head.
+func factoryRoundMovesTo(r *FactoryRound, head string) {
+	if head != "" && head != r.HeadSHA {
+		r.Acceptance = nil
+	}
+	r.HeadSHA = head
 }
 
 // factoryReviewCarried reports whether the newest round's review was carried
@@ -1049,7 +1330,9 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		}
 		if e.Kind == "publish" && len(i.Rounds) > 0 {
 			r := &i.Rounds[len(i.Rounds)-1]
-			r.HeadSHA = outcome.HeadSHA
+			// The published head is the round's own: an acceptance of the head
+			// it carried does not describe this one (design C4).
+			factoryRoundMovesTo(r, outcome.HeadSHA)
 			r.TreeSHA = outcome.TreeSHA
 		}
 		if e.Kind == "publish" && len(i.PRs) > 0 {
@@ -1094,6 +1377,14 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 				// which head that review saw (spec §4.3).
 				r.CarriedReviewFrom = outcome.Report.HeadSHA
 			}
+			// A restack that replayed the reviewed patches carried the review,
+			// and the acceptance of the head it saw with it. One that did not
+			// leaves the round standing on a head no person accepted, so the
+			// acceptance goes rather than describing a round it no longer
+			// describes (design C4).
+			if !factoryRoundAcceptanceApplies(i, *r) {
+				r.Acceptance = nil
+			}
 		}
 		i.State = "checking"
 	case "create_pr":
@@ -1120,10 +1411,16 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		r := &i.Rounds[len(i.Rounds)-1]
 		if e.Kind == "implement" {
 			r.Implementation = outcome.Report
-			r.HeadSHA = outcome.HeadSHA
+			factoryRoundMovesTo(r, outcome.HeadSHA)
 			r.TreeSHA = outcome.TreeSHA
 		} else {
-			r.Review = outcome.Report
+			// The round records the review as a review of the repair: a
+			// should-fix finding in code the repair did not touch is recorded
+			// as a nit, and it is capped here — before anything reads the
+			// review for readiness (decision C2).
+			review := *outcome.Report
+			review.Findings = factoryCappedRepairFindings(i, *r, review.Findings, outcome.ChangedPaths)
+			r.Review = &review
 			r.FinishedAt = now
 		}
 	case "park", "resume":
@@ -2457,6 +2754,51 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	}
 	return nil
 }
+
+// factoryDrain is the drain seam a Factory's effects offer the controller: the
+// reservation one effect takes before the journal turns it from prepared into
+// dispatched, and the hand-back that releases it once the outcome is durable.
+//
+// An adapter that offers none — every test double, and any future adapter with no
+// bridge behind it — dispatches exactly as it did before the coordinator existed.
+type factoryDrain interface {
+	admitDispatch(item FactoryItem, e FactoryEffect) (*drainReservation, error)
+	admitContinuation(item FactoryItem, e FactoryEffect) (*drainReservation, error)
+	releaseDispatch(res *drainReservation)
+}
+
+// drain is this controller's view of that seam, nil when its effects offer none.
+func (c *FactoryController) drain() factoryDrain {
+	seam, _ := c.effects.(factoryDrain)
+	return seam
+}
+
+// reserveDispatch takes the reservation one effect holds from before the journal
+// turns it from prepared into dispatched.
+//
+// A refusal is the drain's answer, not this tick's failure: the effect stays
+// prepared, the item stays queued, and the first tick after admission reopens
+// dispatches it. Nothing is written, so the journal never records a dispatch that
+// did not start.
+func (c *FactoryController) reserveDispatch(item FactoryItem, e FactoryEffect, what string) (func(), error) {
+	seam := c.drain()
+	if seam == nil {
+		return func() {}, nil
+	}
+	var res *drainReservation
+	var err error
+	switch what {
+	case "continuation":
+		res, err = seam.admitContinuation(item, e)
+	default:
+		res, err = seam.admitDispatch(item, e)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return func() { seam.releaseDispatch(res) }, nil
+}
+
 func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e FactoryEffect) error {
 	c.mu.Lock()
 	if c.closing {
@@ -2467,9 +2809,17 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		c.mu.Unlock()
 		return nil
 	}
+	// Reserve before prepared → dispatched. A drain that is installing or draining
+	// refuses here, and the effect is left exactly as the journal has it.
+	release, err := c.reserveDispatch(i, e, "dispatch")
+	if err != nil {
+		c.mu.Unlock()
+		return nil
+	}
 	dispatched, err := c.internalUpdate(i, "dispatch", func(dst *FactoryItem) error { dst.Effects[len(dst.Effects)-1].Status = "dispatched"; return nil })
 	c.mu.Unlock()
 	if err != nil {
+		release()
 		return err
 	}
 	if c.beforeExecute != nil {
@@ -2478,6 +2828,7 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 	c.mu.Lock()
 	if c.closing {
 		c.mu.Unlock()
+		release()
 		return nil
 	}
 	done := make(chan error, 1)
@@ -2487,6 +2838,9 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 	go func() {
 		defer c.active.Done()
 		defer func() { c.mu.Lock(); delete(c.execCancels, e.ID); c.mu.Unlock(); cancel() }()
+		// The outcome is the journal's before the reservation is handed back: a
+		// drain waits for the effect's durable record, not for its goroutine.
+		defer release()
 		if c.afterAdmission != nil {
 			c.afterAdmission(execCtx)
 		}
@@ -2648,6 +3002,15 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 		return false, nil
 	}
 	dispatchID := fmt.Sprintf("%s@%s", e.ID, d.ContinuationID)
+	// Reserve before the continuation is dispatched. It crosses from the live turn
+	// to the worker that will run it, so the coordinator's transfer rule marks that
+	// worker waiting in the same step — a child that reported itself settled a
+	// moment ago is not counted as settled while the prompt is in flight.
+	release, gateErr := c.reserveDispatch(item, e, "continuation")
+	if gateErr != nil {
+		c.mu.Unlock()
+		return false, nil
+	}
 	dispatched, err := c.internalUpdate(item, "continuation_dispatch", func(dst *FactoryItem) error {
 		last := &dst.Effects[len(dst.Effects)-1]
 		if last.ID != e.ID || last.Delegated == nil || last.Delegated.ContinuationID != d.ContinuationID || last.Delegated.State != factoryDelegatedPrepared {
@@ -2661,6 +3024,7 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 	})
 	c.mu.Unlock()
 	if err != nil {
+		release()
 		return false, err
 	}
 	if c.beforeExecute != nil {
@@ -2669,6 +3033,7 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 	c.mu.Lock()
 	if c.closing {
 		c.mu.Unlock()
+		release()
 		return false, nil
 	}
 	execCtx, cancel := context.WithCancel(ctx)
@@ -2677,6 +3042,7 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 	go func() {
 		defer c.active.Done()
 		defer func() { c.mu.Lock(); delete(c.execCancels, dispatchID); c.mu.Unlock(); cancel() }()
+		defer release()
 		if c.afterAdmission != nil {
 			c.afterAdmission(execCtx)
 		}
@@ -2957,7 +3323,11 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 		}
 		return result, err
 	}
-	if cmd.Kind == "retry" {
+	// A retry and an acceptance both restart nothing in flight: each settles the
+	// item at a quiet boundary, so a turn that is dispatched, uncertain or
+	// unproven idle refuses them (design C4 — an acceptance is an answer to
+	// known findings, never a way past CI, a need or a blocking finding).
+	if cmd.Kind == "retry" || cmd.Kind == "accept" {
 		current, err := c.store.Get(itemID)
 		if err != nil {
 			return FactoryItem{}, err
@@ -3073,6 +3443,72 @@ func factoryCommandJournal(cmd FactoryCommand, p *factoryPrincipal) (json.RawMes
 	})
 }
 
+// factoryApplyAcceptance records a person's acceptance of the newest round's
+// known findings (design C4): it answers an exhausted, not_converging or
+// no_progress stop with a reason of their own, and only where the findings it
+// accepts are findings a person may accept.
+//
+// Everything a ready head has to prove is read here, so an acceptance is an
+// answer to known findings and never a way past CI, a need or a blocking
+// finding: the newest round's review is complete on that round's head under the
+// current approval, checks passed on it, nothing is in flight (the caller's
+// guards, beside retry's), and no authorized amendment waits to replace the
+// head the acceptance would mark ready. Anything else is refused with a reason
+// the Studio shows.
+func factoryApplyAcceptance(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
+	if i.Decision == nil || i.Decision.ID != c.DecisionID {
+		return fmt.Errorf("%w: the acceptance answers a decision this item is no longer stopped on", ErrFactoryConflict)
+	}
+	switch i.Decision.Kind {
+	case "exhausted", "not_converging", "no_progress":
+	default:
+		return fmt.Errorf("%w: an acceptance answers exhausted, not_converging or no_progress, not %q", ErrFactoryConflict, i.Decision.Kind)
+	}
+	reason := strings.TrimSpace(c.Reason)
+	if reason == "" {
+		return fmt.Errorf("%w: an acceptance needs the person's reason", ErrFactoryConflict)
+	}
+	if n, pending := factoryRevisionActivationPending(*i); pending {
+		// Accepting would mark a head ready that the authorized amendment is
+		// about to replace, exactly as a retry that moved the approved base
+		// would (design C4).
+		return fmt.Errorf("%w: proposal %s is authorized and waits for a safe boundary; accept after it activates or supersede it first", ErrFactoryConflict, i.Proposals[n].ID)
+	}
+	if len(i.Rounds) == 0 {
+		return fmt.Errorf("%w: the item has no reviewed round to accept", ErrFactoryConflict)
+	}
+	r := &i.Rounds[len(i.Rounds)-1]
+	if !factoryRoundReviewCovers(*i, *r) {
+		return fmt.Errorf("%w: the newest round has no complete review of its head under the current approval", ErrFactoryConflict)
+	}
+	if factoryReviewBlocksAcceptance(*r.Review) {
+		return fmt.Errorf("%w: the review carries a blocking finding a repair has to answer", ErrFactoryConflict)
+	}
+	if factoryRoundCIState(*i, *r) != "passed" {
+		return fmt.Errorf("%w: checks have not passed on the head the acceptance names", ErrFactoryConflict)
+	}
+	acceptance := contract.FactoryAcceptance{
+		DecisionID: i.Decision.ID,
+		HeadSHA:    r.HeadSHA,
+		Reason:     reason,
+		Findings:   append([]ReviewFinding(nil), r.Review.Findings...),
+		AcceptedAt: now,
+	}
+	if p != nil {
+		acceptance.Provenance = p.provenance(i.Decision.ID)
+	}
+	r.Acceptance = &acceptance
+	// The acceptance's own event carries the attribution and names the decision
+	// it resolved, and the decision goes with it: the round now counts as
+	// reviewed, so the next advance derives the ready step from it.
+	i.History = append(i.History, p.event("accept", "accepted with known findings: "+reason, i.Decision.ID, now))
+	i.Decision = nil
+	// The item is no longer waiting for the person. It stands where the ready
+	// step's evidence is read, which is the state that step derives itself.
+	i.State = "checking"
+	return nil
+}
+
 // factoryApplyCommand applies one command the Studio surfaces sent: it writes
 // no provenance, so its journal bytes are the ones those surfaces have always
 // produced. It has no project to consult, so a proposal it saves records the
@@ -3155,6 +3591,8 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		return factoryApplySetEdges(i, c, view)
 	case "drop_need":
 		return factoryApplyDropNeed(i, c, now)
+	case "accept":
+		return factoryApplyAcceptance(i, c, p, now)
 	case "retry":
 		// A retry that grants no rounds is the one-click form (legibility spec
 		// D4): it is admitted whenever the allowance is not spent, because the

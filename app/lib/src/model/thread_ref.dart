@@ -26,6 +26,12 @@ class ThreadRef {
     required this.headline,
     required this.lastActive,
     this.stepsDone,
+    this.todosDone,
+    this.todosTotal,
+    this.todoCurrent,
+    this.model,
+    this.provider,
+    this.preset,
     this.agent,
     this.planning = false,
     this.closed = false,
@@ -71,6 +77,22 @@ class ThreadRef {
   /// decision 3).
   final int? stepsDone;
 
+  /// How many of the agent's todos are done and how many it holds, as it last
+  /// reported its list, or null when it has not. A total of zero is the agent
+  /// saying it has no list, which a screen treats as no progress to show.
+  final int? todosDone;
+  final int? todosTotal;
+
+  /// The todo in progress, in one line, or null when none is.
+  final String? todoCurrent;
+
+  /// The route the agent last reported it answers on: the model, the provider
+  /// serving it and the preset that resolved to them. Each is null until the
+  /// agent has reported one; a screen leaves the route out rather than guess.
+  final String? model;
+  final String? provider;
+  final String? preset;
+
   /// When it was last active: the agent's own last update.
   final DateTime lastActive;
 
@@ -95,6 +117,12 @@ class ThreadRef {
       other.status == status &&
       other.headline == headline &&
       other.stepsDone == stepsDone &&
+      other.todosDone == todosDone &&
+      other.todosTotal == todosTotal &&
+      other.todoCurrent == todoCurrent &&
+      other.model == model &&
+      other.provider == provider &&
+      other.preset == preset &&
       other.agent == agent &&
       other.lastActive == lastActive;
 
@@ -111,6 +139,12 @@ class ThreadRef {
     status,
     headline,
     stepsDone,
+    todosDone,
+    todosTotal,
+    todoCurrent,
+    model,
+    provider,
+    preset,
     agent,
     lastActive,
   );
@@ -167,11 +201,19 @@ ThreadRef threadFor(String host, AgentStatus agent) {
     status: statusOfAgent(agent),
     headline: headlineFor(agent),
     stepsDone: agent.stepsDone,
+    todosDone: agent.todosDone,
+    todosTotal: agent.todosTotal,
+    todoCurrent: (agent.todoCurrent ?? '').isEmpty ? null : agent.todoCurrent,
+    model: _nonEmpty(agent.model),
+    provider: _nonEmpty(agent.provider),
+    preset: _nonEmpty(agent.preset),
     agent: agent.externalAgent,
     planning: agent.planning ?? false,
     lastActive: lastActiveOf(agent),
   );
 }
+
+String? _nonEmpty(String? value) => (value ?? '').isEmpty ? null : value;
 
 /// What an agent is called when nobody named it: what it was asked, in the
 /// bridge's one line, or its short id when it was asked nothing.

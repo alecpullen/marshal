@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -314,6 +315,67 @@ func e2eDecode(t *testing.T, raw []byte, dst any) {
 	if err := json.Unmarshal(raw, dst); err != nil {
 		t.Fatalf("decode %q: %v", raw, err)
 	}
+}
+
+// TestWorkingDraftConvertsWithSubagentDefaults converts a reviewed draft on a
+// real factory API whose control session reports subagent defaults.
+//
+// Those defaults contribute their digest to the version a review displays, so
+// the version is the project's ETag plus ":" and the digest. The conversion's
+// recheck must read that same composed version: comparing the ETag alone never
+// matches, and the reservation is refused with "project settings changed while
+// reserving the conversion" for every draft on such a bridge.
+func TestWorkingDraftConvertsWithSubagentDefaults(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	f.putSubagentDefaults(t, nil)
+	f.reportSubagents(t, true, true, "", 2, "digest-1")
+
+	var version struct {
+		SettingsVersion string `json:"settingsVersion"`
+	}
+	rec := f.readSettingsVersion(t, f.root)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("settings version: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	decodeBody(t, rec, &version)
+	if !strings.HasSuffix(version.SettingsVersion, ":digest-1") {
+		t.Fatalf("settings version = %q, want the session digest appended", version.SettingsVersion)
+	}
+
+	// A complete manual handoff, reviewed: the project supplies the target
+	// branch and routing, and the editor chose a native run and no required CI.
+	content := e2eReviewedContent("Ship the working draft")
+	created := doReq(t, f.srv, http.MethodPost, "/api/factory/working-drafts", workingDraftCreateBody{
+		ProjectRoot: f.root, RequestID: "create-1", Content: content,
+	}, f.headers())
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create: status %d, body %s", created.Code, created.Body.String())
+	}
+	var draftBody struct {
+		Draft WorkingDraft `json:"draft"`
+	}
+	decodeBody(t, created, &draftBody)
+
+	// The conversion is reviewed against the version the route just served:
+	// the same composed token, digest and all.
+	converted := doReq(t, f.srv, http.MethodPost, "/api/factory/working-drafts/"+draftBody.Draft.ID+"/convert", workingDraftConvertBody{
+		RequestID: "convert-1", ExpectedVersion: draftBody.Draft.Version, SettingsVersion: version.SettingsVersion,
+	}, f.headers())
+	if converted.Code != http.StatusOK {
+		t.Fatalf("convert: status %d, body %s", converted.Code, converted.Body.String())
+	}
+	var result struct {
+		Draft WorkingDraft `json:"draft"`
+		Item  *FactoryItem `json:"item"`
+	}
+	decodeBody(t, converted, &result)
+	if result.Item == nil {
+		t.Fatal("a conversion of a valid draft returned no item")
+	}
+	if result.Draft.State != workingDraftConverted || result.Draft.FactoryItemID != result.Item.ID {
+		t.Fatalf("converted draft = %+v, want it associated with %s", result.Draft, result.Item.ID)
+	}
+	assertUnapprovedFactoryDraft(t, *result.Item)
 }
 
 // assertUnapprovedFactoryDraft requires a factory draft that nothing has

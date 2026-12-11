@@ -167,6 +167,7 @@ Rules:
 | Telemetry bar | 48 tall |
 | DAG node | 200 × 84 |
 | Worker rack | 96 tall |
+| Worker rack slot | 240 wide maximum |
 | Inspector | 400 wide docked |
 | Floor inspector | 360 wide docked |
 | Reading column | 760 maximum |
@@ -199,7 +200,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `Label` | An uppercase section label | Optional count and one trailing link |
 | `Tabs` | Underlined text tabs | Views of one object. Never used for navigation between objects |
 | `Segments` | Progress as steps | Done is `ok`, current is the status colour, pending is `border` |
-| `StageStrip` | A work item's four stages, the one it is at marked | The stages as a `Segments` bar and as words; a stage the item left is `muted` and one ahead is `faint`. Never a fifth stage: an item that is ending says so in one word beside it |
+| `StageStrip` | A work item's five stages, the one it is at marked | The stages as a `Segments` bar and as words (Plan, Implement, Checks, Review, Ready: Checks is the wait on CI, between the push and the reviewer); a stage the item left is `muted` and one ahead is `faint`. Never a sixth stage: an item that is ending says so in one word beside it |
 | `Lanes` | A run's tasks by role | One row per task, one column per lane — Implement, Verify, Review, Commit. Every cell is a status dot and its word, never colour alone; a cell with an action opens that role's conversation and one without is a fact |
 | `TaskGraph` | A plan's tasks as a dependency graph | Tasks laid out in dependency layers, left to right, with straight `border` edges and no free dragging. A plan that declares no dependency is drawn as one chain, in order, because that is the work it describes |
 | `ActivityRow` | One entry of a thread's activity | Who acted, in words, and what they did, with the event's own kind small beneath it and its age at the right. A timeline, not a transcript. Its age may carry the exact time in a `Tip` (§8) |
@@ -212,7 +213,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `RankedList` | A ranked list of work, with a drag handle and Move up/Move down on each row | The only list whose order a person sets. A row is its rank, its title and why it sits there in words; the list never re-sorts itself, and a move is reported to its caller as `from`/`to`. Dragging is never the only way: every row's arrows move it one place, so ranking works without a pointer. Not for a list whose order someone else owns — that is `Rows` |
 | `NavRow` | A row of the sidebar | An icon, a label, an optional count; a project's row has a disclosure chevron instead of an icon. Only threads carry a status, in a `ThreadRow` |
 | `PageBody` | Title, subtitle, actions, content | Every page that is not a thread |
-| `AskCard` | Something waiting on the user | The only way an ask is shown. Primary is the action the caller marks, at most one and first; a question's options are equals, so none of them is |
+| `AskCard` | Something waiting on the user | The only way an ask is shown. Primary is the action the caller marks, at most one and first; a question's options are equals, so none of them is. Its optional `detail` sits between the context and the actions: what the answer is read against, when a paragraph cannot carry it (a stopped item's open findings) |
 | `PrCard` | A pull request with its CI | The only way a pull request is shown in a list |
 | `ThreadRow` | A thread in a list | Dot, title, kind icon |
 | `TurnPrompt` | What the user said | Right-aligned, bordered, no fill. A row of the transcript, never a chat bubble |
@@ -230,10 +231,10 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `Surface` | An elevated surface container (`SurfaceLevel.bg`, `surface`, `card`) | Only container permitted to carry surface fill; optional border and tone (`plain`, `selected`, `active`, `ok`, `attention`, `failing`) |
 | `Rail` | A 52px desktop vertical icon navigation rail | `RailItem` icons carry required tooltips, an active accent bar, an optional count badge, and a trailing footer slot |
 | `TelemetryBar` | A 48px Factory Floor header bar | Title, optional subtitle, host status chips, optional spend `Meter`, filter chip slot, and single primary action button |
-| `PipelineBay` | A numbered assembly-line station column | Ordinal, label, count, `SurfaceLevel.surface`, vertical stack of children, and empty placeholder |
-| `OrderCard` | A selectable work-order card | `SurfaceLevel.card`, accent selection border, code/project mono header, status `Dot`, title, `Segments` progress strip, and footer facts |
+| `PipelineBay` | A numbered assembly-line station column | The Floor draws five (Plan, Implement, Checks, Review, Ready); the Checks station's cards say "N of M checks passed" (error tint when one failed) or "Waiting for checks to start". Ordinal, label, count, `SurfaceLevel.surface`, vertical stack of children, and empty placeholder |
+| `OrderCard` | A selectable work-order card | `SurfaceLevel.card`, accent selection border, code/project mono header, status `Dot`, title, `Segments` progress strip, and footer facts (the right-hand fact may take two lines, so a narrow station does not cut "2 of 5 checks passed") |
 | `DagCanvas` | An interactive layered DAG on the `canvasDot` grid | Cubic Bezier status conduits and clickable node cards; fits columns on wide/medium and stacks vertically on narrow with no horizontal scroll |
-| `WorkerRack` | A horizontal strip of live worker slot tiles | Shows host, role, status `Dot`, task detail, and tap callback across wrapped cards |
+| `WorkerRack` | A horizontal strip of worker slot tiles | Shows host, role, status `Dot`, task detail, and tap callback across wrapped cards. A slot may also carry the model route it answers on as one faint mono line under its item (left out when none was reported), a one-line summary of what the worker is doing now (cut with an ellipsis, whole in its tooltip) with its age at the right, and one progress row for each thing counted — `RackProgressData`: the label and "3 of 7" in words with a `Segments` bar, or the label and a word when the count cannot be read, and never a row for a total of zero |
 | `TuiAttachBtn` | A standardized `Open in TUI` handoff button | Required tooltip naming the exact `marshal attach …` command |
 
 Added in F2: `NavRow`, the sidebar's row (an icon or a disclosure chevron, a
@@ -311,7 +312,8 @@ the ask a fix that could not finish leaves: the pull request and the check,
 what was tried, and Open, Try again and Dismiss.
 
 Added in F6: `StageStrip` and `ActivityRow`, the work item's thread. The strip
-is a fact, not a control, and it has four stages and no fifth: an item that is
+is a fact, not a control, and it has five stages and no sixth (Checks was
+added between Implement and Review so waiting on CI is not drawn as review): an item that is
 stopping, stopped or closed says so in one word beside it. The activity row is
 the item's history, one entry per thing that happened, attributed to the
 planner, the implementer, the reviewer or the user in words. A work item's
@@ -411,7 +413,10 @@ test covers each:
 - **Stale** — the last data, plainly marked with its age. Never present old
   data as current, and never infer failure from a lost connection.
 - **Error** — what failed, in plain words, and one action to retry.
-- **Unavailable** — the host is unreachable; say when it was last seen.
+- **Unavailable** — the host is unreachable; say when it was last seen. When
+  the host answered and a thing on it has nothing to show — a parked worker's
+  transcript that cannot be read — `StateMessage.unreadable` names the thing
+  and gives the bridge's reason, and never says the host is down.
 - **Unauthorized** — the operator's proxy refused the request, which no retry
   clears. Name the host, and say to reload the page to sign in again. Never
   drawn as unreachability — that sends the reader to look at the network when

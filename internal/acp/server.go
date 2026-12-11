@@ -116,6 +116,19 @@ type Server struct {
 	// marshal-only protocol in initialize (P3 R9). Guarded by stateMu.
 	marshal bool
 
+	// secretPrompt records whether this connection's client declared that it
+	// can raise a masked secret prompt (initialize's
+	// clientCapabilities.marshal.secretPrompt). Guarded by stateMu. Defaults
+	// false, which fails closed: a client that said nothing about its
+	// front-end is assumed unable to answer a password prompt.
+	secretPrompt bool
+
+	// sessionObserver, when set, is told the session ID of every request from
+	// a marshal client that names one. A viewer uses it to register itself as
+	// a secret-prompt-capable transport for the sessions it views. Guarded by
+	// stateMu. Set before Serve.
+	sessionObserver func(sessionID string)
+
 	// responseBarrier flushes the updates a call caused before its response is
 	// written, when the client needs the read-your-writes guarantee (P3 R2).
 	// Nil means no barrier. Guarded by stateMu.
@@ -523,6 +536,49 @@ func (s *Server) setMarshalClient(v bool) {
 	s.stateMu.Lock()
 	s.marshal = v
 	s.stateMu.Unlock()
+}
+
+// secretPromptCapable reports whether this connection's client declared that
+// it can raise a masked secret prompt in initialize. It is what the session
+// manager stamps onto the states it starts, so shell.sudo's admission gate can
+// tell a transport that can answer the password dialog from one that cannot.
+func (s *Server) secretPromptCapable() bool {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.secretPrompt
+}
+
+// setSecretPromptCapable records whether this connection's client declared a
+// masked secret prompt.
+func (s *Server) setSecretPromptCapable(v bool) {
+	s.stateMu.Lock()
+	s.secretPrompt = v
+	s.stateMu.Unlock()
+}
+
+// SetSessionObserver installs fn, which dispatch calls with the session ID of
+// every request a marshal client sends that names one. serveViewer uses it to
+// register the connection as a secret-prompt-capable transport for the
+// sessions it views. Set it before Serve.
+func (s *Server) SetSessionObserver(fn func(sessionID string)) {
+	s.stateMu.Lock()
+	s.sessionObserver = fn
+	s.stateMu.Unlock()
+}
+
+// observeSession tells the installed observer which session a request names.
+// It parses the params only when an observer is installed: most connections
+// have none, and dispatch must not pay a JSON decode on every call for it.
+func (s *Server) observeSession(params json.RawMessage) {
+	s.stateMu.Lock()
+	observe := s.sessionObserver
+	s.stateMu.Unlock()
+	if observe == nil {
+		return
+	}
+	if id, ok := sessionParam(params); ok {
+		observe(id)
+	}
 }
 
 // SetResponseBarrier installs fn, which the server runs after a request's
@@ -947,6 +1003,15 @@ func (s *Server) dispatch(ctx context.Context, req Request) (result any, err err
 	// runs first.
 	if s.Allow != nil && !s.Allow(req.Method) {
 		return nil, s.failure(containerViewerRefusal(req.Method))
+	}
+	// A viewer learns here which sessions this connection touches, once the
+	// handshake is settled and the call is known to be one this connection may
+	// make, so it can register itself as a capable secret-prompt transport for
+	// each of them. It sits below the allowlist so that a refused call has no
+	// side effect: registering on a method the viewer may not call would let a
+	// refused request grant a capability.
+	if s.marshalClient() {
+		s.observeSession(req.Params)
 	}
 	handler, ok := s.handlers[req.Method]
 	if !ok {

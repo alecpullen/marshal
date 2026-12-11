@@ -161,6 +161,11 @@ type TurnManagerConfig struct {
 	// Service resolves a session's service, for the follower and for a
 	// cancel that reaches a followed run. Nil disables both.
 	Service func(sessionID string) (*service.Session, bool)
+	// Drain is the process's admission gate, so a wake this manager delivers
+	// runs under the reservation its watch issued rather than as independent
+	// work (durable restart, plan 2 task 3). Nil disables that: an embedded
+	// session with no owner keeps ordinary admission.
+	Drain *drainGate
 }
 
 // Turn-stop causes. An explicit cancellation is a request to stop the
@@ -219,6 +224,11 @@ type TurnManager struct {
 	// marshal reports whether the connection's client declared the marshal
 	// capability; it selects the stack flush cadence. Nil reports false.
 	marshal func() bool
+	// drain is the process's admission gate, so a wake this manager delivers
+	// runs under the reservation its watch issued (durable restart, plan 2 task
+	// 3). Nil is an embedded session with no owner: its work keeps ordinary
+	// admission.
+	drain *drainGate
 
 	activeTurnsMu sync.Mutex
 	activeTurns   map[string]*activeTurn
@@ -323,6 +333,7 @@ func NewTurnManager(cfg TurnManagerConfig) *TurnManager {
 		service:         cfg.Service,
 		clientBusy:      map[string]bool{},
 		busySet:         map[string]bool{},
+		drain:           cfg.Drain,
 	}
 	if cfg.Perms != nil {
 		tm.bridge = NewPermissionBridge(cfg.Perms)
@@ -726,6 +737,69 @@ type turnForwarder struct {
 	// request's own opaque ID, which the session mints per request — a
 	// provider call ID is reused across steps and would collide.
 	accessAsked sync.Map
+
+	// todosMu guards lastTodos and todosSent: the summary last sent to the
+	// client, and whether one was sent at all. The first transcript change of a
+	// turn sends the summary even when the list did not move, because a client
+	// that joined mid-session has not seen it.
+	todosMu   sync.Mutex
+	lastTodos todoSummary
+	todosSent bool
+
+	// lastRoute is the route last sent to the client, and routeSent whether
+	// any was; guarded by todosMu. A route is sent when it first resolves and
+	// whenever it changes — a resume can come back on another route.
+	lastRoute routeSummary
+	routeSent bool
+}
+
+// sendRoute sends the session's route as a "route" session/update when it
+// differs from the one last sent. A session that has resolved no route sends
+// nothing: an unknown model is left out, never guessed.
+func (f *turnForwarder) sendRoute() {
+	if f.rt == nil || f.rt.State == nil {
+		return
+	}
+	now := routeOf(f.rt.State)
+	if now.model == "" {
+		return
+	}
+	f.todosMu.Lock()
+	if f.routeSent && now == f.lastRoute {
+		f.todosMu.Unlock()
+		return
+	}
+	f.lastRoute, f.routeSent = now, true
+	f.todosMu.Unlock()
+	update := now.wire()
+	update["kind"] = "route"
+	if err := f.m.notify("session/update", SessionUpdateParams{SessionID: f.sessionID, Update: update}); err != nil {
+		slog.Default().Warn("acp: route notify failed", "session", f.sessionID, "err", err)
+	}
+}
+
+// sendTodos sends the session's todo summary when it differs from the one last
+// sent, as a "todos" session/update. A todo.write publishes a transcript
+// change, so that is the event it follows; reading the list from the state
+// rather than the event keeps it the list as it stands.
+func (f *turnForwarder) sendTodos(ev pubsub.Event[session.Event]) {
+	if ev.Type != session.EventTranscriptChanged || f.rt == nil || f.rt.State == nil {
+		return
+	}
+	now := summarizeTodos(f.rt.State.Todos())
+	f.todosMu.Lock()
+	if f.todosSent && now == f.lastTodos {
+		f.todosMu.Unlock()
+		return
+	}
+	f.lastTodos, f.todosSent = now, true
+	f.todosMu.Unlock()
+	if err := f.m.notify("session/update", SessionUpdateParams{
+		SessionID: f.sessionID,
+		Update:    todosUpdate(now),
+	}); err != nil {
+		slog.Default().Warn("acp: todos notify failed", "session", f.sessionID, "err", err)
+	}
 }
 
 // newTurnForwarder builds the forwarder for one turn (runTurn) or one followed
@@ -760,6 +834,8 @@ func (f *turnForwarder) forward(ev pubsub.Event[session.Event]) {
 		return
 	}
 	f.m.markStackDirty(f.sessionID)
+	f.sendTodos(ev)
+	f.sendRoute()
 	update, hasUpdate := eventToSessionUpdate(ev, f.proj)
 	if hasUpdate {
 		if notifyErr := f.m.notify("session/update", SessionUpdateParams{
@@ -1345,6 +1421,13 @@ func (m *TurnManager) resolveAccessRequest(ctx context.Context, sessionID string
 // watch goroutine) and the post-turn latch check (final-window fire).
 // Occupied or guarded → return; the running turn's loop-top drain or the
 // turn-end latch handles the report.
+//
+// The wake's reservation travels with the turn (durable restart, plan 2 task 3):
+// a resume is the delivery of a fire the process already admitted through the
+// watch that issued it, so the run continues that admission instead of being new
+// work a closed gate would refuse. A wake the owner never issued — an embedded
+// session, or one whose watch was armed before this process — carries no
+// reservation, and the turn is registered exactly as it always was.
 func (m *TurnManager) ResumeIfIdle(sessionID string, name string, repeat bool) {
 	rt, ok := m.lookup(sessionID)
 	if !ok || rt == nil || rt.Run == nil || rt.State == nil {
@@ -1370,10 +1453,29 @@ func (m *TurnManager) ResumeIfIdle(sessionID string, name string, repeat bool) {
 	// (the watch goroutine) never blocks on RPC.
 	lastAssistant := lastAssistantText(rt.State)
 	goal := watch.ResumeGoal(name, lastAssistant, repeat)
+	// Claim the wake atomically so exactly one delivery runs this fire. Losing
+	// the claim to another handler means this turn must not start a second run
+	// for the same fire; no wake at all means the owner issued none (an armed
+	// watch this process does not hold), and ordinary admission applies.
+	//
+	// The fire is recorded first: this path is reached from the hook (which
+	// records it itself) and from the post-turn latch, where the connection's
+	// watch forwarder may not have processed the event yet. Recording here is
+	// idempotent, so whichever arrives first mints the one wake.
+	m.drain.watchEvent(sessionID, "", name, true, repeat, false)
+	wake := m.drain.consumeWake(sessionID, name)
+	if wake == nil && m.drain.armedWatch(sessionID, name) {
+		return
+	}
 	go func() {
+		ctx := context.Background()
+		if wake != nil {
+			ctx = session.WithWorkReservation(ctx, wake)
+		}
 		// A client prompt arriving mid-resume-turn is rejected by the
 		// existing one-turn-per-session rule, same as any duplicate.
-		_, _ = m.runTurn(context.Background(), sessionID, rt, rt.Run, goal, resultOrError)
+		_, _ = m.runTurn(ctx, sessionID, rt, rt.Run, goal, resultOrError)
+		m.drain.settleWake(wake)
 	}()
 }
 
@@ -1634,6 +1736,10 @@ func (m *TurnManager) buildTelemetry(sessionID string, state *session.State, usa
 		"permissionRules": permissionRules,
 		"sessionFooter":   buildSessionFooter(state),
 		"steps":           map[string]any{"done": state.TurnSteps()},
+		"todos":           summarizeTodos(state.Todos()).wire(),
+	}
+	if route := routeOf(state); route.model != "" {
+		out["route"] = route.wire()
 	}
 	if usage := m.newUsageRows(sessionID, usageDB, projectID); usage != nil {
 		out["usage"] = usage

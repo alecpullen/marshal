@@ -15,6 +15,14 @@ const (
 // MarshalCapability declares the marshal-only protocol in initialize.
 type MarshalCapability struct {
 	ProtocolVersion int `json:"protocolVersion"`
+	// SecretPrompt is the client's declaration that its front-end can raise a
+	// masked secret prompt (the sudo password dialog). It describes the
+	// TRANSPORT, not the session: a TUI attached over a unix socket can render
+	// the dialog, while a web client has no secret channel at all. A client
+	// that does not declare it is refused privileged auth rather than left
+	// blocking on a prompt nothing can answer. Omitted by an agent's own
+	// capabilities, which describe the other direction.
+	SecretPrompt bool `json:"secretPrompt,omitempty"`
 }
 
 // ClientCapabilities is the part of initialize's clientCapabilities the

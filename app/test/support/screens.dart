@@ -74,6 +74,7 @@ import 'package:marshal_app/src/model/factory_settings_model.dart';
 import 'package:marshal_app/src/model/fleet_store.dart'
     show HostTunnel, HostView;
 import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/plan_progress.dart';
 import 'package:marshal_app/src/model/general_model.dart';
 import 'package:marshal_app/src/model/hosts_model.dart';
 import 'package:marshal_app/src/model/library_model.dart';
@@ -98,6 +99,7 @@ import 'package:marshal_app/src/model/run_model.dart';
 import 'package:marshal_app/src/model/recipes_model.dart';
 import 'package:marshal_app/src/model/schedules_model.dart';
 import 'package:marshal_app/src/model/source_state.dart';
+import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
@@ -116,6 +118,7 @@ import 'package:marshal_app/src/ui/automations/watches_tab.dart';
 import 'package:marshal_app/src/ui/debug/connection_check.dart';
 import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
+import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
 import 'package:marshal_app/src/ui/library/library_place.dart';
 import 'package:marshal_app/src/ui/library/mcp_tab.dart';
@@ -151,22 +154,29 @@ import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/factory/approve_together_sheet.dart';
+import 'package:marshal_app/src/ui/factory/convergence_card.dart'
+    show acceptLabel;
 import 'package:marshal_app/src/ui/factory/edges_sheet.dart';
 import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/thread/plan_handoff_sheet.dart';
+import 'package:marshal_app/src/ui/thread/thread_composer.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
+import 'package:marshal_app/src/model/composer_model.dart';
 import 'package:marshal_app/src/client/bridge_client.dart'
     show BridgeClient, ProjectSettingsVersion;
 import 'package:marshal_app/src/client/transport.dart'
     show BridgeFailure, Request, Response, Transport;
 import 'package:marshal_app/src/model/backlog_model.dart';
+import 'package:marshal_app/src/model/drafts_model.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
+import 'package:marshal_app/src/model/new_work_model.dart';
 import 'package:marshal_app/src/model/plan_handoff_model.dart';
 import 'package:marshal_app/src/model/project_model.dart';
+import 'package:marshal_app/src/ui/new_work/project_composer.dart';
 
 import '../model/support.dart'
     show
@@ -1168,6 +1178,251 @@ Widget _hostsRelayed() {
   );
 }
 
+/// One host's daemon update, as its detail draws it (durable-restart-drain
+/// § Marshal Studio): the build it runs and has staged, where the operation
+/// stands, who still holds it, and the two things a host that lets this Studio
+/// act offers.
+///
+/// The facts come from the daemon's own document, read through the real client,
+/// so the fixture cannot draw a panel the app could not.
+Widget _hostsUpdate({
+  required Map<String, dynamic> document,
+  String name = 'box',
+  HostReach reach = HostReach.live,
+  bool offline = false,
+}) {
+  final box = HostView(
+    name: name,
+    kind: HostKind.server,
+    reach: reach,
+    lastContact: shellNow.subtract(const Duration(minutes: 1)),
+    destination: 'me@$name',
+  );
+  final bridge = _UpdateBridge(document, offline: offline);
+  final model = HostsModel.fixture(
+    [shellHosts.first, box],
+    profiles: const _FixtureFleetProfiles(),
+    drainClient: (_) => BridgeClient(bridge),
+    // A fixture never leaves a timer behind, so a pending operation's refresh
+    // is scheduled and never fired (see the widget tests).
+    drainTimer: (_, _) => _FixtureTimer(),
+  );
+  unawaited(model.observeDrain(name));
+  return SingleChildScrollView(
+    child: HostDetail(
+      model: model,
+      host: box,
+      now: shellNow,
+      onOpenWork: (_) {},
+    ),
+  );
+}
+
+/// One host's bridge, as the gallery scripts it: GET /api/daemon answers with
+/// [document], and a read fails entirely when [offline].
+class _UpdateBridge implements Transport {
+  _UpdateBridge(this.document, {this.offline = false});
+
+  final Map<String, dynamic> document;
+  final bool offline;
+
+  @override
+  Future<Response> send(Request request) async {
+    if (request.path != '/api/daemon') {
+      return const Response(status: 200, body: '{"error":""}');
+    }
+    if (offline) {
+      throw StateError('the host did not answer');
+    }
+    return Response(status: 200, body: jsonEncode(document));
+  }
+
+  @override
+  Stream<String> lines(Request request) =>
+      throw StateError('the daemon document opens no stream');
+}
+
+/// A timer that is never scheduled and never fires: a fixture's pending
+/// operation schedules its refresh against this, so no test inherits one.
+class _FixtureTimer implements Timer {
+  @override
+  bool get isActive => false;
+
+  @override
+  int get tick => 0;
+
+  @override
+  void cancel() {}
+}
+
+/// A drain status as one host reports it (contract.DrainStatus).
+Map<String, dynamic> _drainDocument({
+  String instance = 'daemon-box',
+  List<String> capabilities = const [
+    'durableRestartDrain',
+    'studioDrainControl',
+  ],
+  String? operation = 'op-4711',
+  int revision = 7,
+  String phase = 'draining',
+  String running = '1.8.2',
+  String? staged = '1.9.0',
+  List<Map<String, dynamic>> blockers = const [],
+  String? reason,
+  String? action,
+  Map<String, dynamic>? restart,
+}) => {
+  'version': running,
+  'profile': 'local',
+  'pid': 4711,
+  'startedAt': shellNow
+      .subtract(const Duration(hours: 3))
+      .millisecondsSinceEpoch,
+  'socket': '/home/u/.local/share/marshal/daemon/web.sock',
+  'instanceId': instance,
+  'capabilities': capabilities,
+  'projects': <String>[],
+  'pinned': <String>[],
+  'children': <Object?>[],
+  'hosts': <Object?>[],
+  if (staged != null || operation != null)
+    'drain': {
+      'instanceId': instance,
+      'operationId': ?operation,
+      'revision': revision,
+      'phase': phase,
+      'running': {'id': 'pair-running', 'version': running},
+      if (staged != null) 'target': {'id': 'pair-staged', 'version': staged},
+      if (staged != null) 'staged': {'id': 'pair-staged', 'version': staged},
+      'observedAt': shellNow
+          .subtract(const Duration(minutes: 1))
+          .millisecondsSinceEpoch,
+      'reason': ?reason,
+      'action': ?action,
+      if (blockers.isNotEmpty) 'blockers': blockers,
+    },
+  'restart': ?restart,
+};
+
+/// One owner holding a restart (contract.DrainBlocker), with the session a
+/// person can open on that host.
+Map<String, dynamic> _updateBlocker({
+  required String owner,
+  required String name,
+  String? work,
+  int waiting = 0,
+}) => {
+  'owner': owner,
+  'name': name,
+  'generation': 2,
+  'running': 0,
+  'waiting': waiting,
+  if (work != null)
+    'work': {
+      'instanceId': 'daemon-box',
+      'projectId': 'proj-$owner',
+      'kind': 'session',
+      'id': work,
+    },
+};
+
+/// A build staged with nothing asked for it yet: the host offers the restart.
+Widget _hostsStaged() => _hostsUpdate(
+  document: _drainDocument(operation: null, phase: '', blockers: const []),
+);
+
+/// A restart waiting on two project runs, though the fleet lists no running
+/// agent: the daemon's blocker list is what says so.
+Widget _hostsDraining() => _hostsUpdate(
+  document: _drainDocument(
+    blockers: [
+      _updateBlocker(owner: 'alpha', name: 'alpha', work: 'sess-1', waiting: 2),
+      _updateBlocker(owner: 'beta', name: 'beta', work: 'sess-2', waiting: 1),
+    ],
+  ),
+);
+
+/// A restart that is installing its gates: "Preparing to drain", and nothing
+/// for the operator to answer yet.
+Widget _hostsInstalling() => _hostsUpdate(
+  document: _drainDocument(
+    phase: 'installing',
+    operation: 'op-4711',
+    blockers: [_updateBlocker(owner: 'alpha', name: 'alpha', work: 'sess-1')],
+  ),
+);
+
+/// A restart that failed to activate: the reason and the recovery the host
+/// names, and nothing to press.
+Widget _hostsUpdateFailed() => _hostsUpdate(
+  document: _drainDocument(
+    phase: 'failed',
+    operation: 'op-4711',
+    staged: null,
+    reason: 'the new build exited before it opened its socket',
+    action: 'marshal daemon recover --drain op-4711 --target pair-staged',
+  ),
+);
+
+/// A host that stopped answering with an operation still pending: the last
+/// confirmed facts are kept, and marked with their age.
+Widget _hostsReconnecting() => _hostsUpdate(
+  document: _drainDocument(blockers: const []),
+  offline: true,
+  reach: HostReach.unreachable,
+);
+
+/// An older daemon, which reports its restart through its own field: its
+/// waiting reason is the one it writes.
+Widget _hostsLegacy() => _hostsUpdate(
+  document: _drainDocument(
+    operation: null,
+    phase: '',
+    staged: null,
+    capabilities: const [],
+    restart: const {
+      'reasons': ['the fleet is restarting after the turn in flight'],
+      'waitingFor': 'agent-7',
+      'refused': '',
+    },
+  ),
+);
+
+/// A host that drains durably without letting this Studio ask: the operator
+/// runs the socket command there instead.
+Widget _hostsReadOnly() => _hostsUpdate(
+  document: _drainDocument(
+    capabilities: const ['durableRestartDrain'],
+    operation: null,
+    phase: '',
+    blockers: const [],
+  ),
+);
+
+/// An update that is over: the durable outcome, and nothing left to press.
+Widget _hostsActive() => _hostsUpdate(
+  document: _drainDocument(
+    phase: 'active',
+    operation: 'op-4711',
+    running: '1.9.0',
+    staged: null,
+    blockers: const [],
+  ),
+);
+
+/// A build staged after an earlier update finished. The daemon reports the
+/// settled operation and the newly staged pair independently, so the second
+/// update is offered while the first one's outcome is still shown.
+Widget _hostsStagedAfterUpdate() => _hostsUpdate(
+  document: _drainDocument(
+    phase: 'active',
+    operation: 'op-4711',
+    running: '1.9.0',
+    staged: '2.0.0',
+    blockers: const [],
+  ),
+);
+
 /// One row of the ACP registry in each state a machine can be in (plan 3,
 /// task 9): the two Marshal already has, the one a press would install, and
 /// the four it cannot.
@@ -1828,6 +2083,23 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _edgesSheet(state: kind),
     },
   ),
+  // A parked factory worker's transcript, read without a runtime: the
+  // transcript under a parked-not-live marker, and each state it can be in.
+  ScreenCase(
+    name: 'parked worker transcript',
+    ready: () => _parkedTranscript(ParkedTranscriptStatus.ready),
+    states: {
+      StateKind.loading: () =>
+          _parkedTranscript(ParkedTranscriptStatus.loading),
+      StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
+      StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
+      StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
+      StateKind.unavailable: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unavailable),
+      StateKind.unauthorized: () =>
+          _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+    },
+  ),
   ScreenCase(
     name: 'approve drafts together',
     ready: () => _approveTogetherSheet(),
@@ -1868,6 +2140,34 @@ final screens = <ScreenCase>[
           state: () => _workItemScreen(state: state, decisionKind: kind),
       },
     ),
+  // A stop on known findings (design C5), the three states a person meets it
+  // in: rounds that are not converging, the round allowance used up on a
+  // finding no acceptance may pass, and a card whose acceptance the bridge
+  // refused in its own words.
+  ScreenCase(
+    name: 'work item · not converging',
+    ready: () => _stoppedScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · exhausted with a blocking finding',
+    ready: () => _stoppedScreen(item: _exhaustedOnABlocker()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(state: kind, item: _exhaustedOnABlocker()),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · accept refused',
+    ready: () => _refusedAcceptance(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(state: kind),
+    },
+  ),
   // The plan a planning thread hands to the factory (external agents plan 5,
   // task 7): its form, the files it may carry, a newer answer, the paths a
   // capture refused, and a review refused because the branch moved.
@@ -1909,6 +2209,56 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _planHandoffSheet(state: kind),
+    },
+  ),
+  // A handoff kept as a working draft (F6 decision 10, task 5): the sheet says
+  // where the draft stands — saved, in conflict, refused by the bridge, or with
+  // an outcome nobody knows — and the composer lists what a person can reopen.
+  ScreenCase(
+    name: 'handoff · a working draft',
+    ready: () => _workingDraftSheet(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workingDraftSheet(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'handoff · a conflict',
+    ready: () => _workingDraftSheet(conflict: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workingDraftSheet(state: kind, conflict: true),
+    },
+  ),
+  ScreenCase(
+    name: 'handoff · a refused conversion',
+    ready: () => _workingDraftSheet(refused: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workingDraftSheet(state: kind, refused: true),
+    },
+  ),
+  ScreenCase(
+    name: 'handoff · an unknown outcome',
+    ready: () => _workingDraftSheet(uncertain: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workingDraftSheet(state: kind, uncertain: true),
+    },
+  ),
+  ScreenCase(
+    name: 'composer · drafts',
+    ready: () => _composer(),
+    states: {
+      for (final kind in requiredStates) kind: () => _composer(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'composer · no drafts',
+    ready: () => _composer(drafts: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _composer(state: kind, drafts: false),
     },
   ),
   ScreenCase(
@@ -2024,6 +2374,78 @@ final screens = <ScreenCase>[
   ScreenCase(
     name: 'settings · hosts · down',
     ready: () => _hostsDown(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update staged',
+    ready: () => _hostsStaged(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update draining',
+    ready: () => _hostsDraining(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update preparing',
+    ready: () => _hostsInstalling(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update failed',
+    ready: () => _hostsUpdateFailed(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update reconnecting',
+    ready: () => _hostsReconnecting(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update legacy',
+    ready: () => _hostsLegacy(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update read-only',
+    ready: () => _hostsReadOnly(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update active',
+    ready: () => _hostsActive(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update staged after update',
+    ready: () => _hostsStagedAfterUpdate(),
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 0, state: kind),
@@ -2217,6 +2639,31 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _threadScreen(state: kind, pull: _threadPull()),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · a send the drain queued',
+    ready: () => _threadScreen(
+      composer: _drainComposer(placement: DraftPlacement.queued),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(
+          state: kind,
+          composer: _drainComposer(placement: DraftPlacement.queued),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · a draft the drain kept',
+    ready: () =>
+        _threadScreen(composer: _drainComposer(placement: DraftPlacement.kept)),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(
+          state: kind,
+          composer: _drainComposer(placement: DraftPlacement.kept),
+        ),
     },
   ),
   ScreenCase(
@@ -2592,6 +3039,7 @@ Widget _threadScreen({
   PullView? pull,
   model.ThreadRef? thread,
   StackStore? store,
+  Widget? composer,
 }) => ThreadScreen(
   thread: thread ?? _threadRef,
   store: store ?? StackStore.seeded(_threadSnapshot()),
@@ -2599,7 +3047,33 @@ Widget _threadScreen({
   inspector: inspector,
   pull: pull,
   state: state,
+  composer: composer,
 );
+
+/// A thread's composer as it draws what a daemon that is updating made of the
+/// last send (durable restart, plan 6 task 3): the work it durably recorded and
+/// will start once its update finishes, or the draft it refused before any side
+/// effect and this device still holds.
+///
+/// The queued receipt names its host and opens that host's update; the kept
+/// draft names no host to open, because nothing was recorded anywhere.
+Widget _drainComposer({required DraftPlacement placement}) {
+  final view = ThreadViewState()
+    ..draft = placement == DraftPlacement.kept
+        ? 'Run the login tests on this branch'
+        : '';
+  final model = ComposerModel.fixture(
+    view: view,
+    host: 'box',
+    draftReceipt: DraftReceipt(
+      placement: placement,
+      host: 'box',
+      queuedID: placement == DraftPlacement.queued ? 'hold-3f1a' : null,
+      drainID: 'op-3f1a',
+    ),
+  );
+  return ThreadComposer(model: model, view: view, onOpenHost: (_) {});
+}
 
 /// One coordinated task as the Marshal fixture names it.
 MarshalTask _marshalTask(
@@ -2841,6 +3315,406 @@ Widget _workItemScreen({StateKind? state, String decisionKind = 'question'}) =>
       profiles: const ['single', 'deep'],
     );
 
+/// One finding a review recorded (design C5): the severity the bridge kept, the
+/// file and line it names, and the reviewer's title.
+Map<String, Object?> _stopFinding(
+  String severity,
+  String title,
+  String path,
+  int line,
+) => {'severity': severity, 'title': title, 'path': path, 'line': line};
+
+/// One reviewed round of a stopped item: a complete review of the head it
+/// pushed, checks that passed on that head, and the findings it left open.
+Map<String, Object?> _stopRound(int number, List<Object?> findings) {
+  final head = 'head-$number';
+  final at = '2026-11-17T04:0$number:00Z';
+  return {
+    'number': number,
+    'approvalRevision': 1,
+    'implementEffectId': 'effect-implementer',
+    'baseSha': 'base-1',
+    'headSha': head,
+    'treeSha': 'tree-$number',
+    'ci': {
+      'headSha': head,
+      'checks': <Object?>[
+        {
+          'key': {'kind': 'check_run', 'name': 'test', 'appId': 7},
+          'id': 'check-test-$number',
+          'sha': head,
+          'status': 'completed',
+          'conclusion': 'success',
+          'url': '',
+          'logTail': '',
+          'observedAt': at,
+        },
+      ],
+      'complete': true,
+      'observedAt': at,
+    },
+    'implementation': null,
+    'review': {
+      'operationId': 'effect-reviewer',
+      'outcome': 'complete',
+      'summary': 'Round $number reviewed.',
+      'question': '',
+      'reason': '',
+      'baseSha': 'base-1',
+      'headSha': head,
+      'inputsAccessible': true,
+      'findings': findings,
+    },
+    'startedAt': '2026-11-17T03:5$number:00Z',
+    'finishedAt': at,
+  };
+}
+
+/// A work item stopped on known findings (design C5): one approval, the rounds
+/// it was implemented and reviewed in, and the decision that stopped it.
+contract.FactoryItem _stoppedItem({
+  required String kind,
+  required String reason,
+  required List<Object?> rounds,
+  int maxRounds = 3,
+}) => contract.FactoryItem.fromJson({
+  'id': 'item-12',
+  'title': 'Accept the findings the rounds left open',
+  'state': 'needs_input',
+  'stage': 'review',
+  'repoId': 'repo-1',
+  'projectRoot': '/home/u/alpha',
+  'hostId': 'local',
+  'branch': 'factory/item-12',
+  'baseSha': 'base-1',
+  'version': 9,
+  'draft': {
+    'requestId': 'req-12',
+    'title': 'Accept the findings the rounds left open',
+    'plan':
+        '## Task 1\nShow the trend and the open findings.\n'
+        '## Task 2\nAccept them and mark the item ready.\n',
+    'spec': 'A stopped item can be read and accepted from its own thread.',
+    'config': {
+      'repoId': 'repo-1',
+      'projectRoot': '/home/u/alpha',
+      'hostId': 'local',
+      'targetBranch': 'main',
+      'workspace': '',
+      'native': true,
+      'implementerRouting': null,
+      'reviewerRouting': null,
+      'reviewerInstructions': '',
+      'implementerAuto': true,
+      'expectedChecks': <Object?>[],
+      'noRequiredCiAcknowledged': true,
+      'maxRounds': maxRounds,
+      'ciPollSeconds': 30,
+      'ciWaitSeconds': 900,
+    },
+  },
+  'approvals': <Object?>[
+    {
+      'revision': 1,
+      'plan':
+          '## Task 1\nShow the trend and the open findings.\n'
+          '## Task 2\nAccept them and mark the item ready.\n',
+      'spec': 'A stopped item can be read and accepted from its own thread.',
+      'planHash': 'hash-1',
+      'config': {
+        'repoId': 'repo-1',
+        'projectRoot': '/home/u/alpha',
+        'hostId': 'local',
+        'targetBranch': 'main',
+        'workspace': '',
+        'native': true,
+        'implementerRouting': null,
+        'reviewerRouting': null,
+        'reviewerInstructions': '',
+        'implementerAuto': true,
+        'expectedChecks': <Object?>[],
+        'noRequiredCiAcknowledged': true,
+        'maxRounds': maxRounds,
+        'ciPollSeconds': 30,
+        'ciWaitSeconds': 900,
+      },
+      'implementerSubagents': {'enabled': false, 'concurrency': 0},
+      'reviewerSubagents': {'enabled': false, 'concurrency': 0},
+      'approvedAt': '2026-11-17T03:45:00Z',
+    },
+  ],
+  'grants': <Object?>[],
+  'rounds': rounds,
+  'workers': <Object?>[
+    {
+      'agentId': 'agent-imp',
+      'sessionId': 'sess-imp',
+      'role': 'implementer',
+      'spawnEffectId': 'effect-implementer',
+      'parked': true,
+      'subagents': {'enabled': false, 'concurrency': 0},
+    },
+    {
+      'agentId': 'agent-rev',
+      'sessionId': 'sess-rev',
+      'role': 'reviewer',
+      'spawnEffectId': 'effect-reviewer',
+      'parked': true,
+      'subagents': {'enabled': false, 'concurrency': 0},
+    },
+  ],
+  'prs': <Object?>[],
+  'effects': <Object?>[],
+  'decision': {
+    'id': 'decision-2',
+    'kind': kind,
+    'question': '',
+    'reason': reason,
+    'effectId': 'effect-reviewer',
+    'createdAt': '2026-11-17T04:05:00Z',
+  },
+  'history': <Object?>[
+    {
+      'sequence': 1,
+      'at': '2026-11-17T03:40:00Z',
+      'kind': 'created',
+      'message': 'the draft was created',
+      'effectId': '',
+    },
+    {
+      'sequence': 2,
+      'at': '2026-11-17T03:50:00Z',
+      'kind': 'implement_started',
+      'message': 'the implementer started',
+      'effectId': 'effect-implementer',
+    },
+    {
+      'sequence': 3,
+      'at': '2026-11-17T04:01:00Z',
+      'kind': 'review_completed',
+      'message': 'the reviewer finished the round',
+      'effectId': 'effect-reviewer',
+    },
+    {
+      'sequence': 4,
+      'at': '2026-11-17T04:05:00Z',
+      // factoryDecision records the decision's own kind as the event's.
+      'kind': kind,
+      'message': reason,
+      'effectId': '',
+    },
+  ],
+  'createdAt': '2026-11-17T03:40:00Z',
+  'approvedAt': '2026-11-17T03:45:00Z',
+  'updatedAt': '2026-11-17T04:05:00Z',
+});
+
+/// A stop whose reviews stopped falling: the findings a repair has to answer
+/// went 2 → 1 → 1 → 1, so the last three reviews do not fall and another round
+/// buys the same repair again (design C3).
+///
+/// Its checks passed on the latest head and no finding blocks it, so the bridge
+/// would take an acceptance: the card draws it as the one primary answer.
+contract.FactoryItem _notConvergingItem() => _stoppedItem(
+  kind: 'not_converging',
+  reason:
+      'should-fix and blocking per review: 2, 1, 1, 1; still open: The '
+      'acceptance keeps the reason only while the screen lives',
+  rounds: [
+    _stopRound(1, [
+      _stopFinding(
+        'should-fix',
+        'The trend counts a finding a repair answered',
+        'app/lib/src/ui/factory/convergence_card.dart',
+        41,
+      ),
+      _stopFinding(
+        'should-fix',
+        'The acceptance keeps the reason only while the screen lives',
+        'app/lib/src/ui/factory/item_asks.dart',
+        130,
+      ),
+    ]),
+    _stopRound(2, [
+      _stopFinding(
+        'should-fix',
+        'The acceptance keeps the reason only while the screen lives',
+        'app/lib/src/ui/factory/item_asks.dart',
+        130,
+      ),
+    ]),
+    _stopRound(3, [
+      _stopFinding(
+        'should-fix',
+        'The acceptance keeps the reason only while the screen lives',
+        'app/lib/src/ui/factory/item_asks.dart',
+        130,
+      ),
+      _stopFinding(
+        'nit',
+        'Name the round the trend starts at',
+        'app/lib/src/ui/factory/convergence_card.dart',
+        30,
+      ),
+      _stopFinding(
+        'nit',
+        'The findings list repeats the severity the trend counts',
+        'app/lib/src/ui/factory/convergence_card.dart',
+        146,
+      ),
+    ]),
+    // The fourth review answers the third's should-fix and finds the same
+    // count again: 1, 1, 1 in the window is what the stop is for.
+    _stopRound(4, [
+      _stopFinding(
+        'should-fix',
+        'The acceptance keeps the reason only while the screen lives',
+        'app/lib/src/ui/factory/item_asks.dart',
+        130,
+      ),
+    ]),
+  ],
+);
+
+/// A stop whose round allowance ran out with a blocking finding open: the
+/// bridge would refuse an acceptance, so the card draws it disabled with the
+/// reason in its tooltip (design C5). Its checks passed on the latest head, so
+/// the blocking finding is the one reason an acceptance cannot be sent.
+contract.FactoryItem _exhaustedOnABlocker() => _stoppedItem(
+  kind: 'exhausted',
+  reason: 'implementation round allowance exhausted',
+  maxRounds: 2,
+  rounds: [
+    _stopRound(1, [
+      _stopFinding(
+        'should-fix',
+        'A repair that changes nothing is counted as converging',
+        'app/lib/src/model/work_item_model.dart',
+        812,
+      ),
+      _stopFinding(
+        'should-fix',
+        'The retry keeps the rounds the item already spent',
+        'app/lib/src/ui/factory/recovery_form.dart',
+        149,
+      ),
+    ]),
+    _stopRound(2, [
+      _stopFinding(
+        'blocking',
+        'The retry starts a second implementer over the same branch',
+        'internal/factory/recovery.go',
+        88,
+      ),
+      _stopFinding(
+        'should-fix',
+        'The retry keeps the rounds the item already spent',
+        'app/lib/src/ui/factory/recovery_form.dart',
+        149,
+      ),
+    ]),
+  ],
+);
+
+/// A stopped item's thread, or one of its §7 states (design C5).
+///
+/// [onAccept] is the host's acceptance: a host that cannot accept draws none,
+/// so every case here offers one. The others are the host's own answers, so a
+/// person reading the shot sees the card a real item draws.
+Widget _stoppedScreen({
+  StateKind? state,
+  contract.FactoryItem? item,
+  Future<void> Function(String reason)? onAccept,
+}) => WorkItemScreen(
+  item: wmodel.WorkItemView.of('local', item ?? _notConvergingItem()),
+  state: state,
+  now: shellNow,
+  profiles: const ['single', 'deep'],
+  onAccept: onAccept ?? (_) async {},
+  onRetryWork: (_) async {},
+  onStop: () async {},
+);
+
+/// The same card after the bridge refused the acceptance it was given (design
+/// C5): its own words under the ask, and the reason the person typed still in
+/// hand for the next attempt.
+///
+/// The refusal is the card's own state — it is what the bridge's answer becomes
+/// — so this fixture reaches it as a person does: it presses the card's one
+/// acceptance, answers its sheet with the reason typed, and lets the host
+/// refuse. The card, the sheet and the words are the screen's own; only the
+/// taps are made here, because a shot is a widget rather than a test's gestures.
+class _RefusedAcceptance extends StatefulWidget {
+  const _RefusedAcceptance();
+
+  /// The reason the person typed into the acceptance's sheet.
+  static const String reason =
+      'Both findings are in code this change already touches, and the next '
+      'plan rewrites them.';
+
+  /// What the bridge answered: the conflict of an acceptance sent against a
+  /// decision someone else answered while the sheet was open
+  /// (web/bridge/factory_controller.go's factoryApplyAcceptance).
+  static const String refusal =
+      'factory conflict: the acceptance answers a decision this item is no '
+      'longer stopped on';
+
+  @override
+  State<_RefusedAcceptance> createState() => _RefusedAcceptanceState();
+}
+
+class _RefusedAcceptanceState extends State<_RefusedAcceptance> {
+  @override
+  void initState() {
+    super.initState();
+    // The tap is made once the card is laid out: the acceptance is the card's
+    // own control, found in the tree the screen built.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _refuse());
+  }
+
+  void _refuse() {
+    if (!mounted) return;
+    final accept = _control(acceptLabel, from: context);
+    if (accept == null) return;
+    // The acceptance, which opens its sheet and waits for the reason typed.
+    accept();
+    // The sheet's own accept answers it with the words (design C5), so the
+    // reason is the one a person typed and the card is the one it draws.
+    Navigator.of(context, rootNavigator: true).pop(_RefusedAcceptance.reason);
+  }
+
+  @override
+  Widget build(BuildContext context) => _stoppedScreen(
+    onAccept: (reason) async => throw BridgeFailure(
+      409,
+      jsonEncode({'error': _RefusedAcceptance.refusal, 'code': 'conflict'}),
+    ),
+  );
+}
+
+/// The first enabled control labelled [label] under [from], or null when the
+/// tree it built offers none.
+VoidCallback? _control(String label, {required BuildContext from}) {
+  VoidCallback? found;
+  void visit(Element element) {
+    if (found != null) return;
+    final widget = element.widget;
+    if (widget is Btn && widget.label == label && widget.onTap != null) {
+      found = widget.onTap;
+      return;
+    }
+    element.visitChildren(visit);
+  }
+
+  (from as Element).visitChildren(visit);
+  return found;
+}
+
+/// The stopped item's thread after the bridge refused an acceptance, with the
+/// bridge's words under the card and the typed reason kept for the next
+/// attempt.
+Widget _refusedAcceptance() => const _RefusedAcceptance();
+
 /// A plan run: two tasks, the first passed with a repair round, the second
 /// running, and a question waiting on a person.
 RunModel _runModel() => RunModel(
@@ -3067,6 +3941,186 @@ HandoffModel _movedBranchReview() {
   unawaited(review.approve());
   return review;
 }
+
+/// The project's factory defaults for a working draft's review: one repository,
+/// no checks (the review acknowledges that), three rounds.
+const _draftDefaults = ProjectDefaults(repoID: 'repo-1', maxRounds: 3);
+
+/// One draft's stored content, as the Studio saves the review below: the
+/// repository is left blank to follow the project, which states one, and the
+/// checks are acknowledged rather than named.
+const _draftContent = WorkingDraftContent(
+  title: 'Clean up the test fixtures',
+  plan: '## Task 1\nMap the fixtures and who reads them.\n',
+  spec: 'Nothing that reads them is left unbuilt.\n',
+  repoID: '',
+  targetBranchOverride: '',
+  workspaceOverride: '',
+  implementerOverride: '',
+  reviewerOverride: '',
+  reviewerInstructions: '',
+  maxRoundsOverride: '',
+  ciPollOverride: '',
+  ciWaitOverride: '',
+  checksMode: 'none',
+  expectedChecksText: '',
+  native: true,
+  nativeChosen: false,
+  implementerAuto: true,
+  noRequiredCIAcknowledged: true,
+);
+
+/// The draft the fixture's review is editing, as the bridge holds it.
+const _heldDraft = WorkingDraft(
+  id: 'd-1',
+  projectRoot: '/home/u/marshal',
+  version: 2,
+  state: 'editing',
+  content: _draftContent,
+  updatedAt: '2026-11-17T04:00:00Z',
+);
+
+/// One project's drafts, in the state a fixture is about: a version the bridge
+/// holds, and the routes that put it there. [conflict] is a save the bridge
+/// refused, [conversion] a conversion it answered.
+DraftsModel _fixtureDrafts({
+  bool conflict = false,
+  DraftConversion conversion = DraftConversion.none,
+}) {
+  final model = DraftsModel(
+    projectRoot: _heldDraft.projectRoot,
+    // Long enough never to fire on its own: the fixture is what writes.
+    autosave: const Duration(seconds: 30),
+    create: (request) async => _heldDraft,
+    save: (id, request) async {
+      if (conflict) throw BridgeFailure(409, 'conflict');
+      return WorkingDraft(
+        id: id,
+        projectRoot: _heldDraft.projectRoot,
+        version: _heldDraft.version + 1,
+        state: 'editing',
+        content: request.content,
+        updatedAt: '2026-11-17T04:05:00Z',
+      );
+    },
+    // The version the bridge holds after a refusal: `editing` with its reason
+    // for a refusal, `converting` for an outcome it never established.
+    read: (id) async => WorkingDraft(
+      id: id,
+      projectRoot: _heldDraft.projectRoot,
+      version: _heldDraft.version + 2,
+      state: conversion == DraftConversion.uncertain ? 'converting' : 'editing',
+      content: _heldDraft.content,
+      updatedAt: _heldDraft.updatedAt,
+      error: conversion == DraftConversion.refused
+          ? 'The factory refused it: the target branch has moved.'
+          : '',
+    ),
+    list: (root) async => [_heldDraft],
+    remove: (id, request) async {},
+    convert: (id, request) async =>
+        throw BridgeFailure(409, 'the factory refused it'),
+  );
+  model.adopt(_heldDraft);
+  if (conflict) {
+    model.scheduleSave(_draftContent);
+    unawaited(model.saveNow());
+  }
+  return model;
+}
+
+/// A handoff kept as a working draft (F6 decision 10): the sheet a person
+/// opened from the composer, with where its draft stands — saved, in
+/// [conflict], [refused] by the bridge, or [uncertain].
+Widget _workingDraftSheet({
+  StateKind? state,
+  bool conflict = false,
+  bool refused = false,
+  bool uncertain = false,
+}) {
+  final drafts = _fixtureDrafts(
+    conflict: conflict,
+    conversion: refused
+        ? DraftConversion.refused
+        : (uncertain ? DraftConversion.uncertain : DraftConversion.none),
+  );
+  final review = HandoffModel(
+    defaults: _draftDefaults,
+    projectRoot: _heldDraft.projectRoot,
+    title: 'Clean up the test fixtures',
+    plan: '## Task 1\nMap the fixtures and who reads them.\n',
+    spec: 'Nothing that reads them is left unbuilt.\n',
+    choices: _handoffChoices,
+    drafts: drafts,
+    settingsVersion: '"settings-1"',
+    readSettingsVersion: (root) async => '"settings-1"',
+    create: (draft) async => throw StateError('the fixture creates nothing'),
+  );
+  if (refused || uncertain) {
+    // The bridge needs the acknowledgement before it stores an item.
+    review.setNoRequiredCIAcknowledged(true);
+    // The refusal or the unknown outcome is what the sheet is showing:
+    // approving is how it is asked for.
+    unawaited(review.approve());
+  }
+  return handoffSheet(review, state: state);
+}
+
+/// The composer's model for a fixture: a project that is trusted and available,
+/// with no recent prompts, issues or recipes, so the Drafts menu is the
+/// subject.
+NewWorkModel _composerModel() => NewWorkModel(
+  defaults: NewWorkDefaults.fromProject(
+    const contract.ProjectStatus(
+      root: '/home/u/marshal',
+      available: true,
+      trust: contract.TrustState.trustTrusted,
+      isolation: 'available',
+    ),
+  ),
+  recentPrompts: () async => const contract.RecentPrompts(prompts: []),
+  issues: (project) async => const [],
+  recipes: () async => const [],
+  spawn: (request) async => const contract.SpawnResult(agentID: 'a-9'),
+  options: const {},
+  notes: const {},
+);
+
+/// One project's composer (agent-first Studio, task 2) with its unfinished
+/// [drafts] in the Options menu, or with none.
+Widget _composer({StateKind? state, bool drafts = true}) => ProjectComposer(
+  model: _composerModel(),
+  project: '/home/u/marshal',
+  host: 'local',
+  now: shellNow,
+  state: state,
+  drafts: drafts
+      ? [
+          DraftVersion(
+            id: 'd-1',
+            version: 2,
+            title: 'Clean up the test fixtures',
+            plan: '## Task 1\nMap the fixtures and who reads them.\n',
+            spec: '',
+            state: 'editing',
+            updatedAt: shellNow
+                .subtract(const Duration(minutes: 5))
+                .toIso8601String(),
+          ),
+          DraftVersion(
+            id: 'd-2',
+            version: 4,
+            title: 'Waiting on the bridge',
+            plan: '',
+            spec: '',
+            state: 'converting',
+            updatedAt: shellNow
+                .subtract(const Duration(minutes: 2))
+                .toIso8601String(),
+          ),
+        ]
+      : const [],
+);
 
 /// One project's page state as the enforcement tests pump it: settings with an
 /// inherited factory role, a health report, one plan run and a discovery report
@@ -3370,6 +4424,30 @@ FloorModel _floorModel() {
       ),
     ],
   );
+  // Waiting on CI: two of three checks passed, one still running.
+  final checkingItem = factoryItem(
+    id: 'wo-16',
+    title: 'Checks station on the assembly line',
+    state: 'checking',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    rounds: [
+      factoryRound(
+        number: 1,
+        ci: factoryCI(
+          checks: [
+            factoryCheck(name: 'flutter_test'),
+            factoryCheck(name: 'flutter_analyze'),
+            factoryCheck(
+              name: 'go_test',
+              status: 'in_progress',
+              conclusion: '',
+            ),
+          ],
+        ),
+      ),
+    ],
+  );
   final readyItem = factoryItem(
     id: 'wo-14',
     title: 'Worker rack TUI attach handoff',
@@ -3429,6 +4507,7 @@ FloorModel _floorModel() {
     items: [
       (host: 'studio-box', item: planItem),
       (host: 'studio-box', item: multiPrItem),
+      (host: 'studio-box', item: checkingItem),
       (host: 'mac-mini', item: reviewItem),
       (host: 'studio-box', item: readyItem),
       (host: 'studio-box', item: submittedFirst),
@@ -3480,6 +4559,43 @@ FloorModel _floorModel() {
     lanes: 2,
     held: 1,
     queueHost: 'studio-box',
+    // The implementers report what they are doing, their todos and their
+    // route; wo-12's plan has five tasks of which two are committed, and
+    // wo-14's commits could not be read.
+    workerAgents: [
+      model.threadFor(
+        'studio-box',
+        agent(
+          id: 'ag-impl-1',
+          project: '/home/u/marshal',
+          status: contract.AgentState.agentRunning,
+          activity: 'file.edit app/lib/src/ui/kit/worker_rack.dart',
+          lastActive: shellNow.subtract(const Duration(minutes: 2)),
+          todosDone: 3,
+          todosTotal: 7,
+          todoCurrent: 'Draw the progress bar',
+          model: 'deepseek-v4.1-flash:1017',
+          provider: 'ollama-cloud',
+          preset: 'ollama-cloud/deepseek-v4.1-flash:1017',
+        ),
+      ),
+      model.threadFor(
+        'mac-mini',
+        agent(
+          id: 'ag-rev-1',
+          project: '/home/u/widgets',
+          status: contract.AgentState.agentRunning,
+          activity: 'shell.run go test ./...',
+          lastActive: shellNow.subtract(const Duration(seconds: 40)),
+          model: 'gpt-x',
+          provider: 'openai',
+        ),
+      ),
+    ],
+    planProgress: const {
+      ('studio-box', 'wo-12'): PlanTaskProgress(total: 5, done: 2),
+      ('studio-box', 'wo-14'): PlanTaskProgress(total: 4),
+    },
     independentAgents: [
       model.threadFor(
         'mac-mini',
@@ -3588,6 +4704,36 @@ Widget _floorQueue({StateKind? state}) => FloorScreen(
   onOpenTranscript: (_, _) {},
   onMoveQueueRow: (_, {before, after}) {},
 );
+
+/// The parked-worker transcript in [status]. A held transcript is the thread
+/// fixture's, read 4m before the screen's clock.
+Widget _parkedTranscript(ParkedTranscriptStatus status) {
+  final held =
+      status == ParkedTranscriptStatus.ready ||
+      status == ParkedTranscriptStatus.stale;
+  return SizedBox(
+    height: 520,
+    child: ParkedTranscriptBody(
+      store: ParkedTranscriptStore.preset(
+        status: status,
+        snapshot: held ? _threadSnapshot() : null,
+        reason: switch (status) {
+          ParkedTranscriptStatus.error => 'The bridge could not be read.',
+          ParkedTranscriptStatus.stale => 'The bridge could not be read.',
+          ParkedTranscriptStatus.unavailable =>
+            'The worker ran in a container, and its history stays inside it '
+                'while it is not running.',
+          _ => '',
+        },
+        readAt: held ? DateTime.utc(2026, 12, 10, 9, 26) : null,
+      ),
+      density: Density.comfortable,
+      now: DateTime.utc(2026, 12, 10, 9, 30),
+      host: 'studio-box',
+      live: () => const SizedBox.shrink(),
+    ),
+  );
+}
 
 /// The edges sheet's fixture: a draft setting its needs among the other orders
 /// of its repository (queue spec §5.1). It is wrapped in the vertical scroll

@@ -145,6 +145,7 @@ void main() {
       String spec, {
       String? agentID,
       PlanSnapshot? snapshot,
+      WorkingDraft? draft,
     }) async {
       final review = HandoffModel(
         defaults: const ProjectDefaults(

@@ -14,12 +14,18 @@ class _Routes {
   bool fail = false;
   bool failCancel = false;
 
+  /// What [prompt] and [steer] throw instead of their plain refusal, when the
+  /// test has a shape of its own to carry — a drain's typed answer.
+  Object? failWith;
+
   Future<void> prompt(String text) async {
+    if (failWith != null) throw failWith!;
     if (fail) throw Exception('refused');
     prompts.add(text);
   }
 
   Future<void> steer(String text) async {
+    if (failWith != null) throw failWith!;
     if (fail) throw Exception('refused');
     steers.add(text);
   }

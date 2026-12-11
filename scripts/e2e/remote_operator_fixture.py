@@ -83,6 +83,319 @@ _HOP_BY_HOP = {
 # fixture gives up and reports the process's own log.
 _START_TIMEOUT = 60.0
 
+# A prompt held by a drain is a request that stays open until its ask is
+# answered, so the proxy relays one for longer than a drain can last.
+_PROXY_TIMEOUT = 300.0
+
+
+# The fixture child's drain gate: the scripted agent (/remote_operator_agent.py)
+# behind a process that answers the owner-control methods a drain asks a child
+# for (internal/acp/drain.go: daemon/drain_install, drain_state, drain_thaw).
+#
+# It is the fixture's stand-in for the child side of that protocol, and the one
+# piece of state it keeps is the work that holds the gate: a `session/prompt`
+# it forwarded whose result has not been written back yet. So the member a
+# drain reports is the scripted agent's parked approval — real work, held by a
+# real ask — and answering that ask is what lets the gate seal.
+#
+# It never answers for the agent: every other frame goes to it unchanged, on
+# the same stdin and stdout the bridge speaks ACP on.
+_GATE_AGENT = '''#!/usr/bin/env python3
+"""One ACP child, with the drain gate its supervising bridge asks a process for.
+
+Serves daemon/drain_install, daemon/drain_state and daemon/drain_thaw itself
+and relays every other frame to the scripted agent unchanged. A turn the agent
+has not finished — a session/prompt whose result is still owed — is the gate's
+member. Writes one JSON line per gate answer to E2E_GATE_LOG when it is set.
+
+The control methods are answered on this process's reading loop, while a
+forwarded prompt's result is still outstanding: a drain asks a child for its
+gate while that child is in the middle of a turn, which is the whole point of
+the gate, and internal/acp serves each request on its own goroutine. Nothing
+here serializes the two: the lock below is held only long enough to read or
+update the gate's state, never across relaying a frame or writing the log, so
+an install can never queue behind a parked turn.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+
+AGENT = "__AGENT__"
+LOG = os.environ.get("E2E_GATE_LOG", "")
+
+_lock = threading.Lock()
+_drain = ""
+_epoch = 0
+_thawed = ""
+# prompt request ids forwarded to the agent and not yet answered.
+_turns: dict = {}
+
+
+def _log(line: dict) -> None:
+    if not LOG:
+        return
+    try:
+        with open(LOG, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line) + "\\n")
+    except OSError:
+        return
+
+
+def _out(frame: dict) -> None:
+    sys.stdout.write(json.dumps(frame) + "\\n")
+    sys.stdout.flush()
+
+
+def _gate() -> dict:
+    with _lock:
+        return _gate_locked()
+
+
+def _gate_locked() -> dict:
+    """The gate's state. The caller holds _lock (it is not reentrant)."""
+    drain, epoch = _drain, _epoch
+    members = [{"kind": "a turn", "sessionId": sid} for sid in _turns.values()]
+    gate = "open"
+    if drain:
+        gate = "draining" if members else "drained"
+    return {
+        "drainId": drain,
+        "bootId": "",
+        "epoch": epoch,
+        "gate": gate,
+        "members": members,
+        "blockers": ["a turn in " + m["sessionId"] for m in members],
+        "empty": bool(drain) and not members,
+    }
+
+
+def _install(drain_id: str) -> dict:
+    global _drain, _epoch
+    with _lock:
+        if drain_id and drain_id != _drain:
+            _drain, _epoch = drain_id, _epoch + 1
+        state = _gate_locked()
+    _log({"method": "drain_install", "drainId": drain_id, "state": state})
+    return state
+
+
+def _thaw(drain_id: str) -> dict:
+    global _drain, _epoch, _thawed
+    with _lock:
+        thawed = bool(drain_id) and drain_id == _drain
+        if thawed:
+            _drain, _epoch, _thawed = "", _epoch + 1, drain_id
+        state = _gate_locked()
+    state["gate"] = "open" if not _drain else state["gate"]
+    _log({"method": "drain_thaw", "drainId": drain_id, "thawed": thawed, "state": state})
+    return {"state": state, "thawed": thawed}
+
+
+# The independent roots internal/acp's fence refuses once a drain is installed
+# (drainRootMethods, internal/acp/drain.go). Reads, session/stack, permission and
+# gate answers, session/cancel and stops are deliberately absent: they act on
+# work that already exists, and a drain keeps them available.
+_FENCED = {
+    "session/prompt",
+    "session/new",
+    "session/command",
+    "session/swarm_start",
+    "session/sdd_start",
+    "session/agent_run",
+    "session/review",
+    "session/watch_start",
+}
+
+
+def _refusal(frame_id, drain_id: str) -> dict:
+    """The typed refusal the real child's fence answers a submission with.
+
+    internal/acp answers acpwire.DrainRefusalError: a JSON-RPC error whose data
+    is the whole acpwire.Error, whose own code is daemon_draining. That data is
+    what the bridge reads the code out of (web/bridge/child.go's
+    childError.refusal), and what it turns into the 503 with a Retry-After a
+    client keeps its draft for.
+    """
+    message = "the process is draining: new work is refused until the drain is withdrawn"
+    return {
+        "jsonrpc": "2.0",
+        "id": frame_id,
+        "error": {
+            "code": -32603,
+            "message": message,
+            "data": {
+                "code": "daemon_draining",
+                "message": message,
+                "data": {"drainId": drain_id, "retryable": True},
+            },
+        },
+    }
+
+
+def _pump(proc) -> None:
+    """Relay the agent's frames, and note which turns have finished.
+
+    A relay that dies has to leave a reason: without one the child silently
+    stops answering, and every later request hangs until a client times out
+    instead of failing with the exception that killed the relay.
+    """
+    try:
+        _relay(proc)
+    except Exception as exc:  # noqa: BLE001 - the log is the only witness left
+        _log({"method": "relay_failed", "error": type(exc).__name__ + ": " + str(exc)})
+        raise
+
+
+def _relay(proc) -> None:
+    """Relay the agent's frames, and note which turns have finished."""
+    global _epoch
+    for line in proc.stdout:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            frame = json.loads(line)
+        except json.JSONDecodeError:
+            sys.stdout.write(line + "\\n")
+            sys.stdout.flush()
+            continue
+        if "method" not in frame and "id" in frame:
+            # The gate's new state is computed under the lock and the log line
+            # is written outside it: _gate_locked takes the lock itself, so
+            # calling _gate here while holding it deadlocked this loop and every
+            # later install behind it. The global is what makes this an update
+            # of the gate's epoch rather than a local the loop would fail on.
+            finished = False
+            with _lock:
+                if _turns.pop(frame["id"], None) is not None:
+                    _epoch += 1
+                    finished = True
+                    state = _gate_locked()
+            if finished:
+                _log({"method": "turn_finished", "id": frame["id"], "state": state})
+        sys.stdout.write(line + "\\n")
+        sys.stdout.flush()
+
+
+def main() -> int:
+    proc = subprocess.Popen(
+        [sys.executable, AGENT] + sys.argv[1:],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    threading.Thread(target=_pump, args=(proc,), daemon=True).start()
+    global _epoch
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            frame = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        method = frame.get("method", "")
+        if method in ("daemon/drain_install", "daemon/drain_state", "daemon/drain_thaw"):
+            params = frame.get("params") or {}
+            if method == "daemon/drain_install":
+                result = _install(str(params.get("drainId") or ""))
+            elif method == "daemon/drain_thaw":
+                result = _thaw(str(params.get("drainId") or ""))
+            else:
+                result = _gate()
+            if "id" in frame:
+                _out({"jsonrpc": "2.0", "id": frame["id"], "result": result})
+            continue
+        if method in _FENCED:
+            # The gate's answer for a submission once a drain is installed: the
+            # real child refuses every independent root before its first side
+            # effect, with the typed refusal above. A prompt already forwarded is
+            # a member of the drain; nothing new is admitted.
+            with _lock:
+                drain_id = _drain
+            if drain_id:
+                if "id" in frame:
+                    _out(_refusal(frame["id"], drain_id))
+                _log({"method": "refused", "drainId": drain_id, "of": method})
+                continue
+        if method == "session/prompt" and "id" in frame:
+            with _lock:
+                _turns[frame["id"]] = (frame.get("params") or {}).get("sessionId", "")
+                _epoch += 1
+        proc.stdin.write(line + "\\n")
+        proc.stdin.flush()
+    try:
+        proc.stdin.close()
+    except OSError:
+        pass
+    return proc.wait()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+'''
+
+
+class _RestartRequest:
+    """One `marshal daemon restart` running in the background.
+
+    The shipped CLI's non-forced restart waits while a drain holds it and
+    returns when the new generation serves, so its output is the line an
+    operator reads — and what a check asserts on.
+    """
+
+    def __init__(self, argv: list[str], *, env: dict, cwd: str):
+        self._lines: list[str] = []
+        self._lock = threading.Lock()
+        self.proc = subprocess.Popen(
+            argv,
+            env=env,
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            start_new_session=True,
+        )
+        self._thread = threading.Thread(target=self._pump, daemon=True)
+        self._thread.start()
+
+    def _pump(self) -> None:
+        assert self.proc.stdout is not None
+        for line in self.proc.stdout:
+            with self._lock:
+                self._lines.append(line.rstrip())
+
+    def output(self) -> str:
+        with self._lock:
+            return "\n".join(self._lines)
+
+    def wait_for(self, predicate, *, timeout: float = 60.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate(self.output()):
+                return True
+            if self.proc.poll() is not None:
+                return predicate(self.output())
+            time.sleep(0.1)
+        return predicate(self.output())
+
+    def stop(self) -> None:
+        try:
+            self.proc.terminate()
+            self.proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                self.proc.kill()
+            except OSError:
+                pass
+
 
 class FixtureUnavailable(Exception):
     """A precondition the environment lacks, named so the group can skip."""
@@ -256,7 +569,7 @@ class _Proxy:
             if k.lower() not in _HOP_BY_HOP and k.lower() != "host"
         }
         headers["Host"] = self.public_host
-        conn = http.client.HTTPConnection("127.0.0.1", self.upstream_port, timeout=30)
+        conn = http.client.HTTPConnection("127.0.0.1", self.upstream_port, timeout=_PROXY_TIMEOUT)
         try:
             conn.request(handler.command, path, body=payload, headers=headers)
             upstream = conn.getresponse()
@@ -308,13 +621,31 @@ class _Host:
         self.cache = _mkdir(os.path.join(root, "cache"))
         self.project = _mkdir(os.path.join(root, "projects", "demo"), 0o755)
         self.studio = os.path.join(root, "studio")
-        self.socket = os.path.join(root, "daemon.sock")
+        # The daemon's own directory, in the layout the shipped CLI resolves
+        # (internal/daemon.PathsForInstance: DataDir(home)/daemon): `marshal
+        # daemon stage`, `restart` and `status` are then the real programs
+        # against this fixture's daemon rather than a re-implementation of them.
+        self.daemon_dir = _mkdir(os.path.join(self.data, "marshal", "daemon"), 0o700)
+        self.socket = os.path.join(self.daemon_dir, "marshal.sock")
+        self.state_dir = os.path.join(self.daemon_dir, "state")
+        self.launcher = os.path.join(self.daemon_dir, "launcher", "marshal")
         self.log = os.path.join(root, "daemon.log")
         self.markers = _mkdir(os.path.join(root, "markers"))
         self.instance_id = ""
         self.preview_addr = ""
         self.web_port = 0
         self.proc: subprocess.Popen | None = None
+        # A drain destination is one the daemon lets the Studio act on
+        # ([daemon] studio_drain_control). The worker starts with it on, so the
+        # journey's two devices drive a real drain; a check turns it off and
+        # back on to prove the destination's own opt-in, not the caller's.
+        self.studio_drain_control = False
+        # The pair a deployment staged: what a drain may ask for.
+        self.staged: dict = {}
+        # The marshal this host's daemon spawns children with. The worker's is
+        # the gate-serving wrapper, so its project child answers the owner
+        # control methods a drain asks it for.
+        self.marshal_bin = ""
 
 
 class RemoteOperatorFixture:
@@ -367,14 +698,37 @@ class RemoteOperatorFixture:
         self._stage_studio(self.worker, studio)
         self._stage_studio(self.home, studio)
         self._write_launchers(marshal)
+        self.marshal = marshal
+        # The worker's children are the gate-serving child, so a drain asked of
+        # it is answered by the process that is really running the work.
+        self.worker.marshal_bin = self.gate_marshal
+        self.worker.studio_drain_control = True
+        self.home.marshal_bin = self.fixture_marshal
         self._start_sshd()
         self._start_daemon(self.worker, webbridge)
+        # The managed deployment, as `marshal daemon install --adopt-generation`
+        # and `marshal daemon stage --from DIR` publish it on a real host.
+        self._install_launcher(self.worker)
+        self.worker.staged = self.stage_drain(self.worker)
         self._write_remote_marshal()
         self._write_fleet()
         self._start_daemon(self.home, webbridge, published=True)
         self._wait_for_worker()
         self._start_proxies()
         self.summary = self.verify_origins()
+        self.summary["drain"] = {
+            "worker": {
+                "instanceId": self.worker.instance_id,
+                "stateDir": self.worker.state_dir,
+                "launcher": self.worker.launcher,
+                "socket": self.worker.socket,
+                "studioDrainControl": self.worker.studio_drain_control,
+                "staged": {
+                    "id": self.worker.staged.get("id", ""),
+                    "version": self.worker.staged.get("version", ""),
+                },
+            }
+        }
         return self
 
     def stop(self) -> None:
@@ -566,20 +920,41 @@ class RemoteOperatorFixture:
 
         The daemon runs `<marshal-bin> daemon tunnels` and spawns
         `<marshal-bin> acp` for its agents. The tunnel helper is the shipped
-        one, so `daemon` goes to the real binary; `acp` is the scripted agent.
+        one, so `daemon` and `--version` go to the real binary — a drain's
+        staging receipt and its launcher probe both ask for `--version` — and
+        `acp` is the scripted agent.
         """
         agent = os.path.join(E2E_DIR, "remote_operator_agent.py")
         path = os.path.join(self.bin, "marshal-fixture")
         _write(
             path,
             "#!/bin/sh\n"
-            'if [ "$1" = "daemon" ]; then\n'
+            'if [ "$1" = "daemon" ] || [ "$1" = "--version" ]; then\n'
             f'  exec "{marshal}" "$@"\n'
             "fi\n"
             f'exec "{sys.executable or "python3"}" "{agent}" "$@"\n',
             0o700,
         )
         self.fixture_marshal = path
+        # The gate-serving child: the same scripted agent, behind a process
+        # that answers the owner-control methods a drain asks a child for
+        # (internal/acp/drain.go: daemon/drain_install, drain_state, drain_thaw).
+        # It is the fixture's stand-in for the child side of that protocol, and
+        # it reports the turn its scripted agent has parked as the member
+        # keeping the drain open — real work, held by a real approval.
+        gate_agent = os.path.join(self.bin, "gate-agent.py")
+        _write(gate_agent, _GATE_AGENT.replace("__AGENT__", agent), 0o700)
+        gate = os.path.join(self.bin, "marshal-gate")
+        _write(
+            gate,
+            "#!/bin/sh\n"
+            'if [ "$1" = "daemon" ] || [ "$1" = "--version" ]; then\n'
+            f'  exec "{marshal}" "$@"\n'
+            "fi\n"
+            f'exec "{sys.executable or "python3"}" "{gate_agent}" "$@"\n',
+            0o700,
+        )
+        self.gate_marshal = gate
 
     def _write_remote_marshal(self) -> None:
         """The remote `marshal daemon status --json` the tunnel asks for.
@@ -740,6 +1115,10 @@ class RemoteOperatorFixture:
             "E2E_AGENT_PARKED": os.path.join(host.markers, "agent.parked"),
             "E2E_AGENT_PREVIEW_PORT": os.path.join(host.markers, "agent.preview-port"),
             "E2E_AGENT_PREVIEW_BODY": f"{host.name} preview marker",
+            # The gate child's own account: one line per install, thaw and
+            # finished turn, so a drain journey can be read back from what the
+            # child answered instead of guessed at from a timeout.
+            "E2E_GATE_LOG": os.path.join(host.markers, "gate.log"),
             # No developer credential, proxy, SSH agent or service reaches a
             # fixture process.
             "SSH_AUTH_SOCK": "",
@@ -752,18 +1131,113 @@ class RemoteOperatorFixture:
         }
         return env
 
+    def _install_launcher(self, host: _Host) -> None:
+        """Install the stable entry point beside the daemon's state.
+
+        `marshal daemon install --adopt-generation` publishes it on a real
+        host as a byte copy of marshal (internal/daemon.InstallLauncher); the
+        fixture needs what that install produces, because `durableRestartDrain`
+        is only honest where a committed activation can really be handed over.
+        """
+        _mkdir(os.path.dirname(host.launcher), 0o700)
+        shutil.copy2(self.marshal, host.launcher)
+        os.chmod(host.launcher, 0o755)
+        if not os.access(host.launcher, os.X_OK):
+            raise FixtureBroken(f"the launcher at {host.launcher} is not executable")
+
+    def stage_drain(self, host: _Host) -> dict:
+        """Stage a pair with the shipped CLI, as a deployment does.
+
+        The pair is this fixture's real webbridge — so an activation really
+        serves — and the gate-serving marshal, which is what the daemon's
+        children must keep to answer a later drain's gate.
+        """
+        build = _mkdir(os.path.join(self.root, "stage-" + host.name), 0o755)
+        shutil.copy2(self.webbridge, os.path.join(build, "webbridge"))
+        shutil.copy2(self.gate_marshal, os.path.join(build, "marshal"))
+        for name in ("webbridge", "marshal"):
+            os.chmod(os.path.join(build, name), 0o755)
+        env = {**self._daemon_env(host), "HOME": host.home}
+        proc = subprocess.run(
+            [self.marshal, "daemon", "stage", "--from", build, "--json"],
+            env=env,
+            cwd=host.project,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            raise FixtureBroken(
+                "`marshal daemon stage --from` failed: " + (proc.stderr.strip() or proc.stdout.strip())[-800:]
+            )
+        try:
+            target = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            raise FixtureBroken(f"the staging receipt is not JSON: {exc}: {proc.stdout[:300]}") from None
+        if not target.get("id"):
+            raise FixtureBroken(f"the staging receipt names no pair: {proc.stdout[:300]}")
+        return {
+            "id": target.get("id", ""),
+            "version": target.get("version", ""),
+            "dir": target.get("dir", ""),
+            "source": build,
+        }
+
+    def request_restart(self, host: str = "worker") -> "_RestartRequest":
+        """The deployment's own non-forced restart request, over the socket.
+
+        It is the shipped CLI, so the request is the one an operator's machine
+        makes: it waits while the drain is held, and returns when the new
+        generation serves. Its output is what the caller reads.
+        """
+        target = self.worker if host == "worker" else self.home
+        if target is None:
+            raise FixtureBroken(f"no {host} daemon to restart")
+        return _RestartRequest(
+            [self.marshal, "daemon", "restart"],
+            env={**self._daemon_env(target), "HOME": target.home},
+            cwd=target.project,
+        )
+
+    def write_receipt(self, name: str, payload) -> str:
+        """Keep one device's observation where a failed run can be read back.
+
+        Nothing here is a credential: the documents are what the daemon
+        answered, and the fixture's tree is private to the run.
+        """
+        receipts = _mkdir(os.path.join(self.root, "receipts"), 0o700)
+        path = os.path.join(receipts, name + ".json")
+        _write(path, json.dumps(payload, indent=2, sort_keys=True) + "\n", 0o600)
+        return path
+
     def _start_daemon(self, host: _Host, webbridge: str, *, published: bool = False) -> None:
         cmd = [
             webbridge,
             "--socket", host.socket,
             "--project", host.project,
             "--projects-dir", os.path.dirname(host.project),
-            "--state-dir", os.path.join(host.root, "bridge-state"),
-            "--marshal-bin", self.fixture_marshal,
+            # The instance's private state, where `PathsForInstance` puts it, so
+            # the shipped `marshal daemon stage`/`restart` resolve the daemon
+            # this fixture started instead of one beside the launch directory.
+            "--state-dir", host.state_dir,
+            "--marshal-bin", host.marshal_bin,
             "--studio-dir", host.studio,
             "--egress", "off",
-            "--max-concurrent", "2",
+            # The journey opens one agent per step on the same project child —
+            # the turn that parks and settles, the turn the drain waits for, and
+            # the session whose send a drain must refuse — and a drain leaves the
+            # parked turn holding its slot for the whole run. A slot is a wait,
+            # not a refusal (internal slots.acquire), so a cap of two turns the
+            # third start into a request that waits behind a turn nothing will
+            # finish. Enough slots for the journey is the point; it proves
+            # nothing about how many a deployment should have.
+            "--max-concurrent", "8",
         ]
+        if host.studio_drain_control:
+            # The destination's own opt-in ([daemon] studio_drain_control). The
+            # shipped flag exists for exactly this: the daemon decides whether a
+            # browser may ask it for a drain, and a forwarded request is decided
+            # here too.
+            cmd += ["--studio-drain-control"]
         if published:
             host.web_port = _free_port()
             cmd += [
@@ -950,7 +1424,7 @@ class RemoteOperatorFixture:
 
     # -- lifecycle ---------------------------------------------------------
 
-    def restart_worker(self) -> None:
+    def restart_worker(self, *, studio_drain_control: bool | None = None) -> None:
         """Stop the worker daemon and start it again on its own socket and state.
 
         The state directory is the same, so the daemon keeps the identity it
@@ -958,10 +1432,16 @@ class RemoteOperatorFixture:
         forward back. A restarted worker that reported a new instance would be
         the tunnel following a different daemon, which is exactly what the
         lifecycle check refuses.
+
+        `studio_drain_control` sets the destination's own opt-in for the run
+        that follows: the same daemon, the same state and the same staged pair,
+        with the Studio's two actions offered or absent.
         """
         host = self.worker
         if host is None or host.proc is None:
             raise FixtureBroken("the worker daemon is not running")
+        if studio_drain_control is not None:
+            host.studio_drain_control = studio_drain_control
         proc = host.proc
         host.proc = None
         try:
@@ -978,6 +1458,7 @@ class RemoteOperatorFixture:
         except OSError:
             pass
         self._start_daemon(host, self.webbridge)
+        self._wait_for_worker()
 
     # -- helpers -----------------------------------------------------------
 
@@ -996,6 +1477,13 @@ class RemoteOperatorFixture:
                 continue
             tail = "\n".join(_read(host.log).splitlines()[-lines:])
             out.append(f"--- {host.name} daemon log ---\n{tail}")
+            # The gate child's answers, including the reason a relay died: a
+            # drain journey that timed out is usually explained here.
+            gate = "\n".join(
+                _read(os.path.join(host.markers, "gate.log")).splitlines()[-lines:]
+            )
+            if gate.strip():
+                out.append(f"--- {host.name} gate log ---\n{gate}")
         if self.sshd_proc is not None:
             tail = "\n".join(_read(getattr(self, "sshd_log", "")).splitlines()[-lines:])
             out.append(f"--- sshd log ---\n{tail}")

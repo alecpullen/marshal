@@ -106,6 +106,12 @@ type agentHost struct {
 	// container's --listen.
 	restrictViewers bool
 
+	// drain is this process's one admission gate (durable restart, plan 2 task
+	// 1): built with the host, before any listener is ready, and shared by
+	// every connection and session it serves, so a fence installed through the
+	// supervising connection is in force on a viewer attached a moment later.
+	drain *drainGate
+
 	// record is what this child started from, nil when it is not a project
 	// child (decision 1). It answers project/state and feeds every session's
 	// pending restart.
@@ -154,6 +160,7 @@ func newAgentHost(cfg runConfig) (*agentHost, error) {
 		shutdown: cfg.shutdown,
 
 		viewers:         newMarshalViewers(),
+		drain:           newDrainGate(),
 		restrictViewers: cfg.restrictViewers,
 		record:          cfg.record,
 		projectRoot:     cfg.projectRoot,
@@ -165,7 +172,7 @@ func newAgentHost(cfg runConfig) (*agentHost, error) {
 		// the binding is made where the service is built, so it follows every
 		// session this host builds.
 		manager.detachedResume = func(rt *app.Runtime, sessionID string, sess *service.Session) {
-			bindDetachedResume(rt, sess, sessionID, h.viewers)
+			bindDetachedResume(rt, sess, sessionID, h.viewers, h.drain)
 		}
 	}
 	if cfg.hold != nil {
@@ -220,12 +227,13 @@ func (h *agentHost) chainedCancel(ctx context.Context, sessionID string) error {
 // per-connection clients that send outbound JSON-RPC requests to the
 // connected client. marshal reports whether that client declared the marshal
 // capability, which selects the stack flush cadence.
-func newTurnManagerFor(manager *SessionManager, log *slog.Logger, notify NotifyFunc, perms PermissionClient, questions QuestionClient, alive *atomic.Bool, marshal func() bool) *TurnManager {
+func newTurnManagerFor(manager *SessionManager, log *slog.Logger, notify NotifyFunc, perms PermissionClient, questions QuestionClient, alive *atomic.Bool, marshal func() bool, drain *drainGate) *TurnManager {
 	// tm is pre-declared so the Lookup closure below can capture it before
 	// the construction call returns: the closure only runs after
 	// construction completes, so the capture is safe.
 	var tm *TurnManager
 	tm = NewTurnManager(TurnManagerConfig{
+		Drain: drain,
 		Lookup: func(sessionID string) (*TurnRuntime, bool) {
 			rt, ok := manager.Get(sessionID)
 			if !ok || rt == nil {
@@ -376,6 +384,14 @@ func bindWatchResume(hook *app.WatchResumeHook, tm *TurnManager, sessionID strin
 		if !alive.Load() || !r.Resume {
 			return
 		}
+		// Record the fire as the wake the delivery runs before claiming it: the
+		// gate learns of a fire from this hook and from the connection's watch
+		// forwarder, and either may arrive first. Recording here makes the claim
+		// in ResumeIfIdle reliable rather than dependent on that ordering, so the
+		// run this hook starts continues the watch's own admission (plan 2 task
+		// 3) instead of being unaccounted work a drain would report itself empty
+		// over.
+		tm.drain.watchEvent(sessionID, r.WatchID, r.Name, true, r.Mode == watch.ModeRepeat, false)
 		tm.ResumeIfIdle(sessionID, r.Name, r.Mode == watch.ModeRepeat)
 	})
 }
@@ -577,7 +593,7 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 	manager := h.manager
 	turns := newTurnManagerFor(manager, h.log, notify,
 		&serverPermissionClient{server: srv},
-		&serverQuestionClient{server: srv}, alive, srv.marshalClient)
+		&serverQuestionClient{server: srv}, alive, srv.marshalClient, h.drain)
 	// The control manager serves a marshal client's turns, controls and work on
 	// the session's service (P3 plan 6b decision 1). A client without the
 	// capability keeps today's handlers, which registerControls routes to.
@@ -588,6 +604,14 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 	})
 
 	registerInitialize(srv)
+	// The drain gate is the process owner's: its control methods and the
+	// capability that names them belong to the supervising connection. A viewer
+	// is told of no capability it cannot use, and is refused the methods below
+	// (durable restart, plan 2 task 1).
+	if !viewer {
+		h.registerDrainCapability(srv)
+		h.registerDrainControl(srv)
+	}
 
 	// workspace/* are stateless and need no session, like the control
 	// agent's other connection-level methods.
@@ -624,6 +648,13 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		// settles it here (plan 6 task 1).
 		srv.Handle(acpwire.MethodProjectTrust, refuse)
 		srv.Handle(acpwire.MethodProjectTrustAccept, refuse)
+		// The drain gate belongs to the process's owner: a viewer may neither
+		// install, read nor withdraw it (durable restart, plan 2 task 1). A
+		// container viewer's allowlist never carries these methods, so its
+		// refusal happens before dispatch.
+		srv.Handle(acpwire.MethodDrainInstall, refuse)
+		srv.Handle(acpwire.MethodDrainState, refuse)
+		srv.Handle(acpwire.MethodDrainThaw, refuse)
 	} else {
 		srv.Handle("session/new", manager.Create)
 		srv.Handle("session/load", manager.Load)
@@ -669,6 +700,10 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		broker, _ := rt.WatchBroker.(*pubsub.Broker[watch.Event])
 		return rt.CurrentWatchManager(), broker, true
 	}, notify)
+	// An armed watch is a member of the process's membership for as long as it
+	// is armed, and the wake each fire issues keeps its own place until a
+	// delivery runs it (durable restart, plan 2 task 3).
+	watches.drain = h.drain
 	srv.Handle("session/watch_list", watches.List)
 	srv.Handle("session/watch_start", watches.Start)
 	srv.Handle("session/watch_stop", watches.Stop)
@@ -711,6 +746,14 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		acpwire.MethodSDDStart:   turns.SDDStart,
 		acpwire.MethodSDDAnswer:  turns.SDDAnswer,
 	})
+
+	// Admission to a turn is decided at this process's drain gate before the
+	// prompt handler's first side effect, whichever handler serves it — the
+	// session's service for a marshal client, the turn manager for any other
+	// (durable restart, plan 2 task 1). A submission after the fence is refused
+	// with the typed daemon_draining; one admitted before it is in the drain's
+	// membership until it finishes.
+	h.registerDrainFence(srv, acpwire.MethodPrompt)
 
 	// A marshal client's session call returns only after the updates it caused
 	// are written, so a read after the call sees its effect (P3 R2). Install
@@ -936,6 +979,13 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		acpwire.MethodSkillsLoad:            skillsMgr.SkillsLoad,
 		acpwire.MethodSkillsRemove:          skillsMgr.SkillsRemove,
 	})
+
+	// session/command runs a slash command, and a command can start independent
+	// work of its own. It is registered here, after the fence above ran, so it
+	// is fenced by name: a submission after the fence is refused with the typed
+	// daemon_draining rather than reaching a handler that starts a run (durable
+	// restart, plan 2 task 2).
+	h.fenceDrainMethod(srv, acpwire.MethodCommand)
 
 	// Follow-ups doc item #5: this used to overwrite the manager's
 	// single canceller on every connection, so a turn that outlived a

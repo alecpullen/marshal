@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -71,6 +72,12 @@ type Server struct {
 	// listener behind a proxy that authenticates the browser should serve it.
 	// The local socket always serves it.
 	trustOwner bool
+	// studioDrainControl is this destination's own opt-in
+	// ([daemon] studio_drain_control) to the Studio's durable-restart actions
+	// (SetStudioDrainControl, drain_studio.go's two routes). It is host-owned
+	// configuration: it comes from the destination's config, never from a
+	// project's and never from a forwarded header, and it is off by default.
+	studioDrainControl bool
 	// refresh, when set, is the daemon's refresh helper, reported per
 	// request by GET /api/daemon (see SetRefreshHelper).
 	refresh *Helper
@@ -239,6 +246,8 @@ func NewServer(target any, args ...any) *Server {
 		if factory, ok := arg.(FactoryAPI); ok {
 			s.factory = factory
 			s.factoryRoutes(factory)
+			s.factoryWorkerProgressRoute(factory)
+			s.factoryWorkerTranscriptRoute()
 			// Working drafts live beside the factory journal, in a store of
 			// their own. Only a factory API with a fleet state directory can
 			// host one; anything else keeps its routes as they were.
@@ -289,11 +298,129 @@ func socketOnly(path string) bool {
 		return true
 	}
 	switch path {
-	case attachPath, pinPath, daemonRestartPath, daemonHostsPath, marshalEnrollPath:
+	case attachPath, pinPath, daemonRestartPath, daemonHostsPath, marshalEnrollPath,
+		// The durable restart's two mutations: a drain is the daemon owner's
+		// decision, so a request forwarded from the network never carries one
+		// (plan 5 task 1).
+		daemonDrainStartPath, daemonDrainWithdrawPath:
 		return true
 	}
 	_, ok := agentAttachID(path)
 	return ok
+}
+
+// The Studio's durable-restart actions (plan 5 task 2): the same two mutations
+// the socket's drain routes serve, offered to a browser at the destination that
+// opted in ([daemon] studio_drain_control), with the same bodies and the same
+// answer document. The socket's own drain routes stay its owner's — socketOnly
+// above keeps them off the network listener and out of a forward — so a browser
+// never reaches the peer-only pair, and the peer never reaches these.
+const (
+	daemonUpdateStartPath    = "/api/daemon/update/start"
+	daemonUpdateWithdrawPath = "/api/daemon/update/withdraw"
+)
+
+// SetStudioDrainControl records this destination's opt-in to the Studio's
+// durable-restart actions.
+//
+// It is the destination's own [daemon] studio_drain_control, read by the daemon
+// that would have to do the work: a request forwarded over a peer's tunnel is
+// decided here, by this daemon's configuration, and never by the caller's
+// headers or by a project's settings. Off is the default, and a destination
+// that has not opted in answers both routes as routes it does not have.
+func (s *Server) SetStudioDrainControl(on bool) {
+	s.studioDrainControl = on
+}
+
+// studioDrainOffered reports whether this destination serves the Studio's
+// durable-restart actions: the operator's own opt-in and a durable restart it
+// could really finish (a coordinator, a readable store and the managed
+// launcher). It is what the capability advertises, so a browser is never
+// offered an action the daemon would refuse.
+func (s *Server) studioDrainOffered() bool {
+	return s.studioDrainControl && s.durableRestartDrain()
+}
+
+// studioDrainAbsent is the answer of a destination that has not opted in. The
+// routes are not there for a browser, and the answer says which setting puts
+// them there rather than leaving an operator with a bare 404.
+func studioDrainAbsent(w http.ResponseWriter) {
+	writeJSON(w, http.StatusNotFound, map[string]string{
+		"error": "starting or withdrawing a durable restart from Studio is not offered by this daemon: " +
+			"set [daemon] studio_drain_control = true in its user config and reinstall it " +
+			"(marshal daemon install); the socket keeps serving `marshal daemon restart --drain`",
+		"setting": "studio_drain_control",
+	})
+}
+
+// studioStartDrain serves POST /api/daemon/update/start, and
+// studioWithdrawDrain serves POST /api/daemon/update/withdraw: the socket's two
+// drain mutations, offered to a browser.
+//
+// Each admits only the fields its route documents — the identity it acts for
+// and the pair or the operation it names — and then hands the request to the
+// socket route itself, so the two surfaces answer one document and one set of
+// codes and cannot drift apart. The stricter reading decides what is
+// admissible, never how the mutation behaves: a path, a force option, a binary
+// or an upload is a body this route does not know, and is refused before the
+// coordinator is asked.
+func (s *Server) studioStartDrain(w http.ResponseWriter, r *http.Request) {
+	if !s.studioDrainOffered() {
+		studioDrainAbsent(w)
+		return
+	}
+	var req daemonDrainStartRequest
+	if !studioDrainBody(w, r, &req) {
+		return
+	}
+	s.startDrain(w, r)
+}
+
+// studioWithdrawDrain is the withdrawal half of the pair (see
+// studioStartDrain).
+func (s *Server) studioWithdrawDrain(w http.ResponseWriter, r *http.Request) {
+	if !s.studioDrainOffered() {
+		studioDrainAbsent(w)
+		return
+	}
+	var req daemonDrainWithdrawRequest
+	if !studioDrainBody(w, r, &req) {
+		return
+	}
+	s.withdrawDrain(w, r)
+}
+
+// studioDrainBody reads one Studio drain mutation's body once, checks it
+// against the documented fields, and leaves it readable for the socket route
+// that performs the mutation.
+//
+// The socket route tolerates a body it does not recognise; a browser's route
+// does not, because a field it does not document is a request to do something
+// this surface does not do.
+func studioDrainBody(w http.ResponseWriter, r *http.Request, into any) bool {
+	defer r.Body.Close()
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "read the request body: " + err.Error()})
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(into); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "a Studio restart action carries the instance it acts for and the pair or the operation " +
+				"it names, and nothing else: " + err.Error(),
+		})
+		return false
+	}
+	if dec.More() {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "a Studio restart action's body is one JSON object",
+		})
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	return true
 }
 
 // SocketHandler is the server's handler for the local socket: ServeHTTP's
@@ -322,6 +449,17 @@ func (s *Server) SocketHandler() http.Handler {
 			// bridge, so it is the socket's own operation: the network
 			// listener answers it 404 (P6 B5).
 			s.restartDaemon(w, r)
+			return
+		}
+		if r.URL.Path == daemonDrainStartPath {
+			// The durable restart's own mutations are the socket's too: the
+			// network listener and a host forward answer both 404 (plan 5 task
+			// 1, docs/daemon/durable-restart-drain.md).
+			s.startDrain(w, r)
+			return
+		}
+		if r.URL.Path == daemonDrainWithdrawPath {
+			s.withdrawDrain(w, r)
 			return
 		}
 		if r.URL.Path == daemonHostsPath {
@@ -417,6 +555,13 @@ func apiPathIsClean(p string) bool {
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/daemon", s.daemon)
+	// The Studio's durable-restart actions (plan 5 task 2): the same two
+	// mutations the socket's drain routes serve, on the mux so both listeners
+	// carry them and a forward reaches the destination that decided them. Each
+	// checks its own destination's opt-in before it reads a body
+	// (SetStudioDrainControl).
+	s.mux.HandleFunc("POST "+daemonUpdateStartPath, s.studioStartDrain)
+	s.mux.HandleFunc("POST "+daemonUpdateWithdrawPath, s.studioWithdrawDrain)
 	// The hosts this daemon keeps a tunnel to (one-daemon D10): the list the
 	// tunnel helper last reported, and the forward to each host's socket. Both
 	// are /api/ routes, so both listeners serve them.
@@ -605,7 +750,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // writeErr maps bridge errors onto status codes: unknown session →
 // 404, stale permission/question resolve → 410, unsupported stack →
 // 501, a write to an agent whose recovery is still running → 503 with
-// Retry-After, anything else from the child → 502.
+// Retry-After, a start the drain refused → 503 with Retry-After and the
+// daemon_draining code, anything else from the child → 502.
 func writeErr(w http.ResponseWriter, err error) {
 	var unsupported ErrUnsupported
 	var rpc *rpcError
@@ -631,6 +777,19 @@ func writeErr(w http.ResponseWriter, err error) {
 		w.Header().Set("Retry-After", "2")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error": err.Error(), "code": "agent_recovering",
+		})
+	case errors.Is(err, ErrIntakeDraining):
+		// A drain refused the start, or the account behind an open gate could
+		// not record it: either way nothing was started, published or
+		// persisted, and the same request succeeds once the drain settles. It
+		// is retryable unavailability, not a gateway fault, so the caller keeps
+		// its draft — hence the retry delay and the code, which is what an
+		// owner answers the same decision with on the wire
+		// (acpwire.CodeDraining; web/ may not import it, so intake.go repeats
+		// the string).
+		w.Header().Set("Retry-After", "5")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error": err.Error(), "code": intakeCodeDraining,
 		})
 	case errors.Is(err, ErrSpawnRequestConflict):
 		// A definite rejection: the ID already named different work, and

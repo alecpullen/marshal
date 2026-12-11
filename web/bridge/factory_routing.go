@@ -23,27 +23,99 @@ type factoryRouteSelection struct {
 	hasReviewer    bool
 }
 
-// factoryRouteBinding is one role's binding inside a routing profile, as the
-// route rules read it. It carries the custom agent as well as the preset
-// because a role bound to an agent alone is bound: the agent's
-// EffectiveBinding says so, and a reader that ignored the name would fall
-// through to the implementer's preset and check a preset the role never runs.
-type factoryRouteBinding struct {
-	Preset      string `json:"preset"`
-	CustomAgent string `json:"customAgent"`
+// directRouteSpec is the canonical routing JSON object: the model one pass
+// runs on, and the thinking level it starts at. It is the only shape the
+// bridge writes; the preset-era {"profile": ...} object is read for
+// compatibility and never produced.
+type directRouteSpec struct {
+	Model    string `json:"model,omitempty"`
+	Thinking string `json:"thinking,omitempty"`
 }
 
-// bound reports whether the binding binds anything, which is what
-// EffectiveBinding tests: a role with neither a preset nor a custom agent is
-// unbound and falls through to the implementer.
-func (b factoryRouteBinding) bound() bool {
-	return b.Preset != "" || b.CustomAgent != ""
-}
-
-// factoryRoutePreset is a model preset as the route rules read it.
-type factoryRoutePreset struct {
-	Provider string `json:"provider"`
+// factoryRouteRead is what the route rules decode from a stored route: the
+// direct pair, plus the preset-era profile a record written before direct
+// models still names.
+type factoryRouteRead struct {
 	Model    string `json:"model"`
+	Thinking string `json:"thinking"`
+	// Deprecated: profile is the preset-era route, read only.
+	Profile string `json:"profile"`
+}
+
+// parseBridgeModelRef splits a canonical "<provider>/<model>" reference on the
+// first slash only, so model IDs that themselves contain a slash
+// (moonshotai/kimi-k2-instruct) or a colon (qwen3:8b) survive intact. It is
+// the bridge's own copy of routing.ParseModelRef: web/ is standard library
+// only, so the rule is restated rather than imported.
+//
+// ok is false when either half is empty or the provider half contains
+// whitespace: "ollama/" and "bad provider/model" are typos, not references.
+func parseBridgeModelRef(ref string) (provider, model string, ok bool) {
+	provider, model, found := strings.Cut(ref, "/")
+	if !found || provider == "" || model == "" {
+		return "", "", false
+	}
+	if strings.ContainsAny(provider, " \t\r\n\v\f") || strings.ContainsAny(model, " \t\r\n\v\f") {
+		return "", "", false
+	}
+	return provider, model, true
+}
+
+// factoryModelRouting marshals the canonical routing object for a model and
+// the thinking level it starts at. An empty thinking level states none, so
+// the object carries the model alone rather than an empty string the engine
+// would have to read as "no level".
+func factoryModelRouting(model, thinking string) json.RawMessage {
+	spec := directRouteSpec{Model: model, Thinking: strings.TrimSpace(thinking)}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		// Two strings always marshal; keeping the route unset is the only
+		// safe answer if that ever changed.
+		return nil
+	}
+	return raw
+}
+
+// factoryProfileRouting marshals the preset-era route for a profile. It is
+// read compatibility only: a project settings record or journal entry written
+// before direct models names a profile, and the route rules resolve it to the
+// configuration's default model.
+func factoryProfileRouting(profile string) json.RawMessage {
+	raw, err := json.Marshal(struct {
+		Profile string `json:"profile"`
+	}{Profile: profile})
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+// factoryThinkingValid reports whether a thinking level names a single token.
+// An empty level means "the model's own default" and is always valid; a value
+// with whitespace in it names no level the engine offers.
+func factoryThinkingValid(thinking string) bool {
+	return thinking == "" || !strings.ContainsAny(thinking, " \t\r\n\v\f")
+}
+
+// factoryRouteLabel names a route for a person: "<provider>/<model>", with the
+// thinking level in parentheses when the route names one. A record written
+// before direct models names a preset profile instead and is labelled by it; a
+// route that names nothing reads "-".
+func factoryRouteLabel(route json.RawMessage) string {
+	var read factoryRouteRead
+	if json.Unmarshal(route, &read) != nil {
+		return "-"
+	}
+	switch {
+	case read.Model != "" && read.Thinking != "":
+		return read.Model + " (thinking: " + read.Thinking + ")"
+	case read.Model != "":
+		return read.Model
+	case read.Profile != "":
+		return read.Profile
+	default:
+		return "-"
+	}
 }
 
 // factoryUnsetRoute returns nil for a route that is absent or JSON null, and
@@ -103,70 +175,49 @@ func factoryApprovedRoute(conf FactoryConfig, role string) json.RawMessage {
 	return conf.ImplementerRouting
 }
 
-// factoryImplicitDefaultBindings synthesises the profile a configuration's
-// default names but does not store: every role bound to the active preset, or
-// — when no preset is active — to the only preset there is. That is the
-// profile the agent builds for the same default, so naming it validates here.
-//
-// It reports false when the name is not the default, or when no preset can be
-// determined, which leaves the caller's "unknown profile" refusal to report
-// it: a default that cannot be resolved names no profile at all.
-func factoryImplicitDefaultBindings(profile, defaultProfile, activePreset string, presets map[string]factoryRoutePreset) (map[string]factoryRouteBinding, bool) {
-	if defaultProfile == "" || profile != defaultProfile {
-		return nil, false
-	}
-	preset := activePreset
-	if preset == "" {
-		if len(presets) != 1 {
-			return nil, false
-		}
-		for name := range presets {
-			preset = name
-		}
-	}
-	// Only the implementer is stated: a role the synthesised profile does not
-	// bind uses the implementer's binding, exactly as a stored profile's
-	// unbound role does.
-	return map[string]factoryRouteBinding{"implementer": {Preset: preset}}, true
+// factoryModelConfig is the slice of config/get the route rules read: the
+// configured providers and their credentials, the flat direct-model slots, and
+// the model list each provider was discovered to offer with its thinking
+// levels.
+type factoryModelConfig struct {
+	Providers map[string]struct {
+		HasKey    bool   `json:"hasKey"`
+		Type      string `json:"type"`
+		APIKeyEnv string `json:"apiKeyEnv"`
+	} `json:"providers"`
+	Models struct {
+		Default  string `json:"default"`
+		Fast     string `json:"fast"`
+		Reviewer string `json:"reviewer"`
+	} `json:"models"`
+	Discovered map[string][]struct {
+		ID             string   `json:"id"`
+		ThinkingLevels []string `json:"thinkingLevels"`
+	} `json:"discovered"`
 }
 
-// factoryRolePreset returns the preset a profile binds one role to. A role the
-// profile does not bind uses the profile's implementer binding, which is the
-// agent's EffectiveBinding rule: a profile that states only an implementer
-// serves every other role from it. A binding that names nothing is not a
-// binding, so it falls through to the same fallback, and an empty result is
-// the caller's "model preset unavailable" refusal.
-//
-// A binding that names a custom agent and no preset is bound, so it does not
-// fall through: the agent runs that role on the profile's own preset, which
-// this payload cannot name and therefore cannot check. Answering with its
-// preset would validate a preset against the wrong role, so it answers empty
-// and the caller refuses — the same refusal this route met when only
-// implementer bindings were read.
-func factoryRolePreset(bindings map[string]factoryRouteBinding, role string) string {
-	bound := func(r string) (factoryRouteBinding, bool) {
-		b, ok := bindings[r]
-		if !ok || !b.bound() {
-			return factoryRouteBinding{}, false
+// factoryDiscoveredThinkingLevels returns the thinking levels discovery
+// advertised for one provider's model, and whether the model was discovered at
+// all. A model nothing is known about is unconstrained: the operator may name
+// a level the cache never learned.
+func (m factoryModelConfig) factoryDiscoveredThinkingLevels(provider, model string) ([]string, bool) {
+	for _, d := range m.Discovered[provider] {
+		if d.ID == model {
+			return d.ThinkingLevels, true
 		}
-		return b, true
 	}
-	if b, ok := bound(role); ok {
-		return b.Preset
-	}
-	if b, ok := bound("implementer"); ok {
-		return b.Preset
-	}
-	return ""
+	return nil, false
 }
 
 // factoryValidateRoutes applies the route rules to both routes of a
-// configuration: an explicit routing profile, a known profile, a resolvable
-// preset, a configured provider and its credential.
+// configuration: an explicit {model, thinking} pair, a canonical
+// "<provider>/<model>" reference, a configured provider, its credential, and a
+// thinking level the provider offers when discovery advertised one.
 //
-// A profile the configuration's default names is known by name even when it is
-// not stored, and a role the profile does not bind uses its implementer
-// binding.
+// A route written before direct models names a preset profile instead of a
+// model. That is read compatibility, not a second route form: it resolves to
+// the configuration's default model, which is the model the profile's preset
+// would have run, and it is refused when the configuration names no default.
 //
 // The preflight and the route-only retry both call this, so "the same rules
 // apply" is a structural property rather than a convention. Every message
@@ -180,17 +231,7 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 	if err != nil {
 		return fmt.Errorf("%w: model configuration unavailable", ErrFactoryUnavailable)
 	}
-	var modelConfig struct {
-		Providers map[string]struct {
-			HasKey    bool   `json:"hasKey"`
-			Type      string `json:"type"`
-			APIKeyEnv string `json:"apiKeyEnv"`
-		} `json:"providers"`
-		Presets        map[string]factoryRoutePreset             `json:"presets"`
-		Profiles       map[string]map[string]factoryRouteBinding `json:"profiles"`
-		DefaultProfile string                                    `json:"defaultProfile"`
-		ActivePreset   string                                    `json:"activePreset"`
-	}
+	var modelConfig factoryModelConfig
 	if json.Unmarshal(raw, &modelConfig) != nil {
 		return fmt.Errorf("%w: invalid model configuration", ErrFactoryUnavailable)
 	}
@@ -199,43 +240,50 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 		if n == 1 {
 			role = "reviewer"
 		}
-		var selection struct {
-			Profile   string            `json:"profile"`
-			Overrides map[string]string `json:"overrides"`
+		var read factoryRouteRead
+		if len(route) == 0 || json.Unmarshal(route, &read) != nil {
+			return fmt.Errorf("%w: explicit %s model required", errFactoryConfig, role)
 		}
-		if len(route) == 0 || json.Unmarshal(route, &selection) != nil {
-			return fmt.Errorf("%w: explicit %s routing required", errFactoryConfig, role)
+		model := strings.TrimSpace(read.Model)
+		if model == "" {
+			if read.Profile == "" {
+				return fmt.Errorf("%w: explicit %s model required", errFactoryConfig, role)
+			}
+			// The preset-era route: the profile's model is the configuration's
+			// default, which is what the profile's preset resolves to.
+			model = modelConfig.Models.Default
+			if model == "" {
+				return fmt.Errorf("%w: explicit %s model required", errFactoryConfig, role)
+			}
 		}
-		if selection.Profile == "" {
-			return fmt.Errorf("%w: explicit %s routing profile required", errFactoryConfig, role)
-		}
-		profile := selection.Profile
-		if profile == "" {
-			profile = modelConfig.DefaultProfile
-		}
-		bindings, ok := modelConfig.Profiles[profile]
+		provider, modelID, ok := parseBridgeModelRef(model)
 		if !ok {
-			// The implicit default profile is valid by name: it is the profile
-			// the agent synthesises for defaultProfile, so it is not stored.
-			bindings, ok = factoryImplicitDefaultBindings(profile, modelConfig.DefaultProfile, modelConfig.ActivePreset, modelConfig.Presets)
+			return fmt.Errorf("%w: invalid %s model", errFactoryConfig, role)
 		}
-		if !ok {
-			return fmt.Errorf("%w: unknown %s routing profile", errFactoryConfig, role)
-		}
-		preset := selection.Overrides[role]
-		if preset == "" {
-			preset = factoryRolePreset(bindings, role)
-		}
-		p, ok := modelConfig.Presets[preset]
-		if !ok || p.Model == "" || p.Provider == "" {
-			return fmt.Errorf("%w: %s model preset unavailable", errFactoryConfig, role)
-		}
-		provider, ok := modelConfig.Providers[p.Provider]
-		if !ok || provider.Type == "" {
+		p, ok := modelConfig.Providers[provider]
+		if !ok || p.Type == "" {
 			return fmt.Errorf("%w: %s provider unavailable", errFactoryConfig, role)
 		}
-		if provider.Type != "openai_codex" && (provider.Type == "anthropic" || provider.APIKeyEnv != "") && !provider.HasKey {
+		if p.Type != "openai_codex" && (p.Type == "anthropic" || p.APIKeyEnv != "") && !p.HasKey {
 			return fmt.Errorf("%w: %s provider credential unavailable", errFactoryConfig, role)
+		}
+		thinking := strings.TrimSpace(read.Thinking)
+		if !factoryThinkingValid(thinking) {
+			return fmt.Errorf("%w: invalid %s thinking level", errFactoryConfig, role)
+		}
+		if thinking == "" {
+			continue
+		}
+		// A model discovery knows the controls of constrains its levels: an
+		// offered level is the only one the provider will start a turn at.
+		if levels, known := modelConfig.factoryDiscoveredThinkingLevels(provider, modelID); known && len(levels) > 0 {
+			offered := false
+			for _, level := range levels {
+				offered = offered || level == thinking
+			}
+			if !offered {
+				return fmt.Errorf("%w: invalid %s thinking level", errFactoryConfig, role)
+			}
 		}
 	}
 	return nil
@@ -351,19 +399,7 @@ func factoryRouteChangeMessage(before, after FactoryConfig) string {
 		if bytes.Equal(r.old, r.next) {
 			continue
 		}
-		parts = append(parts, r.role+" route "+factoryRouteProfile(r.old)+" -> "+factoryRouteProfile(r.next))
+		parts = append(parts, r.role+" route "+factoryRouteLabel(r.old)+" -> "+factoryRouteLabel(r.next))
 	}
 	return strings.Join(parts, "; ")
-}
-
-// factoryRouteProfile names the routing profile a route selects, or "-" when
-// the route names none.
-func factoryRouteProfile(route json.RawMessage) string {
-	var selection struct {
-		Profile string `json:"profile"`
-	}
-	if json.Unmarshal(route, &selection) != nil || selection.Profile == "" {
-		return "-"
-	}
-	return selection.Profile
 }

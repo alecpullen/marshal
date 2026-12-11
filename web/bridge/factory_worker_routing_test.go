@@ -21,7 +21,7 @@ func TestFactoryWorkerRouteNamesTheWorkersRole(t *testing.T) {
 		{"absent", ``, "reviewer", ``},
 		{"null", `null`, "reviewer", ``},
 		{"not an object", `"single"`, "reviewer", `"single"`},
-		{"no worker role", `{"profile":"single"}`, "", `{"profile":"single"}`},
+		{"no worker role", `{"model":"test/single"}`, "", `{"model":"test/single"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

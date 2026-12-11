@@ -2742,6 +2742,19 @@ func factoryMCPToolDefinitions() []map[string]any {
 	itemID := map[string]any{"type": "string", "description": "Opaque work item id"}
 	requestID := map[string]any{"type": "string", "description": "Caller-generated nonempty request id; a replay of the same request returns the original result"}
 	expectedVersion := map[string]any{"type": "integer", "minimum": 1, "description": "The item version this request was made against"}
+	// routing is the canonical {model, thinking} route both passes carry, so a
+	// client that validates against this schema is told which model it must
+	// name and that the effort is optional. additionalProperties stays open:
+	// a preset-era client may still send a profile, which the bridge reads for
+	// compatibility until M6.
+	routing := map[string]any{
+		"type":        "object",
+		"description": "The model this pass runs on and the effort it starts at",
+		"properties": map[string]any{
+			"model":    map[string]any{"type": "string", "description": "A canonical \"<provider>/<model>\" reference"},
+			"thinking": map[string]any{"type": "string", "description": "Thinking level the turn starts at; omit for the model's own default"},
+		},
+	}
 	draftArgs := map[string]any{
 		"title": map[string]any{"type": "string"},
 		"plan":  map[string]any{"type": "string", "description": "Markdown plan (plan and spec together stay under 1 MiB)"},
@@ -2764,8 +2777,8 @@ func factoryMCPToolDefinitions() []map[string]any {
 				"targetBranch":             map[string]any{"type": "string"},
 				"workspace":                map[string]any{"type": "string"},
 				"native":                   map[string]any{"type": "boolean"},
-				"implementerRouting":       map[string]any{"type": "object"},
-				"reviewerRouting":          map[string]any{"type": "object"},
+				"implementerRouting":       routing,
+				"reviewerRouting":          routing,
 				"reviewerInstructions":     map[string]any{"type": "string"},
 				"implementerAuto":          map[string]any{"type": "boolean"},
 				"expectedChecks":           map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"kind": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "appId": map[string]any{"type": "integer"}}, "required": []string{"kind", "name"}}},

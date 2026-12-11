@@ -552,8 +552,8 @@ func TestFactorySnapshotRouteRetryPreservesSelection(t *testing.T) {
 	item := loopItem()
 	item.State = "needs_input"
 	item.Decision = &FactoryDecision{ID: "block", Kind: "conflict", Reason: "the run stalled"}
-	item.Approvals[0].Config.ImplementerRouting = json.RawMessage(`{"profile":"chosen"}`)
-	item.Approvals[0].Config.ReviewerRouting = json.RawMessage(`{"profile":"chosen"}`)
+	item.Approvals[0].Config.ImplementerRouting = json.RawMessage(`{"model":"test/model"}`)
+	item.Approvals[0].Config.ReviewerRouting = json.RawMessage(`{"model":"test/model"}`)
 	item.Approvals[0].EditSnapshot = edit
 	item.Approvals[0].PlanHash = factoryApprovalHash(item.Approvals[0].Plan, item.Approvals[0].Spec, edit)
 	if err := validateFactoryItem(item); err != nil {
@@ -565,7 +565,7 @@ func TestFactorySnapshotRouteRetryPreservesSelection(t *testing.T) {
 	routeRetry := factoryCopy(item)
 	if err := factoryApplyCommand(&routeRetry, FactoryCommand{
 		RequestID: "retry-route", Kind: "retry", DecisionID: "block", Reason: "the implementer model stalls",
-		AdditionalRounds: 1, ImplementerRouting: json.RawMessage(`{"profile":"alternate"}`),
+		AdditionalRounds: 1, ImplementerRouting: json.RawMessage(`{"model":"test/alternate"}`),
 	}, now); err != nil {
 		t.Fatal(err)
 	}

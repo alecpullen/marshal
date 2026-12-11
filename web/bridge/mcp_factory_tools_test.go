@@ -67,8 +67,8 @@ func (f *mcpFactoryToolFixture) proposal(requestID string) map[string]any {
 			"repoId":                   "repo-1",
 			"targetBranch":             "main",
 			"native":                   true,
-			"implementerRouting":       json.RawMessage(`{"profile":"chosen"}`),
-			"reviewerRouting":          json.RawMessage(`{"profile":"chosen"}`),
+			"implementerRouting":       json.RawMessage(`{"model":"test/model"}`),
+			"reviewerRouting":          json.RawMessage(`{"model":"test/model"}`),
 			"noRequiredCiAcknowledged": true,
 		},
 	}
@@ -321,6 +321,22 @@ func TestMCPFactoryToolsListedWithSchemas(t *testing.T) {
 		if _, ok := props["projectRoot"]; ok {
 			t.Fatalf("%s offers a projectRoot argument, which is resolved server-side", tool.Name)
 		}
+		// The config's two routing objects document the canonical
+		// {model, thinking} pair, so a client validating against this schema is
+		// told which model it must name and that the effort is optional.
+		if config, ok := props["config"].(map[string]any); ok {
+			configProps, _ := config["properties"].(map[string]any)
+			for _, field := range []string{"implementerRouting", "reviewerRouting"} {
+				route, _ := configProps[field].(map[string]any)
+				routeProps, _ := route["properties"].(map[string]any)
+				for _, key := range []string{"model", "thinking"} {
+					prop, _ := routeProps[key].(map[string]any)
+					if prop == nil || prop["type"] != "string" {
+						t.Fatalf("%s config.%s.%s is not documented as a string: %v", tool.Name, field, key, route)
+					}
+				}
+			}
+		}
 	}
 	for name := range want {
 		if !seen[name] {
@@ -421,8 +437,8 @@ func TestMCPFactoryProjectAndRepoScope(t *testing.T) {
 	offList := f.proposal("scope-repo-2")
 	offList["config"] = map[string]any{
 		"repoId": "repo-2", "targetBranch": "main", "native": true,
-		"implementerRouting": json.RawMessage(`{"profile":"chosen"}`),
-		"reviewerRouting":    json.RawMessage(`{"profile":"chosen"}`),
+		"implementerRouting": json.RawMessage(`{"model":"test/model"}`),
+		"reviewerRouting":    json.RawMessage(`{"model":"test/model"}`),
 	}
 	if code := factoryToolErrorCode(t, f.srv, f.token, factoryToolCreateDraft, offList); code != factoryCodeNotFound {
 		t.Fatalf("create against a repository outside the allowlist = %q, want %q", code, factoryCodeNotFound)
@@ -2216,8 +2232,8 @@ func builtinSubmitArgs(fx *marshalUserDirectionFixture, requestID, authority str
 				"repoId":                   "repo-1",
 				"targetBranch":             "main",
 				"native":                   true,
-				"implementerRouting":       json.RawMessage(`{"profile":"chosen"}`),
-				"reviewerRouting":          json.RawMessage(`{"profile":"chosen"}`),
+				"implementerRouting":       json.RawMessage(`{"model":"test/model"}`),
+				"reviewerRouting":          json.RawMessage(`{"model":"test/model"}`),
 				"noRequiredCiAcknowledged": true,
 			},
 		})

@@ -72,6 +72,7 @@ class FixtureHost {
     this.budget,
     this.factoryItems = const [],
     this.factoryStatuses = const {},
+    this.factoryHealth,
   });
 
   final String name;
@@ -87,6 +88,10 @@ class FixtureHost {
   /// What its bridge derives about those items (legibility plan 1): the status
   /// route's answer, keyed by item id.
   final Map<String, FactoryItemStatus> factoryStatuses;
+
+  /// How that bridge's factory itself is doing (legibility plan 4), or null
+  /// when it does not serve health — an older bridge, which answers 404.
+  final FactoryHealth? factoryHealth;
 }
 
 /// One work item as a test writes one: every field it does not name is the
@@ -423,6 +428,13 @@ class ModelFixture {
           'GET',
           '/api/factory/statuses',
           _json(FactoryStatuses(statuses: host.factoryStatuses).toJson()),
+        )
+        ..reply(
+          'GET',
+          '/api/factory/health',
+          host.factoryHealth == null
+              ? const FakeReply(404, body: '{"error":"factory health is not available"}')
+              : _json(host.factoryHealth!.toJson()),
         )
         ..reply(
           'GET',

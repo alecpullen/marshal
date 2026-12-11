@@ -1695,6 +1695,23 @@ class BridgeClient {
     return Map.unmodifiable(body.statuses);
   }
 
+  /// GET /api/factory/health: how the factory's own machinery is doing — the
+  /// scheduler, the forge's pause, the items that cannot be read, and any new
+  /// daemon build waiting to load (legibility spec D8).
+  ///
+  /// A bridge that does not serve the route answers 404, which is an older
+  /// daemon rather than a failure: health is then null, and the Floor says
+  /// nothing extra. Any other failure is thrown for the store to keep what it
+  /// last read.
+  Future<FactoryHealth?> factoryHealth() async {
+    final response = await _transport.send(
+      const Request(path: '/api/factory/health'),
+    );
+    if (response.status == 404) return null;
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    return FactoryHealth.fromJson(_object(response));
+  }
+
   /// GET /api/factory/items/{id}: one item, with the evidence the list leaves
   /// out. The route answers `{"item": {...}}`.
   Future<FactoryItem> factoryItem(String id) async {

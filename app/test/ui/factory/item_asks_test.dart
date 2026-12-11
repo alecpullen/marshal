@@ -503,6 +503,148 @@ void main() {
     expect(retries, 0, reason: 'a retry the bridge would refuse is never sent');
   });
 
+  /// One item status as a card test writes one: what a stop card reads.
+  FactoryItemStatus itemStatus({
+    String cause = '',
+    String next = '',
+    int nextRound = 0,
+    bool retryNeedsRounds = false,
+  }) => FactoryItemStatus(
+    itemID: 'item-1',
+    cause: cause,
+    next: next,
+    nextRound: nextRound,
+    retryNeedsRounds: retryNeedsRounds,
+    unpushed: 0,
+    unpushedKnown: false,
+    observedAt: '2026-11-17T09:45:00Z',
+  );
+
+  testWidgets('retry sends at once with no rounds', (tester) async {
+    RecoveryChoice? chosen;
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(state: 'needs_input', pending: failure()),
+          status: itemStatus(next: 'publish'),
+        ),
+        now: now,
+        onRetryWork: (choice) async => chosen = choice,
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    expect(
+      find.text('Extra rounds'),
+      findsNothing,
+      reason: 'a retry that is not about rounds asks for nothing',
+    );
+
+    await tester.tap(find.text(retryLabel));
+    await tester.pump();
+
+    expect(chosen, isNotNull);
+    expect(chosen!.rounds, 0);
+    expect(chosen!.note, retryNote);
+  });
+
+  testWidgets('an exhausted card shows the form', (tester) async {
+    RecoveryChoice? chosen;
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(state: 'needs_input', pending: failure()),
+          status: itemStatus(
+            retryNeedsRounds: true,
+            next: 'implement',
+            nextRound: 2,
+          ),
+        ),
+        now: now,
+        onRetryWork: (choice) async => chosen = choice,
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    expect(
+      find.text('Extra rounds'),
+      findsOneWidget,
+      reason: 'the rounds are spent, so the form is the one path',
+    );
+
+    await tester.tap(find.text(retryLabel));
+    await tester.pump();
+
+    expect(
+      chosen!.rounds,
+      1,
+      reason: 'the form\u2019s own value is what the retry sends',
+    );
+  });
+
+  testWidgets('change rounds or profile opens the form', (tester) async {
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(state: 'needs_input', pending: failure()),
+          status: itemStatus(next: 'publish'),
+        ),
+        now: now,
+        onRetryWork: (_) async {},
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    expect(find.text('Extra rounds'), findsNothing);
+    expect(find.text(changeRetryLabel), findsOneWidget);
+
+    await tester.tap(find.text(changeRetryLabel));
+    await tester.pump();
+
+    expect(find.text('Extra rounds'), findsOneWidget);
+    expect(
+      find.text(changeRetryLabel),
+      findsNothing,
+      reason: 'the action that opened the form has nothing left to do',
+    );
+  });
+
+  testWidgets('the next step note is drawn', (tester) async {
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(state: 'needs_input', pending: failure()),
+          status: itemStatus(next: 'publish'),
+        ),
+        now: now,
+        onRetryWork: (_) async {},
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    expect(
+      hasTip(
+        tester,
+        find.widgetWithText(Btn, retryLabel),
+        'Pushes the kept work, then waits for checks',
+      ),
+      isTrue,
+      reason: 'the button says what the retry continues into (D3)',
+    );
+  });
+
   testWidgets('an attestation confirms first', (tester) async {
     final reconciles = <bool>[];
     await pumpKit(

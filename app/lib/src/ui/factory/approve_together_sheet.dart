@@ -57,17 +57,24 @@ class ApproveDraft {
 /// order as it is decided: `QueueModel.approveTogether`.
 typedef ProgrammeRunner = Stream<ProgrammeStep> Function(List<String> ids);
 
-/// Shows the approve-together sheet.
+/// Shows the approve-together sheet, remade from [build] whenever [listenable]
+/// changes.
 ///
-/// [ApproveTogetherSheet] is the sheet's body, so a test can pump it without a
-/// route; its actions sit under the list, with the programme's progress that
-/// they report to.
+/// The sheet is a route outside the screen that opened it, so it is given the
+/// store the drafts come from and reads them again: a draft approved or
+/// deleted somewhere else leaves the list while the person is looking at it,
+/// instead of staying there to be approved against a bridge that no longer
+/// has it. [ApproveTogetherSheet] is the sheet's body, so a test can pump it
+/// without a route; its actions sit under the list, with the programme's
+/// progress that they report to.
 Future<void> showApproveTogetherSheet(
-  BuildContext context,
-  ApproveTogetherSheet sheet,
-) => Sheet.show<void>(
+  BuildContext context, {
+  required Listenable listenable,
+  required ApproveTogetherSheet Function() build,
+}) => Sheet.showLive<void>(
   context,
-  Sheet(title: ApproveTogetherSheet.sheetTitle, child: sheet),
+  listenable: listenable,
+  build: (_) => Sheet(title: ApproveTogetherSheet.sheetTitle, child: build()),
 );
 
 /// Approves several drafts in one action (queue spec §5.3, §8): every draft
@@ -155,9 +162,20 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
   void didUpdateWidget(ApproveTogetherSheet oldWidget) {
     super.didUpdateWidget(oldWidget);
     // The caller's list is the source of truth: a poll, or an approval the
-    // sheet did not run, replaces what the rows show.
+    // sheet did not run, replaces what the rows show. A row the programme
+    // decided stays with its step, though approving it took it out of the
+    // drafts: that is the receipt of what the person asked for.
     if (!identical(oldWidget.drafts, widget.drafts)) {
-      _drafts = List.of(widget.drafts);
+      final fresh = {for (final draft in widget.drafts) draft.id: draft};
+      final next = <ApproveDraft>[
+        for (final held in _drafts)
+          if (fresh.remove(held.id) case final draft?)
+            draft
+          else if (_steps.containsKey(held.id))
+            held,
+        ...fresh.values,
+      ];
+      _drafts = next;
       _selected.removeWhere((id) => !_ids.contains(id));
     }
   }

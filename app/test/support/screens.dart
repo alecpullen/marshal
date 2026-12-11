@@ -10,6 +10,7 @@ import 'package:marshal_app/src/client/contract.g.dart'
         DaemonInfo,
         DiffFile,
         DiffResult,
+        DiscoveredModel,
         EnvDoc,
         EnvListItem,
         EnvLoaded,
@@ -23,6 +24,8 @@ import 'package:marshal_app/src/client/contract.g.dart'
         FactoryItem,
         FileEntry,
         GateResult,
+        ModelOverride,
+        ModelSlots,
         ModelsConfig,
         NetHostRow,
         Preset,
@@ -1972,6 +1975,24 @@ const _settingsModels = ModelsConfig(
       hasKey: false,
       keySource: 'none',
     ),
+  },
+  models: ModelSlots(
+    default_: 'local/qwen3-coder',
+    fast: 'local/qwen3-small',
+    embedding: 'local/nomic-embed',
+  ),
+  overrides: {
+    'local/qwen3-coder': ModelOverride(contextWindow: 131072, thinking: 'high'),
+  },
+  discovered: {
+    'local': [
+      DiscoveredModel(
+        id: 'qwen3-coder',
+        contextWindow: 131072,
+        maxOutputTokens: 8192,
+        thinkingLevels: ['low', 'high'],
+      ),
+    ],
   },
   presets: {
     'local/qwen': Preset(

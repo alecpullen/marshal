@@ -48,6 +48,9 @@ void main() {
         'keySource': 'none',
       },
     },
+    'models': <String, dynamic>{},
+    'overrides': <String, dynamic>{},
+    'discovered': <String, dynamic>{},
     'presets': <String, dynamic>{},
     'profiles': <String, dynamic>{},
     'customAgents': <String>[],
@@ -483,6 +486,9 @@ class _Bridge implements Transport {
       case 'GET /api/models':
         return _json({
           'providers': providers,
+          'models': <String, dynamic>{},
+          'overrides': <String, dynamic>{},
+          'discovered': <String, dynamic>{},
           'presets': <String, dynamic>{},
           'profiles': <String, dynamic>{},
           'customAgents': <String>[],

@@ -608,7 +608,13 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 				role = "implementer"
 			}
 		case "publish":
-			if len(i.PRs) == 0 {
+			if last.Outcome != nil && last.Outcome.Error != "" {
+				// A publish that definitely did not land is published again,
+				// exactly as a failed seed is seeded again: moving on would
+				// park an item whose head never reached the remote.
+				kind = "publish"
+				role = "implementer"
+			} else if len(i.PRs) == 0 {
 				kind = "create_pr"
 			} else {
 				kind = "park"

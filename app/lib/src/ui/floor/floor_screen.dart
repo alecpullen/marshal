@@ -1,3 +1,5 @@
+import 'package:flutter/scheduler.dart';
+
 import '../../model/age.dart';
 import '../../model/dag_model.dart';
 import '../../model/floor_model.dart';
@@ -35,6 +37,7 @@ class FloorScreen extends StatefulWidget {
     this.queueDetail,
     this.queueStaleAge,
     this.onMoveQueueRow,
+    this.queueMoveFailure,
     this.onRetryQueue,
     this.onApproveTogether,
   });
@@ -85,6 +88,9 @@ class FloorScreen extends StatefulWidget {
   final void Function(String itemID, {String? before, String? after})?
   onMoveQueueRow;
 
+  /// Why the last [onMoveQueueRow] was refused, said above the queue.
+  final String? queueMoveFailure;
+
   /// Reads the queue again.
   final VoidCallback? onRetryQueue;
 
@@ -112,6 +118,45 @@ class _FloorScreenState extends State<FloorScreen> {
   late final _openChildren = <String>{...widget.openChildren};
 
   static String _openKey(String host, String agentId) => '$host/$agentId';
+
+  /// What the floor draws now, for the sheet an order opens: a sheet lives in
+  /// the navigator's overlay, outside this screen's subtree, so it cannot
+  /// follow a rebuild of the screen by itself. It listens here instead, and
+  /// reads its order by id from the model this holds (never from the order
+  /// that was tapped).
+  late final ValueNotifier<_FloorView> _view = ValueNotifier(
+    _FloorView(widget.model, widget.now),
+  );
+  bool _viewUpdateQueued = false;
+
+  @override
+  void didUpdateWidget(FloorScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.model, widget.model) ||
+        oldWidget.now != widget.now) {
+      _publishView();
+    }
+  }
+
+  /// Hands the sheet the floor as it is now. Never inside the build that
+  /// found the change: the sheet is not this screen's descendant, and the
+  /// framework refuses to dirty it from here.
+  void _publishView() {
+    if (_viewUpdateQueued) return;
+    _viewUpdateQueued = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _viewUpdateQueued = false;
+      if (!mounted) return;
+      _view.value = _FloorView(widget.model, widget.now);
+    });
+    SchedulerBinding.instance.ensureVisualUpdate();
+  }
+
+  @override
+  void dispose() {
+    _view.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -762,6 +807,7 @@ class _FloorScreenState extends State<FloorScreen> {
     staleAge: widget.queueStaleAge ?? widget.staleAge,
     onRetry: widget.onRetryQueue ?? widget.onRetry,
     onMove: widget.onMoveQueueRow,
+    moveFailure: widget.queueMoveFailure,
     onOpenOrder: widget.onSelectOrder,
     onShowBays: () => setState(() => _queue = false),
   );
@@ -1019,7 +1065,11 @@ class _FloorScreenState extends State<FloorScreen> {
     RackChildTint.muted => RackChildTone.muted,
   };
 
-  Widget _buildInspector(FloorOrderSummary order, FloorDagNode node) {
+  Widget _buildInspector(
+    FloorOrderSummary order,
+    FloorDagNode node, {
+    DateTime? now,
+  }) {
     final builder = widget.inspectorBuilder;
     if (builder != null) return builder(order, node);
     final transcriptId = (node.agentId != null && node.agentId!.isNotEmpty)
@@ -1028,7 +1078,7 @@ class _FloorScreenState extends State<FloorScreen> {
     return FloorInspector(
       order: order,
       node: node,
-      now: widget.now,
+      now: now ?? widget.now,
       itemView: WorkItemView.of(order.host, order.item),
       onAttachTui: widget.onAttachTui,
       onOpenTranscript: widget.onOpenTranscript != null
@@ -1059,12 +1109,58 @@ class _FloorScreenState extends State<FloorScreen> {
     FloorDagNode node,
   ) {
     // The inspector's header names the order's title, so the sheet carries
-    // only its code rather than saying the title twice.
+    // only its code rather than saying the title twice. Its body follows the
+    // floor: the order is read again by id each time the floor changes, so a
+    // press that changes the order shows in the sheet it was pressed in.
+    final host = order.host;
+    final id = order.item.id;
+    final code = order.code;
     Sheet.show<void>(
       context,
-      Sheet(title: order.code, child: _buildInspector(order, node)),
+      Sheet(
+        title: code,
+        child: ValueListenableBuilder<_FloorView>(
+          valueListenable: _view,
+          builder: (context, view, _) =>
+              _sheetBody(context, view, host, id, code),
+        ),
+      ),
     );
   }
+
+  /// The sheet's content for the order [host]/[id] as [view] holds it: the
+  /// inspector on the order's current stage, or, once the order has left the
+  /// floor, what became of it and the way out.
+  Widget _sheetBody(
+    BuildContext context,
+    _FloorView view,
+    String host,
+    String id,
+    String code,
+  ) {
+    for (final order in view.model.allOrders) {
+      if (order.host != host || order.item.id != id) continue;
+      final node = currentStageNode(order);
+      if (node != null) return _buildInspector(order, node, now: view.now);
+      break;
+    }
+    return Padding(
+      padding: const EdgeInsets.all(Space.s16),
+      child: StateMessage.empty(
+        message: departureWords(code, view.model.departed[(host, id)]),
+        action: StateAction('Close', onTap: () => Navigator.of(context).pop()),
+      ),
+    );
+  }
+}
+
+/// What the floor draws at one moment: its model and the time it was read.
+@immutable
+class _FloorView {
+  const _FloorView(this.model, this.now);
+
+  final FloorModel model;
+  final DateTime now;
 }
 
 Status _status(ThreadStatus s) => switch (s) {

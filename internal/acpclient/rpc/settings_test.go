@@ -1161,3 +1161,99 @@ func TestTheSessionConfigCallsSendTheirMethods(t *testing.T) {
 		t.Fatal("show was never called")
 	}
 }
+
+// TestSaveUserModelOverridesRoundTrip pins config/save_model_overrides: the
+// sparse table and its baseline travel as JSON on the method, and the client
+// sends nothing for a nil baseline so the agent keeps every entry on disk.
+func TestSaveUserModelOverridesRoundTrip(t *testing.T) {
+	host, a := dialScripted(t, DialOptions{})
+	attachScripted(t, host, a, "s1", acpwire.SessionStatus{WorkingDir: "B"})
+	ctx := context.Background()
+
+	overrides := map[string]routing.ModelOverride{
+		"probe/m1": {Thinking: "high", ContextWindow: 128000},
+	}
+	baseline := map[string]routing.ModelOverride{
+		"probe/m1": {ContextWindow: 64000},
+	}
+	params, err := callHost(t, a, acpwire.MethodSaveModelOverrides, "s1", struct{}{}, func() error {
+		return host.SaveUserModelOverrides(ctx, overrides, baseline)
+	})
+	if err != nil {
+		t.Fatalf("SaveUserModelOverrides: %v", err)
+	}
+	var save acpwire.SaveModelOverridesParams
+	if err := json.Unmarshal(params, &save); err != nil {
+		t.Fatalf("decode config/save_model_overrides params: %v", err)
+	}
+	var sentOverrides, sentBaseline map[string]routing.ModelOverride
+	if err := config.UnmarshalModelOverridesJSON(save.Overrides, &sentOverrides); err != nil {
+		t.Fatalf("decode config/save_model_overrides' overrides: %v", err)
+	}
+	if err := config.UnmarshalModelOverridesJSON(save.Baseline, &sentBaseline); err != nil {
+		t.Fatalf("decode config/save_model_overrides' baseline: %v", err)
+	}
+	if ov := sentOverrides["probe/m1"]; ov.Thinking != "high" || ov.ContextWindow != 128000 {
+		t.Fatalf("config/save_model_overrides' overrides = %+v, want the written entry", sentOverrides)
+	}
+	if ov := sentBaseline["probe/m1"]; ov.ContextWindow != 64000 {
+		t.Fatalf("config/save_model_overrides' baseline = %+v, want the snapshot", sentBaseline)
+	}
+
+	// A nil baseline sends no baseline at all.
+	params, err = callHost(t, a, acpwire.MethodSaveModelOverrides, "s1", struct{}{}, func() error {
+		return host.SaveUserModelOverrides(ctx, overrides, nil)
+	})
+	if err != nil {
+		t.Fatalf("SaveUserModelOverrides without a baseline: %v", err)
+	}
+	// A fresh struct: decoding over the previous one would leave its baseline
+	// in place, since an absent field is not cleared by json.Unmarshal.
+	var withoutBaseline acpwire.SaveModelOverridesParams
+	if err := json.Unmarshal(params, &withoutBaseline); err != nil {
+		t.Fatalf("decode config/save_model_overrides params: %v", err)
+	}
+	if len(withoutBaseline.Baseline) != 0 {
+		t.Fatalf("config/save_model_overrides' baseline = %s, want none", withoutBaseline.Baseline)
+	}
+}
+
+// TestSaveUserModelsRoundTrip pins config/save_models: the flat slots, the
+// embedding model and the sparse override table travel in one params object.
+func TestSaveUserModelsRoundTrip(t *testing.T) {
+	host, a := dialScripted(t, DialOptions{})
+	attachScripted(t, host, a, "s1", acpwire.SessionStatus{WorkingDir: "B"})
+	ctx := context.Background()
+
+	models := config.ModelsConfig{
+		Default:  "probe/m1",
+		Fast:     "probe/m0",
+		Reviewer: "",
+		Overrides: map[string]routing.ModelOverride{
+			"probe/m1": {Thinking: "high"},
+		},
+	}
+	params, err := callHost(t, a, acpwire.MethodSaveModels, "s1", struct{}{}, func() error {
+		return host.SaveUserModels(ctx, models, "probe/embed", nil)
+	})
+	if err != nil {
+		t.Fatalf("SaveUserModels: %v", err)
+	}
+	var save acpwire.SaveModelsParams
+	if err := json.Unmarshal(params, &save); err != nil {
+		t.Fatalf("decode config/save_models params: %v", err)
+	}
+	if save.Default != "probe/m1" || save.Fast != "probe/m0" || save.Reviewer != "" {
+		t.Fatalf("config/save_models' slots = %+v, want the written default and fast", save)
+	}
+	if save.EmbeddingModel != "probe/embed" {
+		t.Fatalf("config/save_models' embedding = %q, want %q", save.EmbeddingModel, "probe/embed")
+	}
+	var sentOverrides map[string]routing.ModelOverride
+	if err := config.UnmarshalModelOverridesJSON(save.Overrides, &sentOverrides); err != nil {
+		t.Fatalf("decode config/save_models' overrides: %v", err)
+	}
+	if ov := sentOverrides["probe/m1"]; ov.Thinking != "high" {
+		t.Fatalf("config/save_models' overrides = %+v, want the written entry", sentOverrides)
+	}
+}

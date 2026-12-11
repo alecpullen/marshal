@@ -647,6 +647,9 @@ HostsModel studioHostsModel({
   required BridgeClient client,
 }) => HostsModel(
   () => store.hosts,
+  // A host that stops answering, or answers again, moves its row without the
+  // person asking: the section and a detail open on it follow the store.
+  fleet: store,
   // Hosts are added and removed on the daemon that keeps the tunnels — the one
   // this app runs beside, never a host reached through a forward (one-daemon
   // D15, plan 7). The first host is that daemon.

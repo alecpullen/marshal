@@ -356,6 +356,15 @@ class _HostDetailState extends State<HostDetail> {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final host = widget.host;
+    // The detail is the row the list holds now (the model follows the fleet),
+    // so a host that left it — removed from another window, or forgotten by
+    // the daemon — is said to be gone rather than drawn from what it was.
+    if (!widget.model.items.any((held) => held.name == host.name)) {
+      return StateMessage.empty(
+        message: '${host.name} is no longer one of this daemon\'s hosts.',
+        action: StateAction('Close', onTap: _close),
+      );
+    }
     final seen = host.lastContact;
     final server = host.kind.name != 'local';
     final destination = host.destination;
@@ -481,9 +490,16 @@ class _HostDetailState extends State<HostDetail> {
       setState(() => _removeFailure = describeFailure(failure));
       return;
     }
-    if (!mounted) return;
+    // The row has gone from the list, and the detail with it, so this widget
+    // may already be unmounted: the sheet is closed through the navigator
+    // taken before the first await.
     widget.model.cancel();
-    navigator.maybePop();
+    unawaited(navigator.maybePop());
+  }
+
+  void _close() {
+    widget.model.cancel();
+    unawaited(Navigator.of(context).maybePop());
   }
 
   /// The exact moment, in the tooltip's manner: a date and a time in UTC, so

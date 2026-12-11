@@ -210,6 +210,17 @@ type sessionParams struct {
 // questions, which resolve the repo scout), so a client that starts a session
 // for a role names it here and the session's turns take that role's binding.
 type RoutingParams struct {
+	// Model is the canonical "<provider>/<model>" the session's own turns run
+	// on, and Thinking is the effort they start at ("" for none). Neither
+	// needs a preset or an override entry to exist: this is what a client that
+	// picked a model outright sends. Empty Model leaves the session on
+	// models.default.
+	//
+	// Model and Thinking are the direct-model pair; Profile, Overrides and
+	// Role are the preset-era fields kept until M6.
+	Model    string `json:"model,omitempty"`
+	Thinking string `json:"thinking,omitempty"`
+	// Deprecated: transitional preset fields, accepted until M6.
 	Profile   string            `json:"profile,omitempty"`
 	Overrides map[string]string `json:"overrides,omitempty"`
 	Role      string            `json:"role,omitempty"`
@@ -458,6 +469,13 @@ func routingOptions(r *RoutingParams) []app.Option {
 		return nil
 	}
 	var opts []app.Option
+	if r.Model != "" || r.Thinking != "" {
+		// The direct-model pair. It needs neither a preset nor an override
+		// entry: startup validation resolves the model through the same
+		// place a configured models.default resolves, so an unknown provider
+		// or a malformed thinking token is refused as invalid params.
+		opts = append(opts, app.WithSessionModelRouting(r.Model, r.Thinking))
+	}
 	if r.Profile != "" || len(r.Overrides) > 0 {
 		overrides := make(map[routing.AgentRole]string, len(r.Overrides))
 		for role, preset := range r.Overrides {

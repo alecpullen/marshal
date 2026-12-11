@@ -157,4 +157,104 @@ void main() {
     );
     expect(tester.getSize(find.byType(Sheet)).width, Layout.page);
   });
+
+  group('showLive', () {
+    // A sheet is a route of the navigator, outside the subtree of the screen
+    // that opened it. These tests change the thing it is about while it is
+    // open, which is how a person sees a sheet go stale.
+    Future<ValueNotifier<String>> openLive(
+      WidgetTester tester, {
+      double width = 1200,
+    }) async {
+      final state = ValueNotifier('ready');
+      addTearDown(state.dispose);
+      await pumpKit(
+        tester,
+        Builder(
+          builder: (context) => Btn(
+            'Open',
+            onTap: () => Sheet.showLive<void>(
+              context,
+              listenable: state,
+              build: (context) => Sheet(
+                title: 'Order ${state.value}',
+                actions: [
+                  if (state.value == 'ready')
+                    Btn.primary('Merge and complete', onTap: () {}),
+                ],
+                child: Text('The order is ${state.value}'),
+              ),
+            ),
+          ),
+        ),
+        width: width,
+        height: 800,
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pump();
+      return state;
+    }
+
+    testWidgets('its title, content and actions follow the thing', (
+      tester,
+    ) async {
+      final state = await openLive(tester);
+      expect(find.text('The order is ready'), findsOneWidget);
+      expect(find.text('Merge and complete'), findsOneWidget);
+
+      state.value = 'closed';
+      await tester.pump();
+
+      expect(find.text('The order is closed'), findsOneWidget);
+      expect(find.text('Order closed'), findsOneWidget);
+      expect(find.text('The order is ready'), findsNothing);
+      expect(find.text('Merge and complete'), findsNothing);
+      expect(find.byType(Sheet), findsOneWidget);
+    });
+
+    testWidgets('it keeps its frame, width and place on a narrow window', (
+      tester,
+    ) async {
+      final state = await openLive(tester, width: 390);
+      final before = tester.getRect(find.byType(Sheet));
+      state.value = 'closed';
+      await tester.pump();
+      final after = tester.getRect(find.byType(Sheet));
+      expect(after.left, before.left);
+      expect(after.right, before.right);
+      expect(after.bottom, closeTo(800, 2));
+    });
+
+    testWidgets('what is typed in it survives a change', (tester) async {
+      final state = ValueNotifier('ready');
+      addTearDown(state.dispose);
+      final controller = TextEditingController();
+      addTearDown(controller.dispose);
+      await pumpKit(
+        tester,
+        Builder(
+          builder: (context) => Btn(
+            'Open',
+            onTap: () => Sheet.showLive<void>(
+              context,
+              listenable: state,
+              build: (context) => Sheet(
+                title: 'Order',
+                child: Field(label: 'Your answer', controller: controller),
+              ),
+            ),
+          ),
+        ),
+        width: 1200,
+        height: 800,
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pump();
+      await tester.enterText(find.byType(EditableText), 'keep this');
+      state.value = 'closed';
+      await tester.pump();
+      expect(controller.text, 'keep this');
+      expect(find.text('keep this'), findsOneWidget);
+    });
+  });
 }

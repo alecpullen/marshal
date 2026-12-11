@@ -138,6 +138,7 @@ issues, and so does a route the client issues that has no row.
 | PUT | `/api/marshal/access/override` | — | dropped: nothing in the Studio sets the marshal-wide access choice |
 | PUT | `/api/marshal/access/selection` | — | dropped: nothing in the Studio sets the marshal-wide access choice |
 | GET | `/api/models` | models |  |
+| PUT | `/api/models/overrides` | setModelOverrides |  |
 | PUT | `/api/models/presets` | setPresets |  |
 | POST | `/api/models/probe` | probeProvider |  |
 | PUT | `/api/models/providers` | setProviders |  |

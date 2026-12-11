@@ -305,7 +305,25 @@ class PullsModel extends ChangeNotifier {
     if (agent.isEmpty) {
       throw StateError('this pull request was not shipped by an agent');
     }
-    await bridge.mergeAgent(agent);
+    final key = _key(host, pull.id);
+    if (_overlays[key]?.sending ?? false) return;
+    // Acknowledged at once: the card says Merging until the bridge answers,
+    // so a second press is not a second merge (design-system.md §7).
+    _overlays[key] = (sending: true, error: null);
+    _rebuild();
+    try {
+      await bridge.mergeAgent(agent);
+    } catch (_) {
+      // The refusal is the caller's to say; the card goes back to offering the
+      // merge it did not do.
+      _overlays.remove(key);
+      _rebuild();
+      rethrow;
+    }
+    _overlays.remove(key);
+    // What the merge did is read from the bridge, not waited for from the
+    // stream: the card shows the pull request as the forge now holds it.
+    await _reread(host, pull.id);
   }
 
   /// Reads one record again, so a stop or a refused dispatch shows what the

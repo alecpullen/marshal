@@ -27,7 +27,12 @@ type WorkingDraftContent struct {
 	WorkspaceOverride        string `json:"workspaceOverride"`
 	ImplementerOverride      string `json:"implementerOverride"`
 	ReviewerOverride         string `json:"reviewerOverride"`
-	ReviewerInstructions     string `json:"reviewerInstructions"`
+	// ImplementerThinkingOverride and ReviewerThinkingOverride name the
+	// effort each pipeline role starts a turn at. Empty means "the model's
+	// own default"; neither needs a preset or an override entry to exist.
+	ImplementerThinkingOverride string `json:"implementerThinkingOverride,omitempty"`
+	ReviewerThinkingOverride    string `json:"reviewerThinkingOverride,omitempty"`
+	ReviewerInstructions        string `json:"reviewerInstructions"`
 	MaxRoundsOverride        string `json:"maxRoundsOverride"`
 	CIPollOverride           string `json:"ciPollOverride"`
 	CIWaitOverride           string `json:"ciWaitOverride"`

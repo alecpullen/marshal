@@ -6436,6 +6436,8 @@ class WorkingDraftContent {
     required this.workspaceOverride,
     required this.implementerOverride,
     required this.reviewerOverride,
+    this.implementerThinkingOverride,
+    this.reviewerThinkingOverride,
     required this.reviewerInstructions,
     required this.maxRoundsOverride,
     required this.ciPollOverride,
@@ -6457,6 +6459,11 @@ class WorkingDraftContent {
   final String workspaceOverride;
   final String implementerOverride;
   final String reviewerOverride;
+  /// ImplementerThinkingOverride and ReviewerThinkingOverride name the
+  /// effort each pipeline role starts a turn at. Empty means "the model's
+  /// own default"; neither needs a preset or an override entry to exist.
+  final String? implementerThinkingOverride;
+  final String? reviewerThinkingOverride;
   final String reviewerInstructions;
   final String maxRoundsOverride;
   final String ciPollOverride;
@@ -6484,6 +6491,8 @@ class WorkingDraftContent {
       workspaceOverride: json['workspaceOverride'] as String,
       implementerOverride: json['implementerOverride'] as String,
       reviewerOverride: json['reviewerOverride'] as String,
+      implementerThinkingOverride: json['implementerThinkingOverride'] as String?,
+      reviewerThinkingOverride: json['reviewerThinkingOverride'] as String?,
       reviewerInstructions: json['reviewerInstructions'] as String,
       maxRoundsOverride: json['maxRoundsOverride'] as String,
       ciPollOverride: json['ciPollOverride'] as String,
@@ -6508,6 +6517,12 @@ class WorkingDraftContent {
     json['workspaceOverride'] = workspaceOverride;
     json['implementerOverride'] = implementerOverride;
     json['reviewerOverride'] = reviewerOverride;
+    if (implementerThinkingOverride != null) {
+      json['implementerThinkingOverride'] = implementerThinkingOverride;
+    }
+    if (reviewerThinkingOverride != null) {
+      json['reviewerThinkingOverride'] = reviewerThinkingOverride;
+    }
     json['reviewerInstructions'] = reviewerInstructions;
     json['maxRoundsOverride'] = maxRoundsOverride;
     json['ciPollOverride'] = ciPollOverride;
@@ -14650,21 +14665,216 @@ class Binding {
   }
 }
 
+/// ModelOverride is one sparse per-model tuning, keyed by the model's
+/// "&lt;provider&gt;/&lt;model&gt;" reference. Every field is optional: an absent one
+/// means "use the provider probe, the model catalogue or the locality
+/// default". A zero-value entry deletes the key.
+class ModelOverride {
+  const ModelOverride({
+    this.contextWindow,
+    this.maxOutputTokens,
+    this.toolCalling,
+    this.vision,
+    this.thinking,
+    this.reasoningHistory,
+    this.temperature,
+    this.verificationGate,
+  });
+
+  final int? contextWindow;
+  final int? maxOutputTokens;
+  final String? toolCalling;
+  final String? vision;
+  final String? thinking;
+  final String? reasoningHistory;
+  final double? temperature;
+  final bool? verificationGate;
+
+  factory ModelOverride.fromJson(Map<String, dynamic> json) {
+    return ModelOverride(
+      contextWindow: (json['contextWindow'] as num?)?.toInt(),
+      maxOutputTokens: (json['maxOutputTokens'] as num?)?.toInt(),
+      toolCalling: json['toolCalling'] as String?,
+      vision: json['vision'] as String?,
+      thinking: json['thinking'] as String?,
+      reasoningHistory: json['reasoningHistory'] as String?,
+      temperature: (json['temperature'] as num?)?.toDouble(),
+      verificationGate: json['verificationGate'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (contextWindow != null) {
+      json['contextWindow'] = contextWindow;
+    }
+    if (maxOutputTokens != null) {
+      json['maxOutputTokens'] = maxOutputTokens;
+    }
+    if (toolCalling != null) {
+      json['toolCalling'] = toolCalling;
+    }
+    if (vision != null) {
+      json['vision'] = vision;
+    }
+    if (thinking != null) {
+      json['thinking'] = thinking;
+    }
+    if (reasoningHistory != null) {
+      json['reasoningHistory'] = reasoningHistory;
+    }
+    if (temperature != null) {
+      json['temperature'] = temperature;
+    }
+    if (verificationGate != null) {
+      json['verificationGate'] = verificationGate;
+    }
+    return json;
+  }
+}
+
+/// ModelOverridesUpdate is PUT /api/models/overrides' body. A null or
+/// zero-value entry removes the override.
+class ModelOverridesUpdate {
+  const ModelOverridesUpdate({
+    required this.overrides,
+  });
+
+  final Map<String, ModelOverride?> overrides;
+
+  factory ModelOverridesUpdate.fromJson(Map<String, dynamic> json) {
+    return ModelOverridesUpdate(
+      overrides: _map(
+        json['overrides'],
+        (value) => _objectOrNull(value, ModelOverride.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['overrides'] = {for (final entry in overrides.entries) entry.key: entry.value?.toJson()};
+    return json;
+  }
+}
+
+/// ModelSlots is the flat slot view: what each slot runs, as a canonical
+/// "&lt;provider&gt;/&lt;model&gt;" reference or empty. Fast and Reviewer fall back to
+/// Default when empty.
+class ModelSlots {
+  const ModelSlots({
+    this.default_,
+    this.fast,
+    this.reviewer,
+    this.embedding,
+  });
+
+  final String? default_;
+  final String? fast;
+  final String? reviewer;
+  final String? embedding;
+
+  factory ModelSlots.fromJson(Map<String, dynamic> json) {
+    return ModelSlots(
+      default_: json['default'] as String?,
+      fast: json['fast'] as String?,
+      reviewer: json['reviewer'] as String?,
+      embedding: json['embedding'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (default_ != null) {
+      json['default'] = default_;
+    }
+    if (fast != null) {
+      json['fast'] = fast;
+    }
+    if (reviewer != null) {
+      json['reviewer'] = reviewer;
+    }
+    if (embedding != null) {
+      json['embedding'] = embedding;
+    }
+    return json;
+  }
+}
+
+/// DiscoveredModel is one model a provider reported, with the thinking levels
+/// Marshal would offer it. ThinkingLevels is absent when nothing is known about
+/// the model's controls.
+class DiscoveredModel {
+  const DiscoveredModel({
+    required this.id,
+    this.contextWindow,
+    this.maxOutputTokens,
+    this.thinkingLevels,
+  });
+
+  final String id;
+  final int? contextWindow;
+  final int? maxOutputTokens;
+  final List<String>? thinkingLevels;
+
+  factory DiscoveredModel.fromJson(Map<String, dynamic> json) {
+    return DiscoveredModel(
+      id: json['id'] as String,
+      contextWindow: (json['contextWindow'] as num?)?.toInt(),
+      maxOutputTokens: (json['maxOutputTokens'] as num?)?.toInt(),
+      thinkingLevels: _listOrNull(
+        json['thinkingLevels'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    if (contextWindow != null) {
+      json['contextWindow'] = contextWindow;
+    }
+    if (maxOutputTokens != null) {
+      json['maxOutputTokens'] = maxOutputTokens;
+    }
+    if (thinkingLevels != null) {
+      json['thinkingLevels'] = thinkingLevels!;
+    }
+    return json;
+  }
+}
+
 /// RoutingUpdate is PUT /api/models/routing' body: the parts of the routing
 /// document a client changes. An omitted part is left as it was.
 class RoutingUpdate {
   const RoutingUpdate({
+    this.default_,
+    this.fast,
+    this.reviewer,
+    this.embedding,
     this.profiles,
     this.defaultProfile,
     this.activePreset,
   });
 
+  /// The direct-model slots. A null leaves the slot as it was; an empty
+  /// string clears an optional one.
+  final String? default_;
+  final String? fast;
+  final String? reviewer;
+  final String? embedding;
+  /// Deprecated: the preset-era fields, accepted until M6.
   final Map<String, Map<String, Binding>>? profiles;
   final String? defaultProfile;
   final String? activePreset;
 
   factory RoutingUpdate.fromJson(Map<String, dynamic> json) {
     return RoutingUpdate(
+      default_: json['default'] as String?,
+      fast: json['fast'] as String?,
+      reviewer: json['reviewer'] as String?,
+      embedding: json['embedding'] as String?,
       profiles: _mapOrNull(
         json['profiles'],
         (value) => _map(value, (value) => _object(value, Binding.fromJson)),
@@ -14676,6 +14886,18 @@ class RoutingUpdate {
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
+    if (default_ != null) {
+      json['default'] = default_;
+    }
+    if (fast != null) {
+      json['fast'] = fast;
+    }
+    if (reviewer != null) {
+      json['reviewer'] = reviewer;
+    }
+    if (embedding != null) {
+      json['embedding'] = embedding;
+    }
     if (profiles != null) {
       json['profiles'] = {for (final entry in profiles!.entries) entry.key: {for (final entry in entry.value.entries) entry.key: entry.value.toJson()}};
     }
@@ -14793,10 +15015,13 @@ class ProbeResult {
 }
 
 /// ModelsConfig is GET /api/models' answer: the user-global config's providers,
-/// presets, roles and caps.
+/// models, roles and caps.
 class ModelsConfig {
   const ModelsConfig({
     required this.providers,
+    required this.models,
+    required this.overrides,
+    required this.discovered,
     required this.presets,
     required this.profiles,
     required this.customAgents,
@@ -14807,6 +15032,15 @@ class ModelsConfig {
   });
 
   final Map<String, ProviderView> providers;
+  /// Models is the flat slot view: default, fast, reviewer and embedding.
+  final ModelSlots models;
+  /// Overrides is the sparse per-model tuning, keyed by "&lt;provider&gt;/&lt;model&gt;".
+  final Map<String, ModelOverride> overrides;
+  /// Discovered is every configured provider's cached model list, keyed by
+  /// provider name. An entry outlives its discovery TTL: a picker shows a
+  /// stale list rather than none.
+  final Map<String, List<DiscoveredModel>> discovered;
+  /// Deprecated: the preset-era fields, served until M6.
   final Map<String, Preset> presets;
   /// Profiles maps a profile name to its roles, and a role to its binding.
   final Map<String, Map<String, Binding>> profiles;
@@ -14821,6 +15055,18 @@ class ModelsConfig {
       providers: _map(
         json['providers'],
         (value) => _object(value, ProviderView.fromJson),
+      ),
+      models: _object(
+        json['models'],
+        ModelSlots.fromJson,
+      ),
+      overrides: _map(
+        json['overrides'],
+        (value) => _object(value, ModelOverride.fromJson),
+      ),
+      discovered: _map(
+        json['discovered'],
+        (value) => _list(value, (value) => _object(value, DiscoveredModel.fromJson)),
       ),
       presets: _map(
         json['presets'],
@@ -14850,6 +15096,9 @@ class ModelsConfig {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['providers'] = {for (final entry in providers.entries) entry.key: entry.value.toJson()};
+    json['models'] = models.toJson();
+    json['overrides'] = {for (final entry in overrides.entries) entry.key: entry.value.toJson()};
+    json['discovered'] = {for (final entry in discovered.entries) entry.key: [for (final value in entry.value) value.toJson()]};
     json['presets'] = {for (final entry in presets.entries) entry.key: entry.value.toJson()};
     json['profiles'] = {for (final entry in profiles.entries) entry.key: {for (final entry in entry.value.entries) entry.key: entry.value.toJson()}};
     json['customAgents'] = customAgents;
@@ -22401,28 +22650,47 @@ class WatchSample {
   }
 }
 
-/// RerouteRule names the role a tripped watch rebinds and the preset it binds
-/// it to.
+/// RerouteRule names what a tripped watch rebinds and what it binds it to. The
+/// direct form names a slot and a canonical "&lt;provider&gt;/&lt;model&gt;"; the preset
+/// form, kept until M6, names a role and a preset.
 class RerouteRule {
   const RerouteRule({
-    required this.role,
-    required this.preset,
+    this.slot,
+    this.model,
+    this.role,
+    this.preset,
   });
 
-  final String role;
-  final String preset;
+  /// Slot is one of default, fast or reviewer; Model names what it runs.
+  final String? slot;
+  final String? model;
+  /// Deprecated: the preset-era fields, accepted until M6.
+  final String? role;
+  final String? preset;
 
   factory RerouteRule.fromJson(Map<String, dynamic> json) {
     return RerouteRule(
-      role: json['role'] as String,
-      preset: json['preset'] as String,
+      slot: json['slot'] as String?,
+      model: json['model'] as String?,
+      role: json['role'] as String?,
+      preset: json['preset'] as String?,
     );
   }
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
-    json['role'] = role;
-    json['preset'] = preset;
+    if (slot != null) {
+      json['slot'] = slot;
+    }
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (role != null) {
+      json['role'] = role;
+    }
+    if (preset != null) {
+      json['preset'] = preset;
+    }
     return json;
   }
 }

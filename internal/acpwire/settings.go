@@ -16,6 +16,8 @@ const (
 	MethodSaveProviders      = "config/save_providers"
 	MethodSetProviderKey     = "config/set_provider_key"
 	MethodSavePresets        = "config/save_presets"
+	MethodSaveModelOverrides = "config/save_model_overrides"
+	MethodSaveModels         = "config/save_models"
 	MethodPreparePresets     = "config/prepare_presets"
 	MethodSaveProvenance     = "config/save_provenance"
 	MethodTrustPrompt        = "trust/prompt"
@@ -239,6 +241,27 @@ type SavePresetsParams struct {
 	SessionID string          `json:"sessionId"`
 	Presets   json.RawMessage `json:"presets"`
 	Baseline  json.RawMessage `json:"baseline,omitempty"`
+}
+
+// SaveModelOverridesParams is config/save_model_overrides' params. Overrides
+// and Baseline are map[string]routing.ModelOverride.
+type SaveModelOverridesParams struct {
+	SessionID string          `json:"sessionId"`
+	Overrides json.RawMessage `json:"overrides"`
+	Baseline  json.RawMessage `json:"baseline,omitempty"`
+}
+
+// SaveModelsParams is config/save_models' params: the flat chat slots, the
+// embedding model and the sparse override table, written in one call.
+// Overrides and Baseline are map[string]routing.ModelOverride.
+type SaveModelsParams struct {
+	SessionID      string          `json:"sessionId"`
+	Default        string          `json:"default,omitempty"`
+	Fast           string          `json:"fast,omitempty"`
+	Reviewer       string          `json:"reviewer,omitempty"`
+	EmbeddingModel string          `json:"embeddingModel,omitempty"`
+	Overrides      json.RawMessage `json:"overrides,omitempty"`
+	Baseline       json.RawMessage `json:"baseline,omitempty"`
 }
 
 // PreparePresetsParams is config/prepare_presets' params. Config is a

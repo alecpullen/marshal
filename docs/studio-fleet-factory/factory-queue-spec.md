@@ -185,7 +185,12 @@ before its next `publish`, or at once when it is waiting for CI or at ready.
 - A conflicted rebase is aborted and the item takes an implementer turn whose
   prompt names the conflicting paths and the new base; that turn's result is
   published and reviewed as a repair round. It does not consume a round of the
-  item's allowance.
+  item's allowance. The turn merges the new base into the item's branch, never
+  rebases and never rewrites published history, so its head descends from the
+  published one and a plain push publishes it. Should a head not descend from
+  the published one anyway, the publish is sent with the same lease the restack
+  uses, on exactly the head the item published, and a remote that moved is
+  refused.
 - A ready item that is restacked first returns its PR to draft through the
   existing `set_draft`.
 

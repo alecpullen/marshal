@@ -352,7 +352,10 @@ class PrCard extends StatelessWidget {
         else if (actions.mergeNote case final note?)
           Tip(message: note, child: const Btn('Merge'))
         else
-          Btn('Merge', onTap: actions.merge),
+          Btn(
+            pull.sending ? 'Merging…' : 'Merge',
+            onTap: pull.sending ? null : actions.merge,
+          ),
       ] else if (pull.state == PrState.failing) ...[
         Row(
           mainAxisSize: MainAxisSize.min,

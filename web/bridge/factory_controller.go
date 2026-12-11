@@ -100,6 +100,21 @@ func factoryDecision(i *FactoryItem, kind, reason string, now time.Time) {
 	i.Decision = &FactoryDecision{ID: fmt.Sprintf("decision-%s-%d", i.ID, len(i.History)+len(i.Effects)+1), Kind: kind, Reason: reason, CreatedAt: now}
 	i.History = append(i.History, FactoryEvent{At: now, Kind: kind, Message: reason})
 }
+
+// factoryQuestionDecision parks the item on a worker's needs_input report. The
+// decision carries the worker's question and, apart from it, the worker's own
+// reason for asking, so the person reads both. A journal written before this
+// kept the question in Reason and left Question empty; readers fall back to
+// Reason when Question is empty. The history event keeps both texts.
+func factoryQuestionDecision(i *FactoryItem, question, reason string, now time.Time) {
+	factoryDecision(i, "question", reason, now)
+	i.Decision.Question = question
+	msg := question
+	if strings.TrimSpace(reason) != "" {
+		msg = question + "\n\n" + reason
+	}
+	i.History[len(i.History)-1].Message = msg
+}
 func factoryNext(i *FactoryItem, kind, role string, round int, now time.Time) *FactoryEffect {
 	return factoryNextBased(i, kind, role, round, "", now)
 }
@@ -1385,7 +1400,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			return item, fmt.Errorf("factory: missing matching report")
 		}
 		if outcome.Report.Outcome == "needs_input" {
-			factoryDecision(&i, "question", outcome.Report.Question, now)
+			factoryQuestionDecision(&i, outcome.Report.Question, outcome.Report.Reason, now)
 			i.Decision.EffectID = e.ID
 			break
 		}
@@ -3513,7 +3528,12 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		}
 		// The answer's own event carries the attribution and names the
 		// decision it resolved: a nil principal writes the entry unchanged.
-		i.History = append(i.History, p.event("answer", c.Answer, c.DecisionID, now))
+		// The event names the effect that asked, so the prompt of the step the
+		// answer unblocks can carry the question and this answer
+		// (factoryAnsweredQuestionSection).
+		answered := p.event("answer", c.Answer, c.DecisionID, now)
+		answered.EffectID = e.ID
+		i.History = append(i.History, answered)
 		i.Decision = nil
 		i.State = "repairing"
 	case "stop":

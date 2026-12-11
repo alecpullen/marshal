@@ -119,18 +119,23 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    unawaited(a.observeDrain('worker'));
-    await until(
-      () => a.drainFor('worker').status != null,
-      'the update arrives',
-    );
+    // A socket read is real I/O, and the widget-test binding never completes one
+    // outside runAsync: without this the read below would wait forever on a
+    // future the fake clock never advances.
+    await tester.runAsync(() async {
+      unawaited(a.observeDrain('worker'));
+      await until(
+        () => a.drainFor('worker').status != null,
+        'the update arrives',
+      );
+    });
     expect(a.drainFor('worker').control, HostDrainControl.permitted);
     expect(a.drainFor('worker').status!.staged!.version, '1.9.0');
     expect(a.drainFor('worker').pending, isFalse);
 
     // One action, sent once, naming the instance and the pair on screen.
     a.selectDrainTarget('worker', 'pair-staged');
-    await a.startDrain('worker');
+    await tester.runAsync(() => a.startDrain('worker'));
     final sent = bridge.requests.lastWhere((r) => r.method == 'POST');
     expect(jsonDecode(sent.body), {
       'instanceId': 'daemon-box',
@@ -149,11 +154,13 @@ void main() {
     );
     addTearDown(b.dispose);
     expect(b.drainFor('worker').status, isNull);
-    unawaited(b.observeDrain('worker'));
-    await until(
-      () => b.drainFor('worker').status?.operationID == 'op-4711',
-      'the second device reads the same operation',
-    );
+    await tester.runAsync(() async {
+      unawaited(b.observeDrain('worker'));
+      await until(
+        () => b.drainFor('worker').status?.operationID == 'op-4711',
+        'the second device reads the same operation',
+      );
+    });
   });
 
   testWidgets('a blocker names the parked turn and opens its work', (
@@ -190,11 +197,13 @@ void main() {
       drainTimer: (_, _) => _NeverTimer(),
     );
     addTearDown(model.dispose);
-    unawaited(model.observeDrain('worker'));
-    await until(
-      () => model.drainFor('worker').blockers.isNotEmpty,
-      'the blocker arrives',
-    );
+    await tester.runAsync(() async {
+      unawaited(model.observeDrain('worker'));
+      await until(
+        () => model.drainFor('worker').blockers.isNotEmpty,
+        'the blocker arrives',
+      );
+    });
     expect(model.drainFor('worker').blockers.single.running, 1);
 
     final opened = <String>[];
@@ -231,14 +240,16 @@ void main() {
       drainTimer: (_, _) => _NeverTimer(),
     );
     addTearDown(model.dispose);
-    unawaited(model.observeDrain('worker'));
-    await until(
-      () => model.drainFor('worker').status != null,
-      'the update arrives',
-    );
+    await tester.runAsync(() async {
+      unawaited(model.observeDrain('worker'));
+      await until(
+        () => model.drainFor('worker').status != null,
+        'the update arrives',
+      );
+    });
 
     model.selectDrainTarget('worker', 'pair-staged');
-    await model.startDrain('worker');
+    await tester.runAsync(() => model.startDrain('worker'));
     final lost = model.drainFor('worker');
     expect(lost.action, HostDrainAction.unknown);
     expect(

@@ -1457,6 +1457,39 @@ class _GalleryState extends State<Gallery> {
             RackProgressData(label: 'Todos', total: 7, done: 3),
             RackProgressData(label: 'Plan tasks', total: 5, done: 2),
           ],
+          // The children line, open: two running children and one failed. The
+          // failed row leads in the line, and its status word carries `err`.
+          childrenLine: '1 failed · 2 running',
+          childrenOpen: true,
+          onToggleChildren: _noop,
+          children: [
+            RackChildData(
+              label: 'scout',
+              statusWord: 'running',
+              tone: RackChildTone.running,
+              tooltip: "Open scout's transcript",
+              route: 'gpt-oss:120b · ollama-cloud',
+              headline: 'Reading the config loader.',
+              onTap: _noop,
+            ),
+            RackChildData(
+              label: 'tests',
+              statusWord: 'running',
+              tone: RackChildTone.running,
+              tooltip: "Open tests' transcript",
+              route: 'deepseek-v4.1-flash · ollama-cloud',
+              headline: 'Writing the failing test.',
+              onTap: _noop,
+            ),
+            RackChildData(
+              label: 'docs',
+              statusWord: 'failed',
+              tone: RackChildTone.error,
+              // A child with no kept state says why it cannot be opened.
+              tooltip: "This subagent's transcript is no longer kept",
+              headline: 'The docs build refused the page.',
+            ),
+          ],
         ),
         const RackSlotData(
           slotCode: 'W2',
@@ -1468,6 +1501,17 @@ class _GalleryState extends State<Gallery> {
           summary: 'Waiting for you',
           route: 'gpt-x · openai',
           progress: [RackProgressData(label: 'Plan tasks', total: 4)],
+          // Closed: the line alone, and one child already merged.
+          childrenLine: '1 subagent: 1 done',
+          children: [
+            RackChildData(
+              label: 'verify',
+              statusWord: 'done',
+              tone: RackChildTone.done,
+              tooltip: "Open verify's transcript",
+              integration: 'merged',
+            ),
+          ],
         ),
         const RackSlotData(
           slotCode: 'W3',

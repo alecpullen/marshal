@@ -241,6 +241,222 @@ void main() {
     }
   }
 
+  group('the children line', () {
+    RackSlotData slotWith({
+      String? line = '3 subagents: 2 running · 1 done',
+      bool open = false,
+      List<RackChildData> children = const [],
+      VoidCallback? onToggle,
+    }) => RackSlotData(
+      slotCode: 'W1',
+      host: 'studio-box',
+      role: 'Implementer',
+      detail: 'WO-12',
+      status: Status.running,
+      tooltip: 'Implementer · WO-12',
+      childrenLine: line,
+      children: children,
+      childrenOpen: open,
+      onToggleChildren: onToggle,
+    );
+
+    Future<void> pumpSlot(WidgetTester tester, RackSlotData slot) => pumpKit(
+      tester,
+      SizedBox(
+        width: 800,
+        child: WorkerRack(label: 'Workers', slots: [slot]),
+      ),
+      width: 900,
+      height: 900,
+    );
+
+    testWidgets('closed, it says the counts and discloses nothing', (
+      tester,
+    ) async {
+      var toggles = 0;
+      await pumpSlot(
+        tester,
+        slotWith(
+          children: const [
+            RackChildData(
+              label: 'scout',
+              statusWord: 'running',
+              tone: RackChildTone.running,
+              tooltip: "Open scout's transcript",
+            ),
+          ],
+          onToggle: () => toggles++,
+        ),
+      );
+
+      expect(find.text('3 subagents: 2 running · 1 done'), findsOneWidget);
+      expect(find.text('scout'), findsNothing);
+
+      await tester.tap(find.text('3 subagents: 2 running · 1 done'));
+      expect(toggles, 1);
+    });
+
+    testWidgets('open, it lists one row a child', (tester) async {
+      await pumpSlot(
+        tester,
+        slotWith(
+          open: true,
+          onToggle: () {},
+          children: [
+            RackChildData(
+              label: 'scout',
+              statusWord: 'running',
+              tone: RackChildTone.running,
+              tooltip: "Open scout's transcript",
+              route: 'gpt-oss:120b · ollama-cloud',
+              headline: 'Reading the config loader.',
+              onTap: () {},
+            ),
+            RackChildData(
+              label: 'verify',
+              statusWord: 'done',
+              tone: RackChildTone.done,
+              tooltip: "Open verify's transcript",
+              integration: 'merged',
+            ),
+          ],
+        ),
+      );
+
+      expect(find.text('scout'), findsOneWidget);
+      expect(find.text('verify'), findsOneWidget);
+      // A finished child says what became of its work, in the design's words.
+      expect(find.text('merged'), findsOneWidget);
+      expect(find.text('Reading the config loader.'), findsOneWidget);
+    });
+
+    testWidgets('a failed child is drawn in the error tint', (tester) async {
+      await pumpSlot(
+        tester,
+        slotWith(
+          open: true,
+          onToggle: () {},
+          children: const [
+            RackChildData(
+              label: 'docs',
+              statusWord: 'failed',
+              tone: RackChildTone.error,
+              tooltip: 'Its transcript is no longer kept',
+            ),
+          ],
+        ),
+      );
+
+      expect(styleOf(tester, 'failed').color, tokens().err);
+    });
+
+    testWidgets('every row says what hovering it does, or why it cannot', (
+      tester,
+    ) async {
+      await pumpSlot(
+        tester,
+        slotWith(
+          open: true,
+          onToggle: () {},
+          children: [
+            RackChildData(
+              label: 'scout',
+              statusWord: 'running',
+              tone: RackChildTone.running,
+              tooltip: "Open scout's transcript",
+              onTap: () {},
+            ),
+            RackChildData(
+              label: 'docs',
+              statusWord: 'failed',
+              tone: RackChildTone.error,
+              tooltip: "This subagent's transcript is no longer kept",
+            ),
+          ],
+        ),
+      );
+
+      expect(
+        hasTip(tester, find.text('scout'), "Open scout's transcript"),
+        isTrue,
+      );
+      expect(
+        hasTip(
+          tester,
+          find.text('docs'),
+          "This subagent's transcript is no longer kept",
+        ),
+        isTrue,
+      );
+    });
+
+    testWidgets('a worker with no children draws no line', (tester) async {
+      await pumpSlot(tester, slotWith(line: null));
+
+      expect(find.textContaining('subagent'), findsNothing);
+    });
+
+    testWidgets('children fill no lane and add no slot', (tester) async {
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 800,
+          child: WorkerRack(
+            label: 'Lanes & workers',
+            slots: [
+              const RackSlotData(
+                slotCode: 'L01',
+                host: 'studio-box',
+                role: 'Empty',
+                detail: 'Lane 1',
+                status: Status.idle,
+                tooltip: 'Lane 1 · empty',
+              ),
+              slotWith(
+                open: true,
+                onToggle: () {},
+                children: const [
+                  RackChildData(
+                    label: 'a',
+                    statusWord: 'running',
+                    tone: RackChildTone.running,
+                    tooltip: 'a',
+                  ),
+                  RackChildData(
+                    label: 'b',
+                    statusWord: 'running',
+                    tone: RackChildTone.running,
+                    tooltip: 'b',
+                  ),
+                  RackChildData(
+                    label: 'c',
+                    statusWord: 'running',
+                    tone: RackChildTone.running,
+                    tooltip: 'c',
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        width: 900,
+        height: 900,
+      );
+
+      // Three running children do not fill the lane: the empty lane is still
+      // empty, and there is one card per slot, not one per child.
+      final cards = find.descendant(
+        of: find.byType(WorkerRack),
+        matching: find.byType(Surface),
+      );
+      expect(cards, findsNWidgets(3));
+      expect(
+        borderColour(decorationUnder(tester, cards.at(1))),
+        tokens().border,
+      );
+    });
+  });
+
   testWidgets(
     'a narrow WorkerRack is one full-width row per slot, with its state in a '
     'word and its long lines whole',

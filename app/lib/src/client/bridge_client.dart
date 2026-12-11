@@ -1677,6 +1677,24 @@ class BridgeClient {
     ]);
   }
 
+  /// GET /api/factory/statuses: what the bridge derives about each item —
+  /// why it stopped, what it continues into, and what its worker and retained
+  /// checkout hold (legibility spec D1). The route answers
+  /// `{"statuses": {"<itemId>": {...}}}`.
+  ///
+  /// A bridge that does not serve the route answers 404, which is an older
+  /// daemon rather than a failure: the statuses are then empty, and every
+  /// surface reads them as "this bridge does not say".
+  Future<Map<String, FactoryItemStatus>> factoryStatuses() async {
+    final response = await _transport.send(
+      const Request(path: '/api/factory/statuses'),
+    );
+    if (response.status == 404) return const {};
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    final body = FactoryStatuses.fromJson(_object(response));
+    return Map.unmodifiable(body.statuses);
+  }
+
   /// GET /api/factory/items/{id}: one item, with the evidence the list leaves
   /// out. The route answers `{"item": {...}}`.
   Future<FactoryItem> factoryItem(String id) async {

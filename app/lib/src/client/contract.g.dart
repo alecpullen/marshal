@@ -11206,6 +11206,164 @@ class FactoryWorkerProgress {
   }
 }
 
+/// FactoryItemStatus is what the bridge derives about one factory item when it
+/// is asked: why it stopped, what it continues into, and what its worker and
+/// retained checkout hold. It is served beside the journal record, never stored.
+/// Nothing here is journalled: the bridge computes it on request from the
+/// item's record, the controller's last observation of that item, and local git
+/// in the worker's retained checkout, so a Studio poll never reaches the forge
+/// and never spends quota.
+class FactoryItemStatus {
+  const FactoryItemStatus({
+    required this.itemID,
+    this.cause,
+    this.next,
+    this.nextRound,
+    required this.retryNeedsRounds,
+    this.worker,
+    this.checkoutHead,
+    required this.unpushed,
+    required this.unpushedKnown,
+    this.mergeable,
+    required this.observedAt,
+  });
+
+  /// ItemID is the item this status describes.
+  final String itemID;
+  /// Cause is why the item stopped, as a closed vocabulary, or empty when it
+  /// holds no decision.
+  final String? cause;
+  /// Next is the effect kind the item continues into once its decision is
+  /// cleared, or empty when it derives no step.
+  final String? next;
+  /// NextRound is the round a Next of "implement" would run, else 0.
+  final int? nextRound;
+  /// RetryNeedsRounds is true when a retry must grant rounds: the item's
+  /// round allowance is spent.
+  final bool retryNeedsRounds;
+  /// Worker is the item's newest worker as the fleet holds it, or nil when
+  /// the item has none.
+  final FactoryWorkerStatus? worker;
+  /// CheckoutHead is HEAD of the newest implementer's retained checkout, or
+  /// empty when it cannot be read.
+  final String? checkoutHead;
+  /// Unpushed counts the commits in that checkout the delivery pull request's
+  /// head does not have; it is meaningful only when UnpushedKnown is true.
+  final int unpushed;
+  final bool unpushedKnown;
+  /// Mergeable is the forge's last word on merging the pull request, or
+  /// empty when the controller has never observed it.
+  final String? mergeable;
+  /// ObservedAt is when the observation behind Mergeable was taken, or zero
+  /// when the controller has never read the item successfully. It is that
+  /// read's time and not the item's last attempt, so a failed read during an
+  /// outage does not make stale evidence look freshly confirmed.
+  final String observedAt;
+
+  factory FactoryItemStatus.fromJson(Map<String, dynamic> json) {
+    return FactoryItemStatus(
+      itemID: json['itemId'] as String,
+      cause: json['cause'] as String?,
+      next: json['next'] as String?,
+      nextRound: (json['nextRound'] as num?)?.toInt(),
+      retryNeedsRounds: json['retryNeedsRounds'] as bool,
+      worker: _objectOrNull(
+        json['worker'],
+        FactoryWorkerStatus.fromJson,
+      ),
+      checkoutHead: json['checkoutHead'] as String?,
+      unpushed: (json['unpushed'] as num).toInt(),
+      unpushedKnown: json['unpushedKnown'] as bool,
+      mergeable: json['mergeable'] as String?,
+      observedAt: json['observedAt'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    if (cause != null) {
+      json['cause'] = cause;
+    }
+    if (next != null) {
+      json['next'] = next;
+    }
+    if (nextRound != null) {
+      json['nextRound'] = nextRound;
+    }
+    json['retryNeedsRounds'] = retryNeedsRounds;
+    if (worker != null) {
+      json['worker'] = worker!.toJson();
+    }
+    if (checkoutHead != null) {
+      json['checkoutHead'] = checkoutHead;
+    }
+    json['unpushed'] = unpushed;
+    json['unpushedKnown'] = unpushedKnown;
+    if (mergeable != null) {
+      json['mergeable'] = mergeable;
+    }
+    json['observedAt'] = observedAt;
+    return json;
+  }
+}
+
+/// FactoryWorkerStatus is the newest worker of an item as the fleet holds it.
+class FactoryWorkerStatus {
+  const FactoryWorkerStatus({
+    required this.agentID,
+    required this.role,
+    required this.state,
+  });
+
+  final String agentID;
+  final String role;
+  /// State is "live" (a runtime is running), "parked" (the item gave it
+  /// back and its checkout is kept) or "stopped" (neither).
+  final String state;
+
+  factory FactoryWorkerStatus.fromJson(Map<String, dynamic> json) {
+    return FactoryWorkerStatus(
+      agentID: json['agentId'] as String,
+      role: json['role'] as String,
+      state: json['state'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['agentId'] = agentID;
+    json['role'] = role;
+    json['state'] = state;
+    return json;
+  }
+}
+
+/// FactoryStatuses is GET /api/factory/statuses: one status per item the
+/// factory holds, keyed by item id.
+class FactoryStatuses {
+  const FactoryStatuses({
+    required this.statuses,
+  });
+
+  final Map<String, FactoryItemStatus> statuses;
+
+  factory FactoryStatuses.fromJson(Map<String, dynamic> json) {
+    return FactoryStatuses(
+      statuses: _map(
+        json['statuses'],
+        (value) => _object(value, FactoryItemStatus.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['statuses'] = {for (final entry in statuses.entries) entry.key: entry.value.toJson()};
+    return json;
+  }
+}
+
 /// FactoryWorkerTranscript is a factory worker's transcript read without a
 /// runtime, for a worker that is not running: parked, or its item finished.
 ///

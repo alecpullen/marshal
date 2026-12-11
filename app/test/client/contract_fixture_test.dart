@@ -149,6 +149,11 @@ final _codecs = <String, _Codec>{
   'FactoryDecision': (json) => FactoryDecision.fromJson(_object(json)).toJson(),
   'FactoryEvent': (json) => FactoryEvent.fromJson(_object(json)).toJson(),
   'FactoryGrant': (json) => FactoryGrant.fromJson(_object(json)).toJson(),
+  'FactoryItemStatus': (json) =>
+      FactoryItemStatus.fromJson(_object(json)).toJson(),
+  'FactoryWorkerStatus': (json) =>
+      FactoryWorkerStatus.fromJson(_object(json)).toJson(),
+  'FactoryStatuses': (json) => FactoryStatuses.fromJson(_object(json)).toJson(),
   'FactoryCompletion': (json) =>
       FactoryCompletion.fromJson(_object(json)).toJson(),
   'FactoryCompletionRecord': (json) =>

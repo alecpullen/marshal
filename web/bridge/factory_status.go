@@ -1,0 +1,280 @@
+package bridge
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Why a factory item stopped, as the Studio words it (legibility spec D2).
+//
+// A cause refines a decision kind only where the kind covers more than one
+// situation: a worker that failed says whether its report was rejected or its
+// step failed, and a forge that could not be read says whether a check blocks
+// the work, the forge is being retried, or it cannot be reached at all. Every
+// other kind is its own cause, so a client switches on one closed vocabulary
+// and never parses the bridge's prose.
+const (
+	factoryCauseWorkerStopped    = "worker_stopped"
+	factoryCauseReportRejected   = "report_rejected"
+	factoryCauseStepFailed       = "step_failed"
+	factoryCauseChecksBlocked    = "checks_blocked"
+	factoryCauseForgeRetrying    = "forge_retrying"
+	factoryCauseForgeUnreachable = "forge_unreachable"
+)
+
+// The newest worker's state, as the fleet holds it (legibility spec D1).
+const (
+	// factoryWorkerLive: a runtime is running for the worker.
+	factoryWorkerLive = "live"
+	// factoryWorkerParked: the item gave the worker back and keeps its
+	// checkout, so the work survives without a runtime.
+	factoryWorkerParked = "parked"
+	// factoryWorkerStopped: neither a runtime nor a park.
+	factoryWorkerStopped = "stopped"
+)
+
+// factoryChecksBlockedReason is the reason advanceFactory writes for a
+// `ci_unavailable` decision it raises when EvaluateFactoryCI found required
+// evidence that cannot pass: a check that was cancelled, skipped or timed out,
+// or one that needs approval on the forge. It is the one such reason that is
+// about the checks rather than about reading them, which is what separates
+// `checks_blocked` from the forge causes.
+const factoryChecksBlockedReason = "CI evidence unavailable or blocked"
+
+// factoryStopCause names why the item stopped, in the closed vocabulary above.
+// It is empty when the item holds no decision: an item that is running has not
+// stopped, and an empty cause is how a client tells the two apart.
+func factoryStopCause(i FactoryItem) string {
+	if i.Decision == nil {
+		return ""
+	}
+	switch i.Decision.Kind {
+	case "worker_failed":
+		// An operator attestation is a person's word that the worker stopped,
+		// so it is not the factory's step that failed (D2). It is checked
+		// through the same rule the recovery path uses, never re-derived here:
+		// what counts as an attested last effect is that function's business.
+		if factoryLastAttested(i) {
+			return factoryCauseWorkerStopped
+		}
+		if last := factoryLastEffect(i); last != nil && last.Outcome != nil &&
+			strings.HasPrefix(last.Outcome.Error, ErrFactoryInvalidResult.Error()) {
+			return factoryCauseReportRejected
+		}
+		return factoryCauseStepFailed
+	case "invalid_result":
+		// A report the controller's own checks rejected: the worker finished
+		// its turn, but what it reported does not stand.
+		return factoryCauseReportRejected
+	case "ci_unavailable":
+		switch {
+		case i.Decision.Reason == factoryChecksBlockedReason:
+			return factoryCauseChecksBlocked
+		case strings.HasPrefix(i.Decision.Reason, factoryTransientReasonPrefix):
+			// The factory is waiting a persistent transient failure out and
+			// clears the decision itself on the next good read, so the person
+			// is told to keep trying rather than to repair anything.
+			return factoryCauseForgeRetrying
+		default:
+			return factoryCauseForgeUnreachable
+		}
+	}
+	return i.Decision.Kind
+}
+
+// factoryLastRoundGrant is the newest grant that adds rounds to the item's
+// allowance, beyond the initial one. The initial grant is the first in the
+// journal: it is how many rounds the approval allowed, so it is the allowance
+// itself rather than an extension of it.
+//
+// It exists because a retry may grant no rounds (legibility spec D4). Such a
+// grant is journalled — the person's action is recorded — but it must never be
+// read as "the allowance was extended", which is the question the no_progress
+// rule asks of the grants when it decides whether a repair was attempted after
+// the round it is looking at.
+func factoryLastRoundGrant(i FactoryItem) (FactoryGrant, bool) {
+	for n := len(i.Grants) - 1; n >= 1; n-- {
+		if i.Grants[n].AdditionalRounds > 0 {
+			return i.Grants[n], true
+		}
+	}
+	return FactoryGrant{}, false
+}
+
+// factoryNoRoundGrantSince reports whether no grant has extended the item's
+// allowance since t. It is the no_progress rule's question: a repair round that
+// changed nothing is only worth stopping for when nobody has since granted
+// more rounds. A zero-round retry grants nothing, so it never answers yes here
+// — which is exactly why the rule reads the grants this way and not the newest
+// one.
+func factoryNoRoundGrantSince(i FactoryItem, t time.Time) bool {
+	g, ok := factoryLastRoundGrant(i)
+	return !ok || !g.At.After(t)
+}
+
+// factoryNextRound is the round number a `next` of `implement` would run, and 0
+// for any other step: only an implementation step has a round.
+func factoryNextRound(i FactoryItem, next string) int {
+	if next != "implement" {
+		return 0
+	}
+	return len(i.Rounds) + 1
+}
+
+// factoryRetryNeedsRounds reports whether a retry of this item must grant
+// rounds (legibility spec D4).
+//
+// It is true when the item stopped because its allowance is spent — an
+// `exhausted` or `no_progress` decision — because a retry then has nothing left
+// to run. It is also true when the step the item continues into is an
+// implementation round beyond the allowance, which is the same fact reached
+// from the schedule rather than from the decision. Every other stop is a
+// one-click retry: the work it continues into is already allowed.
+func factoryRetryNeedsRounds(i FactoryItem, next string) bool {
+	if i.Decision != nil && (i.Decision.Kind == "exhausted" || i.Decision.Kind == "no_progress") {
+		return true
+	}
+	return next == "implement" && factoryNextRound(i, next) > factoryAllowance(i)
+}
+
+// factoryWorkerFacts reports the item's newest worker as the fleet holds it, and
+// what the retained checkout of its newest implementer contains (legibility spec
+// D1).
+//
+// It reads local state only: the fleet's in-memory runtimes, the agent record and
+// git in the checkout that record names. It never starts a runtime — a status
+// read must not bring an agent up, and must not depend on the guard that path has
+// for factory workers — and it never fetches, so a Studio poll costs no network
+// and no forge quota.
+//
+// A checkout that cannot be read says so and nothing more. When the head cannot
+// be read, head and known stay at their zero values: "the checkout could not be
+// read" is a fact a client can show, and it is never spelled as a head of ""
+// with zero unpushed commits that looks settled. When the head was read and only
+// the count against the pull request's head could not be taken, the head is
+// served with known false: the contract promises HEAD "or empty when it cannot
+// be read", so a head that was read is kept rather than thrown away with the
+// count it is still missing.
+func (f *Fleet) factoryWorkerFacts(ctx context.Context, i FactoryItem) (worker *FactoryWorkerStatus, head string, unpushed int, known bool) {
+	if f == nil || len(i.Workers) == 0 {
+		return nil, "", 0, false
+	}
+	newest := i.Workers[len(i.Workers)-1]
+	state := factoryWorkerStopped
+	if rt, err := f.runtimeForAgent(newest.AgentID); err == nil && rt != nil {
+		// A runtime is the only thing that makes a worker live: a parked worker
+		// whose resume failed and whose stop was not confirmed still has one, and
+		// it is running whether or not the park was journalled.
+		state = factoryWorkerLive
+	} else if newest.Parked {
+		state = factoryWorkerParked
+	}
+	worker = &FactoryWorkerStatus{AgentID: newest.AgentID, Role: newest.Role, State: state}
+
+	if f.ws == nil || f.git == nil {
+		return worker, "", 0, false
+	}
+	impl := factoryWorker(i, "implementer")
+	if impl == nil {
+		return worker, "", 0, false
+	}
+	a, ok := f.ws.Agent(impl.AgentID)
+	if !ok || a.Project == "" {
+		// The worker's record is gone, so the checkout cannot be named: the item
+		// keeps its worker facts and says nothing about a tree it cannot find.
+		return worker, "", 0, false
+	}
+	out, err := f.git.runCtx(ctx, a.Project, Credential{}, "rev-parse", "HEAD")
+	if err != nil {
+		return worker, "", 0, false
+	}
+	head = strings.TrimSpace(string(out))
+
+	// Unpushed is measured against the head the delivery pull request carries: a
+	// commit in the checkout that the pull request does not have is work the
+	// person would otherwise not know was kept.
+	prHead := ""
+	for n := len(i.PRs) - 1; n >= 0; n-- {
+		if i.PRs[n].HeadSHA != "" {
+			prHead = i.PRs[n].HeadSHA
+			break
+		}
+	}
+	if prHead == "" {
+		return worker, head, 0, false
+	}
+	out, err = f.git.runCtx(ctx, a.Project, Credential{}, "rev-list", "--count", prHead+"..HEAD")
+	if err != nil {
+		return worker, head, 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return worker, head, 0, false
+	}
+	return worker, head, n, true
+}
+
+// factoryStatusReader is what the status route needs of the factory service. It
+// is asked of the concrete API rather than added to FactoryAPI, so a transport
+// that only serves the journal routes — and every fake that stands in for one —
+// keeps implementing FactoryAPI unchanged, and the route answers empty
+// statuses for it.
+type factoryStatusReader interface {
+	Statuses(context.Context) FactoryStatuses
+}
+
+// statusNow is the instant a served `next` is derived at.
+//
+// It is the controller's clock whenever there is one, because the controller
+// derives the same step from the same item at its own clock: a retry's refusal
+// reads factoryResumeTo at c.now() before the route answers what that retry
+// would continue into. Deriving at a second instant would let the note a
+// client prints and the rule that enforces it disagree by a tick, and a clock a
+// test pins pins the route with it. A transport with no controller — an older
+// or narrower one — reads the wall clock, which is all it has.
+func (a *factoryAPI) statusNow() time.Time {
+	if a.controller != nil && a.controller.now != nil {
+		return a.controller.now()
+	}
+	return time.Now()
+}
+
+// Statuses derives one status per item the factory holds (legibility spec D1).
+//
+// It is computed on request from three local sources only: the journal record,
+// the controller's last observation of the item, and local git in the worker's
+// retained checkout. It makes no forge call, so a Studio poll never spends
+// GitHub quota, and it stores nothing, so the route can never disagree with the
+// journal it describes.
+func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
+	out := FactoryStatuses{Statuses: map[string]FactoryItemStatus{}}
+	if a == nil || a.store == nil {
+		return out
+	}
+	now := a.statusNow()
+	for _, item := range a.store.List() {
+		next := factoryResumeTo(item, now)
+		st := FactoryItemStatus{
+			ItemID:           item.ID,
+			Cause:            factoryStopCause(item),
+			Next:             next,
+			NextRound:        factoryNextRound(item, next),
+			RetryNeedsRounds: factoryRetryNeedsRounds(item, next),
+		}
+		if a.fleet != nil {
+			st.Worker, st.CheckoutHead, st.Unpushed, st.UnpushedKnown = a.fleet.factoryWorkerFacts(ctx, item)
+		}
+		if a.controller != nil {
+			if obs, at, ok := a.controller.LastObservation(item.ID); ok {
+				if obs.PR != nil {
+					st.Mergeable = obs.PR.Mergeable
+				}
+				st.ObservedAt = at
+			}
+		}
+		out.Statuses[item.ID] = st
+	}
+	return out
+}

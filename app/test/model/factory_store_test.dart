@@ -683,4 +683,171 @@ void main() {
       reason: 'a host that is gone is not one this store has read',
     );
   });
+
+  test("a forgotten host's statuses go", () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1')],
+        factoryStatuses: {
+          'item-1': FactoryItemStatus(
+            itemID: 'item-1',
+            cause: 'report_rejected',
+            retryNeedsRounds: false,
+            unpushed: 0,
+            unpushedKnown: false,
+            observedAt: '2026-11-17T09:45:00Z',
+          ),
+        },
+      ),
+      FixtureHost(
+        name: 'studio',
+        kind: HostKind.server,
+        projects: [project('/home/u/beta')],
+        factoryItems: [factoryItem(id: 'item-2', project: '/home/u/beta')],
+        factoryStatuses: {
+          'item-2': FactoryItemStatus(
+            itemID: 'item-2',
+            cause: 'checks_blocked',
+            retryNeedsRounds: false,
+            unpushed: 0,
+            unpushedKnown: false,
+            observedAt: '2026-11-17T09:46:00Z',
+          ),
+        },
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh();
+    expect(factory.statusOf('local', 'item-1')?.cause, 'report_rejected');
+    expect(factory.statusOf('studio', 'item-2')?.cause, 'checks_blocked');
+
+    fixture.registry.forget('local');
+    await settle();
+
+    // A status describes one item of one host, so what the host that is gone
+    // had derived describes nothing now. It must not outlive the host either:
+    // a host added again under the same name would open on the previous host's
+    // cause and unpushed work until its own statuses read landed.
+    expect(factory.statusOf('local', 'item-1'), isNull);
+    expect(factory.statusOf('studio', 'item-2')?.cause, 'checks_blocked');
+  });
+
+  test('statusOf returns the status the bridge served', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1')],
+        factoryStatuses: {
+          'item-1': FactoryItemStatus(
+            itemID: 'item-1',
+            cause: 'report_rejected',
+            next: 'publish',
+            retryNeedsRounds: false,
+            worker: FactoryWorkerStatus(
+              agentID: 'c09b',
+              role: 'implementer',
+              state: 'parked',
+            ),
+            checkoutHead: '9f2c1ab',
+            unpushed: 2,
+            unpushedKnown: true,
+            mergeable: 'conflicting',
+            observedAt: '2026-11-17T09:45:00Z',
+          ),
+        },
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    await factory.refresh('local');
+
+    final status = factory.statusOf('local', 'item-1');
+    expect(status?.cause, 'report_rejected');
+    expect(status?.next, 'publish');
+    expect(status?.worker?.state, 'parked');
+    expect(status?.checkoutHead, '9f2c1ab');
+    expect(status?.unpushed, 2);
+    expect(status?.unpushedKnown, isTrue);
+    expect(status?.mergeable, 'conflicting');
+    // An item the bridge said nothing about has no status, which is not the
+    // same as a status that says nothing stopped.
+    expect(factory.statusOf('local', 'item-2'), isNull);
+  });
+
+  test('the items go up before their statuses are derived', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1')],
+      ),
+    ]);
+    // The statuses answer is held back: deriving one costs the bridge a git
+    // read per item, and the list the screens draw must not queue behind it.
+    fixture.serve(
+      'local',
+      '/api/factory/statuses',
+      FactoryStatuses(
+        statuses: {
+          'item-1': FactoryItemStatus(
+            itemID: 'item-1',
+            cause: 'report_rejected',
+            retryNeedsRounds: false,
+            unpushed: 0,
+            unpushedKnown: false,
+            observedAt: '2026-11-17T09:45:00Z',
+          ),
+        },
+      ).toJson(),
+      delay: const Duration(milliseconds: 150),
+    );
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    // What each notification could see when it fired.
+    final seen = <String>[];
+    factory.addListener(() {
+      if (factory.byId('local', 'item-1') == null) return;
+      seen.add(factory.statusOf('local', 'item-1') == null ? 'items' : 'both');
+    });
+
+    await factory.refresh('local');
+
+    expect(
+      seen,
+      contains('items'),
+      reason: 'an item went up while its status was still being derived',
+    );
+    expect(factory.statusOf('local', 'item-1')?.cause, 'report_rejected');
+  });
+
+  test('a failed statuses read keeps the items readable', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1')],
+      ),
+    ]);
+    fixture.bridges['local']!.reply(
+      'GET',
+      '/api/factory/statuses',
+      const FakeReply(500, body: '{"error":"derivation failed"}'),
+    );
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    await factory.refresh('local');
+
+    // The items answered, so the host is readable and not failed: the statuses
+    // are what the bridge could not derive, and they are simply absent.
+    expect(factory.byId('local', 'item-1')?.id, 'item-1');
+    expect(factory.failure('local'), isNull);
+    expect(factory.statusOf('local', 'item-1'), isNull);
+  });
 }

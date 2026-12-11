@@ -325,6 +325,52 @@
     "additionalRounds": 3,
     "at": "2026-11-17T09:00:00Z"
   },
+  "FactoryItemStatus": {
+    "itemId": "item-1",
+    "cause": "report_rejected",
+    "next": "publish",
+    "retryNeedsRounds": false,
+    "worker": {
+      "agentId": "c09b",
+      "role": "implementer",
+      "state": "parked"
+    },
+    "checkoutHead": "9f2c1ab",
+    "unpushed": 2,
+    "unpushedKnown": true,
+    "mergeable": "conflicting",
+    "observedAt": "2026-11-17T09:45:00Z"
+  },
+  "FactoryStatuses": {
+    "statuses": {
+      "item-1": {
+        "itemId": "item-1",
+        "cause": "report_rejected",
+        "next": "publish",
+        "retryNeedsRounds": false,
+        "worker": {
+          "agentId": "c09b",
+          "role": "implementer",
+          "state": "parked"
+        },
+        "checkoutHead": "9f2c1ab",
+        "unpushed": 2,
+        "unpushedKnown": true,
+        "mergeable": "conflicting",
+        "observedAt": "2026-11-17T09:45:00Z"
+      },
+      "item-2": {
+        "itemId": "item-2",
+        "cause": "exhausted",
+        "next": "implement",
+        "nextRound": 2,
+        "retryNeedsRounds": true,
+        "unpushed": 0,
+        "unpushedKnown": false,
+        "observedAt": "2026-11-17T09:50:00Z"
+      }
+    }
+  },
   "FactoryItemClosed": {
     "id": "item-8",
     "title": "Work item thread",
@@ -1374,6 +1420,11 @@
     "enabled": true,
     "model": "small",
     "concurrency": 2
+  },
+  "FactoryWorkerStatus": {
+    "agentId": "c09b",
+    "role": "implementer",
+    "state": "parked"
   },
   "FactoryWorker": {
     "agentId": "agent-imp",

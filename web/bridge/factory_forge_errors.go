@@ -212,6 +212,18 @@ type factoryObserveState struct {
 	failing map[string]*factoryObserveFailing
 	// observed is when each item was last observed against the forge.
 	observed map[string]time.Time
+	// last is the last observation of each item that the forge answered
+	// without error. A failed, skipped or cancelled observation stores nothing,
+	// so what a client is served is always evidence the forge gave: an outage
+	// leaves the last good read in place rather than replacing it with the
+	// failure.
+	last map[string]FactoryObservation
+	// lastAt is when each item's remembered observation was taken: the time
+	// that goes with last. It is written with last and only with it, so a
+	// served observation and its time always describe the same read. It is
+	// deliberately not `observed`, which moves on every attempt, failures
+	// included: that would date the evidence to an outage.
+	lastAt map[string]time.Time
 	// pauseUntil is the time a forge rate limit lifts; no observation reaches
 	// the forge before it.
 	pauseUntil time.Time

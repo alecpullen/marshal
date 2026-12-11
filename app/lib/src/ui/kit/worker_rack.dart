@@ -359,6 +359,14 @@ class _RackSlotRow extends StatelessWidget {
                 ),
               ],
             ],
+            if (slot.childrenLine != null) ...[
+              const SizedBox(height: Space.s6),
+              _childrenLine(context, slot),
+            ],
+            if (slot.childrenOpen && slot.children.isNotEmpty) ...[
+              const SizedBox(height: Space.s4),
+              for (final child in slot.children) _childRow(context, child),
+            ],
             if (slot.status == Status.running) ...[
               const SizedBox(height: Space.s6),
               RunningBar(tooltip: '${slot.role} running'),
@@ -495,134 +503,134 @@ class _RackSlotCard extends StatelessWidget {
       ),
     );
   }
+}
 
-  /// The line that says what the worker's children are and, when the caller can
-  /// open them, discloses the rows. A line with no toggle is plain text: a card
-  /// that cannot open them still says how many there are.
-  Widget _childrenLine(BuildContext context, RackSlotData slot) {
-    final open = slot.childrenOpen;
-    final toggle = slot.onToggleChildren;
-    final message = open ? 'Hide its subagents' : 'Show its subagents';
-    final line = Row(
-      children: [
-        if (toggle != null)
-          Icon(
-            open ? Glyphs.chevron_down : Glyphs.chevron_right,
-            size: Sizes.iconInline,
-            color: Ember.of(context).faint,
-          ),
-        if (toggle != null) const SizedBox(width: Space.s4),
-        Flexible(
-          child: Text(
-            slot.childrenLine!,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Ember.of(context).monoSmall.tint(Ember.of(context).muted),
-          ),
+/// The line that says what the worker's children are and, when the caller can
+/// open them, discloses the rows. A line with no toggle is plain text: a card
+/// that cannot open them still says how many there are.
+///
+/// Shared by both rack layouts: the tiles and, below `Layout.narrow`, the
+/// compact full-width rows, so a worker's children are never a wide-only extra.
+Widget _childrenLine(BuildContext context, RackSlotData slot) {
+  final open = slot.childrenOpen;
+  final toggle = slot.onToggleChildren;
+  final message = open ? 'Hide its subagents' : 'Show its subagents';
+  final line = Row(
+    children: [
+      if (toggle != null)
+        Icon(
+          open ? Glyphs.chevron_down : Glyphs.chevron_right,
+          size: Sizes.iconInline,
+          color: Ember.of(context).faint,
         ),
-      ],
-    );
-    if (toggle == null) return line;
-    return Tip(
-      message: message,
-      child: Press(
-        onTap: toggle,
-        semanticLabel: message,
-        builder: (context, state) => DecoratedBox(
-          decoration: BoxDecoration(
-            color: state.hovered ? Ember.of(context).hover : null,
-            borderRadius: BorderRadius.circular(Radii.control),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: Space.s2),
-            child: line,
-          ),
+      if (toggle != null) const SizedBox(width: Space.s4),
+      Flexible(
+        child: Text(
+          slot.childrenLine!,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: Ember.of(context).monoSmall.tint(Ember.of(context).muted),
         ),
       ),
-    );
-  }
+    ],
+  );
+  if (toggle == null) return line;
+  return Tip(
+    message: message,
+    child: Press(
+      onTap: toggle,
+      semanticLabel: message,
+      builder: (context, state) => DecoratedBox(
+        decoration: BoxDecoration(
+          color: state.hovered ? Ember.of(context).hover : null,
+          borderRadius: BorderRadius.circular(Radii.control),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: Space.s2),
+          child: line,
+        ),
+      ),
+    ),
+  );
+}
 
-  /// One child: its label and status above, its model and what it is doing
-  /// below. A row that can be opened is a button; one that cannot is a fact
-  /// with a tooltip that says why.
-  Widget _childRow(BuildContext context, RackChildData child) {
-    final e = Ember.of(context);
-    final body = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
+/// One child: its label and status above, its model and what it is doing
+/// below. A row that can be opened is a button; one that cannot is a fact
+/// with a tooltip that says why.
+Widget _childRow(BuildContext context, RackChildData child) {
+  final e = Ember.of(context);
+  final body = Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Row(
+        children: [
+          // The label and the status never truncate: they are how a person
+          // finds the child, so the model and headline below give way first.
+          Expanded(
+            child: Text(child.label, maxLines: 2, style: e.small.tint(e.fg)),
+          ),
+          const SizedBox(width: Space.s6),
+          Text(child.statusWord, style: e.monoSmall.tint(child.tone.color(e))),
+          if (child.integration.isNotEmpty) ...[
+            const SizedBox(width: Space.s4),
+            Text(child.integration, style: e.monoSmall.tint(e.muted)),
+          ],
+        ],
+      ),
+      if (child.route.isNotEmpty || child.headline.isNotEmpty)
         Row(
           children: [
-            // The label and the status never truncate: they are how a person
-            // finds the child, so the model and headline below give way first.
-            Expanded(
-              child: Text(child.label, maxLines: 2, style: e.small.tint(e.fg)),
-            ),
-            const SizedBox(width: Space.s6),
-            Text(
-              child.statusWord,
-              style: e.monoSmall.tint(child.tone.color(e)),
-            ),
-            if (child.integration.isNotEmpty) ...[
-              const SizedBox(width: Space.s4),
-              Text(child.integration, style: e.monoSmall.tint(e.muted)),
-            ],
+            if (child.route.isNotEmpty)
+              Flexible(
+                child: Text(
+                  child.route,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: e.monoSmall.tint(e.faint),
+                ),
+              ),
+            if (child.route.isNotEmpty && child.headline.isNotEmpty)
+              const SizedBox(width: Space.s6),
+            if (child.headline.isNotEmpty)
+              Expanded(
+                child: Text(
+                  child.headline,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
+                  style: e.monoSmall.tint(e.muted),
+                ),
+              ),
           ],
         ),
-        if (child.route.isNotEmpty || child.headline.isNotEmpty)
-          Row(
-            children: [
-              if (child.route.isNotEmpty)
-                Flexible(
-                  child: Text(
-                    child.route,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.monoSmall.tint(e.faint),
-                  ),
-                ),
-              if (child.route.isNotEmpty && child.headline.isNotEmpty)
-                const SizedBox(width: Space.s6),
-              if (child.headline.isNotEmpty)
-                Expanded(
-                  child: Text(
-                    child.headline,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.end,
-                    style: e.monoSmall.tint(e.muted),
-                  ),
-                ),
-            ],
-          ),
-      ],
-    );
-    final row = Padding(
-      padding: const EdgeInsets.only(left: Space.s12, top: Space.s2),
-      child: body,
-    );
-    final tipped = Tip(
-      message: child.tooltip,
-      child: Press(
-        onTap: child.onTap,
-        semanticLabel: child.tooltip,
-        builder: (context, state) => DecoratedBox(
-          decoration: BoxDecoration(
-            color: state.hovered ? e.hover : null,
-            borderRadius: BorderRadius.circular(Radii.control),
-          ),
-          child: row,
+    ],
+  );
+  final row = Padding(
+    padding: const EdgeInsets.only(left: Space.s12, top: Space.s2),
+    child: body,
+  );
+  final tipped = Tip(
+    message: child.tooltip,
+    child: Press(
+      onTap: child.onTap,
+      semanticLabel: child.tooltip,
+      builder: (context, state) => DecoratedBox(
+        decoration: BoxDecoration(
+          color: state.hovered ? e.hover : null,
+          borderRadius: BorderRadius.circular(Radii.control),
         ),
+        child: row,
       ),
-    );
-    if (child.onTap != null) return tipped;
-    // A row that cannot be opened still belongs to the row, not to the card's
-    // own tap: a tap on it opens nothing, rather than the worker's transcript
-    // the row is not about.
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () {},
-      child: tipped,
-    );
-  }
+    ),
+  );
+  if (child.onTap != null) return tipped;
+  // A row that cannot be opened still belongs to the row, not to the card's
+  // own tap: a tap on it opens nothing, rather than the worker's transcript
+  // the row is not about.
+  return GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onTap: () {},
+    child: tipped,
+  );
 }

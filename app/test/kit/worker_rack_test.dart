@@ -455,6 +455,42 @@ void main() {
         tokens().border,
       );
     });
+
+    testWidgets('the compact rack says the counts and opens them too', (
+      tester,
+    ) async {
+      // Below Layout.narrow the rack is a list of full-width rows, not tiles.
+      // The children are part of the worker's card in either layout: the
+      // disclosure is not a wide-layout extra.
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 358,
+          child: WorkerRack(
+            label: 'Workers',
+            slots: [
+              slotWith(
+                open: true,
+                onToggle: () {},
+                children: const [
+                  RackChildData(
+                    label: 'scout',
+                    statusWord: 'running',
+                    tone: RackChildTone.running,
+                    tooltip: "Open scout's transcript",
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        width: 390,
+        height: 900,
+      );
+
+      expect(find.text('3 subagents: 2 running · 1 done'), findsOneWidget);
+      expect(find.text('scout'), findsOneWidget);
+    });
   });
 
   testWidgets(

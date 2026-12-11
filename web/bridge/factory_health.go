@@ -110,3 +110,31 @@ func (c *FactoryController) recordFailedPass(failures int, err error) {
 	c.health.lastErrorAt = at
 	c.healthMu.Unlock()
 }
+
+// factoryHealthReader is what the health route needs of the factory service. It
+// is asked of the concrete API rather than added to FactoryAPI, so a transport
+// that only serves the journal routes — and every fake that stands in for one —
+// keeps implementing FactoryAPI unchanged, and the route answers 404 for it.
+type factoryHealthReader interface {
+	Health() FactoryHealth
+}
+
+// Health is how the factory's own machinery is doing, as the route serves it
+// (legibility spec D8): the controller's health together with the daemon's own
+// pending restart, which is the fleet's and not the scheduler's.
+//
+// It reads memory only. A service with no controller has no scheduler to show
+// running, so it answers stopped rather than waiting: nothing will admit one.
+func (a *factoryAPI) Health() FactoryHealth {
+	if a == nil || a.controller == nil {
+		return FactoryHealth{Scheduler: factorySchedulerStopped}
+	}
+	out := a.controller.Health()
+	if a.fleet != nil {
+		// The daemon's own restart is what a new build waiting to load is: the
+		// route reports it beside the scheduler so a client can say both in one
+		// read, and it stays nil when no build waits.
+		out.Restart = a.fleet.ownRestart()
+	}
+	return out
+}

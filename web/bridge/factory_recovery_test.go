@@ -16,14 +16,14 @@ func TestFactoryRecoveryLostOutcomes(t *testing.T) {
 	i.State = "implementing"
 	i.Effects = []FactoryEffect{{ID: "prompt-1", Kind: "implement", Status: "dispatched"}}
 	c := NewFactoryController(nil, nil, nil)
-	if _, ok := c.recoveryOutcome(i, i.Effects[0], FactoryObservation{RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}, factoryContinuationEvidence{}); ok {
+	if _, ok := c.recoveryOutcome(context.Background(), i, i.Effects[0], FactoryObservation{RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}, factoryContinuationEvidence{}); ok {
 		t.Fatal("idle prompt must not be accepted as completed")
 	}
 	spawn := FactoryEffect{ID: "spawn-id", Kind: "spawn", Status: "dispatched", WorkerRole: "implementer"}
 	duplicate := FactoryWorker{AgentID: "one", SessionID: "s1", Role: "implementer", SpawnEffectID: spawn.ID}
 	second := duplicate
 	second.AgentID, second.SessionID = "two", "s2"
-	if _, ok := c.recoveryOutcome(i, spawn, FactoryObservation{Workers: []FactoryWorker{duplicate, second}}, factoryContinuationEvidence{}); ok {
+	if _, ok := c.recoveryOutcome(context.Background(), i, spawn, FactoryObservation{Workers: []FactoryWorker{duplicate, second}}, factoryContinuationEvidence{}); ok {
 		t.Fatal("duplicate live workers accepted")
 	}
 	for _, tc := range []struct {
@@ -38,7 +38,7 @@ func TestFactoryRecoveryLostOutcomes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := FactoryEffect{ID: "push", Kind: "publish", Status: "dispatched", ExpectedHead: "old"}
-			out, ok := c.recoveryOutcome(i, e, tc.observation, factoryContinuationEvidence{})
+			out, ok := c.recoveryOutcome(context.Background(), i, e, tc.observation, factoryContinuationEvidence{})
 			if ok != tc.want {
 				t.Fatalf("publish accepted=%v, want %v", ok, tc.want)
 			}
@@ -66,7 +66,7 @@ func TestFactoryRecoveryLostOutcomes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := FactoryEffect{ID: "create", Kind: "create_pr", Status: "dispatched"}
-			out, ok := c.recoveryOutcome(i, e, FactoryObservation{PR: &tc.pr}, factoryContinuationEvidence{})
+			out, ok := c.recoveryOutcome(context.Background(), i, e, FactoryObservation{PR: &tc.pr}, factoryContinuationEvidence{})
 			if ok != tc.want {
 				t.Fatalf("PR accepted=%v, want %v", ok, tc.want)
 			}
@@ -99,7 +99,7 @@ func TestFactoryRecoverySeedEvidence(t *testing.T) {
 		{"observation error", FactoryObservation{HeadSHA: "seed-head", TreeSHA: "tree", Error: "boom"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out, ok := c.recoveryOutcome(i, e, tc.observation, factoryContinuationEvidence{})
+			out, ok := c.recoveryOutcome(context.Background(), i, e, tc.observation, factoryContinuationEvidence{})
 			if ok != tc.want {
 				t.Fatalf("seed accepted=%v, want %v", ok, tc.want)
 			}
@@ -518,7 +518,7 @@ func TestFactoryRecoveryUnknownPromptRemainsBlocked(t *testing.T) {
 		t.Fatalf("unknown prompt replayed or lost: %+v", got)
 	}
 	_, err = c.Command(context.Background(), i.ID, FactoryCommand{Kind: "retry", RequestID: "retry-unknown", ExpectedVersion: got.Version, DecisionID: got.Decision.ID, AdditionalRounds: 1, Reason: "try again"})
-	if err != ErrFactoryConflict {
+	if !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "recovering") {
 		t.Fatalf("retry bypassed unknown prompt: %v", err)
 	}
 }
@@ -545,7 +545,7 @@ func TestFactoryRecoveryAttestationNamesWorker(t *testing.T) {
 	}
 	c := NewFactoryController(s, &recoveryEffects{}, time.Now)
 	cmd := FactoryCommand{Kind: "recover", RequestID: "attest", ExpectedVersion: i.Version, ConfirmPreviousWorkerStopped: true, Reason: "previous worker is stopped"}
-	if _, err := c.Command(context.Background(), i.ID, cmd); err != ErrFactoryConflict {
+	if _, err := c.Command(context.Background(), i.ID, cmd); !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "known-worker") {
 		t.Fatalf("unnamed attestation: %v", err)
 	}
 	cmd.Reason = "known-worker was stopped by operator"

@@ -139,3 +139,31 @@ func decodePricingMap(m map[string]any) (*pricing.ModelPricing, error) {
 	}
 	return &p, nil
 }
+
+// coerceModelOverridePricing is coercePresetPricing for the sparse
+// [models.overrides] table: a ModelOverride.Pricing typed `any` decodes a
+// nested TOML table as map[string]any, and callers that read rates need the
+// concrete type.
+func coerceModelOverridePricing(cfg *Config) {
+	if cfg == nil || len(cfg.Models.Overrides) == 0 {
+		return
+	}
+	for ref, ov := range cfg.Models.Overrides {
+		if ov.Pricing == nil {
+			continue
+		}
+		if _, ok := ov.Pricing.(*pricing.ModelPricing); ok {
+			continue
+		}
+		m, ok := ov.Pricing.(map[string]any)
+		if !ok {
+			continue
+		}
+		coerced, err := decodePricingMap(m)
+		if err != nil {
+			continue
+		}
+		ov.Pricing = coerced
+		cfg.Models.Overrides[ref] = ov
+	}
+}

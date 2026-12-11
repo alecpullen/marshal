@@ -37,6 +37,8 @@ var Methods = []Method{
 	{Iface: "Host", Name: "SaveUserValue", ACP: "config/set_value", Exists: true},
 	{Iface: "Host", Name: "SaveUserProviders", ACP: "config/save_providers", Exists: true},
 	{Iface: "Host", Name: "SaveUserPresets", ACP: "config/save_presets", Exists: true},
+	{Iface: "Host", Name: "SaveUserModelOverrides", ACP: "config/save_model_overrides", Exists: true},
+	{Iface: "Host", Name: "SaveUserModels", ACP: "config/save_models", Exists: true},
 	{Iface: "Host", Name: "SaveProviderKey", ACP: "config/set_provider_key", Exists: true},
 	{Iface: "Host", Name: "PreparePresets", ACP: "config/prepare_presets", Exists: true},
 	{Iface: "Host", Name: "SaveProvenance", ACP: "config/save_provenance", Exists: true},

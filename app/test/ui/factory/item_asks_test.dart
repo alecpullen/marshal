@@ -307,6 +307,52 @@ void main() {
     expect(answered, 'the rounds');
   });
 
+  testWidgets('a question shows the worker\u2019s question and its reason', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of('local', item(pending: decision())),
+        now: now,
+      ),
+      width: 900,
+      height: 1600,
+    );
+
+    final card = tester.widget<AskCard>(find.byType(AskCard));
+    expect(card.title, 'Which inspection does the inspector show?');
+    expect(card.body, 'the plan names both');
+    expect(find.text('Which inspection does the inspector show?'), findsOne);
+    expect(find.text('the plan names both'), findsOne);
+  });
+
+  testWidgets('a question journalled before the reason had a field still '
+      'shows its question', (tester) async {
+    // An older journal kept the worker's question in the reason and left the
+    // question empty.
+    final legacy = FactoryDecision.fromJson({
+      'id': 'decision-1',
+      'kind': 'question',
+      'question': '',
+      'reason': 'Which inspection does the inspector show?',
+      'effectId': 'effect-1',
+      'createdAt': '2026-11-17T11:00:00Z',
+    });
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of('local', item(pending: legacy)),
+        now: now,
+      ),
+      width: 900,
+      height: 1600,
+    );
+
+    expect(find.text('Which inspection does the inspector show?'), findsOne);
+    expect(find.byType(Field), findsOneWidget);
+  });
+
   testWidgets('the answer field follows its decision', (tester) async {
     await pumpKit(
       tester,
@@ -733,6 +779,54 @@ void main() {
 
     expect(find.text('Complete'), findsOneWidget);
     expect(find.text('Merge and complete'), findsOneWidget);
+  });
+
+  testWidgets('a stopped merge batch says the merge failed and why, on the '
+      'work item', (tester) async {
+    final stopped = FactoryCompletion.fromJson({
+      'status': 'open',
+      'links': [],
+      'records': [],
+      'batch': {
+        'id': 'batch-1',
+        'requestId': 'req-1',
+        'state': 'stopped',
+        'completeAfter': true,
+        'steps': [
+          {
+            'repoId': 'repo-1',
+            'number': 271,
+            'nodeId': 'node-271',
+            'headSha': 'head',
+            'baseRef': 'main',
+            'strategy': 'squash',
+            'state': 'failed',
+            'result':
+                'forge API returned 405: Pull Request has merge conflicts',
+          },
+        ],
+      },
+    });
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of(
+          'local',
+          item(state: 'ready', completion: stopped),
+        ),
+        now: now,
+      ),
+      width: 1000,
+      height: 2200,
+    );
+
+    expect(find.text(mergeFailedAskTitle), findsOneWidget);
+    expect(find.text('The work is ready to finish'), findsNothing);
+    expect(
+      find.textContaining('Pull Request has merge conflicts'),
+      findsOneWidget,
+      reason: 'the reason is the bridge\'s, shown where the person pressed',
+    );
   });
 
   testWidgets('a completed item does not ask again', (tester) async {

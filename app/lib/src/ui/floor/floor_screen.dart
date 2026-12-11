@@ -1,8 +1,10 @@
+import 'package:flutter/scheduler.dart';
+
 import '../../model/age.dart';
 import '../../model/dag_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/overview_model.dart' show HostCapacity;
-import '../../model/rack_model.dart' show RackSlot;
+import '../../model/rack_model.dart' show RackChildTint, RackSlot;
 import '../../model/thread_ref.dart';
 import '../../model/tui_command.dart';
 import '../../model/work_item_model.dart';
@@ -22,18 +24,20 @@ class FloorScreen extends StatefulWidget {
     this.onRetry,
     this.onNewWorkOrder,
     this.onSelectOrder,
-    this.onSelectNode,
     this.onSelectProject,
     this.onSelectHost,
     this.hostFilter,
     this.onAttachTui,
     this.onOpenTranscript,
+    this.onOpenSubagent,
+    this.openChildren = const {},
     this.inspectorBuilder,
     this.showQueue = false,
     this.queueState,
     this.queueDetail,
     this.queueStaleAge,
     this.onMoveQueueRow,
+    this.queueMoveFailure,
     this.onRetryQueue,
     this.onApproveTogether,
   });
@@ -46,7 +50,6 @@ class FloorScreen extends StatefulWidget {
   final VoidCallback? onRetry;
   final VoidCallback? onNewWorkOrder;
   final void Function(String host, String itemId)? onSelectOrder;
-  final void Function(String nodeId)? onSelectNode;
   final void Function(String? project)? onSelectProject;
 
   /// Chooses which host's orders the floor shows, or every host when it is
@@ -59,6 +62,12 @@ class FloorScreen extends StatefulWidget {
   final String? hostFilter;
   final void Function(String command)? onAttachTui;
   final void Function(String host, String id)? onOpenTranscript;
+
+  /// Opens one of a worker's children, by its own session id, in the same
+  /// popup a worker's transcript uses. Null leaves the rows facts rather than
+  /// buttons.
+  final void Function(String host, String agentId, int subagentId)?
+  onOpenSubagent;
   final Widget Function(FloorOrderSummary order, FloorDagNode node)?
   inspectorBuilder;
 
@@ -79,6 +88,9 @@ class FloorScreen extends StatefulWidget {
   final void Function(String itemID, {String? before, String? after})?
   onMoveQueueRow;
 
+  /// Why the last [onMoveQueueRow] was refused, said above the queue.
+  final String? queueMoveFailure;
+
   /// Reads the queue again.
   final VoidCallback? onRetryQueue;
 
@@ -87,6 +99,11 @@ class FloorScreen extends StatefulWidget {
   /// drawing a control that would do nothing.
   final void Function(String? submissionID)? onApproveTogether;
 
+  /// The workers whose children start open, by `host/agentId`. Empty draws
+  /// every card closed, which is the screen's own default: a caller that knows
+  /// which worker a person came for can open it from the start.
+  final Set<String> openChildren;
+
   @override
   State<FloorScreen> createState() => _FloorScreenState();
 }
@@ -94,6 +111,52 @@ class FloorScreen extends StatefulWidget {
 class _FloorScreenState extends State<FloorScreen> {
   /// Whether the queue view is the one the bays' header is showing.
   late bool _queue = widget.showQueue;
+
+  /// Which workers' children are open, by host and agent id. It is the
+  /// screen's state, not the card's, so a disclosure stays open across the
+  /// rebuilds a live floor makes, and for as long as the Floor is shown.
+  late final _openChildren = <String>{...widget.openChildren};
+
+  static String _openKey(String host, String agentId) => '$host/$agentId';
+
+  /// What the floor draws now, for the sheet an order opens: a sheet lives in
+  /// the navigator's overlay, outside this screen's subtree, so it cannot
+  /// follow a rebuild of the screen by itself. It listens here instead, and
+  /// reads its order by id from the model this holds (never from the order
+  /// that was tapped).
+  late final ValueNotifier<_FloorView> _view = ValueNotifier(
+    _FloorView(widget.model, widget.now),
+  );
+  bool _viewUpdateQueued = false;
+
+  @override
+  void didUpdateWidget(FloorScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.model, widget.model) ||
+        oldWidget.now != widget.now) {
+      _publishView();
+    }
+  }
+
+  /// Hands the sheet the floor as it is now. Never inside the build that
+  /// found the change: the sheet is not this screen's descendant, and the
+  /// framework refuses to dirty it from here.
+  void _publishView() {
+    if (_viewUpdateQueued) return;
+    _viewUpdateQueued = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _viewUpdateQueued = false;
+      if (!mounted) return;
+      _view.value = _FloorView(widget.model, widget.now);
+    });
+    SchedulerBinding.instance.ensureVisualUpdate();
+  }
+
+  @override
+  void dispose() {
+    _view.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -203,25 +266,19 @@ class _FloorScreenState extends State<FloorScreen> {
                     ),
                   ),
                 ),
-                ?rack,
+                if (rack != null) _rackStrip(rack, constraints),
               ],
             );
           }
 
-          final bays = _pipelineBays(model);
+          final bays = _pipelineBays(model, openSheet: !isWide);
           final bayLayout = _bayLayout(
             bays,
             isWide: isWide,
             isMedium: isMedium,
           );
 
-          final dagSection = _dagSection(
-            context,
-            model,
-            openSheetOnTap: !isWide,
-            expandCanvas: isWide,
-          );
-          final rack = _workerRack(model);
+          final rack = _workerRack(model, openSheet: !isWide);
           // What the floor says above its two views: the factory's own
           // troubles, then any submission of drafts waiting for one person's
           // approval, then the assembly line and the queue.
@@ -265,7 +322,7 @@ class _FloorScreenState extends State<FloorScreen> {
                               ),
                             ),
                           ),
-                          rack,
+                          _rackStrip(rack, constraints),
                         ],
                       )
                     : SingleChildScrollView(
@@ -292,40 +349,26 @@ class _FloorScreenState extends State<FloorScreen> {
                     ? Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          // The assembly line takes the whole height above
+                          // the rack (factory-floor.md §7, A1).
                           Expanded(
-                            child: LayoutBuilder(
-                              builder: (context, area) => Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  ConstrainedBox(
-                                    constraints: BoxConstraints(
-                                      maxHeight: area.maxHeight / 2,
-                                    ),
-                                    child: SingleChildScrollView(
-                                      child: Padding(
-                                        padding: const EdgeInsets.all(
-                                          Space.s16,
-                                        ),
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.stretch,
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            ...header,
-                                            const SizedBox(height: Space.s12),
-                                            bayLayout,
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const Hairline(),
-                                  Expanded(child: dagSection),
-                                ],
+                            child: SingleChildScrollView(
+                              child: Padding(
+                                padding: const EdgeInsets.all(Space.s16),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    ...header,
+                                    const SizedBox(height: Space.s12),
+                                    bayLayout,
+                                  ],
+                                ),
                               ),
                             ),
                           ),
-                          rack,
+                          _rackStrip(rack, constraints),
                         ],
                       )
                     : SingleChildScrollView(
@@ -344,8 +387,6 @@ class _FloorScreenState extends State<FloorScreen> {
                                 ],
                               ),
                             ),
-                            const Hairline(),
-                            dagSection,
                             rack,
                           ],
                         ),
@@ -803,7 +844,7 @@ class _FloorScreenState extends State<FloorScreen> {
         Expanded(
           child: Tabs(
             tabs: [
-              TabItem('Assembly line', count: model.allOrders.length),
+              TabItem('Assembly line', count: model.lineCount),
               TabItem('Queue', count: model.queue.length),
             ],
             index: _queue ? 1 : 0,
@@ -821,6 +862,7 @@ class _FloorScreenState extends State<FloorScreen> {
     staleAge: widget.queueStaleAge ?? widget.staleAge,
     onRetry: widget.onRetryQueue ?? widget.onRetry,
     onMove: widget.onMoveQueueRow,
+    moveFailure: widget.queueMoveFailure,
     onOpenOrder: widget.onSelectOrder,
     onShowBays: () => setState(() => _queue = false),
   );
@@ -875,7 +917,11 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
-  List<PipelineBay> _pipelineBays(FloorModel model, {bool emptyOnly = false}) {
+  List<PipelineBay> _pipelineBays(
+    FloorModel model, {
+    bool emptyOnly = false,
+    bool openSheet = false,
+  }) {
     const stations = [
       (Stage.plan, '01', 'Plan'),
       (Stage.implement, '02', 'Implement'),
@@ -885,7 +931,14 @@ class _FloorScreenState extends State<FloorScreen> {
     ];
     return [
       for (final (stage, ordinal, label) in stations)
-        _bayFor(model, stage, ordinal, label, emptyOnly: emptyOnly),
+        _bayFor(
+          model,
+          stage,
+          ordinal,
+          label,
+          emptyOnly: emptyOnly,
+          openSheet: openSheet,
+        ),
     ];
   }
 
@@ -895,6 +948,7 @@ class _FloorScreenState extends State<FloorScreen> {
     String ordinal,
     String label, {
     bool emptyOnly = false,
+    bool openSheet = false,
   }) {
     final orders = emptyOnly
         ? const <FloorOrderSummary>[]
@@ -924,155 +978,32 @@ class _FloorScreenState extends State<FloorScreen> {
             selected:
                 model.selectedOrder?.item.id == order.item.id &&
                 model.selectedOrder?.host == order.host,
-            onTap: () => widget.onSelectOrder?.call(order.host, order.item.id),
+            onTap: () => _selectOrder(order, openSheet: openSheet),
           ),
       ],
     );
   }
 
-  Widget _dagSection(
-    BuildContext context,
-    FloorModel model, {
-    required bool openSheetOnTap,
-    required bool expandCanvas,
-  }) {
-    final e = Ember.of(context);
-    final order = model.selectedOrder;
-    if (order == null) {
-      if (!expandCanvas) {
-        return const Padding(
-          padding: EdgeInsets.all(Space.s16),
-          child: DagCanvas(nodes: [], edges: []),
-        );
-      }
-      return Padding(
-        padding: const EdgeInsets.all(Space.s16),
-        child: LayoutBuilder(
-          builder: (context, box) => SingleChildScrollView(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minHeight: box.maxHeight),
-              child: const DagCanvas(nodes: [], edges: []),
-            ),
-          ),
-        ),
-      );
-    }
-    final status = _status(order.status);
-    final title = order.item.title.trim().isEmpty
-        ? order.item.id
-        : order.item.title.trim();
-
-    final nodes = [
-      for (final n in order.dag.nodes)
-        DagNodeData(
-          id: n.id,
-          badge: n.badge,
-          title: n.title,
-          status: _status(n.status),
-          layer: n.layer,
-          index: n.index,
-          workerLabel: n.workerLabel,
-          metricLabel: n.metricLabel,
-          selected: model.selectedNode?.id == n.id,
-          onTap: () {
-            widget.onSelectNode?.call(n.id);
-            if (openSheetOnTap) {
-              _openInspectorSheet(context, order, n);
-            }
-          },
-        ),
-    ];
-    final edges = [
-      for (final edge in order.dag.edges)
-        DagEdgeData(from: edge.from, to: edge.to, status: _status(edge.status)),
-    ];
-
-    final canvas = DagCanvas(nodes: nodes, edges: edges);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: expandCanvas ? MainAxisSize.max : MainAxisSize.min,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            Space.s16,
-            Space.s16,
-            Space.s16,
-            Space.s8,
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '${order.code} · ${order.projectName}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: e.monoSmall.tint(e.muted),
-                    ),
-                    const SizedBox(height: Space.s2),
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: e.strong,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: Space.s12),
-              Dot(status, tooltip: status.word),
-              const SizedBox(width: Space.s6),
-              Flexible(
-                child: Text(
-                  order.summaryLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.end,
-                  style: e.monoSmall.tint(
-                    _status(order.summaryStatus).color(e),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        if (expandCanvas)
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(
-                Space.s16,
-                0,
-                Space.s16,
-                Space.s16,
-              ),
-              child: LayoutBuilder(
-                builder: (context, box) => SingleChildScrollView(
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(minHeight: box.maxHeight),
-                    child: canvas,
-                  ),
-                ),
-              ),
-            ),
-          )
-        else
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              Space.s16,
-              0,
-              Space.s16,
-              Space.s16,
-            ),
-            child: canvas,
-          ),
-      ],
-    );
+  /// Selects [order]. Where the inspector is not docked (medium and narrow,
+  /// factory-floor.md §7, A4) it also opens in a sheet on the order's current
+  /// stage, so a phone reaches the order's asks in one tap.
+  void _selectOrder(FloorOrderSummary order, {required bool openSheet}) {
+    widget.onSelectOrder?.call(order.host, order.item.id);
+    if (!openSheet) return;
+    final node = currentStageNode(order);
+    if (node == null) return;
+    _openInspectorSheet(context, order, node);
   }
 
-  Widget _workerRack(FloorModel model) {
+  /// The worker rack, kept to a share of the floor: a worker's open children
+  /// list scrolls inside the strip rather than pushing the lanes off the
+  /// screen. A closed rack is the height it always was.
+  Widget _rackStrip(Widget rack, BoxConstraints constraints) => ConstrainedBox(
+    constraints: BoxConstraints(maxHeight: constraints.maxHeight * 0.5),
+    child: SingleChildScrollView(child: rack),
+  );
+
+  Widget _workerRack(FloorModel model, {bool openSheet = false}) {
     return WorkerRack(
       label: model.lanes.isEmpty ? 'Workers' : 'Lanes & workers',
       hint: 'Click a worker to inspect transcript or copy TUI command',
@@ -1086,11 +1017,12 @@ class _FloorScreenState extends State<FloorScreen> {
             role: lane.filled ? (lane.title ?? lane.itemID!) : 'Empty',
             detail: 'Lane ${lane.number}',
             status: lane.filled ? Status.running : Status.idle,
+            stateWord: lane.filled ? '' : 'Free',
             tooltip: lane.filled
                 ? 'Lane ${lane.number} · ${lane.title ?? lane.itemID}'
                 : 'Lane ${lane.number} · empty',
             onTap: lane.filled && widget.onSelectOrder != null
-                ? () => widget.onSelectOrder!(lane.host, lane.itemID!)
+                ? () => _selectLane(model, lane, openSheet: openSheet)
                 : null,
           ),
         for (final slot in model.rack)
@@ -1105,6 +1037,17 @@ class _FloorScreenState extends State<FloorScreen> {
             tooltip: _slotTooltip(slot),
             summary: slot.summary,
             route: slot.route,
+            childrenLine: slot.childrenLine,
+            children: _childrenOf(slot),
+            childrenOpen: _openChildren.contains(
+              _openKey(slot.host, slot.agentId),
+            ),
+            onToggleChildren: () {
+              final key = _openKey(slot.host, slot.agentId);
+              setState(() {
+                if (!_openChildren.remove(key)) _openChildren.add(key);
+              });
+            },
             // A parked worker is not changing, so it carries no age.
             age: slot.parked || slot.activityAt == null
                 ? ''
@@ -1144,7 +1087,44 @@ class _FloorScreenState extends State<FloorScreen> {
     return parts.join(' · ');
   }
 
-  Widget _buildInspector(FloorOrderSummary order, FloorDagNode node) {
+  /// A worker's children as the card's rows draw them. A row opens its own
+  /// transcript only where the agent kept the child's state and this screen has
+  /// somewhere to open it; every other row is a fact whose tooltip says why.
+  List<RackChildData> _childrenOf(RackSlot slot) {
+    final open = widget.onOpenSubagent;
+    return [
+      for (final child in slot.children)
+        RackChildData(
+          label: child.label,
+          statusWord: child.statusWord,
+          tone: _childTone(child.tint),
+          route: child.route,
+          headline: child.headline,
+          integration: child.integration,
+          tooltip: child.drillable
+              ? "Open ${child.label}'s transcript"
+              : "This subagent's transcript is no longer kept",
+          onTap: child.drillable && open != null
+              ? () => open(slot.host, slot.agentId, child.id)
+              : null,
+        ),
+    ];
+  }
+
+  /// The model's tint role in the kit's words. The kit does not import the
+  /// model, so the two vocabularies meet here.
+  static RackChildTone _childTone(RackChildTint tint) => switch (tint) {
+    RackChildTint.running => RackChildTone.running,
+    RackChildTint.done => RackChildTone.done,
+    RackChildTint.error => RackChildTone.error,
+    RackChildTint.muted => RackChildTone.muted,
+  };
+
+  Widget _buildInspector(
+    FloorOrderSummary order,
+    FloorDagNode node, {
+    DateTime? now,
+  }) {
     final builder = widget.inspectorBuilder;
     if (builder != null) return builder(order, node);
     final transcriptId = (node.agentId != null && node.agentId!.isNotEmpty)
@@ -1153,8 +1133,8 @@ class _FloorScreenState extends State<FloorScreen> {
     return FloorInspector(
       order: order,
       node: node,
-      now: widget.now,
-      itemView: WorkItemView.of(order.host, order.item),
+      now: now ?? widget.now,
+      itemView: WorkItemView.of(order.host, order.item, held: order.held),
       onAttachTui: widget.onAttachTui,
       onOpenTranscript: widget.onOpenTranscript != null
           ? () => widget.onOpenTranscript!(order.host, transcriptId)
@@ -1162,19 +1142,80 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
+  /// A filled lane's tap: the order it holds, as a card's tap selects it.
+  /// An order the floor does not list (filtered out) is only selected.
+  void _selectLane(
+    FloorModel model,
+    FloorLaneSlot lane, {
+    required bool openSheet,
+  }) {
+    for (final order in model.allOrders) {
+      if (order.host == lane.host && order.item.id == lane.itemID) {
+        _selectOrder(order, openSheet: openSheet);
+        return;
+      }
+    }
+    widget.onSelectOrder?.call(lane.host, lane.itemID!);
+  }
+
   void _openInspectorSheet(
     BuildContext context,
     FloorOrderSummary order,
     FloorDagNode node,
   ) {
-    final title = order.item.title.trim().isEmpty
-        ? order.code
-        : order.item.title.trim();
+    // The inspector's header names the order's title, so the sheet carries
+    // only its code rather than saying the title twice. Its body follows the
+    // floor: the order is read again by id each time the floor changes, so a
+    // press that changes the order shows in the sheet it was pressed in.
+    final host = order.host;
+    final id = order.item.id;
+    final code = order.code;
     Sheet.show<void>(
       context,
-      Sheet(title: title, child: _buildInspector(order, node)),
+      Sheet(
+        title: code,
+        child: ValueListenableBuilder<_FloorView>(
+          valueListenable: _view,
+          builder: (context, view, _) =>
+              _sheetBody(context, view, host, id, code),
+        ),
+      ),
     );
   }
+
+  /// The sheet's content for the order [host]/[id] as [view] holds it: the
+  /// inspector on the order's current stage, or, once the order has left the
+  /// floor, what became of it and the way out.
+  Widget _sheetBody(
+    BuildContext context,
+    _FloorView view,
+    String host,
+    String id,
+    String code,
+  ) {
+    for (final order in view.model.allOrders) {
+      if (order.host != host || order.item.id != id) continue;
+      final node = currentStageNode(order);
+      if (node != null) return _buildInspector(order, node, now: view.now);
+      break;
+    }
+    return Padding(
+      padding: const EdgeInsets.all(Space.s16),
+      child: StateMessage.empty(
+        message: departureWords(code, view.model.departed[(host, id)]),
+        action: StateAction('Close', onTap: () => Navigator.of(context).pop()),
+      ),
+    );
+  }
+}
+
+/// What the floor draws at one moment: its model and the time it was read.
+@immutable
+class _FloorView {
+  const _FloorView(this.model, this.now);
+
+  final FloorModel model;
+  final DateTime now;
 }
 
 Status _status(ThreadStatus s) => switch (s) {

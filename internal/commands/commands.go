@@ -232,9 +232,13 @@ func RegisterAll(cmdReg *Registry, toolReg *registry.Registry) error {
 				if route.LocalOnly {
 					local = " (local only)"
 				}
+				thinking := ""
+				if route.Thinking != "" {
+					thinking = "\n  Thinking: " + route.Thinking
+				}
 				return Text(fmt.Sprintf(
-					"Current route:\n  Profile: %s\n  Role: %s\n  Provider: %s\n  Model: %s\n  Preset: %s%s",
-					route.Profile, route.Role, route.Provider, route.Model, route.Preset, local,
+					"Current route:\n  Role: %s\n  Provider: %s\n  Model: %s%s%s",
+					route.Role, route.Provider, route.Model, thinking, local,
 				))
 			},
 		},
@@ -258,7 +262,7 @@ func RegisterAll(cmdReg *Registry, toolReg *registry.Registry) error {
 				window, threshold, source := state.TurnBudget()
 				windowDetail := strutil.CompactTokens(window)
 				if window <= 0 {
-					windowDetail = "unknown — set context_window on the model preset"
+					windowDetail = "unknown — set context_window in /options for this model"
 				}
 				rows = append(rows,
 					Row{Text: "Window", Detail: windowDetail},
@@ -401,20 +405,14 @@ func RegisterAll(cmdReg *Registry, toolReg *registry.Registry) error {
 		},
 		{
 			Name:        "models",
-			Description: "Pick a model from connected providers, or switch directly to a preset or model",
-			Args:        "[preset-or-model]",
+			Description: "Pick a model from connected providers, or switch directly to a model",
+			Args:        "[provider/model]",
 			Group:       groupModels,
 			TUIOnly:     true,
 		},
 		{
 			Name:        "options",
 			Description: "Edit options for the active model",
-			Group:       groupModels,
-			TUIOnly:     true,
-		},
-		{
-			Name:        "profiles",
-			Description: "Manage agent profiles (which model handles which role)",
 			Group:       groupModels,
 			TUIOnly:     true,
 		},
@@ -428,9 +426,13 @@ func RegisterAll(cmdReg *Registry, toolReg *registry.Registry) error {
 				// Configured defaults, not the effective runtime state: the
 				// live mode/Auto/System tuple is presented by the runtime's
 				// own status surface.
+				model := route.Provider + "/" + route.Model
+				if model == "/" {
+					model = "(none)"
+				}
 				return Text(fmt.Sprintf(
-					"Configuration:\n  Project: %s\n  Working dir: %s\n  Profile: %s\n  Remote allowed: %v\n  Mode: %s\n  Auto: %v",
-					cfg.Project.Name, state.WorkingDir, route.Profile, cfg.Privacy.RemoteProvidersAllowed, cfg.Agent.Mode, cfg.Agent.Auto,
+					"Configuration:\n  Project: %s\n  Working dir: %s\n  Model: %s\n  Remote allowed: %v\n  Mode: %s\n  Auto: %v",
+					cfg.Project.Name, state.WorkingDir, model, cfg.Privacy.RemoteProvidersAllowed, cfg.Agent.Mode, cfg.Agent.Auto,
 				))
 			},
 		},
@@ -595,7 +597,7 @@ func RegisterAll(cmdReg *Registry, toolReg *registry.Registry) error {
 					{Text: "Project config found", Detail: configDetail, Desc: configDesc},
 					{Text: "Config hash", Detail: hashDetail, Desc: hashDesc},
 					{Header: "What trusting means"},
-					{Text: "Trusting lets Marshal load .marshal/config.toml, which can define providers, model presets, agents, hooks, and MCP servers — a code-execution-adjacent decision. A prompt appears only when this file exists."},
+					{Text: "Trusting lets Marshal load .marshal/config.toml, which can define providers, model settings, agents, hooks, and MCP servers — a code-execution-adjacent decision. A prompt appears only when this file exists."},
 					{Header: "How to grant or change trust"},
 					{Text: "In this TUI", Detail: "run /trust again — if a trust decision is pending, the choice panel opens"},
 					{Text: "From the shell", Detail: "marshal --trust (permanently trusts the current directory)"},

@@ -64,11 +64,13 @@ func studioFactoryFixture(t *testing.T) *factoryDefaultsFixture {
 	// for the comparison between them to mean anything.
 	f.putSettings(t, f.root, ProjectSettings{Intake: ProjectIntake{RepoID: "alpha"}})
 	f.agent.results["config/get"] = map[string]any{
-		"providers":      map[string]any{"test": map[string]any{"type": "openai_compatible", "hasKey": true}},
-		"presets":        map[string]any{"test/model": map[string]any{"provider": "test", "model": "model"}},
-		"profiles":       map[string]any{},
-		"defaultProfile": "single",
-		"activePreset":   "test/model",
+		"providers": map[string]any{"test": map[string]any{"type": "openai_compatible", "hasKey": true}},
+		// The fixture body is still the preset-era one the Studio emits today —
+		// app/test/model/handoff_wire_test.dart pins those bytes — so its
+		// {"profile": "single"} routes are read compatibility and resolve to
+		// this default model. A Studio that sends {model, thinking} instead is
+		// checked by the direct-model tests beside this one.
+		"models": map[string]any{"default": "test/model", "fast": "test/model", "reviewer": "test/model"},
 	}
 	return f
 }

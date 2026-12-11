@@ -4,7 +4,6 @@ import (
 	"slices"
 
 	"marshal/internal/app/config"
-	"marshal/internal/llm/routing"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -14,13 +13,10 @@ func resetSection(cfg *config.Config, sectionID string) {
 	switch sectionID {
 	case "agent":
 		cfg.Agent = def.Agent
-		cfg.Profile = def.Profile
 	case "providers":
 		cfg.Providers = nil
-	case "presets":
-		cfg.Models.Presets = map[string]routing.ModelPreset{}
-	case "profiles":
-		cfg.AgentProfiles = map[string]routing.AgentProfile{}
+	case "models":
+		cfg.Models = def.Models
 	case "privacy":
 		cfg.Privacy = def.Privacy
 	case "shell":

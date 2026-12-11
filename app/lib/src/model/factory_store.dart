@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
@@ -6,6 +7,7 @@ import '../client/contract.g.dart';
 import '../client/host.dart';
 import '../client/transport.dart';
 import 'expected_checks.dart';
+import 'factory_change.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'merge_target.dart';
 import 'plan_progress.dart';
@@ -120,6 +122,20 @@ class FactoryStore extends ChangeNotifier {
   /// a health read that failed while the host stayed readable. A null health is
   /// "nothing to report", never "healthy", so the Floor draws no block for it.
   FactoryHealth? healthOf(String host) => _health[host];
+
+  /// Whether a daemon update holds [id]'s next step on [host]: the bridge has
+  /// recorded the step and its drain admits no new one until the daemon is
+  /// replaced. Such an item is waiting, not running. False when the bridge said
+  /// nothing, which an older one never does.
+  bool isHeld(String host, String id) =>
+      statusOf(host, id)?.held?.reason == 'daemon_update';
+
+  /// Every item [host]s hold, as the (host, id) pairs the models read.
+  Set<(String, String)> get heldItems => {
+    for (final host in hosts)
+      for (final entry in (_statuses[host] ?? const {}).entries)
+        if (isHeld(host, entry.key)) (host, entry.key),
+  };
 
   /// Every check this project's recorded work has observed, newest first and
   /// deduped by (kind, name, appID): the evidence an editor may suggest.
@@ -369,15 +385,19 @@ class FactoryStore extends ChangeNotifier {
   ///
   /// The command names the version on screen as its expected version and a
   /// fresh request id, so the bridge refuses a decision made against an item
-  /// that has moved. A refusal of that kind — 409 — reads the item again and
-  /// records the conflict; the caller keeps the action it offered, because the
-  /// person can decide again on what is there now. Any other refusal is thrown
-  /// for the screen to say in its own words.
+  /// that has moved. Every refusal reads the item again at once, so each
+  /// surface shows the item as it is and not the card the person pressed on.
+  /// A conflict — 409 — is then said in words: what changed when the item moved
+  /// on ([changeWords]), or the bridge's own reason when it did not, because
+  /// nothing about the item is different and only the reason tells the person
+  /// what to do. The caller keeps the action it offered, and the person can
+  /// decide again on what is there now. Any other refusal is thrown for the
+  /// screen to say in its own words, after the same re-read.
   ///
   /// [rethrowConflict] makes a 409 the caller's answer rather than the store's
-  /// record: the item is still read again, and then the bridge's reason is
-  /// thrown. An acceptance is answered that way, because a person deciding
-  /// again on it needs the bridge's own words, not [conflictWords] (design C5).
+  /// record: the item is still read again, and then those words are thrown. An
+  /// acceptance is answered that way, because a person deciding again on it
+  /// needs the bridge's own words, not [conflictWords] (design C5).
   Future<FactoryItem> command(
     String host,
     String id,
@@ -396,19 +416,104 @@ class FactoryStore extends ChangeNotifier {
     try {
       final item = await owner.client.factoryCommand(id, request);
       _apply(host, item);
+      // A merge answers with the item still ready and its batch under way: the
+      // item closes a moment later, and a minute is too long to show it ready.
+      if (_started && isActiveItem(item)) _schedule(activePoll);
       notifyListeners();
       return item;
     } on BridgeFailure catch (failure) {
-      if (failure.status != 409) rethrow;
-      final item = await owner.client.factoryItem(id);
-      _apply(host, item);
-      notifyListeners();
-      if (rethrowConflict) {
-        throw BridgeFailure(failure.status, describeFailure(failure));
+      if (failure is Unauthorized) rethrow;
+      // The refusal is the answer to what was on screen, so what is on screen
+      // is read again before anything is said: a read that fails changes
+      // nothing, and the person still hears the refusal.
+      FactoryItem? item;
+      try {
+        item = await owner.client.factoryItem(id);
+        _apply(host, item);
+      } catch (_) {
+        item = null;
       }
-      _conflicts[_key(host, id)] = conflictWords;
-      return item;
+      if (failure.status != 409) {
+        if (item != null) notifyListeners();
+        rethrow;
+      }
+      final words = item == null
+          ? conflictWords
+          : _refusalWords(failure, current, item, request.expectedVersion);
+      if (item != null) notifyListeners();
+      if (rethrowConflict) throw BridgeFailure(failure.status, words);
+      _conflicts[_key(host, id)] = words;
+      notifyListeners();
+      return item ??
+          current ??
+          (throw BridgeFailure(failure.status, describeFailure(failure)));
     }
+  }
+
+  /// What a 409 says. When the item's version moved past the one the command
+  /// was made against, what changed on it; when it did not, nothing changed and
+  /// the bridge's reason is the whole answer.
+  ///
+  /// A moved item whose change cannot be named says the bridge's reason when
+  /// the refusal was a rule's (an acceptance the findings forbid), and the
+  /// general words when it was only the stale version, whose reason is a pair
+  /// of version numbers.
+  static String _refusalWords(
+    BridgeFailure failure,
+    FactoryItem? before,
+    FactoryItem after,
+    int expectedVersion,
+  ) {
+    final reason = refusalReason(failure);
+    final stale = _isStale(failure);
+    if (after.version != expectedVersion) {
+      final changed = changeWords(before, after);
+      if (changed != null) return changed;
+      return stale || reason.isEmpty ? conflictWords : reason;
+    }
+    return reason.isEmpty ? conflictWords : reason;
+  }
+
+  /// Whether the bridge's 409 was only the command's version being behind.
+  static bool _isStale(BridgeFailure failure) {
+    try {
+      final decoded = jsonDecode(failure.message);
+      return decoded is Map<String, dynamic> && decoded['stale'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The reason a bridge's 409 gave: its `reason` field, else its `error`
+  /// text without the sentinel's own words, else ''.
+  static String refusalReason(BridgeFailure failure) {
+    try {
+      final decoded = jsonDecode(failure.message);
+      if (decoded is Map<String, dynamic>) {
+        final reason = decoded['reason'];
+        if (reason is String && reason.trim().isNotEmpty) {
+          return _sentence(reason.trim());
+        }
+        final error = decoded['error'];
+        if (error is String) {
+          final text = error.trim().replaceFirst(_sentinel, '');
+          if (text.isNotEmpty && text != 'conflict') return _sentence(text);
+        }
+      }
+    } catch (_) {
+      // Not JSON: the body is the words, if it has any.
+      final text = failure.message.trim().replaceFirst(_sentinel, '');
+      if (text.isNotEmpty && text != 'conflict') return _sentence(text);
+    }
+    return '';
+  }
+
+  static final _sentinel = RegExp(r'^factory conflict:?\s*');
+
+  /// [text] as a sentence: capitalised, and ended.
+  static String _sentence(String text) {
+    final first = text[0].toUpperCase() + text.substring(1);
+    return first.endsWith('.') ? first : '$first.';
   }
 
   /// Creates a work item from a handoff review and keeps it (F6 decision 8).
@@ -768,6 +873,9 @@ class FactoryStore extends ChangeNotifier {
 /// build does not know — is, because a poller that stops on an unknown state
 /// goes stale silently.
 bool isActiveItem(FactoryItem item) => switch (item.state) {
-  'draft' || 'ready' || 'needs_input' || 'stopped' || 'closed' => false,
+  // A ready item whose merge is under way is about to close: it is read every
+  // few seconds until it does, not once a minute.
+  'ready' => item.completion?.batch?.state == 'active',
+  'draft' || 'needs_input' || 'stopped' || 'closed' => false,
   _ => true,
 };

@@ -46,12 +46,20 @@ Future<void> confirmMerge(
     await model.merge(pull);
   } catch (error) {
     if (!context.mounted) return;
-    await Sheet.show<void>(
-      context,
-      Sheet(
-        title: 'The merge did not go through',
-        child: Text(describeFailure(error), style: e.body.tint(e.err)),
-      ),
-    );
+    await showPullRefusal(context, 'The merge did not go through', error);
   }
+}
+
+/// Says what the bridge refused a person's action on a pull request with, in
+/// its own words, in a sheet of its own: an action that did nothing is never
+/// silent (design-system.md §7).
+Future<void> showPullRefusal(BuildContext context, String title, Object error) {
+  final e = Ember.of(context);
+  return Sheet.show<void>(
+    context,
+    Sheet(
+      title: title,
+      child: Text(describeFailure(error), style: e.body.tint(e.err)),
+    ),
+  );
 }

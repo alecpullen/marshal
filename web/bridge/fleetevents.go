@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"bytes"
 	"encoding/json"
 	"sync"
 	"time"
@@ -79,6 +80,10 @@ func classifyNotification(method string, params json.RawMessage) (fleetDelta, bo
 			Model    string `json:"model"`
 			Provider string `json:"provider"`
 			Preset   string `json:"preset"`
+			// Subagents is the "subagents" update's child list, whole. It is
+			// raw here so an absent key (not a subagents update) is told apart
+			// from an empty list (the agent reporting it has no children).
+			Subagents json.RawMessage `json:"subagents"`
 			// Done, Total and Current are the todos update's own fields.
 			Done      int             `json:"done"`
 			Total     int             `json:"total"`
@@ -136,6 +141,20 @@ func classifyNotification(method string, params json.RawMessage) (fleetDelta, bo
 	case "todos":
 		d.Kind = contract.DeltaTodos
 		d.setTodos(p.Update.Done, p.Update.Total, p.Update.Current)
+	case "subagents":
+		// The agent's child list, sent whenever it changes. It is the only
+		// carrier of children for this connection: the session_status push
+		// that also carries them is marshal-only, and the bridge is not a
+		// marshal client. The whole list travels, so the fleet replaces its
+		// copy rather than patching it.
+		if len(p.Update.Subagents) == 0 {
+			return fleetDelta{}, false
+		}
+		list, ok := workerSubagentsOf(p.Update.Subagents)
+		if !ok {
+			return fleetDelta{}, false
+		}
+		d.Kind, d.Subagents = contract.DeltaSubagents, list
 	case "route":
 		// A route that names no model says nothing: it is dropped rather than
 		// clearing the one the row shows.
@@ -163,6 +182,66 @@ func classifyNotification(method string, params json.RawMessage) (fleetDelta, bo
 // PendingRequest is contract.PendingRequest; see that declaration.
 type PendingRequest = contract.PendingRequest
 
+// workerSubagentJSON is one child as the agent reports it on a "subagents"
+// update. web/ may not import internal/acpwire, so the shape is decoded here;
+// the fields are the ones a worker's row and its drill need, not the whole
+// status projection.
+type workerSubagentJSON struct {
+	ID       int64  `json:"id"`
+	Label    string `json:"label"`
+	Status   string `json:"status"`
+	Model    string `json:"model"`
+	Provider string `json:"provider"`
+	Headline string `json:"headline"`
+	// Drill is present only while the session keeps the child's state, which
+	// is what makes its transcript readable. It is raw because the bridge
+	// reads its presence, never its contents.
+	Drill     json.RawMessage `json:"drill"`
+	Workspace *struct {
+		Mode        string `json:"mode"`
+		Integration string `json:"integration"`
+	} `json:"workspace"`
+}
+
+// workerSubagentsOf decodes the agent's child list into the contract's. A list
+// that does not decode is refused whole: half a list would silently drop a
+// child the row was showing.
+func workerSubagentsOf(raw json.RawMessage) ([]contract.WorkerSubagent, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '[' {
+		return nil, false
+	}
+	var list []workerSubagentJSON
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, false
+	}
+	out := make([]contract.WorkerSubagent, 0, len(list))
+	for _, s := range list {
+		child := contract.WorkerSubagent{
+			ID:        s.ID,
+			Label:     s.Label,
+			Status:    s.Status,
+			Model:     s.Model,
+			Provider:  s.Provider,
+			Headline:  s.Headline,
+			Drillable: hasDrill(s.Drill),
+		}
+		if s.Workspace != nil {
+			child.Mode, child.Integration = s.Workspace.Mode, s.Workspace.Integration
+		}
+		out = append(out, child)
+	}
+	return out, true
+}
+
+// hasDrill reports whether the agent sent a drill for a child. A JSON null is
+// the agent saying it cannot be drilled into, which is not the same as an
+// absent field only in that neither is drillable.
+func hasDrill(raw json.RawMessage) bool {
+	raw = bytes.TrimSpace(raw)
+	return len(raw) > 0 && !bytes.Equal(raw, []byte("null"))
+}
+
 // observedPending is what the classifier saw on the wire. It is a cache,
 // not a source of truth: Registry.Pending decides whether anything is
 // actually outstanding, so a resolved request stops being advertised even
@@ -186,6 +265,10 @@ type agentLive struct {
 	model, provider, preset  string
 	updatedAt                time.Time
 	pending                  *observedPending
+	// subagents is the session's child list as the agent last reported it,
+	// whole. Nil means it has not reported children and an empty list means it
+	// reported none, so a row only drops the children it showed on the second.
+	subagents []contract.WorkerSubagent
 	// access is the session's last committed interaction state, and
 	// accessSession the ACP session it belongs to. A nil access means the
 	// bridge cannot vouch for the agent's privileges — it has not reported
@@ -241,6 +324,8 @@ func (s *liveState) apply(d fleetDelta) {
 		a.applyTodos(d.FleetDelta)
 	case "route":
 		a.applyRoute(d.FleetDelta)
+	case contract.DeltaSubagents:
+		a.applySubagents(d.Subagents)
 	case "run":
 		a.run, a.runAt = d.Run, time.Now().UTC()
 	}
@@ -266,6 +351,13 @@ func (a *agentLive) applyRoute(d contract.FleetDelta) {
 		return
 	}
 	a.model, a.provider, a.preset = d.Model, d.Provider, d.Preset
+}
+
+// applySubagents replaces the child list with the one the agent reported. The
+// whole list arrives every time, so nothing from the previous report survives:
+// a child the report does not name is gone.
+func (a *agentLive) applySubagents(list []contract.WorkerSubagent) {
+	a.subagents = list
 }
 
 // applyAccess replaces the whole committed state atomically. A report from a
@@ -304,6 +396,22 @@ func (s *liveState) setAccess(id, sessionID string, st AccessState) {
 	}
 	committed := st
 	a.access, a.accessSession = &committed, sessionID
+	a.updatedAt = time.Now().UTC()
+}
+
+// setSubagents records the child list a session reported, replacing whatever
+// was cached. It is the reattach path: a session the bridge has just
+// reattached reports no update for the children it already had, so the first
+// status read is what fills the list and a reloaded Studio shows them at once.
+func (s *liveState) setSubagents(id string, list []contract.WorkerSubagent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.agents[id]
+	if a == nil {
+		a = &agentLive{}
+		s.agents[id] = a
+	}
+	a.applySubagents(list)
 	a.updatedAt = time.Now().UTC()
 }
 

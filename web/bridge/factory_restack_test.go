@@ -167,7 +167,11 @@ func (f *restackFixture) attachImplementer(t *testing.T) {
 	if err := f.fleet.ws.PutAgent(Agent{ID: worker.AgentID, SessionID: worker.SessionID, Project: f.depWork, SourceKind: "git", SourceRef: "repo", FactoryItemID: f.dep.ID, FactoryRole: worker.Role, FactorySpawnEffectID: worker.SpawnEffectID}); err != nil {
 		t.Fatal(err)
 	}
-	f.fleet.runtimes[worker.AgentID] = &agentRuntime{id: worker.AgentID, root: f.depWork, sessionID: worker.SessionID, sourceKind: "git"}
+	// The runtime is planted rather than started, so it carries a registry of
+	// its own: the fleet's inbox reads it on its next pass, and a runtime without
+	// one is not a shape production ever builds.
+	child := &Child{Transport: newFakeAgent()}
+	f.fleet.runtimes[worker.AgentID] = &agentRuntime{id: worker.AgentID, root: f.depWork, reg: NewRegistry(child), sessionID: worker.SessionID, sourceKind: "git"}
 	f.fleet.sessionAgent[worker.SessionID] = worker.AgentID
 }
 
@@ -589,7 +593,7 @@ func TestFactoryConflictedRestackBecomesATurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{newHead, f.needAt, "conflicts in", "f.txt", "git rebase --onto", "Never force-push"} {
+	for _, want := range []string{newHead, "conflicts in", "f.txt", "git merge " + newHead, "never rebase", "never force-push"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("the turn's prompt lacks %q:\n%s", want, prompt)
 		}

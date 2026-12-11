@@ -1,6 +1,9 @@
 # Marshal Studio — Factory Floor redesign
 
 Status: **approved direction**, 2026-12-03. Authored against `main` at `1a99dc76`.
+Amended 2026-12-11 ([§7](#7-amendment-2026-12-11-no-order-graph-on-the-floor)):
+the Floor no longer draws the selected order's graph; §1, §3, §4 and §5 read
+as amended.
 
 This specification defines the **Factory Floor** redesign of Marshal Studio
 (`app/`). It replaces the thread-first chat shell with a software-factory
@@ -14,7 +17,7 @@ than compete with it.
   force multi-PR software-factory runs into a Slack-like thread sidebar.
 - **Studio owns the software factory.** Studio's home screen is the **Factory
   Floor** (`/floor`, and `/` parses to it): assembly-line stations across
-  projects, an interactive PR/task dependency graph (DAG), a contextual
+  projects, the queue's dependency graph of orders, a contextual
   station inspector for decisions, CI evidence, recovery routing and merges,
   and a live worker rack across hosts.
 - **First-class TUI handoff.** Every active worker node and worker-rack slot
@@ -46,7 +49,7 @@ surfaces; `onAccent` on `accent` is **>= 4.5:1** (`7.39:1` dark, `6.08:1` light)
 
 | Token | Dark | Light | Use |
 |---|---|---|---|
-| `bg` | `#0C0D10` | `#F7F4EE` | Ground canvas (DAG floor, app root) |
+| `bg` | `#0C0D10` | `#F7F4EE` | Ground canvas (the queue's DAG, app root) |
 | `surface` | `#12141A` | `#EFEBE3` | Structural chrome: icon rail, telemetry bar, pipeline bays, inspector drawer, worker rack |
 | `card` | `#181B23` | `#FFFFFF` | Selectable objects: work-order cards, DAG nodes, rack slots |
 | `border` | `#262B36` | `#DDD6CA` | Every 1px border and hairline |
@@ -103,30 +106,41 @@ radius; `design_rules_test.dart` continues to fail on off-scale literals.
 ┌────┬──────────────────────────────────────────────────────────────────────┐
 │Rail│ TelemetryBar (48px): Floor title · Host pills · Spend · + Work order │
 │52px├───────────────────────────────────────────────┬──────────────────────┤
-│    │ Assembly Line (4 PipelineBay columns):        │ Station Inspector    │
-│[FL]│  01 Intake · 02 Build · 03 Verify · 04 Ship   │ Drawer (360px):      │
-│[NY]├───────────────────────────────────────────────┤  Selected node header│
-│[PR]│ DagCanvas (dot-grid background):              │  + [>_ TUI] button   │
-│[AU]│  Interactive PR / stage dependency DAG with   │  Decision / Recovery │
-│[LB]│  curved status conduits for selected order    │  / Ready PR card     │
-│[ST]├───────────────────────────────────────────────┤  Contract summary    │
-│    │ WorkerRack (96px): live worker slots across   │  One-line planner    │
-│[>_]│ hosts; click slot → Open in TUI / inspect     │  steer bar           │
+│    │ Assembly line | Queue (tabs)                  │ Station Inspector    │
+│[FL]│                                               │ Drawer (360px):      │
+│[NY]│ Assembly line: five PipelineBay columns,      │  Order header        │
+│[PR]│  01 Plan · 02 Implement · 03 Checks ·         │  + [>_ TUI] button   │
+│[AU]│  04 Review · 05 Ready, taking the full        │  StageStrip          │
+│[LB]│  height down to the rack                      │  Decision / Recovery │
+│[ST]│                                               │  / Ready PR card     │
+│    │                                               │  Current stage card  │
+│    ├───────────────────────────────────────────────┤  Contract summary    │
+│    │ WorkerRack: lanes and live worker slots;      │  One-line planner    │
+│[>_]│ click slot → Open in TUI / inspect            │  steer bar           │
 └────┴───────────────────────────────────────────────┴──────────────────────┘
 ```
 
 ### 3.2 Responsive breakpoints (§4)
 
 - **Wide (`>= 1080px`):** Slim `Rail` (52px) + Floor center + docked Station
-  Inspector (`360px`). Four `PipelineBay` columns in one row.
+  Inspector (`360px`). Five `PipelineBay` columns in one row. Clicking an order
+  card selects it, and the docked inspector shows it.
 - **Medium (`760px .. 1079px`):** Slim `Rail` (52px) + Floor center. Two
-  `PipelineBay` columns per row (2x2 grid). Clicking a DAG node opens the
-  Station Inspector in a `Sheet`.
+  `PipelineBay` columns per row. Clicking an order card, or a filled lane in
+  the rack, selects the order and opens the Station Inspector in a `Sheet`.
+  The sheet is live: it reads its order by id from the floor as it is now, so
+  an ask pressed there shows pending, refused or answered exactly as in the
+  docked inspector. An order that ends while the sheet is open (closed or
+  stopped, so no longer on the floor) replaces the sheet's content with one
+  `StateMessage.empty` line saying how it ended, and its one action, Close.
 - **Narrow (`< 760px`):** Slim `Rail` collapses to a top app bar with drawer
   toggle + Needs you count + `+ Work order`. `PipelineBay` stations stack
-  vertically (1 column). `DagCanvas` lays nodes out as a compact vertical chain
-  with short vertical connectors so there is zero horizontal scrolling at any
-  width (`overflow_test.dart` must pass at `390px`, `800px`, `1440px`, and text
+  vertically (1 column). Clicking a card or a filled lane opens the inspector
+  `Sheet`, as on medium. The worker rack below the stations is a list of
+  full-width rows on narrow, one per lane and worker, each saying its state in
+  a word and wrapping its title, summary and host rather than cutting them to
+  one line. There is zero horizontal scrolling at any width
+  (`overflow_test.dart` must pass at `390px`, `800px`, `1440px`, and text
   scale `2.0`).
 
 ## 4. Data truthfulness (zero fake bridge fields)
@@ -145,15 +159,18 @@ contracts in `app/lib/src/client/contract.g.dart` (`FactoryItem`, `FactoryPR`,
      (`projectName(item.projectRoot)`), title, status `Dot`, `Segments` bar
      across the item's nodes, progress count (`prs.length` or round count), and
      a single concise status summary (decision waiting / repair ratio / ready).
-2. **Interactive DAG (`DagModel`)**:
-   - **Multi-PR / stacked PRs**: When `item.pRs` has 2+ PRs, each `FactoryPR`
-     becomes a `DagNode`. Dependency edges connect `prA -> prB` whenever
-     `prB.baseRef == prA.headRef`; unlinked PRs chain in bridge order.
-   - **Single-PR or pre-PR work item**: Projects the item's truthful lifecycle
-     pipeline (`Plan & contract` → `Implement` → `Verify & review` → `Ready to ship`),
-     binding real worker roles, latest round CI state, pending `FactoryDecision`,
-     and `FactoryPR` head SHA / URL to their corresponding nodes. Never fabricates
-     fake PR numbers or fake percentage bars.
+2. **The order's stages (`buildItemDag`, `dag_model.dart`)**:
+   - Projects every item into its five lifecycle stages (`Plan & contract` →
+     `Implement` → `Checks` → `Review` → `Ready to ship`), binding real worker
+     roles, latest round CI state, pending `FactoryDecision`, and `FactoryPR`
+     head SHA / URL to their corresponding stages. Never fabricates fake PR
+     numbers or fake percentage bars.
+   - The stages feed the order card's `Segments` bar and the inspector. The
+     inspector describes the order's current stage: the one with a pending
+     decision, else a failed one, else a running one, else the last.
+   - There is no per-PR projection: the bridge opens a pull request only for
+     an item that has none (`web/bridge/factory_controller.go`, the
+     `create_pr` effect), so an item never holds two.
 3. **Worker Rack (`RackModel`)**:
    - Projects every non-parked `FactoryWorker` from `FactoryStore` plus any
      active independent agents from `FleetStore` (excluding workers already
@@ -163,6 +180,9 @@ contracts in `app/lib/src/client/contract.g.dart` (`FactoryItem`, `FactoryPR`,
    - Does not invent fake host slot caps: shows live active count per host and
      host reachability (`HostCapacity` from `overview_model.dart`).
 4. **Station Inspector Drawer**:
+   - Its header names the order (code, project, title), and a read-only
+     `StageStrip` under it says which stage the order is at, as the work item
+     screen draws it.
    - Reuses existing `AskCard` (for pending decisions, drafts, recovery, and
      completion assessments), `PrCard` (for ready/failing/in-progress PRs),
      `GateList` (for round CI checks), and `Rows` (for contract settings).
@@ -185,7 +205,7 @@ pure, store-free widget, exported from `kit.dart`, demonstrated in
 | `TelemetryBar` | `kit/telemetry_bar.dart` | 48px top bar with title, host status pills, optional spend `Meter`, filter chip slot, and single primary action button. |
 | `PipelineBay` | `kit/pipeline_bay.dart` | One numbered assembly-line station column (`01`, title, count, `SurfaceLevel.surface`, vertical stack of children, empty placeholder). |
 | `OrderCard` | `kit/order_card.dart` | Selectable work-order card (`SurfaceLevel.card`, accent selection border, code/project mono header, status `Dot`, title, `Segments` progress strip, footer facts). |
-| `DagCanvas` | `kit/dag_canvas.dart` | Interactive horizontal layered DAG on `canvasDot` grid with cubic Bezier status conduits (`active` dashed/highlighted when running, `ok`, `warn`, `err`, `border`) and clickable `DagNodeCard` tiles. |
+| `DagCanvas` | `kit/dag_canvas.dart` | Interactive horizontal layered DAG on `canvasDot` grid with cubic Bezier status conduits (`active` dashed/highlighted when running, `ok`, `warn`, `err`, `border`) and clickable `DagNodeCard` tiles. Since §7, the queue view's graph of orders is its only Floor use. |
 | `WorkerRack` | `kit/worker_rack.dart` | Compact horizontal strip of live worker slot tiles (`RackSlotCard`) showing host, role, status `Dot`, task label, and tap callback. |
 | `TuiAttachBtn` | `kit/tui_attach_btn.dart` | Standard button (`>_ TUI` or `Open in TUI`) with required tooltip showing the exact `marshal attach …` command it copies/launches. |
 
@@ -202,3 +222,46 @@ and cannot merge or move on while any gate fails:
 | 3 | `2026-12-03-ff-3-floor-models-plan.md` | FF-1 | Parallel-safe with FF-2 | `boundary_test`, `test/model/*` |
 | 4 | `2026-12-03-ff-4-floor-screen-plan.md` | FF-2, FF-3 | — | `states_test`, `tooltips_test`, `overflow_test`, `ui_shots` |
 | 5 | `2026-12-03-ff-5-shell-rail-cutover-plan.md` | FF-4 | — | full `flutter test`, `flutter build web --no-web-resources-cdn`, `ui_shots` light+dark |
+
+## 7. Amendment 2026-12-11: no order graph on the Floor
+
+The assembly line originally sat above a `DagCanvas` that drew the selected
+order's graph (§3.1 as first written). That section is removed.
+
+**Why.**
+- For every order the bridge can produce, the graph is the same five-node
+  chain: the assembly line's own stations again. The order card's `Segments`
+  bar already shows the same progress, and the section's heading repeats the
+  card's status and the inspector's ask.
+- Its one distinct case, a graph of stacked pull requests within one item,
+  cannot happen: the bridge opens a pull request only for an item with none.
+- It cost the assembly line half the Floor's height
+  (`floor_screen.dart`, `maxHeight: area.maxHeight / 2`). Cards were clipped
+  and a full Plan station scrolled inside a short box, above a mostly empty
+  canvas.
+
+**Decisions.**
+- **A1.** The assembly line takes the whole height between the telemetry bar
+  and the worker rack, and scrolls as one. The queue view is unchanged and
+  keeps its own `DagCanvas` of orders.
+- **A2.** The inspector describes the order's current stage. There is no
+  stage picker: `StageStrip` is a fact, not a control (`design-system.md`
+  §5), and a worker in another stage is opened from its rack slot, which
+  already shows its transcript and TUI command.
+- **A3.** The inspector's header names the order: its code and project on
+  the first line and its title under them, where the removed section used to
+  carry them. A read-only `StageStrip` follows the header, and the current
+  stage's card names its stage ("Implement · Needs you").
+- **A4.** On medium and narrow widths a click on an order card or a filled
+  lane opens the inspector `Sheet`, which a click on a graph node used to do.
+  On wide it only selects, because the inspector is docked.
+- **A5.** The per-PR projection and the graph-only parts of the stage model
+  (edges, layers, node kinds) are removed from `dag_model.dart`. The type
+  names stay: renaming them is churn this change does not need.
+
+No token, scale or kit component changes: `StageStrip`, `Rows` and `Sheet` are
+used as `design-system.md` already defines them, so the gallery and goldens
+are untouched.
+
+The plan is
+[`plans/2026-12-11-floor-without-order-graph-plan.md`](plans/2026-12-11-floor-without-order-graph-plan.md).

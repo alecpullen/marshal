@@ -17,14 +17,15 @@ import (
 )
 
 // ChangedMsg is emitted when the panel commits a new value. The included
-// Config is a copy of the original with the active preset mutated; the
-// receiver decides whether to persist and reload it.
+// Config is a copy of the original with the active model's override mutated;
+// the receiver decides whether to persist and reload it.
 type ChangedMsg struct {
-	Config     config.Config
-	PresetName string
-	FieldID    string
-	OldValue   string
-	NewValue   string
+	Config config.Config
+	// ModelKey is the canonical "<provider>/<model>" the edit belongs to.
+	ModelKey string
+	FieldID  string
+	OldValue string
+	NewValue string
 }
 
 // ClosedMsg is emitted when the user closes the panel at its root.
@@ -32,33 +33,36 @@ type ClosedMsg struct{}
 
 // descriptor describes a single editable row in the panel. Exactly one
 // kind-group of get/set closures is set: int (context/max-output), enum
-// (tool calling), or bool (local only).
+// (tool calling, vision, thinking, verification gate), or scalar (temperature).
 type descriptor struct {
 	id          string
 	title       string
 	description string
 
 	// int kind
-	getInt func(routing.ModelPreset) int
-	setInt func(*routing.ModelPreset, int)
+	getInt func(routing.ModelOverride) int
+	setInt func(*routing.ModelOverride, int)
 
 	// enum kind
 	enumOpts []string
-	getStr   func(routing.ModelPreset) string
-	setStr   func(*routing.ModelPreset, string)
+	getStr   func(routing.ModelOverride) string
+	setStr   func(*routing.ModelOverride, string)
 
-	// bool kind
-	getBool func(routing.ModelPreset) bool
-	setBool func(*routing.ModelPreset, bool)
+	// scalar kind: a free-form numeric value (temperature). The setter
+	// validates and applies; an error leaves the override untouched.
+	getScalar func(routing.ModelOverride) string
+	setScalar func(*routing.ModelOverride, string) error
 }
 
-// Panel is a focused, docked editor for the active model preset's context
-// window and max output tokens. It owns a private copy of the config and
-// emits ChangedMsg with a fresh candidate copy whenever a value commits.
+// Panel is a focused, docked editor for one model's sparse override:
+// [models.overrides."<provider>/<model>"]. It owns a private copy of the
+// config and emits ChangedMsg with a fresh candidate copy whenever a value
+// commits. An override that returns to its zero value is pruned from the
+// candidate, so editing every row back to "automatic" leaves no entry behind.
 type Panel struct {
-	cfg        config.Config
-	presetName string
-	fields     *listpanel.FieldList
+	cfg      config.Config
+	modelKey string
+	fields   *listpanel.FieldList
 
 	reasoningSupported    bool
 	changed               bool
@@ -68,16 +72,17 @@ type Panel struct {
 
 var _ dock.Panel = (*Panel)(nil)
 
-// New creates a model-options panel for the named preset in the provided
-// config. Changes mutate an internal copy of cfg; callers receive a fresh
-// copy in ChangedMsg.Config. reasoningSupported controls whether the
-// "Thinking effort" row appears. Options are resolved by the provider layer;
-// unknown controls offer provider default and retain any saved value.
-func New(cfg config.Config, presetName string, reasoningSupported bool, options ...*schema.ThinkingOptions) *Panel {
+// New creates a model-options panel for the canonical "<provider>/<model>"
+// key in the provided config. Changes mutate an internal copy of cfg; callers
+// receive a fresh copy in ChangedMsg.Config. reasoningSupported controls
+// whether the "Thinking effort" row appears. Options are resolved by the
+// provider layer; unknown controls offer provider default and retain any
+// saved value.
+func New(cfg config.Config, modelKey string, reasoningSupported bool, options ...*schema.ThinkingOptions) *Panel {
 	cfg = cloneConfig(cfg)
 	p := &Panel{
 		cfg:                cfg,
-		presetName:         presetName,
+		modelKey:           modelKey,
 		reasoningSupported: reasoningSupported,
 	}
 	if len(options) > 0 {
@@ -85,6 +90,31 @@ func New(cfg config.Config, presetName string, reasoningSupported bool, options 
 	}
 	p.fields = listpanel.NewFieldList(p.buildFields)
 	return p
+}
+
+// override returns the edited model's current override, zero when absent.
+func (p *Panel) override() routing.ModelOverride {
+	return p.cfg.Models.Overrides[p.modelKey]
+}
+
+// editOverride applies change to a copy of the override and stores it back,
+// pruning the entry when nothing is left set. An error from change leaves the
+// config untouched.
+func (p *Panel) editOverride(change func(*routing.ModelOverride) error) error {
+	ov := p.override()
+	if err := change(&ov); err != nil {
+		return err
+	}
+	if p.cfg.Models.Overrides == nil {
+		p.cfg.Models.Overrides = map[string]routing.ModelOverride{}
+	}
+	if ov.IsZero() {
+		delete(p.cfg.Models.Overrides, p.modelKey)
+	} else {
+		p.cfg.Models.Overrides[p.modelKey] = ov
+	}
+	p.changed = true
+	return nil
 }
 
 func (p *Panel) buildFields() []*listpanel.Field {
@@ -95,10 +125,7 @@ func (p *Panel) buildFields() []*listpanel.Field {
 		switch {
 		case d.setInt != nil:
 			fields[i] = listpanel.ScalarField(d.id, d.title,
-				func() string {
-					preset := p.cfg.Models.Presets[p.presetName]
-					return strconv.Itoa(d.getInt(preset))
-				},
+				func() string { return strconv.Itoa(d.getInt(p.override())) },
 				func(s string) error {
 					v, err := strconv.Atoi(s)
 					if err != nil {
@@ -107,49 +134,48 @@ func (p *Panel) buildFields() []*listpanel.Field {
 					if v < 0 {
 						return fmt.Errorf("must be 0 or positive")
 					}
-					preset := p.cfg.Models.Presets[p.presetName]
-					d.setInt(&preset, v)
-					p.cfg.Models.Presets[p.presetName] = preset
-					p.changed = true
-					return nil
+					return p.editOverride(func(ov *routing.ModelOverride) error {
+						d.setInt(ov, v)
+						return nil
+					})
 				},
 			)
 			fields[i].Desc = d.description
 			fields[i].Display = func() (string, string) {
-				preset := p.cfg.Models.Presets[p.presetName]
-				v := d.getInt(preset)
+				v := d.getInt(p.override())
 				if v == 0 {
 					return "automatic", ""
 				}
 				return strconv.Itoa(v), ""
 			}
-		case d.setStr != nil:
-			fields[i] = listpanel.EnumField(d.id, d.title, d.enumOpts,
-				func() string {
-					preset := p.cfg.Models.Presets[p.presetName]
-					return d.getStr(preset)
-				},
-				func(v string) {
-					preset := p.cfg.Models.Presets[p.presetName]
-					d.setStr(&preset, v)
-					p.cfg.Models.Presets[p.presetName] = preset
-					p.changed = true
+		case d.setScalar != nil:
+			fields[i] = listpanel.ScalarField(d.id, d.title,
+				func() string { return d.getScalar(p.override()) },
+				func(s string) error {
+					return p.editOverride(func(ov *routing.ModelOverride) error {
+						return d.setScalar(ov, s)
+					})
 				},
 			)
 			fields[i].Desc = d.description
-		case d.setBool != nil:
-			fields[i] = listpanel.NewField(d.id, d.title, listpanel.KindToggle)
+			fields[i].Display = func() (string, string) {
+				v := d.getScalar(p.override())
+				if v == "" {
+					return "automatic", ""
+				}
+				return v, ""
+			}
+		case d.setStr != nil:
+			fields[i] = listpanel.EnumField(d.id, d.title, d.enumOpts,
+				func() string { return d.getStr(p.override()) },
+				func(v string) {
+					_ = p.editOverride(func(ov *routing.ModelOverride) error {
+						d.setStr(ov, v)
+						return nil
+					})
+				},
+			)
 			fields[i].Desc = d.description
-			fields[i].GetBool = func() bool {
-				preset := p.cfg.Models.Presets[p.presetName]
-				return d.getBool(preset)
-			}
-			fields[i].SetBool = func(v bool) {
-				preset := p.cfg.Models.Presets[p.presetName]
-				d.setBool(&preset, v)
-				p.cfg.Models.Presets[p.presetName] = preset
-				p.changed = true
-			}
 		}
 	}
 	return fields
@@ -161,30 +187,84 @@ func (p *Panel) descriptors() []descriptor {
 			id:          "context_window",
 			title:       "Context window",
 			description: "Maximum context size in tokens; 0 uses automatic resolution.",
-			getInt:      func(m routing.ModelPreset) int { return m.ContextWindow },
-			setInt:      func(m *routing.ModelPreset, v int) { m.ContextWindow = v },
+			getInt:      func(m routing.ModelOverride) int { return m.ContextWindow },
+			setInt:      func(m *routing.ModelOverride, v int) { m.ContextWindow = v },
 		},
 		{
 			id:          "max_output_tokens",
 			title:       "Max output tokens",
 			description: "Maximum output tokens per turn; 0 uses automatic resolution.",
-			getInt:      func(m routing.ModelPreset) int { return m.MaxOutputTokens },
-			setInt:      func(m *routing.ModelPreset, v int) { m.MaxOutputTokens = v },
+			getInt:      func(m routing.ModelOverride) int { return m.MaxOutputTokens },
+			setInt:      func(m *routing.ModelOverride, v int) { m.MaxOutputTokens = v },
 		},
 		{
 			id:          "tool_calling",
 			title:       "Tool calling",
 			description: "How this model pair handles tool calls.",
-			enumOpts:    []string{"native", "simulated", "none"},
-			getStr:      func(m routing.ModelPreset) string { return m.ToolCalling },
-			setStr:      func(m *routing.ModelPreset, v string) { m.ToolCalling = v },
+			enumOpts:    []string{"default", "native", "simulated", "none"},
+			getStr:      func(m routing.ModelOverride) string { return orDefault(m.ToolCalling) },
+			setStr:      func(m *routing.ModelOverride, v string) { m.ToolCalling = clearDefault(v) },
 		},
 		{
-			id:          "local_only",
-			title:       "Local only",
-			description: "Block remote providers for this model pair.",
-			getBool:     func(m routing.ModelPreset) bool { return m.LocalOnly },
-			setBool:     func(m *routing.ModelPreset, v bool) { m.LocalOnly = v },
+			id:          "vision",
+			title:       "Vision",
+			description: "Whether this model pair accepts images.",
+			enumOpts:    []string{"default", routing.VisionOn, routing.VisionOff},
+			getStr:      func(m routing.ModelOverride) string { return orDefault(m.Vision) },
+			setStr:      func(m *routing.ModelOverride, v string) { m.Vision = clearDefault(v) },
+		},
+		{
+			id:          "temperature",
+			title:       "Temperature",
+			description: "Sampling temperature; automatic keeps the provider or preset figure.",
+			getScalar: func(m routing.ModelOverride) string {
+				if m.Temperature == nil {
+					return ""
+				}
+				return strconv.FormatFloat(*m.Temperature, 'g', -1, 64)
+			},
+			setScalar: func(m *routing.ModelOverride, s string) error {
+				if s == "" || s == "default" {
+					m.Temperature = nil
+					return nil
+				}
+				v, err := strconv.ParseFloat(s, 64)
+				if err != nil {
+					return fmt.Errorf("must be a number")
+				}
+				if v < 0 {
+					return fmt.Errorf("must be 0 or positive")
+				}
+				m.Temperature = &v
+				return nil
+			},
+		},
+		{
+			id:          "verification_gate",
+			title:       "Verification gate",
+			description: "Override the global verification gate for this model pair.",
+			enumOpts:    []string{"default", "on", "off"},
+			getStr: func(m routing.ModelOverride) string {
+				if m.VerificationGate == nil {
+					return "default"
+				}
+				if *m.VerificationGate {
+					return "on"
+				}
+				return "off"
+			},
+			setStr: func(m *routing.ModelOverride, v string) {
+				switch v {
+				case "on":
+					on := true
+					m.VerificationGate = &on
+				case "off":
+					off := false
+					m.VerificationGate = &off
+				default:
+					m.VerificationGate = nil
+				}
+			},
 		},
 	}
 	if p.reasoningSupported {
@@ -197,7 +277,7 @@ func (p *Panel) descriptors() []descriptor {
 				description += " Reported default: " + p.thinkingOptions.Default + "."
 			}
 		}
-		current := p.cfg.Models.Presets[p.presetName].Thinking
+		current := p.override().Thinking
 		found := current == "" || current == "default"
 		for _, option := range opts {
 			found = found || option == current
@@ -211,13 +291,13 @@ func (p *Panel) descriptors() []descriptor {
 			title:       "Thinking effort",
 			description: description,
 			enumOpts:    opts,
-			getStr: func(m routing.ModelPreset) string {
+			getStr: func(m routing.ModelOverride) string {
 				if m.Thinking == "" {
 					return "default"
 				}
 				return m.Thinking
 			},
-			setStr: func(m *routing.ModelPreset, v string) {
+			setStr: func(m *routing.ModelOverride, v string) {
 				if v == "default" {
 					v = ""
 				}
@@ -228,11 +308,27 @@ func (p *Panel) descriptors() []descriptor {
 	return ds
 }
 
+// orDefault renders an unset string override as the "default" enum row.
+func orDefault(v string) string {
+	if v == "" {
+		return "default"
+	}
+	return v
+}
+
+// clearDefault maps the "default" enum row back to an unset override.
+func clearDefault(v string) string {
+	if v == "default" {
+		return ""
+	}
+	return v
+}
+
 // Config returns the panel's current working config copy.
 func (p *Panel) Config() config.Config { return cloneConfig(p.cfg) }
 
-// PresetName returns the edited preset name.
-func (p *Panel) PresetName() string { return p.presetName }
+// ModelKey returns the edited canonical "<provider>/<model>" key.
+func (p *Panel) ModelKey() string { return p.modelKey }
 
 // Update handles keypresses and forwards them to the field list.
 func (p *Panel) Update(msg tea.Msg) tea.Cmd {
@@ -248,7 +344,7 @@ func (p *Panel) Update(msg tea.Msg) tea.Cmd {
 
 	// Committed describes one Update call, not a transition between calls.
 	// Consecutive enum cycles and toggles must each emit their own save.
-	oldPreset := p.cfg.Models.Presets[p.presetName]
+	oldOverride := p.override()
 	cmd := p.fields.Update(msg)
 	defer func() {
 		if p.optionsRefreshPending && !p.fields.Editing() {
@@ -260,19 +356,19 @@ func (p *Panel) Update(msg tea.Msg) tea.Cmd {
 		p.changed = false
 		row := p.fields.CursorRow()
 		if row != nil {
-			newPreset := p.cfg.Models.Presets[p.presetName]
+			newOverride := p.override()
 			ds := p.descriptors()
 			for _, d := range ds {
 				if d.id == row.ID {
-					oldVal := d.valueString(oldPreset)
-					newVal := d.valueString(newPreset)
+					oldVal := d.valueString(oldOverride)
+					newVal := d.valueString(newOverride)
 					return tea.Batch(cmd, func() tea.Msg {
 						return ChangedMsg{
-							Config:     cloneConfig(p.cfg),
-							PresetName: p.presetName,
-							FieldID:    d.id,
-							OldValue:   oldVal,
-							NewValue:   newVal,
+							Config:   cloneConfig(p.cfg),
+							ModelKey: p.modelKey,
+							FieldID:  d.id,
+							OldValue: oldVal,
+							NewValue: newVal,
 						}
 					})
 				}
@@ -284,21 +380,22 @@ func (p *Panel) Update(msg tea.Msg) tea.Cmd {
 
 // valueString renders a descriptor's current value as a display string for
 // the ChangedMsg receipt.
-func (d descriptor) valueString(preset routing.ModelPreset) string {
+func (d descriptor) valueString(ov routing.ModelOverride) string {
 	switch {
 	case d.setInt != nil:
-		v := d.getInt(preset)
+		v := d.getInt(ov)
 		if v == 0 {
 			return "automatic"
 		}
 		return strconv.Itoa(v)
-	case d.setStr != nil:
-		return d.getStr(preset)
-	case d.setBool != nil:
-		if d.getBool(preset) {
-			return "on"
+	case d.setScalar != nil:
+		v := d.getScalar(ov)
+		if v == "" {
+			return "automatic"
 		}
-		return "off"
+		return v
+	case d.setStr != nil:
+		return d.getStr(ov)
 	}
 	return ""
 }
@@ -308,7 +405,7 @@ func (p *Panel) View(width, maxHeight int) string {
 	pw := layout.PanelWidth(width)
 	p.fields.SetSize(pw-3, max(maxHeight-2, 1))
 	th := theme.Current()
-	title := fmt.Sprintf("Options: %s", p.presetName)
+	title := fmt.Sprintf("Options: %s", p.modelKey)
 	return chrome.PanelWithHints(title, "↵ edit · Esc close", p.fields.View(), pw, maxHeight, true, th)
 }
 
@@ -316,15 +413,15 @@ func (p *Panel) View(width, maxHeight int) string {
 func (p *Panel) Sizing() dock.Sizing { return dock.Docked }
 
 func cloneConfig(cfg config.Config) config.Config {
-	if cfg.Models.Presets == nil {
-		cfg.Models.Presets = map[string]routing.ModelPreset{}
+	if cfg.Models.Overrides == nil {
+		cfg.Models.Overrides = map[string]routing.ModelOverride{}
 		return cfg
 	}
-	presets := make(map[string]routing.ModelPreset, len(cfg.Models.Presets))
-	for k, v := range cfg.Models.Presets {
-		presets[k] = v
+	overrides := make(map[string]routing.ModelOverride, len(cfg.Models.Overrides))
+	for k, v := range cfg.Models.Overrides {
+		overrides[k] = v
 	}
-	cfg.Models.Presets = presets
+	cfg.Models.Overrides = overrides
 	return cfg
 }
 
@@ -339,7 +436,7 @@ func max(a, b int) int {
 // unsaved configuration or interrupting a field edit.
 func (p *Panel) SetThinkingOptions(options *schema.ThinkingOptions) {
 	p.thinkingOptions = options
-	p.reasoningSupported = options == nil || len(options.Levels) > 0 || p.cfg.Models.Presets[p.presetName].Thinking != ""
+	p.reasoningSupported = options == nil || len(options.Levels) > 0 || p.override().Thinking != ""
 	p.optionsRefreshPending = true
 	if !p.fields.Editing() {
 		p.rebuildFields()

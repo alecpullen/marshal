@@ -228,6 +228,15 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 			Source:   LayerProject.String(),
 		})
 	}
+	// 8c: [models] slots are user-global only, like [budgets].
+	if layers.ProjectModelsIgnored {
+		ds = append(ds, Diagnostic{
+			Severity: SeverityWarning,
+			Path:     "models",
+			Message:  "models.default/fast/reviewer are user-global only; the project config's slot values were ignored",
+			Source:   LayerProject.String(),
+		})
+	}
 	for _, path := range layers.BudgetFixes {
 		ds = append(ds, Diagnostic{
 			Severity: SeverityWarning,
@@ -435,6 +444,102 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 		}
 	}
 
+	// 17: direct model references ([models] slots, [indexing] embedding_model,
+	// custom agents' model, and every [models.overrides] key) must parse as
+	// canonical "<provider>/<model>" and name a configured provider. They need
+	// no preset, so a typo here would otherwise only surface at resolve time.
+	for _, ref := range []struct {
+		path  string
+		value string
+	}{
+		{"models.default", cfg.Models.Default},
+		{"models.fast", cfg.Models.Fast},
+		{"models.reviewer", cfg.Models.Reviewer},
+		{"indexing.embedding_model", cfg.Indexing.EmbeddingModel},
+	} {
+		ds = append(ds, directModelDiagnostic(ref.path, ref.value, cfg,
+			layers.ProvenanceOf(ref.path).SetBy.String())...)
+	}
+	agentNames := make([]string, 0, len(cfg.CustomAgents))
+	for name := range cfg.CustomAgents {
+		agentNames = append(agentNames, name)
+	}
+	sort.Strings(agentNames)
+	for _, name := range agentNames {
+		agent := cfg.CustomAgents[name]
+		path := "custom_agents." + name + ".model"
+		ds = append(ds, directModelDiagnostic(path, agent.Model, cfg,
+			layers.ProvenanceOf(path).SetBy.String())...)
+	}
+	overrideRefs := make([]string, 0, len(cfg.Models.Overrides))
+	for ref := range cfg.Models.Overrides {
+		overrideRefs = append(overrideRefs, ref)
+	}
+	sort.Strings(overrideRefs)
+	for _, ref := range overrideRefs {
+		// The dotted-path walk cannot express this entry: a model reference
+		// routinely contains dots ("deepseek-v4.1-flash"), which the path
+		// splitter would read as further map keys. Look the map entry up
+		// directly so the diagnostic names the layer that set it.
+		ds = append(ds, directModelDiagnostic("models.overrides."+ref, ref, cfg,
+			layers.ProvenanceOfModelOverride(ref).SetBy.String())...)
+	}
+
+	// 18: the flat slots bypass the profile chain, so a role the default
+	// profile bound to a custom agent stops using that agent once
+	// models.default/fast/reviewer are set — and load-time migration sets
+	// models.default for essentially every legacy config. The binding is not
+	// wrong, it is simply no longer consulted, so report it instead of
+	// letting the agent quietly fall out of use.
+	if cfg.Models.Default != "" || cfg.Models.Fast != "" || cfg.Models.Reviewer != "" {
+		if profile, ok := cfg.AgentProfiles[cfg.Profile.Default]; ok {
+			var roles []string
+			for role, binding := range profile.Roles {
+				if binding.CustomAgent != "" {
+					roles = append(roles, string(role))
+				}
+			}
+			if len(roles) > 0 {
+				sort.Strings(roles)
+				path := "agent_profiles." + cfg.Profile.Default
+				ds = append(ds, Diagnostic{
+					Severity: SeverityWarning,
+					Path:     path,
+					Message: "profile " + cfg.Profile.Default + " binds " + strings.Join(roles, ", ") +
+						" to a custom_agent, but models.default/fast/reviewer select the model directly, so the binding is not used; set the agent's model on the slot, or run the agent by name",
+					Source: layers.ProvenanceOf(path).SetBy.String(),
+				})
+			}
+		}
+	}
+
+	// 19: a legacy [models.presets] entry and a [models.overrides] entry for
+	// the same model. The override is authoritative (buildModelPreset), so
+	// tuning the preset sets and the override leaves automatic is not used —
+	// it is the price of "unset in the override means automatic", which is
+	// what makes a reset in the override editor take effect. Migration derives
+	// each override from its preset, so a migrated config never trips this; it
+	// fires for a hand-written pair, and again when a field is reset in the
+	// override while the preset still carries it.
+	for _, ref := range overrideRefs {
+		preset, ok := cfg.Models.Presets[ref]
+		if !ok {
+			continue
+		}
+		shadowed := shadowedPresetFields(&cfg, ref, preset, cfg.Models.Overrides[ref])
+		if len(shadowed) == 0 {
+			continue
+		}
+		ds = append(ds, Diagnostic{
+			Severity: SeverityWarning,
+			Path:     "models.presets." + ref,
+			Message: "models.overrides." + ref + " is authoritative, so the preset's " +
+				strings.Join(shadowed, ", ") +
+				" is not used; set the value on the override entry or delete the override",
+			Source: layers.ProvenanceOfModelOverride(ref).SetBy.String(),
+		})
+	}
+
 	// Sort: errors before warnings, then by Path within each group.
 	sort.SliceStable(ds, func(i, j int) bool {
 		if ds[i].Severity != ds[j].Severity {
@@ -444,4 +549,69 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 	})
 
 	return ds
+}
+
+// directModelDiagnostic validates one canonical "<provider>/<model>"
+// reference from the flat model schema. An empty reference is fine (the slot
+// is simply unset); a malformed one or an unconfigured provider is an error,
+// because neither can ever resolve.
+//
+// source is the layer attribution, passed in rather than derived from path so
+// callers whose path is not a walkable dotted path — [models.overrides] keys
+// are model references and routinely contain dots — can supply the layer they
+// looked up themselves.
+func directModelDiagnostic(path, ref string, cfg Config, source string) []Diagnostic {
+	if ref == "" {
+		return nil
+	}
+	provider, _, ok := routing.ParseModelRef(ref)
+	if !ok {
+		return []Diagnostic{{
+			Severity: SeverityError,
+			Path:     path,
+			Message:  ref + " is not a canonical <provider>/<model> reference",
+			Source:   source,
+		}}
+	}
+	if _, known := cfg.Providers[provider]; !known {
+		return []Diagnostic{{
+			Severity: SeverityError,
+			Path:     path,
+			Message:  ref + " names provider " + provider + " which is not configured",
+			Source:   source,
+		}}
+	}
+	return nil
+}
+
+// shadowedPresetFields names the tuning a legacy [models.presets] entry sets
+// that the model's (authoritative) [models.overrides] entry leaves automatic,
+// and which resolution therefore ignores.
+//
+// It compares against presetOverride, the same projection the load-time
+// migration writes into [models.overrides], so a config migration produced
+// reports nothing: every field the preset really differs by is already on the
+// override.
+func shadowedPresetFields(cfg *Config, ref string, preset routing.ModelPreset, override routing.ModelOverride) []string {
+	fromPreset, differs := presetOverride(cfg, ref, preset)
+	if !differs {
+		return nil
+	}
+	var out []string
+	add := func(name string, presetSets, overrideSets bool) {
+		if presetSets && !overrideSets {
+			out = append(out, name)
+		}
+	}
+	add("context_window", fromPreset.ContextWindow > 0, override.ContextWindow > 0)
+	add("max_output_tokens", fromPreset.MaxOutputTokens > 0, override.MaxOutputTokens > 0)
+	add("tool_calling", fromPreset.ToolCalling != "", override.ToolCalling != "")
+	add("vision", fromPreset.Vision != "", override.Vision != "")
+	add("thinking", fromPreset.Thinking != "", override.Thinking != "")
+	add("thinking_options", fromPreset.ThinkingOptions != nil, override.ThinkingOptions != nil)
+	add("reasoning_history", fromPreset.ReasoningHistory != "", override.ReasoningHistory != "")
+	add("temperature", fromPreset.Temperature != nil, override.Temperature != nil)
+	add("verification_gate", fromPreset.VerificationGate != nil, override.VerificationGate != nil)
+	add("pricing", fromPreset.Pricing != nil, override.Pricing != nil)
+	return out
 }

@@ -42,7 +42,35 @@
   "Binding": {
     "preset": "local/qwen"
   },
+  "ModelOverride": {
+    "contextWindow": 65536,
+    "maxOutputTokens": 4096,
+    "thinking": "high",
+    "temperature": 0.3
+  },
+  "ModelOverridesUpdate": {
+    "overrides": {
+      "local/qwen3-coder": {
+        "contextWindow": 65536,
+        "thinking": "high"
+      }
+    }
+  },
+  "ModelSlots": {
+    "default": "local/qwen3-coder",
+    "fast": "local/qwen3-small",
+    "reviewer": "local/qwen3-coder",
+    "embedding": "local/nomic-embed"
+  },
+  "DiscoveredModel": {
+    "id": "qwen3-coder",
+    "contextWindow": 131072,
+    "maxOutputTokens": 8192,
+    "thinkingLevels": ["low", "high"]
+  },
   "RoutingUpdate": {
+    "default": "local/qwen3-coder",
+    "fast": "local/qwen3-small",
     "profiles": {
       "default": {
         "implementer": {
@@ -80,6 +108,27 @@
         "hasKey": false,
         "keySource": "none"
       }
+    },
+    "models": {
+      "default": "local/qwen3-coder",
+      "fast": "local/qwen3-small",
+      "embedding": "local/nomic-embed"
+    },
+    "overrides": {
+      "local/qwen3-coder": {
+        "contextWindow": 65536,
+        "thinking": "high"
+      }
+    },
+    "discovered": {
+      "local": [
+        {
+          "id": "qwen3-coder",
+          "contextWindow": 131072,
+          "maxOutputTokens": 8192,
+          "thinkingLevels": ["low", "high"]
+        }
+      ]
     },
     "presets": {
       "local/qwen": {

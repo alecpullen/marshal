@@ -1438,14 +1438,44 @@ func TestDrainVerifiesTheStagedPair(t *testing.T) {
 		}
 	})
 
-	t.Run("a vanished build directory is a changed target", func(t *testing.T) {
+	t.Run("a vanished build directory is not a changed target", func(t *testing.T) {
+		stateDir := t.TempDir()
+		target, build := stageTestPair(t, stateDir, "one")
+		// A deploy helper builds into a scratch directory and removes it when it
+		// exits, which is before an accepted drain may activate. The private
+		// copies are what launches and they are verified by digest, so a source
+		// that is simply gone is not a different build appearing.
+		if err := os.RemoveAll(build); err != nil {
+			t.Fatalf("remove the build directory: %v", err)
+		}
+		if err := verifyStagedTarget(stateDir, target.Pair); err != nil {
+			t.Fatalf("the pair whose scratch build directory was removed does not verify: %v", err)
+		}
+	})
+
+	t.Run("a build directory that lost an artifact is not a changed target", func(t *testing.T) {
+		stateDir := t.TempDir()
+		target, build := stageTestPair(t, stateDir, "one")
+		if err := os.Remove(filepath.Join(build, drainstate.ArtifactWebbridge)); err != nil {
+			t.Fatalf("remove the build's webbridge: %v", err)
+		}
+		if err := verifyStagedTarget(stateDir, target.Pair); err != nil {
+			t.Fatalf("a source missing an artifact is not another build, and does not verify: %v", err)
+		}
+	})
+
+	t.Run("a vanished build directory does not hide a rewritten private copy", func(t *testing.T) {
 		stateDir := t.TempDir()
 		target, build := stageTestPair(t, stateDir, "one")
 		if err := os.RemoveAll(build); err != nil {
 			t.Fatalf("remove the build directory: %v", err)
 		}
+		path := filepath.Join(target.Dir, drainstate.ArtifactWebbridge)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\necho \"webbridge 9.9.9\"\n"), 0o755); err != nil {
+			t.Fatalf("replace the staged copy: %v", err)
+		}
 		if err := verifyStagedTarget(stateDir, target.Pair); !errors.Is(err, drainstate.ErrTargetChanged) {
-			t.Fatalf("verifying a gone build directory = %v, want drainstate.ErrTargetChanged", err)
+			t.Fatalf("verifying a rewritten private copy under a vanished source = %v, want drainstate.ErrTargetChanged", err)
 		}
 	})
 

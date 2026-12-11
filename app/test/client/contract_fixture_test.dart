@@ -54,6 +54,7 @@ final _codecs = <String, _Codec>{
   'AgentState': (json) => AgentState.fromWire(json! as String).wire,
   'AgentStatus': (json) => AgentStatus.fromJson(_object(json)).toJson(),
   'AgentWorkspace': (json) => AgentWorkspace.fromJson(_object(json)).toJson(),
+  'WorkerSubagent': (json) => WorkerSubagent.fromJson(_object(json)).toJson(),
   'GateOverride': (json) => GateOverride.fromJson(_object(json)).toJson(),
   'PendingKind': (json) => PendingKind.fromWire(json! as String).wire,
   'PendingRequest': (json) => PendingRequest.fromJson(_object(json)).toJson(),
@@ -337,7 +338,12 @@ final _codecs = <String, _Codec>{
   // models.json
   'Binding': (json) => Binding.fromJson(_object(json)).toJson(),
   'BudgetsUpdate': (json) => BudgetsUpdate.fromJson(_object(json)).toJson(),
+  'DiscoveredModel': (json) => DiscoveredModel.fromJson(_object(json)).toJson(),
   'ModelsConfig': (json) => ModelsConfig.fromJson(_object(json)).toJson(),
+  'ModelOverride': (json) => ModelOverride.fromJson(_object(json)).toJson(),
+  'ModelOverridesUpdate': (json) =>
+      ModelOverridesUpdate.fromJson(_object(json)).toJson(),
+  'ModelSlots': (json) => ModelSlots.fromJson(_object(json)).toJson(),
   'Preset': (json) => Preset.fromJson(_object(json)).toJson(),
   'PresetsUpdate': (json) => PresetsUpdate.fromJson(_object(json)).toJson(),
   'ProbeModel': (json) => ProbeModel.fromJson(_object(json)).toJson(),

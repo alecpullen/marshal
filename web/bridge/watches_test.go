@@ -179,20 +179,23 @@ type routingHarness struct {
 	s   *Server
 	ctl *fakeAgent
 	mu  sync.Mutex
-	// profiles is the stored routing, role -> binding JSON by profile.
-	profiles map[string]map[string]json.RawMessage
+	// models is the stored routing, slot -> "<provider>/<model>".
+	models map[string]string
+	// providers is the configured provider set config/get reports.
+	providers map[string]any
 }
 
 func newRoutingHarness(t *testing.T) *routingHarness {
 	t.Helper()
 	ctl := newFakeAgent()
 	f := ctlFleet(t, ctl)
-	h := &routingHarness{t: t, f: f, ctl: ctl, s: NewServer(f), profiles: map[string]map[string]json.RawMessage{
-		"main": {
-			"implementer": json.RawMessage(`{"preset":"slow"}`),
-			"reviewer":    json.RawMessage(`{"preset":"slow"}`),
+	h := &routingHarness{
+		t: t, f: f, ctl: ctl, s: NewServer(f),
+		models: map[string]string{"default": "test/slow", "fast": "test/slow", "reviewer": "test/slow"},
+		providers: map[string]any{
+			"test": map[string]any{"type": "openai_compatible", "hasKey": true},
 		},
-	}}
+	}
 	ctl.results["session/watch_start"] = map[string]any{"id": "w1", "name": "disk"}
 	ctl.handler = func(method string, params json.RawMessage) (any, *rpcError, bool) {
 		h.mu.Lock()
@@ -200,18 +203,22 @@ func newRoutingHarness(t *testing.T) *routingHarness {
 		switch method {
 		case "config/get":
 			return map[string]any{
-				"profiles":       h.profiles,
-				"defaultProfile": "main",
-				"presets":        map[string]any{"slow": map[string]any{}, "fast": map[string]any{}},
-				"roles":          []string{"implementer", "reviewer"},
-				"budgets":        Budgets{},
+				"providers": h.providers,
+				"models":    h.models,
+				"budgets":   Budgets{},
 			}, nil, true
 		case "config/set_routing":
 			var p struct {
-				Profiles map[string]map[string]json.RawMessage `json:"profiles"`
+				Default  *string `json:"default"`
+				Fast     *string `json:"fast"`
+				Reviewer *string `json:"reviewer"`
 			}
 			_ = json.Unmarshal(params, &p)
-			h.profiles = p.Profiles
+			for slot, v := range map[string]*string{"default": p.Default, "fast": p.Fast, "reviewer": p.Reviewer} {
+				if v != nil {
+					h.models[slot] = *v
+				}
+			}
 			return map[string]any{}, nil, true
 		}
 		return nil, nil, false
@@ -219,17 +226,17 @@ func newRoutingHarness(t *testing.T) *routingHarness {
 	return h
 }
 
-func (h *routingHarness) binding(role string) string {
+func (h *routingHarness) slot(name string) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return string(h.profiles["main"][role])
+	return h.models[name]
 }
 
 func (h *routingHarness) startRerouteWatch() {
 	h.t.Helper()
 	rec := doReq(h.t, h.s, http.MethodPost, "/api/watches", map[string]any{
 		"spec":   map[string]any{"name": "disk"},
-		"onTrip": map[string]any{"reroute": map[string]any{"role": "implementer", "preset": "fast"}},
+		"onTrip": map[string]any{"reroute": map[string]any{"slot": "fast", "model": "test/fast"}},
 	}, nil)
 	if rec.Code != http.StatusOK {
 		h.t.Fatalf("start = %d %s", rec.Code, rec.Body.String())
@@ -262,14 +269,14 @@ func TestRerouteAppliesOnFireAndUndoRestores(t *testing.T) {
 
 	h.fire("watching")
 	time.Sleep(50 * time.Millisecond)
-	if h.binding("implementer") != `{"preset":"slow"}` {
+	if h.slot("fast") != "test/slow" {
 		t.Fatal("a watch that has not fired rerouted anyway")
 	}
 
 	h.fire("fired")
-	waitFor(t, 5*time.Second, "reroute applied", func() bool { return h.binding("implementer") == `{"preset":"fast"}` })
-	if h.binding("reviewer") != `{"preset":"slow"}` {
-		t.Fatal("a reroute disturbed another role's binding")
+	waitFor(t, 5*time.Second, "reroute applied", func() bool { return h.slot("fast") == "test/fast" })
+	if h.slot("reviewer") != "test/slow" {
+		t.Fatal("a reroute disturbed another slot")
 	}
 	var deltas []rerouteDelta
 	waitFor(t, 5*time.Second, "reroute delta", func() bool {
@@ -277,7 +284,7 @@ func TestRerouteAppliesOnFireAndUndoRestores(t *testing.T) {
 		return len(deltas) == 1
 	})
 	d := deltas[0]
-	if d.Role != "implementer" || d.Watch != "disk" || d.From != "slow" || d.To != "fast" || d.ID == "" || d.At == 0 {
+	if d.Slot != "fast" || d.Watch != "disk" || d.From != "test/slow" || d.To != "test/fast" || d.ID == "" || d.At == 0 {
 		t.Fatalf("delta = %+v", d)
 	}
 	e := findEvent(auditTail(t, h.f), AuditModelsChanged)
@@ -310,8 +317,8 @@ func TestRerouteAppliesOnFireAndUndoRestores(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("undo = %d %s", rec.Code, rec.Body.String())
 	}
-	if h.binding("implementer") != `{"preset":"slow"}` {
-		t.Fatalf("undo left %s", h.binding("implementer"))
+	if h.slot("fast") != "test/slow" {
+		t.Fatalf("undo left %s", h.slot("fast"))
 	}
 	if rec := doReq(t, h.s, http.MethodPost, "/api/reroutes/"+d.ID+"/undo", nil, nil); rec.Code != http.StatusConflict {
 		t.Fatalf("second undo = %d, want 409", rec.Code)
@@ -365,14 +372,14 @@ func TestRerouteUndoRefusesToOverwriteALaterEdit(t *testing.T) {
 	id := rerouteDeltas(h.f)[0].ID
 
 	h.mu.Lock()
-	h.profiles["main"]["implementer"] = json.RawMessage(`{"preset":"someone-elses-choice"}`)
+	h.models["fast"] = "test/someone-elses-choice"
 	h.mu.Unlock()
 
 	rec := doReq(t, h.s, http.MethodPost, "/api/reroutes/"+id+"/undo", nil, nil)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("undo = %d %s, want 409", rec.Code, rec.Body.String())
 	}
-	if h.binding("implementer") != `{"preset":"someone-elses-choice"}` {
+	if h.slot("fast") != "test/someone-elses-choice" {
 		t.Fatal("undo overwrote a later edit")
 	}
 }
@@ -380,9 +387,11 @@ func TestRerouteUndoRefusesToOverwriteALaterEdit(t *testing.T) {
 func TestRerouteRuleIsValidatedAtCreation(t *testing.T) {
 	h := newRoutingHarness(t)
 	for name, rule := range map[string]map[string]any{
-		"unknown preset": {"role": "implementer", "preset": "nope"},
-		"unknown role":   {"role": "wizard", "preset": "fast"},
-		"missing role":   {"preset": "fast"},
+		"unknown provider": {"slot": "fast", "model": "ghost/model"},
+		"unknown slot":     {"slot": "wizard", "model": "test/fast"},
+		"missing slot":     {"model": "test/fast"},
+		"missing model":    {"slot": "fast"},
+		"uncanonical":      {"slot": "fast", "model": "noslash"},
 	} {
 		rec := doReq(t, h.s, http.MethodPost, "/api/watches", map[string]any{
 			"spec": map[string]any{"name": "x"}, "onTrip": map[string]any{"reroute": rule},
@@ -420,7 +429,7 @@ func TestWorkspaceV7MigratesAndKeepsWatchRules(t *testing.T) {
 	if _, ok := ws.Agent("a1"); !ok {
 		t.Fatal("v7 agent lost in migration")
 	}
-	rule := WatchRule{Reroute: &RerouteRule{Role: "implementer", Preset: "fast"}}
+	rule := WatchRule{Reroute: &RerouteRule{Slot: "fast", Model: "test/fast"}}
 	if err := ws.PutWatchRule("w1", rule); err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +446,7 @@ func TestWorkspaceV7MigratesAndKeepsWatchRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, ok := reloaded.WatchRule("w1")
-	if !ok || got.Reroute == nil || got.Reroute.Preset != "fast" {
+	if !ok || got.Reroute == nil || got.Reroute.Model != "test/fast" || got.Reroute.Slot != "fast" {
 		t.Fatalf("rule after reload = %+v ok=%v", got, ok)
 	}
 	if err := reloaded.DeleteWatchRule("w1"); err != nil {
@@ -473,7 +482,7 @@ func TestWatchesListMergesTheStoredTripActions(t *testing.T) {
 	}}
 	rec := doReq(t, h.s, http.MethodPost, "/api/watches", map[string]any{
 		"spec":   map[string]any{"name": "disk", "notify": false, "resume": true},
-		"onTrip": map[string]any{"reroute": map[string]any{"role": "implementer", "preset": "fast"}},
+		"onTrip": map[string]any{"reroute": map[string]any{"slot": "fast", "model": "test/fast"}},
 	}, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("start = %d %s", rec.Code, rec.Body.String())
@@ -492,7 +501,7 @@ func TestWatchesListMergesTheStoredTripActions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if onTrip.Notify || !onTrip.Resume || onTrip.Reroute == nil ||
-		onTrip.Reroute.Role != "implementer" || onTrip.Reroute.Preset != "fast" {
+		onTrip.Reroute.Slot != "fast" || onTrip.Reroute.Model != "test/fast" {
 		t.Fatalf("onTrip = %s", row["onTrip"])
 	}
 	// A watch the bridge never stored a rule for is left as the engine sent it.
@@ -504,7 +513,7 @@ func TestWatchesListMergesTheStoredTripActions(t *testing.T) {
 	// Once the reroute has fired, notify and resume stay listed; the spent
 	// reroute does not.
 	h.fire("fired")
-	waitFor(t, 5*time.Second, "reroute applied", func() bool { return h.binding("implementer") == `{"preset":"fast"}` })
+	waitFor(t, 5*time.Second, "reroute applied", func() bool { return h.slot("fast") == "test/fast" })
 	row = listedWatch(t, h.s, "w1")
 	if string(row["resume"]) != "true" || strings.Contains(string(row["onTrip"]), "reroute") {
 		t.Fatalf("after firing: %v", row)

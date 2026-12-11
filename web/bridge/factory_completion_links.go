@@ -354,6 +354,11 @@ func factoryAssociateDelivery(i *FactoryItem, observed FactoryObservation, now t
 
 // factoryPRAgrees reports whether two observations of one pull request agree on
 // every field a link snapshots.
+//
+// Mergeable is one of them: the link is what the completion asks a person to
+// merge on, so a pull request that was clean when it was linked and conflicts
+// now must not keep saying clean. GitHub computes it lazily, so a read that says
+// "unknown" is recorded as unknown rather than kept as the last clean answer.
 func factoryPRAgrees(a, b FactoryPR) bool {
-	return a.Number == b.Number && a.URL == b.URL && a.NodeID == b.NodeID && a.HeadRef == b.HeadRef && a.BaseRef == b.BaseRef && a.HeadSHA == b.HeadSHA && a.BaseSHA == b.BaseSHA && a.State == b.State && a.Draft == b.Draft
+	return a.Mergeable == b.Mergeable && a.Number == b.Number && a.URL == b.URL && a.NodeID == b.NodeID && a.HeadRef == b.HeadRef && a.BaseRef == b.BaseRef && a.HeadSHA == b.HeadSHA && a.BaseSHA == b.BaseSHA && a.State == b.State && a.Draft == b.Draft
 }

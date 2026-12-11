@@ -2,12 +2,20 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
 	"marshal/web/bridge/contract"
 )
+
+// errFactoryNeedPending marks a plan that cannot name a base yet because one of
+// the item's needs has not reached ready. A dependent waits for such a need and
+// builds on it once it is ready; it is never the person's question, so a caller
+// that meets one derives a wait where it would otherwise raise a decision
+// (spec §4.1, §4.3).
+var errFactoryNeedPending = errors.New("bridge: a need is not ready yet")
 
 // FactoryStack and FactoryStackNeed are contract.FactoryStack and
 // contract.FactoryStackNeed: the base a stacked item starts on is a wire type,
@@ -125,7 +133,11 @@ func factoryStackPlan(view factoryItemView, i FactoryItem) (FactoryStack, []stri
 			return FactoryStack{}, nil, fmt.Errorf("%w: need %s is not in this factory", ErrFactoryConflict, id)
 		}
 		if factoryNeedStateOf(need, ok) != factoryNeedMet {
-			return FactoryStack{}, nil, fmt.Errorf("%w: need %s is not met", ErrFactoryConflict, id)
+			// A need that has not reached ready is a wait, not a conflict: the
+			// dependent builds on it once it is ready again (spec §4.3). The
+			// conflict stays in the chain, because a plan this build cannot
+			// make is still one every caller refuses.
+			return FactoryStack{}, nil, fmt.Errorf("%w: need %s is not met yet (%w)", ErrFactoryConflict, id, errFactoryNeedPending)
 		}
 		needs = append(needs, need)
 	}
@@ -229,12 +241,21 @@ func factoryRestackNeeded(view factoryItemView, i FactoryItem, observedBase stri
 		return false
 	}
 	for _, need := range i.Stack.Needs {
+		current, ok := factoryEdgeTarget(view, need.ItemID)
 		if need.Merged {
 			// A need that was already on the target branch when the base was
-			// made contributes nothing of its own; it cannot have moved.
+			// made contributes nothing of its own — unless it has left that
+			// merge since (spec §4.3). Its work is then not on the base the
+			// item stands on any more, and the dependent waits for it and
+			// rebuilds on it exactly as it does for a need that moved.
+			if !ok || view == nil {
+				continue
+			}
+			if factoryNeedStateOf(current, ok) != factoryNeedMet {
+				return true
+			}
 			continue
 		}
-		current, ok := factoryEdgeTarget(view, need.ItemID)
 		if !ok {
 			// A deleted need is the needs gate's question, never a restack.
 			continue
@@ -274,6 +295,23 @@ func factoryRestackDue(view factoryItemView, i FactoryItem, o FactoryObservation
 		return false
 	}
 	if o.PR.Mergeable == "conflicting" {
+		// A rebase git could not apply is answered by the implementer's turn,
+		// not by the same rebase again: the forge goes on saying the pull
+		// request conflicts until that turn publishes, so the word alone would
+		// restack the same conflict on every tick. The conflict is attempted
+		// again only once the branch or the base has changed, which is a head
+		// the repair published (the effect that follows the restack is no longer
+		// the restack) or a need that moved (the journal check below).
+		if factoryRestackRepair(factoryLastEffect(i)) {
+			return factoryRestackNeeded(view, i, o.PR.BaseSHA, nil)
+		}
+		// A stack onto the target branch stands on that branch's head. The
+		// forge's word is news about the base only while the base is not the
+		// one the item already stands on: rebasing onto the head it is on
+		// would repeat itself and change nothing.
+		if i.Stack.Kind == factoryStackTarget && o.TargetHead != "" && o.TargetHead == i.BaseSHA {
+			return factoryRestackNeeded(view, i, o.PR.BaseSHA, nil)
+		}
 		return true
 	}
 	// The journal is the evidence, not the forge. A forge reports a pull
@@ -290,6 +328,23 @@ func factoryRestackDue(view factoryItemView, i FactoryItem, o FactoryObservation
 // conflicted. The full base is named because the turn rebases onto it.
 func factoryRestackConflictReason(base string, paths []string) string {
 	return fmt.Sprintf("rebasing onto %s conflicts in %s", base, strings.Join(paths, ", "))
+}
+
+// factoryRestackRepairStandsOnBase reports whether the item's newest restack is
+// one whose rebase git could not apply and the item still stands on the base that
+// restack moved it to. The restack is the factory's own act: the journal moved
+// the item (and its pull request's recorded base) onto that base, so the forge
+// reporting some other base is the forge catching up, not a change made outside
+// the factory's ownership.
+func factoryRestackRepairStandsOnBase(i FactoryItem) bool {
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		e := i.Effects[n]
+		if e.Kind != "restack" {
+			continue
+		}
+		return e.Status == "completed" && factoryRestackRepair(&e) && e.Outcome.BaseSHA == i.BaseSHA
+	}
+	return false
 }
 
 // factoryStackExplainsBase reports whether a base a forge reports for a stacked
@@ -368,4 +423,32 @@ func (c *FactoryController) stackQueued(ctx context.Context, i FactoryItem, view
 		return err
 	}
 	return c.dispatchIfLaneFree(ctx, saved, *e)
+}
+
+// factoryStackedConflictPersists reports whether a stacked item's delivery
+// pull request still conflicts after the factory did what it can do about it: a
+// restack that git could not apply was answered by an implementer's turn, and
+// the forge still says the pull request conflicts with a base the item already
+// stands on. Nothing in the factory's rules rebases or merges again, so the
+// conflict is the person's to resolve, and the item says so rather than waiting
+// for checks the forge will not run on a conflicting pull request.
+func factoryStackedConflictPersists(i FactoryItem, o FactoryObservation) bool {
+	if i.Stack == nil || o.Error != "" || o.PR == nil || o.PR.State != "open" || o.PR.Mergeable != "conflicting" {
+		return false
+	}
+	if factoryRestackRepair(factoryLastEffect(i)) {
+		return false
+	}
+	for _, e := range i.Effects {
+		if factoryRestackRepair(&e) {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryStackedConflictReason is the sentence a persistent conflict is raised
+// with.
+func factoryStackedConflictReason(i FactoryItem, o FactoryObservation) string {
+	return fmt.Sprintf("pull request #%d still conflicts with %s after the implementer resolved the conflict of its restack, and the item already stands on the target's head, so nothing more is rebased or merged for it; resolve the conflict by hand, retry, or stop this item", o.PR.Number, factoryTargetBranch(i))
 }

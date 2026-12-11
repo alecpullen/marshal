@@ -41,6 +41,27 @@ type FactoryItemStatus struct {
 	// read's time and not the item's last attempt, so a failed read during an
 	// outage does not make stale evidence look freshly confirmed.
 	ObservedAt time.Time `json:"observedAt"`
+	// Held is set while the daemon's restart drain is closed to new work and the
+	// item's next step is journalled but not started. The item is waiting for
+	// the daemon update, not running: the step is dispatched by the new daemon.
+	// It is nil when nothing holds the item, which is every item on a daemon
+	// with no drain in flight.
+	Held *FactoryHold `json:"held,omitempty"`
+}
+
+// FactoryHoldDaemonUpdate is the hold a deploy puts on an item: the daemon is
+// draining toward a staged build and admits no new step until it restarts.
+const FactoryHoldDaemonUpdate = "daemon_update"
+
+// FactoryHold says why a factory item's next step has not started.
+type FactoryHold struct {
+	// Reason is a closed vocabulary; today only FactoryHoldDaemonUpdate.
+	Reason string `json:"reason"`
+	// Step is the kind of the journalled effect that waits (publish, implement,
+	// review, spawn, ...), or "continuation" for a delegated turn's next prompt.
+	Step string `json:"step"`
+	// DrainID names the drain that holds admission, empty when it is not known.
+	DrainID string `json:"drainId,omitempty"`
 }
 
 // FactoryWorkerStatus is the newest worker of an item as the fleet holds it.

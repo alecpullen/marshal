@@ -12,7 +12,8 @@ import (
 // route's model, in the order the provider offers them. Nil when the route
 // has no effort control.
 func (m *Model) effortLevels() []string {
-	opts := m.modelThinkingOptions(m.sess.Status().ActiveRoute.Preset)
+	route := m.sess.Status().ActiveRoute
+	opts := m.modelThinkingOptions(route.Provider + "/" + route.Model)
 	if opts == nil {
 		return nil
 	}

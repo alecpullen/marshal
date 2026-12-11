@@ -19,24 +19,29 @@ import "time"
 
 // WorkingDraftContent is one draft's editor state.
 type WorkingDraftContent struct {
-	Title                    string `json:"title"`
-	Plan                     string `json:"plan"`
-	Spec                     string `json:"spec"`
-	RepoID                   string `json:"repoId"`
-	TargetBranchOverride     string `json:"targetBranchOverride"`
-	WorkspaceOverride        string `json:"workspaceOverride"`
-	ImplementerOverride      string `json:"implementerOverride"`
-	ReviewerOverride         string `json:"reviewerOverride"`
-	ReviewerInstructions     string `json:"reviewerInstructions"`
-	MaxRoundsOverride        string `json:"maxRoundsOverride"`
-	CIPollOverride           string `json:"ciPollOverride"`
-	CIWaitOverride           string `json:"ciWaitOverride"`
-	ChecksMode               string `json:"checksMode"`
-	ExpectedChecksText       string `json:"expectedChecksText"`
-	Native                   bool   `json:"native"`
-	NativeChosen             bool   `json:"nativeChosen"`
-	ImplementerAuto          bool   `json:"implementerAuto"`
-	NoRequiredCIAcknowledged bool   `json:"noRequiredCiAcknowledged"`
+	Title                string `json:"title"`
+	Plan                 string `json:"plan"`
+	Spec                 string `json:"spec"`
+	RepoID               string `json:"repoId"`
+	TargetBranchOverride string `json:"targetBranchOverride"`
+	WorkspaceOverride    string `json:"workspaceOverride"`
+	ImplementerOverride  string `json:"implementerOverride"`
+	ReviewerOverride     string `json:"reviewerOverride"`
+	// ImplementerThinkingOverride and ReviewerThinkingOverride name the
+	// effort each pipeline role starts a turn at. Empty means "the model's
+	// own default"; neither needs a preset or an override entry to exist.
+	ImplementerThinkingOverride string `json:"implementerThinkingOverride,omitempty"`
+	ReviewerThinkingOverride    string `json:"reviewerThinkingOverride,omitempty"`
+	ReviewerInstructions        string `json:"reviewerInstructions"`
+	MaxRoundsOverride           string `json:"maxRoundsOverride"`
+	CIPollOverride              string `json:"ciPollOverride"`
+	CIWaitOverride              string `json:"ciWaitOverride"`
+	ChecksMode                  string `json:"checksMode"`
+	ExpectedChecksText          string `json:"expectedChecksText"`
+	Native                      bool   `json:"native"`
+	NativeChosen                bool   `json:"nativeChosen"`
+	ImplementerAuto             bool   `json:"implementerAuto"`
+	NoRequiredCIAcknowledged    bool   `json:"noRequiredCiAcknowledged"`
 	// BacklogEntryID names the backlog entry this draft was started from, so
 	// the conversion can put the entry's id on the item it creates and the
 	// entry can follow its work (backlog_reconcile.go). A draft saved by a

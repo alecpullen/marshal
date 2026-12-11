@@ -232,7 +232,10 @@ class HostsModel extends SectionModel<HostView> {
     this.drainClient,
     this.drainRefreshEvery = const Duration(seconds: 5),
     this.drainTimer,
-  });
+    Listenable? fleet,
+  }) {
+    _fleet = fleet?..addListener(_fleetChanged);
+  }
 
   /// A model already holding [rows], for a test or the gallery, with the
   /// daemon's answer about them already read when [document] is given.
@@ -251,6 +254,11 @@ class HostsModel extends SectionModel<HostView> {
     replaceItems(rows);
     if (document != null) _applyHosts(document);
   }
+
+  /// What tells this model its rows changed: the fleet store, which moves a
+  /// host's reach and last contact as the host answers or stops. Null leaves
+  /// the rows as the last read made them.
+  Listenable? _fleet;
 
   /// The fleet store's rows, so a host that stops answering keeps its place
   /// and is marked with its last contact rather than dropped (F2 decision 8).
@@ -407,6 +415,10 @@ class HostsModel extends SectionModel<HostView> {
     }
     await rediscover?.call();
     await _readHosts();
+    // The host just added is a row of the list now, with the tunnel the daemon
+    // keeps for it, not on the next time someone opens the app.
+    _rereadRows();
+    await load();
     _notify();
   }
 
@@ -422,6 +434,15 @@ class HostsModel extends SectionModel<HostView> {
     // makes any read still in flight land on nobody (see [_DrainState]).
     _drains.forget(host);
     await _readHosts();
+    // The row and the detail that was open on it go with the host, whether or
+    // not the fleet has dropped it yet.
+    _rereadRows();
+    for (final row in [
+      for (final held in items)
+        if (held.name == host) held,
+    ]) {
+      removed(row);
+    }
     _notify();
   }
 
@@ -703,6 +724,7 @@ class HostsModel extends SectionModel<HostView> {
     // Marked first: releasing each host runs a read's completion later on the
     // event queue, not inline, but anything already queued checks this too.
     _disposed = true;
+    _fleet?.removeListener(_fleetChanged);
     _drains.dispose();
     super.dispose();
   }
@@ -722,7 +744,36 @@ class HostsModel extends SectionModel<HostView> {
     } catch (_) {
       return rows;
     }
+    _tunnels = kept;
     return [for (final row in rows) row.withTunnel(kept[row.name])];
+  }
+
+  /// The tunnels the daemon last reported, kept for the rows the fleet store
+  /// moves between two reads of the daemon.
+  Map<String, HostTunnel> _tunnels = const {};
+
+  @override
+  @protected
+  bool get followsRows => true;
+
+  /// The fleet store moved a host: its reach, its last contact, or whether it
+  /// is listed at all.
+  void _fleetChanged() {
+    if (_disposed) return;
+    _rereadRows();
+  }
+
+  /// The rows as the fleet holds them now, each with the tunnel last read.
+  /// A detail open on a host follows its row (see [followsRows]).
+  void _rereadRows() {
+    if (_disposed) return;
+    final rows = _read();
+    replaceItems([
+      for (final row in rows)
+        _tunnels.containsKey(row.name)
+            ? row.withTunnel(_tunnels[row.name])
+            : row,
+    ]);
   }
 
   /// Reads the daemon's hosts document into the facts a row shows beside its

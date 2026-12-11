@@ -1907,8 +1907,8 @@ func routeRetryItem() FactoryItem {
 	i := loopItem()
 	i.State = "needs_input"
 	i.Decision = &FactoryDecision{ID: "block", Kind: "conflict"}
-	i.Approvals[0].Config.ImplementerRouting = json.RawMessage(`{"profile":"frontier"}`)
-	i.Approvals[0].Config.ReviewerRouting = json.RawMessage(`{"profile":"frontier"}`)
+	i.Approvals[0].Config.ImplementerRouting = json.RawMessage(`{"model":"test/frontier"}`)
+	i.Approvals[0].Config.ReviewerRouting = json.RawMessage(`{"model":"test/frontier"}`)
 	return i
 }
 
@@ -1917,7 +1917,7 @@ func TestFactoryRouteOnlyRetryAppendsOneApprovalWithTheSamePlan(t *testing.T) {
 	i := routeRetryItem()
 	previous := factoryCopy(i.Approvals[0])
 	approvedAt := i.ApprovedAt
-	route := json.RawMessage(`{"profile":"cheap-implementer"}`)
+	route := json.RawMessage(`{"model":"test/cheap-implementer"}`)
 	if err := factoryApplyCommand(&i, FactoryCommand{Kind: "retry", DecisionID: "block", RequestID: "retry-1", Reason: "the implementer model stalls", AdditionalRounds: 2, ImplementerRouting: route}, now); err != nil {
 		t.Fatal(err)
 	}
@@ -1948,11 +1948,58 @@ func TestFactoryRouteOnlyRetryAppendsOneApprovalWithTheSamePlan(t *testing.T) {
 	}
 }
 
+// TestFactoryRouteOnlyRetryChangesThinkingOnly pins that a retry which keeps the
+// model and raises the effort is a route change like any other: it appends an
+// approval revision, journals what moved, and makes the next implementer start
+// on the new level instead of continuing the interrupted worker.
+func TestFactoryRouteOnlyRetryChangesThinkingOnly(t *testing.T) {
+	now := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
+	i := routeRetryItem()
+	previous := factoryCopy(i.Approvals[0])
+	route := json.RawMessage(`{"model":"test/frontier","thinking":"high"}`)
+	if err := factoryApplyCommand(&i, FactoryCommand{Kind: "retry", DecisionID: "block", RequestID: "retry-1", Reason: "the implementer needs more effort", AdditionalRounds: 1, ImplementerRouting: route}, now); err != nil {
+		t.Fatal(err)
+	}
+	if len(i.Approvals) != 2 || i.Approvals[1].Revision != 2 {
+		t.Fatalf("approvals = %+v, want a second revision", i.Approvals)
+	}
+	a := i.Approvals[1]
+	if !bytes.Equal(a.Config.ImplementerRouting, route) {
+		t.Fatalf("implementer routing = %s, want %s", a.Config.ImplementerRouting, route)
+	}
+	// The model did not move, so the reviewer's route is carried untouched and
+	// the plan is the same approved work.
+	if !bytes.Equal(a.Config.ReviewerRouting, previous.Config.ReviewerRouting) {
+		t.Fatalf("reviewer routing = %s, want the previous approval's %s", a.Config.ReviewerRouting, previous.Config.ReviewerRouting)
+	}
+	if a.Plan != previous.Plan || a.Spec != previous.Spec || a.PlanHash != previous.PlanHash {
+		t.Fatalf("approval did not carry the plan and specification over: %+v", a)
+	}
+	// The journal names the effort, so a reader can tell a level change from a
+	// model change.
+	last := i.History[len(i.History)-1]
+	if want := "implementer route test/frontier -> test/frontier (thinking: high)"; last.Kind != "route_changed" || last.Message != want {
+		t.Fatalf("journal event = %+v, want %q", last, want)
+	}
+
+	// The interrupted worker is not continued: a completed resume from the old
+	// revision makes the next implementer a fresh spawn on the new route.
+	i.State = "repairing"
+	i.Effects = []FactoryEffect{{ID: "resume", Kind: "resume", Status: "completed", ApprovalRevision: 1}}
+	_, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "spawn" || e.WorkerRole != "implementer" || e.ApprovalRevision != 2 {
+		t.Fatalf("effect = %+v, want a fresh implementer spawn on revision 2", e)
+	}
+}
+
 func TestFactoryRouteOnlyRetryChangesTheReviewerRouteOnly(t *testing.T) {
 	now := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
 	i := routeRetryItem()
 	previous := factoryCopy(i.Approvals[0])
-	route := json.RawMessage(`{"profile":"cheap-review"}`)
+	route := json.RawMessage(`{"model":"test/cheap-review"}`)
 	if err := factoryApplyCommand(&i, FactoryCommand{Kind: "retry", DecisionID: "block", RequestID: "retry-1", Reason: "the reviewer model stalls", AdditionalRounds: 1, ReviewerRouting: route}, now); err != nil {
 		t.Fatal(err)
 	}
@@ -1975,8 +2022,8 @@ func TestFactoryRouteOnlyRetryChangesBothRoutesAndNothingElse(t *testing.T) {
 	now := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
 	i := routeRetryItem()
 	previous := factoryCopy(i.Approvals[0])
-	implementer := json.RawMessage(`{"profile":"cheap-implementer"}`)
-	reviewer := json.RawMessage(`{"profile":"cheap-review"}`)
+	implementer := json.RawMessage(`{"model":"test/cheap-implementer"}`)
+	reviewer := json.RawMessage(`{"model":"test/cheap-review"}`)
 	if err := factoryApplyCommand(&i, FactoryCommand{Kind: "retry", DecisionID: "block", RequestID: "retry-1", Reason: "both models stall", AdditionalRounds: 1, ImplementerRouting: implementer, ReviewerRouting: reviewer}, now); err != nil {
 		t.Fatal(err)
 	}
@@ -2000,7 +2047,7 @@ func TestFactoryRouteOnlyRetryWithAnUnchangedRouteAppendsNoApproval(t *testing.T
 		t.Fatal(err)
 	}
 	restated := factoryCopy(i)
-	if err := factoryApplyCommand(&restated, FactoryCommand{Kind: "retry", DecisionID: "block", RequestID: "retry-1", Reason: "continue", AdditionalRounds: 2, ImplementerRouting: json.RawMessage(`{"profile":"frontier"}`), ReviewerRouting: json.RawMessage(`{"profile":"frontier"}`)}, now); err != nil {
+	if err := factoryApplyCommand(&restated, FactoryCommand{Kind: "retry", DecisionID: "block", RequestID: "retry-1", Reason: "continue", AdditionalRounds: 2, ImplementerRouting: json.RawMessage(`{"model":"test/frontier"}`), ReviewerRouting: json.RawMessage(`{"model":"test/frontier"}`)}, now); err != nil {
 		t.Fatal(err)
 	}
 	for name, got := range map[string]FactoryItem{"no routing": plain, "routes restated": restated} {
@@ -2032,7 +2079,7 @@ func TestFactoryRouteOnlyRetryAppendsTheGrantAndJournalsTheRouteChange(t *testin
 	i := routeRetryItem()
 	allowance := factoryAllowance(i)
 	earlier := factoryCopy(i.Grants)
-	if err := factoryApplyCommand(&i, FactoryCommand{Kind: "retry", DecisionID: "block", RequestID: "retry-1", Reason: "the reviewer model stalls", AdditionalRounds: 3, ReviewerRouting: json.RawMessage(`{"profile":"cheap-review"}`)}, now); err != nil {
+	if err := factoryApplyCommand(&i, FactoryCommand{Kind: "retry", DecisionID: "block", RequestID: "retry-1", Reason: "the reviewer model stalls", AdditionalRounds: 3, ReviewerRouting: json.RawMessage(`{"model":"test/cheap-review"}`)}, now); err != nil {
 		t.Fatal(err)
 	}
 	if len(i.Grants) != len(earlier)+1 {
@@ -2057,17 +2104,17 @@ func TestFactoryRouteOnlyRetryAppendsTheGrantAndJournalsTheRouteChange(t *testin
 		t.Fatalf("earlier grants changed: %s, want %s", after, before)
 	}
 	last := i.History[len(i.History)-1]
-	if last.Kind != "route_changed" || last.Message != "reviewer route frontier -> cheap-review" {
+	if last.Kind != "route_changed" || last.Message != "reviewer route test/frontier -> test/cheap-review" {
 		t.Fatalf("journal event = %+v, want the route change", last)
 	}
 	// Both routes: one event naming both clauses, and a route that names no
-	// profile reads as "-".
+	// model reads as "-".
 	both := routeRetryItem()
-	if err := factoryApplyCommand(&both, FactoryCommand{Kind: "retry", DecisionID: "block", RequestID: "retry-2", Reason: "both models stall", AdditionalRounds: 1, ImplementerRouting: json.RawMessage(`{"profile":"cheap-implementer"}`), ReviewerRouting: json.RawMessage(`{}`)}, now); err != nil {
+	if err := factoryApplyCommand(&both, FactoryCommand{Kind: "retry", DecisionID: "block", RequestID: "retry-2", Reason: "both models stall", AdditionalRounds: 1, ImplementerRouting: json.RawMessage(`{"model":"test/cheap-implementer"}`), ReviewerRouting: json.RawMessage(`{}`)}, now); err != nil {
 		t.Fatal(err)
 	}
 	last = both.History[len(both.History)-1]
-	if want := "implementer route frontier -> cheap-implementer; reviewer route frontier -> -"; last.Kind != "route_changed" || last.Message != want {
+	if want := "implementer route test/frontier -> test/cheap-implementer; reviewer route test/frontier -> -"; last.Kind != "route_changed" || last.Message != want {
 		t.Fatalf("journal event = %+v, want %q", last, want)
 	}
 }
@@ -2088,7 +2135,7 @@ func TestFactoryRouteOnlyRetryRevokesTheInterruptedRoundsReadiness(t *testing.T)
 		t.Fatalf("position was not otherwise ready: %+v %v", e, err)
 	}
 	i.Decision = &FactoryDecision{ID: "block", Kind: "conflict"}
-	if err := factoryApplyCommand(&i, FactoryCommand{Kind: "retry", DecisionID: "block", RequestID: "retry-1", Reason: "the reviewer model stalls", AdditionalRounds: 2, ReviewerRouting: json.RawMessage(`{"profile":"cheap-review"}`)}, now); err != nil {
+	if err := factoryApplyCommand(&i, FactoryCommand{Kind: "retry", DecisionID: "block", RequestID: "retry-1", Reason: "the reviewer model stalls", AdditionalRounds: 2, ReviewerRouting: json.RawMessage(`{"model":"test/cheap-review"}`)}, now); err != nil {
 		t.Fatal(err)
 	}
 	if len(i.Approvals) != 2 || i.Approvals[1].Revision != 2 {
@@ -2127,7 +2174,7 @@ func resumeAfterRouteChange(previousImplementer, latestImplementer string, resum
 }
 
 func TestFactoryRouteChangeSpawnsAFreshImplementerAfterAResume(t *testing.T) {
-	i := resumeAfterRouteChange(`{"profile":"frontier"}`, `{"profile":"cheap-implementer"}`, 1)
+	i := resumeAfterRouteChange(`{"model":"test/frontier"}`, `{"model":"test/cheap-implementer"}`, 1)
 	_, e, err := AdvanceFactory(i, FactoryObservation{}, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
@@ -2141,7 +2188,7 @@ func TestFactoryRouteChangeSpawnsAFreshImplementerAfterAResume(t *testing.T) {
 }
 
 func TestFactoryUnchangedRouteResumesTheImplementer(t *testing.T) {
-	i := resumeAfterRouteChange(`{"profile":"frontier"}`, `{"profile":"frontier"}`, 1)
+	i := resumeAfterRouteChange(`{"model":"test/frontier"}`, `{"model":"test/frontier"}`, 1)
 	_, e, err := AdvanceFactory(i, FactoryObservation{}, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
@@ -2154,7 +2201,7 @@ func TestFactoryUnchangedRouteResumesTheImplementer(t *testing.T) {
 func TestFactoryFreshResumeContinuesUnderTheCurrentApproval(t *testing.T) {
 	// The operator-attested fresh resume already opened a session on the
 	// latest approval's routing, so it continues rather than spawning again.
-	i := resumeAfterRouteChange(`{"profile":"frontier"}`, `{"profile":"cheap-implementer"}`, 2)
+	i := resumeAfterRouteChange(`{"model":"test/frontier"}`, `{"model":"test/cheap-implementer"}`, 2)
 	_, e, err := AdvanceFactory(i, FactoryObservation{}, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
@@ -2169,7 +2216,7 @@ func TestFactoryRouteOnlyRetryGivesTheNextReviewerTheNewRouting(t *testing.T) {
 	i := routeRetryItem()
 	i.Effects = []FactoryEffect{{ID: "park", Kind: "park", WorkerRole: "implementer", Status: "completed"}}
 	i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head", CI: &FactoryCI{HeadSHA: "head", Complete: true}}}
-	route := json.RawMessage(`{"profile":"cheap-review"}`)
+	route := json.RawMessage(`{"model":"test/cheap-review"}`)
 	if err := factoryApplyCommand(&i, FactoryCommand{Kind: "retry", DecisionID: "block", RequestID: "retry-1", Reason: "the reviewer model stalls", AdditionalRounds: 2, ReviewerRouting: route}, now); err != nil {
 		t.Fatal(err)
 	}

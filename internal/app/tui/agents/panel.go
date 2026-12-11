@@ -120,78 +120,24 @@ func (p *Panel) pushFrame(f *settings.Frame) {
 func (p *Panel) matchedFields() []*settings.Field {
 	query := strings.TrimSpace(p.filter.Value())
 	cfg := settings.StateCfg(p.state)
-	router := routing.NewStaticRouter(cfg.RoutingConfig())
-	cast := router.Cast(routing.AllRoles)
-
-	// Build a lookup of resolved routes by role.
-	routeByRole := make(map[routing.AgentRole]routing.CastEntry, len(cast))
-	for _, ce := range cast {
-		routeByRole[ce.Role] = ce
-	}
 
 	var fields []*settings.Field
 
-	// Profile header row.
-	profileField := settings.NewField("roster.profile", "Profile", settings.KindPicker)
-	settings.SetFieldDesc(profileField, "active agent profile that sets model routing roles")
-	settings.SetFieldGetStr(profileField, func() string {
-		return cfg.Profile.Default
-	})
-	settings.SetFieldPickOptions(profileField, func() []picker.Item {
-		names := sortedKeys(cfg.AgentProfiles)
-		items := make([]picker.Item, 0, len(names))
-		current := cfg.Profile.Default
-		for _, n := range names {
-			badge := ""
-			if n == current {
-				badge = "● now"
-			}
-			items = append(items, picker.Item{Label: n, Value: n, Badge: badge})
-		}
-		return items
-	})
-	settings.SetFieldPickOnPick(profileField, func(v string) error {
-		if _, ok := cfg.AgentProfiles[v]; ok {
-			settings.SetStateProfileDefault(p.state, v)
-		}
-		return nil
-	})
-	fields = append(fields, profileField)
-
-	// Swarm roles section header.
-	swarmHeader := settings.NewField("header.swarm_roles", "Swarm Roles", settings.KindHeader)
-	fields = append(fields, swarmHeader)
-
-	swarmRoles := []routing.AgentRole{
-		routing.RolePlanner, routing.RoleRepoScout, routing.RoleImplementer,
-		routing.RoleTester, routing.RoleReviewer,
-	}
-	for _, role := range swarmRoles {
-		fields = append(fields, p.roleField(cfg, role, routeByRole[role]))
-	}
-
-	// SDD roles section header.
-	sddHeader := settings.NewField("header.sdd_roles", "SDD Roles", settings.KindHeader)
-	fields = append(fields, sddHeader)
-
-	sddRoles := []routing.AgentRole{
-		routing.RoleSDDImplementer, routing.RoleSDDReviewer, routing.RoleSDDBranchReviewer,
-	}
-	for _, role := range sddRoles {
-		fields = append(fields, p.roleField(cfg, role, routeByRole[role]))
-	}
-
-	// Housekeeping roles section header.
-	hkHeader := settings.NewField("header.housekeeping_roles", "Housekeeping Roles", settings.KindHeader)
-	fields = append(fields, hkHeader)
-
-	housekeepingRoles := []routing.AgentRole{
-		routing.RoleRouter, routing.RoleKnowledge, routing.RoleSummarizer,
-		routing.RoleSecurityReviewer, routing.RoleSubtask, routing.RoleTitle,
-	}
-	for _, role := range housekeepingRoles {
-		fields = append(fields, p.roleField(cfg, role, routeByRole[role]))
-	}
+	// Model slots section: the flat chat slots every role falls back through.
+	slotHeader := settings.NewField("header.model_slots", "Model Slots", settings.KindHeader)
+	fields = append(fields, slotHeader)
+	fields = append(fields, p.modelSlotField("roster.models.default", "Default model",
+		"every role falls back to this model · <provider>/<model>",
+		func() string { return cfg.Models.Default },
+		func(v string) { settings.UpdateStateCfg(p.state, func(c *config.Config) { c.Models.Default = v }) }))
+	fields = append(fields, p.modelSlotField("roster.models.fast", "Fast model",
+		"optional · router, title, summarizer and repo scout fall back here, then to default",
+		func() string { return cfg.Models.Fast },
+		func(v string) { settings.UpdateStateCfg(p.state, func(c *config.Config) { c.Models.Fast = v }) }))
+	fields = append(fields, p.modelSlotField("roster.models.reviewer", "Reviewer model",
+		"optional · review and audit roles fall back here, then to default",
+		func() string { return cfg.Models.Reviewer },
+		func(v string) { settings.UpdateStateCfg(p.state, func(c *config.Config) { c.Models.Reviewer = v }) }))
 
 	// Custom Agents section header.
 	caHeader := settings.NewField("header.custom_agents", "Custom Agents", settings.KindHeader)
@@ -201,12 +147,16 @@ func (p *Panel) matchedFields() []*settings.Field {
 	for _, name := range caNames {
 		ca := cfg.CustomAgents[name]
 		caField := settings.NewField("roster.custom_agent."+name, name, settings.KindDrill)
-		settings.SetFieldDesc(caField, "custom agent: "+ca.Preset)
+		model := ca.Model
+		if model == "" {
+			model = ca.Preset
+		}
+		settings.SetFieldDesc(caField, "custom agent: "+model+" · "+string(settings.FieldID(caField)))
 		settings.SetFieldSummary(caField, func() string {
-			if ca.SystemPrompt != "" {
-				return "custom"
+			if model == "" {
+				return "custom agent"
 			}
-			return "preset"
+			return model
 		})
 		settings.SetFieldBuild(caField, func() *settings.Frame {
 			return p.customAgentFrame(name)
@@ -216,7 +166,7 @@ func (p *Panel) matchedFields() []*settings.Field {
 
 	// "＋ New custom agent" action row.
 	newField := settings.NewField("roster.custom_agents.new", "＋ New custom agent", settings.KindAction)
-	settings.SetFieldDesc(newField, "create a custom agent: name it, then pick the preset it layers on")
+	settings.SetFieldDesc(newField, "create a custom agent: name it, then pick the model it layers on")
 	settings.SetFieldActLabel(newField, func() string { return "↵ create" })
 	settings.SetFieldAct(newField, func() tea.Cmd {
 		return func() tea.Msg { return createAgentPromptMsg{} }
@@ -258,54 +208,27 @@ func (p *Panel) matchedFields() []*settings.Field {
 	return fields
 }
 
-// roleField builds a picker field for a single role row.
-func (p *Panel) roleField(cfg config.Config, role routing.AgentRole, ce routing.CastEntry) *settings.Field {
-	rt := roleTitle(role)
-	glyph, source := resolveGlyph(ce)
-
-	desc := fmt.Sprintf("%s · %s %s", rt, glyph, source)
-	if ce.Err == nil {
-		desc = fmt.Sprintf("→ %s/%s · %s %s", ce.Route.Preset.Provider, ce.Route.Preset.Model, glyph, source)
-	}
-
-	f := settings.NewField("roster.role."+string(role), rt, settings.KindPicker)
+// modelSlotField builds one flat-slot picker row. The value written is a
+// canonical "<provider>/<model>" reference, validated against the configured
+// providers by the shared settings helper.
+func (p *Panel) modelSlotField(id, title, desc string, get func() string, set func(string)) *settings.Field {
+	f := settings.NewField(id, title, settings.KindPicker)
 	settings.SetFieldDesc(f, desc)
-	settings.SetFieldGetStr(f, func() string { return glyph })
+	settings.SetFieldGetStr(f, get)
+	settings.SetFieldDel(f, func() { set("") })
 	settings.SetFieldPickOptions(f, func() []picker.Item {
-		names := sortedKeys(cfg.Models.Presets)
-		items := make([]picker.Item, 0, len(names)+1)
-		for _, n := range names {
-			p := cfg.Models.Presets[n]
-			items = append(items, picker.Item{Label: n, Detail: p.Provider + "/" + p.Model, Value: n})
+		items := settings.ModelPickerItems(p.state, true)
+		current := get()
+		for i := range items {
+			if items[i].Value == current {
+				items[i].Badge = "● now"
+			}
 		}
-		// Add custom agents as pickable items.
-		for _, caName := range sortedKeys(cfg.CustomAgents) {
-			items = append(items, picker.Item{Label: "◆ " + caName, Detail: "custom agent", Value: "__ca:" + caName})
-		}
-		items = append(items, picker.Item{Label: "(unset — fallback)", Value: "__unset__", Badge: "clear"})
 		return items
 	})
+	settings.SetFieldPickAllowCustom(f, true)
 	settings.SetFieldPickOnPick(f, func(v string) error {
-		// Mutate the working config (p.state.cfg) so persistNow captures the change.
-		stateCfg := settings.StateCfg(p.state)
-		profile, ok := stateCfg.AgentProfiles[stateCfg.Profile.Default]
-		if !ok {
-			return fmt.Errorf("no active profile")
-		}
-		if profile.Roles == nil {
-			profile.Roles = map[routing.AgentRole]routing.RoleBinding{}
-		}
-		switch {
-		case v == "__unset__":
-			delete(profile.Roles, role)
-		case strings.HasPrefix(v, "__ca:"):
-			caName := strings.TrimPrefix(v, "__ca:")
-			profile.Roles[role] = routing.RoleBinding{CustomAgent: caName}
-		default:
-			profile.Roles[role] = routing.RoleBinding{Preset: v}
-		}
-		stateCfg.AgentProfiles[stateCfg.Profile.Default] = profile
-		return nil
+		return settings.ApplyModelPick(p.state, set, v)
 	})
 	return f
 }
@@ -339,23 +262,29 @@ func (p *Panel) customAgentFrame(name string) *settings.Frame {
 		cfg := settings.StateCfg(p.state)
 		ca := cfg.CustomAgents[name]
 
-		presetField := settings.NewField("roster.ca."+name+".preset", "Preset", settings.KindPicker)
-		settings.SetFieldDesc(presetField, "model preset for this custom agent")
-		settings.SetFieldGetStr(presetField, func() string { return ca.Preset })
-		settings.SetFieldPickOptions(presetField, func() []picker.Item {
-			names := sortedKeys(cfg.Models.Presets)
-			items := make([]picker.Item, 0, len(names))
-			for _, n := range names {
-				pr := cfg.Models.Presets[n]
-				items = append(items, picker.Item{Label: n, Detail: pr.Provider + "/" + pr.Model, Value: n})
+		modelField := settings.NewField("roster.ca."+name+".model", "Model", settings.KindPicker)
+		settings.SetFieldDesc(modelField, "model for this custom agent · <provider>/<model>")
+		settings.SetFieldGetStr(modelField, func() string {
+			cur := cfg.CustomAgents[name]
+			if cur.Model != "" {
+				return cur.Model
 			}
-			return items
+			return cur.Preset
 		})
-		settings.SetFieldPickOnPick(presetField, func(v string) error {
-			ca2 := cfg.CustomAgents[name]
-			ca2.Preset = v
-			cfg.CustomAgents[name] = ca2
-			return nil
+		settings.SetFieldPickOptions(modelField, func() []picker.Item {
+			return settings.ModelPickerItems(p.state, true)
+		})
+		settings.SetFieldPickAllowCustom(modelField, true)
+		settings.SetFieldPickOnPick(modelField, func(v string) error {
+			return settings.ApplyModelPick(p.state, func(ref string) {
+				settings.UpdateStateCfg(p.state, func(c *config.Config) {
+					ca2 := c.CustomAgents[name]
+					ca2.Model = ref
+					// A legacy preset reference would fight the new model.
+					ca2.Preset = ""
+					c.CustomAgents[name] = ca2
+				})
+			}, v)
 		})
 
 		promptField := settings.NewField("roster.ca."+name+".system_prompt", "System prompt", settings.KindScalar)
@@ -512,7 +441,7 @@ func (p *Panel) customAgentFrame(name string) *settings.Frame {
 		})
 
 		fields := []*settings.Field{
-			presetField,
+			modelField,
 			promptField,
 			denylistField,
 			modeField,
@@ -761,7 +690,7 @@ func (p *Panel) View(width, maxHeight int) string {
 	if len(p.stack) == 0 {
 		body = "/ " + p.filter.View() + "\n"
 		if p.showLegend {
-			legend := glyph.Brand + " preset bound  " + glyph.CustomAgent + " custom agent bound  ↩ impl fallback  legacy  ⚠ unresolved  ←/→ drill"
+			legend := glyph.Brand + " model slot  " + glyph.CustomAgent + " custom agent  ↩ falls back  ⚠ unresolved  ←/→ drill"
 			body += lipgloss.NewStyle().Foreground(theme.Current().FGMuted).Render(legend) + "\n"
 		}
 	} else {
@@ -824,41 +753,6 @@ func quotaLine(q *acpwire.Quota) string {
 		line += " " + q.PlanType
 	}
 	return line
-}
-
-// resolveGlyph returns the glyph and source label for a cast entry.
-func resolveGlyph(ce routing.CastEntry) (mark, source string) {
-	if ce.Err != nil {
-		return glyph.Warning, "unresolved"
-	}
-	if ce.Route.CustomAgent != nil {
-		return glyph.CustomAgent, "custom agent"
-	}
-	return glyph.Brand, "preset"
-}
-
-// roleTitle returns a human-readable title for a role.
-func roleTitle(role routing.AgentRole) string {
-	titles := map[routing.AgentRole]string{
-		routing.RoleRouter:            "Router",
-		routing.RoleKnowledge:         "Knowledge",
-		routing.RoleSummarizer:        "Summarizer",
-		routing.RoleRepoScout:         "Repo scout",
-		routing.RoleTester:            "Tester",
-		routing.RolePlanner:           "Planner",
-		routing.RoleImplementer:       "Implementer",
-		routing.RoleReviewer:          "Reviewer",
-		routing.RoleSecurityReviewer:  "Security reviewer",
-		routing.RoleSubtask:           "Subtask",
-		routing.RoleTitle:             "Title generator",
-		routing.RoleSDDImplementer:    "SDD implementer",
-		routing.RoleSDDReviewer:       "SDD reviewer",
-		routing.RoleSDDBranchReviewer: "SDD branch reviewer",
-	}
-	if t, ok := titles[role]; ok {
-		return t
-	}
-	return string(role)
 }
 
 func sortedKeys[T any](m map[string]T) []string {

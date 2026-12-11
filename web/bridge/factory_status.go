@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // Why a factory item stopped, as the Studio words it (legibility spec D2).
@@ -265,6 +267,7 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 		}
 		if a.fleet != nil {
 			st.Worker, st.CheckoutHead, st.Unpushed, st.UnpushedKnown = a.fleet.factoryWorkerFacts(ctx, item)
+			st.Held = a.fleet.factoryHold(item)
 		}
 		if a.controller != nil {
 			if obs, at, ok := a.controller.LastObservation(item.ID); ok {
@@ -277,4 +280,43 @@ func (a *factoryAPI) Statuses(ctx context.Context) FactoryStatuses {
 		out.Statuses[item.ID] = st
 	}
 	return out
+}
+
+// factoryHold reports whether a drain is what keeps the item's next step from
+// starting.
+//
+// While a restart drain holds admission the controller leaves every effect it
+// would dispatch as the journal has it: prepared, not dispatched. The item's
+// state does not move, so a client that reads the state alone sees "implementing"
+// for an item that has nothing running. The hold is the fact that distinguishes
+// the two, and it is derived from what the gate and the journal say now rather
+// than stored: it ends the moment admission reopens, on this daemon or on the one
+// that replaces it.
+//
+// An item that waits for a person (a decision) is held by that, not by the
+// deploy, and an item that has ended has no next step.
+func (f *Fleet) factoryHold(item FactoryItem) *contract.FactoryHold {
+	d := f.drainOwners()
+	if d == nil || !d.busy() || !factoryOwnsState(item.State) || item.State == "stopping" || item.Decision != nil {
+		return nil
+	}
+	if len(item.Effects) == 0 {
+		return nil
+	}
+	last := item.Effects[len(item.Effects)-1]
+	step := ""
+	switch {
+	case last.Status == "prepared":
+		step = last.Kind
+	case last.Delegated != nil && last.Delegated.State == factoryDelegatedPrepared &&
+		(last.Status == "dispatched" || last.Status == "uncertain"):
+		step = "continuation"
+	default:
+		return nil
+	}
+	return &contract.FactoryHold{
+		Reason:  contract.FactoryHoldDaemonUpdate,
+		Step:    step,
+		DrainID: d.c.Status().OperationID,
+	}
 }

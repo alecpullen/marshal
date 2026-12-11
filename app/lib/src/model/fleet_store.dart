@@ -433,6 +433,17 @@ class FleetStore extends ChangeNotifier {
         final patch = _todoPatch(delta);
         if (patch.isEmpty) return;
         next = _patched(agent, patch);
+      case DeltaKind.deltaSubagents:
+        // The agent's children, whole. The delta always carries the whole
+        // list, and its kind is itself the news: a missing list on a
+        // "subagents" delta is the session reporting it has none, so the row
+        // drops the children it showed rather than keeping them.
+        next = _patched(agent, {
+          'subagents': [
+            for (final child in delta.subagents ?? const <WorkerSubagent>[])
+              child.toJson(),
+          ],
+        });
       case DeltaKind.deltaHold:
         next = _patched(agent, {'held': delta.held ?? false});
       case DeltaKind.deltaPending:
@@ -980,4 +991,68 @@ class HostView {
 
   @override
   String toString() => 'HostView($name, ${reach.name})';
+}
+
+/// How a session's children stand, counted by status.
+///
+/// It is the summary a worker's row shows beside the children it nests, so a
+/// count is always over the same list the row draws.
+class WorkerSubagentCounts {
+  const WorkerSubagentCounts({
+    this.running = 0,
+    this.done = 0,
+    this.failed = 0,
+    this.other = 0,
+  });
+
+  /// of counts one session's children. A status this build does not know is
+  /// counted as [other], never as [done]: a newer agent may report a state
+  /// this app has never seen, and counting that as done would hide work that
+  /// is still going.
+  factory WorkerSubagentCounts.of(List<WorkerSubagent>? list) {
+    var running = 0;
+    var done = 0;
+    var failed = 0;
+    var other = 0;
+    for (final child in list ?? const <WorkerSubagent>[]) {
+      switch (child.status) {
+        case 'running':
+          running++;
+        case 'done':
+          done++;
+        case 'failed':
+          failed++;
+        default:
+          other++;
+      }
+    }
+    return WorkerSubagentCounts(
+      running: running,
+      done: done,
+      failed: failed,
+      other: other,
+    );
+  }
+
+  final int running;
+  final int done;
+  final int failed;
+
+  /// other is every child whose status this build does not know.
+  final int other;
+
+  /// total is how many children the session reported.
+  int get total => running + done + failed + other;
+
+  /// busy is true while any child is still running.
+  bool get busy => running > 0;
+}
+
+/// An agent's children, summarised.
+extension WorkerSubagentsOf on AgentStatus {
+  /// subagentCounts counts this agent's children. A session that reported no
+  /// children, or has not reported any, counts zero of everything: the two
+  /// are the same to a count, and only a row that draws the children has to
+  /// tell them apart.
+  WorkerSubagentCounts get subagentCounts => WorkerSubagentCounts.of(subagents);
 }

@@ -6,12 +6,14 @@ import (
 	"fmt"
 )
 
-// SessionRouting is the routing a session was started with: the profile, the
-// per-role presets and the role its own turns run as. It is kept with the
-// session so that restoring the session — after a daemon or child restart, or
-// a park and resume — runs it on the route it began with, not on the host's
-// defaults.
+// SessionRouting is the routing a session was started with: the model and
+// thinking effort, the profile, the per-role presets and the role its own
+// turns run as. It is kept with the session so that restoring the session —
+// after a daemon or child restart, or a park and resume — runs it on the route
+// it began with, not on the host's defaults.
 type SessionRouting struct {
+	Model     string            `json:"model,omitempty"`
+	Thinking  string            `json:"thinking,omitempty"`
 	Profile   string            `json:"profile,omitempty"`
 	Overrides map[string]string `json:"overrides,omitempty"`
 	Role      string            `json:"role,omitempty"`

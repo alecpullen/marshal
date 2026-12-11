@@ -592,6 +592,95 @@ class AccessState {
   }
 }
 
+/// WorkerSubagent is one child of an agent's session, as the agent reports it.
+/// It is what an agent's row nests under it, so a worker's own children show
+/// where the work is.
+///
+/// The agent sends it on its status and on the "subagents" delta, both from the
+/// same projection, so the two cannot describe a child differently.
+class WorkerSubagent {
+  const WorkerSubagent({
+    required this.id,
+    this.label,
+    required this.status,
+    this.model,
+    this.provider,
+    this.headline,
+    this.drillable,
+    this.mode,
+    this.integration,
+  });
+
+  /// ID is the session's own child id: the id a client drills into for the
+  /// child's transcript, stable for the child's life.
+  final int id;
+  /// Label is what the session called the child (its agent name, or a short
+  /// description of the task).
+  final String? label;
+  /// Status is exactly what the agent reported — "running", "done" or
+  /// "failed". A client counts a status it does not know as neither done nor
+  /// failed: a newer agent may report one this client has never seen.
+  final String status;
+  /// Model and Provider are the route the child runs on, as the session
+  /// dispatched it. Empty is unknown, never a guess.
+  final String? model;
+  final String? provider;
+  /// Headline is the first sentence of the running child's latest narration.
+  /// Empty for a child that has not narrated, and for one no longer running.
+  final String? headline;
+  /// Drillable is true when the agent keeps the child's state, which is what
+  /// makes its transcript readable. False is a status-only card: a client then
+  /// offers no drill rather than a dead one.
+  final bool? drillable;
+  /// Mode and Integration are the child's owned-workspace evidence: how it
+  /// ran, and what became of its integration. Empty is unknown — a record
+  /// that predates the field, or has not settled — and is never success.
+  final String? mode;
+  final String? integration;
+
+  factory WorkerSubagent.fromJson(Map<String, dynamic> json) {
+    return WorkerSubagent(
+      id: (json['id'] as num).toInt(),
+      label: json['label'] as String?,
+      status: json['status'] as String,
+      model: json['model'] as String?,
+      provider: json['provider'] as String?,
+      headline: json['headline'] as String?,
+      drillable: json['drillable'] as bool?,
+      mode: json['mode'] as String?,
+      integration: json['integration'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    if (label != null) {
+      json['label'] = label;
+    }
+    json['status'] = status;
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (provider != null) {
+      json['provider'] = provider;
+    }
+    if (headline != null) {
+      json['headline'] = headline;
+    }
+    if (drillable != null) {
+      json['drillable'] = drillable;
+    }
+    if (mode != null) {
+      json['mode'] = mode;
+    }
+    if (integration != null) {
+      json['integration'] = integration;
+    }
+    return json;
+  }
+}
+
 /// AgentStatus is one agent as GET /api/agents reports it.
 class AgentStatus {
   const AgentStatus({
@@ -610,6 +699,7 @@ class AgentStatus {
     this.stepsDone,
     this.todosDone,
     this.todosTotal,
+    this.subagents,
     this.todoCurrent,
     this.model,
     this.provider,
@@ -667,6 +757,12 @@ class AgentStatus {
   /// shows a progress row only for a non-zero total, never "0 of 0".
   final int? todosDone;
   final int? todosTotal;
+  /// Subagents are the session's children, whole. Nil means the agent has not
+  /// reported children — an agent on an older marshal, or one that has never
+  /// dispatched a child — and an empty list means it reported none. A client
+  /// keeps the two apart, because only the second is evidence that a child it
+  /// was showing is gone.
+  final List<WorkerSubagent>? subagents;
   /// TodoCurrent is the content of the first todo in progress, in one line,
   /// or empty when none is.
   final String? todoCurrent;
@@ -753,6 +849,10 @@ class AgentStatus {
       stepsDone: (json['stepsDone'] as num?)?.toInt(),
       todosDone: (json['todosDone'] as num?)?.toInt(),
       todosTotal: (json['todosTotal'] as num?)?.toInt(),
+      subagents: _listOrNull(
+        json['subagents'],
+        (value) => _object(value, WorkerSubagent.fromJson),
+      ),
       todoCurrent: json['todoCurrent'] as String?,
       model: json['model'] as String?,
       provider: json['provider'] as String?,
@@ -830,6 +930,11 @@ class AgentStatus {
     }
     if (todosTotal != null) {
       json['todosTotal'] = todosTotal;
+    }
+    if (subagents != null) {
+      json['subagents'] = [
+        for (final value in subagents!) value.toJson(),
+      ];
     }
     if (todoCurrent != null) {
       json['todoCurrent'] = todoCurrent;
@@ -6331,6 +6436,8 @@ class WorkingDraftContent {
     required this.workspaceOverride,
     required this.implementerOverride,
     required this.reviewerOverride,
+    this.implementerThinkingOverride,
+    this.reviewerThinkingOverride,
     required this.reviewerInstructions,
     required this.maxRoundsOverride,
     required this.ciPollOverride,
@@ -6352,6 +6459,11 @@ class WorkingDraftContent {
   final String workspaceOverride;
   final String implementerOverride;
   final String reviewerOverride;
+  /// ImplementerThinkingOverride and ReviewerThinkingOverride name the
+  /// effort each pipeline role starts a turn at. Empty means "the model's
+  /// own default"; neither needs a preset or an override entry to exist.
+  final String? implementerThinkingOverride;
+  final String? reviewerThinkingOverride;
   final String reviewerInstructions;
   final String maxRoundsOverride;
   final String ciPollOverride;
@@ -6379,6 +6491,8 @@ class WorkingDraftContent {
       workspaceOverride: json['workspaceOverride'] as String,
       implementerOverride: json['implementerOverride'] as String,
       reviewerOverride: json['reviewerOverride'] as String,
+      implementerThinkingOverride: json['implementerThinkingOverride'] as String?,
+      reviewerThinkingOverride: json['reviewerThinkingOverride'] as String?,
       reviewerInstructions: json['reviewerInstructions'] as String,
       maxRoundsOverride: json['maxRoundsOverride'] as String,
       ciPollOverride: json['ciPollOverride'] as String,
@@ -6403,6 +6517,12 @@ class WorkingDraftContent {
     json['workspaceOverride'] = workspaceOverride;
     json['implementerOverride'] = implementerOverride;
     json['reviewerOverride'] = reviewerOverride;
+    if (implementerThinkingOverride != null) {
+      json['implementerThinkingOverride'] = implementerThinkingOverride;
+    }
+    if (reviewerThinkingOverride != null) {
+      json['reviewerThinkingOverride'] = reviewerThinkingOverride;
+    }
     json['reviewerInstructions'] = reviewerInstructions;
     json['maxRoundsOverride'] = maxRoundsOverride;
     json['ciPollOverride'] = ciPollOverride;
@@ -11226,6 +11346,7 @@ class FactoryItemStatus {
     required this.unpushedKnown,
     this.mergeable,
     required this.observedAt,
+    this.held,
   });
 
   /// ItemID is the item this status describes.
@@ -11259,6 +11380,12 @@ class FactoryItemStatus {
   /// read's time and not the item's last attempt, so a failed read during an
   /// outage does not make stale evidence look freshly confirmed.
   final String observedAt;
+  /// Held is set while the daemon's restart drain is closed to new work and the
+  /// item's next step is journalled but not started. The item is waiting for
+  /// the daemon update, not running: the step is dispatched by the new daemon.
+  /// It is nil when nothing holds the item, which is every item on a daemon
+  /// with no drain in flight.
+  final FactoryHold? held;
 
   factory FactoryItemStatus.fromJson(Map<String, dynamic> json) {
     return FactoryItemStatus(
@@ -11276,6 +11403,10 @@ class FactoryItemStatus {
       unpushedKnown: json['unpushedKnown'] as bool,
       mergeable: json['mergeable'] as String?,
       observedAt: json['observedAt'] as String,
+      held: _objectOrNull(
+        json['held'],
+        FactoryHold.fromJson,
+      ),
     );
   }
 
@@ -11304,6 +11435,44 @@ class FactoryItemStatus {
       json['mergeable'] = mergeable;
     }
     json['observedAt'] = observedAt;
+    if (held != null) {
+      json['held'] = held!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryHold says why a factory item's next step has not started.
+class FactoryHold {
+  const FactoryHold({
+    required this.reason,
+    required this.step,
+    this.drainID,
+  });
+
+  /// Reason is a closed vocabulary; today only FactoryHoldDaemonUpdate.
+  final String reason;
+  /// Step is the kind of the journalled effect that waits (publish, implement,
+  /// review, spawn, ...), or "continuation" for a delegated turn's next prompt.
+  final String step;
+  /// DrainID names the drain that holds admission, empty when it is not known.
+  final String? drainID;
+
+  factory FactoryHold.fromJson(Map<String, dynamic> json) {
+    return FactoryHold(
+      reason: json['reason'] as String,
+      step: json['step'] as String,
+      drainID: json['drainId'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['reason'] = reason;
+    json['step'] = step;
+    if (drainID != null) {
+      json['drainId'] = drainID;
+    }
     return json;
   }
 }
@@ -14622,21 +14791,216 @@ class Binding {
   }
 }
 
+/// ModelOverride is one sparse per-model tuning, keyed by the model's
+/// "&lt;provider&gt;/&lt;model&gt;" reference. Every field is optional: an absent one
+/// means "use the provider probe, the model catalogue or the locality
+/// default". A zero-value entry deletes the key.
+class ModelOverride {
+  const ModelOverride({
+    this.contextWindow,
+    this.maxOutputTokens,
+    this.toolCalling,
+    this.vision,
+    this.thinking,
+    this.reasoningHistory,
+    this.temperature,
+    this.verificationGate,
+  });
+
+  final int? contextWindow;
+  final int? maxOutputTokens;
+  final String? toolCalling;
+  final String? vision;
+  final String? thinking;
+  final String? reasoningHistory;
+  final double? temperature;
+  final bool? verificationGate;
+
+  factory ModelOverride.fromJson(Map<String, dynamic> json) {
+    return ModelOverride(
+      contextWindow: (json['contextWindow'] as num?)?.toInt(),
+      maxOutputTokens: (json['maxOutputTokens'] as num?)?.toInt(),
+      toolCalling: json['toolCalling'] as String?,
+      vision: json['vision'] as String?,
+      thinking: json['thinking'] as String?,
+      reasoningHistory: json['reasoningHistory'] as String?,
+      temperature: (json['temperature'] as num?)?.toDouble(),
+      verificationGate: json['verificationGate'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (contextWindow != null) {
+      json['contextWindow'] = contextWindow;
+    }
+    if (maxOutputTokens != null) {
+      json['maxOutputTokens'] = maxOutputTokens;
+    }
+    if (toolCalling != null) {
+      json['toolCalling'] = toolCalling;
+    }
+    if (vision != null) {
+      json['vision'] = vision;
+    }
+    if (thinking != null) {
+      json['thinking'] = thinking;
+    }
+    if (reasoningHistory != null) {
+      json['reasoningHistory'] = reasoningHistory;
+    }
+    if (temperature != null) {
+      json['temperature'] = temperature;
+    }
+    if (verificationGate != null) {
+      json['verificationGate'] = verificationGate;
+    }
+    return json;
+  }
+}
+
+/// ModelOverridesUpdate is PUT /api/models/overrides' body. A null or
+/// zero-value entry removes the override.
+class ModelOverridesUpdate {
+  const ModelOverridesUpdate({
+    required this.overrides,
+  });
+
+  final Map<String, ModelOverride?> overrides;
+
+  factory ModelOverridesUpdate.fromJson(Map<String, dynamic> json) {
+    return ModelOverridesUpdate(
+      overrides: _map(
+        json['overrides'],
+        (value) => _objectOrNull(value, ModelOverride.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['overrides'] = {for (final entry in overrides.entries) entry.key: entry.value?.toJson()};
+    return json;
+  }
+}
+
+/// ModelSlots is the flat slot view: what each slot runs, as a canonical
+/// "&lt;provider&gt;/&lt;model&gt;" reference or empty. Fast and Reviewer fall back to
+/// Default when empty.
+class ModelSlots {
+  const ModelSlots({
+    this.default_,
+    this.fast,
+    this.reviewer,
+    this.embedding,
+  });
+
+  final String? default_;
+  final String? fast;
+  final String? reviewer;
+  final String? embedding;
+
+  factory ModelSlots.fromJson(Map<String, dynamic> json) {
+    return ModelSlots(
+      default_: json['default'] as String?,
+      fast: json['fast'] as String?,
+      reviewer: json['reviewer'] as String?,
+      embedding: json['embedding'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (default_ != null) {
+      json['default'] = default_;
+    }
+    if (fast != null) {
+      json['fast'] = fast;
+    }
+    if (reviewer != null) {
+      json['reviewer'] = reviewer;
+    }
+    if (embedding != null) {
+      json['embedding'] = embedding;
+    }
+    return json;
+  }
+}
+
+/// DiscoveredModel is one model a provider reported, with the thinking levels
+/// Marshal would offer it. ThinkingLevels is absent when nothing is known about
+/// the model's controls.
+class DiscoveredModel {
+  const DiscoveredModel({
+    required this.id,
+    this.contextWindow,
+    this.maxOutputTokens,
+    this.thinkingLevels,
+  });
+
+  final String id;
+  final int? contextWindow;
+  final int? maxOutputTokens;
+  final List<String>? thinkingLevels;
+
+  factory DiscoveredModel.fromJson(Map<String, dynamic> json) {
+    return DiscoveredModel(
+      id: json['id'] as String,
+      contextWindow: (json['contextWindow'] as num?)?.toInt(),
+      maxOutputTokens: (json['maxOutputTokens'] as num?)?.toInt(),
+      thinkingLevels: _listOrNull(
+        json['thinkingLevels'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    if (contextWindow != null) {
+      json['contextWindow'] = contextWindow;
+    }
+    if (maxOutputTokens != null) {
+      json['maxOutputTokens'] = maxOutputTokens;
+    }
+    if (thinkingLevels != null) {
+      json['thinkingLevels'] = thinkingLevels!;
+    }
+    return json;
+  }
+}
+
 /// RoutingUpdate is PUT /api/models/routing' body: the parts of the routing
 /// document a client changes. An omitted part is left as it was.
 class RoutingUpdate {
   const RoutingUpdate({
+    this.default_,
+    this.fast,
+    this.reviewer,
+    this.embedding,
     this.profiles,
     this.defaultProfile,
     this.activePreset,
   });
 
+  /// The direct-model slots. A null leaves the slot as it was; an empty
+  /// string clears an optional one.
+  final String? default_;
+  final String? fast;
+  final String? reviewer;
+  final String? embedding;
+  /// Deprecated: the preset-era fields, accepted until M6.
   final Map<String, Map<String, Binding>>? profiles;
   final String? defaultProfile;
   final String? activePreset;
 
   factory RoutingUpdate.fromJson(Map<String, dynamic> json) {
     return RoutingUpdate(
+      default_: json['default'] as String?,
+      fast: json['fast'] as String?,
+      reviewer: json['reviewer'] as String?,
+      embedding: json['embedding'] as String?,
       profiles: _mapOrNull(
         json['profiles'],
         (value) => _map(value, (value) => _object(value, Binding.fromJson)),
@@ -14648,6 +15012,18 @@ class RoutingUpdate {
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
+    if (default_ != null) {
+      json['default'] = default_;
+    }
+    if (fast != null) {
+      json['fast'] = fast;
+    }
+    if (reviewer != null) {
+      json['reviewer'] = reviewer;
+    }
+    if (embedding != null) {
+      json['embedding'] = embedding;
+    }
     if (profiles != null) {
       json['profiles'] = {for (final entry in profiles!.entries) entry.key: {for (final entry in entry.value.entries) entry.key: entry.value.toJson()}};
     }
@@ -14765,10 +15141,13 @@ class ProbeResult {
 }
 
 /// ModelsConfig is GET /api/models' answer: the user-global config's providers,
-/// presets, roles and caps.
+/// models, roles and caps.
 class ModelsConfig {
   const ModelsConfig({
     required this.providers,
+    required this.models,
+    required this.overrides,
+    required this.discovered,
     required this.presets,
     required this.profiles,
     required this.customAgents,
@@ -14779,6 +15158,15 @@ class ModelsConfig {
   });
 
   final Map<String, ProviderView> providers;
+  /// Models is the flat slot view: default, fast, reviewer and embedding.
+  final ModelSlots models;
+  /// Overrides is the sparse per-model tuning, keyed by "&lt;provider&gt;/&lt;model&gt;".
+  final Map<String, ModelOverride> overrides;
+  /// Discovered is every configured provider's cached model list, keyed by
+  /// provider name. An entry outlives its discovery TTL: a picker shows a
+  /// stale list rather than none.
+  final Map<String, List<DiscoveredModel>> discovered;
+  /// Deprecated: the preset-era fields, served until M6.
   final Map<String, Preset> presets;
   /// Profiles maps a profile name to its roles, and a role to its binding.
   final Map<String, Map<String, Binding>> profiles;
@@ -14793,6 +15181,18 @@ class ModelsConfig {
       providers: _map(
         json['providers'],
         (value) => _object(value, ProviderView.fromJson),
+      ),
+      models: _object(
+        json['models'],
+        ModelSlots.fromJson,
+      ),
+      overrides: _map(
+        json['overrides'],
+        (value) => _object(value, ModelOverride.fromJson),
+      ),
+      discovered: _map(
+        json['discovered'],
+        (value) => _list(value, (value) => _object(value, DiscoveredModel.fromJson)),
       ),
       presets: _map(
         json['presets'],
@@ -14822,6 +15222,9 @@ class ModelsConfig {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['providers'] = {for (final entry in providers.entries) entry.key: entry.value.toJson()};
+    json['models'] = models.toJson();
+    json['overrides'] = {for (final entry in overrides.entries) entry.key: entry.value.toJson()};
+    json['discovered'] = {for (final entry in discovered.entries) entry.key: [for (final value in entry.value) value.toJson()]};
     json['presets'] = {for (final entry in presets.entries) entry.key: entry.value.toJson()};
     json['profiles'] = {for (final entry in profiles.entries) entry.key: {for (final entry in entry.value.entries) entry.key: entry.value.toJson()}};
     json['customAgents'] = customAgents;
@@ -21409,6 +21812,7 @@ enum DeltaKind {
   deltaTelemetry('telemetry'),
   deltaTodos('todos'),
   deltaRoute('route'),
+  deltaSubagents('subagents'),
   deltaWatch('watch'),
   deltaRun('run'),
   deltaPending('pending'),
@@ -21455,6 +21859,7 @@ class FleetDelta {
     this.model,
     this.provider,
     this.preset,
+    this.subagents,
     this.pendingKind,
     this.gate,
     this.agentID,
@@ -21486,6 +21891,11 @@ class FleetDelta {
   final String? model;
   final String? provider;
   final String? preset;
+  /// Subagents is the session's child list, whole. A delta that carries it
+  /// replaces the agent's list; a delta that does not says nothing about it.
+  /// An empty list is the agent's report that it has no children, which is
+  /// not the same as a nil (absent) list.
+  final List<WorkerSubagent>? subagents;
   final PendingKind? pendingKind;
   final GateRecord? gate;
   final String? agentID;
@@ -21530,6 +21940,10 @@ class FleetDelta {
       model: json['model'] as String?,
       provider: json['provider'] as String?,
       preset: json['preset'] as String?,
+      subagents: _listOrNull(
+        json['subagents'],
+        (value) => _object(value, WorkerSubagent.fromJson),
+      ),
       pendingKind: pendingKind,
       gate: _objectOrNull(
         json['gate'],
@@ -21583,6 +21997,11 @@ class FleetDelta {
     }
     if (preset != null) {
       json['preset'] = preset;
+    }
+    if (subagents != null) {
+      json['subagents'] = [
+        for (final value in subagents!) value.toJson(),
+      ];
     }
     if (pendingKind != null) {
       json['pendingKind'] = rawEnums['pendingKind'] ?? pendingKind!.wire;
@@ -22357,28 +22776,47 @@ class WatchSample {
   }
 }
 
-/// RerouteRule names the role a tripped watch rebinds and the preset it binds
-/// it to.
+/// RerouteRule names what a tripped watch rebinds and what it binds it to. The
+/// direct form names a slot and a canonical "&lt;provider&gt;/&lt;model&gt;"; the preset
+/// form, kept until M6, names a role and a preset.
 class RerouteRule {
   const RerouteRule({
-    required this.role,
-    required this.preset,
+    this.slot,
+    this.model,
+    this.role,
+    this.preset,
   });
 
-  final String role;
-  final String preset;
+  /// Slot is one of default, fast or reviewer; Model names what it runs.
+  final String? slot;
+  final String? model;
+  /// Deprecated: the preset-era fields, accepted until M6.
+  final String? role;
+  final String? preset;
 
   factory RerouteRule.fromJson(Map<String, dynamic> json) {
     return RerouteRule(
-      role: json['role'] as String,
-      preset: json['preset'] as String,
+      slot: json['slot'] as String?,
+      model: json['model'] as String?,
+      role: json['role'] as String?,
+      preset: json['preset'] as String?,
     );
   }
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
-    json['role'] = role;
-    json['preset'] = preset;
+    if (slot != null) {
+      json['slot'] = slot;
+    }
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (role != null) {
+      json['role'] = role;
+    }
+    if (preset != null) {
+      json['preset'] = preset;
+    }
     return json;
   }
 }

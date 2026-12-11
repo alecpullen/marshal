@@ -135,7 +135,14 @@ func factoryFailureOf(err error) factoryToolFailure {
 	case errors.Is(err, errFactoryToolAuthority):
 		return factoryToolFailure{Code: factoryCodeDenied, Message: "authority does not match the configured grant"}
 	case errors.Is(err, ErrFactoryConflict):
-		return factoryToolFailure{Code: factoryCodeConflict, Message: "conflict with the item's current state or version"}
+		// The reason is the refusal's own: composed by the journal from the
+		// item's state and the command's kind, never from the caller's text,
+		// so a client can say why it was refused (and an agent can act on it).
+		message := "conflict with the item's current state or version"
+		if reason := factoryConflictReason(err); reason != factoryConflictReasonFallback {
+			message += ": " + reason
+		}
+		return factoryToolFailure{Code: factoryCodeConflict, Message: message}
 	case errors.Is(err, ErrFactoryUnavailable), errors.Is(err, ErrFactoryLocked), errors.Is(err, ErrFactoryCorrupt):
 		return factoryToolFailure{Code: factoryCodeUnavailable, Message: "factory unavailable"}
 	case errors.Is(err, errFactoryConfig), errors.Is(err, ErrFactoryForgeUnsupported):
@@ -1690,6 +1697,9 @@ func (s *Server) factoryToolProjectItem(itemID, root string) error {
 // reason of its own, such as a stale version, keeps the answer every other tool
 // gives it.
 func factoryToolRuleFailure(err error) factoryToolFailure {
+	if stale := (*factoryStaleError)(nil); errors.As(err, &stale) {
+		return factoryFailureOf(err)
+	}
 	for _, stated := range []error{ErrFactoryConflict, errFactoryInput} {
 		if !errors.Is(err, stated) {
 			continue
@@ -2028,7 +2038,55 @@ type factoryToolDetail struct {
 	Decision     *factoryToolDecisionView `json:"decision,omitempty"`
 	Outcome      *factoryToolOutcomeView  `json:"outcome,omitempty"`
 	History      []FactoryEvent           `json:"history"`
-	Link         string                   `json:"link"`
+	// Completion is what the item's delivery pull request and its merge batch
+	// say, so a client sees a merge that failed and a pull request that
+	// conflicts without reading the journal. Conflict is present while the
+	// delivery pull request conflicts with its base and the factory has not
+	// finished answering it: "repairing" when the factory is resolving it on
+	// its own, "needs_you" when a person has to act.
+	Completion *factoryToolCompletionView `json:"completion,omitempty"`
+	Conflict   *factoryToolConflictView   `json:"conflict,omitempty"`
+	// Held is present while the daemon is being updated and the item's next
+	// step is journalled but has not started: the item is waiting, not running,
+	// and the new daemon starts the step. It is absent otherwise.
+	Held *factoryToolHeldView `json:"held,omitempty"`
+	Link string               `json:"link"`
+}
+
+// factoryToolHeldView says that a daemon update holds an item's next step.
+type factoryToolHeldView struct {
+	Reason  string `json:"reason"`
+	Step    string `json:"step"`
+	DrainID string `json:"drainId,omitempty"`
+	Message string `json:"message"`
+}
+
+// factoryToolCompletionView is the part of an item's completion a client acts
+// on: the forge's last word on merging the delivery pull request and the merge
+// batch the person authorized.
+type factoryToolCompletionView struct {
+	Status    string                `json:"status,omitempty"`
+	Mergeable string                `json:"mergeable,omitempty"`
+	Batch     *factoryToolBatchView `json:"batch,omitempty"`
+}
+
+// factoryToolBatchView is one merge batch: its state and each step's result,
+// which is where a merge the forge refused says why.
+type factoryToolBatchView struct {
+	State string                `json:"state"`
+	Steps []factoryToolStepView `json:"steps"`
+}
+
+type factoryToolStepView struct {
+	Number int    `json:"number"`
+	State  string `json:"state"`
+	Result string `json:"result,omitempty"`
+}
+
+// factoryToolConflictView names a conflict with the base and who has it.
+type factoryToolConflictView struct {
+	State  string `json:"state"`
+	Reason string `json:"reason"`
 }
 
 // factoryToolNeedView is one need as a client reads it: the item it names and
@@ -2115,7 +2173,44 @@ func (s *Server) factoryToolDetail(projectID string, item FactoryItem) factoryTo
 		History:      factoryToolHistory(item.History),
 		Link:         s.factoryToolLink(item.ID),
 	}
+	view.Completion = factoryToolCompletion(item)
+	if state, reason := factoryConflictStatus(item); state != "" {
+		view.Conflict = &factoryToolConflictView{State: state, Reason: factoryToolClip(reason, factoryToolTextLimit)}
+	}
+	if s.fleet != nil {
+		if hold := s.fleet.factoryHold(item); hold != nil {
+			view.Held = &factoryToolHeldView{
+				Reason: hold.Reason, Step: hold.Step, DrainID: hold.DrainID,
+				Message: "Waiting for the daemon update: the " + hold.Step + " step is recorded and has not started. " +
+					"Nothing is running for this item; the updated daemon starts the step.",
+			}
+		}
+	}
 	return view
+}
+
+// factoryToolCompletion renders the completion facts of one item, or nothing
+// when it has none.
+func factoryToolCompletion(item FactoryItem) *factoryToolCompletionView {
+	if item.Completion == nil {
+		return nil
+	}
+	out := &factoryToolCompletionView{Status: factoryCompletionStatus(item)}
+	if len(item.PRs) > 0 {
+		for _, l := range item.Completion.Links {
+			if l.PR.Number == item.PRs[len(item.PRs)-1].Number {
+				out.Mergeable = l.PR.Mergeable
+			}
+		}
+	}
+	if b := item.Completion.Batch; b != nil {
+		batch := &factoryToolBatchView{State: b.State, Steps: make([]factoryToolStepView, 0, len(b.Steps))}
+		for _, st := range b.Steps {
+			batch.Steps = append(batch.Steps, factoryToolStepView{Number: st.Number, State: st.State, Result: factoryToolClip(st.Result, factoryToolTextLimit)})
+		}
+		out.Batch = batch
+	}
+	return out
 }
 
 // factoryToolNeeds answers one item's needs with the state each derives from
@@ -2678,6 +2773,19 @@ func factoryMCPToolDefinitions() []map[string]any {
 	itemID := map[string]any{"type": "string", "description": "Opaque work item id"}
 	requestID := map[string]any{"type": "string", "description": "Caller-generated nonempty request id; a replay of the same request returns the original result"}
 	expectedVersion := map[string]any{"type": "integer", "minimum": 1, "description": "The item version this request was made against"}
+	// routing is the canonical {model, thinking} route both passes carry, so a
+	// client that validates against this schema is told which model it must
+	// name and that the effort is optional. additionalProperties stays open:
+	// a preset-era client may still send a profile, which the bridge reads for
+	// compatibility until M6.
+	routing := map[string]any{
+		"type":        "object",
+		"description": "The model this pass runs on and the effort it starts at",
+		"properties": map[string]any{
+			"model":    map[string]any{"type": "string", "description": "A canonical \"<provider>/<model>\" reference"},
+			"thinking": map[string]any{"type": "string", "description": "Thinking level the turn starts at; omit for the model's own default"},
+		},
+	}
 	draftArgs := map[string]any{
 		"title": map[string]any{"type": "string"},
 		"plan":  map[string]any{"type": "string", "description": "Markdown plan (plan and spec together stay under 1 MiB)"},
@@ -2700,8 +2808,8 @@ func factoryMCPToolDefinitions() []map[string]any {
 				"targetBranch":             map[string]any{"type": "string"},
 				"workspace":                map[string]any{"type": "string"},
 				"native":                   map[string]any{"type": "boolean"},
-				"implementerRouting":       map[string]any{"type": "object"},
-				"reviewerRouting":          map[string]any{"type": "object"},
+				"implementerRouting":       routing,
+				"reviewerRouting":          routing,
 				"reviewerInstructions":     map[string]any{"type": "string"},
 				"implementerAuto":          map[string]any{"type": "boolean"},
 				"expectedChecks":           map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"kind": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "appId": map[string]any{"type": "integer"}}, "required": []string{"kind", "name"}}},

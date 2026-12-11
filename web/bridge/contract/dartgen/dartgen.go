@@ -1036,6 +1036,8 @@ func mapLiteral(desc *typeDesc, expr string) string {
 	switch elem.kind {
 	case typeMap:
 		item = mapLiteral(elem, "entry.value")
+	case typeList:
+		item = listLiteral(elem, "entry.value")
 	case typeStruct, typeEnum:
 		if elem.nullable {
 			item = "entry.value?.toJson()"
@@ -1046,10 +1048,38 @@ func mapLiteral(desc *typeDesc, expr string) string {
 	return "{for (final entry in " + expr + ".entries) entry.key: " + item + "}"
 }
 
+// listLiteral is the Dart expression that writes a List<T> as JSON. It
+// recurses the same way mapLiteral does, so a list nested inside a map (a
+// provider's discovered models) is encoded rather than left as Dart objects.
+func listLiteral(desc *typeDesc, expr string) string {
+	if !writesJSONDeep(desc) {
+		return expr
+	}
+	elem := desc.elem
+	item := "value"
+	switch elem.kind {
+	case typeMap:
+		item = mapLiteral(elem, "value")
+	case typeList:
+		item = listLiteral(elem, "value")
+	case typeStruct, typeEnum:
+		if elem.nullable {
+			item = "value?.toJson()"
+		} else {
+			item = "value.toJson()"
+		}
+	}
+	if item == "value" {
+		return expr
+	}
+	return "[for (final value in " + expr + ") " + item + "]"
+}
+
 // writesJSONDeep reports whether a value of this type needs encoding back to
-// JSON: a struct, an enum, or a map of either.
+// JSON: a struct, an enum, or a map or list of either.
 func writesJSONDeep(desc *typeDesc) bool {
-	if desc.kind == typeMap {
+	switch desc.kind {
+	case typeMap, typeList:
 		return writesJSONDeep(desc.elem)
 	}
 	return desc.writesJSON()

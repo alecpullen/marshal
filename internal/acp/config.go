@@ -10,7 +10,9 @@ import (
 
 	"marshal/internal/app/config"
 	"marshal/internal/llm/provider"
+	"marshal/internal/llm/provider/modelcache"
 	"marshal/internal/llm/routing"
+	"marshal/internal/llm/schema"
 )
 
 // configProbeTimeout bounds config/probe_provider.
@@ -26,9 +28,12 @@ type ModelEntry struct {
 // writes the user-global config (providers, presets, routing, budgets).
 // Saved config applies to agents and sessions started afterwards.
 type ConfigManager struct {
-	home  string
-	load  func() (config.Config, error)
-	probe func(ctx context.Context, name string, pc config.ProviderConfig) ([]ModelEntry, error)
+	home string
+	load func() (config.Config, error)
+	// probe asks a provider for its models. It returns schema.ModelInfo so a
+	// successful probe can be written to the discovery cache whole, thinking
+	// levels included; ConfigProbeResult narrows it for the wire.
+	probe func(ctx context.Context, name string, pc config.ProviderConfig) ([]schema.ModelInfo, error)
 	// agentDeps is what the external-agent methods reach for the machine: the
 	// key store, the lookup, the test and D5's allow-list. Each is injectable
 	// the way load is, so a test never opens a keychain or starts a program.
@@ -44,7 +49,7 @@ type ConfigManager struct {
 // NewConfigManager builds a manager over the user config under home. A nil
 // load reads the user config (defaults plus the user file, no project layer);
 // a nil probe asks the provider for its model list.
-func NewConfigManager(home string, load func() (config.Config, error), probe func(context.Context, string, config.ProviderConfig) ([]ModelEntry, error)) *ConfigManager {
+func NewConfigManager(home string, load func() (config.Config, error), probe func(context.Context, string, config.ProviderConfig) ([]schema.ModelInfo, error)) *ConfigManager {
 	m := &ConfigManager{home: home, load: load, probe: probe}
 	if m.load == nil {
 		m.load = func() (config.Config, error) {
@@ -57,20 +62,12 @@ func NewConfigManager(home string, load func() (config.Config, error), probe fun
 	}
 	m.agentDeps = newAgentDeps(home, m.load)
 	if m.probe == nil {
-		m.probe = func(ctx context.Context, name string, pc config.ProviderConfig) ([]ModelEntry, error) {
+		m.probe = func(ctx context.Context, name string, pc config.ProviderConfig) ([]schema.ModelInfo, error) {
 			p, err := provider.NewFromConfig(name, pc, config.DataDir(home), 0)
 			if err != nil {
 				return nil, err
 			}
-			models, err := p.Models(ctx)
-			if err != nil {
-				return nil, err
-			}
-			out := make([]ModelEntry, 0, len(models))
-			for _, mi := range models {
-				out = append(out, ModelEntry{ID: mi.ID, ContextWindow: mi.ContextWindow})
-			}
-			return out, nil
+			return p.Models(ctx)
 		}
 	}
 	return m
@@ -181,6 +178,68 @@ func (w presetWire) applyTo(p routing.ModelPreset) routing.ModelPreset {
 	return p
 }
 
+// modelOverrideWire is one sparse per-model override as clients see it,
+// keyed by canonical "<provider>/<model>". Every field is optional; a zero
+// entry deletes the key. ThinkingOptions and Pricing are deliberately absent:
+// they are not editable from a client, and SetOverrides preserves them.
+type modelOverrideWire struct {
+	ContextWindow    int      `json:"contextWindow,omitempty"`
+	MaxOutputTokens  int      `json:"maxOutputTokens,omitempty"`
+	ToolCalling      string   `json:"toolCalling,omitempty"`
+	Vision           string   `json:"vision,omitempty"`
+	Thinking         string   `json:"thinking,omitempty"`
+	ReasoningHistory string   `json:"reasoningHistory,omitempty"`
+	Temperature      *float64 `json:"temperature,omitempty"`
+	VerificationGate *bool    `json:"verificationGate,omitempty"`
+}
+
+func overrideToWire(o routing.ModelOverride) modelOverrideWire {
+	return modelOverrideWire{
+		ContextWindow:    o.ContextWindow,
+		MaxOutputTokens:  o.MaxOutputTokens,
+		ToolCalling:      o.ToolCalling,
+		Vision:           o.Vision,
+		Thinking:         o.Thinking,
+		ReasoningHistory: o.ReasoningHistory,
+		Temperature:      o.Temperature,
+		VerificationGate: o.VerificationGate,
+	}
+}
+
+// applyTo writes the wire's fields onto o and keeps o's ThinkingOptions and
+// Pricing, which the wire cannot carry: an edit from a client must not drop a
+// tuning those fields hold.
+func (w modelOverrideWire) applyTo(o routing.ModelOverride) routing.ModelOverride {
+	o.ContextWindow = w.ContextWindow
+	o.MaxOutputTokens = w.MaxOutputTokens
+	o.ToolCalling = w.ToolCalling
+	o.Vision = w.Vision
+	o.Thinking = w.Thinking
+	o.ReasoningHistory = w.ReasoningHistory
+	o.Temperature = w.Temperature
+	o.VerificationGate = w.VerificationGate
+	return o
+}
+
+// modelSlotsWire is the flat slot view: the chat slots and the embedding
+// model, each a canonical "<provider>/<model>" or empty.
+type modelSlotsWire struct {
+	Default   string `json:"default,omitempty"`
+	Fast      string `json:"fast,omitempty"`
+	Reviewer  string `json:"reviewer,omitempty"`
+	Embedding string `json:"embedding,omitempty"`
+}
+
+// discoveredModelWire is one model a provider reported, with the thinking
+// levels Marshal would offer it. ThinkingLevels is absent when nothing is
+// known about the model's controls.
+type discoveredModelWire struct {
+	ID              string   `json:"id"`
+	ContextWindow   int      `json:"contextWindow,omitempty"`
+	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
+	ThinkingLevels  []string `json:"thinkingLevels,omitempty"`
+}
+
 type bindingWire struct {
 	Preset      string `json:"preset,omitempty"`
 	CustomAgent string `json:"customAgent,omitempty"`
@@ -199,7 +258,18 @@ func budgetsToWire(b config.BudgetsConfig) budgetsWire {
 
 // ConfigGetResult is the config/get result.
 type ConfigGetResult struct {
-	Providers      map[string]providerView           `json:"providers"`
+	Providers map[string]providerView `json:"providers"`
+	// Models is the flat slot view: default, fast, reviewer and embedding.
+	Models modelSlotsWire `json:"models"`
+	// Overrides is the sparse per-model tuning, keyed by
+	// "<provider>/<model>". A model with no entry runs on the provider
+	// probe, the model catalogue and the locality defaults.
+	Overrides map[string]modelOverrideWire `json:"overrides"`
+	// Discovered is every configured provider's cached model list, keyed by
+	// provider name. An entry outlives its TTL: a picker shows a stale list
+	// rather than none.
+	Discovered map[string][]discoveredModelWire `json:"discovered"`
+	// Deprecated: the preset-era fields, served until M6.
 	Presets        map[string]presetWire             `json:"presets"`
 	Profiles       map[string]map[string]bindingWire `json:"profiles"`
 	CustomAgents   []string                          `json:"customAgents"`
@@ -209,9 +279,47 @@ type ConfigGetResult struct {
 	Budgets        budgetsWire                       `json:"budgets"`
 }
 
+// discoveredModels reads the on-disk model cache and returns each configured
+// provider's found models. The ConfigHash is checked but the TTL is not: the
+// cache is what a picker offers between probes, and an expired list is still
+// the best answer available offline. A provider with no entry, or whose entry
+// was discovered under a different base URL or key, contributes nothing.
+func (m *ConfigManager) discoveredModels(cfg config.Config) map[string][]discoveredModelWire {
+	out := map[string][]discoveredModelWire{}
+	cache := modelcache.Load(config.DataDir(m.home))
+	for name, pc := range cfg.Providers {
+		entry, ok := cache.Providers[name]
+		if !ok || len(entry.Models) == 0 || entry.ConfigHash != modelcache.HashProvider(pc) {
+			continue
+		}
+		list := make([]discoveredModelWire, 0, len(entry.Models))
+		for _, mi := range entry.Models {
+			d := discoveredModelWire{
+				ID:              mi.ID,
+				ContextWindow:   mi.ContextWindow,
+				MaxOutputTokens: mi.MaxOutputTokens,
+			}
+			if opts := schema.ResolveThinkingOptions(pc.Type, mi.ID, nil, entry.Models); opts != nil {
+				d.ThinkingLevels = opts.Levels
+			}
+			list = append(list, d)
+		}
+		out[name] = list
+	}
+	return out
+}
+
 func (m *ConfigManager) snapshot(cfg config.Config) ConfigGetResult {
 	res := ConfigGetResult{
-		Providers:      map[string]providerView{},
+		Providers: map[string]providerView{},
+		Models: modelSlotsWire{
+			Default:   cfg.Models.Default,
+			Fast:      cfg.Models.Fast,
+			Reviewer:  cfg.Models.Reviewer,
+			Embedding: cfg.Indexing.EmbeddingModel,
+		},
+		Overrides:      map[string]modelOverrideWire{},
+		Discovered:     m.discoveredModels(cfg),
 		Presets:        map[string]presetWire{},
 		Profiles:       map[string]map[string]bindingWire{},
 		CustomAgents:   []string{},
@@ -223,6 +331,9 @@ func (m *ConfigManager) snapshot(cfg config.Config) ConfigGetResult {
 	for name, pc := range cfg.Providers {
 		src := keySourceOf(pc)
 		res.Providers[name] = providerView{providerToWire(pc), src != "none", src}
+	}
+	for ref, o := range cfg.Models.Overrides {
+		res.Overrides[ref] = overrideToWire(o)
 	}
 	for name, p := range cfg.Models.Presets {
 		res.Presets[name] = presetToWire(p)
@@ -408,8 +519,16 @@ func (m *ConfigManager) SetPresets(ctx context.Context, params json.RawMessage) 
 }
 
 // SetRouting handles config/set_routing. Omitted fields keep their values.
+// The direct-model slots (default, fast, reviewer, embedding) are the flat
+// surface: an empty string clears an optional slot, and a non-empty one must
+// name a configured provider. The preset-era fields are still accepted until
+// M6.
 func (m *ConfigManager) SetRouting(ctx context.Context, params json.RawMessage) (any, error) {
 	var p struct {
+		Default        *string                           `json:"default"`
+		Fast           *string                           `json:"fast"`
+		Reviewer       *string                           `json:"reviewer"`
+		Embedding      *string                           `json:"embedding"`
 		Profiles       map[string]map[string]bindingWire `json:"profiles"`
 		DefaultProfile *string                           `json:"defaultProfile"`
 		ActivePreset   *string                           `json:"activePreset"`
@@ -422,6 +541,50 @@ func (m *ConfigManager) SetRouting(ctx context.Context, params json.RawMessage) 
 	cfg, err := m.load()
 	if err != nil {
 		return nil, serverErrorf("load config: %v", err)
+	}
+	// validateSlot accepts "" (clear) and otherwise demands a canonical
+	// reference naming a provider that exists.
+	validateSlot := func(slot string, ref string) error {
+		if ref == "" {
+			return nil
+		}
+		provider, _, ok := routing.ParseModelRef(ref)
+		if !ok {
+			return invalidParamsError("%s: invalid model reference %q", slot, ref)
+		}
+		if _, known := cfg.Providers[provider]; !known {
+			return invalidParamsError("%s: unknown provider %q", slot, provider)
+		}
+		return nil
+	}
+	slotsChanged := false
+	if p.Default != nil {
+		if err := validateSlot("default", *p.Default); err != nil {
+			return nil, err
+		}
+		cfg.Models.Default = *p.Default
+		slotsChanged = true
+	}
+	if p.Fast != nil {
+		if err := validateSlot("fast", *p.Fast); err != nil {
+			return nil, err
+		}
+		cfg.Models.Fast = *p.Fast
+		slotsChanged = true
+	}
+	if p.Reviewer != nil {
+		if err := validateSlot("reviewer", *p.Reviewer); err != nil {
+			return nil, err
+		}
+		cfg.Models.Reviewer = *p.Reviewer
+		slotsChanged = true
+	}
+	if p.Embedding != nil {
+		if err := validateSlot("embedding", *p.Embedding); err != nil {
+			return nil, err
+		}
+		cfg.Indexing.EmbeddingModel = *p.Embedding
+		slotsChanged = true
 	}
 	if p.Profiles != nil {
 		known := map[routing.AgentRole]bool{routing.RoleFast: true, routing.RoleEmbedding: true}
@@ -467,8 +630,77 @@ func (m *ConfigManager) SetRouting(ctx context.Context, params json.RawMessage) 
 		}
 		cfg.Profile.ActivePreset = *p.ActivePreset
 	}
-	if err := config.SaveUserConfigSection(m.path(), cfg); err != nil {
-		return nil, serverErrorf("save routing: %v", err)
+	// The slots have their own writer: it owns [models] default/fast/reviewer,
+	// the sparse override table and [indexing] embedding_model, and the
+	// general section save deliberately leaves the slots alone. A call that
+	// changed both surfaces saves both, the section first so the slot write is
+	// the one that lands last.
+	sectionChanged := p.Profiles != nil || p.DefaultProfile != nil || p.ActivePreset != nil
+	if sectionChanged {
+		if err := config.SaveUserConfigSection(m.path(), cfg); err != nil {
+			return nil, serverErrorf("save routing: %v", err)
+		}
+	}
+	if slotsChanged {
+		if err := config.SaveUserConfigModels(m.path(), cfg.Models, cfg.Indexing.EmbeddingModel); err != nil {
+			return nil, serverErrorf("save routing: %v", err)
+		}
+	}
+	// A body that named none of these fields changed nothing: announcing a
+	// config write would wake the watchers and reload listeners for a file
+	// that was never touched.
+	if sectionChanged || slotsChanged {
+		m.reportWrite()
+	}
+	return map[string]any{}, nil
+}
+
+// SetOverrides handles config/set_overrides: the sparse per-model tuning
+// table. Each key must be a canonical "<provider>/<model>" naming a
+// configured provider. A null entry, or one that changes nothing, deletes the
+// key; otherwise the entry replaces the fields the wire carries, keeping any
+// ThinkingOptions or Pricing already stored.
+func (m *ConfigManager) SetOverrides(ctx context.Context, params json.RawMessage) (any, error) {
+	var p struct {
+		Overrides map[string]*modelOverrideWire `json:"overrides"`
+	}
+	if err := decodeParams(params, &p, "config/set_overrides"); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	if p.Overrides == nil {
+		return nil, invalidParamsError("config/set_overrides requires overrides")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, err := m.load()
+	if err != nil {
+		return nil, serverErrorf("load config: %v", err)
+	}
+	next := map[string]routing.ModelOverride{}
+	for ref, o := range cfg.Models.Overrides {
+		next[ref] = o
+	}
+	for ref, w := range p.Overrides {
+		provider, _, ok := routing.ParseModelRef(ref)
+		if !ok {
+			return nil, invalidParamsError("override %q: not a <provider>/<model> reference", ref)
+		}
+		if _, known := cfg.Providers[provider]; !known {
+			return nil, invalidParamsError("override %q: unknown provider %q", ref, provider)
+		}
+		if w == nil {
+			delete(next, ref)
+			continue
+		}
+		merged := w.applyTo(next[ref])
+		if merged.IsZero() {
+			delete(next, ref)
+			continue
+		}
+		next[ref] = merged
+	}
+	if err := config.SaveUserConfigModelOverrides(m.path(), next, cfg.Models.Overrides); err != nil {
+		return nil, serverErrorf("save model overrides: %v", err)
 	}
 	m.reportWrite()
 	return map[string]any{}, nil
@@ -555,8 +787,31 @@ func (m *ConfigManager) ProbeProvider(ctx context.Context, params json.RawMessag
 	if err != nil {
 		return ConfigProbeResult{Models: []ModelEntry{}, Error: err.Error()}, nil
 	}
-	if models == nil {
-		models = []ModelEntry{}
+	// A successful probe is the freshest discovery there is, so the cache is
+	// updated here: the next config/get answers the models this call just
+	// found without waiting for another probe. An ad-hoc "probe" (the
+	// unnamed config variant) has no configured provider to key by, so it
+	// writes nothing.
+	if name != "probe" {
+		m.cacheModels(name, pc, models)
 	}
-	return ConfigProbeResult{Models: models}, nil
+	out := make([]ModelEntry, 0, len(models))
+	for _, mi := range models {
+		out = append(out, ModelEntry{ID: mi.ID, ContextWindow: mi.ContextWindow})
+	}
+	return ConfigProbeResult{Models: out}, nil
+}
+
+// cacheModels records a probe's result in the on-disk discovery cache. A
+// failed write is not a failed probe: the cache is an optimization, and the
+// caller already has the models in hand.
+func (m *ConfigManager) cacheModels(name string, pc config.ProviderConfig, models []schema.ModelInfo) {
+	dir := config.DataDir(m.home)
+	cache := modelcache.Load(dir)
+	cache.Providers[name] = modelcache.Entry{
+		ConfigHash: modelcache.HashProvider(pc),
+		Models:     models,
+		FetchedAt:  time.Now(),
+	}
+	_ = modelcache.Save(dir, cache)
 }

@@ -9,7 +9,7 @@ import '../factory/recovery_form.dart' show RecoveryChoice;
 import '../kit/kit.dart';
 
 /// Contextual right-hand Station Inspector drawer for a selected work order
-/// and DAG node (factory-floor.md §3–§4).
+/// and its current stage (factory-floor.md §3–§4, §7).
 class FloorInspector extends StatefulWidget {
   const FloorInspector({
     super.key,
@@ -120,6 +120,21 @@ class _FloorInspectorState extends State<FloorInspector> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
+              // Where the order is, as the work item screen draws it: a fact,
+              // not a control (factory-floor.md §7, A2–A3).
+              StageStrip(
+                labels: const [
+                  'Plan',
+                  'Implement',
+                  'Checks',
+                  'Review',
+                  'Ready',
+                ],
+                current: order.stage.index,
+                status: _status(order.status),
+                endWord: itemView?.endWord,
+              ),
+              const SizedBox(height: Space.s16),
               if (itemView != null && itemView.asks.isNotEmpty) ...[
                 ItemAsks(
                   item: itemView,
@@ -149,7 +164,10 @@ class _FloorInspectorState extends State<FloorInspector> {
                         Dot(nodeStatus, tooltip: nodeStatus.word),
                         const SizedBox(width: Space.s8),
                         Expanded(
-                          child: Text(nodeStatus.word, style: e.bodyStrong),
+                          child: Text(
+                            '${node.title} · ${nodeStatus.word}',
+                            style: e.bodyStrong,
+                          ),
                         ),
                         if (node.metricLabel.isNotEmpty) ...[
                           const SizedBox(width: Space.s8),
@@ -292,14 +310,16 @@ class _FloorInspectorState extends State<FloorInspector> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        '${order.code} · ${node.badge}',
+                        '${order.code} · ${order.projectName}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: e.monoSmall.tint(e.muted),
                       ),
                       const SizedBox(height: Space.s4),
                       Text(
-                        node.title,
+                        order.item.title.trim().isEmpty
+                            ? order.code
+                            : order.item.title.trim(),
                         style: e.strong,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,

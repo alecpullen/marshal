@@ -439,7 +439,7 @@ func TestDrainLauncher(t *testing.T) {
 			t.Fatalf("CheckFirstAdoption = %v, want the first-adoption procedure named", err)
 		}
 
-		adopted, err := AdoptGeneration(paths, installed)
+		adopted, err := AdoptGeneration(paths, installed, nil)
 		if err != nil {
 			t.Fatalf("AdoptGeneration: %v", err)
 		}
@@ -468,7 +468,7 @@ func TestDrainLauncher(t *testing.T) {
 			t.Errorf("seeded record = %+v, want the active pair %q", seeded, candidate.ID)
 		}
 		// Adoption is idempotent: the second run keeps the seed and the copy.
-		again, err := AdoptGeneration(paths, installed)
+		again, err := AdoptGeneration(paths, installed, nil)
 		if err != nil {
 			t.Fatalf("second AdoptGeneration: %v", err)
 		}
@@ -606,7 +606,7 @@ func TestDrainLauncherFailureRecovery(t *testing.T) {
 			Marshal:   "/opt/install/marshal",
 			Paths:     f.paths,
 		}
-		adopted, err := AdoptGeneration(f.paths, legacy)
+		adopted, err := AdoptGeneration(f.paths, legacy, nil)
 		if err != nil {
 			t.Fatalf("AdoptGeneration: %v", err)
 		}
@@ -759,7 +759,10 @@ func TestDrainLauncherAdoptionLayouts(t *testing.T) {
 			// The installed webbridge, and the Studio beside it that the daemon
 			// serves: this is the location a macOS app bundle installs, and it
 			// is beside the binary, not under the candidate's build directory.
-			prefix := t.TempDir()
+			prefix, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
 			if err := os.MkdirAll(filepath.Join(prefix, "share", "marshal", "studio"), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -818,7 +821,11 @@ func TestDrainLauncherAdoptionLayouts(t *testing.T) {
 				t.Fatalf("InstalledSpec = %+v, %v, %v", installed, ok, err)
 			}
 
-			adopted, err := AdoptGeneration(paths, installed)
+			studioFinder := func(webbridge string) string {
+				dir, _ := bridge.FindStudioDir(webbridge)
+				return dir
+			}
+			adopted, err := AdoptGeneration(paths, installed, studioFinder)
 			if err != nil {
 				t.Fatalf("AdoptGeneration: %v", err)
 			}
@@ -867,14 +874,16 @@ func TestDrainLauncherAdoptionLayouts(t *testing.T) {
 			if sep < 0 {
 				t.Fatalf("the adopted unit has no -- separator: %q", argv)
 			}
-			if !equalStrings(argv[sep+1:], legacy.Command()) {
-				t.Errorf("the adopted unit carries\n%q\nwant the installed arguments\n%q", argv[sep+1:], legacy.Command())
+			// The installed arguments, and the Studio the installed webbridge
+			// found, named explicitly: the pair's own webbridge runs from the
+			// instance's state directory, which holds no Studio.
+			studioDir := filepath.Join(prefix, "share", "marshal", "studio")
+			wantArgs := withStudioBeforeTail(legacy.Command(), studioDir)
+			if !equalStrings(argv[sep+1:], wantArgs) {
+				t.Errorf("the adopted unit carries\n%q\nwant the installed arguments plus the Studio\n%q", argv[sep+1:], wantArgs)
 			}
-			// The Studio stays where the installed webbridge put it: the
-			// candidate's directory has none, so resolving it from there would
-			// leave the adopted daemon serving no Studio.
-			if dir, _ := bridge.FindStudioDir(adopted.Spec.Webbridge); dir != filepath.Join(prefix, "share", "marshal", "studio") {
-				t.Errorf("the adopted unit's Studio resolves to %q, want the installed one", dir)
+			if adopted.Spec.StudioDir != studioDir {
+				t.Errorf("the adopted unit's Studio = %q, want the installed webbridge's %q", adopted.Spec.StudioDir, studioDir)
 			}
 			if dir, _ := bridge.FindStudioDir(src); dir != "" {
 				t.Errorf("the candidate directory unexpectedly holds a Studio at %q", dir)
@@ -1067,4 +1076,13 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// withStudioBeforeTail is argv with --studio-dir inserted where UnitSpec.Args
+// writes it: before the two flags every unit ends with.
+func withStudioBeforeTail(argv []string, studioDir string) []string {
+	n := len(argv) - 2
+	out := append([]string{}, argv[:n]...)
+	out = append(out, "--studio-dir", studioDir)
+	return append(out, argv[n:]...)
 }

@@ -116,6 +116,19 @@ func factorySeedDidNotRun(item FactoryItem, o FactoryObservation) bool {
 
 // executing reports whether an execution of the effect id is in flight in this
 // controller.
+// factoryPublishDidNotLand reports whether an unconfirmed publish is known to
+// have changed nothing: the checkout is clean with a head of its own, and the
+// remote branch still holds exactly the head the item had published, which is
+// what a push that was rejected or never sent leaves behind. A push that landed
+// leaves the remote at the checkout's head, which the publish outcome accepts
+// instead, and a remote at any other commit is someone else's work, so neither
+// is read as "did not land". A first publish has no published head to compare
+// with and is never settled this way.
+func factoryPublishDidNotLand(item FactoryItem, o FactoryObservation) bool {
+	expected := factoryPublishExpected(item)
+	return expected != "" && o.Error == "" && !o.Dirty && o.HeadSHA != "" && o.HeadSHA != expected && o.RemoteHead == expected
+}
+
 func (c *FactoryController) executing(id string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -159,7 +172,7 @@ func recoveryStopConfirmed(item FactoryItem, obs FactoryObservation) bool {
 // There is no ACP completion receipt for an interrupted model prompt. A
 // continuation is accepted only on the proof its own session's transcript
 // carries, which the caller reads before calling this.
-func (c *FactoryController) recoveryOutcome(item FactoryItem, e FactoryEffect, o FactoryObservation, proof factoryContinuationEvidence) (FactoryOutcome, bool) {
+func (c *FactoryController) recoveryOutcome(ctx context.Context, item FactoryItem, e FactoryEffect, o FactoryObservation, proof factoryContinuationEvidence) (FactoryOutcome, bool) {
 	out := FactoryOutcome{EffectID: e.ID, Confirmed: true}
 	switch e.Kind {
 	case "spawn":
@@ -226,7 +239,7 @@ func (c *FactoryController) recoveryOutcome(item FactoryItem, e FactoryEffect, o
 			// reached the journal or it did not.
 			return out, false
 		}
-		return c.recoveryContinuationOutcome(item, e, o, proof)
+		return c.recoveryContinuationOutcome(ctx, item, e, o, proof)
 	default:
 		return out, false
 	}
@@ -238,7 +251,7 @@ func (c *FactoryController) recoveryOutcome(item FactoryItem, e FactoryEffect, o
 // report naming this continuation, for this worker and this candidate. A prompt
 // that was sent with no proof stays unknown: it is never accepted and never
 // re-sent.
-func (c *FactoryController) recoveryContinuationOutcome(item FactoryItem, e FactoryEffect, o FactoryObservation, proof factoryContinuationEvidence) (FactoryOutcome, bool) {
+func (c *FactoryController) recoveryContinuationOutcome(ctx context.Context, item FactoryItem, e FactoryEffect, o FactoryObservation, proof factoryContinuationEvidence) (FactoryOutcome, bool) {
 	out := FactoryOutcome{EffectID: e.ID, Confirmed: true}
 	d := e.Delegated
 	if d == nil || e.Worker == nil || d.ContinuationID == "" || !proof.Accepted {
@@ -278,6 +291,13 @@ func (c *FactoryController) recoveryContinuationOutcome(item FactoryItem, e Fact
 		return out, true
 	}
 	if o.Error != "" || o.Dirty || o.HeadSHA == "" || o.TreeSHA == "" {
+		return out, false
+	}
+	// A recovered completion is accepted on exactly the evidence a live turn is:
+	// every isolated child of the session must have reached the head being
+	// reported, or the recovery is not proven and the effect stays uncertain
+	// (design D2).
+	if err := c.checkDelegatedIntegration(ctx, item, *worker, factoryChildSession(o, worker.SessionID), o.HeadSHA, &report); err != nil {
 		return out, false
 	}
 	out.HeadSHA, out.TreeSHA = o.HeadSHA, o.TreeSHA
@@ -332,7 +352,7 @@ func (c *FactoryController) reconcileDelegated(ctx context.Context, item Factory
 	case factoryDelegatedDispatched, factoryDelegatedUncertain:
 		proof, err := c.continuationEvidence(ctx, item, e)
 		if err == nil {
-			if out, ok := c.recoveryOutcome(item, e, obs, proof); ok {
+			if out, ok := c.recoveryOutcome(ctx, item, e, obs, proof); ok {
 				next, completeErr := CompleteFactoryEffect(factoryCopy(item), e.ID, out, c.now())
 				if completeErr != nil {
 					return c.delegatedUncertain(item, e, "continuation report rejected: "+completeErr.Error())
@@ -447,7 +467,7 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			if e.Delegated != nil {
 				return c.reconcileDelegated(ctx, item, e, obs)
 			}
-			if out, ok := c.recoveryOutcome(item, e, obs, factoryContinuationEvidence{}); ok {
+			if out, ok := c.recoveryOutcome(ctx, item, e, obs, factoryContinuationEvidence{}); ok {
 				// CompleteFactoryEffect only accepts a dispatched intent.
 				copy := factoryCopy(item)
 				copy.Effects[len(copy.Effects)-1].Status = "dispatched"
@@ -478,6 +498,24 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 				}, c.now())
 				if err == nil {
 					return c.internalUpdate(item, "seed_not_run", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
+				}
+			}
+			if e.Kind == "publish" && !c.executing(e.ID) && factoryPublishDidNotLand(item, obs) {
+				// The remote still holds the head the item published, so the
+				// push changed nothing. Record a definite failure so the retry
+				// publishes again — through the publish path as it stands now,
+				// which a rejected push may not have had when it ran — instead
+				// of leaving the item uncertain forever: a retry is refused
+				// while an effect is uncertain.
+				copy := factoryCopy(item)
+				copy.Effects[len(copy.Effects)-1].Status = "dispatched"
+				next, err := CompleteFactoryEffect(copy, e.ID, FactoryOutcome{
+					EffectID:  e.ID,
+					Error:     "publish did not land: the remote branch is still at " + factorySeedShortSHA(obs.RemoteHead),
+					Confirmed: true,
+				}, c.now())
+				if err == nil {
+					return c.internalUpdate(item, "publish_not_landed", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
 				}
 			}
 			if e.Kind == "spawn" && !c.executing(e.ID) && factorySpawnDidNotRun(e, obs) {
@@ -543,6 +581,14 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 		})
 	}
 	for _, w := range item.Workers {
+		if !w.Parked && factoryWorkerAbsent(item, obs, w) && item.Decision != nil && item.Decision.Kind != "recovery" {
+			// A restart took this worker's process and the item is stopped for
+			// the person with a decision of its own. Replacing that decision
+			// with a recovery question would hide it, and the worker has
+			// nothing running to confirm: the controller parks it on its next
+			// pass (parkWaiting), which is all that is owed.
+			continue
+		}
 		if !w.Parked && (!obs.RuntimeKnown || !obs.ActiveWorkKnown || !obs.TurnIdle || !obs.WorkIdle) {
 			// Every effect has settled, so the unconfirmed worker is between
 			// steps and no effect names it: a daemon restart took its runtime,

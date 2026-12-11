@@ -363,6 +363,15 @@ type Fleet struct {
 	// coordinator, because a second install adopts the same account rather than
 	// replacing it (InstallDrainCoordinator).
 	drainWatchOnce sync.Once
+	// drainDiscovering is true from the moment a start begins finding the work
+	// owners it inherited until it has found them all. A recorded drain is not
+	// driven to activation meanwhile: an owner set that is still being found is
+	// not a complete one, however quiet it looks (BeginDrainDiscovery).
+	drainDiscovering atomic.Bool
+	// ownExe is ownPath for readers that must not wait for a sweep: a drain
+	// request names the generation this daemon runs from while a sweep may hold
+	// sweepMu through a build check.
+	ownExe atomic.Pointer[string]
 
 	// intakeMu guards intakeStore, the journal of work the drain gate deferred
 	// (plan 3 task 2). It is a pointer rather than a value so a fleet that never
@@ -2656,7 +2665,11 @@ func (f *Fleet) Snapshot() []AgentStatus {
 			StepsDone: live.stepsDone,
 			TodosDone: live.todosDone, TodosTotal: live.todosTotal, TodoCurrent: live.todoCurrent,
 			Model: live.model, Provider: live.provider, Preset: live.preset,
-			Isolated: a.Isolated, Branch: a.Branch, UpdatedAt: live.updatedAt,
+			// The session's children, as it last reported them. Nil is
+			// "not reported" and an empty list is "reported none", so a
+			// client only clears the children it showed on the second.
+			Subagents: live.subagents,
+			Isolated:  a.Isolated, Branch: a.Branch, UpdatedAt: live.updatedAt,
 			SourceKind: a.SourceKind, ReadOnly: a.ReadOnly,
 			TargetBranch: a.TargetBranch, PRUrl: a.PRUrl,
 			GateOverride: a.GateOverride, Workspace: a.Workspace,
@@ -3091,7 +3104,36 @@ func (f *Fleet) restoreSession(ctx context.Context, rt *agentRuntime, a Agent) e
 	if st, err := rt.reg.AccessState(ctx, a.SessionID); err == nil {
 		f.live.setAccess(rt.id, a.SessionID, st)
 	}
+	// Children likewise: a reattached session sends no "subagents" update for
+	// the children it already had, so its first status read is what fills the
+	// list and a reloaded Studio shows them without waiting for a change.
+	if list, ok := f.readSubagents(ctx, rt, a.SessionID); ok {
+		f.live.setSubagents(rt.id, list)
+	}
 	return nil
+}
+
+// readSubagents reads one session's child list from its own status. It is the
+// reattach path: nothing pushes the children a reattached session already had,
+// so the list is read once rather than waited for. A session the bridge cannot
+// ask, or one that does not project its children, reports not-known rather
+// than an empty list — the two are different, and only the second may clear
+// what a row shows.
+func (f *Fleet) readSubagents(ctx context.Context, rt *agentRuntime, sessionID string) ([]contract.WorkerSubagent, bool) {
+	if rt == nil || rt.child == nil || sessionID == "" {
+		return nil, false
+	}
+	raw, err := rt.child.Request(ctx, "session/status", map[string]any{"sessionId": sessionID})
+	if err != nil {
+		return nil, false
+	}
+	var status struct {
+		Subagents json.RawMessage `json:"subagents"`
+	}
+	if json.Unmarshal(raw, &status) != nil || len(status.Subagents) == 0 {
+		return nil, false
+	}
+	return workerSubagentsOf(status.Subagents)
 }
 
 // ReattachAll reconnects to every retained ordinary agent that start-up
@@ -3862,6 +3904,15 @@ func (d *fleetDrain) install(ctx context.Context, owner string, child *Child) {
 	}
 	id := d.installID()
 	if id == "" {
+		// Nothing is installed on a child the fleet reaches now: no operation is
+		// in flight, or the one recorded has settled. A child this process
+		// started afresh has an open gate, but a process that outlived the daemon
+		// which gated it — a containerized worker reattached after a switch, or
+		// one a worker session was started in during it — still carries the gate
+		// the previous process installed, and nothing else would ever ask it to
+		// open. So the recorded operation is withdrawn here; a gate that was
+		// already open answers the same way.
+		d.reopen(ctx, owner, child)
 		return
 	}
 	sctx, cancel := context.WithTimeout(ctx, drainInstallTimeout)
@@ -3883,6 +3934,45 @@ func (d *fleetDrain) install(ctx context.Context, owner string, child *Child) {
 		return
 	}
 	d.record(owner, raw)
+}
+
+// reopen asks an owner's process to withdraw the operation the daemon this one
+// replaced installed on it, so a worker session that was started during a switch
+// opens with the daemon that now owns it.
+//
+// It is the counterpart of install for an owner this process never fenced. A
+// process that outlives the daemon which gated it keeps the gate that daemon
+// installed — a containerized worker is the case, and a worker session spawned
+// during a switch is the one a person notices — and after the operation settles
+// nothing else asks it to open. The recorded operation is what it was given, so
+// naming it is the withdrawal that opens the gate; a process that never held one
+// answers "open" and is recorded that way, and a process that does not serve the
+// drain methods is left alone, because no operation is waiting on it.
+func (d *fleetDrain) reopen(ctx context.Context, owner string, child *Child) {
+	if d == nil || owner == "" || child == nil {
+		return
+	}
+	id := d.operationID()
+	if id == "" {
+		return
+	}
+	sctx, cancel := context.WithTimeout(ctx, drainInstallTimeout)
+	defer cancel()
+	raw, err := child.Request(sctx, drainThawMethod, map[string]any{"drainId": id})
+	if err != nil {
+		return
+	}
+	var st struct {
+		Gate string `json:"gate"`
+	}
+	if json.Unmarshal(raw, &st) != nil || (st.Gate != "" && st.Gate != "open") {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	// The owner's gate is open: recording that is what stops the fleet from
+	// reporting a process it just opened as sealed or still installing.
+	d.recordOpenGateLocked(owner)
 }
 
 // record stores one owner's answer about its gate. The counts it reports are

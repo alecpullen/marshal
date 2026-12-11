@@ -131,7 +131,7 @@ install_unit() {
 Description=Marshal daemon
 
 [Service]
-ExecStart="$work/repo/webbridge" "--socket" "$daemon_dir/marshal.sock" "--state-dir" "$daemon_dir/state" "--workspace" "$daemon_dir/fleet.json" "--marshal-bin" "$work/repo/marshal" "--idle-session-timeout" "30m0s" "--egress" "off"
+ExecStart="$work/repo/webbridge" "--socket" "$daemon_dir/marshal.sock" "--state-dir" "$daemon_dir/state" "--workspace" "$daemon_dir/fleet.json" "--marshal-bin" "$work/repo/marshal" "--idle-session-timeout" "30m0s" "--max-concurrent" "8" "--egress" "off"
 Environment="PATH=/usr/local/bin:/usr/bin:/bin"
 Restart=on-failure
 StandardOutput=append:$daemon_dir/webbridge.log
@@ -540,6 +540,14 @@ JSON
 			printf 'ExecStart="%s" "daemon" "launch-generation" "--daemon-dir" "%s" "--state-dir" "%s/state" "--log" "%s/webbridge.log" "--"' \
 				"$launcher" "$daemon_dir" "$daemon_dir" "$daemon_dir"
 			for word in "$@"; do printf ' "%s"' "$word"; done
+			# The pair's webbridge runs from the state directory, which holds no
+			# Studio, so the Studio found beside the installed webbridge is named
+			# to it, unless the unit already names one.
+			studio="${1%/*}/share/marshal/studio"
+			case " $* " in
+			*" --studio-dir "*) ;;
+			*) if [ -f "$studio/index.html" ]; then printf ' "--studio-dir" "%s"' "$studio"; fi ;;
+			esac
 			printf '\n'
 			printf 'Environment="PATH=/usr/local/bin:/usr/bin:/bin"\n'
 			printf 'Restart=on-failure\n'
@@ -787,6 +795,35 @@ case_replaced_target() {
 	finish_case
 }
 
+# case_scratch_removed pins what the helper's own cleanup means for a drain it
+# leaves running. The build is staged out of a scratch directory that is deleted
+# when the helper exits; the drain is requested for the pair, and the pair's
+# private copies are what stay, so nothing the daemon later verifies or launches
+# lives in the directory that is gone.
+case_scratch_removed() {
+	begin scratch-removed
+	install_unit
+	write_status true true true '["durableRestartDrain"]'
+	live_before
+	run_helper
+	expect_rc_zero
+	expect_log "$work/log/marshal.log" 'drain target=pair-staged'
+	from=$(sed -n 's/^stage from=\(.*\)$/\1/p' "$work/log/marshal.log" | head -n 1)
+	case $from in
+	"$work/tmp"/dev-daemon-stage.*) ;;
+	*) fail "the pair was staged from '$from', not a scratch directory under TMPDIR" ;;
+	esac
+	if [ -e "$from" ]; then
+		fail "the scratch directory $from outlived the helper"
+	fi
+	for file in marshal webbridge; do
+		if [ ! -x "$daemon_dir/state/gen/pair-staged/$file" ]; then
+			fail "the staged pair lost its private copy of $file with the scratch directory"
+		fi
+	done
+	finish_case
+}
+
 case_no_build() {
 	begin no-build
 	install_unit
@@ -1023,10 +1060,16 @@ case_legacy_adoption() {
 		fail 'the unit does not run the launcher subcommand'
 	fi
 	# The installed unit's own service arguments follow the separator verbatim,
-	# so a flag only the old unit knew is not lost to a re-render.
+	# so a flag only the old unit knew (--max-concurrent 8) is not lost to a
+	# re-render, and the Studio beside the installed webbridge is named to the
+	# pair's webbridge, which has none beside itself.
 	unit_exec_start | awk 'seen { print } /^--$/ { seen = 1 }' >"$work/adopted.argv"
-	if ! cmp -s "$work/legacy.argv" "$work/adopted.argv"; then
-		fail "the adopted unit does not carry the installed arguments: $(tr '\n' ' ' <"$work/adopted.argv")"
+	{
+		cat "$work/legacy.argv"
+		printf '%s\n' --studio-dir "$work/repo/share/marshal/studio"
+	} >"$work/want.argv"
+	if ! cmp -s "$work/want.argv" "$work/adopted.argv"; then
+		fail "the adopted unit does not carry the installed arguments and the Studio: $(tr '\n' ' ' <"$work/adopted.argv")"
 	fi
 	# And the entry point the unit now runs serves the pair the migration
 	# adopted, not the binary the old unit started.
@@ -1060,7 +1103,7 @@ case_legacy_adoption() {
 # all_cases lists every case in the order a bare run uses. A case named on the
 # command line runs alone, plus any supporting case it names in needs_<case>.
 all_cases='offline-installed offline-install-options unsupported failed-build
-replaced-target no-build no-restart install-live dev-image studio-only
+replaced-target scratch-removed no-build no-restart install-live dev-image studio-only
 studio-only-offline busy bootstrap named-instance legacy-adoption'
 
 # needs_of prints the cases a scenario builds on: `legacy-adoption` needs

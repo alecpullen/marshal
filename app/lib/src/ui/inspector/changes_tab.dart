@@ -85,6 +85,15 @@ class ChangesTab extends StatelessWidget {
               child: ListView(
                 padding: const EdgeInsets.all(Space.s16),
                 children: [
+                  if (model.actionFailure case final failure?) ...[
+                    // What a gate run, comment, resolve or discard was refused
+                    // with, beside the change set it was about (§7).
+                    Box(
+                      tone: BoxTone.failing,
+                      child: Text(failure, style: Ember.of(context).body),
+                    ),
+                    const SizedBox(height: Space.s12),
+                  ],
                   _gate(context),
                   const SizedBox(height: Space.s16),
                   if (model.files.isEmpty)
@@ -248,6 +257,13 @@ class ChangesTab extends StatelessWidget {
           'appear in the thread.',
           style: e.small.tint(e.muted),
         ),
+        if (model.isDoing('comment')) ...[
+          const SizedBox(height: Space.s8),
+          Text(
+            'Sending your comment…',
+            style: Ember.of(context).small.tint(Ember.of(context).muted),
+          ),
+        ],
         _threads(context, path),
       ],
     );
@@ -283,8 +299,12 @@ class ChangesTab extends StatelessWidget {
                       Text('Resolved', style: e.small.tint(e.ok))
                     else
                       Btn(
-                        'Resolve',
-                        onTap: () => unawaited(model.resolve(comment.id)),
+                        model.isDoing('resolve:${comment.id}')
+                            ? 'Resolving'
+                            : 'Resolve',
+                        onTap: model.isDoing('resolve:${comment.id}')
+                            ? null
+                            : () => unawaited(model.resolve(comment.id)),
                       ),
                   ],
                 ),
@@ -343,7 +363,12 @@ class ChangesTab extends StatelessWidget {
                 'Export patch',
                 onTap: () => unawaited(_exportPatch(context)),
               ),
-              Btn('Discard', onTap: () => unawaited(_discard(context))),
+              Btn(
+                model.isDoing('discard') ? 'Discarding' : 'Discard',
+                onTap: model.isDoing('discard')
+                    ? null
+                    : () => unawaited(_discard(context)),
+              ),
             ],
           ),
         ],
@@ -420,7 +445,13 @@ class ChangesTab extends StatelessWidget {
   /// The change set as a patch: shown, and copied, because the app's lanes
   /// have no file to write it to.
   Future<void> _exportPatch(BuildContext context) async {
-    final patch = await model.exportPatch();
+    final String patch;
+    try {
+      patch = await model.exportPatch();
+    } catch (error) {
+      model.noteFailure(error);
+      return;
+    }
     if (!context.mounted) return;
     await Sheet.show<void>(
       context,

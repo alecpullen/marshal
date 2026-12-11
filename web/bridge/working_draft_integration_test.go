@@ -403,8 +403,8 @@ func e2eReviewedContent(title string) WorkingDraftContent {
 	c.NativeChosen = true
 	c.ChecksMode = workingDraftChecksNone
 	c.NoRequiredCIAcknowledged = true
-	c.ImplementerOverride = "chosen"
-	c.ReviewerOverride = "chosen"
+	c.ImplementerOverride = "test/model"
+	c.ReviewerOverride = "test/model"
 	return c
 }
 

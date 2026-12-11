@@ -6,8 +6,11 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"marshal/internal/app/config"
+	"marshal/internal/llm/provider/modelcache"
+	"marshal/internal/llm/schema"
 )
 
 // newConfigTestManager builds a manager over a temp home, exercising the real
@@ -20,7 +23,7 @@ func newConfigTestManager(t *testing.T) *ConfigManager {
 	home := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", home+"/xdg")
 	m := NewConfigManager(home, nil, nil)
-	m.probe = func(context.Context, string, config.ProviderConfig) ([]ModelEntry, error) {
+	m.probe = func(context.Context, string, config.ProviderConfig) ([]schema.ModelInfo, error) {
 		return nil, errors.New("test-owned probe: no endpoint fixture was installed")
 	}
 	return m
@@ -182,12 +185,12 @@ func TestConfigProbeProvider(t *testing.T) {
 	m := newConfigTestManager(t)
 	seedProviderAndPreset(t, m)
 	var gotName string
-	m.probe = func(ctx context.Context, name string, pc config.ProviderConfig) ([]ModelEntry, error) {
+	m.probe = func(ctx context.Context, name string, pc config.ProviderConfig) ([]schema.ModelInfo, error) {
 		gotName = name
 		if pc.BaseURL == "http://bad" {
 			return nil, errors.New("connection refused")
 		}
-		return []ModelEntry{{ID: "qwen", ContextWindow: 32000}}, nil
+		return []schema.ModelInfo{{ID: "qwen", ContextWindow: 32000}}, nil
 	}
 	res := cfgCall(t, m.ProbeProvider, `{"name":"local"}`).(ConfigProbeResult)
 	if gotName != "local" || len(res.Models) != 1 || res.Models[0].ID != "qwen" || res.Error != "" {
@@ -199,4 +202,160 @@ func TestConfigProbeProvider(t *testing.T) {
 	}
 	cfgErr(t, m.ProbeProvider, `{"name":"missing"}`)
 	cfgErr(t, m.ProbeProvider, `{}`)
+}
+
+// TestConfigGetIncludesSlotsOverridesAndDiscoveredCache pins the direct-model
+// document: config/get answers the flat slots, the sparse override table and
+// each provider's cached model list without a network call. The cache entry is
+// served past its TTL on purpose — a picker shows a stale list rather than an
+// empty one — and its thinking levels come from the same resolver the effort
+// gate uses.
+func TestConfigGetIncludesSlotsOverridesAndDiscoveredCache(t *testing.T) {
+	t.Setenv("MARSHAL_DATA_DIR", t.TempDir())
+	m := newConfigTestManager(t)
+	seedProviderAndPreset(t, m)
+
+	cfgCall(t, m.SetRouting, `{"default":"local/qwen","fast":"local/qwen"}`)
+	cfgCall(t, m.SetOverrides, `{"overrides":{"local/qwen":{"thinking":"high","contextWindow":64000}}}`)
+
+	pc := config.ProviderConfig{Type: "ollama", BaseURL: "http://localhost:11434"}
+	cache := modelcache.Load(config.DataDir(m.home))
+	cache.Providers["local"] = modelcache.Entry{
+		ConfigHash: modelcache.HashProvider(pc),
+		Models: []schema.ModelInfo{{
+			ID:              "qwen",
+			ContextWindow:   32000,
+			MaxOutputTokens: 4096,
+			Thinking:        &schema.ThinkingOptions{Levels: []string{"low", "high"}, Mode: "effort"},
+		}},
+		// Past the TTL: the entry still answers a picker.
+		FetchedAt: time.Now().Add(-72 * time.Hour),
+	}
+	if err := modelcache.Save(config.DataDir(m.home), cache); err != nil {
+		t.Fatalf("seed model cache: %v", err)
+	}
+
+	res := cfgGet(t, m)
+	if res.Models.Default != "local/qwen" || res.Models.Fast != "local/qwen" || res.Models.Reviewer != "" {
+		t.Fatalf("slots = %+v", res.Models)
+	}
+	ov := res.Overrides["local/qwen"]
+	if ov.Thinking != "high" || ov.ContextWindow != 64000 {
+		t.Fatalf("override = %+v", ov)
+	}
+	found := res.Discovered["local"]
+	if len(found) != 1 || found[0].ID != "qwen" || found[0].ContextWindow != 32000 || found[0].MaxOutputTokens != 4096 {
+		t.Fatalf("discovered = %+v", found)
+	}
+	if got := found[0].ThinkingLevels; len(got) != 2 || got[0] != "low" || got[1] != "high" {
+		t.Fatalf("thinking levels = %v", got)
+	}
+}
+
+// TestConfigSetOverridesAddUpdateDelete pins config/set_overrides: a valid
+// <provider>/<model> key persists the sparse tuning, a later write replaces
+// the fields it carries, and a null or zero-value entry deletes the key.
+func TestConfigSetOverridesAddUpdateDelete(t *testing.T) {
+	t.Setenv("MARSHAL_DATA_DIR", t.TempDir())
+	m := newConfigTestManager(t)
+	seedProviderAndPreset(t, m)
+
+	// Unknown providers and malformed references are refused before any write.
+	cfgErr(t, m.SetOverrides, `{"overrides":{"missing/model":{"thinking":"high"}}}`)
+	cfgErr(t, m.SetOverrides, `{"overrides":{"noslash":{"thinking":"high"}}}`)
+	cfgErr(t, m.SetOverrides, `{}`)
+
+	// local/other has no preset, so the entry under test is the only source of
+	// its override: load-time migration derives overrides from presets, and a
+	// preset-backed key would come back after a delete.
+	cfgCall(t, m.SetOverrides, `{"overrides":{"local/other":{"thinking":"high","temperature":0.2}}}`)
+	ov := cfgGet(t, m).Overrides["local/other"]
+	if ov.Thinking != "high" || ov.Temperature == nil || *ov.Temperature != 0.2 {
+		t.Fatalf("added override = %+v", ov)
+	}
+
+	// A later write replaces what the wire carries: thinking is cleared here
+	// because the entry states the model's whole tuning.
+	cfgCall(t, m.SetOverrides, `{"overrides":{"local/other":{"maxOutputTokens":8192}}}`)
+	ov = cfgGet(t, m).Overrides["local/other"]
+	if ov.MaxOutputTokens != 8192 || ov.Thinking != "" || ov.Temperature != nil {
+		t.Fatalf("updated override = %+v", ov)
+	}
+
+	// null deletes.
+	cfgCall(t, m.SetOverrides, `{"overrides":{"local/other":null}}`)
+	if _, ok := cfgGet(t, m).Overrides["local/other"]; ok {
+		t.Fatal("override not deleted by null")
+	}
+
+	// A zero-value entry deletes too, so a reset leaves no empty key behind.
+	cfgCall(t, m.SetOverrides, `{"overrides":{"local/other":{"thinking":"low"}}}`)
+	cfgCall(t, m.SetOverrides, `{"overrides":{"local/other":{}}}`)
+	if _, ok := cfgGet(t, m).Overrides["local/other"]; ok {
+		t.Fatal("override not deleted by a zero entry")
+	}
+}
+
+// TestConfigSetRoutingDirectSlots pins config/set_routing's direct surface: a
+// flat slot must name a configured provider, an empty one clears an optional
+// slot, and the value survives a reload.
+func TestConfigSetRoutingDirectSlots(t *testing.T) {
+	t.Setenv("MARSHAL_DATA_DIR", t.TempDir())
+	m := newConfigTestManager(t)
+	seedProviderAndPreset(t, m)
+
+	cfgErr(t, m.SetRouting, `{"default":"missing/model"}`)
+	cfgErr(t, m.SetRouting, `{"fast":"noslash"}`)
+
+	cfgCall(t, m.SetRouting, `{"default":"local/qwen","fast":"local/qwen","reviewer":"local/qwen","embedding":"local/qwen"}`)
+	slots := cfgGet(t, m).Models
+	if slots.Default != "local/qwen" || slots.Fast != "local/qwen" ||
+		slots.Reviewer != "local/qwen" || slots.Embedding != "local/qwen" {
+		t.Fatalf("slots = %+v", slots)
+	}
+	// The general section save must not have dropped providers or presets.
+	res := cfgGet(t, m)
+	if _, ok := res.Providers["local"]; !ok || res.Presets["local/qwen"].Model != "qwen" {
+		t.Fatalf("lost data: %+v", res)
+	}
+
+	// The optional slots clear; default is left as it is.
+	cfgCall(t, m.SetRouting, `{"fast":"","reviewer":"","embedding":""}`)
+	slots = cfgGet(t, m).Models
+	if slots.Fast != "" || slots.Reviewer != "" || slots.Embedding != "" || slots.Default != "local/qwen" {
+		t.Fatalf("cleared slots = %+v", slots)
+	}
+}
+
+// TestConfigProbeProviderPopulatesModelCache pins that a successful probe
+// writes the discovered models to the cache, so the very next config/get
+// answers them without waiting for another probe.
+func TestConfigProbeProviderPopulatesModelCache(t *testing.T) {
+	t.Setenv("MARSHAL_DATA_DIR", t.TempDir())
+	m := newConfigTestManager(t)
+	seedProviderAndPreset(t, m)
+	if found := cfgGet(t, m).Discovered["local"]; len(found) != 0 {
+		t.Fatalf("discovered before the probe = %+v", found)
+	}
+
+	m.probe = func(ctx context.Context, name string, pc config.ProviderConfig) ([]schema.ModelInfo, error) {
+		return []schema.ModelInfo{{
+			ID:              "qwen",
+			ContextWindow:   32000,
+			MaxOutputTokens: 4096,
+			Thinking:        &schema.ThinkingOptions{Levels: []string{"low", "high"}, Mode: "effort"},
+		}}, nil
+	}
+	res := cfgCall(t, m.ProbeProvider, `{"name":"local"}`).(ConfigProbeResult)
+	if len(res.Models) != 1 || res.Models[0].ID != "qwen" {
+		t.Fatalf("probe = %+v", res)
+	}
+
+	found := cfgGet(t, m).Discovered["local"]
+	if len(found) != 1 || found[0].ID != "qwen" || found[0].ContextWindow != 32000 {
+		t.Fatalf("discovered after the probe = %+v", found)
+	}
+	if got := found[0].ThinkingLevels; len(got) != 2 || got[1] != "high" {
+		t.Fatalf("thinking levels = %v", got)
+	}
 }

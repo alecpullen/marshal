@@ -90,6 +90,35 @@ def _drain_status(context, host: str) -> dict:
     return (_daemon_doc(context, host).get("drain") or {})
 
 
+def _wait_for_drain_phase(context, host: str, phase: str, timeout: float = _WAIT) -> dict:
+    """The daemon document whose drain has settled at `phase`, polled until it does.
+
+    A restarted generation binds and serves its management reads before it
+    commits the activation to the record (cmd/webbridge/main.go: "the management
+    reads above are bound while it is gated, so an operator can see the
+    instance"), and `marshal daemon restart` prints "restarted" as soon as a
+    newer process answers the socket — the same moment, not the commit. A single
+    read can therefore land in the window and legitimately see `activating`; the
+    window is a few milliseconds on an idle machine and wide enough to lose on a
+    loaded one.
+
+    The phase is the daemon's own word, so a check waits for it the way it waits
+    for the tunnel (`_wait_for_worker_live`) rather than assuming the order. The
+    deadline is what keeps "never settles" the failure it always was; the caller
+    asserts on the returned document either way.
+    """
+    import time
+
+    deadline = time.monotonic() + timeout
+    doc = _daemon_doc(context, host)
+    while time.monotonic() < deadline:
+        if (doc.get("drain") or {}).get("phase") == phase:
+            return doc
+        time.sleep(0.1)
+        doc = _daemon_doc(context, host)
+    return doc
+
+
 def _drain_setup(fixture) -> dict:
     """The drain support the fixture staged for the worker, or a failure.
 
@@ -991,9 +1020,12 @@ def register(s: Suite) -> None:
             request="GET /api/hosts",
         )
 
-        # Both devices read the new generation from the daemon itself.
+        # Both devices read the new generation from the daemon itself. The
+        # phase settles a moment after the new process answers — it serves its
+        # management reads while the activation is committed — so the read
+        # waits for the record instead of assuming that order.
         for name, context in (("a", a), ("b", b)):
-            after = _daemon_doc(context, "worker")
+            after = _wait_for_drain_phase(context, "worker", "active")
             drain = after.get("drain") or {}
             s.expect(
                 drain.get("phase") == "active",

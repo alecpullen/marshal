@@ -73,6 +73,7 @@ import '../overview/overview.dart' show Overview;
 import '../project/project_page.dart';
 import '../pulls/fix_control.dart';
 import '../pulls/merge_control.dart';
+import '../pulls/send_back_control.dart';
 import '../pulls/pulls_place.dart';
 import '../sections/unsaved_guard.dart';
 import '../new_work/project_composer.dart';
@@ -196,6 +197,7 @@ class Shell extends StatefulWidget {
     this.searchFocus,
     this.onHostScope,
     this.onNavigation,
+    this.subagentStore,
   });
 
   final NavModel nav;
@@ -304,6 +306,12 @@ class Shell extends StatefulWidget {
   /// leaves every such link drawn as a fact, because a link that goes nowhere
   /// is worse than one that was never offered.
   final void Function(void Function(Place place) go)? onNavigation;
+
+  /// Builds the store a worker's child transcript is read into. It reads the
+  /// child's stack and opens no session, so a child's transcript is a read and
+  /// never a resume. Null leaves a child's row unopenable rather than guessing.
+  final StackStore Function(model.ThreadRef thread, int subagentId)?
+  subagentStore;
 
   @override
   State<Shell> createState() => _ShellState();
@@ -830,6 +838,7 @@ class Studio extends StatefulWidget {
     this.readAudit,
     this.readUsage,
     this.threadStore,
+    this.subagentStore,
     this.parkedTranscriptFor,
     this.composerFor,
     this.newWorkFor,
@@ -899,6 +908,12 @@ class Studio extends StatefulWidget {
   /// thread place as planned: a test or an embedded host that supplies none
   /// gets the promise, never a socket.
   final StackStore Function(model.ThreadRef thread)? threadStore;
+
+  /// Builds the store a worker's child transcript is read into, by the child's
+  /// own id. It reads the child's stack and opens no session: opening a child
+  /// is a read, and never resumes the worker behind it.
+  final StackStore Function(model.ThreadRef thread, int subagentId)?
+  subagentStore;
 
   /// Builds the read of a factory worker's stored transcript, for a worker
   /// with no running agent. The bridge answers it without starting anything,
@@ -1076,7 +1091,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   String? _tuiNotice;
   Timer? _tuiNoticeTimer;
   String? _floorItemId;
-  String? _floorNodeId;
   String? _floorProjectFilter;
   String? _floorHostFilter;
 
@@ -1233,45 +1247,51 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     final factory = widget.factory;
     final queue = _queueFor(host);
     if (factory == null || queue == null) return;
-    final items = factory.items(host: host);
-    final titles = <String, String>{
-      for (final item in items) item.id: _itemTitle(item.id, item.title),
-    };
+    // The drafts as the store holds them now: the sheet asks again whenever
+    // the factory changes, so what it lists is not what was there when it
+    // opened.
     String titleOf(String id) {
-      final name = titles[id]?.trim() ?? '';
-      return name.isEmpty ? id : name;
+      for (final item in factory.items(host: host)) {
+        if (item.id == id) return _itemTitle(item.id, item.title);
+      }
+      return id;
     }
 
-    final drafts = [
-      for (final item in items)
-        if (item.state == 'draft')
-          ApproveDraft(
-            id: item.id,
-            title: titleOf(item.id),
-            needs: [
-              for (final id in item.needs ?? const <String>[]) titleOf(id),
-            ],
-            notAlongside: [
-              for (final id in item.notAlongside ?? const <String>[])
-                titleOf(id),
-            ],
-            // The submission is read field by field: the wire type belongs to
-            // `client/`, which `ui/` never imports (`boundary_test.dart`).
-            submission: item.submission == null
-                ? null
-                : ApproveSubmission(
-                    id: item.submission!.id,
-                    title: item.submission!.title,
-                    position: item.submission!.position,
-                    size: item.submission!.size,
-                  ),
-          ),
-    ];
-    if (drafts.isEmpty) return;
+    List<ApproveDraft> draftsNow() {
+      final items = factory.items(host: host);
+      return [
+        for (final item in items)
+          if (item.state == 'draft')
+            ApproveDraft(
+              id: item.id,
+              title: titleOf(item.id),
+              needs: [
+                for (final id in item.needs ?? const <String>[]) titleOf(id),
+              ],
+              notAlongside: [
+                for (final id in item.notAlongside ?? const <String>[])
+                  titleOf(id),
+              ],
+              // The submission is read field by field: the wire type belongs
+              // to `client/`, which `ui/` never imports (`boundary_test.dart`).
+              submission: item.submission == null
+                  ? null
+                  : ApproveSubmission(
+                      id: item.submission!.id,
+                      title: item.submission!.title,
+                      position: item.submission!.position,
+                      size: item.submission!.size,
+                    ),
+            ),
+      ];
+    }
+
+    if (draftsNow().isEmpty) return;
     await showApproveTogetherSheet(
       context,
-      ApproveTogetherSheet(
-        drafts: drafts,
+      listenable: factory,
+      build: () => ApproveTogetherSheet(
+        drafts: draftsNow(),
         approve: queue.approveTogether,
         initialSubmission: submissionID,
         // The edges sheet answers ids; a row shows the titles, so the draft
@@ -1279,7 +1299,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         onEditEdges: (id) async {
           final saved = await _editEdges(host, id);
           if (saved == null) return null;
-          for (final draft in drafts) {
+          for (final draft in draftsNow()) {
             if (draft.id != id) continue;
             return ApproveDraft(
               id: draft.id,
@@ -1562,6 +1582,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           // build (durable restart, plan 6 task 2).
           onNavigation: widget.onNavigation,
           signals: widget.signals,
+          subagentStore: widget.subagentStore,
           onAddProject: widget.newProjectFor == null
               ? null
               : () => unawaited(_openNewProject(context)),
@@ -2190,7 +2211,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     final run = _runs[id];
     if (run != null && run.host == host) return run;
     final item = widget.factory?.byId(host, id);
-    if (item != null) return threadOfItem(host, item);
+    if (item != null) {
+      return threadOfItem(
+        host,
+        item,
+        held: widget.factory?.isHeld(host, id) ?? false,
+      );
+    }
     // A session the bridge's index lists is a thread of its own (P7). The two
     // cannot collide: the index leaves out the sessions agents run in, so an
     // agent's id and a session's name the same thread only by impossible
@@ -2774,12 +2801,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         spend: overview.spend,
         projectFilter: _floorProjectFilter,
         selectedItemId: _floorItemId,
-        selectedNodeId: _floorNodeId,
         queueRows: queue?.rows ?? const [],
         lanes: queue?.lanes ?? 0,
         held: queue?.held ?? 0,
         queueHost: queueHost,
         health: health,
+        heldItems: widget.factory?.heldItems ?? const {},
       );
       final state = _state(store);
       return FloorScreen(
@@ -2795,6 +2822,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             ? null
             : (itemID, {before, after}) =>
                   unawaited(queue.move(itemID, before: before, after: after)),
+        queueMoveFailure: queue?.moveFailure,
         onRetryQueue: queue == null ? null : () => unawaited(queue.refresh()),
         onApproveTogether: queue == null || widget.factory == null
             ? null
@@ -2803,11 +2831,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         onNewWorkOrder: (widget.newWorkFor != null || widget.handoffFor != null)
             ? () => unawaited(_openFloorNewWorkOrder(navigation, floorModel))
             : null,
-        onSelectOrder: (_, id) => setState(() {
-          _floorItemId = id;
-          _floorNodeId = null;
-        }),
-        onSelectNode: (nodeId) => setState(() => _floorNodeId = nodeId),
+        onSelectOrder: (_, id) => setState(() => _floorItemId = id),
         onSelectProject: (project) =>
             setState(() => _floorProjectFilter = project),
         onSelectHost: (host) => setState(() {
@@ -2816,6 +2840,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         onAttachTui: _copyTuiCommand,
         onOpenTranscript: (host, id) => unawaited(
           _openFloorTranscriptModal(context, navigation, host: host, id: id),
+        ),
+        // A child row opens its own transcript in the same popup, through a
+        // store that reads the child's stack and opens no session.
+        onOpenSubagent: (host, agentId, subagentId) => unawaited(
+          _openSubagentTranscript(
+            context,
+            navigation,
+            host: host,
+            agentId: agentId,
+            subagentId: subagentId,
+          ),
         ),
         inspectorBuilder: (order, node) => _FloorInspectorHost(
           key: ValueKey(
@@ -2935,81 +2970,161 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     String? title,
     String? subtitle,
     model.ThreadStatus? status,
+    int? subagentId,
   }) async {
-    final resolved = _resolveFloorThread(
-      host,
-      id,
-      title: title,
-      subtitle: subtitle,
-      status: status,
-    );
-    final modalTitle =
-        title ?? (resolved.title.isNotEmpty ? resolved.title : id);
+    // What the modal shows is read again each time the fleet or the factory
+    // changes: it is a route, outside this screen's subtree, so a status read
+    // once would still say "running" — and the composer would still offer
+    // Stop — after the worker had finished (design-system.md §9).
+    final openedAs = _resolveFloorThread(host, id).status;
+    model.ThreadRef resolve() {
+      // The status the caller named — the floor's node — is what the person
+      // clicked, so it holds until the thread's own status moves on from the
+      // one it had when the modal opened.
+      final moved = _resolveFloorThread(host, id).status != openedAs;
+      return _resolveFloorThread(
+        host,
+        id,
+        title: title,
+        subtitle: subtitle,
+        status: moved ? null : status,
+      );
+    }
+
+    final opened = resolve();
+    final modalTitle = title ?? (opened.title.isNotEmpty ? opened.title : id);
     final modalSubtitle =
         subtitle ??
-        (resolved.headline.isNotEmpty
-            ? '$host · ${resolved.headline}'
-            : '$host · ${resolved.id}');
+        (opened.headline.isNotEmpty
+            ? '$host · ${opened.headline}'
+            : '$host · ${opened.id}');
     final attach = tuiAttachFor(
       agentId: id,
       host: host,
       hostIsProfile: _hostIsProfile(host),
     );
-    final liveBody = _TranscriptModalBody(
-      thread: resolved,
+    final childStore = widget.subagentStore;
+    Widget liveBody(model.ThreadRef thread) => _TranscriptModalBody(
+      thread: thread,
       now: widget.store.now,
       density: widget.density,
-      threadStore: widget.threadStore,
-      composerFor: widget.composerFor,
+      // A child's transcript is read with its own id, through a store that
+      // opens no session: opening a child is a read, and never resumes the
+      // worker behind it.
+      threadStore: subagentId == null
+          ? widget.threadStore
+          : childStore == null
+          ? null
+          : (thread) => childStore(thread, subagentId),
+      // A child has no conversation of its own: the popup reads its transcript,
+      // and the worker's own composer is not borrowed for it.
+      composerFor: subagentId == null ? widget.composerFor : null,
     );
     // A factory worker with no running agent has no session the bridge will
     // read, so its stored transcript is read another way (and starts nothing).
-    // A worker the bridge finds running after all falls back to [liveBody].
+    // A worker the bridge finds running after all falls back to [liveBody]. A
+    // child's transcript is always the live read of its own stack.
     final parkedFor = widget.parkedTranscriptFor;
     final worker = _factoryWorkerOn(host, id);
     // A worker the item's record cannot place — no effect read yet — keeps the
     // session read, as one that is working does.
     final stored =
+        subagentId == null &&
         worker != null &&
         (worker.state == WorkerState.parked ||
             worker.state == WorkerState.finished ||
             worker.state == WorkerState.failed);
-    await Sheet.show<void>(
+    final factory = widget.factory;
+    await Sheet.showLive<void>(
       context,
-      buildTranscriptModalSheet(
-        title: modalTitle,
-        subtitle: modalSubtitle,
-        status: _modalStatus(status ?? resolved.status),
-        attach: attach,
-        onCopyTui: () => _copyTuiCommand(attach.command),
-        onOpenFullPage: () {
-          Navigator.of(context).maybePop();
-          navigation.go(Place(PlaceKind.thread, host: host, id: id));
-        },
-        onClose: () => Navigator.of(context).maybePop(),
-        transcript: !stored
-            ? liveBody
-            : parkedFor == null
-            ? Center(
-                child: StateMessage.unreadable(
-                  what: 'The saved transcript',
-                  reason: 'This Studio cannot read a parked worker.',
+      listenable: Listenable.merge([widget.store, ?factory]),
+      build: (sheetContext) {
+        final thread = resolve();
+        return buildTranscriptModalSheet(
+          title: modalTitle,
+          subtitle: modalSubtitle,
+          status: _modalStatus(thread.status),
+          attach: attach,
+          onCopyTui: () => _copyTuiCommand(attach.command),
+          // A child has no place of its own to open full page: the worker's
+          // thread is where that work lives, and the child is a read of it.
+          onOpenFullPage: subagentId != null
+              ? null
+              : () {
+                  Navigator.of(context).maybePop();
+                  navigation.go(Place(PlaceKind.thread, host: host, id: id));
+                },
+          onClose: () => Navigator.of(context).maybePop(),
+          transcript: !stored
+              ? liveBody(thread)
+              : parkedFor == null
+              ? Center(
+                  child: StateMessage.unreadable(
+                    what: 'The saved transcript',
+                    reason: 'This Studio cannot read a parked worker.',
+                  ),
+                )
+              : _ParkedModalTranscript(
+                  build: () => parkedFor(host, worker.agentID),
+                  density: widget.density,
+                  now: widget.store.now,
+                  host: host,
+                  live: () => liveBody(resolve()),
                 ),
-              )
-            : _ParkedModalTranscript(
-                build: () => parkedFor(host, worker.agentID),
-                density: widget.density,
-                now: widget.store.now,
-                host: host,
-                live: () => liveBody,
-              ),
-      ),
+        );
+      },
     );
   }
 
-  /// The factory worker whose agent or session is [id] on [host], and the
-  /// state its item's record supports; null for anything that is not one.
-  ({String agentID, WorkerState state})? _factoryWorkerOn(
+  /// Opens one of a worker's children in the same popup the worker's transcript
+  /// uses, titled by the worker's role and the child's label. It reads the
+  /// child's stack and opens nothing else: a read never resumes the worker.
+  Future<void> _openSubagentTranscript(
+    BuildContext context,
+    PlaceNavigation navigation, {
+    required String host,
+    required String agentId,
+    required int subagentId,
+  }) async {
+    final worker = _factoryWorkerOn(host, agentId);
+    final role = _roleWord(worker?.role ?? '');
+    await _openFloorTranscriptModal(
+      context,
+      navigation,
+      host: host,
+      id: agentId,
+      title: '$role · ${_subagentLabelOf(host, agentId, subagentId)}',
+      subagentId: subagentId,
+    );
+  }
+
+  /// What a session called one of its children, or "Subagent {id}" when it
+  /// named none. The popup is titled by the same words the card's row shows.
+  String _subagentLabelOf(String host, String agentId, int subagentId) {
+    for (final agent in widget.store.agents(host: host)) {
+      if (agent.id != agentId) continue;
+      final children = agent.subagents;
+      if (children == null) continue;
+      for (final child in children) {
+        if (child.id != subagentId) continue;
+        final label = (child.label ?? '').trim();
+        return label.isEmpty ? 'Subagent $subagentId' : label;
+      }
+    }
+    return 'Subagent $subagentId';
+  }
+
+  /// A factory role in the design's words: "implementer" is an Implementer.
+  static String _roleWord(String role) {
+    final trimmed = role.trim();
+    if (trimmed.isEmpty) return 'Worker';
+    return '${trimmed[0].toUpperCase()}${trimmed.substring(1).toLowerCase()}';
+  }
+
+  /// The factory worker whose agent or session is [id] on [host], the state its
+  /// item's record supports, and the role its slot is named by; null for
+  /// anything that is not one.
+  ({String agentID, WorkerState state, String role})? _factoryWorkerOn(
     String host,
     String id,
   ) {
@@ -3018,7 +3133,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     for (final item in factory.items(host: host)) {
       for (final worker in item.workers) {
         if (worker.agentID == id || worker.sessionID == id) {
-          return (agentID: worker.agentID, state: workerStateOf(item, worker));
+          return (
+            agentID: worker.agentID,
+            state: workerStateOf(item, worker),
+            role: worker.role,
+          );
         }
       }
     }
@@ -3777,45 +3896,11 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
   }
 
   /// Sends the pull request back to this thread's own agent (decision 13).
-  /// The person's words reach a turn in flight as steering, and an idle agent
-  /// as the next thing it is asked to do.
-  Future<void> _sendBack(BuildContext context) async {
+  Future<void> _sendBack(BuildContext context) {
+    final pull = _pull;
     final pulls = widget.pulls;
-    if (pulls == null) return;
-    final e = Ember.of(context);
-    final controller = TextEditingController();
-    final words = await Sheet.show<String>(
-      context,
-      Sheet(
-        title: 'Send back to the agent',
-        actions: [
-          Btn.primary(
-            'Send it',
-            onTap: () => Navigator.maybePop(context, controller.text.trim()),
-          ),
-        ],
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Field(
-              label: 'What should change?',
-              controller: controller,
-              hint: 'Pin the clock in the fixture rather than widening it',
-            ),
-            const SizedBox(height: Space.s8),
-            Text(
-              'The agent that shipped this pull request reads it in this '
-              'thread.',
-              style: e.small.tint(e.muted),
-            ),
-          ],
-        ),
-      ),
-    );
-    final text = words?.trim() ?? '';
-    controller.dispose();
-    if (text.isEmpty) return;
-    await pulls.sendBack(_pull!, text: text);
+    if (pull == null || pulls == null) return Future.value();
+    return sendBackToAgent(context, pull: pull, model: pulls);
   }
 }
 
@@ -4183,6 +4268,7 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       host,
       item,
       items: widget.factory.items(host: host),
+      held: widget.factory.isHeld(host, item.id),
     );
     final store = widget.factory;
     final worker = _worker;
@@ -4500,7 +4586,11 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
       for (final item
           in factory?.items(host: widget.host, projectRoot: widget.root) ??
               const [])
-        WorkItemView.of(widget.host, item),
+        WorkItemView.of(
+          widget.host,
+          item,
+          held: factory?.isHeld(widget.host, item.id) ?? false,
+        ),
     ];
     // A factory worker is not an independent agent (F6 decision 13).
     final workers = factory?.workerAgentIds ?? const <String>{};
@@ -4839,7 +4929,7 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
     final order = widget.order;
     final host = order.host;
     final item = order.item;
-    final view = WorkItemView.of(host, item);
+    final view = WorkItemView.of(host, item, held: order.held);
     final store = widget.factory;
     final steerId = _steerSessionId(view);
 

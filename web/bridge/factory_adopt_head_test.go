@@ -1,0 +1,172 @@
+package bridge
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+// adoptableItem is an item stopped on the ownership conflict: a stacked pull
+// request whose recorded head is the one the factory pushed.
+func adoptableItem(t *testing.T) (FactoryItem, time.Time) {
+	t.Helper()
+	now := time.Date(2026, 12, 11, 15, 0, 0, 0, time.UTC)
+	i := FactoryItem{
+		ID:      "item-1",
+		Title:   "Factory legibility 4",
+		State:   "needs_input",
+		Version: 12,
+		Branch:  "marshal/factory/item-1",
+		Approvals: []FactoryApproval{{
+			Revision:   1,
+			Plan:       "plan",
+			Spec:       "spec",
+			ApprovedAt: now,
+		}},
+		PRs: []FactoryPR{{
+			Number:  276,
+			NodeID:  "PR_node_276",
+			HeadRef: "marshal/factory/item-1",
+			BaseRef: "main",
+			HeadSHA: "recorded-head",
+			State:   "open",
+		}},
+		Stack:     &FactoryStack{BaseBranch: "main", Kind: "target", State: "stacked"},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	factoryDecision(&i, "conflict", "PR identity, branch, base, or remote head changed outside factory ownership", now)
+	return i, now
+}
+
+// observedPR is what the forge reports for the item's pull request.
+func observedPR(head string) *factoryCompletionEvidence {
+	return &factoryCompletionEvidence{Link: FactoryPR{
+		Number:  276,
+		NodeID:  "PR_node_276",
+		HeadRef: "marshal/factory/item-1",
+		BaseRef: "main",
+		HeadSHA: head,
+		State:   "open",
+	}}
+}
+
+func adoptCommand(decisionID, reason string) FactoryCommand {
+	return FactoryCommand{RequestID: "a1", Kind: "adopt_head", DecisionID: decisionID, Reason: reason}
+}
+
+// A head the person rebased by hand is the item's own work once they say so:
+// the record moves to the head the forge reports and the conflict clears.
+func TestAdoptingAHandRebasedHeadClearsTheOwnershipConflict(t *testing.T) {
+	i, now := adoptableItem(t)
+	cmd := adoptCommand(i.Decision.ID, "rebased onto main by hand")
+	if err := factoryApplyAdoptHead(&i, cmd, nil, observedPR("rebased-head"), now); err != nil {
+		t.Fatalf("the adoption was refused: %v", err)
+	}
+	if got := i.PRs[len(i.PRs)-1].HeadSHA; got != "rebased-head" {
+		t.Fatalf("recorded head %q, want the adopted head", got)
+	}
+	if i.Decision != nil {
+		t.Fatalf("decision kept: %+v", i.Decision)
+	}
+	if i.State != "checking" {
+		t.Fatalf("state %q, want checking so the adopted head is read afresh", i.State)
+	}
+	if len(i.History) == 0 || i.History[len(i.History)-1].Kind != "pr_head_adopted" {
+		t.Fatalf("history %+v, want the adoption journalled", i.History)
+	}
+	if msg := i.History[len(i.History)-1].Message; !strings.Contains(msg, "rebased onto main by hand") {
+		t.Fatalf("the entry does not carry the person's reason: %q", msg)
+	}
+}
+
+// An adoption may not become a way to point the item at a different pull
+// request: the identity the factory opened is the only one it adopts for.
+func TestAnAdoptionRefusesAnotherPullRequest(t *testing.T) {
+	i, now := adoptableItem(t)
+	cmd := adoptCommand(i.Decision.ID, "rebased by hand")
+	ev := observedPR("rebased-head")
+	ev.Link.NodeID = "PR_somebody_else"
+	err := factoryApplyAdoptHead(&i, cmd, nil, ev, now)
+	if err == nil || !strings.Contains(err.Error(), "not the one this item opened") {
+		t.Fatalf("err = %v, want the identity refusal", err)
+	}
+	if i.PRs[0].HeadSHA != "recorded-head" {
+		t.Fatalf("a refused adoption moved the head to %q", i.PRs[0].HeadSHA)
+	}
+}
+
+// A pull request that closed has no head to adopt: the closure is the answer.
+func TestAnAdoptionRefusesAClosedPullRequest(t *testing.T) {
+	i, now := adoptableItem(t)
+	cmd := adoptCommand(i.Decision.ID, "rebased by hand")
+	ev := observedPR("rebased-head")
+	ev.Link.State = "closed"
+	err := factoryApplyAdoptHead(&i, cmd, nil, ev, now)
+	if err == nil || !strings.Contains(err.Error(), "no head to adopt") {
+		t.Fatalf("err = %v, want the closed refusal", err)
+	}
+}
+
+// Adopting the head the record already holds says nothing new.
+func TestAnAdoptionRefusesTheHeadTheFactoryRecorded(t *testing.T) {
+	i, now := adoptableItem(t)
+	cmd := adoptCommand(i.Decision.ID, "rebased by hand")
+	err := factoryApplyAdoptHead(&i, cmd, nil, observedPR("recorded-head"), now)
+	if err == nil || !strings.Contains(err.Error(), "already stands on the head") {
+		t.Fatalf("err = %v, want the refusal naming the recorded head", err)
+	}
+}
+
+// The reason is the person's own words: without one there is no vouching.
+func TestAnAdoptionNeedsThePersonsReason(t *testing.T) {
+	i, now := adoptableItem(t)
+	cmd := adoptCommand(i.Decision.ID, "   ")
+	err := factoryApplyAdoptHead(&i, cmd, nil, observedPR("rebased-head"), now)
+	if err == nil || !strings.Contains(err.Error(), "needs the person's reason") {
+		t.Fatalf("err = %v, want the reason refusal", err)
+	}
+}
+
+// An MCP client's grant covers named actions of a run, not ownership of a
+// head: only a Studio surface may adopt one.
+func TestAnMCPClientCannotAdoptAHead(t *testing.T) {
+	i, now := adoptableItem(t)
+	cmd := adoptCommand(i.Decision.ID, "rebased by hand")
+	err := factoryApplyAdoptHead(&i, cmd, &factoryPrincipal{ClientID: "mcp-client"}, observedPR("rebased-head"), now)
+	if err == nil || !strings.Contains(err.Error(), "not an action an MCP client may take") {
+		t.Fatalf("err = %v, want the MCP refusal", err)
+	}
+}
+
+// A decision that is not the ownership conflict is not what an adoption
+// answers, however much the head moved.
+func TestAnAdoptionRefusesAnotherDecision(t *testing.T) {
+	i, now := adoptableItem(t)
+	factoryDecision(&i, "recovery", "implement outcome or worker ownership unconfirmed", now)
+	cmd := adoptCommand(i.Decision.ID, "rebased by hand")
+	err := factoryApplyAdoptHead(&i, cmd, nil, observedPR("rebased-head"), now)
+	if err == nil || !strings.Contains(err.Error(), "answers a conflict") {
+		t.Fatalf("err = %v, want the decision-kind refusal", err)
+	}
+}
+
+// The decision an adoption names must still be the one the item is stopped on.
+func TestAnAdoptionRefusesAStaleDecision(t *testing.T) {
+	i, now := adoptableItem(t)
+	cmd := adoptCommand("decision-somebody-else-answered", "rebased by hand")
+	err := factoryApplyAdoptHead(&i, cmd, nil, observedPR("rebased-head"), now)
+	if err == nil || !strings.Contains(err.Error(), "no longer stopped on") {
+		t.Fatalf("err = %v, want the stale-decision refusal", err)
+	}
+}
+
+// An unobserved head is not evidence of anything.
+func TestAnAdoptionRefusesWithoutAnObservedHead(t *testing.T) {
+	i, now := adoptableItem(t)
+	cmd := adoptCommand(i.Decision.ID, "rebased by hand")
+	err := factoryApplyAdoptHead(&i, cmd, nil, nil, now)
+	if err == nil || !strings.Contains(err.Error(), "could not be observed") {
+		t.Fatalf("err = %v, want the observation refusal", err)
+	}
+}

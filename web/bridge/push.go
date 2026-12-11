@@ -26,7 +26,7 @@ func (g *gitRunner) Push(dir, branch string, cred Credential) (string, error) {
 	}
 	out, err := g.run(dir, cred, "push", "origin", "HEAD:refs/heads/"+branch)
 	if err != nil {
-		return string(out), fmt.Errorf("push %s: %w", branch, err)
+		return string(out), pushFailure(branch, out, err)
 	}
 	return string(out), nil
 }
@@ -37,10 +37,12 @@ func (g *gitRunner) Push(dir, branch string, cred Credential) (string, error) {
 // It is the one forcing push the factory makes. The lease is what keeps a
 // rewrite safe: a remote that moved since the item published — someone else's
 // push, a merge, a hand edit — no longer matches the expected commit, and git
-// refuses the update instead of overwriting work the factory never saw. A
-// restack is the only caller: the item's own commits are replayed onto a new
-// base, so the published head must move, and it may only move from the head
-// this item published (spec §4.3).
+// refuses the update instead of overwriting work the factory never saw. Its
+// callers are the factory's publications of a rewritten branch: a restack
+// replays the item's own commits onto a new base, and a publish whose head is
+// not built on the published one follows an implementer that rewrote history.
+// Either way the published head may only move from the head this item
+// published (spec §4.3).
 func (g *gitRunner) PushLease(dir, branch, expected string, cred Credential) (string, error) {
 	if strings.TrimSpace(branch) == "" {
 		return "", fmt.Errorf("bridge: push requires a branch name")
@@ -51,9 +53,40 @@ func (g *gitRunner) PushLease(dir, branch, expected string, cred Credential) (st
 	lease := "--force-with-lease=refs/heads/" + branch + ":" + expected
 	out, err := g.run(dir, cred, "push", lease, "origin", "HEAD:refs/heads/"+branch)
 	if err != nil {
-		return string(out), fmt.Errorf("push %s: %w", branch, err)
+		return string(out), pushFailure(branch, out, err)
 	}
 	return string(out), nil
+}
+
+// pushFailureLimit bounds what a failed push contributes to its error: enough
+// for git's rejection lines, not a hostile server's whole reply.
+const pushFailureLimit = 600
+
+var pushUserinfo = regexp.MustCompile(`(https?://)[^/\s@]+@`)
+
+// pushFailure wraps a failed push with what git said. "exit status 1" alone
+// cannot tell a rejected non-fast-forward from a refused lease or a dead
+// network, and the person reading a stopped item has only the error to go on.
+// The output is untrusted and may name the remote, so userinfo is dropped,
+// hint lines and the "To <url>" line are left out, and the rest is one bounded
+// line.
+func pushFailure(branch string, out []byte, err error) error {
+	var kept []string
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "hint:") || strings.HasPrefix(line, "To ") {
+			continue
+		}
+		kept = append(kept, pushUserinfo.ReplaceAllString(line, "$1"))
+	}
+	detail := strings.Join(kept, " | ")
+	if len(detail) > pushFailureLimit {
+		detail = detail[:pushFailureLimit] + "..."
+	}
+	if detail == "" {
+		return fmt.Errorf("push %s: %w", branch, err)
+	}
+	return fmt.Errorf("push %s: %w: %s", branch, err, detail)
 }
 
 // extractPRURL pulls a pull-request URL out of push output, or returns

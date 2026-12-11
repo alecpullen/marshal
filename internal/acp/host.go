@@ -830,6 +830,7 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 	srv.Handle("config/set_providers", cfgMgr.SetProviders)
 	srv.Handle("config/set_presets", cfgMgr.SetPresets)
 	srv.Handle("config/set_routing", cfgMgr.SetRouting)
+	srv.Handle("config/set_overrides", cfgMgr.SetOverrides)
 	srv.Handle("config/set_budgets", cfgMgr.SetBudgets)
 	// The external agents a terminal lists, writes, tests and allows. A viewer
 	// connection answers the lifecycle refusal for each (task 4, step 8).

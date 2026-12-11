@@ -122,6 +122,21 @@ func (f *factoryEffects) preview(ctx context.Context, repo Repo, filter PreviewF
 	}
 	return f.fleet.PreviewEnvironments(ctx, repo, filter)
 }
+
+// factoryPublishExpected is the remote head a publish of item may replace: the
+// head its pull request was last published at, else the base of its newest
+// round, else nothing (a first publish onto a branch that does not exist yet).
+func factoryPublishExpected(item FactoryItem) string {
+	expected := ""
+	if len(item.Rounds) > 0 {
+		expected = item.Rounds[len(item.Rounds)-1].BaseSHA
+	}
+	if len(item.PRs) > 0 {
+		expected = item.PRs[len(item.PRs)-1].HeadSHA
+	}
+	return expected
+}
+
 func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (FactoryObservation, error) {
 	if f.fleet == nil {
 		return FactoryObservation{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
@@ -184,7 +199,7 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 			// conflicts with it, which is the one case that merges it. A read
 			// that fails leaves it empty, and the item waits as it did before
 			// the conflict was known to mean anything.
-			if p.State == "open" && p.Mergeable == "conflicting" && f.fleet.git != nil {
+			if p.State == "open" && (p.Mergeable == "conflicting" || factoryConflictRepairOwed(item)) && f.fleet.git != nil {
 				if sha, e := f.targetHead(ctx, item, repo, cred); e == nil {
 					o.TargetHead = sha
 				}
@@ -375,16 +390,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 				return out, fmt.Errorf("%w: commit: %v", ErrFactoryUncertain, err)
 			}
 		}
-		expected := ""
-		if len(item.Rounds) > 0 {
-			expected = item.Rounds[len(item.Rounds)-1].BaseSHA
-		} else {
-			expected = ""
-		}
-		if len(item.PRs) > 0 {
-			expected = item.PRs[len(item.PRs)-1].HeadSHA
-		}
-		head, tree, err := f.git.Publish(ctx, item, *e.Worker, expected)
+		head, tree, err := f.git.Publish(ctx, item, *e.Worker, factoryPublishExpected(item))
 		if err != nil {
 			return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
 		}
@@ -542,11 +548,32 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 				return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 			}
 			if len(item.Rounds) == 0 {
-				return out, fmt.Errorf("%w: newest round carries no narration", ErrFactoryRefused)
+				// No round at all is the strongest form of no narration: there
+				// is nothing to describe the pull request with.
+				return out, fmt.Errorf("%w: no round carries narration", ErrFactoryRefused)
 			}
 			round := item.Rounds[len(item.Rounds)-1]
 			if round.Implementation == nil || round.Implementation.Narration == nil {
-				return out, fmt.Errorf("%w: newest round %d carries no narration", ErrFactoryRefused, round.Number)
+				// A round that recorded no narration described nothing: it is a
+				// round the journal opened and no implementer filled, or a repair
+				// that ended in a decision before it ran. The head still carries
+				// the work the newest round that did implement wrote, so the
+				// description borrows that narration rather than refusing — the
+				// refusal is permanent, because nothing rewrites the round and a
+				// retry resumes into this same step.
+				narrated, ok := factoryNarratedRound(item)
+				if !ok {
+					return out, fmt.Errorf("%w: no round carries narration", ErrFactoryRefused)
+				}
+				if round.Implementation == nil {
+					round.Implementation = narrated.Implementation
+				} else {
+					// The round's own record is not touched: only the copy the
+					// body is composed from borrows the narration.
+					copied := *round.Implementation
+					copied.Narration = narrated.Implementation.Narration
+					round.Implementation = &copied
+				}
 			}
 			// The fetch is best effort (spec D11): it runs under a
 			// five-second child of the effect context, which is cancelled as

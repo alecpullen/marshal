@@ -36,6 +36,7 @@ class ThreadRef {
     this.planning = false,
     this.closed = false,
     this.messageCount,
+    this.subagents,
   });
 
   /// The host whose fleet reported it.
@@ -93,6 +94,12 @@ class ThreadRef {
   final String? provider;
   final String? preset;
 
+  /// The agent's own children, as it last reported them, or null when it has
+  /// reported none and this is not known. Null and empty differ only to a
+  /// card that draws the children: "no children" is a line that says nothing,
+  /// and neither is an invitation to guess.
+  final List<WorkerSubagent>? subagents;
+
   /// When it was last active: the agent's own last update.
   final DateTime lastActive;
 
@@ -124,6 +131,7 @@ class ThreadRef {
       other.provider == provider &&
       other.preset == preset &&
       other.agent == agent &&
+      listEquals(other.subagents, subagents) &&
       other.lastActive == lastActive;
 
   @override
@@ -146,6 +154,7 @@ class ThreadRef {
     provider,
     preset,
     agent,
+    Object.hashAll(subagents ?? const <WorkerSubagent>[]),
     lastActive,
   );
 
@@ -210,6 +219,7 @@ ThreadRef threadFor(String host, AgentStatus agent) {
     agent: agent.externalAgent,
     planning: agent.planning ?? false,
     lastActive: lastActiveOf(agent),
+    subagents: agent.subagents,
   );
 }
 

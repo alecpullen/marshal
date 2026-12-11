@@ -121,6 +121,16 @@ const (
 // projects it. Its identity is the pair, never the id alone: child ids are
 // session-local, so two worker sessions can both contain child 1 and must never
 // be conflated.
+//
+// The workspace fields are the child's retained lifecycle evidence, mirrored
+// from the agent's own SubagentWorkspace as JSON field names because web/ is
+// standard-library-only and never imports the agent's types. An absent
+// workspace object leaves every one of them empty, and an empty field is
+// unknown rather than a zero-valued fact: a child that produced no commit has
+// no Candidate, and a child whose integration never settled has no
+// Integration. Empty Mode is what an older agent's projection looks like, which
+// is why the integration check cannot tell such a child from one that never
+// owned a workspace.
 type FactoryChild struct {
 	SessionID string `json:"sessionId"`
 	ID        int64  `json:"id"`
@@ -128,6 +138,25 @@ type FactoryChild struct {
 	Status    string `json:"status"`
 	// Terminal is true only for a state the projection names as finished.
 	Terminal bool `json:"terminal"`
+	// TaskKey names the plan task the child was bound to.
+	TaskKey string `json:"taskKey,omitempty"`
+	// Mode is the workspace mode the child ran in: isolated for its own
+	// worktree and branch, shared for the parent's checkout. Empty for a child
+	// with no recorded workspace.
+	Mode string `json:"mode,omitempty"`
+	// Branch is the child's own branch, and Candidate the commit it produced
+	// there. Candidate is empty for a child that produced no commit.
+	Branch    string `json:"branch,omitempty"`
+	Candidate string `json:"candidateSha,omitempty"`
+	// TargetBranch is the branch the child's work was to be integrated into.
+	TargetBranch string `json:"targetBranch,omitempty"`
+	// Integration is the retained integration state: intent, integrated,
+	// no_changes, conflict, refused, unknown or discarded. Empty means no
+	// record, which is never success.
+	Integration string `json:"integration,omitempty"`
+	// Reason explains the integration state, and is empty unless the record
+	// explains its own outcome.
+	Reason string `json:"reason,omitempty"`
 }
 
 // FactoryChildSession is one worker session's child projection: the children it
@@ -154,6 +183,13 @@ type FactoryObservation struct {
 	// confirmed is still recorded parked but has one, and only this field tells
 	// the two apart. It is bridge-internal and never serialized.
 	LiveRuntimes []string `json:"-"`
+	// AbsentWorkers names each worker the journal records as unparked whose
+	// agent the registry accounts for, whose runtime the fleet does not hold
+	// (a restart took its process), and whose agent is marked interrupted. Such
+	// a worker is running nothing: it has no process to confirm idle, so
+	// RuntimeKnown stays false for it, and it is the controller's to park rather
+	// than a decision for a person. It is bridge-internal and never serialized.
+	AbsentWorkers []string `json:"-"`
 	// Children is each live worker session's own child projection, keyed by the
 	// session that reported it: child ids are session-local, so a child is the
 	// pair and never the id alone. A session whose projection could not be read

@@ -952,10 +952,23 @@ func factoryRevisionState(p FactoryRevisionProposal) []byte {
 		p.FollowUpRequestID, p.FollowUpItemID, p.UpdatedAt})
 	return b
 }
+
+// factoryStaleError is the refusal of a command made against a version the item
+// has moved past. It is a conflict that says what the person's screen can act
+// on — the version the item is at now — and a caller can tell it from a rule's
+// refusal, which a stale version never is.
+type factoryStaleError struct{ current, expected uint64 }
+
+func (e *factoryStaleError) Error() string {
+	return fmt.Sprintf("%s: the item moved on: it is at version %d, and the command was made against version %d", ErrFactoryConflict.Error(), e.current, e.expected)
+}
+
+func (e *factoryStaleError) Is(target error) bool { return target == ErrFactoryConflict }
+
 func (s *FactoryStore) replayRequest(request, id, hash string) (FactoryItem, bool, error) {
 	if p, ok := s.requests[request]; ok {
 		if p.ItemID != id && id != "" || p.CommandHash != hash {
-			return FactoryItem{}, true, ErrFactoryConflict
+			return FactoryItem{}, true, fmt.Errorf("%w: the request id was already used for a different command", ErrFactoryConflict)
 		}
 		return factoryCopy(p.Item), true, nil
 	}
@@ -1138,7 +1151,7 @@ func (s *FactoryStore) update(id, requestID string, expectedVersion uint64, comm
 		return FactoryItem{}, ErrFactoryNotFound
 	}
 	if old.Version != expectedVersion {
-		return FactoryItem{}, ErrFactoryConflict
+		return FactoryItem{}, &factoryStaleError{current: old.Version, expected: expectedVersion}
 	}
 	i := factoryCopy(old)
 	if mutate == nil {
@@ -1229,12 +1242,12 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 	}
 	return s.UpdateWithView(id, requestID, expectedVersion, command, func(i *FactoryItem, view factoryItemView, _ factoryItems) error {
 		if i.State != "draft" {
-			return ErrFactoryConflict
+			return fmt.Errorf("%w: the item is %s, and only a draft can be edited", ErrFactoryConflict, i.State)
 		}
 		// What the work item is about, and which project and repository it
 		// belongs to, cannot move: an edit replaces the content of one draft.
 		if c.Config.RepoID != i.RepoID || c.Config.ProjectRoot != i.ProjectRoot || c.Config.HostID != i.HostID {
-			return ErrFactoryConflict
+			return fmt.Errorf("%w: an edit cannot move a draft to another host, project or repository", ErrFactoryConflict)
 		}
 		// The replacement states the draft's edges, so they are checked against
 		// the journal in the same append that writes them, and copied onto the

@@ -32,12 +32,13 @@ func assertFactoryRoutes(t *testing.T, c FactoryConfig, want string) {
 	}
 }
 
-// TestFactoryAgentRoutingProfileOnly pins the shape of resolution's lower
-// precedence level for routing: only the project's routing *profile* is
-// inherited, as a route of its own, and a profile the stored message does not
-// carry — absent, null, malformed, non-string or empty — contributes no
-// fallback at all. The stored message is only ever read.
-func TestFactoryAgentRoutingProfileOnly(t *testing.T) {
+// TestFactoryAgentRoutingRouteOnly pins the shape of resolution's lower
+// precedence level for routing: the project's own {model, thinking} route is
+// inherited, restated in the canonical shape so unknown keys do not travel with
+// it, and a stored message that names no route — absent, null, malformed, or
+// carrying neither a model nor a profile — contributes no fallback at all. The
+// stored message is only ever read.
+func TestFactoryAgentRoutingRouteOnly(t *testing.T) {
 	cases := []struct {
 		name    string
 		routing json.RawMessage
@@ -45,15 +46,30 @@ func TestFactoryAgentRoutingProfileOnly(t *testing.T) {
 	}{
 		{name: "missing"},
 		{name: "null", routing: json.RawMessage(`null`)},
-		{name: "malformed", routing: json.RawMessage(`{"profile":`)},
+		{name: "malformed", routing: json.RawMessage(`{"model":`)},
 		{name: "not an object", routing: json.RawMessage(`["chosen"]`)},
-		{name: "no profile field", routing: json.RawMessage(`{"mode":"ask"}`)},
-		{name: "null profile", routing: json.RawMessage(`{"profile":null}`)},
-		{name: "non-string profile", routing: json.RawMessage(`{"profile":7}`)},
-		{name: "empty profile", routing: json.RawMessage(`{"profile":""}`)},
+		{name: "no route field", routing: json.RawMessage(`{"mode":"ask"}`)},
+		{name: "null model", routing: json.RawMessage(`{"model":null}`)},
+		{name: "non-string model", routing: json.RawMessage(`{"model":7}`)},
+		{name: "empty model", routing: json.RawMessage(`{"model":""}`)},
 		{
-			name:    "extra fields",
-			routing: json.RawMessage(`{"profile":"chosen","overrides":{"implementer":"other"},"mode":"ask"}`),
+			name:    "a model",
+			routing: json.RawMessage(`{"model":"test/model"}`),
+			want:    `{"model":"test/model"}`,
+		},
+		{
+			name:    "a model and a thinking level",
+			routing: json.RawMessage(`{"model":"test/model","thinking":"high"}`),
+			want:    `{"model":"test/model","thinking":"high"}`,
+		},
+		{
+			name:    "extra fields are dropped",
+			routing: json.RawMessage(`{"model":"test/model","overrides":{"implementer":"other"},"mode":"ask"}`),
+			want:    `{"model":"test/model"}`,
+		},
+		{
+			name:    "a legacy profile route is carried through",
+			routing: json.RawMessage(`{"profile":"chosen"}`),
 			want:    `{"profile":"chosen"}`,
 		},
 	}
@@ -78,9 +94,9 @@ func TestFactoryAgentRoutingProfileOnly(t *testing.T) {
 	// An explicit route is never rewritten, extra fields and all, and a route
 	// the handoff wrote as an empty object stays exactly that: the fallback
 	// applies to an unset route, not to a set one.
-	project := ProjectSettings{Routing: json.RawMessage(`{"profile":"chosen","overrides":{"implementer":"other"}}`)}
+	project := ProjectSettings{Routing: json.RawMessage(`{"model":"test/model","overrides":{"implementer":"other"}}`)}
 	conf := FactoryConfig{
-		ImplementerRouting: json.RawMessage(`{"profile":"mine","overrides":{"reviewer":"other"}}`),
+		ImplementerRouting: json.RawMessage(`{"model":"test/mine","overrides":{"reviewer":"other"}}`),
 		ReviewerRouting:    json.RawMessage(`{}`),
 	}
 	got := factoryApplyProjectAgentDefaults(conf, project)
@@ -92,6 +108,59 @@ func TestFactoryAgentRoutingProfileOnly(t *testing.T) {
 	}
 }
 
+// TestFactoryThinkingOnlyRouteInheritsTheProjectModel pins the completion of a
+// thinking-only route: a draft that raises the effort without choosing a model
+// takes the model its project's own route names, from the agent settings first
+// and from the project's factory defaults second. A route that names a model,
+// or names no effort, is never rewritten.
+func TestFactoryThinkingOnlyRouteInheritsTheProjectModel(t *testing.T) {
+	thinkingOnly := json.RawMessage(`{"thinking":"high"}`)
+	full := json.RawMessage(`{"model":"test/model","thinking":"low"}`)
+	for _, tc := range []struct {
+		name     string
+		routing  json.RawMessage
+		defaults *FactoryDefaults
+		want     string
+	}{
+		{
+			name:    "from the project's agent route",
+			routing: json.RawMessage(`{"model":"test/agent"}`),
+			want:    `{"model":"test/agent","thinking":"high"}`,
+		},
+		{
+			name:     "from the project's factory defaults",
+			defaults: &FactoryDefaults{ImplementerRouting: json.RawMessage(`{"model":"test/defaults"}`), ReviewerRouting: json.RawMessage(`{"model":"test/defaults"}`)},
+			want:     `{"model":"test/defaults","thinking":"high"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ps := ProjectSettings{Routing: tc.routing, FactoryDefaults: tc.defaults}
+			conf := FactoryConfig{ImplementerRouting: thinkingOnly, ReviewerRouting: thinkingOnly}
+			got := factoryApplyProjectAgentDefaults(conf, ps)
+			assertFactoryRoutes(t, got, tc.want)
+		})
+	}
+
+	// Nothing to inherit: the thinking-only route is left exactly as written,
+	// so preflight reports the missing model against the route that has it.
+	got := factoryApplyProjectAgentDefaults(FactoryConfig{
+		ImplementerRouting: thinkingOnly, ReviewerRouting: thinkingOnly,
+	}, ProjectSettings{})
+	assertFactoryRoutes(t, got, `{"thinking":"high"}`)
+
+	// A route that names a model keeps it, and a route with no effort states
+	// nothing to complete.
+	got = factoryApplyProjectAgentDefaults(FactoryConfig{
+		ImplementerRouting: full, ReviewerRouting: json.RawMessage(`{"model":"test/mine"}`),
+	}, ProjectSettings{Routing: json.RawMessage(`{"model":"test/project"}`)})
+	if !bytes.Equal(got.ImplementerRouting, full) {
+		t.Fatalf("implementer routing = %q, want the explicit %q", got.ImplementerRouting, full)
+	}
+	if !bytes.Equal(got.ReviewerRouting, json.RawMessage(`{"model":"test/mine"}`)) {
+		t.Fatalf("reviewer routing = %q, want the explicit model", got.ReviewerRouting)
+	}
+}
+
 // TestFactoryResolveDefaultsReadsANullRouteAsUnset pins resolution's reading of
 // a route a request writes as the JSON literal null. A null route states no
 // route, so the project's routing profile applies exactly as it would to an
@@ -99,7 +168,7 @@ func TestFactoryAgentRoutingProfileOnly(t *testing.T) {
 // request keeps the bytes the journal hashed for a replay.
 func TestFactoryResolveDefaultsReadsANullRouteAsUnset(t *testing.T) {
 	f := newFactoryDefaultsFixture(t)
-	f.putSettings(t, f.root, ProjectSettings{Routing: json.RawMessage(`{"profile":"chosen"}`)})
+	f.putSettings(t, f.root, ProjectSettings{Routing: json.RawMessage(`{"model":"test/model"}`)})
 	req := f.handoff("create-null-route", f.root)
 	req.Config.ImplementerRouting = json.RawMessage(`null`)
 	req.Config.ReviewerRouting = json.RawMessage(`null`)
@@ -108,7 +177,7 @@ func TestFactoryResolveDefaultsReadsANullRouteAsUnset(t *testing.T) {
 	resolved := f.resolve(t, req)
 	// The project's profile reached both routes, which is what a null route
 	// failing to inherit would have prevented.
-	assertFactoryRoutes(t, resolved, `{"profile":"chosen"}`)
+	assertFactoryRoutes(t, resolved, `{"model":"test/model"}`)
 	// The request itself still carries the literal it wrote: resolution copied
 	// the configuration, it did not rewrite it.
 	if !bytes.Equal(req.Config.ImplementerRouting, implementerBefore) || !bytes.Equal(req.Config.ReviewerRouting, reviewerBefore) {
@@ -195,11 +264,11 @@ func TestFactoryDefaultsApplyPerTypeUnsetRules(t *testing.T) {
 		{
 			field: "implementerRouting",
 			def: func(d *FactoryDefaults) {
-				d.ImplementerRouting = json.RawMessage(`{"profile":"frontier"}`)
+				d.ImplementerRouting = json.RawMessage(`{"model":"test/frontier"}`)
 			},
 			set: func(c *FactoryConfig) { c.ImplementerRouting = json.RawMessage(`{}`) },
 			wantDefault: func(t *testing.T, c FactoryConfig) {
-				bytesEqual(t, c.ImplementerRouting, `{"profile":"frontier"}`)
+				bytesEqual(t, c.ImplementerRouting, `{"model":"test/frontier"}`)
 			},
 			wantSet: func(t *testing.T, c FactoryConfig) {
 				bytesEqual(t, c.ImplementerRouting, `{}`)
@@ -208,11 +277,11 @@ func TestFactoryDefaultsApplyPerTypeUnsetRules(t *testing.T) {
 		{
 			field: "implementerRoutingNull",
 			def: func(d *FactoryDefaults) {
-				d.ImplementerRouting = json.RawMessage(`{"profile":"frontier"}`)
+				d.ImplementerRouting = json.RawMessage(`{"model":"test/frontier"}`)
 			},
 			set: func(c *FactoryConfig) { c.ImplementerRouting = json.RawMessage(`null`) },
 			wantDefault: func(t *testing.T, c FactoryConfig) {
-				bytesEqual(t, c.ImplementerRouting, `{"profile":"frontier"}`)
+				bytesEqual(t, c.ImplementerRouting, `{"model":"test/frontier"}`)
 			},
 			wantSet: func(t *testing.T, c FactoryConfig) {
 				bytesEqual(t, c.ImplementerRouting, `null`)
@@ -221,11 +290,11 @@ func TestFactoryDefaultsApplyPerTypeUnsetRules(t *testing.T) {
 		{
 			field: "reviewerRouting",
 			def: func(d *FactoryDefaults) {
-				d.ReviewerRouting = json.RawMessage(`{"profile":"frontier"}`)
+				d.ReviewerRouting = json.RawMessage(`{"model":"test/frontier"}`)
 			},
 			set: func(c *FactoryConfig) { c.ReviewerRouting = json.RawMessage(`{}`) },
 			wantDefault: func(t *testing.T, c FactoryConfig) {
-				bytesEqual(t, c.ReviewerRouting, `{"profile":"frontier"}`)
+				bytesEqual(t, c.ReviewerRouting, `{"model":"test/frontier"}`)
 			},
 			wantSet: func(t *testing.T, c FactoryConfig) {
 				bytesEqual(t, c.ReviewerRouting, `{}`)
@@ -234,11 +303,11 @@ func TestFactoryDefaultsApplyPerTypeUnsetRules(t *testing.T) {
 		{
 			field: "reviewerRoutingNull",
 			def: func(d *FactoryDefaults) {
-				d.ReviewerRouting = json.RawMessage(`{"profile":"frontier"}`)
+				d.ReviewerRouting = json.RawMessage(`{"model":"test/frontier"}`)
 			},
 			set: func(c *FactoryConfig) { c.ReviewerRouting = json.RawMessage(`null`) },
 			wantDefault: func(t *testing.T, c FactoryConfig) {
-				bytesEqual(t, c.ReviewerRouting, `{"profile":"frontier"}`)
+				bytesEqual(t, c.ReviewerRouting, `{"model":"test/frontier"}`)
 			},
 			wantSet: func(t *testing.T, c FactoryConfig) {
 				bytesEqual(t, c.ReviewerRouting, `null`)
@@ -359,7 +428,7 @@ func TestFactoryDefaultsApplyPerTypeUnsetRules(t *testing.T) {
 
 	// A zero-length raw message is unset, exactly as the factory preflight
 	// treats it.
-	d := &FactoryDefaults{ImplementerRouting: json.RawMessage(`{"profile":"frontier"}`)}
+	d := &FactoryDefaults{ImplementerRouting: json.RawMessage(`{"model":"test/frontier"}`)}
 	if got := factoryMergeDefaults(FactoryConfig{ImplementerRouting: json.RawMessage{}}, d); !bytes.Equal(got.ImplementerRouting, d.ImplementerRouting) {
 		t.Fatalf("zero-length implementerRouting = %q, want the default", got.ImplementerRouting)
 	}
@@ -424,8 +493,8 @@ func TestFactoryDefaultsNeverSupplyNonInheritableFields(t *testing.T) {
 		TargetBranch:         "main",
 		Workspace:            "ws://published/example",
 		HostID:               "local",
-		ImplementerRouting:   json.RawMessage(`{"profile":"frontier"}`),
-		ReviewerRouting:      json.RawMessage(`{"profile":"frontier"}`),
+		ImplementerRouting:   json.RawMessage(`{"model":"test/frontier"}`),
+		ReviewerRouting:      json.RawMessage(`{"model":"test/frontier"}`),
 		ReviewerInstructions: "be terse",
 		ExpectedChecks:       []FactoryCheckKey{{Kind: "check_run", Name: "build", AppID: 7}},
 		MaxRounds:            9,
@@ -519,8 +588,8 @@ func TestFactoryValidateDefaults(t *testing.T) {
 				TargetBranch:         "main",
 				Workspace:            "ws://published/example",
 				HostID:               "local",
-				ImplementerRouting:   json.RawMessage(`{"profile":"frontier"}`),
-				ReviewerRouting:      json.RawMessage(`{"profile":"frontier"}`),
+				ImplementerRouting:   json.RawMessage(`{"model":"test/frontier"}`),
+				ReviewerRouting:      json.RawMessage(`{"model":"test/frontier"}`),
 				ReviewerInstructions: "be terse",
 				ExpectedChecks: []FactoryCheckKey{
 					{Kind: "check_run", Name: "build", AppID: 7},

@@ -29,14 +29,15 @@ type Layers struct {
 	// [agent] subtask_iterations — needed because the merged int cannot
 	// distinguish unset from an explicit 0 ("unlimited").
 	SubtaskIterationsSet bool
-	// HoistedProviders/HoistedPresets name the [providers]/[models.presets]
-	// entries LoadLayers moved out of the project config into the user config
-	// (or dropped as duplicates of user entries); those sections are
-	// user-global only. HoistConflicts names the project entries left in
-	// place because the user config carries a materially different entry
-	// under the same name, as dotted paths ("providers.x",
-	// "models.presets.x/y"). All three are empty unless the project layer
-	// was applied.
+	// HoistedProviders/HoistedPresets/HoistedOverrides name the
+	// [providers]/[models.presets]/[models.overrides] entries LoadLayers
+	// moved out of the project config into the user config (or dropped as
+	// duplicates of user entries); those sections are user-global only.
+	// HoistConflicts names the project entries left in place because the
+	// user config carries a materially different entry under the same name,
+	// as dotted paths ("providers.x", "models.presets.x/y",
+	// "models.overrides.p/m"). All are empty unless the project layer was
+	// applied.
 	HoistedProviders []string
 	// ProjectBudgetsIgnored reports that the project file carried a
 	// [budgets] section, which is user-global only and was not applied.
@@ -60,11 +61,19 @@ type Layers struct {
 	// stripped before merge so a repository cannot point the agent at a
 	// program of its own choosing.
 	ProjectExternalAgentsIgnored bool
+	// ProjectModelsIgnored reports that the project file carried [models]
+	// slot values (default/fast/reviewer), which are user-global only. The
+	// slots are stripped before merge so a repository cannot choose the
+	// model the user's agent runs on.
+	ProjectModelsIgnored bool
 	// BudgetFixes lists the dotted paths of [budgets] values that were
 	// invalid and replaced by their defaults.
 	BudgetFixes    []string
 	HoistedPresets []string
-	HoistConflicts []string
+	// HoistedOverrides names the [models.overrides] entries the hoist moved
+	// into the user config.
+	HoistedOverrides []string
+	HoistConflicts   []string
 	// HoistError is set when the hoist migration failed to persist. The
 	// merged config is unaffected (it was built from both files before the
 	// hoist ran) and the next load retries.
@@ -167,6 +176,7 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 	projectSnapshotGlobalIgnored := false
 	projectPreferSharedIgnored := false
 	projectExternalAgentsIgnored := false
+	projectModelsIgnored := false
 	if applyProject {
 		var err error
 		projectFile, err = loadFile(projectPath)
@@ -216,6 +226,21 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 			projectExternalAgentsIgnored = true
 			mergeProject.ExternalAgents = nil
 		}
+		// [models] slots are user-global only: which model the user's agent
+		// runs is the user's choice, not the repository's. Only the copy the
+		// merge reads is stripped, for the same reason as prefer_shared
+		// above: a value that is merely ignored must stay on disk where its
+		// author put it. The sparse [models.overrides] table is hoisted into
+		// the user config below, like [models.presets].
+		if mergeProject.Models != nil &&
+			(mergeProject.Models.Default != nil || mergeProject.Models.Fast != nil || mergeProject.Models.Reviewer != nil) {
+			projectModelsIgnored = true
+			withoutSlots := *mergeProject.Models
+			withoutSlots.Default = nil
+			withoutSlots.Fast = nil
+			withoutSlots.Reviewer = nil
+			mergeProject.Models = &withoutSlots
+		}
 		projectNorm, projectNotices, nerr := normalizeInteractionFile(mergeProject, LayerProject.String())
 		if nerr != nil {
 			return Layers{}, fmt.Errorf("normalize config %s: %w", projectPath, nerr)
@@ -236,7 +261,7 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 	// next load retries. The hoist is idempotent: after a successful run the
 	// project file no longer carries the sections, so in-session reloads via
 	// LoadSessionLayers do not rewrite anything.
-	var hoistedProviders, hoistedPresets, hoistConflicts []string
+	var hoistedProviders, hoistedPresets, hoistedOverrides, hoistConflicts []string
 	var hoistError error
 	if hasProject && applyProject {
 		res, herr := hoistProjectGlobals(userPath, projectPath, &userFile, &projectFile)
@@ -244,6 +269,7 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 			hoistError = herr
 		}
 		hoistedProviders, hoistedPresets, hoistConflicts = res.providers, res.presets, res.conflicts
+		hoistedOverrides = res.overrides
 	}
 	// The legacy [agent] provider/model pair is read from the raw file
 	// mirror (the fields no longer exist on AgentConfig — they moved to
@@ -268,7 +294,11 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 	}
 	migrated := MigrateLegacyAgentModel(&cfg, legacyProvider, legacyModel)
 	migrated = MigrateEmbeddingRoleBinding(&cfg) || migrated
+	// MigrateLegacyRouting reads the two migrations above, so it runs after
+	// them and after the raw file's presets have been merged.
+	migrated = MigrateLegacyRouting(&cfg) || migrated
 	coercePresetPricing(&cfg)
+	coerceModelOverridePricing(&cfg)
 	budgetFixes := normalizeBudgets(&cfg.Budgets)
 	if err := normalizeCredentials(&cfg.Credentials); err != nil {
 		return Layers{}, err
@@ -279,6 +309,7 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 		ProjectSnapshotGlobalIgnored: projectSnapshotGlobalIgnored,
 		ProjectPreferSharedIgnored:   projectPreferSharedIgnored,
 		ProjectExternalAgentsIgnored: projectExternalAgentsIgnored,
+		ProjectModelsIgnored:         projectModelsIgnored,
 		BudgetFixes:                  budgetFixes,
 		Default:                      def, User: user, Merged: cfg, Migrated: migrated,
 		SubtaskIterationsSet:      subtaskSet,
@@ -288,6 +319,7 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 		RemoteLimitDiscoverySetBy: remoteLimitDiscoverySetBy(userFile, projectFile),
 		HoistedProviders:          hoistedProviders,
 		HoistedPresets:            hoistedPresets,
+		HoistedOverrides:          hoistedOverrides,
 		HoistConflicts:            hoistConflicts,
 		HoistError:                hoistError,
 		InteractionNotices:        interactionNotices,
@@ -445,6 +477,41 @@ func LoadSessionLayers(home, work string, trusted bool) (Layers, error) {
 // kept (or dropped) the project layer.
 func (l Layers) ProjectApplied() bool {
 	return !reflect.DeepEqual(l.Merged, l.User)
+}
+
+// ProvenanceOfModelOverride compares the snapshots for one
+// [models.overrides] entry.
+//
+// It cannot reuse ProvenanceOf: that walks a dotted TOML path, and an
+// override key is a model reference that routinely contains dots
+// ("deepseek-v4.1-flash"). The path splitter would read the tail as further
+// map keys, the lookup would miss, and every override diagnostic would be
+// attributed to the default layer. The entry is looked up directly in each
+// layer instead, with an absent entry standing in for the path walk's
+// not-found result.
+func (l Layers) ProvenanceOfModelOverride(ref string) Provenance {
+	lookup := func(c Config) any {
+		if ov, ok := c.Models.Overrides[ref]; ok {
+			return ov
+		}
+		return nil
+	}
+	merged := lookup(l.Merged)
+	if merged == nil {
+		return Provenance{SetBy: LayerDefault, Overrides: LayerDefault}
+	}
+	user, def := lookup(l.User), lookup(l.Default)
+	if !valuesEqual(merged, user) {
+		p := Provenance{SetBy: LayerProject, Overrides: LayerDefault}
+		if !valuesEqual(user, def) {
+			p.Overrides = LayerUser
+		}
+		return p
+	}
+	if !valuesEqual(user, def) {
+		return Provenance{SetBy: LayerUser, Overrides: LayerDefault}
+	}
+	return Provenance{SetBy: LayerDefault, Overrides: LayerDefault}
 }
 
 // valuesEqual compares two any values. For the common scalar types

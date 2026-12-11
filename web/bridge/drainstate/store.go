@@ -137,7 +137,18 @@ type Record struct {
 	SuppressedTarget string `json:"suppressedTarget,omitempty"`
 	// Error is the refusal or failure shown to the operator.
 	Error string `json:"error,omitempty"`
+	// ReachedBy says how an `active` record got there when it was not by the
+	// drain's own activation: ReachedByExternalRestart is a start that found
+	// itself running the requested pair after somebody else restarted the
+	// service. Empty means the drain activated it.
+	ReachedBy string `json:"reachedBy,omitempty"`
 }
+
+// ReachedByExternalRestart marks an operation settled as `active` by a process
+// that was started by something other than the drain — a service-manager
+// restart, an operator's own command — and found the executables it runs to be
+// exactly the pair the operation asked for.
+const ReachedByExternalRestart = "external_restart"
 
 // knownPhase reports whether phase is one this build can record. A phase it
 // cannot name is never written, and one it cannot read is a recovery error.

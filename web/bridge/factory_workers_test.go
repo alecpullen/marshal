@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -341,7 +342,7 @@ func TestFactorySpawnFactoryWorkerUsesTheLatestApprovalRouting(t *testing.T) {
 	tr := &captureTransport{}
 	f.newRuntime = func(Agent) (*Child, error) { return &Child{Transport: tr}, nil }
 	t.Cleanup(f.Close)
-	reviewerRoute := json.RawMessage(`{"profile":"cheap-review"}`)
+	reviewerRoute := json.RawMessage(`{"model":"test/cheap-review"}`)
 	item := FactoryItem{
 		ID:      "item-1",
 		RepoID:  "repo-1",
@@ -351,7 +352,7 @@ func TestFactorySpawnFactoryWorkerUsesTheLatestApprovalRouting(t *testing.T) {
 			ProjectRoot:              t.TempDir(),
 			TargetBranch:             "main",
 			Native:                   true,
-			ImplementerRouting:       json.RawMessage(`{"profile":"frontier"}`),
+			ImplementerRouting:       json.RawMessage(`{"model":"test/frontier"}`),
 			ReviewerRouting:          reviewerRoute,
 			NoRequiredCIAcknowledged: true,
 			MaxRounds:                5,
@@ -377,8 +378,13 @@ func TestFactorySpawnFactoryWorkerUsesTheLatestApprovalRouting(t *testing.T) {
 		t.Fatalf("no session/new frame was sent: %+v", frames)
 	}
 	routing, _ := params["routing"].(map[string]any)
-	if routing["profile"] != "cheap-review" {
+	if routing["model"] != "test/cheap-review" {
 		t.Fatalf("session/new routing = %v, want the reviewer route from the latest approval", params["routing"])
+	}
+	// The route names the role the session's turns run as, so the engine does
+	// not resolve them from a task class to a different binding.
+	if routing["role"] != "reviewer" {
+		t.Fatalf("session/new routing role = %v, want reviewer", routing["role"])
 	}
 }
 
@@ -452,8 +458,8 @@ func (fx *factorySubagentWorkerFixture) approval(impl, rev FactorySubagentSettin
 		Plan: "plan", Spec: "spec", PlanHash: FactoryPlanHash("plan", "spec"),
 		Config: FactoryConfig{
 			RepoID: "repo-1", ProjectRoot: fx.root, TargetBranch: "main", Native: true,
-			ImplementerRouting:       json.RawMessage(`{"profile":"frontier"}`),
-			ReviewerRouting:          json.RawMessage(`{"profile":"cheap-review"}`),
+			ImplementerRouting:       json.RawMessage(`{"model":"test/frontier"}`),
+			ReviewerRouting:          json.RawMessage(`{"model":"test/cheap-review"}`),
 			NoRequiredCIAcknowledged: true,
 			MaxRounds:                5,
 		},
@@ -756,6 +762,35 @@ func (d *delegatedWorkers) effect(n int, effectID string) FactoryEffect {
 	return FactoryEffect{ID: effectID, Kind: "implement", Worker: &w}
 }
 
+// sentPrompt is the text of the last session/prompt one worker's transport was
+// sent, which is how a test reads what the bridge actually asked the worker.
+func (d *delegatedWorkers) sentPrompt(t *testing.T, n int) string {
+	t.Helper()
+	tr := d.transports[n]
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	for i := len(tr.seen) - 1; i >= 0; i-- {
+		if tr.seen[i].method != "session/prompt" {
+			continue
+		}
+		var params struct {
+			Prompt []struct {
+				Text string `json:"text"`
+			} `json:"prompt"`
+		}
+		if err := json.Unmarshal([]byte(tr.seen[i].params), &params); err != nil {
+			t.Fatalf("session/prompt params are not readable: %v", err)
+		}
+		var b strings.Builder
+		for _, part := range params.Prompt {
+			b.WriteString(part.Text)
+		}
+		return b.String()
+	}
+	t.Fatalf("the worker was never prompted")
+	return ""
+}
+
 // script states one worker's turn: the stack its session reported before the
 // prompt, the stack it reports after it, and the children its own status
 // projects. The child projection is read after the turn, as a dispatched turn
@@ -806,6 +841,106 @@ func delegatedTurnStack(t *testing.T, turn string, childIDs []int64, report stri
 // delegatedChild is one child a worker session reports in its own status.
 func delegatedChild(id int64, status string) map[string]any {
 	return map[string]any{"id": id, "label": "child", "status": status}
+}
+
+// delegatedChildWorkspace is one child that carries the workspace evidence the
+// agent sends as SubagentWorkspace: the plan task it was bound to, the mode it
+// ran in, its branch and candidate commit, the branch it was to be integrated
+// into, and what became of the integration.
+func delegatedChildWorkspace(id int64, status string, workspace map[string]any) map[string]any {
+	child := delegatedChild(id, status)
+	child["workspace"] = workspace
+	return child
+}
+
+// isolatedWorkspace is the isolated-mode evidence a child that committed its
+// own task leaves behind, with the integration state the caller names.
+func isolatedWorkspace(taskKey, branch, candidate, integration string) map[string]any {
+	return map[string]any{
+		"taskKey": taskKey, "mode": "isolated", "branch": branch,
+		"baseSha": "base", "candidateSha": candidate, "targetBranch": "marshal/factory/i1",
+		"execution": "done", "integration": integration, "reason": "",
+	}
+}
+
+// TestFactoryChildProjectionKeepsWorkspaceEvidence pins what the child
+// projection carries: the workspace object the agent sends is decoded into the
+// child's own fields, because the integration check reads nothing else. A child
+// with no workspace object keeps empty fields, and its status and terminal flag
+// are decided exactly as before.
+func TestFactoryChildProjectionKeepsWorkspaceEvidence(t *testing.T) {
+	t.Run("a child's workspace evidence is kept", func(t *testing.T) {
+		status := delegatedStatus(t, true,
+			delegatedChildWorkspace(2, "done", isolatedWorkspace("task 3", "marshal/sub/task-3", "c0ffee", "conflict")),
+			delegatedChild(5, "running"))
+		children, known := factoryChildProjection(status)
+		if !known || len(children) != 2 {
+			t.Fatalf("projection = %+v known=%v", children, known)
+		}
+		got := children[0]
+		if got.ID != 2 || got.Label != "child" || got.Status != "done" || !got.Terminal {
+			t.Fatalf("child identity or status changed: %+v", got)
+		}
+		if got.TaskKey != "task 3" || got.Mode != "isolated" || got.Branch != "marshal/sub/task-3" || got.Candidate != "c0ffee" || got.TargetBranch != "marshal/factory/i1" || got.Integration != "conflict" {
+			t.Fatalf("the workspace evidence was dropped: %+v", got)
+		}
+		// A child with no workspace object keeps empty fields and the status
+		// rules it always had.
+		bare := children[1]
+		if bare.Mode != "" || bare.TaskKey != "" || bare.Candidate != "" || bare.Integration != "" {
+			t.Fatalf("a child without a workspace object carries evidence: %+v", bare)
+		}
+		if bare.Terminal {
+			t.Fatalf("a running child was reported terminal: %+v", bare)
+		}
+	})
+
+	t.Run("a child with no workspace object leaves the fields empty", func(t *testing.T) {
+		children, known := factoryChildProjection(delegatedStatus(t, true, delegatedChild(7, "done")))
+		if !known || len(children) != 1 {
+			t.Fatalf("projection = %+v known=%v", children, known)
+		}
+		want := FactoryChild{ID: 7, Label: "child", Status: "done", Terminal: true}
+		if children[0] != want {
+			t.Fatalf("child = %+v, want %+v", children[0], want)
+		}
+	})
+
+	t.Run("a malformed workspace object makes the projection unknown", func(t *testing.T) {
+		// The answer cannot be read as a whole, so none of it is read: an
+		// unreadable projection is never a settled set.
+		for _, tc := range []struct {
+			name      string
+			workspace any
+		}{
+			{"a string", "isolated"},
+			{"a number", 7},
+			{"an array", []any{"isolated"}},
+			{"a field of the wrong type", map[string]any{"mode": 7}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				child := delegatedChild(7, "done")
+				child["workspace"] = tc.workspace
+				if children, known := factoryChildProjection(delegatedStatus(t, true, child)); known {
+					t.Fatalf("a %s workspace object was read as known: %+v", tc.name, children)
+				}
+			})
+		}
+	})
+
+	t.Run("a workspace null is a child with no evidence", func(t *testing.T) {
+		// null is an absent object, not a malformed one: a child that owns no
+		// workspace reports it that way.
+		child := delegatedChild(7, "done")
+		child["workspace"] = nil
+		children, known := factoryChildProjection(delegatedStatus(t, true, child))
+		if !known || len(children) != 1 {
+			t.Fatalf("projection = %+v known=%v", children, known)
+		}
+		if children[0].Mode != "" || children[0].Integration != "" {
+			t.Fatalf("a null workspace object carries evidence: %+v", children[0])
+		}
+	})
 }
 
 // delegatedStatus is a worker session's session/status answer: whether it

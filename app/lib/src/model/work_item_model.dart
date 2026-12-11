@@ -66,19 +66,63 @@ Stage _endStage(FactoryItem item) => switch (item.stage) {
 /// The word shown beside the strip for an item that is ending, and null for an
 /// item that is working: stopping, stopped and closed are words, never a fifth
 /// stage (F6 decision 2).
-String? endStateWord(FactoryItem item) => switch (item.state) {
-  'stopping' => 'Stopping',
-  'stopped' => 'Stopped',
-  'closed' => 'Closed',
-  _ => null,
-};
+///
+/// An item whose next step a daemon update holds ([held]) says so in the same
+/// place: it is waiting, and nothing is running for it.
+String? endStateWord(FactoryItem item, {bool held = false}) =>
+    switch (item.state) {
+      'stopping' => 'Stopping',
+      'stopped' => 'Stopped',
+      'closed' => 'Closed',
+      _ => held ? heldForUpdateWords : null,
+    };
+
+/// What an item says while the daemon is being updated and its next step, which
+/// the factory has recorded, has not started. The new daemon starts it, so the
+/// item is waiting rather than running.
+const heldForUpdateWords = 'Waiting for the daemon update';
+
+/// Whether [item] only waits for its checks, which the factory keeps reading
+/// itself: a wait is never a question for the person.
+///
+/// The bridge no longer raises a `ci_wait` decision (a slow wait is a journal
+/// entry and the item stays in checking), and it resumes one a journal written
+/// before that still holds as soon as the forge answers. Until it has, the
+/// Studio does not ask anyone to press Keep waiting for a wait that is not
+/// theirs.
+bool waitsForChecksItself(FactoryItem item) =>
+    item.decision?.kind == 'ci_wait' && item.state != 'stopping';
+
+/// Whether the checks of the head the item last pushed have been pending longer
+/// than the item's wait allowance, as the bridge's journal says it once
+/// (`ci_wait`). The wait goes on by itself; this only says it is long.
+bool checksWaitIsLong(FactoryItem item) {
+  var found = -1;
+  for (var i = 0; i < item.history.length; i++) {
+    if (item.history[i].kind == 'ci_wait') found = i;
+  }
+  if (found < 0 || item.state != 'checking') return false;
+  for (final event in item.history.skip(found + 1)) {
+    if (event.kind == 'effect_completed' &&
+        (event.message == 'publish' || event.message == 'restack')) {
+      return false;
+    }
+  }
+  return true;
+}
 
 /// What the thread's dot says (F6 decision 3): needs you while a decision is
 /// pending or the item is a draft or waiting on a person; ready when ready;
 /// failed when it stopped with an error; idle when it stopped or closed;
 /// running otherwise.
-ThreadStatus statusOfItem(FactoryItem item) {
+///
+/// An item the bridge reports as [held] by a daemon update has nothing running:
+/// it is idle, never running, however its state reads.
+ThreadStatus statusOfItem(FactoryItem item, {bool held = false}) {
   final stopped = item.state == 'stopped';
+  if (waitsForChecksItself(item)) {
+    return held ? ThreadStatus.idle : ThreadStatus.running;
+  }
   if (item.decision != null ||
       item.state == 'draft' ||
       item.state == 'needs_input') {
@@ -88,7 +132,7 @@ ThreadStatus statusOfItem(FactoryItem item) {
   if (stopped && (item.completion?.stopState == 'failed')) {
     return ThreadStatus.failed;
   }
-  if (item.state == 'closed' || stopped) return ThreadStatus.idle;
+  if (item.state == 'closed' || stopped || held) return ThreadStatus.idle;
   return ThreadStatus.running;
 }
 
@@ -96,9 +140,10 @@ ThreadStatus statusOfItem(FactoryItem item) {
 /// current list rather than emptying it.
 bool matches(FactoryItem item, ItemFilter filter) => switch (filter) {
   ItemFilter.needsYou =>
-    item.decision != null ||
-        item.state == 'draft' ||
-        item.state == 'needs_input',
+    !waitsForChecksItself(item) &&
+        (item.decision != null ||
+            item.state == 'draft' ||
+            item.state == 'needs_input'),
   ItemFilter.ready => item.state == 'ready',
   ItemFilter.history => isHistoricalItem(item),
   ItemFilter.current => !isHistoricalItem(item),
@@ -134,30 +179,41 @@ DateTime lastActiveOfItem(FactoryItem item) =>
 
 /// The thread [item] is, on [host]: what the sidebar, the overview and the
 /// inbox draw it as (F6 decision 13).
-ThreadRef threadOfItem(String host, FactoryItem item) => ThreadRef(
-  host: host,
-  id: item.id,
-  project: item.projectRoot,
-  title: item.title.trim().isEmpty ? item.id : item.title.trim(),
-  kind: ThreadKind.workItem,
-  status: statusOfItem(item),
-  headline: _headline(item),
-  lastActive: lastActiveOfItem(item),
-);
+ThreadRef threadOfItem(String host, FactoryItem item, {bool held = false}) =>
+    ThreadRef(
+      host: host,
+      id: item.id,
+      project: item.projectRoot,
+      title: item.title.trim().isEmpty ? item.id : item.title.trim(),
+      kind: ThreadKind.workItem,
+      status: statusOfItem(item, held: held),
+      headline: _headline(item, held),
+      lastActive: lastActiveOfItem(item),
+    );
 
 /// One line about what the item is doing: the decision it waits on, else the
 /// stage it is at. Empty when the state says it all.
-String _headline(FactoryItem item) {
+String _headline(FactoryItem item, bool held) {
   final decision = item.decision;
   if (decision != null && decision.question.trim().isNotEmpty) {
     return decision.question.trim();
   }
   final stop = stopHeadline(decision?.kind);
   if (stop != null) return stop;
+  if (conflictOfItem(item)?.state == ConflictState.repairing) {
+    return conflictRepairingWords;
+  }
+  if (item.state == 'ready' && stoppedMergeOf(item) != null) {
+    return 'The merge did not go through';
+  }
+  if (held && endStateWord(item, held: true) == heldForUpdateWords) {
+    return heldForUpdateWords;
+  }
   return switch (item.state) {
     'draft' => 'Waiting for approval',
     'implementing' || 'repairing' => 'Implementing',
-    'checking' => stageWordsOfChecks,
+    'checking' =>
+      checksWaitIsLong(item) ? checksWaitLongWords : stageWordsOfChecks,
     'reviewing' => 'Reviewing',
     'ready' => 'Ready for review',
     'stopped' => 'Stopped',
@@ -277,6 +333,117 @@ Future<List<String>> retryProfiles(BridgeClient client) async {
 Future<void> steerWorker(BridgeClient client, String sessionId, String text) =>
     client.steer(sessionId, SteerRequest(text: text));
 
+/// A conflict between an item's delivery pull request and its base that the
+/// factory found and has not finished answering, as the bridge's journal says
+/// it (`factoryConflictStatus` in web/bridge/factory_ready_conflict.go).
+///
+/// The factory sends an implementer to merge the base in, so the usual state is
+/// [ConflictState.repairing]: the item is being repaired and asks nothing. It is
+/// [ConflictState.needsYou] only when the item holds a decision, which says why
+/// the factory cannot repair it itself.
+enum ConflictState { repairing, needsYou }
+
+/// The conflict of one item: its state and the bridge's own sentence for it.
+class ConflictView {
+  const ConflictView(this.state, this.reason);
+
+  final ConflictState state;
+  final String reason;
+}
+
+/// The journal entries that record a conflict being found.
+const _conflictEvents = {
+  'pr_conflicting',
+  'restack_conflict',
+  'ready_conflicting',
+  'completion_merge_conflict',
+};
+
+/// The conflict [item] is in, or null when it has none the factory is still
+/// answering. A conflict is over once the repair published its head: checks and
+/// review follow as they do after any round. A ready item has one only while the
+/// forge's refusal of its merge has not started the repair yet.
+ConflictView? conflictOfItem(FactoryItem item) {
+  final history = item.history;
+  var found = -1;
+  for (var i = 0; i < history.length; i++) {
+    if (_conflictEvents.contains(history[i].kind)) found = i;
+  }
+  if (found < 0) return null;
+  switch (item.state) {
+    case 'draft' || 'stopped' || 'stopping' || 'closed':
+      return null;
+    case 'ready':
+      var merge = -1;
+      var drafted = -1;
+      for (var i = 0; i < history.length; i++) {
+        if (history[i].kind == 'completion_merge_conflict') merge = i;
+        if (history[i].kind == 'ready_conflicting') drafted = i;
+      }
+      if (merge < 0 || merge < drafted) return null;
+  }
+  for (final event in history.skip(found + 1)) {
+    if (event.kind == 'effect_completed' && event.message == 'publish') {
+      return null;
+    }
+  }
+  final decision = item.decision;
+  if (decision != null) {
+    return ConflictView(ConflictState.needsYou, decision.reason.trim());
+  }
+  return ConflictView(ConflictState.repairing, history[found].message.trim());
+}
+
+/// What the Studio says while the factory resolves a conflict itself.
+const conflictRepairingWords = 'Resolving a conflict with the base branch';
+
+/// The title of the ask a conflict the factory cannot resolve builds.
+const conflictAskTitle = 'A conflict needs you';
+
+/// The title of the completion ask once its merge failed.
+const mergeFailedAskTitle = 'The merge did not go through';
+
+/// A merge batch that stopped on a step that failed or whose outcome is not
+/// known: the pull request, how it ended and the bridge's own reason.
+class StoppedMerge {
+  const StoppedMerge({
+    required this.number,
+    required this.state,
+    required this.result,
+  });
+
+  final int number;
+  final String state;
+  final String result;
+
+  /// The sentence the completion ask and the Floor card carry.
+  String get words {
+    final head = state == 'uncertain'
+        ? 'The merge of #$number may not have finished'
+        : 'The merge of #$number failed';
+    return result.trim().isEmpty ? head : '$head: ${result.trim()}';
+  }
+}
+
+/// The merge [item]'s completion stopped on, or null when no batch stopped.
+///
+/// A stopped batch is never silent: the person pressed a merge and nothing
+/// landed, and the reason is the bridge's (`completion.batch.steps[].result`).
+StoppedMerge? stoppedMergeOf(FactoryItem item) {
+  final batch = item.completion?.batch;
+  if (batch == null || batch.state != 'stopped') return null;
+  for (final step in batch.steps) {
+    if (step.state == 'failed' || step.state == 'uncertain') {
+      return StoppedMerge(
+        number: step.number,
+        state: step.state,
+        result: step.result ?? '',
+      );
+    }
+  }
+  return null;
+}
+
 /// The words the asks of an item are built with, so the screen matches on them
 /// rather than spelling them again (F6 decision 5, factory decision 7).
 const retryLabel = 'Retry';
@@ -295,9 +462,9 @@ const cannotAnswerYet = 'The Studio cannot answer this yet.';
 /// top (F6 decision 5): a draft awaiting approval, a decision, a recovery, a
 /// completion assessment. At most one of each, and none for an item that is
 /// simply working.
-List<Ask> asksOf(String host, FactoryItem item) {
+List<Ask> asksOf(String host, FactoryItem item, {bool held = false}) {
   final asks = <Ask>[];
-  final thread = threadOfItem(host, item);
+  final thread = threadOfItem(host, item, held: held);
   final since = lastActiveOfItem(item);
   final created = DateTime.tryParse(item.createdAt) ?? since;
 
@@ -327,7 +494,7 @@ List<Ask> asksOf(String host, FactoryItem item) {
   // waits for, and offers the one command that kind can take: a retry for a
   // failure, a reconciliation for an outcome nobody knows, and nothing for a
   // delivery choice this build cannot answer (factory decision 7).
-  final decision = item.decision;
+  final decision = waitsForChecksItself(item) ? null : item.decision;
   if (decision != null && decision.kind == 'question') {
     asks.add(
       Ask(
@@ -389,6 +556,10 @@ List<Ask> asksOf(String host, FactoryItem item) {
         title: switch (decision.kind) {
           'recovery' => recoveryAskTitle,
           'delivery_decision' => deliveryAskTitle,
+          'restack_conflict' => conflictAskTitle,
+          'exhausted'
+              when conflictOfItem(item)?.state == ConflictState.needsYou =>
+            conflictAskTitle,
           _ => failedAskTitle,
         },
         body: decision.kind == 'delivery_decision'
@@ -413,7 +584,9 @@ List<Ask> asksOf(String host, FactoryItem item) {
     );
   }
 
-  if (item.state == 'needs_input' && decision == null) {
+  if (item.state == 'needs_input' &&
+      decision == null &&
+      !waitsForChecksItself(item)) {
     asks.add(
       Ask(
         host: host,
@@ -446,7 +619,9 @@ List<Ask> asksOf(String host, FactoryItem item) {
         id: '${item.id}:completion',
         kind: AskKind.completion,
         thread: thread,
-        title: 'The work is ready to finish',
+        title: stoppedMergeOf(item) == null
+            ? 'The work is ready to finish'
+            : mergeFailedAskTitle,
         body: completionDetail(item),
         actions: const [
           AskAction('Complete', primary: true),
@@ -498,6 +673,10 @@ String recoveryDetail(FactoryItem item) {
 
 /// The completion assessment in one line: what was judged, and against what.
 String completionDetail(FactoryItem item) {
+  // A merge that did not go through comes first: it is what the person pressed,
+  // and nothing else on the card says it did not land.
+  final stopped = stoppedMergeOf(item);
+  if (stopped != null) return stopped.words;
   final assessment = item.completion?.assessment;
   final summary = assessment?.summary?.trim() ?? '';
   if (summary.isNotEmpty) return summary;
@@ -579,6 +758,10 @@ enum WorkItemCheckState { passed, failed, running, pending }
 /// What an item at the Checks stage is called, wherever a stage is said in
 /// words: the item is waiting on CI, not being reviewed.
 const stageWordsOfChecks = 'Waiting for checks';
+
+/// What a wait that outlasted its allowance says: still the factory's, and not
+/// the person's.
+const checksWaitLongWords = 'Checks are taking a while; still waiting';
 
 /// One wire check in the model's vocabulary: only a finished conclusion can
 /// pass or fail, and anything else is still on its way. The work item's check
@@ -1093,7 +1276,12 @@ class WorkItemView {
     this.neededBy = const [],
     this.stack,
     this.targetBranch = '',
+    this.conflict,
   });
+
+  /// The conflict with the base the factory found and has not finished
+  /// answering, or null: repairing when the factory is resolving it itself.
+  final ConflictView? conflict;
 
   /// Reads [item] as [host]'s screen draws it.
   ///
@@ -1105,6 +1293,7 @@ class WorkItemView {
     String host,
     FactoryItem item, {
     List<FactoryItem> items = const [],
+    bool held = false,
   }) {
     final byID = {for (final each in items) each.id: each};
     final stack = item.stack;
@@ -1118,8 +1307,8 @@ class WorkItemView {
       title: item.title.trim().isEmpty ? item.id : item.title.trim(),
       state: item.state,
       stage: stageOf(item),
-      status: statusOfItem(item),
-      endWord: endStateWord(item),
+      status: statusOfItem(item, held: held),
+      endWord: endStateWord(item, held: held),
       lastActive: lastActiveOfItem(item),
       version: item.version,
       decisionID: item.decision?.id ?? '',
@@ -1158,7 +1347,8 @@ class WorkItemView {
           ),
       ],
       activity: activityOf(item),
-      asks: asksOf(host, item),
+      conflict: conflictOfItem(item),
+      asks: asksOf(host, item, held: held),
       convergence: convergenceOf(item),
       merge: mergeTargetOf(item),
       decisionNeedID: item.decision?.needID ?? '',
@@ -1333,6 +1523,11 @@ class WorkItemView {
     final end = endWord;
     if (end != null) return '$words · $end';
     if (state == 'needs_input') return '$words · Needs you';
+    // A conflict the factory is resolving is what the item is doing, not the
+    // checks it waits for after it.
+    if (conflict?.state == ConflictState.repairing) {
+      return '$words · Resolving a conflict';
+    }
     return words;
   }
 

@@ -1,0 +1,186 @@
+package bridge
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// A ready item's delivery pull request can start conflicting with its base after
+// the factory marked it ready: other pull requests merge, and the forge says so
+// when it is asked. The factory asks while the item waits, and a conflict makes
+// the item leave ready for the repair a conflicting pull request always gets
+// (the implementer merges the target branch in, and the round goes back through
+// checks and review), built on the same pieces rather than a second path.
+const (
+	// factoryEventReadyConflicting marks the set_draft a ready item derives
+	// because its pull request conflicts. Such a draft is a step of the repair,
+	// never a revocation: the item does not ask a person about it.
+	factoryEventReadyConflicting = "ready_conflicting"
+	// factoryEventMergeConflict is what a merge the forge refused for conflicts
+	// journals. It is detection by the forge's own refusal, which holds even
+	// while the forge's mergeability read still says otherwise.
+	factoryEventMergeConflict = "completion_merge_conflict"
+)
+
+// factoryMergeRefusedForConflict reports whether a merge the forge refused was
+// refused because the pull request conflicts with its base. GitHub answers 405
+// "Pull Request has merge conflicts"; the test is the status and the word
+// rather than the exact sentence, because the sentence is the forge's.
+func factoryMergeRefusedForConflict(err error) bool {
+	if err == nil || !errors.Is(err, ErrFactoryMergeRejected) {
+		return false
+	}
+	var api *forgeAPIError
+	if errors.As(err, &api) {
+		switch api.statusCode {
+		case 405, 409, 422:
+			return strings.Contains(strings.ToLower(api.message), "conflict")
+		}
+	}
+	return false
+}
+
+// factoryReadyConflictOwed reports whether a merge the forge refused for
+// conflicts has not been answered yet: the newest such event is newer than the
+// draft the repair began with. An item that went through the repair and came
+// back to ready has answered it.
+func factoryReadyConflictOwed(i FactoryItem) bool {
+	if i.State != "ready" {
+		return false
+	}
+	merge, drafted := -1, -1
+	for n, ev := range i.History {
+		switch ev.Kind {
+		case factoryEventMergeConflict:
+			merge = n
+		case factoryEventReadyConflicting:
+			drafted = n
+		}
+	}
+	return merge >= 0 && merge > drafted
+}
+
+// factoryDraftForConflict reports whether effectID is the set_draft a ready item
+// derived for a conflict with its base.
+func factoryDraftForConflict(i FactoryItem, effectID string) bool {
+	for _, ev := range i.History {
+		if ev.Kind == factoryEventReadyConflicting && ev.EffectID == effectID {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryConflictRepairOwed reports whether the journal owes the item a conflict
+// repair that the next observation has to carry the target head for: a ready item
+// whose merge the forge refused for conflicts, or one whose conflict draft is
+// the newest step and waits for the repair to start.
+func factoryConflictRepairOwed(i FactoryItem) bool {
+	if factoryReadyConflictOwed(i) {
+		return true
+	}
+	if last := factoryLastEffect(i); last != nil && last.Kind == "set_draft" && last.Status == "completed" && factoryDraftForConflict(i, last.ID) {
+		return true
+	}
+	return false
+}
+
+// factoryReadyConflictTarget is the target branch commit a ready item's conflict
+// repair merges, or empty when the item has no conflict to repair: the forge says
+// the open pull request conflicts, or the forge refused its merge for conflicts
+// and the repair is still owed. "unknown" is never a conflict and never clean —
+// GitHub has not computed it yet — so it asks again on the next read.
+func factoryReadyConflictTarget(i FactoryItem, o FactoryObservation) string {
+	if i.State != "ready" || i.Stack != nil || o.PR == nil || o.PR.State != "open" || o.Error != "" {
+		return ""
+	}
+	if o.PR.Mergeable != "conflicting" && !factoryReadyConflictOwed(i) {
+		return ""
+	}
+	return strings.TrimSpace(o.TargetHead)
+}
+
+// factoryConflictBudgetReason says why a conflict repair cannot start for want
+// of a round, in words for the person who can grant one.
+func factoryConflictBudgetReason(i FactoryItem) string {
+	number := 0
+	if len(i.PRs) > 0 {
+		number = i.PRs[len(i.PRs)-1].Number
+	}
+	return fmt.Sprintf("pull request #%d conflicts with %s and the implementation round allowance is spent, so no implementer can be sent to resolve it; grant a round to have the conflict repaired, or resolve it by hand", number, factoryTargetBranch(i))
+}
+
+// The states a conflict between the delivery pull request and its base can be
+// in, as an item reports them (factory_get, and the Studio's own reading of the
+// same journal).
+const (
+	// factoryConflictRepairing: the factory is resolving it on its own, so the
+	// item is being repaired and asks nothing of the person.
+	factoryConflictRepairing = "repairing"
+	// factoryConflictNeedsYou: the factory cannot resolve it itself, and the
+	// item's decision says why.
+	factoryConflictNeedsYou = "needs_you"
+)
+
+// factoryConflictEvents are the journal entries that record a conflict between
+// the delivery pull request and its base being found.
+var factoryConflictEvents = map[string]bool{
+	"pr_conflicting":             true,
+	"restack_conflict":           true,
+	factoryEventReadyConflicting: true,
+	factoryEventMergeConflict:    true,
+}
+
+// factoryConflictStatus reads the item's journal for a conflict the factory
+// found and has not finished answering. The answer is empty when there is none
+// or it is over — the repair published its head, so checks and review follow as
+// they do after any round, and a pull request that is ready again is not
+// conflicting.
+func factoryConflictStatus(i FactoryItem) (state, reason string) {
+	found := -1
+	for n, ev := range i.History {
+		if factoryConflictEvents[ev.Kind] {
+			found = n
+		}
+	}
+	if found < 0 {
+		return "", ""
+	}
+	switch i.State {
+	case "draft", "stopped", "stopping", "closed":
+		return "", ""
+	case "ready":
+		if !factoryReadyConflictOwed(i) {
+			return "", ""
+		}
+	}
+	for _, ev := range i.History[found+1:] {
+		if ev.Kind == "effect_completed" && ev.Message == "publish" {
+			return "", ""
+		}
+	}
+	if i.Decision != nil {
+		return factoryConflictNeedsYou, i.Decision.Reason
+	}
+	return factoryConflictRepairing, i.History[found].Message
+}
+
+// factoryEventCIWait is the journal entry that says the checks of the head the
+// item pushed are taking longer than its wait allowance. It is a fact about the
+// wait and not a question: the factory goes on reading the forge by itself.
+const factoryEventCIWait = "ci_wait"
+
+// factoryCIWaitNoted reports whether the long wait that began at since is
+// already in the journal, so a wait that goes on is said once and not on every
+// read.
+func factoryCIWaitNoted(i FactoryItem, since time.Time) bool {
+	for n := len(i.History) - 1; n >= 0; n-- {
+		ev := i.History[n]
+		if ev.Kind == factoryEventCIWait && !ev.At.Before(since) {
+			return true
+		}
+	}
+	return false
+}

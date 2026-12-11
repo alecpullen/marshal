@@ -13,16 +13,20 @@ import (
 )
 
 // hoistResult records what hoistProjectGlobals did with a project config's
-// [providers] and [models.presets] sections.
+// [providers], [models.presets] and [models.overrides] sections.
 type hoistResult struct {
 	// providers and presets name the entries removed from the project file:
 	// either moved into the user config or dropped because the user config
 	// already carried an identical entry.
 	providers []string
 	presets   []string
+	// overrides names the [models.overrides] entries moved into the user
+	// config (or dropped as identical).
+	overrides []string
 	// conflicts name the entries left in the project file because the user
 	// config carries a materially different entry under the same name, as
-	// dotted paths ("providers.x", "models.presets.x/y").
+	// dotted paths ("providers.x", "models.presets.x/y",
+	// "models.overrides.p/m").
 	conflicts []string
 }
 
@@ -79,6 +83,41 @@ func hoistProjectGlobals(userPath, projectPath string, userFile, projectFile *co
 	}
 
 	if projectFile.Models != nil {
+		// [models.overrides] hoists like [models.presets]: a sparse tuning
+		// entry a repository carries still has to live in the user config,
+		// because model tuning is user-global. Identical entries are dropped
+		// from the project file, differing ones stay and are reported.
+		for ref, ov := range projectFile.Models.Overrides {
+			var u routing.ModelOverride
+			var ok bool
+			if userFile.Models != nil {
+				u, ok = userFile.Models.Overrides[ref]
+			}
+			if !ok {
+				if userFile.Models == nil {
+					userFile.Models = &fileModels{}
+				}
+				if userFile.Models.Overrides == nil {
+					userFile.Models.Overrides = map[string]routing.ModelOverride{}
+				}
+				userFile.Models.Overrides[ref] = ov
+				delete(projectFile.Models.Overrides, ref)
+				res.overrides = append(res.overrides, ref)
+				userChanged, projectChanged = true, true
+				continue
+			}
+			if reflect.DeepEqual(u, ov) {
+				delete(projectFile.Models.Overrides, ref)
+				res.overrides = append(res.overrides, ref)
+				projectChanged = true
+				continue
+			}
+			res.conflicts = append(res.conflicts, "models.overrides."+ref)
+		}
+		if len(projectFile.Models.Overrides) == 0 {
+			projectFile.Models.Overrides = nil
+		}
+
 		for name, p := range projectFile.Models.Presets {
 			var u routing.ModelPreset
 			var ok bool
@@ -106,13 +145,16 @@ func hoistProjectGlobals(userPath, projectPath string, userFile, projectFile *co
 			}
 			res.conflicts = append(res.conflicts, "models.presets."+name)
 		}
-		if len(projectFile.Models.Presets) == 0 {
+		// Only drop the whole [models] section when nothing is left in it: a
+		// conflicting override or preset must stay where its author put it.
+		if fileModelsIsEmpty(projectFile.Models) {
 			projectFile.Models = nil
 		}
 	}
 
 	sort.Strings(res.providers)
 	sort.Strings(res.presets)
+	sort.Strings(res.overrides)
 	sort.Strings(res.conflicts)
 
 	if !userChanged && !projectChanged {

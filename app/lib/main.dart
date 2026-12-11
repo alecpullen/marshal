@@ -233,6 +233,16 @@ Future<void> main() async {
                   : null,
             );
           },
+          // A factory worker's child is read by its own id on the worker's
+          // client. It passes no opener: opening a child's transcript is a
+          // read, and never reopens or resumes the worker's session (the
+          // bridge refuses to start a factory worker from a read anyway).
+          subagentStore: (thread, subagentId) {
+            final client = hosts.hosts
+                .firstWhere((host) => host.name == thread.host)
+                .client;
+            return StackStore(client, thread.id, subagentId: subagentId);
+          },
           // A factory worker with no running agent has no session to follow:
           // the bridge refuses that read so it cannot start the worker behind
           // its item. Its stored transcript is read another way, and starts
@@ -637,6 +647,9 @@ HostsModel studioHostsModel({
   required BridgeClient client,
 }) => HostsModel(
   () => store.hosts,
+  // A host that stops answering, or answers again, moves its row without the
+  // person asking: the section and a detail open on it follow the store.
+  fleet: store,
   // Hosts are added and removed on the daemon that keeps the tunnels — the one
   // this app runs beside, never a host reached through a forward (one-daemon
   // D15, plan 7). The first host is that daemon.

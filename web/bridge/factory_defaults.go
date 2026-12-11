@@ -3,6 +3,7 @@ package bridge
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // factoryResolveDefaults applies the project's defaults to a handoff.
@@ -98,11 +99,13 @@ func (a *factoryAPI) factoryResolveDefaults(req FactoryCreate) (FactoryCreate, e
 // runs: the backend never infers native from an empty project workspace, so a
 // project with none leaves the handoff exactly as it was.
 //
-// The routing fallback is the project's routing *profile* and nothing else.
-// The project's per-role overrides belong to its interactive agents, not to
-// this run, and an explicit factory or handoff route is never rewritten. A
-// project with no usable profile contributes no fallback at all, and the
-// stored routing message is only ever read.
+// The routing fallback is the project's own route and nothing else: the
+// {model, thinking} pair its agent settings select, restated in the canonical
+// shape so unknown keys the stored message carries do not travel with it. The
+// project's per-role overrides belong to its interactive agents, not to this
+// run, and an explicit factory or handoff route is never rewritten. A project
+// with no usable route contributes no fallback at all, and the stored routing
+// message is only ever read.
 func factoryApplyProjectAgentDefaults(c FactoryConfig, ps ProjectSettings) FactoryConfig {
 	// The subagent overrides are not among the fields this level fills: the
 	// project's factory defaults state them with pointer fields, and the
@@ -112,50 +115,77 @@ func factoryApplyProjectAgentDefaults(c FactoryConfig, ps ProjectSettings) Facto
 	if !c.Native && c.Workspace == "" {
 		c.Workspace = ps.Workspace
 	}
-	profile := factoryProjectRoutingProfile(ps.Routing)
-	if profile == "" {
-		return c
-	}
+	route := factoryProjectRouting(ps.Routing)
 	if len(c.ImplementerRouting) == 0 {
-		c.ImplementerRouting = factoryProfileRouting(profile)
+		c.ImplementerRouting = route
 	}
 	if len(c.ReviewerRouting) == 0 {
-		c.ReviewerRouting = factoryProfileRouting(profile)
+		c.ReviewerRouting = route
 	}
+	var defaultsImplementer, defaultsReviewer json.RawMessage
+	if ps.FactoryDefaults != nil {
+		defaultsImplementer, defaultsReviewer = ps.FactoryDefaults.ImplementerRouting, ps.FactoryDefaults.ReviewerRouting
+	}
+	c.ImplementerRouting = factoryRouteInheritingModel(c.ImplementerRouting, route, defaultsImplementer)
+	c.ReviewerRouting = factoryRouteInheritingModel(c.ReviewerRouting, route, defaultsReviewer)
 	return c
 }
 
-// projectRoutingProfileRoute is the whole route the fallback constructs: the
-// project's routing profile, with no per-role overrides.
-type projectRoutingProfileRoute struct {
-	Profile string `json:"profile"`
+// factoryRouteInheritingModel fills the model of a route that names a thinking
+// level and no model, from the project's own routes: the route its agent
+// settings select first, then the matching route in its factory defaults.
+//
+// A thinking-only route is what the working-draft editor produces from a
+// separate effort field, and what a person means by "keep the model, raise the
+// effort". Resolving it here rather than in the editor is what makes the
+// conversion and a typed handoff agree: both resolve through this function.
+// A route that names a model, names no thinking level, or finds no project
+// model to inherit is returned unchanged, and so is a non-object route: none of
+// them asks for inheritance, and none is rewritten.
+func factoryRouteInheritingModel(route, projectRoute, defaultRoute json.RawMessage) json.RawMessage {
+	if len(route) == 0 {
+		return route
+	}
+	var read factoryRouteRead
+	if json.Unmarshal(route, &read) != nil || strings.TrimSpace(read.Model) != "" || strings.TrimSpace(read.Thinking) == "" {
+		return route
+	}
+	for _, candidate := range []json.RawMessage{projectRoute, defaultRoute} {
+		var project factoryRouteRead
+		if json.Unmarshal(candidate, &project) != nil {
+			continue
+		}
+		if model := strings.TrimSpace(project.Model); model != "" {
+			return factoryModelRouting(model, read.Thinking)
+		}
+	}
+	return route
 }
 
-// factoryProfileRouting renders the fallback route for a profile.
-func factoryProfileRouting(profile string) json.RawMessage {
-	raw, err := json.Marshal(projectRoutingProfileRoute{Profile: profile})
-	if err != nil {
-		// A string always marshals; keeping the route unset is the only
-		// safe answer if that ever changed.
+// factoryProjectRouting reads the route a project's agent settings select, or
+// nil when they select none.
+//
+// Routing is stored as raw JSON, so an absent, null, malformed or routeless
+// message all read as "none": the fallback contributes nothing rather than
+// guessing, and nothing is ever written back to the stored message. A record
+// written before direct models stores a preset profile instead of a model; it
+// is carried through as the route it is, because the route rules still resolve
+// a profile to the configuration's default model.
+func factoryProjectRouting(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
 		return nil
 	}
-	return raw
-}
-
-// factoryProjectRoutingProfile reads the routing profile a project's agent
-// settings select, or "" when they select none. Routing is stored as raw JSON,
-// so an absent, null, malformed or non-string profile all read as "none": the
-// fallback contributes nothing rather than guessing, and nothing is written
-// back to the stored message.
-func factoryProjectRoutingProfile(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var route projectRoutingProfileRoute
+	var route factoryRouteRead
 	if err := json.Unmarshal(raw, &route); err != nil {
-		return ""
+		return nil
 	}
-	return route.Profile
+	if model := strings.TrimSpace(route.Model); model != "" {
+		return factoryModelRouting(model, route.Thinking)
+	}
+	if profile := strings.TrimSpace(route.Profile); profile != "" {
+		return factoryProfileRouting(profile)
+	}
+	return nil
 }
 
 // factoryMergeDefaults is resolution's upper precedence level: it applies a
@@ -372,12 +402,50 @@ func factoryValidateDefaults(d *FactoryDefaults) error {
 	if d.HostID != "" && d.HostID != "local" {
 		return fmt.Errorf("factory defaults: hostId must be local, got %q", d.HostID)
 	}
+	for n, route := range []json.RawMessage{d.ImplementerRouting, d.ReviewerRouting} {
+		if err := factoryValidateDefaultRoute(route); err != nil {
+			return fmt.Errorf("factory defaults: routing[%d] %v", n, err)
+		}
+	}
 	for n, k := range d.ExpectedChecks {
 		// Duplicated from factoryNormalize deliberately: that function is
 		// untouched by this slice, so the rule is not extracted from it.
 		if k.Name == "" || (k.Kind != "check_run" && k.Kind != "commit_status") || (k.Kind == "check_run" && k.AppID <= 0) || (k.Kind == "commit_status" && k.AppID != 0) {
 			return fmt.Errorf("factory defaults: expectedChecks[%d] has an invalid check identity", n)
 		}
+	}
+	return nil
+}
+
+// factoryValidateDefaultRoute checks a routing default on its own, without the
+// model configuration a preflight would consult: it is a shape and spelling
+// check, not a resolution. An unset route is fine, and so is the preset-era
+// profile a defaults record written before direct models still carries — the
+// route rules resolve it at preflight against the configuration's default
+// model, which a defaults record alone cannot know.
+func factoryValidateDefaultRoute(route json.RawMessage) error {
+	if len(route) == 0 {
+		return nil
+	}
+	var read factoryRouteRead
+	if err := json.Unmarshal(route, &read); err != nil {
+		return fmt.Errorf("must be a routing object")
+	}
+	model := strings.TrimSpace(read.Model)
+	if model == "" {
+		// A thinking-only route is completed from the project's own model by
+		// resolution, so it is valid on its own; a route that states nothing
+		// usable is not.
+		if strings.TrimSpace(read.Thinking) != "" || strings.TrimSpace(read.Profile) != "" {
+			return nil
+		}
+		return fmt.Errorf("must name a model or a profile")
+	}
+	if _, _, ok := parseBridgeModelRef(model); !ok {
+		return fmt.Errorf("model %q is not a canonical \"<provider>/<model>\" reference", model)
+	}
+	if !factoryThinkingValid(strings.TrimSpace(read.Thinking)) {
+		return fmt.Errorf("thinking level %q must not contain whitespace", read.Thinking)
 	}
 	return nil
 }

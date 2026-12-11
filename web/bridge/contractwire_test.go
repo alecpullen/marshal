@@ -273,6 +273,11 @@ func deltaRecordings() []wireRecording {
 			return emitSampleNotification(t,
 				`{"sessionId":"s-1","update":{"kind":"route","preset":"ollama-cloud/m","provider":"ollama-cloud","model":"m"}}`, "")
 		}},
+		{name: "delta_subagents", record: func(t *testing.T) []byte {
+			return emitSampleNotification(t,
+				`{"sessionId":"s-1","update":{"kind":"subagents","subagents":[{"id":3,"label":"scout","status":"running","model":"m","provider":"ollama-cloud","headline":"Reading the config.","drill":{"sessionId":"c-3"},"workspace":{"mode":"worktree","integration":"ready"}},{"id":4,"label":"reviewer","status":"done"}]}}`,
+				"")
+		}},
 		{name: "delta_mode", record: func(t *testing.T) []byte {
 			return emitSampleNotification(t,
 				`{"sessionId":"s-1","update":{"kind":"mode_changed","mode":"act","auto":true,"system_access":true,"access_revision":3}}`,

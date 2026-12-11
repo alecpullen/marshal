@@ -1,0 +1,87 @@
+package bridge
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// adoptHeadEvidence re-observes the item's latest pull request, so an adopt_head
+// command is answered from the forge rather than from the record a person is
+// trying to replace. The observation stays outside the journal's atomic
+// mutation for the same reason link_pr's does: nothing on the network belongs
+// inside that boundary.
+func (c *FactoryController) adoptHeadEvidence(ctx context.Context, item FactoryItem) (*factoryCompletionEvidence, error) {
+	if len(item.PRs) == 0 {
+		return nil, fmt.Errorf("%w: the work item has no pull request whose head could be adopted", ErrFactoryConflict)
+	}
+	number := item.PRs[len(item.PRs)-1].Number
+	repo, forge, cred, err := c.completionForge(ctx, item)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errFactoryConfig, err)
+	}
+	pr, err := forge.GetFactoryPR(ctx, repo, number, cred)
+	if err != nil {
+		return nil, factoryEvidenceError(fmt.Sprintf("#%d", number), err)
+	}
+	return &factoryCompletionEvidence{RepoID: factoryConfiguredRepoID(item), Link: pr}, nil
+}
+
+// factoryApplyAdoptHead records that a head the factory did not push is the
+// item's own work, rebased by hand.
+//
+// The ownership check refuses a pull request whose head is not the one the
+// journal recorded, and for a foreign push that is right: nothing tells a
+// person's conflict resolution from somebody else's change. A person who
+// resolved the conflict themselves can say so, and this is the only place that
+// says it. Everything that identifies the pull request — its number, its node,
+// the branch and the base the factory opened it on — is re-read from the forge
+// and must still match, so an adoption can neither rename the pull request,
+// retarget it, nor revive a closed one. Only the head moves, and only to the
+// head the forge reports.
+func factoryApplyAdoptHead(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, ev *factoryCompletionEvidence, now time.Time) error {
+	if p != nil {
+		return fmt.Errorf("%w: %s is not an action an MCP client may take", ErrFactoryConflict, c.Kind)
+	}
+	if i.Decision == nil || i.Decision.ID != c.DecisionID {
+		return fmt.Errorf("%w: the adoption answers a decision this item is no longer stopped on", ErrFactoryConflict)
+	}
+	if i.Decision.Kind != "conflict" {
+		return fmt.Errorf("%w: an adoption answers a conflict, not %q", ErrFactoryConflict, i.Decision.Kind)
+	}
+	reason := strings.TrimSpace(c.Reason)
+	if reason == "" {
+		return fmt.Errorf("%w: an adoption needs the person's reason", ErrFactoryConflict)
+	}
+	if ev == nil || strings.TrimSpace(ev.Link.HeadSHA) == "" {
+		return fmt.Errorf("%w: the pull request's head could not be observed, so there is nothing to adopt", ErrFactoryConflict)
+	}
+	if len(i.PRs) == 0 {
+		return fmt.Errorf("%w: the work item has no pull request whose head could be adopted", ErrFactoryConflict)
+	}
+	if !factoryPRMatches(*i, ev.Link) {
+		return fmt.Errorf("%w: pull request #%d is not the one this item opened on %s", ErrFactoryConflict, ev.Link.Number, i.Branch)
+	}
+	if ev.Link.State != "open" {
+		return fmt.Errorf("%w: pull request #%d is %s, so it has no head to adopt", ErrFactoryConflict, ev.Link.Number, ev.Link.State)
+	}
+	recorded := &i.PRs[len(i.PRs)-1]
+	if ev.Link.HeadSHA == recorded.HeadSHA {
+		return fmt.Errorf("%w: pull request #%d already stands on the head the factory recorded", ErrFactoryConflict, ev.Link.Number)
+	}
+	previous := recorded.HeadSHA
+	recorded.HeadSHA = ev.Link.HeadSHA
+	if strings.TrimSpace(ev.Link.BaseSHA) != "" {
+		recorded.BaseSHA = ev.Link.BaseSHA
+	}
+	i.History = append(i.History, p.event("pr_head_adopted",
+		fmt.Sprintf("adopted head %s for pull request #%d, replacing %s: %s",
+			factorySeedShortSHA(ev.Link.HeadSHA), ev.Link.Number, factorySeedShortSHA(previous), reason),
+		i.Decision.ID, now))
+	i.Decision = nil
+	// The adopted head has not been checked, so the item stands where CI and
+	// the review are read, and the ready step derives itself once they pass.
+	i.State = "checking"
+	return nil
+}

@@ -301,6 +301,28 @@ void main() {
     ]);
   });
 
+  test('a question journalled with no question text keeps its reason', () {
+    // Before the worker's reason had a field of its own, the question was
+    // stored in the reason and the question left empty.
+    final legacy = FactoryDecision.fromJson({
+      'id': 'decision-1',
+      'kind': 'question',
+      'question': '',
+      'reason': 'Which inspection?',
+      'effectId': 'effect-1',
+      'createdAt': '2026-11-17T09:40:00Z',
+    });
+    final ask = asksOf(
+      'local',
+      factoryItem(state: 'implementing', decision: legacy),
+    ).single;
+    expect(ask.kind, AskKind.decision);
+    expect(ask.body, 'Which inspection?', reason: 'shown as today');
+    expect(ask.actions, [
+      const AskAction('Answer', primary: true, kind: AskActionKind.reply),
+    ]);
+  });
+
   test('an unknown outcome is reconciled, and never answered', () {
     final ask = asksOf(
       'local',

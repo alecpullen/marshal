@@ -22,10 +22,10 @@ import (
 	"marshal/internal/acpclient/rpc"
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
-	"marshal/internal/app/presetsetup"
 	"marshal/internal/app/session"
 	"marshal/internal/commands"
 	"marshal/internal/credentials"
+	"marshal/internal/llm/pricing"
 	"marshal/internal/llm/provider"
 	"marshal/internal/llm/provider/modelcache"
 	"marshal/internal/llm/routing"
@@ -533,16 +533,15 @@ func reconnectMCPClearsNoticesBeforeTheReload(t *testing.T, open openSettings) {
 	}
 }
 
-// preparePresetsRunsPresetSetup pins preset setup over the seam: one preset
-// per reported model, the provenance returned raw, and the caller's config left
-// alone. A sidecar it cannot read yields no provenance at all.
+// preparePresetsRunsPresetSetup pins the compatibility stub: presets were
+// replaced by the flat [models] slots, so the method reports an empty setup and
+// returns the caller's preset map untouched.
 func preparePresetsRunsPresetSetup(t *testing.T, open openSettings) {
 	ctx := context.Background()
 	state := newConfigState(t, "s1", config.Default(), t.TempDir())
 	models := []schema.ModelInfo{{ID: "qwen2.5-coder:7b"}, {ID: "llama3"}}
 
-	dir := t.TempDir()
-	host, _ := open(t, service.Deps{State: state, ModelCacheDir: dir})
+	host, _ := open(t, service.Deps{State: state, ModelCacheDir: t.TempDir()})
 	cfg := config.Default()
 	cfg.Models.Presets = map[string]routing.ModelPreset{"keep/me": {Provider: "keep", Model: "me"}}
 
@@ -550,56 +549,23 @@ func preparePresetsRunsPresetSetup(t *testing.T, open openSettings) {
 	if err != nil {
 		t.Fatalf("PreparePresets: %v", err)
 	}
-	for _, name := range []string{"ollama/qwen2.5-coder:7b", "ollama/llama3"} {
-		if _, ok := presets[name]; !ok {
-			t.Errorf("presets = %v, want one for %q", presets, name)
-		}
+	if len(presets) != 1 {
+		t.Errorf("presets = %v, want the caller's single entry returned unchanged", presets)
 	}
-	if got := len(cfg.Models.Presets); got != 1 {
-		t.Errorf("the caller's preset map holds %d entries, want the one it passed: Apply must work on a copy", got)
+	if len(cfg.Models.Presets) != 1 {
+		t.Errorf("the caller's preset map holds %d entries, want the one it passed", len(cfg.Models.Presets))
 	}
-	if got, want := setup.Managed, []string{"ollama/llama3", "ollama/qwen2.5-coder:7b"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("Managed = %v, want %v", got, want)
+	if setup.Prepared != 0 || setup.Matched != 0 || setup.Fallback != 0 {
+		t.Errorf("setup = %+v, want the empty setup the stub reports", setup)
 	}
-	if setup.Prepared != 2 {
-		t.Errorf("Prepared = %d, want 2", setup.Prepared)
-	}
-	var provenance presetsetup.Provenance
-	if err := json.Unmarshal(setup.Provenance, &provenance); err != nil {
-		t.Fatalf("decode Provenance: %v", err)
-	}
-	if got := len(provenance.Presets); got != 2 {
-		t.Errorf("provenance holds %d presets, want 2", got)
-	}
-
-	// A corrupt sidecar is an error to read, so no provenance is reported and
-	// nothing may be saved.
-	corrupt := t.TempDir()
-	path := presetsetup.ProvenancePath(corrupt)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatalf("create the sidecar's directory: %v", err)
-	}
-	if err := os.WriteFile(path, []byte("{not json"), 0o644); err != nil {
-		t.Fatalf("write the corrupt sidecar: %v", err)
-	}
-	corruptHost, _ := open(t, service.Deps{State: state, ModelCacheDir: corrupt})
-	presets, setup, err = corruptHost.PreparePresets(ctx, config.Default(), "ollama", "http://127.0.0.1:11434", models)
-	if err != nil {
-		t.Fatalf("PreparePresets with a corrupt sidecar: %v", err)
-	}
-	if got := len(presets); got != 2 {
-		t.Errorf("presets = %d, want the two reported models created anyway", got)
-	}
-	if setup.Provenance != nil {
-		t.Errorf("Provenance = %s, want nil for a sidecar it cannot read", setup.Provenance)
-	}
-	if len(setup.Managed) != 0 {
-		t.Errorf("Managed = %v, want empty without a provenance", setup.Managed)
+	if setup.Provenance != nil || len(setup.Managed) != 0 {
+		t.Errorf("setup carries provenance %s / managed %v, want neither", setup.Provenance, setup.Managed)
 	}
 }
 
-// saveProvenanceWritesTheSidecar pins the write: the raw value lands at the
-// sidecar's path, and a nil value writes nothing.
+// saveProvenanceWritesTheSidecar pins the compatibility stub: without
+// bulk-prepared presets there is no provenance sidecar, so the call accepts any
+// payload and writes nothing.
 func saveProvenanceWritesTheSidecar(t *testing.T, open openSettings) {
 	ctx := context.Background()
 	state := newConfigState(t, "s1", config.Default(), t.TempDir())
@@ -610,25 +576,15 @@ func saveProvenanceWritesTheSidecar(t *testing.T, open openSettings) {
 	if err := host.SaveProvenance(ctx, raw); err != nil {
 		t.Fatalf("SaveProvenance: %v", err)
 	}
-	data, err := os.ReadFile(presetsetup.ProvenancePath(dir))
-	if err != nil {
-		t.Fatalf("read the sidecar: %v", err)
-	}
-	var p presetsetup.Provenance
-	if err := json.Unmarshal(data, &p); err != nil {
-		t.Fatalf("decode the sidecar: %v", err)
-	}
-	if _, ok := p.Presets["ollama/m"]; !ok {
-		t.Errorf("sidecar presets = %v, want %q", p.Presets, "ollama/m")
-	}
-
-	empty := t.TempDir()
-	emptyHost, _ := open(t, service.Deps{State: state, ModelCacheDir: empty})
-	if err := emptyHost.SaveProvenance(ctx, nil); err != nil {
+	if err := host.SaveProvenance(ctx, nil); err != nil {
 		t.Fatalf("SaveProvenance(nil): %v", err)
 	}
-	if _, err := os.Stat(presetsetup.ProvenancePath(empty)); !os.IsNotExist(err) {
-		t.Errorf("sidecar stat after a nil save = %v, want it not to exist", err)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read the cache dir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("cache dir holds %d entries after SaveProvenance, want none: nothing writes a sidecar any more", len(entries))
 	}
 }
 
@@ -1956,5 +1912,128 @@ func TestSettingsCallBudget(t *testing.T) {
 		pipeMedian, serviceMedian, pipeMedian-serviceMedian, runs)
 	if diff := pipeMedian - serviceMedian; diff >= time.Millisecond {
 		t.Fatalf("save_user_value pipe overhead = %v, budget 1ms (R10): do not loosen it", diff)
+	}
+}
+
+// userConfigPathFor prepares a home whose user config is Deps.UserConfigPath
+// and returns the path plus a session state over a separate working dir.
+func userConfigPathFor(t *testing.T) (home, dir, path string, state *session.State) {
+	t.Helper()
+	t.Setenv("MARSHAL_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	home = t.TempDir()
+	dir = t.TempDir()
+	path = config.UserConfigPath(home)
+	state = newConfigState(t, "s1", config.Default(), dir)
+	return home, dir, path, state
+}
+
+// TestSaveUserModelOverridesRoundTrip pins config/save_model_overrides over
+// both arms: the sparse table lands on disk, a zero-value entry is pruned, and
+// a Pricing survives the crossing typed as *pricing.ModelPricing rather than
+// decaying to a map[string]any.
+func TestSaveUserModelOverridesRoundTrip(t *testing.T) {
+	prices := &pricing.ModelPricing{InputPerMTokCents: 250, OutputPerMTokCents: 1000}
+	for _, arm := range hostArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			home, dir, path, state := userConfigPathFor(t)
+			if err := config.SaveUserConfigModelOverrides(path, map[string]routing.ModelOverride{
+				"alpha/priced": {ContextWindow: 128000, Pricing: prices},
+			}); err != nil {
+				t.Fatalf("seed overrides: %v", err)
+			}
+			host, _ := arm.open(t, service.Deps{State: state, HomeDir: home, UserConfigPath: path})
+			ctx := context.Background()
+
+			// The write carries what a client that read the config would send
+			// back: the pricing included, retyped on the far side.
+			write := map[string]routing.ModelOverride{
+				"alpha/priced": {ContextWindow: 128000, Thinking: "high", Pricing: prices},
+				"alpha/plain":  {ContextWindow: 32000},
+			}
+			baseline := map[string]routing.ModelOverride{
+				"alpha/priced": {ContextWindow: 128000, Pricing: prices},
+			}
+			if err := host.SaveUserModelOverrides(ctx, write, baseline); err != nil {
+				t.Fatalf("SaveUserModelOverrides: %v", err)
+			}
+			got := loadUserConfig(t, home, dir).Models.Overrides
+			if ov := got["alpha/plain"]; ov.ContextWindow != 32000 {
+				t.Errorf("alpha/plain = %+v, want the written context window", ov)
+			}
+			if ov := got["alpha/priced"]; ov.Thinking != "high" {
+				t.Errorf("alpha/priced = %+v, want the written thinking", ov)
+			} else if p, ok := ov.Pricing.(*pricing.ModelPricing); !ok {
+				t.Errorf("alpha/priced Pricing = %T, want the *pricing.ModelPricing preserved", ov.Pricing)
+			} else if p.InputPerMTokCents != 250 {
+				t.Errorf("alpha/priced Pricing = %+v, want the sent rates", p)
+			}
+
+			// A zero entry is pruned, so resetting leaves no key behind.
+			if err := host.SaveUserModelOverrides(ctx, map[string]routing.ModelOverride{
+				"alpha/plain": {},
+			}, map[string]routing.ModelOverride{"alpha/plain": {ContextWindow: 32000}}); err != nil {
+				t.Fatalf("SaveUserModelOverrides zero entry: %v", err)
+			}
+			if _, ok := loadUserConfig(t, home, dir).Models.Overrides["alpha/plain"]; ok {
+				t.Error("alpha/plain survived a zero-value write, want it pruned")
+			}
+		})
+	}
+}
+
+// TestSaveUserModelsRoundTrip pins config/save_models over both arms: the flat
+// slots, the embedding model and the sparse override table land in one write.
+func TestSaveUserModelsRoundTrip(t *testing.T) {
+	for _, arm := range hostArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			home, dir, path, state := userConfigPathFor(t)
+			host, _ := arm.open(t, service.Deps{State: state, HomeDir: home, UserConfigPath: path})
+			ctx := context.Background()
+
+			models := config.ModelsConfig{
+				Default:  "alpha/big",
+				Fast:     "alpha/small",
+				Reviewer: "",
+				Overrides: map[string]routing.ModelOverride{
+					"alpha/big": {Thinking: "high"},
+				},
+			}
+			if err := host.SaveUserModels(ctx, models, "alpha/embed", nil); err != nil {
+				t.Fatalf("SaveUserModels: %v", err)
+			}
+			got := loadUserConfig(t, home, dir)
+			if got.Models.Default != "alpha/big" || got.Models.Fast != "alpha/small" || got.Models.Reviewer != "" {
+				t.Errorf("slots = %+v, want the written default and fast", got.Models)
+			}
+			if got.Indexing.EmbeddingModel != "alpha/embed" {
+				t.Errorf("embedding model = %q, want %q", got.Indexing.EmbeddingModel, "alpha/embed")
+			}
+			if ov := got.Models.Overrides["alpha/big"]; ov.Thinking != "high" {
+				t.Errorf("override = %+v, want the written thinking", ov)
+			}
+
+			// A later write clears the optional slots.
+			if err := host.SaveUserModels(ctx, config.ModelsConfig{Default: "alpha/big"}, "", nil); err != nil {
+				t.Fatalf("SaveUserModels clearing: %v", err)
+			}
+			got = loadUserConfig(t, home, dir)
+			if got.Models.Fast != "" || got.Indexing.EmbeddingModel != "" {
+				t.Errorf("fast = %q embedding = %q, want both cleared", got.Models.Fast, got.Indexing.EmbeddingModel)
+			}
+			if got.Models.Default != "alpha/big" {
+				t.Errorf("default = %q, want %q kept", got.Models.Default, "alpha/big")
+			}
+			// A nil override map with a nil baseline leaves the table alone:
+			// mergeMap has no snapshot to compare against, so a disk entry
+			// absent from the write counts as another process's and is kept.
+			// The precondition matters — a non-nil baseline that held
+			// alpha/big would read the same omission as an intentional
+			// deletion and prune it. M4 keeps slots-only saves from wiping
+			// the tuning by passing a nil baseline here.
+			if ov := got.Models.Overrides["alpha/big"]; ov.Thinking != "high" {
+				t.Errorf("override after the clearing write = %+v, want the kept thinking", ov)
+			}
+		})
 	}
 }

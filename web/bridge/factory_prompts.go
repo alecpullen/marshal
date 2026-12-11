@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 // The narration bounds are fixed, so an oversized report fails at parse time
@@ -24,10 +25,74 @@ const (
 	factoryNarrationMaxTotalRunes = 64_000
 )
 
+// factoryReportBlock is the last fenced JSON block of a worker's message with
+// the control characters inside its string literals escaped. A model writing a
+// report often puts a literal tab or newline inside a string, which encoding/json
+// refuses ("invalid character '\t' in string literal") and which cost a finished
+// item its report. Bytes outside string literals are never touched, so JSON that
+// is malformed in any other way is still refused.
+func factoryReportBlock(text string) (string, bool) {
+	block, ok := lastJSONBlock(text)
+	if !ok {
+		return "", false
+	}
+	return factoryEscapeControlsInStrings(block), true
+}
+
+// factoryEscapeControlsInStrings escapes each raw control character (below
+// U+0020) that sits inside a JSON string literal, tracking the quote and escape
+// state so an escaped quote does not end the string.
+func factoryEscapeControlsInStrings(s string) string {
+	var b strings.Builder
+	inString, escaped := false, false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		switch {
+		case !inString:
+			if ch == '"' {
+				inString = true
+			}
+			b.WriteByte(ch)
+		case escaped:
+			escaped = false
+			// A backslash followed by a raw control character is not a legal
+			// escape; the control is escaped like any other inside the string.
+			if ch < 0x20 {
+				b.WriteString(factoryControlEscape(ch))
+			} else {
+				b.WriteByte(ch)
+			}
+		case ch == '\\':
+			escaped = true
+			b.WriteByte(ch)
+		case ch == '"':
+			inString = false
+			b.WriteByte(ch)
+		case ch < 0x20:
+			b.WriteString(factoryControlEscape(ch))
+		default:
+			b.WriteByte(ch)
+		}
+	}
+	return b.String()
+}
+
+func factoryControlEscape(ch byte) string {
+	switch ch {
+	case '\n':
+		return `\n`
+	case '\r':
+		return `\r`
+	case '\t':
+		return `\t`
+	}
+	return fmt.Sprintf(`\u%04x`, ch)
+}
+
 // ParseFactoryReport accepts only the final structured block for this effect.
 // The caller is responsible for proving that the message came from this turn.
 func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (FactoryReport, error) {
-	block, ok := lastJSONBlock(text)
+	block, ok := factoryReportBlock(text)
 	if !ok {
 		return FactoryReport{}, fmt.Errorf("factory: missing final JSON report")
 	}
@@ -87,8 +152,20 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 		if wire.InputsAccessible == nil || !*wire.InputsAccessible || wire.Findings == nil || wire.BaseSHA != baseSHA || wire.HeadSHA != headSHA || baseSHA == "" || headSHA == "" {
 			return FactoryReport{}, fmt.Errorf("factory: review evidence incomplete or mismatched")
 		}
+		// A finding with no title takes one from its body, so a finished
+		// review is not lost to one missing field. A finding with neither a
+		// title nor a body says nothing: a nit is dropped, but a blocking or
+		// should-fix finding (or one with an invalid severity) rejects the
+		// report, because dropping it would let the change pass unreviewed.
+		kept := make([]ReviewFinding, 0, len(*wire.Findings))
 		for _, finding := range *wire.Findings {
 			if strings.TrimSpace(finding.Title) == "" {
+				finding.Title = factoryFindingTitleFromBody(finding.Body)
+			}
+			if finding.Title == "" {
+				if finding.Severity == "nit" {
+					continue
+				}
 				return FactoryReport{}, fmt.Errorf("factory: review finding requires title")
 			}
 			switch finding.Severity {
@@ -96,7 +173,9 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 			default:
 				return FactoryReport{}, fmt.Errorf("factory: invalid review finding severity")
 			}
+			kept = append(kept, finding)
 		}
+		wire.Findings = &kept
 	}
 	// Placed after the reviewer block so a reviewer report is never rejected
 	// for a missing narration.
@@ -122,6 +201,35 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 		}
 		return *wire.Findings
 	}(), Narration: wire.Narration}, nil
+}
+
+// factoryFindingTitleMaxRunes bounds a title derived from a finding's body,
+// the ellipsis included. The wire carries no title limit of its own.
+const factoryFindingTitleMaxRunes = 80
+
+// factoryFindingTitleFromBody derives a finding's title from its body: the
+// first non-empty line, trimmed, and cut at a word boundary to
+// factoryFindingTitleMaxRunes with a trailing ellipsis when it is longer. A
+// body with no text yields "".
+func factoryFindingTitleFromBody(body string) string {
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		runes := []rune(line)
+		if len(runes) <= factoryFindingTitleMaxRunes {
+			return line
+		}
+		cut := runes[:factoryFindingTitleMaxRunes-1]
+		if !unicode.IsSpace(runes[factoryFindingTitleMaxRunes-1]) {
+			if at := strings.LastIndexFunc(string(cut), unicode.IsSpace); at > 0 {
+				cut = []rune(string(cut)[:at])
+			}
+		}
+		return strings.TrimRightFunc(string(cut), unicode.IsSpace) + "…"
+	}
+	return ""
 }
 
 // validateFactoryNarration enforces the fixed bounds, the repository-relative
@@ -314,6 +422,62 @@ const factoryReviewSeveritiesPrompt = "Grade every finding with one of three sev
 	"- nit: everything else, including style, naming, comments, duplication, efficiency without a measured cost, and test shape.\n" +
 	"Only blocking and should-fix findings send the change back for repair; nits are recorded in the pull request. Never grade a finding higher than it is in order to get it fixed.\n"
 
+// factoryDelegationCap is the concurrency a delegation section states. An
+// enabled snapshot is validated at approval, so a cap below one can only be an
+// approval written by hand; it states the tightest cap a session enforces
+// rather than telling a model it may run no child at all.
+func factoryDelegationCap(settings FactorySubagentSettings) int {
+	if settings.Concurrency < 1 {
+		return 1
+	}
+	return settings.Concurrency
+}
+
+// factoryImplementerDelegationSection is what an implementer whose approved
+// snapshot enables subagents is told about delegating. The plan's own
+// "Parallel-safe with" marks say what may run in parallel; this section says
+// how, and what the report must account for afterwards. It renders nothing at
+// all when subagents are disabled, so a worker without them has the prompt it
+// always had (design D1).
+func factoryImplementerDelegationSection(settings FactorySubagentSettings) string {
+	if !settings.Enabled {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Delegation:\n")
+	fmt.Fprintf(&b, "This approval allows subagents, up to %d at a time. A plan task marked \"Parallel-safe with\" another may be given to a child instead of done here; tasks the plan does not mark that way stay yours, in plan order.\n", factoryDelegationCap(settings))
+	b.WriteString("- Commit whatever the children need first, then call agent.run once per task, one task per child. Leave the workspace at its default: each child gets its own isolated worktree and branch.\n")
+	b.WriteString("- Tell each child to commit its own task, using the plan's commit title for that task.\n")
+	b.WriteString("- When a child finishes, inspect its candidate commit. Then either integrate it with agent.integrate, or abandon it with agent.discard and do that task yourself.\n")
+	b.WriteString("- A child you discard must be named in your narration's limitations, so the pull request says what was abandoned.\n")
+	b.WriteString("- Run the relevant tests on the integrated result before you report.\n")
+	b.WriteString("Every isolated child must be integrated, have no changes, or be discarded before you report; the factory rejects a report that leaves one unaccounted for, and a discarded child it cannot find in your limitations.\n")
+	return b.String()
+}
+
+// factoryReviewerDelegationSection is what a reviewer whose approved snapshot
+// enables subagents is told about splitting a large review. The children share
+// the reviewer's checkout and the reviewer's ask mode, so they may read but
+// never edit, and the one report is still the reviewer's own (design D1).
+func factoryReviewerDelegationSection(settings FactorySubagentSettings) string {
+	if !settings.Enabled {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Delegation:\n")
+	fmt.Fprintf(&b, "This approval allows subagents, up to %d at a time. A large review may be split by area: give each child a disjoint set of paths and dispatch it with agent.run, passing \"workspace\": \"shared\" so it reads the checkout you are reviewing.\n", factoryDelegationCap(settings))
+	b.WriteString("Tell every child to read only and edit nothing. Merge their findings into your one report and remove what they duplicate; the findings you report are yours.\n")
+	return b.String()
+}
+
+// factoryReviewerNeedsInputPrompt keeps a reviewer from stopping for the person
+// over a code-review finding. A finding, an unresolved earlier one included,
+// belongs in a complete review at its severity, where it starts a repair round
+// by itself; needs_input is the person's alone to resolve.
+const factoryReviewerNeedsInputPrompt = "Report every finding, including an earlier finding that is still unresolved, in a complete review at its severity; a complete review with blocking or should-fix findings starts a repair by itself.\n" +
+	"Return needs_input only for a decision only the person can make: product intent, scope, a conflict between the plan and the spec, or missing access.\n" +
+	"Example: an earlier should-fix that is still open is a finding. Whether the change should also cover a feature the plan leaves out is the person's decision.\n"
+
 // factoryRepairFindingsMax bounds the earlier findings a repair review is
 // shown. The newest are kept, because they are the ones the round in front of
 // the reviewer was meant to answer; the older ones are counted and left out, so
@@ -423,6 +587,21 @@ func factoryRepairReviewSection(item FactoryItem, effect FactoryEffect) string {
 // stacked item is built on, and is read only for a review: a reviewer sees what
 // its candidate stands on, and an implementer never gets that section.
 func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...factoryBuiltOn) (string, error) {
+	return buildFactoryPrompt(item, effect, nil, builtOn)
+}
+
+// BuildFactoryRepairPrompt is BuildFactoryPrompt for a turn that follows a
+// rejection, with the worker session's own child evidence in hand. A repair
+// round is told which isolated children have not reached its branch, so the same
+// report that was refused for them is not written again (design D2).
+//
+// children is the session's projection, never the rejected decision's prose: the
+// decision says a report was refused, while the session's record says of what.
+func BuildFactoryRepairPrompt(item FactoryItem, effect FactoryEffect, children []FactoryRepairChild, builtOn ...factoryBuiltOn) (string, error) {
+	return buildFactoryPrompt(item, effect, children, builtOn)
+}
+
+func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn) (string, error) {
 	if effect.ID == "" || (effect.Kind != "implement" && effect.Kind != "review") {
 		return "", fmt.Errorf("factory: unsupported prompt effect")
 	}
@@ -434,12 +613,15 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...facto
 	fmt.Fprintf(&b, "Factory operation ID: %s\nTask: %s\nApproved plan:\n%s\nApproved spec:\n%s\n", effect.ID, item.Title, a.Plan, a.Spec)
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Use ask mode; do not edit files. Report inputsAccessible, baseSha, headSha, and findings (possibly []).\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
+		b.WriteString(factoryReviewerDelegationSection(a.ReviewerSubagents))
 		b.WriteString(factoryReviewSeveritiesPrompt)
+		b.WriteString(factoryReviewerNeedsInputPrompt)
 		b.WriteString(factoryBuiltOnSection(builtOn))
 		b.WriteString(factoryRepairReviewSection(item, effect))
 	} else {
 		b.WriteString("Implement the approved scope, run relevant tests, and provide a concise engineering report. Do not push or merge. If blocked, return needs_input with a question and reason.\n")
 		b.WriteString("Narrate the change for the pull request description: the issue and the proposed solution, the approach, the existing behaviour it changes, the alternatives and trade-offs, the implementation choice, how you verified it, and its limitations — with optional code excerpts (path, lang, code). The narration goes in the final JSON report's narration object, described below; prose outside the JSON block is not read.\n")
+		b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
 		if effect.Round > 1 {
 			var prev FactoryRound
 			found := false
@@ -458,8 +640,8 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...facto
 				branch := factoryTargetBranch(item)
 				fmt.Fprintf(&b, "The delivery pull request conflicts with its target branch %s, so the forge runs no checks on it until the conflict is resolved. Merge commit %s of %s into your branch: run git fetch origin %s, then git merge %s. Always merge; never rebase and never force-push. Resolve the conflicts so that both sides' intent is kept: what the target branch changed and what this work changed. Run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", branch, target, branch, branch, target)
 			}
-			if oldBase, newBase, reason, ok := factoryRestackConflict(item, effect); ok {
-				fmt.Fprintf(&b, "This item is built on other ready work that moved, and the factory could not replay this item's own commits onto it: %s. Run git rebase --onto %s %s in the checkout, resolve each conflict so that both sides' intent is kept — what this item changed and what its needs changed — and continue the rebase to the end. Never force-push and never merge the new base in: the factory rebases and publishes for you. Run the relevant tests and commit nothing that is not part of the resolution.\n", reason, newBase, oldBase)
+			if _, newBase, reason, ok := factoryRestackConflict(item, effect); ok {
+				fmt.Fprintf(&b, "This item is built on other ready work that moved, and the factory could not replay this item's own commits onto it: %s. Merge commit %s into your branch: run git merge %s in the checkout (the commit is already there; if git does not know it, run git fetch origin %s first). Always merge; never rebase and never force-push, because the branch's published commits must stay exactly as they are and your merge commit has to descend from them. Resolve each conflict so that both sides' intent is kept — what this item changed and what its needs changed — run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", reason, newBase, newBase, factoryPRBase(item))
 			}
 			if prev.CI != nil {
 				for _, check := range prev.CI.Checks {
@@ -471,11 +653,83 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...facto
 			if prev.Review != nil {
 				b.WriteString(factoryRepairFindingsSection(prev.Review))
 			}
+			b.WriteString(factoryUnintegratedSection(unintegrated))
 			b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
 		}
 	}
-	b.WriteString(factoryReportFieldsPrompt(effect.Kind, ""))
+	b.WriteString(factoryAnsweredQuestionSection(item, effect))
+	b.WriteString(factoryReportFieldsPrompt(effect.Kind, effect.ID, ""))
 	return b.String(), nil
+}
+
+// factoryUnintegratedSection renders, for a repair round, the subagents of the
+// worker's session whose isolated work has not reached its branch. Each line
+// follows the existing "CI failure" and "Review finding" lines, so a round reads
+// one list of evidence in one shape. An empty list renders nothing at all: a
+// repair for a review finding has nothing to say here (design D2).
+//
+// A discarded child is the one case with no integration to attempt: its line is
+// its own, and its sentence asks only for the explanation the narration owes, so
+// a round is never sent to integrate work that no longer exists.
+func factoryUnintegratedSection(children []FactoryRepairChild) string {
+	if len(children) == 0 {
+		return ""
+	}
+	var unintegrated, discarded strings.Builder
+	for _, child := range children {
+		if child.Child.Integration == factoryChildIntegrationDiscarded {
+			fmt.Fprintf(&discarded, "Discarded subagent %d (%s): not named in the narration's limitations\n", child.Child.ID, factoryChildName(child.Child))
+			continue
+		}
+		fmt.Fprintf(&unintegrated, "Unintegrated subagent %d (%s): %s\n", child.Child.ID, factoryChildName(child.Child), child.State)
+	}
+	var b strings.Builder
+	b.WriteString(unintegrated.String())
+	if unintegrated.Len() > 0 {
+		b.WriteString("Integrate each of these subagents' work into your branch with agent.integrate, or discard it with agent.discard and name it in your narration's limitations. Your report is rejected while one is unaccounted for.\n")
+	}
+	b.WriteString(discarded.String())
+	if discarded.Len() > 0 {
+		b.WriteString("A discarded subagent has no work to integrate: name it in your narration's limitations, and your report accepts it.\n")
+	}
+	return b.String()
+}
+
+// factoryAnsweredQuestionSection tells a worker the person's answer to the
+// question it asked. The answer command journals an "answer" event that names
+// the effect which asked, and that effect's report holds the question.
+//
+// Only the first implement or review effect after the asker carries it: that
+// is the step the answer unblocks, whichever role asked, and the worker keeps
+// the answer in its own session from then on. A later round is a different
+// piece of work and is not shown it again. A second dispatch of the same effect
+// (a retry) is the same step and is shown it again. The section is per-item
+// text at the end of the prompt, after everything the item already carried, so
+// a prompt with no answered question is byte for byte what it was.
+func factoryAnsweredQuestionSection(item FactoryItem, effect FactoryEffect) string {
+	at := -1
+	for n := range item.Effects {
+		if item.Effects[n].ID == effect.ID {
+			at = n
+			break
+		}
+	}
+	for n := at - 1; n >= 0; n-- {
+		asker := item.Effects[n]
+		if asker.Kind != "implement" && asker.Kind != "review" {
+			continue
+		}
+		if asker.Outcome == nil || asker.Outcome.Report == nil || asker.Outcome.Report.Outcome != "needs_input" {
+			return ""
+		}
+		for h := len(item.History) - 1; h >= 0; h-- {
+			if ev := item.History[h]; ev.Kind == "answer" && ev.EffectID == asker.ID {
+				return fmt.Sprintf("You asked: %s\nThe person answered: %s\nFollow the answer and do not ask the same question again.\n", asker.Outcome.Report.Question, ev.Message)
+			}
+		}
+		return ""
+	}
+	return ""
 }
 
 // factoryRepairFindingsSection renders the previous review's findings for a
@@ -504,15 +758,21 @@ func factoryRepairFindingsSection(review *FactoryReport) string {
 
 // factoryReportFieldsPrompt tells a worker which fields its final JSON block
 // carries. A reviewer reports its evidence and findings; an implementer
-// reports its outcome and narration, and is never asked for findings. A
-// non-empty continuationID is named first, for a continuation turn.
-func factoryReportFieldsPrompt(kind, continuationID string) string {
+// reports its outcome and narration, and is never asked for findings. The
+// operationID is the effect's own and is quoted for both roles. A non-empty
+// continuationID is named first, for a continuation turn.
+func factoryReportFieldsPrompt(kind, operationID, continuationID string) string {
 	var b strings.Builder
 	b.WriteString("Finish with a fenced JSON block containing ")
 	if continuationID != "" {
 		fmt.Fprintf(&b, "continuationId (%q), ", continuationID)
 	}
-	b.WriteString("operationId, outcome (complete or needs_input), summary, question, reason")
+	// The ID is quoted here, beside the field, because the header that first
+	// names it sits far above a long prompt. A worker resumed for a later
+	// round still has its earlier report in context and copies that report's
+	// ID, which ParseFactoryReport rightly rejects as another operation's.
+	fmt.Fprintf(&b, "operationId (%q: this operation's; never copy an operation ID from an earlier report), ", operationID)
+	b.WriteString("outcome (complete or needs_input), summary, question, reason")
 	if kind == "review" {
 		b.WriteString(", baseSha, headSha, inputsAccessible, and findings.\n")
 		b.WriteString("findings is an array with one object per finding, each with severity (blocking, should-fix or nit), title, and optionally path, line and body. Use [] when there are none. Never write a finding as a plain string.\n")

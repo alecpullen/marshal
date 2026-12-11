@@ -16,50 +16,50 @@ func kp(s string) tea.KeyPressMsg {
 	return tea.KeyPressMsg{Code: r[0], Text: s}
 }
 
-func TestIndexingFrameEmbeddingPresetPicker(t *testing.T) {
+func TestIndexingFrameEmbeddingModelPicker(t *testing.T) {
 	s := newState(config.Default())
-	s.cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/nomic-embed-text": {Name: "ollama/nomic-embed-text", Provider: "ollama", Model: "nomic-embed-text"},
+	s.cfg.Providers = map[string]config.ProviderConfig{
+		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
 	ps := newPaneStack(indexingFrame(s))
 	ps.SetSize(60, 20)
 
-	// Navigate to the Embedding preset row.
-	for ps.Top().List.CursorRow().Title != "Embedding preset" {
+	// Navigate to the Embedding model row.
+	for ps.Top().List.CursorRow().Title != "Embedding model" {
 		ps.Update(kp("j"))
 	}
 	row := ps.Top().List.CursorRow()
 	if row == nil {
-		t.Fatal("expected an Embedding preset row")
+		t.Fatal("expected an Embedding model row")
 	}
-	if row.ID != "indexing.embedding_preset" {
-		t.Fatalf("expected id indexing.embedding_preset, got %q", row.ID)
+	if row.ID != "indexing.embedding_model" {
+		t.Fatalf("expected id indexing.embedding_model, got %q", row.ID)
 	}
-	if row.TomlPath != "indexing.embedding_preset" {
-		t.Fatalf("expected tomlPath indexing.embedding_preset, got %q", row.TomlPath)
+	if row.TomlPath != "indexing.embedding_model" {
+		t.Fatalf("expected tomlPath indexing.embedding_model, got %q", row.TomlPath)
 	}
 	// Empty value renders "(unset — embeddings off)".
 	if value, badge := row.Display(); value != "" || badge != "(unset — embeddings off)" {
 		t.Fatalf("empty Display = (%q, %q), want ('', '(unset — embeddings off)')", value, badge)
 	}
 
-	// Pick a preset.
+	// Pick a model reference.
 	if err := row.PickOnPick("ollama/nomic-embed-text"); err != nil {
 		t.Fatalf("PickOnPick: %v", err)
 	}
-	if s.cfg.Indexing.EmbeddingPreset != "ollama/nomic-embed-text" {
-		t.Fatalf("EmbeddingPreset = %q, want ollama/nomic-embed-text", s.cfg.Indexing.EmbeddingPreset)
+	if s.cfg.Indexing.EmbeddingModel != "ollama/nomic-embed-text" {
+		t.Fatalf("EmbeddingModel = %q, want ollama/nomic-embed-text", s.cfg.Indexing.EmbeddingModel)
 	}
-	if value, _ := row.Display(); value != "ollama/nomic-embed-text" {
-		t.Fatalf("set Display value = %q, want ollama/nomic-embed-text", value)
+	if value, _ := row.Display(); value != "nomic-embed-text" {
+		t.Fatalf("set Display value = %q, want nomic-embed-text", value)
 	}
 
 	// Clear via the unset sentinel.
-	if err := row.PickOnPick(unsetRoleValue); err != nil {
+	if err := row.PickOnPick(unsetModelValue); err != nil {
 		t.Fatalf("PickOnPick(unset): %v", err)
 	}
-	if s.cfg.Indexing.EmbeddingPreset != "" {
-		t.Fatalf("EmbeddingPreset after unset = %q, want empty", s.cfg.Indexing.EmbeddingPreset)
+	if s.cfg.Indexing.EmbeddingModel != "" {
+		t.Fatalf("EmbeddingModel after unset = %q, want empty", s.cfg.Indexing.EmbeddingModel)
 	}
 }
 

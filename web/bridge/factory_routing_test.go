@@ -14,46 +14,25 @@ import (
 )
 
 // factoryRoutingModelConfig is the canned config/get result the route-rule
-// tests share. It carries a configured credential-bearing provider, an
-// uncredentialed anthropic provider (the one type the credential rule does
-// not exempt alongside openai_codex), a resolvable preset for each, and a
-// profile for every way a route can fail: one that names a resolvable preset,
-// one whose role preset does not resolve, one whose preset names no
-// configured provider, and one whose provider has no credential.
+// tests share. It carries a credential-bearing provider and an uncredentialed
+// anthropic one (the type the credential rule does not exempt alongside
+// openai_codex), the flat direct-model slots, and a discovered model list that
+// advertises thinking levels for one model and nothing at all for another.
 func factoryRoutingModelConfig() map[string]any {
 	return map[string]any{
 		"providers": map[string]any{
 			"test":  map[string]any{"type": "openai_compatible", "hasKey": true},
 			"nokey": map[string]any{"type": "anthropic", "hasKey": false},
 		},
-		"presets": map[string]any{
-			"test/model":  map[string]any{"provider": "test", "model": "model"},
-			"nokey/model": map[string]any{"provider": "nokey", "model": "model"},
-			"ghost/model": map[string]any{"provider": "ghost", "model": "model"},
+		"models": map[string]any{
+			"default": "test/model", "fast": "test/fast", "reviewer": "test/model",
 		},
-		"profiles": map[string]any{
-			"chosen": map[string]any{
-				"implementer": map[string]any{"preset": "test/model"},
-				"reviewer":    map[string]any{"preset": "test/model"},
-			},
-			"alternate": map[string]any{
-				"implementer": map[string]any{"preset": "test/model"},
-				"reviewer":    map[string]any{"preset": "test/model"},
-			},
-			"nopreset": map[string]any{
-				"implementer": map[string]any{"preset": "absent"},
-				"reviewer":    map[string]any{"preset": "absent"},
-			},
-			"noprovider": map[string]any{
-				"implementer": map[string]any{"preset": "ghost/model"},
-				"reviewer":    map[string]any{"preset": "ghost/model"},
-			},
-			"nokey": map[string]any{
-				"implementer": map[string]any{"preset": "nokey/model"},
-				"reviewer":    map[string]any{"preset": "nokey/model"},
+		"discovered": map[string]any{
+			"test": []map[string]any{
+				{"id": "model", "thinkingLevels": []string{"low", "medium", "high"}},
+				{"id": "untracked"},
 			},
 		},
-		"defaultProfile": "chosen",
 	}
 }
 
@@ -67,29 +46,40 @@ func factoryRoutingAPI(t *testing.T, cfg map[string]any) *factoryAPI {
 	return &factoryAPI{fleet: ctlFleet(t, agent)}
 }
 
-func TestFactoryValidateRoutesAcceptsAConfiguredProfile(t *testing.T) {
+// TestFactoryValidateRoutesDirectModel pins the core of the direct rule: a
+// canonical "<provider>/<model>" validates against the provider set alone, with
+// no preset entry anywhere in the configuration.
+func TestFactoryValidateRoutesDirectModel(t *testing.T) {
 	api := factoryRoutingAPI(t, factoryRoutingModelConfig())
-	route := json.RawMessage(`{"profile":"chosen"}`)
+	route := json.RawMessage(`{"model":"test/model"}`)
 	if err := api.factoryValidateRoutes(context.Background(), FactoryConfig{ImplementerRouting: route, ReviewerRouting: route}); err != nil {
-		t.Fatalf("configured routes refused: %v", err)
+		t.Fatalf("a directly named model was refused: %v", err)
+	}
+	// A model ID may itself contain a slash: only the first one splits, so the
+	// provider is "test" and the model "vendor/model".
+	nested := json.RawMessage(`{"model":"test/vendor/model"}`)
+	if err := api.factoryValidateRoutes(context.Background(), FactoryConfig{ImplementerRouting: nested, ReviewerRouting: nested}); err != nil {
+		t.Fatalf("a model id containing a slash was refused: %v", err)
 	}
 }
 
 func TestFactoryValidateRoutesNamesTheFailingRole(t *testing.T) {
 	api := factoryRoutingAPI(t, factoryRoutingModelConfig())
-	valid := json.RawMessage(`{"profile":"chosen"}`)
+	valid := json.RawMessage(`{"model":"test/model"}`)
 	for _, tc := range []struct {
 		name  string
 		route json.RawMessage
 		want  string
 	}{
-		{"no route", nil, "explicit %s routing required"},
-		{"not a routing object", json.RawMessage(`5`), "explicit %s routing required"},
-		{"no profile", json.RawMessage(`{}`), "explicit %s routing profile required"},
-		{"unknown profile", json.RawMessage(`{"profile":"gone"}`), "unknown %s routing profile"},
-		{"unresolvable preset", json.RawMessage(`{"profile":"nopreset"}`), "%s model preset unavailable"},
-		{"unconfigured provider", json.RawMessage(`{"profile":"noprovider"}`), "%s provider unavailable"},
-		{"missing credential", json.RawMessage(`{"profile":"nokey"}`), "%s provider credential unavailable"},
+		{"no route", nil, "explicit %s model required"},
+		{"not a routing object", json.RawMessage(`5`), "explicit %s model required"},
+		{"no model", json.RawMessage(`{}`), "explicit %s model required"},
+		{"model without a provider", json.RawMessage(`{"model":"noslash"}`), "invalid %s model"},
+		{"empty provider", json.RawMessage(`{"model":"/model"}`), "invalid %s model"},
+		{"empty model", json.RawMessage(`{"model":"test/"}`), "invalid %s model"},
+		{"whitespace in the provider", json.RawMessage(`{"model":"bad provider/model"}`), "invalid %s model"},
+		{"unconfigured provider", json.RawMessage(`{"model":"ghost/model"}`), "%s provider unavailable"},
+		{"missing credential", json.RawMessage(`{"model":"nokey/model"}`), "%s provider credential unavailable"},
 	} {
 		for _, role := range []string{"implementer", "reviewer"} {
 			t.Run(role+" "+tc.name, func(t *testing.T) {
@@ -109,77 +99,44 @@ func TestFactoryValidateRoutesNamesTheFailingRole(t *testing.T) {
 	}
 }
 
-// TestFactoryValidateRoutesAcceptsTheImplicitDefault pins the default profile's
-// validity by name. The agent synthesises a profile for defaultProfile instead
-// of storing one, so a configuration that names it stores no profile of that
-// name; the route rules accept it and give it the active preset, or the only
-// preset when no preset is active.
-func TestFactoryValidateRoutesAcceptsTheImplicitDefault(t *testing.T) {
-	route := json.RawMessage(`{"profile":"default"}`)
+// TestFactoryValidateRoutesThinkingLevel pins the effort half of the route
+// rule: an empty level states none, a level the provider advertised is
+// accepted, a level it did not is refused, and a model discovery knows nothing
+// about constrains nothing.
+func TestFactoryValidateRoutesThinkingLevel(t *testing.T) {
+	api := factoryRoutingAPI(t, factoryRoutingModelConfig())
 	for _, tc := range []struct {
-		name    string
-		active  string
-		presets map[string]any
+		name  string
+		route string
+		want  string
 	}{
+		{name: "an advertised level", route: `{"model":"test/model","thinking":"high"}`},
+		{name: "no level", route: `{"model":"test/model"}`},
+		{name: "an undiscovered model takes any token", route: `{"model":"test/untracked","thinking":"whatever"}`},
+		{name: "a provider with no discovery", route: `{"model":"test/vendor/model","thinking":"high"}`},
 		{
-			name:   "the active preset",
-			active: "test/model",
-			presets: map[string]any{
-				"test/model":  map[string]any{"provider": "test", "model": "model"},
-				"other/model": map[string]any{"provider": "test", "model": "other"},
-			},
+			name:  "a level the provider did not advertise",
+			route: `{"model":"test/model","thinking":"turbo"}`,
+			want:  "invalid implementer thinking level",
 		},
 		{
-			name:    "the only preset",
-			presets: map[string]any{"test/model": map[string]any{"provider": "test", "model": "model"}},
+			name:  "whitespace inside the level",
+			route: `{"model":"test/model","thinking":"very high"}`,
+			want:  "invalid implementer thinking level",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := map[string]any{
-				"providers":      map[string]any{"test": map[string]any{"type": "openai_compatible", "hasKey": true}},
-				"presets":        tc.presets,
-				"profiles":       map[string]any{},
-				"defaultProfile": "default",
+			route := json.RawMessage(tc.route)
+			err := api.factoryValidateRoutes(context.Background(), FactoryConfig{
+				ImplementerRouting: route, ReviewerRouting: json.RawMessage(`{"model":"test/model"}`),
+			})
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("route %s refused: %v", tc.route, err)
+				}
+				return
 			}
-			if tc.active != "" {
-				cfg["activePreset"] = tc.active
-			}
-			api := factoryRoutingAPI(t, cfg)
-			if err := api.factoryValidateRoutes(context.Background(), FactoryConfig{ImplementerRouting: route, ReviewerRouting: route}); err != nil {
-				t.Fatalf("the implicit default profile was refused: %v", err)
-			}
-		})
-	}
-}
-
-// TestFactoryValidateRoutesRefusesAnImplicitDefaultWithNoPreset pins the limit
-// of the rule above: the default is valid by name only when the preset it means
-// can be determined. With no active preset and more than one preset there is
-// nothing to synthesise, so the name does not resolve.
-func TestFactoryValidateRoutesRefusesAnImplicitDefaultWithNoPreset(t *testing.T) {
-	api := factoryRoutingAPI(t, map[string]any{
-		"providers": map[string]any{"test": map[string]any{"type": "openai_compatible", "hasKey": true}},
-		"presets": map[string]any{
-			"test/model":  map[string]any{"provider": "test", "model": "model"},
-			"other/model": map[string]any{"provider": "test", "model": "other"},
-		},
-		"profiles": map[string]any{"stored": map[string]any{
-			"implementer": map[string]any{"preset": "test/model"},
-			"reviewer":    map[string]any{"preset": "test/model"},
-		}},
-		"defaultProfile": "default",
-	})
-	implicit, stored := json.RawMessage(`{"profile":"default"}`), json.RawMessage(`{"profile":"stored"}`)
-	for _, role := range []string{"implementer", "reviewer"} {
-		t.Run(role, func(t *testing.T) {
-			conf := FactoryConfig{ImplementerRouting: stored, ReviewerRouting: stored}
-			if role == "implementer" {
-				conf.ImplementerRouting = implicit
-			} else {
-				conf.ReviewerRouting = implicit
-			}
-			err := api.factoryValidateRoutes(context.Background(), conf)
-			want := errFactoryConfig.Error() + ": unknown " + role + " routing profile"
+			want := errFactoryConfig.Error() + ": " + tc.want
 			if !errors.Is(err, errFactoryConfig) || err == nil || err.Error() != want {
 				t.Fatalf("error = %v, want %q", err, want)
 			}
@@ -187,81 +144,59 @@ func TestFactoryValidateRoutesRefusesAnImplicitDefaultWithNoPreset(t *testing.T)
 	}
 }
 
-// TestFactoryValidateRoutesFallsBackToTheImplementer pins the profile rule the
-// agent already applies: a profile that binds only its implementer serves every
-// other role from that binding, and a selection override still wins over both.
-func TestFactoryValidateRoutesFallsBackToTheImplementer(t *testing.T) {
-	api := factoryRoutingAPI(t, map[string]any{
-		"providers": map[string]any{"test": map[string]any{"type": "openai_compatible", "hasKey": true}},
-		"presets": map[string]any{
-			"test/model":  map[string]any{"provider": "test", "model": "model"},
-			"other/model": map[string]any{"provider": "test", "model": "other"},
-		},
-		"profiles": map[string]any{"implementer-only": map[string]any{
-			"implementer": map[string]any{"preset": "test/model"},
-		}},
-		"defaultProfile": "implementer-only",
-	})
-	route := json.RawMessage(`{"profile":"implementer-only"}`)
-	if err := api.factoryValidateRoutes(context.Background(), FactoryConfig{ImplementerRouting: route, ReviewerRouting: route}); err != nil {
-		t.Fatalf("a profile binding only the implementer refused the reviewer: %v", err)
+// TestFactoryValidateRoutesReadsALegacyProfile pins the read compatibility the
+// specification requires: a route written before direct models names a preset
+// profile, which resolves to the configuration's default model. It is refused
+// when the configuration names no default to resolve to.
+func TestFactoryValidateRoutesReadsALegacyProfile(t *testing.T) {
+	legacy := json.RawMessage(`{"profile":"chosen"}`)
+	api := factoryRoutingAPI(t, factoryRoutingModelConfig())
+	if err := api.factoryValidateRoutes(context.Background(), FactoryConfig{ImplementerRouting: legacy, ReviewerRouting: legacy}); err != nil {
+		t.Fatalf("a stored profile route was refused: %v", err)
 	}
-	// An override wins over the implementer's binding; it is checked in its own
-	// right, so one naming a preset that does not resolve still fails.
-	override := json.RawMessage(`{"profile":"implementer-only","overrides":{"reviewer":"other/model"}}`)
-	if err := api.factoryValidateRoutes(context.Background(), FactoryConfig{ImplementerRouting: route, ReviewerRouting: override}); err != nil {
-		t.Fatalf("reviewer override refused: %v", err)
-	}
-	bad := json.RawMessage(`{"profile":"implementer-only","overrides":{"reviewer":"absent"}}`)
-	err := api.factoryValidateRoutes(context.Background(), FactoryConfig{ImplementerRouting: route, ReviewerRouting: bad})
-	want := errFactoryConfig.Error() + ": reviewer model preset unavailable"
+	// The same route with no default model to resolve to names no model at all.
+	nodefault := factoryRoutingModelConfig()
+	nodefault["models"] = map[string]any{}
+	api = factoryRoutingAPI(t, nodefault)
+	err := api.factoryValidateRoutes(context.Background(), FactoryConfig{ImplementerRouting: legacy, ReviewerRouting: legacy})
+	want := errFactoryConfig.Error() + ": explicit implementer model required"
 	if !errors.Is(err, errFactoryConfig) || err == nil || err.Error() != want {
 		t.Fatalf("error = %v, want %q", err, want)
 	}
 }
 
-// TestFactoryValidateRoutesRefusesACustomAgentBinding pins the mirror of
-// EffectiveBinding that the fallback rule claims. A role bound to a custom
-// agent and no preset is bound, so it must not be served from the
-// implementer's preset; the route payload cannot name that agent's own
-// preset, so the role is refused rather than checked against a preset it will
-// never run.
-func TestFactoryValidateRoutesRefusesACustomAgentBinding(t *testing.T) {
-	api := factoryRoutingAPI(t, map[string]any{
-		"providers": map[string]any{"test": map[string]any{"type": "openai_compatible", "hasKey": true}},
-		"presets": map[string]any{
-			"test/model": map[string]any{"provider": "test", "model": "model"},
-		},
-		"profiles": map[string]any{
-			// The reviewer names an agent where the implementer names a
-			// preset: the reviewer must not inherit the preset.
-			"agent-reviewer": map[string]any{
-				"implementer": map[string]any{"preset": "test/model"},
-				"reviewer":    map[string]any{"customAgent": "picker"},
-			},
-			// An implementer bound to an agent alone leaves nothing to check.
-			"agent-implementer": map[string]any{
-				"implementer": map[string]any{"customAgent": "builder"},
-			},
-		},
-		"defaultProfile": "agent-reviewer",
-	})
-	for _, tc := range []struct {
-		name    string
-		profile string
-		role    string
-	}{
-		{"a reviewer bound to an agent", "agent-reviewer", "reviewer"},
-		{"an implementer bound to an agent", "agent-implementer", "implementer"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			route := json.RawMessage(`{"profile":"` + tc.profile + `"}`)
-			err := api.factoryValidateRoutes(context.Background(), FactoryConfig{ImplementerRouting: route, ReviewerRouting: route})
-			want := errFactoryConfig.Error() + ": " + tc.role + " model preset unavailable"
-			if !errors.Is(err, errFactoryConfig) || err == nil || err.Error() != want {
-				t.Fatalf("error = %v, want %q", err, want)
-			}
-		})
+// TestFactoryRouteChangeMessageIncludesThinking pins how a route change reads in
+// the journal: the model each route names, with the thinking level when it
+// states one, and "-" for a route that names nothing.
+func TestFactoryRouteChangeMessageIncludesThinking(t *testing.T) {
+	before := FactoryConfig{
+		ImplementerRouting: json.RawMessage(`{"model":"ollama-cloud/deepseek-v4.1-flash"}`),
+		ReviewerRouting:    json.RawMessage(`{"model":"test/model","thinking":"low"}`),
+	}
+	after := FactoryConfig{
+		ImplementerRouting: json.RawMessage(`{"model":"anthropic/claude-opus-4-6","thinking":"high"}`),
+		ReviewerRouting:    json.RawMessage(`{"model":"test/model","thinking":"low"}`),
+	}
+	want := "implementer route ollama-cloud/deepseek-v4.1-flash -> anthropic/claude-opus-4-6 (thinking: high)"
+	if got := factoryRouteChangeMessage(before, after); got != want {
+		t.Fatalf("message = %q, want %q", got, want)
+	}
+	// A route that states no model reads as "-", and a legacy profile route is
+	// labelled by its profile name so a historical entry still reads.
+	both := FactoryConfig{
+		ImplementerRouting: json.RawMessage(`{"model":"test/model"}`),
+		ReviewerRouting:    json.RawMessage(`{"profile":"cheap-review"}`),
+	}
+	empty := FactoryConfig{
+		ImplementerRouting: json.RawMessage(`{}`),
+		ReviewerRouting:    json.RawMessage(`{}`),
+	}
+	want = "implementer route test/model -> -; reviewer route cheap-review -> -"
+	if got := factoryRouteChangeMessage(both, empty); got != want {
+		t.Fatalf("message = %q, want %q", got, want)
+	}
+	if got := factoryRouteChangeMessage(before, before); got != "" {
+		t.Fatalf("an unchanged pair produced %q", got)
 	}
 }
 
@@ -311,7 +246,7 @@ func TestFactoryRouteSelectionReadsAbsentAndPresentRoutes(t *testing.T) {
 
 func TestFactoryValidateRoutesRejectsANilFleet(t *testing.T) {
 	api := &factoryAPI{}
-	route := json.RawMessage(`{"profile":"chosen"}`)
+	route := json.RawMessage(`{"model":"test/model"}`)
 	err := api.factoryValidateRoutes(context.Background(), FactoryConfig{ImplementerRouting: route, ReviewerRouting: route})
 	if !errors.Is(err, ErrFactoryUnavailable) || err == nil || err.Error() != ErrFactoryUnavailable.Error()+": fleet unavailable" {
 		t.Fatalf("error = %v, want the unavailable error", err)
@@ -329,11 +264,11 @@ func TestFactoryPreflightUsesTheSharedRouteRules(t *testing.T) {
 		ProjectRoot:        f.root,
 		TargetBranch:       "main",
 		Native:             true,
-		ImplementerRouting: json.RawMessage(`{"profile":"gone"}`),
+		ImplementerRouting: json.RawMessage(`{"model":"ghost/model"}`),
 		ReviewerRouting:    factoryDefaultsRouting(),
 	}
 	err := api.preflight(context.Background(), conf, true)
-	want := errFactoryConfig.Error() + ": unknown implementer routing profile"
+	want := errFactoryConfig.Error() + ": implementer provider unavailable"
 	if !errors.Is(err, errFactoryConfig) || err == nil || err.Error() != want {
 		t.Fatalf("error = %v, want %q", err, want)
 	}
@@ -348,8 +283,8 @@ func setFactoryModelConfig(f *factoryDefaultsFixture, cfg map[string]any) {
 }
 
 // routingFixture is the offline HTTP fixture whose model configuration serves
-// factoryRoutingModelConfig, so a retry can name profiles the rules accept and
-// profiles they refuse.
+// factoryRoutingModelConfig, so a retry can name models the rules accept and
+// models they refuse.
 func routingFixture(t *testing.T) *factoryDefaultsFixture {
 	t.Helper()
 	f := newFactoryDefaultsFixture(t)
@@ -359,7 +294,7 @@ func routingFixture(t *testing.T) *factoryDefaultsFixture {
 
 // blockedRoutedItem creates and approves a work item through the real surface,
 // then parks it on a decision — the position a retry is applied from. Its
-// approval names the "chosen" profile for both roles.
+// approval names the harness's own model for both roles.
 func blockedRoutedItem(t *testing.T, f *factoryDefaultsFixture) FactoryItem {
 	t.Helper()
 	f.putSettings(t, f.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{
@@ -403,10 +338,10 @@ func commandError(t *testing.T, rec *httptest.ResponseRecorder) (string, string)
 func TestFactoryRouteOnlyRetryAcceptsAValidRoute(t *testing.T) {
 	f := routingFixture(t)
 	item := blockedRoutedItem(t, f)
-	route := json.RawMessage(`{"profile":"alternate"}`)
+	route := json.RawMessage(`{"model":"test/alternate"}`)
 	rec := retryCommand(t, f, item, map[string]any{
 		"requestId": "retry-1", "kind": "retry", "decisionId": "block", "reason": "the implementer model stalls",
-		"expectedVersion": item.Version, "additionalRounds": 2, "implementerRouting": json.RawMessage(`{"profile":"alternate"}`),
+		"expectedVersion": item.Version, "additionalRounds": 2, "implementerRouting": json.RawMessage(`{"model":"test/alternate"}`),
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("retry: status %d, body %s", rec.Code, rec.Body.String())
@@ -440,13 +375,13 @@ func TestFactoryRouteOnlyRetryRefusesAnInvalidRoute(t *testing.T) {
 		route json.RawMessage
 		why   string
 	}{
-		{"not a routing object", "implementer", json.RawMessage(`5`), "routing required"},
-		{"no profile", "implementer", json.RawMessage(`{}`), "routing profile required"},
-		{"unknown profile", "implementer", json.RawMessage(`{"profile":"gone"}`), "unknown implementer routing profile"},
-		{"unresolvable preset", "implementer", json.RawMessage(`{"profile":"nopreset"}`), "implementer model preset unavailable"},
-		{"unconfigured provider", "implementer", json.RawMessage(`{"profile":"noprovider"}`), "implementer provider unavailable"},
-		{"missing credential", "implementer", json.RawMessage(`{"profile":"nokey"}`), "implementer provider credential unavailable"},
-		{"unknown reviewer profile", "reviewer", json.RawMessage(`{"profile":"gone"}`), "unknown reviewer routing profile"},
+		{"not a routing object", "implementer", json.RawMessage(`5`), "model required"},
+		{"no model", "implementer", json.RawMessage(`{}`), "model required"},
+		{"uncanonical model", "implementer", json.RawMessage(`{"model":"noslash"}`), "invalid implementer model"},
+		{"unknown thinking level", "implementer", json.RawMessage(`{"model":"test/model","thinking":"turbo"}`), "invalid implementer thinking level"},
+		{"unconfigured provider", "implementer", json.RawMessage(`{"model":"ghost/model"}`), "implementer provider unavailable"},
+		{"missing credential", "implementer", json.RawMessage(`{"model":"nokey/model"}`), "implementer provider credential unavailable"},
+		{"unknown reviewer provider", "reviewer", json.RawMessage(`{"model":"ghost/model"}`), "reviewer provider unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := routingFixture(t)
@@ -484,20 +419,20 @@ func TestFactoryRouteOnlyRetryRefusesAnInvalidRoute(t *testing.T) {
 func TestFactoryRouteOnlyRetryRefusesAnInvalidInheritedRoute(t *testing.T) {
 	f := routingFixture(t)
 	item := blockedRoutedItem(t, f)
-	// The profile the approval names is withdrawn from the model
-	// configuration after the approval was granted.
+	// The provider the approval's untouched implementer route names is
+	// withdrawn from the model configuration after the approval was granted.
 	withdrawn := factoryRoutingModelConfig()
-	delete(withdrawn["profiles"].(map[string]any), "chosen")
+	delete(withdrawn["providers"].(map[string]any), "test")
 	setFactoryModelConfig(f, withdrawn)
 	rec := retryCommand(t, f, item, map[string]any{
 		"requestId": "retry-1", "kind": "retry", "decisionId": "block", "reason": "the reviewer model stalls",
-		"expectedVersion": item.Version, "additionalRounds": 1, "reviewerRouting": json.RawMessage(`{"profile":"alternate"}`),
+		"expectedVersion": item.Version, "additionalRounds": 1, "reviewerRouting": json.RawMessage(`{"model":"test/alternate"}`),
 	})
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("status %d, body %s", rec.Code, rec.Body.String())
 	}
 	code, message := commandError(t, rec)
-	if code != "unsupported" || !strings.Contains(message, "unknown implementer routing profile") {
+	if code != "unsupported" || !strings.Contains(message, "implementer provider unavailable") {
 		t.Fatalf("error code=%q message=%q, want the untouched implementer route named", code, message)
 	}
 }
@@ -699,16 +634,17 @@ func TestFactoryRouteOnlyRetryReplaysToTheOriginalItem(t *testing.T) {
 	}
 }
 
-// TestFactoryRouteOnlyRetryReplaysAfterTheProfileIsWithdrawn pins the replay
+// TestFactoryRouteOnlyRetryReplaysAfterTheProviderIsWithdrawn pins the replay
 // promise: a replayed route-only retry returns the original item even when
-// the route it named has since been withdrawn from the model configuration.
-// The replay is answered from the recorded request, not re-validated.
-func TestFactoryRouteOnlyRetryReplaysAfterTheProfileIsWithdrawn(t *testing.T) {
+// the provider the route it named has since been withdrawn from the model
+// configuration. The replay is answered from the recorded request, not
+// re-validated.
+func TestFactoryRouteOnlyRetryReplaysAfterTheProviderIsWithdrawn(t *testing.T) {
 	f := routingFixture(t)
 	item := blockedRoutedItem(t, f)
 	cmd := map[string]any{
 		"requestId": "retry-1", "kind": "retry", "decisionId": "block", "reason": "the implementer model stalls",
-		"expectedVersion": item.Version, "additionalRounds": 1, "implementerRouting": json.RawMessage(`{"profile":"alternate"}`),
+		"expectedVersion": item.Version, "additionalRounds": 1, "implementerRouting": json.RawMessage(`{"model":"test/alternate"}`),
 	}
 	first := retryCommand(t, f, item, cmd)
 	if first.Code != http.StatusOK {
@@ -718,13 +654,13 @@ func TestFactoryRouteOnlyRetryReplaysAfterTheProfileIsWithdrawn(t *testing.T) {
 		Item FactoryItem `json:"item"`
 	}
 	decodeBody(t, first, &once)
-	// The profile the retry named is withdrawn from the model configuration.
+	// The provider the retry named is withdrawn from the model configuration.
 	withdrawn := factoryRoutingModelConfig()
-	delete(withdrawn["profiles"].(map[string]any), "alternate")
+	delete(withdrawn["providers"].(map[string]any), "test")
 	setFactoryModelConfig(f, withdrawn)
 	replay := retryCommand(t, f, item, cmd)
 	if replay.Code != http.StatusOK {
-		t.Fatalf("replay after the profile was withdrawn: status %d, body %s", replay.Code, replay.Body.String())
+		t.Fatalf("replay after the provider was withdrawn: status %d, body %s", replay.Code, replay.Body.String())
 	}
 	var twice struct {
 		Item FactoryItem `json:"item"`

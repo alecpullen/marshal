@@ -14,7 +14,13 @@ func TestSessionRoutingRoundTrips(t *testing.T) {
 	if _, ok, err := db.LoadSessionRouting(sessionID); err != nil || ok {
 		t.Fatalf("a session with no routing reads ok=%v err=%v", ok, err)
 	}
-	want := SessionRouting{Profile: "single", Overrides: map[string]string{"reviewer": "p/b"}, Role: "reviewer"}
+	want := SessionRouting{
+		Model:     "p/a",
+		Thinking:  "high",
+		Profile:   "single",
+		Overrides: map[string]string{"reviewer": "p/b"},
+		Role:      "reviewer",
+	}
 	if err := db.SaveSessionRouting(sessionID, want); err != nil {
 		t.Fatal(err)
 	}

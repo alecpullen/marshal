@@ -350,7 +350,7 @@ func (m Model) statusLeftSegments() []statusSeg {
 			}
 			// The active route has moved on while a turn still runs: show where
 			// it will land next, without hiding the turn's own model above.
-			if running && (active.Preset != turn.Preset || active.Model != turn.Model) {
+			if running && (active.Provider != turn.Provider || active.Model != turn.Model) {
 				segs = append(segs, statusSeg{text: dimStyle().Render(fmt.Sprintf("→ %s (next turn)", active.Model)), priority: 4})
 			}
 			// The thinking-effort flag rides next to the model identity: it is

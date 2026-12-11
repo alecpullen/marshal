@@ -10,7 +10,12 @@ import (
 
 // storedSessionRouting is the record a session's routing is kept as.
 func storedSessionRouting(r config.SessionRouting) db.SessionRouting {
-	out := db.SessionRouting{Profile: r.Profile, Role: string(r.Role)}
+	out := db.SessionRouting{
+		Model:    r.Model,
+		Thinking: r.Thinking,
+		Profile:  r.Profile,
+		Role:     string(r.Role),
+	}
 	if len(r.Overrides) > 0 {
 		out.Overrides = make(map[string]string, len(r.Overrides))
 		for role, preset := range r.Overrides {
@@ -22,7 +27,12 @@ func storedSessionRouting(r config.SessionRouting) db.SessionRouting {
 
 // sessionRoutingFromStored is storedSessionRouting's inverse.
 func sessionRoutingFromStored(s db.SessionRouting) config.SessionRouting {
-	out := config.SessionRouting{Profile: s.Profile, Role: routing.AgentRole(s.Role)}
+	out := config.SessionRouting{
+		Model:    s.Model,
+		Thinking: s.Thinking,
+		Profile:  s.Profile,
+		Role:     routing.AgentRole(s.Role),
+	}
 	if len(s.Overrides) > 0 {
 		out.Overrides = make(map[routing.AgentRole]string, len(s.Overrides))
 		for role, preset := range s.Overrides {

@@ -691,10 +691,49 @@ func (a *startupAdmission) verifyActivation(own, marshalBin string) error {
 // the queued work once, whereas the opposite order would release it and then
 // lose the record of having done so.
 func (a *startupAdmission) commitActive() error {
+	return a.commitActiveBy("")
+}
+
+// runsTarget reports whether this start is already the pair a waiting operation
+// asked for, without any activation having handed it over: the operation is
+// still installing, draining or held at target_changed, and the executables this
+// process runs are exactly the two the record's target names, verified by digest.
+//
+// That is a start somebody else caused — a service-manager restart, an
+// operator's own command — that landed on the requested build. The drain has
+// nothing left to wait for: the build it was waiting to install is the build that
+// is running, and the restart it would have decided has already happened
+// ("A different process generation running the requested build reconciles
+// retained work, records `active` and opens admission"). It is not a drain
+// activation, and the record says so.
+//
+// A start on any other build is not this: it keeps the rules it always had, and
+// the operation goes on waiting for its own target.
+func (a *startupAdmission) runsTarget(own, marshalBin string) bool {
+	if a == nil {
+		return false
+	}
+	switch a.rec.Phase {
+	case drainstate.PhaseInstalling, drainstate.PhaseDraining, drainstate.PhaseTargetChanged:
+	default:
+		return false
+	}
+	target := a.rec.Target
+	if target.ID == "" || target.Digest == "" || target.HostDigest == "" {
+		return false
+	}
+	return drainstate.VerifyInstalled(own, target.Digest) == nil &&
+		drainstate.VerifyInstalled(marshalBin, target.HostDigest) == nil
+}
+
+// commitActiveBy is commitActive for the report a start makes, naming how the
+// pair came to be running when it was not the drain's own activation.
+func (a *startupAdmission) commitActiveBy(reachedBy string) error {
 	next := a.rec
 	next.Phase = drainstate.PhaseActive
 	next.SourceBootID = a.bootID
 	next.Error = ""
+	next.ReachedBy = reachedBy
 	next.UpdatedAt = time.Now().UTC()
 	if err := a.store.CompareAndSave(a.rec.Revision, next); err != nil {
 		return fmt.Errorf("webbridge: record the activation of pair %s as active: %w; admission stays closed; %s",
@@ -713,6 +752,34 @@ func (a *startupAdmission) remedy() string {
 		drainID = "ID"
 	}
 	return "inspect the service log, then select a verified pair: marshal daemon recover --drain " + drainID + " --target PAIR_ID"
+}
+
+// recordRunning is what a generation that has reported readiness leaves behind:
+// the catalog names its pair as the one running, and the generations nothing
+// needs any more are removed. Staging never removes one, because only a
+// generation that is serving proves the one before it is no longer the way back
+// that matters; until then both stay.
+//
+// What stays is the catalog's selection, the pair it replaced and the pair it
+// records as active, plus the record's own target and previous pair (the one this
+// start replaced, which a recovery returns to) and the generation this process
+// was launched from. Both steps are best effort: a daemon that is already serving
+// does not stop for storage hygiene.
+func (a *startupAdmission) recordRunning(stateDir string) {
+	keep := []string{a.rec.Target.ID, a.rec.Previous.ID}
+	if own, err := ownExecutable(); err == nil {
+		if pair, ok := drainstate.PairOfExecutable(stateDir, own); ok {
+			keep = append(keep, pair.ID)
+		}
+	}
+	if err := drainstate.SetActive(stateDir, a.rec.Target); err != nil {
+		slog.Default().Warn("webbridge: record the running generation", "pair", a.rec.Target.ID, "err", err)
+		// An unrecorded generation is not one retention may assume is unneeded.
+		return
+	}
+	if err := drainstate.PruneGenerations(stateDir, keep...); err != nil {
+		slog.Default().Warn("webbridge: prune superseded generations", "err", err)
+	}
 }
 
 // awaitSocketServing waits until the daemon's own listener answers. It is the
@@ -919,6 +986,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	gated := admission.pending()
+	// settledByRestart is a start that is not an activation but is running the
+	// pair a waiting operation asked for: it reports readiness the same way and
+	// settles the operation, so it does not keep admission closed for a drain
+	// whose build is already serving.
+	settledByRestart := false
 	if gated {
 		own, oerr := ownExecutable()
 		if oerr != nil {
@@ -928,6 +1000,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if err := admission.verifyActivation(own, cfg.marshalBin); err != nil {
 			return err
 		}
+	} else if own, oerr := ownExecutable(); oerr == nil {
+		settledByRestart = admission.runsTarget(own, cfg.marshalBin)
 	}
 
 	ws := bridge.NewWorkspace(cfg.workspace)
@@ -1281,7 +1355,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// readiness. The management reads above are bound while it is gated, so an
 	// operator can see the instance; nothing that dispatches has started, and
 	// the retained work below is released only once `active` is persisted.
-	if gated {
+	if gated || settledByRestart {
 		pair := admission.rec.Target.ID
 		failStart := func(err error) error {
 			if socketSrv != nil {
@@ -1300,9 +1374,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if activationGateHold != nil {
 			activationGateHold()
 		}
-		if err := admission.commitActive(); err != nil {
+		reachedBy := ""
+		if settledByRestart {
+			reachedBy = drainstate.ReachedByExternalRestart
+		}
+		if err := admission.commitActiveBy(reachedBy); err != nil {
 			return failStart(err)
 		}
+		admission.recordRunning(cfg.stateDir)
 		// The readiness report is this process's own write of `active`, so the
 		// coordinator adopts the record it now holds. Without this it would keep
 		// deciding on the `activating` record it restored and hold admission
@@ -1312,8 +1391,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return failStart(fmt.Errorf("webbridge: the drain coordinator cannot adopt the recorded activation of pair %s: %w; "+
 				"admission stays closed; %s", pair, err, admission.remedy()))
 		}
-		slog.Default().Info("webbridge: activation reported ready; admission reopens",
-			"pair", pair, "boot", admission.bootID)
+		if settledByRestart {
+			slog.Default().Info("webbridge: this start is the pair the drain asked for; the drain settles as active and admission reopens",
+				"pair", pair, "boot", admission.bootID)
+		} else {
+			slog.Default().Info("webbridge: activation reported ready; admission reopens",
+				"pair", pair, "boot", admission.bootID)
+		}
 	}
 
 	// The listeners answer from here, so start-up recovery is started behind
@@ -1322,6 +1406,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// retained records against capacity and signals admission on this
 	// goroutine, so nothing new is admitted ahead of them; the bounded
 	// attempts are RecoverQueued's work and run beside the daemon.
+	fleet.BeginDrainDiscovery()
 	fleet.StartRecovery(ctx)
 	// Owner discovery for a drain this process restored is the two passes
 	// below: the retained records start-up recovery brings back, and the pinned
@@ -1368,6 +1453,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	go func() {
 		discovered.Wait()
 		fleet.InstallDrainGates(ctx)
+		fleet.EndDrainDiscovery()
 		fleet.FinishRestoredWithdrawal(ctx)
 	}()
 

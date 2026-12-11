@@ -27,6 +27,7 @@ class FloorOrderSummary {
     required this.summaryLabel,
     required this.summaryStatus,
     required this.dag,
+    this.held = false,
   });
 
   final String host;
@@ -44,6 +45,10 @@ class FloorOrderSummary {
   /// order waiting on checks one of which has failed reads as failed.
   final ThreadStatus summaryStatus;
   final FloorDag dag;
+
+  /// Whether a daemon update holds the order's next step: it is waiting for
+  /// the update, and nothing is running for it.
+  final bool held;
 }
 
 /// One lane of the host's queue as the rack draws it (queue spec §8): the
@@ -278,10 +283,16 @@ class FloorModel {
     required this.readyPullCount,
     this.health = const [],
     this.spend,
+    this.departed = const {},
   });
 
   final Map<Stage, List<FloorOrderSummary>> byStage;
   final List<FloorOrderSummary> allOrders;
+
+  /// How many orders the assembly line's stations draw: [allOrders] without
+  /// the ones waiting in the queue.
+  int get lineCount =>
+      byStage.values.fold(0, (count, orders) => count + orders.length);
   final FloorOrderSummary? selectedOrder;
   final FloorDagNode? selectedNode;
   final List<RackSlot> rack;
@@ -317,6 +328,25 @@ class FloorModel {
   final List<HealthRow> health;
 
   final SpendSummary? spend;
+
+  /// The orders that left the floor because they ended, by host and id: the
+  /// closed and the stopped. The floor draws none of them, so a sheet that was
+  /// open on one when it ended reads how it ended here instead of showing the
+  /// work it had.
+  final Map<(String, String), FactoryItem> departed;
+}
+
+/// Says how the order [code] left the floor, in the words the work item's strip
+/// uses for an ending item. [item] is the ended order the model kept
+/// ([FloorModel.departed]); an order the model does not know at all, filtered
+/// out or no longer reported, is only said to be off the floor.
+String departureWords(String code, FactoryItem? item) {
+  if (item == null) return '$code is no longer on the floor';
+  if (item.state == 'stopped') return '$code stopped and left the floor';
+  final complete = item.completion?.status == 'complete';
+  return complete
+      ? '$code is complete and closed. It left the floor'
+      : '$code is closed. It left the floor';
 }
 
 /// Projects active factory items, independent agents, host capacities,
@@ -347,6 +377,7 @@ FloorModel buildFloorModel({
   List<ThreadRef> workerAgents = const [],
   Map<(String, String), PlanTaskProgress> planProgress = const {},
   List<HealthRow> health = const [],
+  Set<(String, String)> heldItems = const {},
 }) {
   final activeItems = [
     for (final entry in items)
@@ -374,13 +405,22 @@ FloorModel buildFloorModel({
         ];
 
   final allOrders = [
-    for (final entry in filteredItems) _summarize(entry.host, entry.item),
+    for (final entry in filteredItems)
+      _summarize(
+        entry.host,
+        entry.item,
+        held: heldItems.contains((entry.host, entry.item.id)),
+      ),
   ]..sort(_compareOrders);
 
   final grouped = <Stage, List<FloorOrderSummary>>{
     for (final stage in Stage.values) stage: <FloorOrderSummary>[],
   };
   for (final order in allOrders) {
+    // An approved item waiting for a lane or for its needs has finished
+    // planning: it is shown in the Queue view, not in the Plan station
+    // (stageOf still names Plan for it, which the work item's strip draws).
+    if (isQueuedOrder(order)) continue;
     grouped[order.stage]!.add(order);
   }
   final byStage = Map<Stage, List<FloorOrderSummary>>.unmodifiable({
@@ -394,6 +434,7 @@ FloorModel buildFloorModel({
     queueRows,
     lanes: lanes,
     host: queueHost,
+    heldItems: heldItems,
   );
 
   return FloorModel(
@@ -420,6 +461,11 @@ FloorModel buildFloorModel({
     readyPullCount: readyPullCount,
     health: List<HealthRow>.unmodifiable(health),
     spend: spend,
+    departed: {
+      for (final entry in items)
+        if (isHistoricalItem(entry.item))
+          (entry.host, entry.item.id): entry.item,
+    },
   );
 }
 
@@ -437,6 +483,7 @@ _QueueProjection _projectQueue(
   List<QueueRow> rows, {
   required int lanes,
   required String? host,
+  Set<(String, String)> heldItems = const {},
 }) {
   final titleOf = <String, String>{
     for (final row in rows) row.itemID: row.title,
@@ -461,7 +508,10 @@ _QueueProjection _projectQueue(
           host: host ?? '',
           itemID: holding[i].itemID,
           title: holding[i].title,
-          status: ThreadStatus.running,
+          // An order a daemon update holds keeps its lane and runs nothing.
+          status: heldItems.contains((host ?? '', holding[i].itemID))
+              ? ThreadStatus.idle
+              : ThreadStatus.running,
         )
       else
         FloorLaneSlot(number: i + 1, host: host ?? ''),
@@ -612,10 +662,14 @@ Map<String, int> _queueLayers(List<QueueRow> rows, Set<String> inGraph) {
   return memo;
 }
 
-FloorOrderSummary _summarize(String host, FactoryItem item) {
+FloorOrderSummary _summarize(
+  String host,
+  FactoryItem item, {
+  required bool held,
+}) {
   final stage = stageOf(item);
-  final status = statusOfItem(item);
-  final dag = buildItemDag(item);
+  final status = statusOfItem(item, held: held);
+  final dag = buildItemDag(item, held: held);
   final doneSteps = dag.nodes
       .where((node) => node.status == ThreadStatus.ready)
       .length;
@@ -635,7 +689,7 @@ FloorOrderSummary _summarize(String host, FactoryItem item) {
     doneSteps: doneSteps,
     totalSteps: totalSteps,
     progressLabel: progressLabel,
-    summaryLabel: _summaryLabel(item, stage, status),
+    summaryLabel: _summaryLabel(item, stage, status, held),
     summaryStatus:
         stage == Stage.checks &&
             item.decision == null &&
@@ -643,6 +697,7 @@ FloorOrderSummary _summarize(String host, FactoryItem item) {
         ? ThreadStatus.failed
         : status,
     dag: dag,
+    held: held,
   );
 }
 
@@ -652,7 +707,12 @@ String _orderCode(String id) {
   return trimmed.substring(0, 6);
 }
 
-String _summaryLabel(FactoryItem item, Stage stage, ThreadStatus status) {
+String _summaryLabel(
+  FactoryItem item,
+  Stage stage,
+  ThreadStatus status,
+  bool held,
+) {
   final decision = item.decision;
   if (decision != null) {
     final question = decision.question.trim();
@@ -660,6 +720,18 @@ String _summaryLabel(FactoryItem item, Stage stage, ThreadStatus status) {
     final reason = decision.reason.trim();
     if (reason.isNotEmpty) return reason;
     return 'Decision needed';
+  }
+  // What the item is doing about a conflict, or that its merge failed, is the
+  // most useful thing the card can say: the stage's own words would say the
+  // checks are pending, or that the work is ready, and neither is true.
+  if (conflictOfItem(item)?.state == ConflictState.repairing) {
+    return conflictRepairingWords;
+  }
+  if (stage == Stage.ready && stoppedMergeOf(item) != null) {
+    return 'Merge failed';
+  }
+  if (held && endStateWord(item, held: true) == heldForUpdateWords) {
+    return heldForUpdateWords;
   }
   if (item.state == 'repairing' || status == ThreadStatus.failed) {
     final config = item.approvals.isEmpty
@@ -670,7 +742,10 @@ String _summaryLabel(FactoryItem item, Stage stage, ThreadStatus status) {
   return switch (stage) {
     Stage.plan => item.state == 'draft' ? 'Draft' : 'Planning',
     Stage.implement => 'Implementing',
-    Stage.checks => ChecksProgress.of(item).words,
+    Stage.checks =>
+      checksWaitIsLong(item)
+          ? checksWaitLongWords
+          : ChecksProgress.of(item).words,
     Stage.review => 'Reviewing',
     Stage.ready => 'Ready',
   };
@@ -711,6 +786,26 @@ FloorOrderSummary? _resolveSelectedOrder(
     if (order.status == ThreadStatus.failed) return order;
   }
   return orders.first;
+}
+
+/// Whether [order] is approved and waiting in the queue: it is listed in the
+/// Queue view, and no assembly-line station draws it.
+bool isQueuedOrder(FloorOrderSummary order) => order.item.state == 'queued';
+
+/// The stage the inspector describes for [order]: the node whose id is
+/// `order.dag.defaultSelectedId` (a pending decision, else a failed stage, else
+/// a running one, else the last), else the first node, or null when the order
+/// has no nodes.
+FloorDagNode? currentStageNode(FloorOrderSummary order) {
+  final nodes = order.dag.nodes;
+  if (nodes.isEmpty) return null;
+  final defaultId = order.dag.defaultSelectedId;
+  if (defaultId != null) {
+    for (final node in nodes) {
+      if (node.id == defaultId) return node;
+    }
+  }
+  return nodes.first;
 }
 
 FloorDagNode? _resolveSelectedNode(

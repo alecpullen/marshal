@@ -503,7 +503,7 @@ func runDaemonInstall(ctx context.Context, inst daemon.Instance, home string, ar
 		if !ok {
 			return fmt.Errorf("marshal daemon install --adopt-generation: %s is not installed, so there is no running unit to migrate; install it without the flag", m.UnitPath())
 		}
-		result, err := daemon.AdoptGeneration(paths, installed)
+		result, err := daemon.AdoptGeneration(paths, installed, daemonFindStudio)
 		if err != nil {
 			return fmt.Errorf("marshal daemon install: %w", err)
 		}
@@ -533,7 +533,15 @@ func runDaemonInstall(ctx context.Context, inst daemon.Instance, home string, ar
 		// The launcher is installed once and stays the unit's entry point, so
 		// a reinstall only rewrites the unit it starts.
 		if launcherInstalled {
-			spec = spec.WithLauncher()
+			// The managed unit's own arguments outlive the reinstall: what an
+			// operator added to it, and the Studio it names, are read back
+			// before the unit is rendered again.
+			if installed, ok, err := m.InstalledSpec(); err != nil {
+				return fmt.Errorf("marshal daemon install: %w", err)
+			} else if ok {
+				spec = spec.CarryInstalled(installed)
+			}
+			spec = spec.WithStudioDir(daemonFindStudio).WithLauncher()
 		}
 	}
 	// A retired key is read by nothing any more (D10, D6), so naming it is
@@ -568,8 +576,8 @@ func runDaemonInstall(ctx context.Context, inst daemon.Instance, home string, ar
 		// build directory.
 		fmt.Fprintf(stdout, "generation: %s (%s)\n", adopted.Pair.ID, adopted.Pair.Version)
 		fmt.Fprintf(stdout, "launcher: %s\n", adopted.Launcher)
-		if dir, _ := bridge.FindStudioDir(spec.Webbridge); dir != "" {
-			fmt.Fprintf(stdout, "studio: %s\n", dir)
+		if spec.StudioDir != "" {
+			fmt.Fprintf(stdout, "studio: %s\n", spec.StudioDir)
 		}
 	}
 	daemonStudioLines(inst, home, studioSettings, stdout)
@@ -587,6 +595,15 @@ func runDaemonInstall(ctx context.Context, inst daemon.Instance, home string, ar
 	daemonEnsureLinger(ctx, m, *noLinger, stdout)
 	daemonReadyNote(ctx, spec.Paths, stdout)
 	return nil
+}
+
+// daemonFindStudio is the Studio search a managed unit's render runs once, at
+// install, against the webbridge that is installed: the same search webbridge
+// makes at startup. The unit then names the answer, because the webbridge a
+// managed unit runs is a staged copy that has no Studio beside it.
+func daemonFindStudio(webbridge string) string {
+	dir, _ := bridge.FindStudioDir(webbridge)
+	return dir
 }
 
 // daemonImportConfig copies the default instance's user config into a named

@@ -7,11 +7,16 @@ type WatchSample struct {
 	Tripped bool    `json:"tripped"`
 }
 
-// RerouteRule names the role a tripped watch rebinds and the preset it binds
-// it to.
+// RerouteRule names what a tripped watch rebinds and what it binds it to. The
+// direct form names a slot and a canonical "<provider>/<model>"; the preset
+// form, kept until M6, names a role and a preset.
 type RerouteRule struct {
-	Role   string `json:"role"`
-	Preset string `json:"preset"`
+	// Slot is one of default, fast or reviewer; Model names what it runs.
+	Slot  string `json:"slot,omitempty"`
+	Model string `json:"model,omitempty"`
+	// Deprecated: the preset-era fields, accepted until M6.
+	Role   string `json:"role,omitempty"`
+	Preset string `json:"preset,omitempty"`
 }
 
 // OnTrip is what a watch does when it trips. On a row it is what the bridge

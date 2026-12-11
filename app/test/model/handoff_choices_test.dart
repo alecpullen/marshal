@@ -33,6 +33,9 @@ ModelsConfig _models({
   Set<String> presets = const {},
 }) => ModelsConfig(
   providers: const {},
+  models: const ModelSlots(),
+  overrides: const {},
+  discovered: const {},
   presets: {
     for (final name in presets)
       name: const Preset(provider: 'local', model: 'fast'),

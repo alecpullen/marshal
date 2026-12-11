@@ -39,12 +39,23 @@ func (f *turnForwarder) sendSubagents() {
 	if f.rt == nil || f.rt.State == nil {
 		return
 	}
-	update := subagentsUpdate(service.SubagentsOf(f.rt.State.Subagents()))
-	encoded, err := json.Marshal(update)
-	if err != nil {
+	list := service.SubagentsOf(f.rt.State.Subagents())
+	f.subagentsMu.Lock()
+	// A session that has never reported a child sends nothing at all: nil is
+	// "not reported" and an empty list is "reported none", and a client that
+	// reads the first as the second would drop cards it never had. Once a
+	// list has been sent, an empty one is a report — the last child was
+	// released — and it goes out so the row can drop it.
+	if len(list) == 0 && !f.subagentsSent {
+		f.subagentsMu.Unlock()
 		return
 	}
-	f.subagentsMu.Lock()
+	update := subagentsUpdate(list)
+	encoded, err := json.Marshal(update)
+	if err != nil {
+		f.subagentsMu.Unlock()
+		return
+	}
 	if f.subagentsSent && bytes.Equal(encoded, f.lastSubagents) {
 		f.subagentsMu.Unlock()
 		return

@@ -354,6 +354,7 @@ class ChangesModel extends ChangeNotifier {
     if (client == null) return;
     _runningGate = true;
     failureMessage = null;
+    actionFailure = null;
     _notify();
     try {
       final record = await client.verify(agentId);
@@ -361,7 +362,9 @@ class ChangesModel extends ChangeNotifier {
       gateRanAt = DateTime.tryParse(record.at);
       if (_status == ChangesStatus.failed) _status = ChangesStatus.ready;
     } catch (error) {
-      failureMessage = describeFailure(error);
+      // The change set is still there to read: a gate that could not run is
+      // said beside it, where the person pressed Run gate.
+      actionFailure = describeFailure(error);
     } finally {
       _runningGate = false;
       _notify();
@@ -418,6 +421,41 @@ class ChangesModel extends ChangeNotifier {
   bool isResolved(ReviewComment comment) =>
       comment.resolvedAt != null || _resolved.contains(comment.id);
 
+  /// Why the last comment, resolve, discard, gate run or export did not go
+  /// through, in the bridge's own words, or null. The change set stays as it
+  /// was: the tab says it beside the change set, and the next attempt clears
+  /// it.
+  String? actionFailure;
+
+  final Set<String> _doing = {};
+
+  /// Whether [what] is in flight: `comment`, `discard`, or `resolve:<id>`.
+  /// The control that started it shows as pending until it answers, so a
+  /// second press is not a second request.
+  bool isDoing(String what) => _doing.contains(what);
+
+  /// Says an action failed, for one the screen ran itself.
+  void noteFailure(Object error) {
+    actionFailure = describeFailure(error);
+    _notify();
+  }
+
+  /// Runs one write: pending while it is in flight, and its refusal kept in
+  /// [actionFailure] rather than thrown into nothing.
+  Future<void> _act(String what, Future<void> Function() write) async {
+    if (!_doing.add(what)) return;
+    actionFailure = null;
+    _notify();
+    try {
+      await write();
+    } catch (error) {
+      actionFailure = describeFailure(error);
+    } finally {
+      _doing.remove(what);
+      _notify();
+    }
+  }
+
   /// Leaves a comment on a line, which the bridge delivers to the agent as
   /// steering (decision 5). The comment it stored joins the list.
   Future<void> comment(
@@ -426,7 +464,7 @@ class ChangesModel extends ChangeNotifier {
     String body, {
     String side = 'new',
     String quote = '',
-  }) async {
+  }) => _act('comment', () async {
     final client = _client;
     if (client == null) return;
     final stored = await client.addReviewComment(
@@ -440,17 +478,16 @@ class ChangesModel extends ChangeNotifier {
       ),
     );
     comments = [...comments, stored];
-    _notify();
-  }
+  });
 
   /// Closes a comment's thread.
-  Future<void> resolve(String commentId) async {
-    final client = _client;
-    if (client == null) return;
-    await client.resolveReviewComment(agentId, commentId);
-    _resolved.add(commentId);
-    _notify();
-  }
+  Future<void> resolve(String commentId) =>
+      _act('resolve:$commentId', () async {
+        final client = _client;
+        if (client == null) return;
+        await client.resolveReviewComment(agentId, commentId);
+        _resolved.add(commentId);
+      });
 
   /// Ships the work (decision 6): the message, whether to open a pull
   /// request, and — over a gate that failed — the reason for overriding it.
@@ -526,7 +563,7 @@ class ChangesModel extends ChangeNotifier {
   }
 
   /// Throws the agent's work away. Nothing about the change set survives it.
-  Future<void> discard() async {
+  Future<void> discard() => _act('discard', () async {
     // A bridge that refused leaves the answer as it was: the work is still
     // there, and the tab still shows it.
     final client = _client;
@@ -541,8 +578,7 @@ class ChangesModel extends ChangeNotifier {
     _selectedFile = null;
     gate = null;
     gateRanAt = null;
-    _notify();
-  }
+  });
 
   /// The change set as a patch file's text, for Export patch.
   Future<String> exportPatch() async {

@@ -607,7 +607,12 @@ const cannotAnswerYet = 'The Studio cannot answer this yet.';
 /// top (F6 decision 5): a draft awaiting approval, a decision, a recovery, a
 /// completion assessment. At most one of each, and none for an item that is
 /// simply working.
-List<Ask> asksOf(String host, FactoryItem item, {bool held = false}) {
+List<Ask> asksOf(
+  String host,
+  FactoryItem item, {
+  bool held = false,
+  FactoryItemStatus? status,
+}) {
   final asks = <Ask>[];
   final thread = threadOfItem(host, item, held: held);
   final since = lastActiveOfItem(item);
@@ -692,24 +697,46 @@ List<Ask> asksOf(String host, FactoryItem item, {bool held = false}) {
   } else if (decision != null && item.state != 'stopping') {
     final stopped = workerIDOf(item);
     final reason = decision.reason.trim();
+    // The bridge's cause refines the kind where one kind covers more than one
+    // situation, and the last effect names the step a failure was in
+    // (factory-legibility D2, D3). Without a status the kind alone is read, so
+    // a bridge that serves no statuses keeps a card that still explains.
+    final effect = item.effects.isEmpty ? null : item.effects.last;
+    final copy = stopCopyOf(
+      decision.kind,
+      status?.cause ?? '',
+      role: effect?.workerRole ?? '',
+      step: effect?.kind ?? '',
+      agent: stopped,
+    );
+    final note = nextStepNote(status?.next ?? '', status?.nextRound ?? 0);
     asks.add(
       Ask(
         host: host,
         id: '${item.id}:recovery',
         kind: AskKind.recovery,
         thread: thread,
+        // A conflict the person must resolve is said as a conflict whichever
+        // step stopped on it: a ready item's pull request, or rounds used up
+        // while the conflict is still there. Every other stop is worded from
+        // the bridge's cause and the decision's kind (D3).
         title: switch (decision.kind) {
-          'recovery' => recoveryAskTitle,
           'delivery_decision' => deliveryAskTitle,
           'restack_conflict' => conflictAskTitle,
           'exhausted'
               when conflictOfItem(item)?.state == ConflictState.needsYou =>
             conflictAskTitle,
-          _ => failedAskTitle,
+          _ => copy.title,
         },
         body: decision.kind == 'delivery_decision'
             ? [if (reason.isNotEmpty) reason, cannotAnswerYet].join('\n\n')
-            : reason,
+            : [
+                if (copy.explanation.isNotEmpty) copy.explanation,
+                if (reason.isNotEmpty)
+                  copy.explanation.isEmpty
+                      ? reason
+                      : 'The factory said: $reason',
+              ].join('\n\n'),
         actions: switch (decision.kind) {
           // The outcome is not known, so the person either reads it again or
           // attests the worker stopped and the next attempt may start.
@@ -719,7 +746,18 @@ List<Ask> asksOf(String host, FactoryItem item, {bool held = false}) {
           ],
           // No command the bridge accepts answers a delivery choice yet.
           'delivery_decision' => const <AskAction>[],
-          _ => const [AskAction(retryLabel, primary: true)],
+          // Checks still running are waited on, not retried: the item is
+          // where it should be, only slower than expected (D3).
+          'ci_wait' => [
+            AskAction(keepWaitingLabel, primary: true, note: note),
+          ],
+          // Every other stop is one click: the retry sends no form, and the
+          // second action opens the rounds and profile for the rare case
+          // (D4).
+          _ => [
+            AskAction(retryLabel, primary: true, note: note),
+            const AskAction(changeRetryLabel),
+          ],
         },
         since: DateTime.tryParse(decision.createdAt) ?? since,
         source: AskSource.factory,
@@ -1396,6 +1434,7 @@ class WorkItemView {
     required this.state,
     required this.stage,
     required this.status,
+    this.retryNeedsRounds = true,
     required this.endWord,
     required this.lastActive,
     required this.version,
@@ -1434,11 +1473,17 @@ class WorkItemView {
   /// need's state, and which items need this one, are read from the items
   /// themselves rather than guessed. A caller that passes none gets a need
   /// this build cannot read, which is shown as waiting, never as failed.
+  ///
+  /// [status] is what the bridge derived about the item (legibility D1): the
+  /// cause of its stop, the step it continues into, and whether a retry must
+  /// grant rounds. Without one the card is built from the item alone, which
+  /// keeps today's form.
   factory WorkItemView.of(
     String host,
     FactoryItem item, {
     List<FactoryItem> items = const [],
     bool held = false,
+    FactoryItemStatus? status,
   }) {
     final byID = {for (final each in items) each.id: each};
     final stack = item.stack;
@@ -1449,6 +1494,7 @@ class WorkItemView {
     return WorkItemView(
       host: host,
       id: item.id,
+      retryNeedsRounds: status?.retryNeedsRounds ?? true,
       title: item.title.trim().isEmpty ? item.id : item.title.trim(),
       state: item.state,
       stage: stageOf(item),
@@ -1493,7 +1539,7 @@ class WorkItemView {
       ],
       activity: activityOf(item),
       conflict: conflictOfItem(item),
-      asks: asksOf(host, item, held: held),
+      asks: asksOf(host, item, held: held, status: status),
       convergence: convergenceOf(item),
       merge: mergeTargetOf(item),
       decisionNeedID: item.decision?.needID ?? '',
@@ -1554,6 +1600,12 @@ class WorkItemView {
 
   final Stage stage;
   final ThreadStatus status;
+
+  /// Whether a retry must grant rounds, as the bridge's status says: the
+  /// allowance is spent, so the rounds and profile form is the one path
+  /// (factory-legibility D4). With no status this stays true, which is the
+  /// form the card had before the status was served.
+  final bool retryNeedsRounds;
 
   /// The word beside the strip for an ending item, or null.
   final String? endWord;

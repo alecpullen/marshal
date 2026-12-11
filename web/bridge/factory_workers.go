@@ -292,6 +292,16 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
 		return result, fmt.Errorf("factory: reviewer checkout head changed")
 	}
+	// A completed implementation is published as this head, so every child of
+	// the worker session that owned an isolated workspace must have reached it.
+	// The check reads the session's own evidence, never the worker's word
+	// (design D2). A reviewer is not checked: its checkout staying clean already
+	// covers its children.
+	if worker.Role == "implementer" {
+		if err := w.factoryDelegatedIntegration(ctx, item, worker, factoryChildSession(obs, worker.SessionID), obs.HeadSHA, result.Report); err != nil {
+			return result, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
+		}
+	}
 	result.Confirmed = true
 	if worker.Role == "reviewer" {
 		result.ChangedPaths = w.reviewChangedPaths(ctx, item, worker, effect, obs.HeadSHA)
@@ -874,6 +884,14 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	}
 	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
 		return result, fmt.Errorf("factory: reviewer checkout head changed")
+	}
+	// A continuation completes the same implementation, so it is subject to the
+	// same integration check: every isolated child of the session must have
+	// reached the head the continuation reports (design D2).
+	if worker.Role == "implementer" {
+		if err := w.factoryDelegatedIntegration(ctx, item, worker, factoryChildSession(obs, worker.SessionID), obs.HeadSHA, result.Report); err != nil {
+			return result, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
+		}
 	}
 	result.Confirmed = true
 	// A continuation completes the same review, so it reports the same repair's

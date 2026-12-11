@@ -33,7 +33,43 @@ class Sheet extends StatelessWidget {
 
   /// Shows [sheet] over the current screen: centred on a wide window, along
   /// the bottom edge on a narrow one. Nothing animates (§9).
-  static Future<T?> show<T>(BuildContext context, Sheet sheet) {
+  ///
+  /// The sheet is built once, from what the caller held when it opened. Use
+  /// it for a question whose content is the caller's own: a field being
+  /// typed, a confirmation that names what it asks about. A sheet that shows
+  /// something a store changes — an item's state, a status, the actions its
+  /// state offers — uses [showLive] instead (§9).
+  static Future<T?> show<T>(BuildContext context, Sheet sheet) =>
+      _present<T>(context, (_) => _Framed(sheet));
+
+  /// Shows the sheet [build] makes, and makes it again whenever [listenable]
+  /// changes.
+  ///
+  /// A sheet is a route of the navigator, outside the subtree of the screen
+  /// that opened it, so it does not rebuild when that screen does: a sheet
+  /// built from a copy of an item shows the item as it was when the person
+  /// opened it, however long they look at it, and keeps offering the actions
+  /// of a state the item has left. [build] reads the store now, by the id of
+  /// what the sheet is about, and returns the whole [Sheet] — its title, its
+  /// content and its actions — so all three follow. A thing that left the
+  /// store is said in the sheet, with [StateMessage], rather than drawn from
+  /// the copy that remains.
+  ///
+  /// State inside the content (a text field's controller, a menu) survives a
+  /// rebuild, because the content keeps its place in the tree.
+  static Future<T?> showLive<T>(
+    BuildContext context, {
+    required Listenable listenable,
+    required Sheet Function(BuildContext context) build,
+  }) => _present<T>(
+    context,
+    (context) => _LiveSheet(listenable: listenable, sheetFor: build),
+  );
+
+  static Future<T?> _present<T>(
+    BuildContext context,
+    Widget Function(BuildContext context) content,
+  ) {
     final e = Ember.of(context);
     return showGeneralDialog<T>(
       context: context,
@@ -48,10 +84,7 @@ class Sheet extends StatelessWidget {
             alignment: narrow ? Alignment.bottomCenter : Alignment.center,
             child: Padding(
               padding: EdgeInsets.all(narrow ? 0 : Space.s24),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: sheet.maxWidth),
-                child: _Surface(narrow: narrow, child: sheet),
-              ),
+              child: content(context),
             ),
           ),
         );
@@ -146,6 +179,37 @@ class _Surface extends StatelessWidget {
         borderRadius: radius,
         child: DefaultTextStyle(style: e.body, child: child),
       ),
+    );
+  }
+}
+
+/// The sheet of [Sheet.showLive]: the sheet [build] makes now, framed the way
+/// [Sheet.show] frames one, made again whenever [listenable] changes.
+class _LiveSheet extends StatelessWidget {
+  const _LiveSheet({required this.listenable, required this.sheetFor});
+
+  final Listenable listenable;
+  final Sheet Function(BuildContext context) sheetFor;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: listenable,
+    builder: (context, _) => _Framed(sheetFor(context)),
+  );
+}
+
+/// A sheet inside its route: held to its width, and in its frame.
+class _Framed extends StatelessWidget {
+  const _Framed(this.sheet);
+
+  final Sheet sheet;
+
+  @override
+  Widget build(BuildContext context) {
+    final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: sheet.maxWidth),
+      child: _Surface(narrow: narrow, child: sheet),
     );
   }
 }

@@ -2877,27 +2877,39 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     String? subtitle,
     model.ThreadStatus? status,
   }) async {
-    final resolved = _resolveFloorThread(
-      host,
-      id,
-      title: title,
-      subtitle: subtitle,
-      status: status,
-    );
-    final modalTitle =
-        title ?? (resolved.title.isNotEmpty ? resolved.title : id);
+    // What the modal shows is read again each time the fleet or the factory
+    // changes: it is a route, outside this screen's subtree, so a status read
+    // once would still say "running" — and the composer would still offer
+    // Stop — after the worker had finished (design-system.md §9).
+    final openedAs = _resolveFloorThread(host, id).status;
+    model.ThreadRef resolve() {
+      // The status the caller named — the floor's node — is what the person
+      // clicked, so it holds until the thread's own status moves on from the
+      // one it had when the modal opened.
+      final moved = _resolveFloorThread(host, id).status != openedAs;
+      return _resolveFloorThread(
+        host,
+        id,
+        title: title,
+        subtitle: subtitle,
+        status: moved ? null : status,
+      );
+    }
+
+    final opened = resolve();
+    final modalTitle = title ?? (opened.title.isNotEmpty ? opened.title : id);
     final modalSubtitle =
         subtitle ??
-        (resolved.headline.isNotEmpty
-            ? '$host · ${resolved.headline}'
-            : '$host · ${resolved.id}');
+        (opened.headline.isNotEmpty
+            ? '$host · ${opened.headline}'
+            : '$host · ${opened.id}');
     final attach = tuiAttachFor(
       agentId: id,
       host: host,
       hostIsProfile: _hostIsProfile(host),
     );
-    final liveBody = _TranscriptModalBody(
-      thread: resolved,
+    Widget liveBody(model.ThreadRef thread) => _TranscriptModalBody(
+      thread: thread,
       now: widget.store.now,
       density: widget.density,
       threadStore: widget.threadStore,
@@ -2915,36 +2927,41 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         (worker.state == WorkerState.parked ||
             worker.state == WorkerState.finished ||
             worker.state == WorkerState.failed);
-    await Sheet.show<void>(
+    final factory = widget.factory;
+    await Sheet.showLive<void>(
       context,
-      buildTranscriptModalSheet(
-        title: modalTitle,
-        subtitle: modalSubtitle,
-        status: _modalStatus(status ?? resolved.status),
-        attach: attach,
-        onCopyTui: () => _copyTuiCommand(attach.command),
-        onOpenFullPage: () {
-          Navigator.of(context).maybePop();
-          navigation.go(Place(PlaceKind.thread, host: host, id: id));
-        },
-        onClose: () => Navigator.of(context).maybePop(),
-        transcript: !stored
-            ? liveBody
-            : parkedFor == null
-            ? Center(
-                child: StateMessage.unreadable(
-                  what: 'The saved transcript',
-                  reason: 'This Studio cannot read a parked worker.',
+      listenable: Listenable.merge([widget.store, ?factory]),
+      build: (sheetContext) {
+        final thread = resolve();
+        return buildTranscriptModalSheet(
+          title: modalTitle,
+          subtitle: modalSubtitle,
+          status: _modalStatus(thread.status),
+          attach: attach,
+          onCopyTui: () => _copyTuiCommand(attach.command),
+          onOpenFullPage: () {
+            Navigator.of(context).maybePop();
+            navigation.go(Place(PlaceKind.thread, host: host, id: id));
+          },
+          onClose: () => Navigator.of(context).maybePop(),
+          transcript: !stored
+              ? liveBody(thread)
+              : parkedFor == null
+              ? Center(
+                  child: StateMessage.unreadable(
+                    what: 'The saved transcript',
+                    reason: 'This Studio cannot read a parked worker.',
+                  ),
+                )
+              : _ParkedModalTranscript(
+                  build: () => parkedFor(host, worker.agentID),
+                  density: widget.density,
+                  now: widget.store.now,
+                  host: host,
+                  live: () => liveBody(resolve()),
                 ),
-              )
-            : _ParkedModalTranscript(
-                build: () => parkedFor(host, worker.agentID),
-                density: widget.density,
-                now: widget.store.now,
-                host: host,
-                live: () => liveBody,
-              ),
-      ),
+        );
+      },
     );
   }
 

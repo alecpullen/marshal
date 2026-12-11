@@ -1,0 +1,132 @@
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/factory_store.dart';
+import 'package:marshal_app/src/model/inbox_model.dart' as inbox;
+import 'package:marshal_app/src/model/stack_store.dart';
+import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/shell/shell.dart';
+
+import '../../model/support.dart';
+
+/// The Floor's popup transcript modal is a route, outside the Studio's
+/// subtree. It reads the worker again when the fleet or the factory changes:
+/// a modal opened on a running worker stops saying so when the work finishes.
+void main() {
+  Future<(ModelFixture, FactoryStore)> pumpFloor(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final item = factoryItem(
+      id: 'wo-impl',
+      title: 'Factory floor live modal',
+      state: 'implementing',
+      project: '/home/u/marshal',
+      workers: [
+        factoryWorker(
+          agentId: 'ag-impl',
+          sessionId: 'sess-impl',
+          role: 'implementer',
+        ),
+      ],
+    );
+    final started = await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/marshal')],
+          agents: [agent(id: 'a-1', project: '/home/u/marshal')],
+          factoryItems: [item],
+        ),
+      ], now: DateTime.utc(2026, 11, 17, 12)),
+    );
+    final fixture = started!;
+    await tester.runAsync(() => fixture.refresh());
+    final factoryStore = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factoryStore.dispose);
+    await tester.runAsync(() => factoryStore.refresh('local'));
+    final inboxModel = inbox.InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+    );
+    addTearDown(inboxModel.dispose);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          store: fixture.store,
+          inbox: inboxModel,
+          factory: factoryStore,
+          threadStore: (thread) => StackStore.seeded(
+            StackSnapshot(
+              sessionID: thread.id,
+              rev: 0,
+              roots: const [],
+              nodes: const [],
+            ),
+          ),
+        ),
+      ),
+    );
+    for (var i = 0; i < 6; i++) {
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+    }
+    await tester.pump();
+    return (fixture, factoryStore);
+  }
+
+  testWidgets('a modal opened on a running worker stops saying it runs', (
+    tester,
+  ) async {
+    final (fixture, factory) = await pumpFloor(tester);
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(WorkerRack),
+        matching: find.text('Implementer'),
+      ),
+    );
+    await tester.pump();
+    final modal = find.byType(Sheet);
+    expect(modal, findsOneWidget);
+    expect(
+      find.descendant(of: modal, matching: find.byType(RunningBar)),
+      findsOneWidget,
+    );
+
+    // The work finished: the item left the implementing stage.
+    fixture.serve('local', '/api/factory/items', {
+      'items': [
+        factoryItem(
+          id: 'wo-impl',
+          title: 'Factory floor live modal',
+          state: 'ready',
+          version: 2,
+          project: '/home/u/marshal',
+          workers: [
+            factoryWorker(
+              agentId: 'ag-impl',
+              sessionId: 'sess-impl',
+              role: 'implementer',
+            ),
+          ],
+        ).toJson(),
+      ],
+    });
+    await tester.runAsync(() => factory.refresh('local'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.byType(Sheet), findsOneWidget);
+    expect(
+      find.descendant(of: modal, matching: find.byType(RunningBar)),
+      findsNothing,
+      reason: 'the modal read the worker again',
+    );
+  });
+}

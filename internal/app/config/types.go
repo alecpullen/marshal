@@ -513,6 +513,13 @@ type DaemonConfig struct {
 	// a leading ~ is the daemon user's home. Empty is ~/projects
 	// (docs/studio-flutter/new-project.md).
 	ProjectsDir string `toml:"projects_dir"`
+	// StudioDrainControl lets the Studio in a browser ask this destination to
+	// start and withdraw a durable restart (POST /api/daemon/update/start and
+	// /withdraw). It is the destination's own opt-in: it is read from the user
+	// config when the daemon is installed, so a project file never decides it,
+	// and a request forwarded from another host is decided by the daemon that
+	// would do the work. Default false.
+	StudioDrainControl bool `toml:"studio_drain_control"`
 	// Retired lists the retired [daemon] keys a file still sets, sorted:
 	// studio_addr, join_url, join_name, join_ca_file. No code reads their
 	// values any more (one-daemon D10, D6); the list is what lets Diagnose

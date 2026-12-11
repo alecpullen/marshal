@@ -1260,7 +1260,11 @@ func (rt *Runtime) BeginWork(parent context.Context) (context.Context, func(), e
 		return nil, nil, fmt.Errorf("runtime: BeginWork called with nil runtime work context")
 	}
 
-	if err := rt.State.BeginWorkCancelable(nil); err != nil {
+	// The operation registers under the admission its submission won, which the
+	// transport carried on the context (durable restart, plan 2 task 2). A
+	// context with no reservation — an embedded session, a direct caller — is
+	// exactly the ordinary registration this always was.
+	if err := rt.State.BeginRootWorkCancelable(session.WorkReservationFromContext(parent), nil); err != nil {
 		return nil, nil, err
 	}
 

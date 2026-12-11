@@ -78,7 +78,10 @@ func (h *agentHost) serveViewer(ctx context.Context, conn net.Conn) error {
 	srv.MarshalOnly = true
 	if h.restrictViewers {
 		// A container's viewers get the allowlist (decision 4): only a
-		// container runs --listen, so there is no unrestricted pairing.
+		// container runs --listen, so there is no unrestricted pairing. The
+		// list is the session screen's own surface and never carries the
+		// process's drain control methods (daemon/drain_*), so a viewer cannot
+		// drive the drain of the process it is attached to.
 		srv.Allow = func(method string) bool { return containerViewerAllowed[method] }
 	}
 

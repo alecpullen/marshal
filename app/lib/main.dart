@@ -41,6 +41,7 @@ import 'src/model/new_project_model.dart';
 import 'src/model/new_work_model.dart';
 import 'src/model/parked_transcript_store.dart';
 import 'src/model/per_host.dart';
+import 'src/model/place.dart';
 import 'src/model/place_host.dart' show placeHost, readOwner;
 import 'src/model/plan_handoff_model.dart';
 import 'src/model/project_model.dart';
@@ -209,6 +210,11 @@ Future<void> main() async {
           automationsFor: sections.automations,
           libraryFor: sections.library,
           settingsFor: sections.settings,
+          // The screen's one way of opening a place, offered to the sections
+          // it builds here: a blocker in Settings › Hosts opens its work on
+          // the host that owns it, through the same guard every place asks
+          // (durable restart, plan 6 task 2).
+          onNavigation: sections.attachNavigation,
           signals: signals,
           // A thread place opens its own session's transcript on the client
           // that reaches its host (F3): the same client the inbox answers with.
@@ -243,6 +249,11 @@ Future<void> main() async {
             hosts.hosts.firstWhere((host) => host.name == thread.host).client,
             thread.id,
             view: view,
+            // The composer posts to this thread's own host, and a receipt a
+            // daemon that is updating answers names that host (durable
+            // restart, plan 6 task 3). Without it the receipt drew "Queued"
+            // with no machine named and nothing to open.
+            host: thread.host,
           ),
           // The new-work dialog starts on the thread's own host and may start
           // on any other that answers with a project (spec D10, P8 plan 2
@@ -650,6 +661,10 @@ HostsModel studioHostsModel({
   // this device's preview reach. A host the document does not name keeps the
   // row it already had.
   hosts: client.hosts,
+  // Each host's own client, so a host's daemon update is read and acted on
+  // where it is: the selected host's operation, never another's
+  // (durable-restart-drain § Marshal Studio).
+  drainClient: (host) => _clientNamed(registry, host),
 );
 
 /// The hosts commands as the daemon this app runs beside reports them, or null
@@ -840,6 +855,18 @@ class _Sections {
   /// the Overview's card and the inbox's asks are that read's (spec D4).
   final SignalsStore signals;
 
+  /// Where this window opens a place, offered by the shell when it mounts.
+  ///
+  /// Settings' sections are built here rather than by the screen, so the one
+  /// way out of the screen reaches a section that opens work — Settings ›
+  /// Hosts' blocker rows — through this (durable restart, plan 6 task 2). It
+  /// stays null until the shell offers one, and a section built before then
+  /// draws its blocker as a fact rather than as a link that goes nowhere.
+  void Function(Place place)? _open;
+
+  /// Offers the window's one way of opening a place.
+  void attachNavigation(void Function(Place place) go) => _open = go;
+
   late final PerHost<_Automations> _automations;
   late final PerHost<_Library> _library;
   late final PerHost<_Settings> _settings;
@@ -1005,8 +1032,15 @@ class _Sections {
       index: section,
       state: state,
       sections: {
-        SettingsSectionKind.hosts: (state) =>
-            HostsSection(model: models.hosts, state: state, now: store.now),
+        SettingsSectionKind.hosts: (state) => HostsSection(
+          model: models.hosts,
+          state: state,
+          now: store.now,
+          // A blocker row names work on the host that owns it, and opening it
+          // is the same leave any place asks the one guard for (durable
+          // restart, plan 6 task 2). Null until the shell offers a way out.
+          onOpenWork: _open,
+        ),
         SettingsSectionKind.environments: (state) => EnvironmentsSection(
           model: models.environments,
           state: state,

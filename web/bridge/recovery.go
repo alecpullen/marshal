@@ -64,6 +64,11 @@ const (
 // release wakes it.
 var errRecoveryNoSlot = errors.New("start-up recovery: no slot is free")
 
+// errRecoveryDraining is drainRecovery's "a drain holds admission, leave the
+// rest queued". It is not a failure either: nothing was started, the record
+// keeps its place, and the release that reopens admission wakes it.
+var errRecoveryDraining = errors.New("start-up recovery: intake is draining")
+
 // lifecycleEntry serializes the operations that drive one agent's runtime: a
 // start-up recovery attempt, an explicit Pause, an explicit Resume and a
 // retirement. Exactly one owner drives a given worker.
@@ -161,6 +166,29 @@ type recoveryQueue struct {
 	admitOnce sync.Once
 	// wake carries one pending "a slot was released" signal.
 	wake chan struct{}
+	// deferred records that a drain kept this queue from being admitted, so the
+	// release that reopens admission wakes it exactly once instead of leaving
+	// the records to the next daemon start.
+	deferred bool
+}
+
+// markRecoveryDeferred records that a drain deferred the whole pass. It is set
+// where the gate is read, so a queue that was never deferred is never woken by
+// a release that resumed something else.
+func (f *Fleet) markRecoveryDeferred() {
+	f.rec.mu.Lock()
+	f.rec.deferred = true
+	f.rec.mu.Unlock()
+}
+
+// takeRecoveryDeferred reports whether a drain deferred the queue, clearing the
+// mark so one deferral is one wake.
+func (f *Fleet) takeRecoveryDeferred() bool {
+	f.rec.mu.Lock()
+	defer f.rec.mu.Unlock()
+	deferred := f.rec.deferred
+	f.rec.deferred = false
+	return deferred
 }
 
 // admitRecovery records that the retained records have been reconciled against
@@ -230,6 +258,21 @@ func (f *Fleet) startRecovery(ctx context.Context) {
 		f.slots.setOnRelease(f.wakeRecovery)
 		f.rec.wg.Add(1)
 		go f.recoveryPump(qctx)
+		// Work a drain deferred is released once this generation has
+		// reconciled its retained records, so a replay never races the restore
+		// of the same work and never starts before the queue has its places
+		// (plan 3 task 2). A drain still in flight keeps the gate shut, so the
+		// release is a no-op until it settles.
+		f.rec.wg.Add(1)
+		go func() {
+			defer f.rec.wg.Done()
+			select {
+			case <-f.RecoveryAdmitted():
+			case <-qctx.Done():
+				return
+			}
+			f.releaseHeldIntake(qctx)
+		}()
 	})
 }
 
@@ -637,6 +680,14 @@ func (f *Fleet) drainRecovery(ctx context.Context) []error {
 	if queued == 0 {
 		return nil
 	}
+	// A restore is a fresh start, so a drain defers the whole pass: every queued
+	// record keeps its place and its slot is never taken. The release that
+	// reopens admission wakes the queue, so nothing waits for the next daemon
+	// start.
+	if f.intakeGateClosed() {
+		f.markRecoveryDeferred()
+		return nil
+	}
 	workers := f.recoveryWorkers(queued)
 	if workers <= 0 {
 		// Every slot is in use. The queue keeps its order and the next release
@@ -666,7 +717,9 @@ func (f *Fleet) drainRecovery(ctx context.Context) []error {
 				}
 				err := f.recoverOne(ctx, id)
 				switch {
-				case errors.Is(err, errRecoveryNoSlot):
+				case errors.Is(err, errRecoveryNoSlot), errors.Is(err, errRecoveryDraining):
+					// The record keeps its place, and the release that freed
+					// capacity or reopened admission wakes the queue.
 					f.requeueRecovery(id)
 					return
 				case err != nil:
@@ -732,6 +785,14 @@ func (f *Fleet) recoverOne(ctx context.Context, id string) error {
 	if _, err := f.runtimeForAgent(id); err == nil {
 		f.setRecoveryReason(id, RecoveryReady, "it was still running, so recovery reattached it")
 		return nil
+	}
+	// Admission before the slot is taken: a drain defers the restore, and the
+	// record keeps its place rather than consuming capacity for work that
+	// cannot start. An in-memory slot waiter is not a durable record of this
+	// work, which is why the gate is here and not at the acquire.
+	if f.intakeGateClosed() {
+		f.markRecoveryDeferred()
+		return errRecoveryDraining
 	}
 	if !f.slots.tryAcquire() {
 		// No room. The record keeps its place in the queue; the next release

@@ -1,14 +1,195 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
+import '../client/bridge_client.dart';
 import '../client/contract.g.dart' as contract;
 import '../client/fleet_profiles.dart';
-import 'fleet_store.dart' show HostTunnel, HostView;
+import '../client/transport.dart' show BridgeFailure;
+import 'fleet_store.dart' show HostTunnel, HostView, describeFailure;
+import 'per_host.dart';
 import 'section_model.dart';
 
 // A host's own wire types reach its screens through the model, so `ui/` reads
 // `model/` and never `client/` (test/boundary_test.dart).
 export '../client/contract.g.dart'
-    show HostProblem, HostProblemKind, PreviewCapability;
+    show
+        DaemonRestart,
+        DrainBlocker,
+        DrainPair,
+        DrainPhase,
+        DrainStatus,
+        HostProblem,
+        HostProblemKind,
+        PreviewCapability;
+
+/// What a host lets this Studio do about its daemon update, from the
+/// capabilities it advertised (durable-restart-drain § Marshal Studio).
+///
+/// It is a fact about the host, not a preference of the screen: a host that
+/// advertises nothing gets no action, and one that drains durably without
+/// Studio control is shown read-only.
+enum HostDrainControl {
+  /// The host advertises neither capability: it reports no operation and
+  /// takes no request, so nothing here is offered.
+  unavailable,
+
+  /// It drains durably but does not let Studio act: the operator runs the
+  /// socket command on that host instead.
+  readOnly,
+
+  /// It drains durably and lets Studio start and withdraw a drain.
+  permitted,
+}
+
+/// What this Studio last asked of a host, until a read says what happened.
+///
+/// A status the host did not report is never inferred: a lost answer leaves
+/// [unknown], which no further action is accepted under until a read settles
+/// it (durable-restart-drain: "Never infer safety from silence").
+enum HostDrainAction { none, starting, withdrawing, unknown }
+
+/// One host's daemon update, as the last confirmed read of that host described
+/// it (durable-restart-drain § Marshal Studio).
+///
+/// The facts are the host's: the daemon instance they belong to, its newest
+/// operation, when the host observed it, what it advertises this Studio may do,
+/// and what still holds activation. [action] is what this app asked and has not
+/// yet seen confirmed, and [conflict] says why the host refused one.
+@immutable
+class HostDrain {
+  const HostDrain({
+    required this.host,
+    this.instanceId,
+    this.status,
+    this.confirmedAt,
+    this.legacy,
+    this.control = HostDrainControl.unavailable,
+    this.action = HostDrainAction.none,
+    this.targetId,
+    this.conflict,
+    this.error,
+    this.reachable = false,
+    this.reading = false,
+  });
+
+  /// The host this is about: the name the Studio's switcher uses.
+  final String host;
+
+  /// The daemon instance these facts belong to (contract.DaemonInfo.InstanceID),
+  /// or null on a daemon too old to name one. A replacement daemon at the same
+  /// alias is another instance, and nothing here survives it.
+  final String? instanceId;
+
+  /// The newest operation as the host last reported it, or null when it
+  /// reported none.
+  final contract.DrainStatus? status;
+
+  /// When the host observed what [status] says, or null without a status. A
+  /// failed read keeps it: it is the last time this Studio knew anything.
+  final DateTime? confirmedAt;
+
+  /// The restart an older daemon reports through its legacy field, which still
+  /// has its own waiting reason.
+  final contract.DaemonRestart? legacy;
+
+  /// What this host lets Studio do, from its capabilities.
+  final HostDrainControl control;
+
+  /// What this app last asked and has not seen answered.
+  final HostDrainAction action;
+
+  /// The pair the sheet displays and the operator confirmed, or null when
+  /// nothing is selected. An action sends this one, once.
+  final String? targetId;
+
+  /// Why the host refused the last action, in its own words, or null. It
+  /// stands until the person selects the host's new target.
+  final String? conflict;
+
+  /// Why the last read failed, or null.
+  final String? error;
+
+  /// Whether the last read of this host got through. False keeps the facts and
+  /// their time, and says they are what was known rather than what is.
+  final bool reachable;
+
+  /// Whether a read is in flight now.
+  final bool reading;
+
+  /// The work owners the host last named as holding activation. Empty is what
+  /// the host reported, never a claim that nothing holds it.
+  List<contract.DrainBlocker> get blockers => status?.blockers ?? const [];
+
+  /// Whether an operation is still on its way to an outcome: recorded, and not
+  /// yet withdrawn, activated, failed or overridden.
+  bool get pending => _pendingPhase(status?.phase);
+}
+
+/// Whether [phase] is an operation still on its way to an outcome.
+bool _pendingPhase(contract.DrainPhase? phase) => switch (phase) {
+  contract.DrainPhase.drainPhaseInstalling ||
+  contract.DrainPhase.drainPhaseDraining ||
+  contract.DrainPhase.drainPhaseTargetChanged ||
+  contract.DrainPhase.drainPhaseWithdrawing ||
+  contract.DrainPhase.drainPhaseActivating => true,
+  _ => false,
+};
+
+/// One host's update while the Studio runs: the mutable form of [HostDrain],
+/// which is what a screen reads.
+class _DrainState {
+  _DrainState(this.host);
+
+  final String host;
+
+  String? instanceId;
+  contract.DrainStatus? status;
+  DateTime? confirmedAt;
+  contract.DaemonRestart? legacy;
+  HostDrainControl control = HostDrainControl.unavailable;
+  HostDrainAction action = HostDrainAction.none;
+  String? targetId;
+  String? conflict;
+  String? error;
+  bool reachable = false;
+  bool reading = false;
+
+  /// Whether a start or a withdraw is in flight: one action at a time, so a
+  /// second click is not a second request.
+  bool sending = false;
+
+  /// The read whose answer is still wanted. An answer to an older one is late,
+  /// and late is what a host switch, a reconnect and a repointed alias leave
+  /// behind.
+  int token = 0;
+
+  /// The repeated read a pending operation is watched with.
+  Timer? ticker;
+
+  /// Whether this host's value was released — by [PerHost.forget] after a
+  /// removal, or by the model's own disposal. A read still in flight then has
+  /// nobody to answer: applying its result would rebuild state nothing
+  /// disposes and arm a poll nothing cancels.
+  bool disposed = false;
+
+  bool get pending => _pendingPhase(status?.phase);
+
+  HostDrain snapshot() => HostDrain(
+    host: host,
+    instanceId: instanceId,
+    status: status,
+    confirmedAt: confirmedAt,
+    legacy: legacy,
+    control: control,
+    action: action,
+    targetId: targetId,
+    conflict: conflict,
+    error: error,
+    reachable: reachable,
+    reading: reading,
+  );
+}
 
 /// What the add form holds: a host's name, the SSH destination it is reached
 /// at, and — when the operator names one — the remote binary its profile runs
@@ -48,6 +229,9 @@ class HostsModel extends SectionModel<HostView> {
     this.forget,
     this.tunnels,
     this.hosts,
+    this.drainClient,
+    this.drainRefreshEvery = const Duration(seconds: 5),
+    this.drainTimer,
   });
 
   /// A model already holding [rows], for a test or the gallery, with the
@@ -59,6 +243,9 @@ class HostsModel extends SectionModel<HostView> {
     this.forget,
     this.tunnels,
     this.hosts,
+    this.drainClient,
+    this.drainRefreshEvery = const Duration(seconds: 5),
+    this.drainTimer,
     contract.HostList? document,
   }) : _read = (() => rows) {
     replaceItems(rows);
@@ -94,6 +281,46 @@ class HostsModel extends SectionModel<HostView> {
   /// the rows as they were: what a host is doing is extra, not a reason to
   /// say the host list failed.
   final Future<contract.HostList> Function()? hosts;
+
+  /// Each host's own client, so the selected host's operation is read and
+  /// acted on where it is — the host the switcher names, never another
+  /// (durable-restart-drain § Marshal Studio). Null in a build that cannot
+  /// reach a host itself, which shows no update controls.
+  final BridgeClient Function(String host)? drainClient;
+
+  /// How often a pending operation is read again, while its panel is open.
+  final Duration drainRefreshEvery;
+
+  /// How that repeated read is scheduled. A test hands in its own, so a poll
+  /// is a tick it fires rather than a wait it sleeps through.
+  final Timer Function(Duration every, void Function() tick)? drainTimer;
+
+  /// One host's update per host name, built when that host is first asked
+  /// about and kept: a host's last confirmed status outlives a host switch, a
+  /// reconnect and a failed read. Its value cancels the host's pending read on
+  /// disposal.
+  late final PerHost<_DrainState> _drains = PerHost<_DrainState>(
+    (host) => _DrainState(host),
+    dispose: (state) {
+      // Nothing lands on a released host: a read still in flight and a tick
+      // already queued both find their state gone, and a poll armed here would
+      // be one nothing left to cancel it.
+      state
+        ..disposed = true
+        ..ticker?.cancel()
+        ..ticker = null;
+    },
+  );
+
+  /// Whether this model was disposed. A read that answers afterwards has
+  /// nobody to tell — and a disposed notifier throws when told.
+  bool _disposed = false;
+
+  /// Tells this section's listeners, unless the model is gone.
+  void _notify() {
+    if (_disposed) return;
+    notifyListeners();
+  }
 
   Map<String, contract.HostProblem> _problems = const {};
   Map<String, DateTime> _enrolledAt = const {};
@@ -180,7 +407,7 @@ class HostsModel extends SectionModel<HostView> {
     }
     await rediscover?.call();
     await _readHosts();
-    notifyListeners();
+    _notify();
   }
 
   /// Removes a host and its table, then drops it from the fleet (spec D9).
@@ -191,8 +418,293 @@ class HostsModel extends SectionModel<HostView> {
     }
     await runner.remove(host);
     forget?.call(host);
+    // The removal releases the host's update, which cancels the ticker and
+    // makes any read still in flight land on nobody (see [_DrainState]).
+    _drains.forget(host);
     await _readHosts();
+    _notify();
+  }
+
+  /// [host]'s daemon update as this Studio last confirmed it.
+  ///
+  /// A host nothing has read yet answers with [HostDrainControl.unavailable]
+  /// and no facts: absence is not "nothing is draining".
+  HostDrain drainFor(String host) => _drains.of(host).snapshot();
+
+  /// Reads [host]'s update from that host's own client: on opening its detail,
+  /// on a reconnect, and on switching to it.
+  ///
+  /// The host is the shared truth, so a read is the only way an operation this
+  /// app did not start becomes visible. A failed read keeps the last confirmed
+  /// status, its time and the fact that it is no longer current.
+  Future<void> observeDrain(String host) async {
+    if (_disposed) return;
+    final client = _drainClientFor(host);
+    if (client == null) return;
+    final state = _drains.of(host);
+    final token = ++state.token;
+    state.reading = true;
+    _notify();
+    final contract.DaemonInfo info;
+    try {
+      info = await client.daemon();
+    } catch (error) {
+      if (!_answers(state, token)) return;
+      state
+        ..reading = false
+        ..reachable = false
+        ..error = describeFailure(error);
+      // The operation is still pending, so the watch stays: it is how a host
+      // that comes back is read again without the person asking.
+      _notify();
+      return;
+    }
+    if (!_answers(state, token)) return;
+    state.reading = false;
+    _applyDaemon(state, info);
+    _notify();
+  }
+
+  /// Whether the read [token] on [state] is still the answer somebody wants.
+  ///
+  /// A host that was forgotten, a model that was disposed and a read a newer
+  /// one replaced are all "nobody": what came back describes a state the app
+  /// no longer holds, and applying it would rebuild or re-arm that state.
+  bool _answers(_DrainState state, int token) =>
+      !_disposed && !state.disposed && token == state.token;
+
+  /// Selects the pair the sheet displays and the operator confirmed on [host],
+  /// or clears it with null.
+  ///
+  /// An action sends the selected pair once; after a conflict the selection is
+  /// cleared, so another action waits until the person has seen the host's new
+  /// state and selected again.
+  void selectDrainTarget(String host, String? targetId) {
+    final state = _drains.of(host);
+    if (state.targetId == targetId && state.conflict == null) return;
+    state
+      ..targetId = targetId
+      ..conflict = null;
     notifyListeners();
+  }
+
+  /// Asks [host] to drain towards the selected staged pair, at the revision of
+  /// the status the sheet displays.
+  ///
+  /// Nothing is sent when the host advertises no Studio control, when no pair
+  /// is selected, when an operation has not been read, or while another action
+  /// is unconfirmed — a button press is not a request, and a request is not a
+  /// drain. Whatever the answer, the host is read again: a lost response, a
+  /// refusal and a conflict all leave the outcome to the host's own status.
+  Future<void> startDrain(String host) async {
+    final state = _drains.of(host);
+    final status = state.status;
+    final instance = state.instanceId;
+    final target = state.targetId;
+    if (status == null || instance == null || target == null) return;
+    await _mutate(
+      host,
+      HostDrainAction.starting,
+      (client) => client.startDrain(instance, target, status.revision),
+    );
+  }
+
+  /// Withdraws the operation [host] last reported, naming that instance and
+  /// that drain, and reads the host again for the outcome.
+  Future<void> withdrawDrain(String host) async {
+    final state = _drains.of(host);
+    final instance = state.instanceId;
+    final drainId = state.status?.operationID ?? '';
+    if (instance == null || drainId.isEmpty) return;
+    await _mutate(
+      host,
+      HostDrainAction.withdrawing,
+      (client) => client.withdrawDrain(instance, drainId),
+    );
+  }
+
+  /// Sends one update route on [host], when that host may take one, and keeps
+  /// what came back: the status it answered with, or the unknown outcome a
+  /// lost answer leaves.
+  Future<void> _mutate(
+    String host,
+    HostDrainAction intent,
+    Future<DrainReply> Function(BridgeClient client) send,
+  ) async {
+    final state = _drains.of(host);
+    final client = _drainClientFor(host);
+    if (client == null ||
+        state.control != HostDrainControl.permitted ||
+        state.sending ||
+        state.action != HostDrainAction.none) {
+      return;
+    }
+    state
+      ..sending = true
+      ..action = intent
+      ..conflict = null;
+    _notify();
+    var settled = false;
+    try {
+      settled = _applyReply(state, await send(client));
+    } on BridgeFailure catch (failure) {
+      if (failure.status == 409 || failure.status == 412) {
+        // The host moved on: the target or the operation is not the one the
+        // sheet displayed. Show what it says now, and ask for a selection.
+        //
+        // The refusal settles the request: it was answered, and it was not
+        // done. Leaving it "starting" would draw a request still in flight and
+        // refuse every later action until a read happened to succeed — which
+        // is exactly what a host that has stopped answering never does.
+        state
+          ..conflict = describeFailure(failure)
+          ..targetId = null
+          ..action = HostDrainAction.none;
+      } else {
+        state
+          ..error = describeFailure(failure)
+          ..action = HostDrainAction.unknown;
+      }
+    } catch (error) {
+      state
+        ..error = describeFailure(error)
+        ..action = HostDrainAction.unknown;
+    }
+    if (state.disposed || _disposed) return;
+    state.sending = false;
+    _notify();
+    // An answer that does not say where the operation stands settles nothing:
+    // a lost answer, a refusal and a conflict are all read back from the host
+    // rather than guessed at.
+    if (!settled) await observeDrain(host);
+  }
+
+  /// What one update route answered, applied as the host's status, and whether
+  /// it settles the action.
+  ///
+  /// Only a status for this daemon instance says where the operation stands. A
+  /// refusal is the host's words with the selection cleared, and an answer
+  /// that carries no status leaves the outcome to the read that follows.
+  bool _applyReply(_DrainState state, DrainReply reply) {
+    final drain = reply.drain;
+    if (reply.refused) {
+      // A refusal is an answer: the request was not done, and nothing is in
+      // flight any more. The sheet asks for a fresh selection for the next one,
+      // and the words stay until it gets one.
+      state
+        ..conflict = reply.error
+        ..targetId = null
+        ..action = HostDrainAction.none;
+      if (drain != null) _applyStatus(state, drain);
+      return false;
+    }
+    if (drain == null || !_applyStatus(state, drain)) return false;
+    state.action = HostDrainAction.none;
+    _watch(state);
+    return true;
+  }
+
+  /// The daemon document applied to one host: the instance it belongs to, the
+  /// capabilities it advertises, its legacy restart, and the operation it
+  /// reports.
+  void _applyDaemon(_DrainState state, contract.DaemonInfo info) {
+    final instance = info.instanceID ?? '';
+    if (state.instanceId != null && instance != state.instanceId) {
+      // Another daemon answers at this alias. What the first one said is not
+      // about this one, so no operation, time or selection survives it.
+      state
+        ..status = null
+        ..confirmedAt = null
+        ..legacy = null
+        ..targetId = null
+        ..conflict = null
+        ..action = HostDrainAction.none;
+    }
+    state
+      ..instanceId = instance.isEmpty ? null : instance
+      ..reachable = true
+      ..error = null;
+    final advertised = info.capabilities ?? const <String>[];
+    state.control = advertised.contains(studioDrainControlCapability)
+        ? HostDrainControl.permitted
+        : advertised.contains(durableRestartDrainCapability)
+        ? HostDrainControl.readOnly
+        : HostDrainControl.unavailable;
+    state.legacy = info.restart;
+    final drain = info.drain;
+    if (drain != null) {
+      _applyStatus(state, drain);
+    }
+    // A read that answers no status keeps the last confirmed one: the field is
+    // absent on a daemon older than it and on one that has never recorded a
+    // request, and absence is not "nothing is draining" (contract.DrainStatus).
+    if (!state.sending) state.action = HostDrainAction.none;
+    _watch(state);
+  }
+
+  /// One drain status applied, when it is about the instance this state
+  /// describes, and whether it was.
+  bool _applyStatus(_DrainState state, contract.DrainStatus status) {
+    if (state.instanceId != null && status.instanceID != state.instanceId) {
+      // A record for another instance is not this daemon's.
+      state
+        ..status = null
+        ..confirmedAt = null;
+      return false;
+    }
+    state
+      ..status = status
+      ..confirmedAt = DateTime.fromMillisecondsSinceEpoch(
+        status.observedAt,
+        isUtc: true,
+      )
+      ..reachable = true;
+    return true;
+  }
+
+  /// Watches [state] while its operation is pending, and stops when it has an
+  /// outcome. The read is repeated on the host, never inferred here.
+  ///
+  /// Nothing is armed for a host whose value was released or a model that was
+  /// disposed: a poll there would outlive both, reading a host nobody is
+  /// watching, for as long as the process runs.
+  void _watch(_DrainState state) {
+    if (_disposed || state.disposed) return;
+    if (!state.pending) {
+      state.ticker?.cancel();
+      state.ticker = null;
+      return;
+    }
+    state.ticker ??=
+        (drainTimer == null
+        ? (every, tick) => Timer.periodic(every, (_) => tick())
+        : drainTimer!)(drainRefreshEvery, () {
+          // A tick already queued when the host was removed or the model
+          // disposed is not a read: rebuilding the state here would put one
+          // back that nothing releases, and it would poll forever.
+          if (_disposed || state.disposed) return;
+          unawaited(observeDrain(state.host));
+        });
+  }
+
+  /// [host]'s own client, or null when this build cannot name it.
+  BridgeClient? _drainClientFor(String host) {
+    final read = drainClient;
+    if (read == null) return null;
+    try {
+      return read(host);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  void dispose() {
+    // Marked first: releasing each host runs a read's completion later on the
+    // event queue, not inline, but anything already queued checks this too.
+    _disposed = true;
+    _drains.dispose();
+    super.dispose();
   }
 
   /// The rows, each with the tunnel the local daemon keeps for it when a

@@ -52,6 +52,18 @@ func webbridgeBeside(exe string) (string, bool) {
 	return path, true
 }
 
+// FindLauncher is the stable launch entry point installed under the instance's
+// private directory. A missing launcher is reported as an error naming the
+// managed setup that installs it, so an offline reader can tell "not adopted
+// yet" from "the service cannot start".
+func FindLauncher(dir string) (string, error) {
+	path := LauncherPath(dir)
+	if err := executable(path); err != nil {
+		return "", fmt.Errorf("no stable launcher at %s: %w (a managed install puts it there: marshal daemon install --adopt-generation)", path, err)
+	}
+	return path, nil
+}
+
 // executable reports why path cannot be run as a program, or nil.
 func executable(path string) error {
 	info, err := os.Stat(path)

@@ -29,6 +29,13 @@ type Paths struct {
 	// beside the state directory and not inside it, so a backup of the state
 	// carries the ciphertext without the key that opens it (decision 4).
 	SecretsKey string // <dir>/secrets.key
+	// LauncherDir holds the stable launch entry point a managed unit starts,
+	// and Launcher is that program. Both are outside the pair a deployment
+	// replaces, so a paired update never rewrites the thing that decides which
+	// generation runs (docs/daemon/durable-restart-drain.md, "Durability and
+	// failed activation").
+	LauncherDir string // <dir>/launcher
+	Launcher    string // <dir>/launcher/marshal
 }
 
 // PathsFor resolves Paths for home: the default instance, unchanged.
@@ -51,6 +58,10 @@ func PathsForInstance(home string, inst Instance) Paths {
 		Registry:   filepath.Join(dir, "fleet.json"),
 		Log:        filepath.Join(dir, "webbridge.log"),
 		SecretsKey: filepath.Join(dir, "secrets.key"),
+		// The stable entry point lives beside the state, not inside it: it is
+		// part of the installation, and it is what a managed unit runs.
+		LauncherDir: filepath.Join(dir, "launcher"),
+		Launcher:    filepath.Join(dir, "launcher", "marshal"),
 	}
 }
 
@@ -78,9 +89,53 @@ type UnitSpec struct {
 	PreviewURL    string // written as --preview-url
 	// ProjectsDir is where a project the Studio makes is put by name.
 	ProjectsDir string // written as --projects-dir
+	// StudioDrainControl is the destination's opt-in to the Studio's durable
+	// restart actions ([daemon] studio_drain_control). It is written as
+	// --studio-drain-control only where it is on, so a unit that predates the
+	// setting renders byte-for-byte what it always did.
+	StudioDrainControl bool // written as --studio-drain-control
 	// SecretsKey is the key file the local secrets backend seals its store
 	// with; it is written as --secrets local --secrets-key-file <path>.
 	SecretsKey string
+	// Launch is the stable entry point a managed unit starts instead of the
+	// webbridge directly. Nil renders the direct program every existing
+	// install has, so an unmanaged unit is byte-for-byte what it always was.
+	Launch *LaunchEntry
+}
+
+// Command is the argv the service manager runs: the stable launcher and the
+// instance's private state for a managed unit, and the webbridge with its flags
+// otherwise.
+func (u UnitSpec) Command() []string {
+	if u.Launch != nil {
+		return u.Launch.Argv()
+	}
+	return append([]string{u.Webbridge}, u.Args()...)
+}
+
+// WithLauncher makes the unit start the instance's stable launcher with this
+// spec's service arguments.
+func (u UnitSpec) WithLauncher() UnitSpec {
+	if u.Launch != nil {
+		return u
+	}
+	if u.Paths.Dir == "" || u.Paths.StateDir == "" || u.Webbridge == "" {
+		return u
+	}
+	return u.WithLaunchEntry(LaunchEntry{
+		Instance: u.instance(),
+		Dir:      u.Paths.Dir,
+		StateDir: u.Paths.StateDir,
+		Log:      u.Paths.Log,
+		Args:     append([]string{u.Webbridge}, u.Args()...),
+	})
+}
+
+// WithLaunchEntry makes the unit start the launcher invocation it is given,
+// with the arguments carried verbatim.
+func (u UnitSpec) WithLaunchEntry(entry LaunchEntry) UnitSpec {
+	u.Launch = &entry
+	return u
 }
 
 // instance is the spec's instance, normalised so a UnitSpec built without one
@@ -131,6 +186,12 @@ func (u UnitSpec) Args() []string {
 	// unit with no key writes neither flag.
 	if u.SecretsKey != "" {
 		args = append(args, "--secrets", "local", "--secrets-key-file", u.SecretsKey)
+	}
+	// The Studio's durable-restart actions are the destination's own opt-in,
+	// and the flag is written only where it is on: a unit installed before the
+	// setting existed still states no such permission (studio_drain_control).
+	if u.StudioDrainControl {
+		args = append(args, "--studio-drain-control")
 	}
 	// The installed daemon always supervises a refresh helper and a
 	// tunnel helper, so both flags are written rather than configured

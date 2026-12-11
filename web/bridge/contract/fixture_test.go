@@ -67,9 +67,15 @@ var fixtureTypes = map[string]reflect.Type{
 	"HostList":       reflect.TypeOf(HostList{}),
 	"DaemonInfo":     reflect.TypeOf(DaemonInfo{}),
 	"DaemonRecovery": reflect.TypeOf(DaemonRecovery{}),
-	"HostInstance":   reflect.TypeOf(HostInstance{}),
-	"HostIdentity":   reflect.TypeOf(HostIdentity("")),
-	"HostRebind":     reflect.TypeOf(HostRebind{}),
+	// The daemon's durable restart intent, and the pair identity a build is
+	// named by (drain plan 1.2): staging is a separate fact from the request.
+	"DrainStatus":  reflect.TypeOf(DrainStatus{}),
+	"DrainBlocker": reflect.TypeOf(DrainBlocker{}),
+	"DrainPair":    reflect.TypeOf(DrainPair{}),
+	"DrainPhase":   reflect.TypeOf(DrainPhase("")),
+	"HostInstance": reflect.TypeOf(HostInstance{}),
+	"HostIdentity": reflect.TypeOf(HostIdentity("")),
+	"HostRebind":   reflect.TypeOf(HostRebind{}),
 	// A host's failure, in the operator's terms (plan 2.2), and what preview
 	// links this daemon can issue for the caller that asked.
 	"HostProblem":       reflect.TypeOf(HostProblem{}),

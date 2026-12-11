@@ -25,15 +25,18 @@ import (
 	"marshal/internal/tunnels"
 	"marshal/web/bridge"
 	"marshal/web/bridge/contract"
+	"marshal/web/bridge/drainstate"
 )
 
-// daemonClient is the part of daemon.Client that `status`, `pin` and
-// `restart` need, so a test answers with a scripted daemon instead of opening
-// a socket.
+// daemonClient is the part of daemon.Client that `status`, `pin`, `restart` and
+// the durable restart's own commands need, so a test answers with a scripted
+// daemon instead of opening a socket.
 type daemonClient interface {
 	Info(ctx context.Context) (daemon.Info, error)
 	Pin(ctx context.Context, root string, pinned bool) (daemon.PinState, error)
 	Restart(ctx context.Context, now bool, progress func(daemon.RestartProgress)) error
+	StartDrain(ctx context.Context, instanceID, targetID string, observedRevision uint64) (daemon.DrainStatus, error)
+	WithdrawDrain(ctx context.Context, instanceID, drainID string) (daemon.DrainStatus, error)
 }
 
 // The two seams a test replaces: the service manager and the socket client.
@@ -185,7 +188,7 @@ func runDaemon(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return err
 	}
 	if len(args) == 0 {
-		return errors.New("marshal daemon: a subcommand is required (install|start|stop|status|check|restart|pin|unpin|spawn|uninstall)")
+		return errors.New("marshal daemon: a subcommand is required (install|stage|start|stop|status|check|restart|pin|unpin|spawn|uninstall)")
 	}
 	sub, rest := args[0], args[1:]
 	home, err := daemonHome()
@@ -213,9 +216,95 @@ func runDaemon(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return runDaemonRefresh(ctx, home, rest, stderr)
 	case "tunnels":
 		return runDaemonTunnels(ctx, inst, home, rest, stderr)
+	case "stage":
+		return runDaemonStage(ctx, inst, home, rest, stdout, stderr)
+	case "launch-generation":
+		return runDaemonLaunchGeneration(inst, rest, stderr)
+	case "recover":
+		return runDaemonRecover(ctx, inst, home, rest, stdout, stderr)
 	default:
-		return fmt.Errorf("marshal daemon: unknown subcommand %q (install|start|stop|status|restart|pin|unpin|spawn|uninstall)", sub)
+		return fmt.Errorf("marshal daemon: unknown subcommand %q (install|stage|start|stop|status|restart|pin|unpin|spawn|uninstall|launch-generation|recover)", sub)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// launch-generation
+// ---------------------------------------------------------------------------
+
+// runDaemonLaunchGeneration is the stable service entry point a managed unit
+// starts: it decides which verified generation to run, consumes the single
+// launch attempt of an approved activation, and execs the candidate. The
+// instance it serves was read from the argv by the selection above, as every
+// daemon subcommand reads it.
+//
+// Usage: marshal daemon launch-generation [--instance NAME] --daemon-dir DIR
+// --state-dir DIR [--log PATH] -- ARGS...
+func runDaemonLaunchGeneration(inst daemon.Instance, args []string, stderr io.Writer) error {
+	entry, err := daemon.ParseLaunchGeneration(args)
+	if err != nil {
+		return err
+	}
+	if entry.Instance.IsDefault() {
+		// The selector above consumed --instance wherever it stood, so the
+		// instance it resolved is the launch's.
+		entry.Instance = inst
+	}
+	return daemon.RunGenerationLaunch(entry, stderr)
+}
+
+// ---------------------------------------------------------------------------
+// recover
+// ---------------------------------------------------------------------------
+
+// runDaemonRecover implements `marshal daemon recover --drain ID --target
+// PAIR_ID`: the explicit way back from an activation whose candidate never
+// reported readiness.
+//
+// It works with the socket down — that is the state a failed activation leaves
+// — so it reads and writes the instance's private drain record directly, then
+// starts the unit through its normal service manager. The explicit target is
+// what keeps a recovery from being a guess, and the record's own lock keeps it
+// from racing a live daemon's coordinator.
+//
+// Usage: marshal daemon recover --drain ID --target PAIR_ID
+func runDaemonRecover(ctx context.Context, inst daemon.Instance, home string, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("daemon recover", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	drainID := fs.String("drain", "", "the drain whose activation failed (required)")
+	targetID := fs.String("target", "", "the verified pair to serve (required)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if rest := fs.Args(); len(rest) != 0 {
+		return fmt.Errorf("marshal daemon recover: unexpected argument %q", rest[0])
+	}
+	paths := daemon.PathsForInstance(home, inst)
+	recovered, err := daemon.RecoverGeneration(daemon.LaunchEntry{
+		Instance: inst,
+		Dir:      paths.Dir,
+		StateDir: paths.StateDir,
+		Log:      paths.Log,
+	}, *drainID, *targetID)
+	if err != nil {
+		return err
+	}
+	if !inst.IsDefault() {
+		fmt.Fprintf(stdout, "instance: %s\n", inst)
+	}
+	fmt.Fprintf(stdout, "recovered: %s serves again", recovered.Pair.ID)
+	if failed := strings.TrimSpace(recovered.Failed.ID); failed != "" && failed != recovered.Pair.ID {
+		fmt.Fprintf(stdout, " (activation of %s failed)", failed)
+	}
+	fmt.Fprintln(stdout)
+	m, err := daemonManagerForInst(home, inst)
+	if err != nil {
+		return err
+	}
+	if err := m.Start(ctx); err != nil {
+		return fmt.Errorf("marshal daemon recover: the pair is selected; start the service: %w", err)
+	}
+	daemonReadyNote(ctx, paths, stdout)
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -304,6 +393,62 @@ func runDaemonTunnels(ctx context.Context, inst daemon.Instance, home string, ar
 }
 
 // ---------------------------------------------------------------------------
+// stage
+// ---------------------------------------------------------------------------
+
+// runDaemonStage implements `marshal daemon stage --from DIR`: it copies the
+// build's marshal and webbridge into this instance's private state directory,
+// verifies both copies with a bounded --version, and makes them the pair the
+// next drain activates.
+//
+// Staging starts nothing and changes nothing the running daemon uses: the
+// installed executables, the service unit, the symlinks a PATH resolves and the
+// Studio it serves are all left alone, so a build can be staged under a busy
+// daemon (docs/daemon/durable-restart-drain.md, "Deployment and first
+// adoption"). It claims no container image either, so an existing container
+// keeps the image it was started with; a later activation is what would start a
+// new one.
+//
+// Usage: marshal daemon stage --from DIR [--json]
+func runDaemonStage(ctx context.Context, inst daemon.Instance, home string, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("daemon stage", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	from := fs.String("from", "", "the build directory holding the new marshal and webbridge (required)")
+	asJSON := fs.Bool("json", false, "write the staged pair as one JSON document")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if rest := fs.Args(); len(rest) != 0 {
+		return fmt.Errorf("marshal daemon stage: unexpected argument %q", rest[0])
+	}
+	if *from == "" {
+		return errors.New("marshal daemon stage: --from is required")
+	}
+	// The pair lives in the instance's own state directory, beside its drain
+	// record: that is the private place a launch and an offline reader both look.
+	paths := daemon.PathsForInstance(home, inst)
+	target, err := drainstate.StagePair(paths.StateDir, *from)
+	if err != nil {
+		return fmt.Errorf("marshal daemon stage: %w", err)
+	}
+	if *asJSON {
+		// The staging receipt the deploy helper reads: one document, no human
+		// lines around it.
+		data, err := json.MarshalIndent(target, "", "  ")
+		if err != nil {
+			return fmt.Errorf("marshal daemon stage: %w", err)
+		}
+		fmt.Fprintln(stdout, string(data))
+		return nil
+	}
+	fmt.Fprintf(stdout, "staged %s (%s)\n", target.ID, target.Version)
+	fmt.Fprintf(stdout, "  %-9s %-12s %s\n", drainstate.ArtifactMarshal, target.Marshal.Version, target.Marshal.Digest)
+	fmt.Fprintf(stdout, "  %-9s %-12s %s\n", drainstate.ArtifactWebbridge, target.Bridge.Version, target.Bridge.Digest)
+	fmt.Fprintf(stdout, "  directory %s\n", target.Dir)
+	return nil
+}
+
+// ---------------------------------------------------------------------------
 // install
 // ---------------------------------------------------------------------------
 
@@ -318,6 +463,7 @@ func runDaemonInstall(ctx context.Context, inst daemon.Instance, home string, ar
 	studio := fs.Bool("studio", false, "set daemon.web_listen to \"unix\" when it is unset")
 	studioURL := fs.String("studio-url", "", "set daemon.web_url to the address your proxy publishes")
 	importConfig := fs.Bool("import-config", false, "copy this account's default config.toml into a named instance that has none")
+	adoptGeneration := fs.Bool("adopt-generation", false, "migrate the installed unit to the managed generation launcher, carrying its instance, configuration, collision identity and Studio location forward")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -334,20 +480,61 @@ func runDaemonInstall(ctx context.Context, inst daemon.Instance, home string, ar
 		}
 	}
 
-	studioSettings, err := daemonPlanStudio(inst, home, *studio, *studioURL)
-	if err != nil {
-		return err
-	}
-	if err := daemonWriteStudio(inst, home, studioSettings); err != nil {
-		return err
-	}
 	m, err := daemonManagerForInst(home, inst)
 	if err != nil {
 		return err
 	}
-	spec, retired, err := daemonUnitSpecInstance(inst, *webbridge, home)
-	if err != nil {
-		return err
+	paths := daemon.PathsForInstance(home, inst)
+
+	var spec daemon.UnitSpec
+	var retired []string
+	var adopted *daemon.AdoptResult
+	var studioSettings daemonStudioConfig
+	if *adoptGeneration {
+		// The first adoption migrates the unit that is already running. Every
+		// resource it carries forward — its instance, configuration, collision
+		// identity, service arguments and the webbridge whose directory holds
+		// the Studio — is read from that unit, never inferred from the scratch
+		// build the candidate pair was staged from.
+		installed, ok, err := m.InstalledSpec()
+		if err != nil {
+			return fmt.Errorf("marshal daemon install: %w", err)
+		}
+		if !ok {
+			return fmt.Errorf("marshal daemon install --adopt-generation: %s is not installed, so there is no running unit to migrate; install it without the flag", m.UnitPath())
+		}
+		result, err := daemon.AdoptGeneration(paths, installed)
+		if err != nil {
+			return fmt.Errorf("marshal daemon install: %w", err)
+		}
+		spec, adopted = result.Spec, &result
+	} else {
+		// Before anything is written: a plain install must not rewrite a
+		// running unit from before managed generations, because that unit has
+		// no verified pair for a launcher to run. An instance whose launcher is
+		// already installed is managed, so there is nothing to protect.
+		launcherInstalled := false
+		if _, err := daemon.FindLauncher(paths.Dir); err == nil {
+			launcherInstalled = true
+		} else if err := m.CheckFirstAdoption(ctx, daemon.UnitSpec{}); err != nil {
+			return fmt.Errorf("marshal daemon install: %w", err)
+		}
+		studioSettings, err = daemonPlanStudio(inst, home, *studio, *studioURL)
+		if err != nil {
+			return err
+		}
+		if err := daemonWriteStudio(inst, home, studioSettings); err != nil {
+			return err
+		}
+		spec, retired, err = daemonUnitSpecInstance(inst, *webbridge, home)
+		if err != nil {
+			return err
+		}
+		// The launcher is installed once and stays the unit's entry point, so
+		// a reinstall only rewrites the unit it starts.
+		if launcherInstalled {
+			spec = spec.WithLauncher()
+		}
 	}
 	// A retired key is read by nothing any more (D10, D6), so naming it is
 	// the only way its author learns to drop it.
@@ -375,6 +562,16 @@ func runDaemonInstall(ctx context.Context, inst daemon.Instance, home string, ar
 	}
 	fmt.Fprintf(stdout, "unit: %s\n", m.UnitPath())
 	fmt.Fprintf(stdout, "socket: %s\n", spec.Paths.Socket)
+	if adopted != nil {
+		// The verified pair the launcher starts, and the Studio the migration
+		// resolved from the installed webbridge — never from the candidate's
+		// build directory.
+		fmt.Fprintf(stdout, "generation: %s (%s)\n", adopted.Pair.ID, adopted.Pair.Version)
+		fmt.Fprintf(stdout, "launcher: %s\n", adopted.Launcher)
+		if dir, _ := bridge.FindStudioDir(spec.Webbridge); dir != "" {
+			fmt.Fprintf(stdout, "studio: %s\n", dir)
+		}
+	}
 	daemonStudioLines(inst, home, studioSettings, stdout)
 	// D12: a daemon with no Studio files serves a page that says so and runs
 	// on. That is worth naming here only because this run turned the listener
@@ -709,6 +906,10 @@ func daemonUnitSpecInstance(inst daemon.Instance, webbridgeOverride, home string
 		PreviewListen:      previewListen,
 		PreviewURL:         previewURL,
 		ProjectsDir:        projectsDir,
+		// The Studio's durable-restart actions are this destination's own
+		// opt-in, read from the user config above: no project file and no
+		// forwarded request decides them ([daemon] studio_drain_control).
+		StudioDrainControl: cfg.Daemon.StudioDrainControl,
 		SecretsKey:         paths.SecretsKey,
 	}, cfg.Daemon.Retired, nil
 }
@@ -1088,9 +1289,17 @@ func runDaemonStatus(ctx context.Context, inst daemon.Instance, home string, arg
 	infoCtx, cancel := context.WithTimeout(ctx, daemonStatusTimeout)
 	defer cancel()
 	info, infoErr := daemonClientFor(paths.Socket).Info(infoCtx)
+	// generation is the instance's private state, read only when the socket does
+	// not answer. Both the document and the text report the drain from one of
+	// the two sources: the daemon's own answer, or the record it left behind.
+	var generation daemon.GenerationState
 	if infoErr == nil {
 		status.Answering = true
 		status.Daemon = &info
+		status.Drain = info.Drain
+	} else {
+		generation = daemon.ReadGenerationState(paths)
+		status.Drain = daemon.DrainFromGeneration(generation)
 	}
 
 	if *asJSON {
@@ -1121,6 +1330,13 @@ func runDaemonStatus(ctx context.Context, inst daemon.Instance, home string, arg
 		fmt.Fprintln(stdout, line)
 	}
 	if infoErr != nil {
+		// The socket is down, so the private state is what there is to read:
+		// the selected and running pairs, the drain that decided between them,
+		// and the failure an operator has to act on. It is evidence, never
+		// permission to start a live owner.
+		for _, line := range daemonGenerationLines(generation) {
+			fmt.Fprintln(stdout, line)
+		}
 		fmt.Fprintf(stdout, "socket: %s (not answering)\n", paths.Socket)
 		return fmt.Errorf("the daemon is not answering on %s", paths.Socket)
 	}
@@ -1128,6 +1344,9 @@ func runDaemonStatus(ctx context.Context, inst daemon.Instance, home string, arg
 	marshalVersion := daemonVersion()
 	fmt.Fprintln(stdout, daemonInfoLine(info, marshalVersion))
 	for _, line := range daemonRestartText(info.Restart, "daemon ") {
+		fmt.Fprintln(stdout, line)
+	}
+	for _, line := range daemonDrainLines(info.Drain) {
 		fmt.Fprintln(stdout, line)
 	}
 	fmt.Fprintln(stdout, daemonRefreshLine(info))
@@ -1171,15 +1390,31 @@ func runDaemonRestart(ctx context.Context, inst daemon.Instance, home string, ar
 	fs := flag.NewFlagSet("daemon restart", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	now := fs.Bool("now", false, "restart now, without waiting for idle")
+	drain := fs.Bool("drain", false, "request a durable restart of the staged pair")
+	target := fs.String("target", "", "the staged pair a drain must name (with --drain)")
+	cancelDrain := fs.String("cancel-drain", "", "withdraw that drain operation")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if rest := fs.Args(); len(rest) != 0 {
 		return fmt.Errorf("marshal daemon restart: unexpected argument %q", rest[0])
 	}
+	if err := drainFlagConflict(*now, *drain, *target, *cancelDrain); err != nil {
+		return err
+	}
 
 	paths := daemon.PathsForInstance(home, inst)
 	socket := paths.Socket
+
+	// The durable restart's two commands are their own requests: neither may
+	// fall back on a plain restart, because that is exactly the restart that
+	// ends the work a drain was asked to let finish.
+	if *cancelDrain != "" {
+		return runDaemonCancelDrain(ctx, socket, *cancelDrain, stdout)
+	}
+	if *drain {
+		return runDaemonDrain(ctx, socket, *target, stdout)
+	}
 
 	infoCtx, cancel := context.WithTimeout(ctx, daemonStatusTimeout)
 	first, infoErr := daemonClientFor(socket).Info(infoCtx)
@@ -1266,6 +1501,275 @@ func daemonWaitsForRestart(ctx context.Context, socket string, restartedFrom int
 }
 
 // ---------------------------------------------------------------------------
+// restart --drain, --cancel-drain
+// ---------------------------------------------------------------------------
+
+// drainFlagConflict refuses the combinations that would mean two different
+// things at once: a drain never forces the restart it exists to avoid, a
+// withdrawal never restarts anything, and an expected target belongs to the
+// drain that names it.
+func drainFlagConflict(now, drain bool, target, cancelDrain string) error {
+	const prefix = "marshal daemon restart: "
+	switch {
+	case drain && now:
+		return errors.New(prefix + "--drain and --now are different requests: --drain lets the work finish, --now walks over it")
+	case cancelDrain != "" && now:
+		return errors.New(prefix + "--cancel-drain and --now are different requests: a withdrawal never restarts the daemon")
+	case cancelDrain != "" && drain:
+		return errors.New(prefix + "--drain and --cancel-drain are different requests")
+	case cancelDrain != "" && target != "":
+		return errors.New(prefix + "--cancel-drain withdraws the operation it names; --target belongs to --drain")
+	case target != "" && !drain:
+		return errors.New(prefix + "--target belongs to --drain")
+	}
+	return nil
+}
+
+// runDaemonDrain implements `marshal daemon restart --drain [--target PAIR_ID]`:
+// it resolves the daemon's instance and staged pair, checks the target the
+// operator expected, and sends the revision it observed as the compare-and-start
+// the daemon needs. The receipt it prints is the operation the daemon now holds.
+//
+// A daemon that is not answering is an error here, never a service start: a
+// drain exists because the old build is busy, and starting it is the one thing
+// the operator asked not to happen.
+func runDaemonDrain(ctx context.Context, socket, expected string, stdout io.Writer) error {
+	const flag = "--drain"
+	client := daemonClientFor(socket)
+	info, err := daemonDrainInfo(ctx, client, socket, flag)
+	if err != nil {
+		return err
+	}
+	if err := daemonRequiresDrain(info, socket, flag); err != nil {
+		return err
+	}
+	if info.Drain == nil || info.Drain.Staged == nil {
+		return fmt.Errorf("marshal daemon restart %s: the daemon on %s has no staged pair to drain: run `marshal daemon stage --from DIR` first", flag, socket)
+	}
+	staged := info.Drain.Staged
+	if expected != "" && expected != staged.ID {
+		return fmt.Errorf("marshal daemon restart %s: the staged pair is %s, not %s: stage the build you mean, or drop --target", flag, staged.ID, expected)
+	}
+
+	status, err := client.StartDrain(ctx, info.InstanceID, staged.ID, info.Drain.Revision)
+	if err != nil {
+		var refusal *daemon.DrainRefusal
+		if errors.As(err, &refusal) {
+			// The daemon's own sentence, and the operation it authoritatively
+			// holds: a caller that lost a race reads what won, not its own
+			// request back.
+			st := refusal.Drain
+			daemonPrintDrain(stdout, &st)
+			return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+		}
+		if errors.Is(err, daemon.ErrDrainUnsupported) {
+			return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+		}
+		// A lost answer is settled by the record: the status says whether the
+		// request landed, so a caller whose connection dropped does not send a
+		// second one that would be a new operation.
+		if resolved, ok := daemonResolvedDrain(ctx, client, socket, staged.ID); ok {
+			daemonPrintDrain(stdout, resolved)
+			return nil
+		}
+		return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+	}
+	daemonPrintDrain(stdout, &status)
+	return nil
+}
+
+// runDaemonCancelDrain implements `marshal daemon restart --cancel-drain ID`: it
+// withdraws the one operation the operator names, and nothing else.
+func runDaemonCancelDrain(ctx context.Context, socket, drainID string, stdout io.Writer) error {
+	const flag = "--cancel-drain"
+	client := daemonClientFor(socket)
+	info, err := daemonDrainInfo(ctx, client, socket, flag)
+	if err != nil {
+		return err
+	}
+	if err := daemonRequiresDrain(info, socket, flag); err != nil {
+		return err
+	}
+	current := ""
+	if info.Drain != nil {
+		current = info.Drain.OperationID
+	}
+	switch {
+	case current == "":
+		return fmt.Errorf("marshal daemon restart %s: the daemon on %s records no drain operation to withdraw", flag, socket)
+	case current != drainID:
+		return fmt.Errorf("marshal daemon restart %s: the daemon's drain is %s, not %s: %s withdraws the operation it names", flag, current, drainID, flag)
+	}
+
+	status, err := client.WithdrawDrain(ctx, info.InstanceID, drainID)
+	if err != nil {
+		var refusal *daemon.DrainRefusal
+		if errors.As(err, &refusal) {
+			st := refusal.Drain
+			daemonPrintDrain(stdout, &st)
+			return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+		}
+		if errors.Is(err, daemon.ErrDrainUnsupported) {
+			return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+		}
+		if resolved, ok := daemonResolvedWithdrawal(ctx, client, socket, drainID); ok {
+			daemonPrintDrain(stdout, resolved)
+			return nil
+		}
+		return fmt.Errorf("marshal daemon restart %s: %w", flag, err)
+	}
+	daemonPrintDrain(stdout, &status)
+	return nil
+}
+
+// daemonDrainInfo reads the daemon's own answer, bounded by daemonStatusTimeout.
+// A daemon that does not answer is an error and nothing else: no drain command
+// starts, stops or restarts a service.
+func daemonDrainInfo(ctx context.Context, client daemonClient, socket, flag string) (daemon.Info, error) {
+	infoCtx, cancel := context.WithTimeout(ctx, daemonStatusTimeout)
+	defer cancel()
+	info, err := client.Info(infoCtx)
+	if err != nil {
+		return daemon.Info{}, fmt.Errorf("marshal daemon restart %s: the daemon on %s is not answering: %w", flag, socket, err)
+	}
+	return info, nil
+}
+
+// daemonRequiresDrain refuses a daemon that does not advertise the durable
+// restart. The capability is the daemon's own statement that it has the
+// coordinator, the store and the launcher the operation needs; without it the
+// command stops rather than restarting the old way.
+func daemonRequiresDrain(info daemon.Info, socket, flag string) error {
+	for _, cap := range info.Capabilities {
+		if cap == bridge.CapabilityDurableRestartDrain {
+			return nil
+		}
+	}
+	return fmt.Errorf("marshal daemon restart %s: the daemon on %s is version %s and does not serve durable restarts (%s is absent): upgrade it, or restart without %s, which walks over the work it is doing",
+		flag, socket, info.Version, bridge.CapabilityDurableRestartDrain, flag)
+}
+
+// daemonResolvedDrain settles a start whose answer was lost: the record holds
+// the operation the answer would have carried, so the caller reads it rather
+// than asking again. It reports false when the status does not hold a live
+// operation for this target — the request did not land, and a retry is the
+// operator's decision.
+func daemonResolvedDrain(ctx context.Context, client daemonClient, socket, target string) (*daemon.DrainStatus, bool) {
+	infoCtx, cancel := context.WithTimeout(ctx, daemonStatusTimeout)
+	defer cancel()
+	info, err := client.Info(infoCtx)
+	if err != nil || info.Drain == nil || info.Drain.OperationID == "" {
+		return nil, false
+	}
+	if info.Drain.Target == nil || info.Drain.Target.ID != target {
+		return nil, false
+	}
+	switch info.Drain.Phase {
+	case contract.DrainPhaseInstalling, contract.DrainPhaseDraining,
+		contract.DrainPhaseActivating, contract.DrainPhaseActive:
+		return info.Drain, true
+	}
+	return nil, false
+}
+
+// daemonResolvedWithdrawal settles a withdrawal whose answer was lost, the same
+// way: the record says whether that operation is withdrawing or withdrawn.
+func daemonResolvedWithdrawal(ctx context.Context, client daemonClient, socket, drainID string) (*daemon.DrainStatus, bool) {
+	infoCtx, cancel := context.WithTimeout(ctx, daemonStatusTimeout)
+	defer cancel()
+	info, err := client.Info(infoCtx)
+	if err != nil || info.Drain == nil || info.Drain.OperationID != drainID {
+		return nil, false
+	}
+	switch info.Drain.Phase {
+	case contract.DrainPhaseWithdrawing, contract.DrainPhaseWithdrawn:
+		return info.Drain, true
+	}
+	return nil, false
+}
+
+// daemonPrintDrain writes one operation's receipt.
+func daemonPrintDrain(stdout io.Writer, st *daemon.DrainStatus) {
+	for _, line := range daemonDrainLines(st) {
+		fmt.Fprintln(stdout, line)
+	}
+}
+
+// daemonDrainLines renders one durable restart operation: its phase and
+// identity, the builds it names, when it was observed, what still holds it and
+// the one thing the operator does next.
+//
+// It is the same account `status` prints, so a receipt and a status line never
+// disagree about what the daemon is doing.
+func daemonDrainLines(st *daemon.DrainStatus) []string {
+	if st == nil {
+		return nil
+	}
+	var lines []string
+	switch {
+	case st.OperationID != "":
+		head := "drain: " + string(st.Phase) + " " + st.OperationID
+		if st.Target != nil {
+			head += " (target " + daemonDrainPair(*st.Target) + ")"
+		}
+		lines = append(lines, head)
+	case st.Staged != nil:
+		lines = append(lines, "drain: staged "+daemonDrainPair(*st.Staged)+" (no request recorded)")
+	default:
+		return nil
+	}
+	var builds []string
+	if st.Running != nil {
+		builds = append(builds, "running "+daemonDrainPair(*st.Running))
+	}
+	if st.Staged != nil {
+		builds = append(builds, "staged "+daemonDrainPair(*st.Staged))
+	}
+	if len(builds) > 0 {
+		lines = append(lines, "  "+strings.Join(builds, ", "))
+	}
+	if st.ObservedAt > 0 {
+		lines = append(lines, "  observed "+time.UnixMilli(st.ObservedAt).UTC().Format(time.RFC3339))
+	}
+	for _, blocker := range st.Blockers {
+		lines = append(lines, "  blocker "+daemonDrainBlocker(blocker))
+	}
+	if st.Reason != "" {
+		lines = append(lines, "  reason: "+st.Reason)
+	}
+	if st.Action != "" {
+		lines = append(lines, "  next: "+st.Action)
+	}
+	return lines
+}
+
+// daemonDrainPair renders one build pair: its identity and, when it reported
+// one, its version.
+func daemonDrainPair(pair daemon.DrainPair) string {
+	if pair.Version == "" {
+		return pair.ID
+	}
+	return pair.ID + " " + pair.Version
+}
+
+// daemonDrainBlocker renders one owner still holding activation: what it is
+// called, what it holds, and what it says about it.
+func daemonDrainBlocker(b daemon.DrainBlocker) string {
+	label := strings.TrimSpace(b.Name)
+	if label == "" {
+		label = b.Owner
+	}
+	if b.Installing {
+		return label + ": installing its drain gate"
+	}
+	line := fmt.Sprintf("%s: %d running, %d waiting", label, b.Running, b.Waiting)
+	if b.Detail != "" {
+		line += " (" + b.Detail + ")"
+	}
+	return line
+}
+
+// ---------------------------------------------------------------------------
 // pin, unpin
 // ---------------------------------------------------------------------------
 
@@ -1324,7 +1828,56 @@ func runDaemonPin(ctx context.Context, inst daemon.Instance, home string, args [
 	return nil
 }
 
-// daemonServiceLine is decision 12's first line.
+// daemonGenerationLines is what an offline status can say about the instance's
+// managed generations: the stable launcher, the selected and running pairs, and
+// the drain that decided between them — including the failure an operator has
+// to act on. The socket being down is the state a failed activation leaves, so
+// these lines are the reason it is down; they never start anything themselves.
+func daemonGenerationLines(state daemon.GenerationState) []string {
+	// An instance nobody has migrated has nothing to say here: its status is
+	// the service and socket lines it always printed.
+	if state.Launcher == "" && !state.Catalog && state.CatalogErr == "" &&
+		!state.RecordPresent && state.RecordErr == "" {
+		return nil
+	}
+	var lines []string
+	if state.Launcher != "" {
+		lines = append(lines, "launcher: "+state.Launcher)
+	} else if state.LauncherErr != "" {
+		lines = append(lines, "launcher: none ("+state.LauncherErr+")")
+	}
+	switch {
+	case state.CatalogErr != "":
+		lines = append(lines, "generation: unreadable ("+state.CatalogErr+")")
+	case state.Selected.ID != "":
+		line := "generation: " + state.Selected.ID
+		if state.Selected.Version != "" {
+			line += " (" + state.Selected.Version + ")"
+		}
+		lines = append(lines, line)
+	}
+	switch {
+	case state.RecordErr != "":
+		lines = append(lines, "drain: unreadable ("+state.RecordErr+")")
+	case state.RecordPresent:
+		line := "drain: " + state.RecordPhase
+		if state.Record.RequestID != "" {
+			line += " " + state.Record.RequestID
+		}
+		if state.Record.LaunchAttempt {
+			line += " (launch attempt consumed)"
+		}
+		lines = append(lines, line)
+		if state.Record.Error != "" {
+			lines = append(lines, "  failure: "+state.Record.Error)
+		}
+		if state.RecordPhase == string(drainstate.PhaseActivating) && state.Record.LaunchAttempt {
+			lines = append(lines, fmt.Sprintf("  recovery: marshal daemon recover --drain %s --target PAIR_ID", state.Record.RequestID))
+		}
+	}
+	return lines
+}
+
 func daemonServiceLine(state daemon.ServiceState) string {
 	switch {
 	case !state.Installed:

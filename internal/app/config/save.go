@@ -379,6 +379,7 @@ func writeSections(file *configFile, cfg Config, def Config) {
 			PreviewListen:      strutil.Ptr(cfg.Daemon.PreviewListen),
 			PreviewURL:         strutil.Ptr(cfg.Daemon.PreviewURL),
 			ProjectsDir:        strutil.Ptr(cfg.Daemon.ProjectsDir),
+			StudioDrainControl: strutil.Ptr(cfg.Daemon.StudioDrainControl),
 		}
 	}
 	if cfg.Web != def.Web {

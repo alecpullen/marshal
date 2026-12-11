@@ -160,6 +160,14 @@ func (f *Fleet) StartScheduler(clock func() time.Time) {
 // schedulerTick runs every enabled schedule whose next fire time falls in
 // (lastTick, now].
 func (f *Fleet) schedulerTick(now time.Time) {
+	// A drain holds admission, so the tick does nothing at all: the window does
+	// not move past a fire that could not be admitted. That is what retains the
+	// due occurrence under the schedule's own delivery semantics — the next tick
+	// after the drain settles sees the same fire and runs it once, rather than
+	// this one claiming it or a catch-up replaying it.
+	if f.intakeGateClosed() {
+		return
+	}
 	f.sched.mu.Lock()
 	last := f.sched.lastTick
 	f.sched.lastTick = now.Truncate(time.Minute)
@@ -201,6 +209,14 @@ func (f *Fleet) runSchedule(ctx context.Context, id string, now time.Time) (stri
 	if f.factoryOwnsBranch(s.RepoID, s.Ref) {
 		return "", fmt.Errorf("%w: schedule targets factory branch %s", ErrFactoryConflict, s.Ref)
 	}
+	// Admission comes before the dispatch is claimed and before capacity is
+	// taken: a drain refuses the run, records nothing about it, and leaves the
+	// schedule exactly as it was, so the fire is still the scheduler's to make.
+	admission, err := f.admitIntake(intakeKey{Surface: intakeSurfaceSchedule, ID: s.ID})
+	if err != nil {
+		return "", err
+	}
+	defer admission.released()
 	f.sched.mu.Lock()
 	if f.sched.inflight == nil {
 		f.sched.inflight = map[string]string{}

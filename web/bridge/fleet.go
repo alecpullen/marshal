@@ -13,8 +13,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"marshal/web/bridge/contract"
@@ -347,6 +349,27 @@ type Fleet struct {
 	// recovery attempt in flight. Zero means lifecycleWaitDefault; tests
 	// shorten it.
 	lifecycleWait time.Duration
+
+	// drain is the fleet's account of the live work owners it registers with
+	// the instance's drain coordinator (durable restart, plan 3 task 1). Nil
+	// until SetDrainCoordinator installs one, and nil is what keeps every
+	// admission point inert: a build with no restart flow behaves exactly as
+	// it did before. It is an atomic rather than a mu-guarded field so the
+	// admission points can read it while holding a child's own lock, which is
+	// where a spawn is admitted.
+	drain atomic.Pointer[fleetDrain]
+	// drainWatchOnce starts the sweep that re-reads the staged build under a
+	// waiting operation. It runs once however many times a start installs its
+	// coordinator, because a second install adopts the same account rather than
+	// replacing it (InstallDrainCoordinator).
+	drainWatchOnce sync.Once
+
+	// intakeMu guards intakeStore, the journal of work the drain gate deferred
+	// (plan 3 task 2). It is a pointer rather than a value so a fleet that never
+	// holds anything never opens the file, and so the store's own lock is never
+	// taken inside another fleet lock.
+	intakeMu    sync.Mutex
+	intakeStore *intakeHoldStore
 
 	mu           sync.Mutex
 	runtimes     map[string]*agentRuntime // keyed by agent id
@@ -872,6 +895,22 @@ func (f *Fleet) Clients() []MCPClient {
 // spawnFromRequest maps an intake SpawnRequest onto SpawnOptions and
 // calls the existing Fleet.Spawn.
 func (f *Fleet) spawnFromRequest(ctx context.Context, req SpawnRequest) (string, error) {
+	id, _, err := f.spawnFromRequestClaimed(ctx, req, "")
+	return id, err
+}
+
+// spawnFromRequestClaimed is spawnFromRequest under the durable first-send claim
+// of the key the submission was admitted as, and reports whether its first turn
+// still has to be delivered.
+//
+// The claim is what makes a replay resolve to the agent an earlier attempt
+// started instead of starting a second one: the key is recorded with the held
+// intake entry and does not change across a restart, so a release that died
+// between spawning and settling its record resumes that same agent
+// (docs/daemon/durable-restart-drain.md, "Work that gets to finish"). An empty
+// request id is the caller that named no key, which starts the agent it is
+// asked for exactly as before.
+func (f *Fleet) spawnFromRequestClaimed(ctx context.Context, req SpawnRequest, requestID string) (string, bool, error) {
 	opts := SpawnOptions{
 		Name:   req.Title,
 		Mode:   req.Mode,
@@ -881,9 +920,9 @@ func (f *Fleet) spawnFromRequest(ctx context.Context, req SpawnRequest) (string,
 		RepoID: req.RepoID,
 		Ref:    req.Ref,
 	}
-	id, err := f.Spawn(ctx, "", opts)
+	id, deliver, err := f.SpawnClaimed(ctx, "", opts, requestID)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	// Record the submitting client and issue origin on the agent so
 	// per-client scoping and PR-to-issue linking work.
@@ -893,11 +932,11 @@ func (f *Fleet) spawnFromRequest(ctx context.Context, req SpawnRequest) (string,
 			a.IssueNumber = req.IssueNumber
 			a.IssueURL = req.IssueURL
 			if err := f.ws.PutAgent(a); err != nil {
-				return id, fmt.Errorf("persist client id on agent: %w", err)
+				return id, false, fmt.Errorf("persist client id on agent: %w", err)
 			}
 		}
 	}
-	return id, nil
+	return id, deliver, nil
 }
 
 // runtimeProbe is the memoised result of looking for a container runtime.
@@ -1111,6 +1150,12 @@ func (f *Fleet) projectRuntime(ctx context.Context, a Agent) (*agentRuntime, err
 	}
 	pc, err := f.projectChildFor(ctx, a.Project)
 	if err != nil {
+		if errors.Is(err, ErrIntakeDraining) {
+			// A refused admission built nothing and published nothing, and the same
+			// start succeeds once the account can reserve again. Recording it as a
+			// failed runtime would report a start that never happened.
+			return nil, err
+		}
 		return fail(err)
 	}
 	pc.mu.Lock()
@@ -1147,6 +1192,24 @@ func (f *Fleet) startRuntime(ctx context.Context, a Agent) (*agentRuntime, error
 	if f.onProjectChild(a) {
 		return f.projectRuntime(ctx, a)
 	}
+	// A child of the agent's own is a work owner of its own: the placeholder is
+	// registered and the reservation taken before the process exists, so a spawn
+	// that wins admission while a drain is installing is still counted, and one
+	// paused before registration is a blocker rather than an invisible side
+	// effect (design, "Closing the last race").
+	//
+	// A reservation the account cannot record refuses the start before anything is
+	// built: a child no drain can see is work a restart would tear down, so the
+	// caller answers the same retryable refusal a closed gate produces.
+	drain := f.drainOwners()
+	owner := drainOwnerAgent(a.ID)
+	res, beginErr := drain.begin(owner, "agent "+a.ID)
+	if beginErr != nil {
+		slog.Default().Warn("webbridge: a child admission could not be reserved, so it is refused",
+			"agent", a.ID, "owner", owner, "err", beginErr)
+		return nil, drain.refusal(intakeSurfaceChild)
+	}
+	defer drain.finish(res)
 	child, err := f.newRuntime(a)
 	if err != nil {
 		// Build a runtime that records the spawn error so ProjectStatus can report it.
@@ -1154,6 +1217,9 @@ func (f *Fleet) startRuntime(ctx context.Context, a Agent) (*agentRuntime, error
 		f.mu.Lock()
 		f.runtimes[a.ID] = rt
 		f.mu.Unlock()
+		// No process was ever created, so the owner is proven gone rather than
+		// left blocking on a spawn that will never finish.
+		drain.exit(owner)
 		return rt, err
 	}
 	reg := NewRegistry(child)
@@ -1189,14 +1255,32 @@ func (f *Fleet) startRuntime(ctx context.Context, a Agent) (*agentRuntime, error
 		if f.egress != nil {
 			f.egress.remove(a.ID)
 		}
+		// The process never came up, so the owner is proven gone rather than
+		// left blocking on a child nothing supervises.
+		drain.exit(owner)
 	} else {
 		if child.Containerized {
 			f.egressAttached(a)
+		}
+		// The process exists now: its generation is what the coordinator binds,
+		// and every respawn bumps it again, so an acknowledgement the previous
+		// process gave is never carried into the new one.
+		drain.bind(owner, "agent "+a.ID, child.Generation())
+		restarted := child.OnRestart
+		child.OnRestart = func() {
+			drain.bind(owner, "agent "+a.ID, child.Generation())
+			drain.install(context.Background(), owner, child)
+			if restarted != nil {
+				restarted()
+			}
 		}
 		// Handshake: learn the agent's own version so a stale derived or
 		// custom image can be flagged. A mismatch is a warning, never a
 		// refusal — refusing would turn a nuisance into an outage.
 		f.checkAgentVersion(ctx, rt)
+		// The gate is installed before the runtime is published, so nothing can
+		// submit work to this owner before the coordinator knows about it.
+		drain.install(ctx, owner, child)
 	}
 
 	f.mu.Lock()
@@ -1318,6 +1402,11 @@ func (f *Fleet) RuntimeForSession(id string) (*agentRuntime, error) {
 		// session and its checkout for the next attempt.
 		if a.FactoryItemID != "" {
 			f.stopAgent(a.ID) // removes the failed runtime and releases the slot
+			if rt == nil {
+				// A refused admission published no runtime for stopAgent to release
+				// through, so the slot this attempt took is returned here.
+				f.slots.release()
+			}
 		} else if rerr := f.abandonRecovery(a.ID); rerr != nil {
 			return nil, fmt.Errorf("%w; runtime stop unconfirmed: %v", err, rerr)
 		}
@@ -1947,6 +2036,11 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		// the failed runtime is not worth keeping.
 		if src.kind == "git" {
 			f.stopAgent(a.ID)
+			if rt == nil {
+				// A refused admission published no runtime for stopAgent to release
+				// through, so the slot this spawn took is returned here.
+				f.slots.release()
+			}
 		} else {
 			f.slots.release()
 		}
@@ -2658,6 +2752,31 @@ func (f *Fleet) releaseAgent(id string, destroy bool) {
 		delete(f.sessionAgent, rt.sessionID)
 	}
 	f.mu.Unlock()
+	// The drain account is told this owner holds nothing only when the fleet can
+	// prove it: a process this call stops, or one that never existed. A detached
+	// container is not that — it keeps running under its own name — so it stays
+	// the unreachable owner it is rather than being reported gone
+	// (docs/daemon/durable-restart-drain.md, "Closing the last race").
+	//
+	// Without this an owner whose runtime the fleet dropped is parked at
+	// "installing" for good, because nothing is left to ask and no answer is
+	// ever coming: the operation it belongs to can neither activate nor settle a
+	// withdrawal.
+	gone := false
+	switch {
+	case rt == nil:
+		// No runtime at all: the fleet supervises no process for this owner.
+		gone = true
+	case rt.project != nil:
+		// An agent on its project's shared child: the child keeps serving, and
+		// the owner is the project, which is very much alive.
+		gone = false
+	case rt.child == nil || destroy:
+		gone = true
+	}
+	if gone {
+		defer f.drainOwnerProcessGone(id)
+	}
 	if rt == nil {
 		if destroy {
 			// A record whose runtime is already gone still owns the checkout
@@ -2878,13 +2997,20 @@ func (f *Fleet) retainFailedRecovery(id string, rt *agentRuntime, cause error) e
 func (f *Fleet) forgetRuntime(id string, rt *agentRuntime, persistedSession string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.runtimes[id] == rt {
+	dropped := f.runtimes[id] == rt
+	if dropped {
 		delete(f.runtimes, id)
 	}
 	for _, sid := range []string{rt.sessionID, persistedSession} {
 		if sid != "" && f.sessionAgent[sid] == id {
 			delete(f.sessionAgent, sid)
 		}
+	}
+	if dropped && rt.project == nil {
+		// A failed attempt's own child was joined (or never started) before its
+		// bookkeeping went, so the owner holds nothing: the drain account is told
+		// rather than left to ask a process that is already gone.
+		f.drainOwnerProcessGone(id)
 	}
 }
 
@@ -3210,6 +3336,1127 @@ func (f *Fleet) StopProject(root string) error {
 	}
 	f.live.removeProject(removed)
 	return nil
+}
+
+// ---- drain ownership (durable restart, plan 3 task 1) ----
+
+// drainInstallMethod is the owner-control method that asks a process to enter a
+// drain, as internal/acpwire spells it. It is a literal because everything under
+// web/ is standard-library only and so may not import the agent's package; the
+// agent side pins the name, and this is what goes on the wire.
+const drainInstallMethod = "daemon/drain_install"
+
+// drainThawMethod is the owner-control method that withdraws the drain a
+// process was asked to enter (acpwire.MethodDrainThaw).
+const drainThawMethod = "daemon/drain_thaw"
+
+// drainInstallTimeout bounds one gate request to an owner. It is short on
+// purpose: an owner that cannot answer must show up as a blocker rather than
+// stall the fleet's start path.
+var drainInstallTimeout = 5 * time.Second
+
+// drainOwnerProjectPrefix and drainOwnerAgentPrefix name the two kinds of live
+// work owner the fleet registers with the coordinator. A shared project child is
+// one owner however many agents run on it, which is what keeps an idle shared
+// child counted once.
+const (
+	drainOwnerProjectPrefix = "project:"
+	drainOwnerAgentPrefix   = "agent:"
+)
+
+// drainOwnerProject and drainOwnerAgent name the live work owners the fleet
+// registers with the coordinator.
+func drainOwnerProject(root string) string { return drainOwnerProjectPrefix + filepath.Clean(root) }
+
+func drainOwnerAgent(id string) string { return drainOwnerAgentPrefix + id }
+
+// drainProcess names one owner's process generation: the daemon boot that
+// supervises it and, once it exists, the child epoch it is running. Epoch 0 is
+// the placeholder a spawn registers before its process exists, so the work it is
+// admitted for is accounted for from the first side effect.
+func drainProcess(bootID string, epoch uint64) string {
+	if epoch == 0 {
+		return bootID + "/pending"
+	}
+	return fmt.Sprintf("%s/e%d", bootID, epoch)
+}
+
+// drainMember is one owner as the fleet last knew it: the process generation it
+// is bound to, what it last answered about its gate, and the work the fleet
+// itself knows is open on it.
+type drainMember struct {
+	name       string
+	process    string
+	generation uint64
+	// gate and detail are what the coordinator is told, which is the reported
+	// gate while the fleet holds nothing of its own; reportGate and
+	// reportDetail are what the owner last said, so the fleet's own holds can
+	// be lifted again without inventing an answer.
+	gate         drainGate
+	detail       string
+	reportGate   drainGate
+	reportDetail string
+	running      int
+	waiting      int
+	work         *contract.WorkRef
+	// terminals is every terminal the fleet holds open on this owner. A
+	// terminal is work outside the child's own session membership, so it is
+	// counted until the terminal closes.
+	terminals map[string]struct{}
+	// reservations are the fleet's own reservations for this owner that the
+	// owner has not accounted for yet: a spawn, a recovery or a transfer that
+	// has not reached it.
+	reservations map[string]struct{}
+	// unsupported is set when the owner's process answered the gate request
+	// with "no such method". It finishes its work and leaves through its
+	// ordinary lifecycle; nothing evicts it to obtain an acknowledgement.
+	unsupported bool
+	// gone is set once the fleet has proven the owner's process exited. A
+	// verified exit accounts for the owner's work the way a seal does.
+	gone bool
+}
+
+// fleetDrain is the fleet's account of the live work owners it has registered
+// with the drain coordinator, and the only place the fleet talks to it.
+//
+// It is the fleet's side of the design's "Closing the last race": the
+// coordinator decides whether a restart may begin, and this is what tells it
+// which of the fleet's owners hold work. Every method is safe on a nil
+// *fleetDrain, which is what keeps a build with no coordinator installed
+// behaving exactly as it did before: no registration, no reservation, no
+// refusal.
+//
+// Locks: d.mu guards membership, and the coordinator's own lock is taken inside
+// it. Nothing that calls into the fleet runs under the coordinator's lock, so
+// the order is always d.mu then the coordinator's.
+type fleetDrain struct {
+	mu     sync.Mutex
+	c      *drainCoordinator
+	inst   string
+	bootID string
+	owners map[string]*drainMember
+	// closing is set once this process has decided to restart: admission stays
+	// shut from that decision until the process is replaced, whatever phase the
+	// durable record then settles at.
+	closing atomic.Bool
+}
+
+func newFleetDrain(c *drainCoordinator, instanceID, bootID string) *fleetDrain {
+	return &fleetDrain{c: c, inst: instanceID, bootID: bootID, owners: map[string]*drainMember{}}
+}
+
+// SetDrainCoordinator installs the instance's drain coordinator, so the fleet's
+// process, terminal and viewer lifecycle registers with it. Nil detaches one.
+//
+// It is set once, before the fleet serves anything. No route exposes the
+// coordinator: the restart flow that requests a drain is a later task, and until
+// it lands the account below is simply always empty.
+func (f *Fleet) SetDrainCoordinator(c *drainCoordinator) {
+	var d *fleetDrain
+	if c != nil {
+		inst, boot := c.identity()
+		d = newFleetDrain(c, inst, boot)
+	}
+	f.drain.Store(d)
+}
+
+// drainOwners returns the fleet's drain account, nil when no coordinator is
+// installed.
+func (f *Fleet) drainOwners() *fleetDrain {
+	return f.drain.Load()
+}
+
+// drainOwnerForAgent is the owner an agent's work belongs to: its project's
+// shared child, or the child it keeps for itself. Empty for an agent with no
+// runtime, which every drain method ignores.
+func (f *Fleet) drainOwnerForAgent(agentID string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rt := f.runtimes[agentID]
+	if rt == nil {
+		return ""
+	}
+	if rt.project != nil {
+		return drainOwnerProject(rt.project.root)
+	}
+	return drainOwnerAgent(agentID)
+}
+
+// memberLocked returns owner's membership, creating it. The caller holds d.mu.
+func (d *fleetDrain) memberLocked(owner, name string) *drainMember {
+	o := d.owners[owner]
+	if o == nil {
+		o = &drainMember{
+			name:         name,
+			gate:         drainGateInstalling,
+			reportGate:   drainGateInstalling,
+			terminals:    map[string]struct{}{},
+			reservations: map[string]struct{}{},
+		}
+		d.owners[owner] = o
+	}
+	if name != "" {
+		o.name = name
+	}
+	return o
+}
+
+// intakeSurfaceChild is the surface a child's own admission answers with: the
+// process the fleet creates before any session exists on it. It is not one of
+// the independently submitted surfaces because a child is started on behalf of
+// whichever operation asked for it, and the refusal names the start itself.
+const intakeSurfaceChild = "child"
+
+// begin registers a placeholder for an owner whose process does not exist yet
+// and takes the reservation that accounts for the work it is about to admit.
+//
+// The reservation comes first: an unregistered reservation is its own blocker in
+// the coordinator's status, so a child being created is visible before it has a
+// process, and a start the account cannot record leaves nothing behind. A
+// reservation the account cannot take is an error, never a nil reservation: a
+// nil one would let a child be built that no drain can see. The reservation is
+// released by finish once the owner has the work, and on every path that gives
+// up on it.
+func (d *fleetDrain) begin(owner, name string) (*drainReservation, error) {
+	if d == nil || owner == "" {
+		return nil, nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	res, _, err := d.c.ReserveRoot(d.inst, owner)
+	if err != nil {
+		return nil, fmt.Errorf("bridge: reserve %s: %w", owner, err)
+	}
+	if res.ID == "" {
+		return nil, fmt.Errorf("bridge: reserve %s: the account answered no reservation", owner)
+	}
+	o := d.memberLocked(owner, name)
+	o.process = drainProcess(d.bootID, 0)
+	o.gate, o.reportGate = drainGateInstalling, drainGateInstalling
+	o.detail = "the fleet has admitted work for this owner and its process is not registered yet"
+	o.reportDetail = o.detail
+	o.gone = false
+	o.reservations[res.ID] = struct{}{}
+	if gen, _, err := d.c.RegisterOwner(d.inst, owner, o.name, o.process); err == nil {
+		o.generation = gen
+	} else {
+		o.detail = err.Error()
+	}
+	d.ackLocked(owner, o)
+	return &res, nil
+}
+
+// intake takes the root reservation that accounts for one independently
+// submitted operation before its first side effect (plan 3 task 2).
+//
+// The reservation names the operation, not a work owner: the owner the work will
+// run on may not exist yet — a submission's agent is created by the spawn the
+// reservation is guarding — and registering a placeholder for it here would
+// outlive the work as a member the fleet never releases. An unregistered
+// reservation is its own blocker in the coordinator's status, so activation
+// waits for the completion that says the work reached its owner.
+//
+// A coordinator that cannot record the reservation is an error, never a nil
+// reservation: a nil one would read as "this start is accounted for by nobody",
+// which is exactly the admitted work a drain would activate over. A fleet with
+// no coordinator installed is the one case where a start takes no reservation,
+// and it says so at its call sites rather than here.
+func (d *fleetDrain) intake(key intakeKey) (*drainReservation, error) {
+	if d == nil {
+		return nil, errors.New("bridge: this fleet has no drain account to reserve with")
+	}
+	res, _, err := d.c.ReserveRoot(d.inst, "intake/"+key.String())
+	if err != nil {
+		return nil, fmt.Errorf("bridge: reserve intake %s: %w", key.String(), err)
+	}
+	if res.ID == "" {
+		return nil, fmt.Errorf("bridge: reserve intake %s: the account answered no reservation", key.String())
+	}
+	return &res, nil
+}
+
+// bind records the generation of the process an owner is now running, after its
+// child has started or respawned.
+//
+// A new generation invalidates the acknowledgement its predecessor gave: a
+// reconnected, recycled or respawned process is another epoch of the owner, and
+// what the old one said about its gate says nothing about the new one. That is
+// why a child that is starting again blocks until it is asked again.
+func (d *fleetDrain) bind(owner, name string, epoch uint64) {
+	if d == nil || owner == "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	o := d.memberLocked(owner, name)
+	o.process = drainProcess(d.bootID, epoch)
+	o.gone, o.unsupported = false, false
+	o.running, o.waiting, o.work = 0, 0, nil
+	o.gate, o.reportGate = drainGateInstalling, drainGateInstalling
+	o.detail = "the owner's process has started and has not installed its gate"
+	o.reportDetail = o.detail
+	if gen, _, err := d.c.RegisterOwner(d.inst, owner, o.name, o.process); err == nil {
+		o.generation = gen
+	} else {
+		o.detail = err.Error()
+	}
+	d.ackLocked(owner, o)
+	// A process that starts while the operation in flight is being withdrawn was
+	// never fenced, so its gate is open. Recording that is what lets the
+	// withdrawal settle: left "installing", it waits for an acknowledgement from
+	// a gate nothing ever installed, admission stays shut, and a deployment an
+	// operator withdrew goes on refusing work
+	// (docs/daemon/durable-restart-drain.md, "Durability and failed activation").
+	if d.c.Status().Phase == contract.DrainPhaseWithdrawing {
+		d.recordOpenGateLocked(owner)
+	}
+}
+
+// finish releases the reservation a spawn took, once the owner has the work or
+// refused it before admitting anything. Completion is idempotent in the
+// coordinator, so a path that gives up and one that succeeds both call it.
+func (d *fleetDrain) finish(res *drainReservation) {
+	if d == nil || res == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if o := d.owners[res.Owner]; o != nil {
+		delete(o.reservations, res.ID)
+		// The reservation was what held the owner at "waiting": once nothing of
+		// the fleet's own is outstanding there, what the process said about its
+		// gate is what is left.
+		if len(o.reservations) == 0 && len(o.terminals) == 0 {
+			o.gate, o.detail = o.reportGate, o.reportDetail
+		}
+		d.ackLocked(res.Owner, o)
+	}
+	_, _ = d.c.CompleteReservation(d.inst, res.ID)
+}
+
+// transferReserved admits a continuation crossing owners: the live parent holds
+// the reservation from before it dispatches, and releases it only once the
+// destination has the work or confirmed a refusal before admission. The
+// coordinator invalidates the destination's acknowledgement in the same step, so
+// a destination that reported empty a moment ago is not counted as empty now.
+//
+// The account's own failure is visible to the caller, so a send that could not be
+// reserved is refused rather than leaving unreserved. A nil reservation with no
+// error is the fleet with no coordinator installed, which admits exactly as it
+// did before the gate existed.
+func (d *fleetDrain) transferReserved(parent, owner, name string) (*drainReservation, error) {
+	if d == nil || owner == "" {
+		return nil, nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	res, _, err := d.c.ReserveTransfer(d.inst, parent, owner)
+	if err != nil {
+		return nil, fmt.Errorf("bridge: reserve transfer to %s: %w", owner, err)
+	}
+	if res.ID == "" {
+		return nil, fmt.Errorf("bridge: reserve transfer to %s: the account answered no reservation", owner)
+	}
+	o := d.memberLocked(owner, name)
+	o.reservations[res.ID] = struct{}{}
+	// An owner that reported itself empty a moment ago is not empty now: the
+	// continuation is in flight to it, and the coordinator is told so in the same
+	// breath as the reservation.
+	o.gate = drainGateWaiting
+	o.detail = "a continuation is being transferred to this owner"
+	d.ackLocked(owner, o)
+	return &res, nil
+}
+
+// admitPeerTransfer is the transfer admission for an outgoing assignment: the
+// same rule admitTransfer applies, with the account's own failure returned as
+// the typed refusal a caller answers by leaving the send unsent.
+//
+// A fleet with no coordinator installed has no account to reserve with, so the
+// send goes out exactly as it did before the gate existed.
+func (f *Fleet) admitPeerTransfer(key intakeKey, parent, owner, name string) (*drainReservation, error) {
+	d := f.drainOwners()
+	if err := d.admissionClosed(key.Surface); err != nil {
+		return nil, err
+	}
+	if d == nil {
+		return nil, nil
+	}
+	res, err := d.transferReserved(parent, owner, name)
+	if err != nil {
+		slog.Default().Warn("webbridge: a peer transfer could not be reserved, so it is not sent",
+			"surface", key.Surface, "key", key.ID, "owner", owner, "err", err)
+		return nil, d.refusal(key.Surface)
+	}
+	return res, nil
+}
+
+// ambiguous keeps a transfer reservation it cannot complete: an ambiguous
+// transfer stays a blocker until somebody can say where the work went, so it is
+// deliberately not a completion.
+func (d *fleetDrain) ambiguous(res *drainReservation, detail string) {
+	if d == nil || res == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	o := d.owners[res.Owner]
+	if o == nil {
+		return
+	}
+	o.gate = drainGateWaiting
+	o.detail = detail
+	d.ackLocked(res.Owner, o)
+}
+
+// terminalOpened counts an open terminal against its owner. A terminal is the
+// fleet's own work, outside the child's session membership, so its owner is
+// waiting while one is open even if its process reported itself empty.
+func (d *fleetDrain) terminalOpened(owner, id string) {
+	if d == nil || owner == "" || id == "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	o := d.memberLocked(owner, owner)
+	if _, ok := o.terminals[id]; ok {
+		return
+	}
+	o.terminals[id] = struct{}{}
+	if o.gate != drainGateExited {
+		o.gate = drainGateWaiting
+	}
+	o.detail = "a terminal is open on this owner"
+	d.ackLocked(owner, o)
+}
+
+// terminalClosed releases one terminal's hold. The last close restores what the
+// process last said about its gate: the open terminal was the fleet's own hold,
+// not the owner's answer.
+func (d *fleetDrain) terminalClosed(owner, id string) {
+	if d == nil || owner == "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	o := d.owners[owner]
+	if o == nil {
+		return
+	}
+	delete(o.terminals, id)
+	if len(o.terminals) == 0 {
+		o.gate = o.reportGate
+		o.detail = o.reportDetail
+	}
+	d.ackLocked(owner, o)
+}
+
+// drainOwnerProcessGone records that the fleet has dropped the process one
+// agent's owner had.
+//
+// An owner whose runtime the fleet removed — a discard, a retirement, a project
+// deletion, a restore that gave up — is proven gone: the child is stopped, so
+// it holds no work of its own any more, and nothing this process can ask will
+// ever answer for it. Recording that is what keeps a drain from waiting on a
+// process that no longer exists: an owner with no runtime is unreachable, and an
+// unreachable owner that nobody can prove gone parks activation at "installing"
+// for good, so the request can neither activate nor be withdrawn and every
+// submission answers daemon_draining until the daemon restarts
+// (docs/daemon/durable-restart-drain.md, "Closing the last race").
+//
+// An agent on its project's shared child is not this call's subject: releasing
+// the agent leaves the child serving its other sessions, so the owner is the
+// project and it is very much alive.
+func (f *Fleet) drainOwnerProcessGone(id string) {
+	if f == nil || id == "" {
+		return
+	}
+	f.drainOwners().exit(drainOwnerAgent(id))
+}
+
+// drainOwnerExited reports whether the fleet can prove it holds no process for
+// one owner.
+//
+// It is the question the gate passes ask before they report an owner as merely
+// unreachable: an agent's own child whose runtime the fleet no longer has is
+// gone — every path that drops one stops the process first, or never created it
+// — and so is one whose runtime was retained only to record that its spawn never
+// produced a child. A project owner is never proved gone this way, because a
+// shared child with no process is a child that is recycling.
+//
+// A start in flight is excluded by the reservation it took: the fleet registers
+// an owner before its process exists, and the reservation is released only once
+// the runtime is published, so "no runtime" while a reservation is outstanding
+// is a spawn that has not finished rather than one that failed.
+func (f *Fleet) drainOwnerExited(owner string) bool {
+	if f == nil || owner == "" {
+		return false
+	}
+	id, ok := strings.CutPrefix(owner, drainOwnerAgentPrefix)
+	if !ok {
+		return false
+	}
+	if f.drainOwners().holdsReservation(owner) {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rt := f.runtimes[id]
+	return rt == nil || rt.child == nil
+}
+
+// holdsReservation reports whether the fleet has admitted work for one owner
+// that has not reached it yet: a spawn or a continuation still in flight.
+func (d *fleetDrain) holdsReservation(owner string) bool {
+	if d == nil || owner == "" {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	o := d.owners[owner]
+	return o != nil && len(o.reservations) > 0
+}
+
+// exit records that an owner's process is proven gone. A verified exit accounts
+// for the owner's work the way a seal does and satisfies a withdrawal the way a
+// thaw does, so an owner that died is never left blocking on silence.
+func (d *fleetDrain) exit(owner string) {
+	if d == nil || owner == "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	o := d.owners[owner]
+	if o == nil {
+		return
+	}
+	o.gone = true
+	o.gate, o.reportGate = drainGateExited, drainGateExited
+	o.detail, o.reportDetail = "", ""
+	o.running, o.waiting = 0, 0
+	o.terminals = map[string]struct{}{}
+	d.ackLocked(owner, o)
+}
+
+// install asks one live owner's process to enter the operation in flight and
+// records what it answered.
+//
+// It runs on the fleet's start and recovery paths, before the owner is exposed
+// to anything that could submit work to it (a project child's registry, an
+// agent's runtime), and again after a respawn: a new process has no gate, so it
+// is asked before the fleet hands it work. A process that does not serve the
+// gate is reported as an unsupported owner and left alone — replacing it to
+// obtain an acknowledgement would violate the drain.
+//
+// Only an operation that has not settled is installed on a child. A retained
+// `active`, `withdrawn`, `overridden` or `failed` record is an operation whose
+// gates were opened again, or whose process is gone: the record outlives the
+// drain it describes (`active` stays on disk for the life of the deployment), so
+// handing its ID to a child started afterwards would close a gate nothing is
+// waiting to reopen, and the daemon would admit work its children refuse. The one
+// exception is a fleet that has already decided to restart — `closing` — where
+// admission stays shut through teardown whatever phase the record settled at.
+func (d *fleetDrain) install(ctx context.Context, owner string, child *Child) {
+	if d == nil || owner == "" || child == nil {
+		return
+	}
+	id := d.installID()
+	if id == "" {
+		return
+	}
+	sctx, cancel := context.WithTimeout(ctx, drainInstallTimeout)
+	defer cancel()
+	raw, err := child.Request(sctx, drainInstallMethod, map[string]any{"drainId": id})
+	if err != nil {
+		d.mu.Lock()
+		o := d.memberLocked(owner, owner)
+		o.gate, o.reportGate = drainGateInstalling, drainGateInstalling
+		if isMethodNotFound(err) {
+			o.unsupported = true
+			o.detail = "the owner does not serve the drain gate: it finishes its work and leaves through its ordinary lifecycle"
+		} else {
+			o.detail = "the owner did not install its gate: " + err.Error()
+		}
+		o.reportDetail = o.detail
+		d.ackLocked(owner, o)
+		d.mu.Unlock()
+		return
+	}
+	d.record(owner, raw)
+}
+
+// record stores one owner's answer about its gate. The counts it reports are
+// display only: what the coordinator decides on is the gate, and the fleet adds
+// its own holds to it.
+func (d *fleetDrain) record(owner string, raw json.RawMessage) {
+	if d == nil || owner == "" {
+		return
+	}
+	var st struct {
+		DrainID string `json:"drainId"`
+		Epoch   uint64 `json:"epoch"`
+		Gate    string `json:"gate"`
+		Members []struct {
+			Kind      string `json:"kind"`
+			SessionID string `json:"sessionId"`
+		} `json:"members"`
+		Blockers []string `json:"blockers"`
+		Empty    bool     `json:"empty"`
+		Detail   string   `json:"detail"`
+	}
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	o := d.memberLocked(owner, owner)
+	switch {
+	case st.Empty || st.Gate == "drained":
+		o.reportGate = drainGateSealed
+	case st.Gate == "draining":
+		o.reportGate = drainGateWaiting
+	default:
+		// "open" is not a gate this operation installed, and neither is an
+		// answer this build cannot name: both leave the owner installing, which
+		// is what holds activation.
+		o.reportGate = drainGateInstalling
+	}
+	// The process reports what it admitted, not the counts an operator reads:
+	// every member is one operation it admitted before the fence that has not
+	// finished, and a child queues no work of its own, so its own waiting count
+	// is zero. The fleet's terminals and reservations add to waiting below.
+	o.running, o.waiting = len(st.Members), 0
+	o.reportDetail = st.Detail
+	if o.reportDetail == "" && len(st.Blockers) > 0 {
+		o.reportDetail = strings.Join(st.Blockers, "; ")
+	}
+	o.gate, o.detail = o.reportGate, o.reportDetail
+	if len(o.terminals) > 0 {
+		o.gate = drainGateWaiting
+		o.detail = "a terminal is open on this owner"
+	}
+	if len(o.reservations) > 0 {
+		o.gate = drainGateWaiting
+		o.detail = "the fleet's admitted work has not reached this owner yet"
+	}
+	d.ackLocked(owner, o)
+}
+
+// operationID is the drain the fleet names to an owner, "" when no record is
+// held.
+//
+// It is the recorded operation whatever phase that record is in, because a thaw
+// has to name the gate a child closed even after the operation settled: a
+// repeated withdrawal asks the child to reopen the gate it was given, and the
+// child answers by ID. Whether an operation is one to *install* is a different
+// question, and installID answers it.
+func (d *fleetDrain) operationID() string {
+	if d == nil {
+		return ""
+	}
+	return d.c.Status().OperationID
+}
+
+// installID is the operation a child started now must be given, and "" when it
+// must start with its gate open.
+//
+// Only an unsettled operation — one admission is still closed for — is installed
+// on a child. A settled record is an operation nobody is waiting on: its gates
+// were opened again, or the process they belonged to is gone. `active` is the
+// case that matters most, because a committed activation leaves it on disk for
+// the life of the deployment: a child started afterwards that was handed that
+// operation would close its gate and refuse every prompt while the bridge's own
+// admission is open (docs/daemon/durable-restart-drain.md, "Durability and failed
+// activation").
+//
+// The one settled phase that still installs is one the fleet has closed
+// admission for itself: `closing` is set the moment this process decides to
+// restart, and an activation or a force override keeps every gate shut through
+// teardown, whatever the record then settles at ("Closing the last race").
+func (d *fleetDrain) installID() string {
+	if d == nil {
+		return ""
+	}
+	st := d.c.Status()
+	if d.closing.Load() {
+		// This process has decided to restart: every gate stays shut through
+		// teardown, so a child started in this window enters the operation.
+		return st.OperationID
+	}
+	if gatedDrainPhase(st.Phase) {
+		return st.OperationID
+	}
+	return ""
+}
+
+// gatedDrainPhase reports whether an operation in phase closes the gate of a
+// process that starts now.
+//
+// It is unsettledDrainPhase without `withdrawing`, and the difference is the
+// whole of a withdrawal's liveness. A child that starts while the operation is
+// being withdrawn carries no admitted work — the fence it would have been given
+// is the one being opened — so gating it leaves an owner that can never report
+// itself thawed, because nothing ever installed the gate it would thaw. The
+// withdrawal then waits on an acknowledgement no process can give, admission
+// stays shut, and every submission answers daemon_draining after an operator
+// withdrew the deployment (docs/daemon/durable-restart-drain.md, "Withdrawal and
+// activation commit compete in one serialized transition").
+func gatedDrainPhase(phase contract.DrainPhase) bool {
+	switch phase {
+	case contract.DrainPhaseInstalling, contract.DrainPhaseDraining,
+		contract.DrainPhaseTargetChanged, contract.DrainPhaseActivating:
+		return true
+	}
+	return false
+}
+
+// unsettledDrainPhase reports whether phase is an operation that has not
+// settled, and so one admission stays closed for.
+//
+// `target_changed` is unsettled: the request is on hold for an explicit retarget
+// or withdrawal, so nothing new may start behind it and a child started while it
+// holds must keep its gate shut (docs/daemon/durable-restart-drain.md,
+// "Durability and failed activation"). `withdrawing` keeps it closed until the
+// last owner has thawed, and `activating` through teardown.
+func unsettledDrainPhase(phase contract.DrainPhase) bool {
+	switch phase {
+	case contract.DrainPhaseInstalling, contract.DrainPhaseDraining,
+		contract.DrainPhaseTargetChanged, contract.DrainPhaseWithdrawing,
+		contract.DrainPhaseActivating:
+		return true
+	}
+	return false
+}
+
+// busy reports whether a drain holds the fleet: admission stays closed from the
+// request until the operation settles. Ordinary admission is available whenever
+// it is false, which is the state every build without a drain request is in.
+func (d *fleetDrain) busy() bool {
+	if d == nil {
+		return false
+	}
+	// A fleet that has decided to restart keeps admission shut until the
+	// process it decided for is gone, whatever phase the record settled at: an
+	// activation is `activating`, and a forced restart is `overridden`, which is
+	// not a phase admission reopens on. Work admitted in that window is work the
+	// shutdown ends (docs/daemon/durable-restart-drain.md, "Closing the last
+	// race").
+	if d.closing.Load() {
+		return true
+	}
+	return unsettledDrainPhase(d.c.Status().Phase)
+}
+
+// refusesNewWork answers the typed refusal when the owner a submission would run
+// on has closed its gate, so a prompt handed to it now would be refused with
+// daemon_draining.
+//
+// It is the check Submit takes after its spawn, and the reason it exists is the
+// race the admission alone cannot close: a drain that starts while the agent is
+// being spawned installs the gate on the child it created, so the child the
+// submission would prompt is fenced by the time the spawn returns. Delivering to
+// it anyway is a prompt the owner refuses, and the client would be holding a
+// "running" receipt for work that is neither owned nor held
+// (docs/daemon/durable-restart-drain.md, "Work that gets to finish").
+func (d *fleetDrain) refusesNewWork(owner string) *intakeRefusal {
+	if d == nil || owner == "" || !d.busy() {
+		return nil
+	}
+	d.mu.Lock()
+	gate := drainGateInstalling
+	if o := d.owners[owner]; o != nil {
+		// The gate the owner last reported is what its process will enforce;
+		// the fleet's own holds are added to it, not substituted for it.
+		gate = o.reportGate
+		if gate == "" {
+			gate = drainGateInstalling
+		}
+	}
+	d.mu.Unlock()
+	switch gate {
+	case drainGateSealed, drainGateWaiting:
+		return d.refusal(intakeSurfaceSubmission)
+	}
+	// An owner still installing its gate has not fenced anything yet: work that
+	// reaches it joins the drain, which is the design's rule for a direct child,
+	// and an owner whose process does not serve the gate finishes its work and
+	// leaves through its ordinary lifecycle.
+	return nil
+}
+
+func (d *fleetDrain) close() {
+	if d == nil {
+		return
+	}
+	d.closing.Store(true)
+}
+
+// ackLocked hands the coordinator this owner's current membership. It is a no-op
+// when no operation is in flight, and it says nothing at all for an owner that
+// has no generation yet. The caller holds d.mu.
+func (d *fleetDrain) ackLocked(owner string, o *drainMember) {
+	if o.generation == 0 || o.unsupported && o.detail == "" {
+		return
+	}
+	st := d.c.Status()
+	if st.OperationID == "" {
+		return
+	}
+	if !unsettledDrainPhase(st.Phase) {
+		return
+	}
+	waiting := o.waiting + len(o.terminals) + len(o.reservations)
+	// An owner whose process is gone is reported exited whatever else the fleet
+	// holds: proving it gone is what releases its work.
+	gate := o.gate
+	if gate == "" {
+		gate = drainGateInstalling
+	}
+	_, _ = d.c.AcknowledgeOwner(d.inst, drainOwnerAck{
+		DrainID:    st.OperationID,
+		Owner:      owner,
+		Generation: o.generation,
+		Process:    o.process,
+		Gate:       gate,
+		Running:    o.running,
+		Waiting:    waiting,
+		Detail:     o.detail,
+		Work:       o.work,
+	})
+}
+
+// isMethodNotFound reports whether err is a JSON-RPC "no such method" answer,
+// which is how a process without the drain protocol refuses the gate
+// (registry.go owns the check).
+
+// drainChildFor returns the live process serving one owner: a project's shared
+// child, or an agent's own. Nil means the fleet has none — the owner is starting,
+// recycling, disconnected or gone, which the coordinator reads as a blocker
+// until it is reconciled or proven gone.
+func (f *Fleet) drainChildFor(owner string) *Child {
+	if id, ok := strings.CutPrefix(owner, drainOwnerAgentPrefix); ok {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if rt := f.runtimes[id]; rt != nil {
+			return rt.child
+		}
+		return nil
+	}
+	root, ok := strings.CutPrefix(owner, drainOwnerProjectPrefix)
+	if !ok {
+		return nil
+	}
+	f.projMu.Lock()
+	pc := f.projects[root]
+	f.projMu.Unlock()
+	if pc == nil {
+		return nil
+	}
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
+	return pc.child
+}
+
+// InstallDrainGates asks every live owner's process to enter the operation that
+// is in flight, and returns the owners it asked.
+//
+// Installing is idempotent in the owner: repeating an install with the gate's
+// current ID changes nothing. An owner whose process is not reachable is not
+// skipped silently — it stays a blocker in the coordinator's status, which is
+// what keeps a starting, recycling or disconnected owner from being counted as
+// drained.
+func (f *Fleet) InstallDrainGates(ctx context.Context) []string {
+	d := f.drainOwners()
+	if d == nil || !d.busy() {
+		return nil
+	}
+	var asked []string
+	for _, owner := range d.ownerIDs() {
+		if child := f.drainChildFor(owner); child != nil {
+			d.install(ctx, owner, child)
+		} else {
+			f.drainOwnerUnreachable(owner)
+		}
+		asked = append(asked, owner)
+	}
+	// The owner set is complete: every work owner this fleet has is registered
+	// and has been asked for its gate, which is what the final decision needs.
+	// Sealing here is what turns "no registered owner has failed to seal" from a
+	// vacuous truth into an answer about a known set — a coordinator nobody
+	// sealed answers ErrDrainNotReady forever, and an activation over a silence
+	// of that shape would tear down live work (SealOwners).
+	if _, err := d.c.SealOwners(d.inst); err != nil {
+		slog.Default().Warn("webbridge: seal the drain owner set", "err", err)
+	}
+	return asked
+}
+
+// ThawDrainGates asks every live owner's process to withdraw the drain it was
+// asked to enter, and returns the owners it asked. An owner that does not answer
+// stays visible as thawing, so an unresolved thaw remains retryable.
+func (f *Fleet) ThawDrainGates(ctx context.Context) []string {
+	d := f.drainOwners()
+	if d == nil {
+		return nil
+	}
+	var asked []string
+	for _, owner := range d.ownerIDs() {
+		if child := f.drainChildFor(owner); child != nil {
+			d.thaw(ctx, owner, child)
+		} else {
+			f.drainOwnerUnreachable(owner)
+		}
+		asked = append(asked, owner)
+	}
+	// The committed withdrawal settles as soon as nothing is left to thaw, and
+	// that is asked of the coordinator rather than assumed from the answers
+	// above: an operation with no owner at all has nothing to acknowledge it,
+	// and a withdrawal the record already holds is settled idempotently.
+	if _, err := d.c.SettleWithdrawal(d.inst); err != nil {
+		slog.Default().Warn("webbridge: settle the withdrawn operation", "err", err)
+	}
+	// A settled withdrawal reopens admission, and everything it deferred is
+	// released once through the dispatcher that was refused (plan 3 task 2). An
+	// owner that has not thawed yet keeps the gate shut, so the release waits
+	// for it rather than assuming the withdrawal landed.
+	if !d.busy() {
+		f.releaseHeldIntake(context.WithoutCancel(ctx))
+	}
+	return asked
+}
+
+// FinishRestoredWithdrawal settles a withdrawal this process inherited.
+//
+// A withdrawal commits durably and settles once every owner has thawed, but the
+// process that committed it can stop before its last acknowledgement arrives.
+// Nothing in the next start asked the owners to open their gates, so the record
+// stayed at `withdrawing`, admission stayed shut, and a deployment an operator
+// had withdrawn went on answering daemon_draining for work it had already
+// agreed to admit (docs/daemon/durable-restart-drain.md, "Withdrawal and
+// activation commit compete in one serialized transition").
+//
+// It runs after owner discovery, so it reaches the children this start found,
+// and it does nothing unless the restored record is withdrawing: a drain, an
+// activation or a settled outcome is somebody else's decision.
+func (f *Fleet) FinishRestoredWithdrawal(ctx context.Context) {
+	d := f.drainOwners()
+	if d == nil || d.c.Status().Phase != contract.DrainPhaseWithdrawing {
+		return
+	}
+	f.ThawDrainGates(ctx)
+}
+
+// drainTargetWatchInterval bounds how long a build that changed under a waiting
+// operation goes unreported. It is not a deadline for anything: the same check
+// runs at every activation attempt whatever this is, and it is what actually
+// refuses the launch.
+//
+// A drain normally waits minutes rather than hours, and the check is one
+// catalog read and two SHA-256 passes over the pair's artifacts, all of it
+// already in the page cache. Twenty seconds keeps the report close enough to the
+// change that an operator looking at a host sees it, and runs on nothing at all
+// while no operation is waiting.
+var drainTargetWatchInterval = 20 * time.Second
+
+// startDrainTargetWatch starts the sweep once per fleet, however many times a
+// start installs its coordinator (InstallDrainCoordinator is called again by the
+// readiness report that closes an activation).
+func (f *Fleet) startDrainTargetWatch() {
+	if f == nil || f.done == nil {
+		return
+	}
+	f.drainWatchOnce.Do(func() { go f.RunDrainTargetWatch(context.Background()) })
+}
+
+// RunDrainTargetWatch re-reads the staged build under a waiting operation until
+// ctx ends or the fleet closes, and holds the operation at target_changed when
+// the pair it recorded is no longer the pair on disk.
+//
+// It is the observation half of the design's target-change rule: the record is
+// where that state lives, so a build replaced while nobody is asking for an
+// activation has to be noticed by the daemon itself rather than by the attempt
+// that follows it (docs/daemon/durable-restart-drain.md, "Durability and failed
+// activation"). It never retargets and never activates: it only closes the door
+// harder, which is a transition an admission decision may always take.
+func (f *Fleet) RunDrainTargetWatch(ctx context.Context) {
+	ticker := time.NewTicker(drainTargetWatchInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-f.done:
+			return
+		case <-ticker.C:
+			f.checkDrainTarget()
+		}
+	}
+}
+
+// checkDrainTarget asks the coordinator once whether the pair its waiting
+// operation recorded is still the pair on disk.
+func (f *Fleet) checkDrainTarget() {
+	d := f.drainOwners()
+	if d == nil {
+		return
+	}
+	if _, err := d.c.ObserveTarget(d.inst); err != nil && !errors.Is(err, ErrDrainTargetChanged) {
+		// A hold the journal would not accept is not a hold: the record still
+		// says what it said, and the next tick tries again. It is reported here
+		// because it is not something an operator's status can show.
+		slog.Default().Warn("webbridge: re-read the staged drain target", "err", err)
+	}
+}
+
+// ownerIDs is every owner the fleet has registered, in a stable order.
+func (d *fleetDrain) ownerIDs() []string {
+	if d == nil {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]string, 0, len(d.owners))
+	for owner := range d.owners {
+		out = append(out, owner)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// unreachable records that the fleet has no process for an owner right now, so
+// the blocker says which uncertainty holds activation rather than leaving the
+// last answer in place.
+func (d *fleetDrain) unreachable(owner string) {
+	if d == nil || owner == "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	o := d.owners[owner]
+	if o == nil {
+		return
+	}
+	if o.gone || o.gate == drainGateThawed {
+		// An owner already proven gone, or one a withdrawal has already thawed,
+		// is not made unresolved by having no process right now. Regressing a
+		// thawed owner to "installing" is what left a settled withdrawal unable
+		// to settle: nothing asks it to thaw again, so its gate stayed shut and
+		// every submission went on answering daemon_draining
+		// (docs/daemon/durable-restart-drain.md, "Work that gets to finish").
+		return
+	}
+	if d.c.Status().Phase == contract.DrainPhaseWithdrawing {
+		// A process the fleet cannot reach during a withdrawal holds no gate to
+		// open: the fence went with the process, or the child starting here was
+		// never given one. Recording the gate open is the truthful answer, and
+		// it is what keeps a withdrawal from waiting on an acknowledgement from
+		// a process that cannot give one.
+		d.recordOpenGateLocked(owner)
+		return
+	}
+	o.gate = drainGateInstalling
+	o.detail = "the fleet has no reachable process for this owner"
+	d.ackLocked(owner, o)
+}
+
+// drainOwnerUnreachable reports that the fleet has no process to ask about one
+// owner right now, and proves it gone when it can.
+//
+// The distinction is the whole of a drain's liveness for an owner that leaves:
+// "unreachable" is a blocker waiting for a process that may come back, while
+// "exited" is an owner whose work is accounted for and which no longer holds
+// activation or a withdrawal. A runtime the fleet removed — a discarded agent,
+// a retired worker, a failed restore that gave up — is the second, and reporting
+// it as the first parked the operation at "installing" for as long as the daemon
+// lived.
+func (f *Fleet) drainOwnerUnreachable(owner string) {
+	d := f.drainOwners()
+	if d == nil || owner == "" {
+		return
+	}
+	if f.drainOwnerExited(owner) {
+		d.exit(owner)
+		return
+	}
+	d.unreachable(owner)
+}
+
+// recordOpenGate records that an owner's process carries no gate, which is what
+// a withdrawal is waiting to hear from every one of them.
+//
+// It covers the two owners a withdrawal can never ask directly: a child that
+// started while the operation was being withdrawn, so nothing ever fenced it,
+// and an owner the fleet has no process for at all. Both hold no admitted work
+// and their gates are open, so recording that is the truthful answer rather than
+// an admission invented on their behalf — and it is what lets the withdrawal
+// settle instead of waiting for an acknowledgement no process can give
+// (docs/daemon/durable-restart-drain.md, "Durability and failed activation").
+func (d *fleetDrain) recordOpenGate(owner string) {
+	if d == nil || owner == "" {
+		return
+	}
+	if d.c.Status().Phase != contract.DrainPhaseWithdrawing {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.recordOpenGateLocked(owner)
+}
+
+// recordOpenGateLocked is recordOpenGate for a caller that holds d.mu.
+func (d *fleetDrain) recordOpenGateLocked(owner string) {
+	o := d.memberLocked(owner, owner)
+	o.gate, o.reportGate = drainGateThawed, drainGateThawed
+	o.detail, o.reportDetail = "", ""
+	d.ackLocked(owner, o)
+}
+
+// thaw asks one live owner's process to withdraw the drain and records what it
+// answered. An owner that reports its gate open again has thawed; anything else
+// — an error, a refusal, an answer this build cannot name — leaves it thawing,
+// which keeps the withdrawal visible and retryable.
+func (d *fleetDrain) thaw(ctx context.Context, owner string, child *Child) {
+	if d == nil || owner == "" || child == nil {
+		return
+	}
+	id := d.operationID()
+	if id == "" {
+		return
+	}
+	sctx, cancel := context.WithTimeout(ctx, drainInstallTimeout)
+	defer cancel()
+	raw, err := child.Request(sctx, drainThawMethod, map[string]any{"drainId": id})
+	if err != nil {
+		d.mu.Lock()
+		if o := d.owners[owner]; o != nil {
+			o.gate, o.reportGate = drainGateThawing, drainGateThawing
+			o.detail = "the owner has not acknowledged the withdrawal: " + err.Error()
+			o.reportDetail = o.detail
+			d.ackLocked(owner, o)
+		}
+		d.mu.Unlock()
+		return
+	}
+	var st struct {
+		Gate   string `json:"gate"`
+		Detail string `json:"detail"`
+	}
+	thawed := json.Unmarshal(raw, &st) == nil && (st.Gate == "open" || st.Gate == "")
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	o := d.owners[owner]
+	if o == nil {
+		return
+	}
+	if thawed {
+		o.gate, o.reportGate = drainGateThawed, drainGateThawed
+		o.detail, o.reportDetail = "", ""
+	} else {
+		o.gate, o.reportGate = drainGateThawing, drainGateThawing
+		o.detail = "the owner has not acknowledged the withdrawal"
+		o.reportDetail = o.detail
+	}
+	d.ackLocked(owner, o)
 }
 
 func (f *Fleet) Close() {

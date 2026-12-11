@@ -161,8 +161,10 @@ import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/thread/plan_handoff_sheet.dart';
+import 'package:marshal_app/src/ui/thread/thread_composer.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
+import 'package:marshal_app/src/model/composer_model.dart';
 import 'package:marshal_app/src/client/bridge_client.dart'
     show BridgeClient, ProjectSettingsVersion;
 import 'package:marshal_app/src/client/transport.dart'
@@ -1176,6 +1178,251 @@ Widget _hostsRelayed() {
   );
 }
 
+/// One host's daemon update, as its detail draws it (durable-restart-drain
+/// § Marshal Studio): the build it runs and has staged, where the operation
+/// stands, who still holds it, and the two things a host that lets this Studio
+/// act offers.
+///
+/// The facts come from the daemon's own document, read through the real client,
+/// so the fixture cannot draw a panel the app could not.
+Widget _hostsUpdate({
+  required Map<String, dynamic> document,
+  String name = 'box',
+  HostReach reach = HostReach.live,
+  bool offline = false,
+}) {
+  final box = HostView(
+    name: name,
+    kind: HostKind.server,
+    reach: reach,
+    lastContact: shellNow.subtract(const Duration(minutes: 1)),
+    destination: 'me@$name',
+  );
+  final bridge = _UpdateBridge(document, offline: offline);
+  final model = HostsModel.fixture(
+    [shellHosts.first, box],
+    profiles: const _FixtureFleetProfiles(),
+    drainClient: (_) => BridgeClient(bridge),
+    // A fixture never leaves a timer behind, so a pending operation's refresh
+    // is scheduled and never fired (see the widget tests).
+    drainTimer: (_, _) => _FixtureTimer(),
+  );
+  unawaited(model.observeDrain(name));
+  return SingleChildScrollView(
+    child: HostDetail(
+      model: model,
+      host: box,
+      now: shellNow,
+      onOpenWork: (_) {},
+    ),
+  );
+}
+
+/// One host's bridge, as the gallery scripts it: GET /api/daemon answers with
+/// [document], and a read fails entirely when [offline].
+class _UpdateBridge implements Transport {
+  _UpdateBridge(this.document, {this.offline = false});
+
+  final Map<String, dynamic> document;
+  final bool offline;
+
+  @override
+  Future<Response> send(Request request) async {
+    if (request.path != '/api/daemon') {
+      return const Response(status: 200, body: '{"error":""}');
+    }
+    if (offline) {
+      throw StateError('the host did not answer');
+    }
+    return Response(status: 200, body: jsonEncode(document));
+  }
+
+  @override
+  Stream<String> lines(Request request) =>
+      throw StateError('the daemon document opens no stream');
+}
+
+/// A timer that is never scheduled and never fires: a fixture's pending
+/// operation schedules its refresh against this, so no test inherits one.
+class _FixtureTimer implements Timer {
+  @override
+  bool get isActive => false;
+
+  @override
+  int get tick => 0;
+
+  @override
+  void cancel() {}
+}
+
+/// A drain status as one host reports it (contract.DrainStatus).
+Map<String, dynamic> _drainDocument({
+  String instance = 'daemon-box',
+  List<String> capabilities = const [
+    'durableRestartDrain',
+    'studioDrainControl',
+  ],
+  String? operation = 'op-4711',
+  int revision = 7,
+  String phase = 'draining',
+  String running = '1.8.2',
+  String? staged = '1.9.0',
+  List<Map<String, dynamic>> blockers = const [],
+  String? reason,
+  String? action,
+  Map<String, dynamic>? restart,
+}) => {
+  'version': running,
+  'profile': 'local',
+  'pid': 4711,
+  'startedAt': shellNow
+      .subtract(const Duration(hours: 3))
+      .millisecondsSinceEpoch,
+  'socket': '/home/u/.local/share/marshal/daemon/web.sock',
+  'instanceId': instance,
+  'capabilities': capabilities,
+  'projects': <String>[],
+  'pinned': <String>[],
+  'children': <Object?>[],
+  'hosts': <Object?>[],
+  if (staged != null || operation != null)
+    'drain': {
+      'instanceId': instance,
+      'operationId': ?operation,
+      'revision': revision,
+      'phase': phase,
+      'running': {'id': 'pair-running', 'version': running},
+      if (staged != null) 'target': {'id': 'pair-staged', 'version': staged},
+      if (staged != null) 'staged': {'id': 'pair-staged', 'version': staged},
+      'observedAt': shellNow
+          .subtract(const Duration(minutes: 1))
+          .millisecondsSinceEpoch,
+      'reason': ?reason,
+      'action': ?action,
+      if (blockers.isNotEmpty) 'blockers': blockers,
+    },
+  'restart': ?restart,
+};
+
+/// One owner holding a restart (contract.DrainBlocker), with the session a
+/// person can open on that host.
+Map<String, dynamic> _updateBlocker({
+  required String owner,
+  required String name,
+  String? work,
+  int waiting = 0,
+}) => {
+  'owner': owner,
+  'name': name,
+  'generation': 2,
+  'running': 0,
+  'waiting': waiting,
+  if (work != null)
+    'work': {
+      'instanceId': 'daemon-box',
+      'projectId': 'proj-$owner',
+      'kind': 'session',
+      'id': work,
+    },
+};
+
+/// A build staged with nothing asked for it yet: the host offers the restart.
+Widget _hostsStaged() => _hostsUpdate(
+  document: _drainDocument(operation: null, phase: '', blockers: const []),
+);
+
+/// A restart waiting on two project runs, though the fleet lists no running
+/// agent: the daemon's blocker list is what says so.
+Widget _hostsDraining() => _hostsUpdate(
+  document: _drainDocument(
+    blockers: [
+      _updateBlocker(owner: 'alpha', name: 'alpha', work: 'sess-1', waiting: 2),
+      _updateBlocker(owner: 'beta', name: 'beta', work: 'sess-2', waiting: 1),
+    ],
+  ),
+);
+
+/// A restart that is installing its gates: "Preparing to drain", and nothing
+/// for the operator to answer yet.
+Widget _hostsInstalling() => _hostsUpdate(
+  document: _drainDocument(
+    phase: 'installing',
+    operation: 'op-4711',
+    blockers: [_updateBlocker(owner: 'alpha', name: 'alpha', work: 'sess-1')],
+  ),
+);
+
+/// A restart that failed to activate: the reason and the recovery the host
+/// names, and nothing to press.
+Widget _hostsUpdateFailed() => _hostsUpdate(
+  document: _drainDocument(
+    phase: 'failed',
+    operation: 'op-4711',
+    staged: null,
+    reason: 'the new build exited before it opened its socket',
+    action: 'marshal daemon recover --drain op-4711 --target pair-staged',
+  ),
+);
+
+/// A host that stopped answering with an operation still pending: the last
+/// confirmed facts are kept, and marked with their age.
+Widget _hostsReconnecting() => _hostsUpdate(
+  document: _drainDocument(blockers: const []),
+  offline: true,
+  reach: HostReach.unreachable,
+);
+
+/// An older daemon, which reports its restart through its own field: its
+/// waiting reason is the one it writes.
+Widget _hostsLegacy() => _hostsUpdate(
+  document: _drainDocument(
+    operation: null,
+    phase: '',
+    staged: null,
+    capabilities: const [],
+    restart: const {
+      'reasons': ['the fleet is restarting after the turn in flight'],
+      'waitingFor': 'agent-7',
+      'refused': '',
+    },
+  ),
+);
+
+/// A host that drains durably without letting this Studio ask: the operator
+/// runs the socket command there instead.
+Widget _hostsReadOnly() => _hostsUpdate(
+  document: _drainDocument(
+    capabilities: const ['durableRestartDrain'],
+    operation: null,
+    phase: '',
+    blockers: const [],
+  ),
+);
+
+/// An update that is over: the durable outcome, and nothing left to press.
+Widget _hostsActive() => _hostsUpdate(
+  document: _drainDocument(
+    phase: 'active',
+    operation: 'op-4711',
+    running: '1.9.0',
+    staged: null,
+    blockers: const [],
+  ),
+);
+
+/// A build staged after an earlier update finished. The daemon reports the
+/// settled operation and the newly staged pair independently, so the second
+/// update is offered while the first one's outcome is still shown.
+Widget _hostsStagedAfterUpdate() => _hostsUpdate(
+  document: _drainDocument(
+    phase: 'active',
+    operation: 'op-4711',
+    running: '1.9.0',
+    staged: '2.0.0',
+    blockers: const [],
+  ),
+);
+
 /// One row of the ACP registry in each state a machine can be in (plan 3,
 /// task 9): the two Marshal already has, the one a press would install, and
 /// the four it cannot.
@@ -2133,6 +2380,78 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'settings · hosts · update staged',
+    ready: () => _hostsStaged(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update draining',
+    ready: () => _hostsDraining(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update preparing',
+    ready: () => _hostsInstalling(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update failed',
+    ready: () => _hostsUpdateFailed(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update reconnecting',
+    ready: () => _hostsReconnecting(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update legacy',
+    ready: () => _hostsLegacy(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update read-only',
+    ready: () => _hostsReadOnly(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update active',
+    ready: () => _hostsActive(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update staged after update',
+    ready: () => _hostsStagedAfterUpdate(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'settings · environment designer',
     ready: () => _designer(),
     states: {
@@ -2320,6 +2639,31 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _threadScreen(state: kind, pull: _threadPull()),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · a send the drain queued',
+    ready: () => _threadScreen(
+      composer: _drainComposer(placement: DraftPlacement.queued),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(
+          state: kind,
+          composer: _drainComposer(placement: DraftPlacement.queued),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · a draft the drain kept',
+    ready: () =>
+        _threadScreen(composer: _drainComposer(placement: DraftPlacement.kept)),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(
+          state: kind,
+          composer: _drainComposer(placement: DraftPlacement.kept),
+        ),
     },
   ),
   ScreenCase(
@@ -2695,6 +3039,7 @@ Widget _threadScreen({
   PullView? pull,
   model.ThreadRef? thread,
   StackStore? store,
+  Widget? composer,
 }) => ThreadScreen(
   thread: thread ?? _threadRef,
   store: store ?? StackStore.seeded(_threadSnapshot()),
@@ -2702,7 +3047,33 @@ Widget _threadScreen({
   inspector: inspector,
   pull: pull,
   state: state,
+  composer: composer,
 );
+
+/// A thread's composer as it draws what a daemon that is updating made of the
+/// last send (durable restart, plan 6 task 3): the work it durably recorded and
+/// will start once its update finishes, or the draft it refused before any side
+/// effect and this device still holds.
+///
+/// The queued receipt names its host and opens that host's update; the kept
+/// draft names no host to open, because nothing was recorded anywhere.
+Widget _drainComposer({required DraftPlacement placement}) {
+  final view = ThreadViewState()
+    ..draft = placement == DraftPlacement.kept
+        ? 'Run the login tests on this branch'
+        : '';
+  final model = ComposerModel.fixture(
+    view: view,
+    host: 'box',
+    draftReceipt: DraftReceipt(
+      placement: placement,
+      host: 'box',
+      queuedID: placement == DraftPlacement.queued ? 'hold-3f1a' : null,
+      drainID: 'op-3f1a',
+    ),
+  );
+  return ThreadComposer(model: model, view: view, onOpenHost: (_) {});
+}
 
 /// One coordinated task as the Marshal fixture names it.
 MarshalTask _marshalTask(

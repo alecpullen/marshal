@@ -83,6 +83,12 @@ const (
 	sendCodeRefused      = "send_refused"
 	sendCodeUnknown      = "send_outcome_unknown"
 	sendCodeNoReceipt    = "no_send_receipt"
+
+	// sendSurfacePrompt names the operation one prompt starts, for the drain
+	// account: a turn of its own, which a client submitted. It is the surface
+	// the typed refusal names, so an operator reading it can tell which launch
+	// the drain held.
+	sendSurfacePrompt = "prompt"
 )
 
 // errSendRequestConflict is one request ID reused for different text. It is a
@@ -473,6 +479,39 @@ type sendAdmission struct {
 	dispatch func()
 }
 
+// sendDrainRefusal is admission's answer for one fresh prompt on this session:
+// nil while the fleet admits, and the typed daemon_draining refusal once a
+// drain holds admission.
+//
+// The code is the one an ACP owner's own fence answers the same decision with
+// (acpwire.CodeDraining, repeated as intakeCodeDraining because web/ may not
+// import it), so a client branches on one code whichever side of the wire
+// refused the send. A bridge with no fleet, or one with no coordinator
+// installed, admits exactly as it did before this gate existed.
+func (s *Server) sendDrainRefusal() error {
+	if s.fleet == nil {
+		return nil
+	}
+	return s.fleet.drainOwners().admissionClosed(sendSurfacePrompt)
+}
+
+// ownerDrainRefusal reports whether err is the typed drain refusal an ACP
+// owner's fence answers an independent submission with: the code and sentence
+// its process put on the wire (acpwire.DrainRefusalError), read from the
+// JSON-RPC error's data as the registry's coded refusals are.
+//
+// It is the owner answering the same decision the bridge's own gate does, and
+// the refusal is the one an independently submitted send carries: nothing
+// started, and the caller keeps its text.
+func ownerDrainRefusal(err error) bool {
+	var coded *childError
+	if !errors.As(err, &coded) {
+		return false
+	}
+	code, _, ok := coded.refusal()
+	return ok && code == intakeCodeDraining
+}
+
 // admitPrompt records a prompt under its request ID and dispatches it once.
 //
 // The session's admission lock is held across the turn reservation, the
@@ -483,6 +522,20 @@ type sendAdmission struct {
 func (s *Server) admitPrompt(reg *Registry, sessionID string, body contract.PromptRequest) (sendAdmission, error) {
 	release := s.receipts.lockSession(sessionID)
 	defer release()
+
+	// A send this bridge already holds a receipt for is answered from it: what
+	// became of the send that was made is a reconciliation, not a new start, so
+	// a drain does not take that answer away. A fresh one starts a turn of its
+	// own, and a drain that holds admission refuses it here — before the record
+	// is written and before the turn is reserved — with the typed
+	// daemon_draining the intake gate answers. Nothing is recorded for it: the
+	// caller keeps its draft, and the same request succeeds once the drain
+	// settles (docs/daemon/durable-restart-drain.md, "New interactive prompt").
+	if _, held := s.receipts.lookup(sessionID, contract.SendOperationPrompt, body.RequestID); !held {
+		if refusal := s.sendDrainRefusal(); refusal != nil {
+			return sendAdmission{}, refusal
+		}
+	}
 
 	fingerprint := sendFingerprint(contract.SendOperationPrompt, body.Text)
 	rec, created, err := s.receipts.admit(sessionID, contract.SendOperationPrompt, body.RequestID, fingerprint)
@@ -591,6 +644,19 @@ func (s *Server) dispatchPrompt(reg *Registry, sessionID, requestID, text string
 		// leave the session looking busy for the rest of its life.
 		reg.releaseTurn(sessionID)
 		mark(contract.SendRefused, err.Error(), "")
+	case ownerDrainRefusal(err):
+		// The owner's fence refused the prompt before it ran anything: nothing
+		// started, so nothing may be recorded as admitted. The record the
+		// admission wrote is released instead, and the turn it reserved goes
+		// back — the same request is a fresh admission, answered by the send
+		// route's own gate with daemon_draining while the drain still holds and
+		// dispatched once it settles. A retry that found a "refused" record here
+		// would replay as send_refused forever, which is the refusal the drain
+		// never meant: it is retryable, not final.
+		reg.releaseTurn(sessionID)
+		s.receipts.release(sessionID, contract.SendOperationPrompt, requestID)
+		slog.Default().Info("webbridge: the owner's drain fence refused a prompt, so the send is not recorded",
+			"session", sessionID, "requestId", requestID, "err", err)
 	case isRuntimeRefusal(err):
 		// The agent answered and declined, so nothing ran: the caller may send
 		// it again.
@@ -780,8 +846,9 @@ func writeSendAnswer(w http.ResponseWriter, receipt contract.SendReceipt, replay
 }
 
 // writeSendRefusal writes the answer to an admission that admitted nothing: a
-// turn already in flight, or an ID already carried by different text. Both are
-// definite — nothing was dispatched — so the caller may edit and retry.
+// turn already in flight, an ID already carried by different text, or an
+// independent send a drain's fence refused. Each is definite — nothing was
+// dispatched and nothing was recorded — so the caller may edit and retry.
 func writeSendRefusal(w http.ResponseWriter, err error, rec contract.SendReceipt) {
 	switch {
 	case errors.Is(err, errSendRequestConflict):
@@ -797,6 +864,21 @@ func writeSendRefusal(w http.ResponseWriter, err error, rec contract.SendReceipt
 			"error": "turn already in flight",
 			"code":  sendCodeTurnInFlight,
 		})
+	case errors.Is(err, ErrIntakeDraining):
+		// A drain holds the fleet's admission, so this send started nothing and
+		// recorded nothing: the caller keeps its draft and the same request
+		// succeeds once the drain settles. It answers the code an ACP owner's
+		// own fence uses for the same decision (acpwire.CodeDraining, repeated
+		// as intakeCodeDraining because web/ may not import it), in the
+		// retryable shape the intake gate answers, and names the drain so a
+		// composer can point its kept draft at that host's operation.
+		body := map[string]any{"error": err.Error(), "code": intakeCodeDraining}
+		var refusal *intakeRefusal
+		if errors.As(err, &refusal) && refusal.DrainID != "" {
+			body["drainId"] = refusal.DrainID
+		}
+		w.Header().Set("Retry-After", "5")
+		writeJSON(w, http.StatusServiceUnavailable, body)
 	case errors.Is(err, ErrUnknownSession):
 		writeJSON(w, http.StatusNotFound, map[string]string{
 			"error": err.Error(),

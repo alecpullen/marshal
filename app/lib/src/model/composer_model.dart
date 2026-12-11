@@ -11,7 +11,80 @@ import 'package:flutter/foundation.dart';
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import 'fleet_store.dart' show describeFailure;
+import 'place.dart';
 import 'thread_view_state.dart';
+
+/// Where an independent send stands once the daemon has answered it, when the
+/// answer was not a plain acceptance (durable restart, plan 6 task 3).
+///
+/// The distinction is the whole point of the receipt: a daemon that is
+/// updating can either *record* the work durably and start it later, or
+/// *refuse* it before its first side effect. Only the first may be called
+/// queued, because only the first proves the work survived; the second leaves
+/// the text exactly where it was, on this device.
+enum DraftPlacement {
+  /// The daemon durably recorded the submission (a persisted held entry) and
+  /// will start it once the update finishes.
+  queued,
+
+  /// The daemon refused it before any side effect. Nothing was recorded.
+  kept,
+}
+
+/// What became of the draft an independent send carried, as one line the
+/// originating composer draws beside its own field (plan 6 task 3).
+///
+/// It names the host that answered, so a receipt recorded through one host is
+/// never redrawn as another's: a composer is one thread on one daemon, and the
+/// words it draws carry that daemon's name rather than whichever host the
+/// window happens to have in scope now.
+@immutable
+class DraftReceipt {
+  const DraftReceipt({
+    required this.placement,
+    required this.host,
+    this.queuedID,
+    this.drainID,
+  });
+
+  /// Where the send stands.
+  final DraftPlacement placement;
+
+  /// The host whose daemon answered. Empty when the composer was built without
+  /// one, and the words then name no host rather than guessing.
+  final String host;
+
+  /// The daemon's own record of the work, for a send it durably queued. It is
+  /// drawn once, so the same id cannot read as two receipts.
+  final String? queuedID;
+
+  /// The drain that deferred it, when the daemon named one.
+  final String? drainID;
+
+  /// Whether the daemon durably recorded the work.
+  bool get queued => placement == DraftPlacement.queued;
+
+  /// Whether the text never left this device.
+  bool get kept => placement == DraftPlacement.kept;
+
+  /// The line the composer draws. A queued send names its host because the
+  /// person's next question is which machine is holding it; a kept draft is
+  /// always this device's, and says so.
+  String get words => !queued
+      ? 'Draft kept on this device'
+      : (host.isEmpty ? 'Queued' : 'Queued on $host');
+
+  /// Where that host's own update detail is, for a composer that can leave its
+  /// place. Null when this composer was built without a host to open.
+  Place? get place => host.isEmpty
+      ? null
+      : Place(PlaceKind.settings, host: host, section: 'hosts');
+
+  @override
+  String toString() => queued
+      ? 'DraftReceipt(queued $queuedID on $host)'
+      : 'DraftReceipt(kept on $host)';
+}
 
 /// One thread's composer: whether a turn is running, whether the session can
 /// only be read, and the routes a send, a stop and a mode change post.
@@ -39,6 +112,7 @@ class ComposerModel extends ChangeNotifier {
     String? readOnlyReason,
     String permissionMode = 'Ask',
     String? model,
+    String host = '',
     Future<SendReply> Function(String text, String requestID)? recordPrompt,
     Future<SendReply> Function(String text, String requestID)? recordSteer,
     Future<SendReceipt?> Function(SendOperation operation, String requestID)?
@@ -55,6 +129,7 @@ class ComposerModel extends ChangeNotifier {
        _receipt = receipt,
        _recordsSends = recordsSends,
        _newRequestID = newRequestID ?? _mintRequestID,
+       _host = host,
        _running = running,
        _readOnly = readOnly,
        _readOnlyReason = readOnlyReason,
@@ -77,6 +152,7 @@ class ComposerModel extends ChangeNotifier {
     String sessionId, {
     required ThreadViewState view,
     bool running = false,
+    String host = '',
   }) {
     // The thread's draft is kept on the daemon too, so the same reply can be
     // finished on another device (remote Studio plan 3 task 2). A daemon
@@ -110,7 +186,37 @@ class ComposerModel extends ChangeNotifier {
       recordsSends: client.recordsSends,
       view: view,
       running: running,
+      host: host,
     );
+  }
+
+  /// A composer holding what a caller gives it, for a test or the gallery: it
+  /// posts nothing, and draws the receipt it was handed.
+  factory ComposerModel.fixture({
+    required ThreadViewState view,
+    DraftReceipt? draftReceipt,
+    bool running = false,
+    bool readOnly = false,
+    String host = '',
+  }) {
+    final model = ComposerModel(
+      prompt: (_) async {},
+      steer: (_) async {},
+      cancel: () async {},
+      setMode: (_) async {},
+      access: () async => const AccessState(
+        mode: 'act',
+        auto: false,
+        system: false,
+        revision: 1,
+      ),
+      view: view,
+      running: running,
+      readOnly: readOnly,
+      host: host,
+    );
+    model._draftReceipt = draftReceipt;
+    return model;
   }
 
   /// The thread whose draft this composer keeps.
@@ -144,6 +250,11 @@ class ComposerModel extends ChangeNotifier {
   /// Mints the request ID a send is admitted under.
   final String Function() _newRequestID;
 
+  /// The host whose daemon this composer posts to, as the fleet names it. The
+  /// receipt names it, and a composer built for another host therefore cannot
+  /// redraw this one's receipt as its own.
+  final String _host;
+
   bool _running;
   bool _cancellationRequested = false;
   bool _readOnly;
@@ -151,6 +262,7 @@ class ComposerModel extends ChangeNotifier {
   String _permissionMode;
   String? _model;
   String? _failure;
+  DraftReceipt? _draftReceipt;
   bool? _receiptsAvailable;
 
   static final _random = Random();
@@ -193,6 +305,15 @@ class ComposerModel extends ChangeNotifier {
   /// Why the last send failed, in the bridge's words.
   String? get failure => _failure;
 
+  /// What became of the last independent send when a daemon that is updating
+  /// answered it (durable restart, plan 6 task 3), or null when the answer was
+  /// an ordinary acceptance or no send has been made.
+  ///
+  /// Only a send the daemon durably recorded reads as queued; a refusal, a
+  /// lost answer and a timeout keep the draft and say so instead. It belongs to
+  /// this thread's host, so a composer built for another host never redraws it.
+  DraftReceipt? get draftReceipt => _draftReceipt;
+
   /// Takes the running flag from what the session reports, so a screen that
   /// reopens a live thread offers Steer and Stop.
   ///
@@ -222,6 +343,10 @@ class ComposerModel extends ChangeNotifier {
     final message = text.trim();
     if (message.isEmpty || _readOnly) return;
     _failure = null;
+    // A new send supersedes the last receipt: what a previous send became is
+    // not what this one did, and a stale "Queued on …" must not outlive the
+    // draft it described.
+    _draftReceipt = null;
     if (await _records()) {
       await _sendRecorded(message);
       return;
@@ -235,7 +360,7 @@ class ComposerModel extends ChangeNotifier {
         // A new turn is not the cancelled one: no request is pending on it.
         _cancellationRequested = false;
       }
-      _clearDraft();
+      _clearDraft(message);
     } catch (error) {
       _failure = _words(error);
     }
@@ -248,7 +373,15 @@ class ComposerModel extends ChangeNotifier {
   /// actually read: a draft another device typed since is newer than the send,
   /// so it becomes this thread's text instead of being deleted. A send made
   /// while the draft was never shared clears nothing.
-  void _clearDraft() {
+  ///
+  /// Only the text the daemon acknowledged is cleared. A person who typed a
+  /// further sentence while the request was in flight has already moved past
+  /// that revision, and their newer words are not the bridge's to take.
+  void _clearDraft(String acknowledged) {
+    // Compared without surrounding whitespace: a send trims what it posts, so
+    // a draft that differs only by a trailing space is still the text the
+    // daemon just acknowledged.
+    if (view.draft.trim() != acknowledged.trim()) return;
     view.draft = '';
     unawaited(view.clearSharedDraft());
   }
@@ -292,6 +425,44 @@ class ComposerModel extends ChangeNotifier {
   /// Records what the bridge's answer to one send means for the draft.
   void _takeReply(PendingSend pending, SendReply reply) {
     final receipt = reply.receipt;
+    // Every answer supersedes the last receipt: what a previous send became is
+    // not what this one did.
+    _draftReceipt = null;
+    if (reply.queued) {
+      // The daemon durably recorded the submission and will start it when its
+      // update finishes. This is the one answer a composer may call queued,
+      // and the draft it acknowledged is the text it now owns.
+      _draftReceipt = DraftReceipt(
+        placement: DraftPlacement.queued,
+        host: _host,
+        queuedID: reply.queuedID,
+        drainID: reply.drainID,
+      );
+      view.pendingSend = null;
+      _clearDraft(pending.text);
+      return;
+    }
+    if (reply.draining) {
+      if (pending.steer) {
+        // A steer joins work already admitted, so a fence has nothing to
+        // defer; if a daemon answers the code all the same, nothing was
+        // applied. The draft stays, and it is not a queued submission either.
+        view.pendingSend = pending.withStanding(SendStanding.refused);
+        _failure = reply.message;
+        return;
+      }
+      // An independent send a drain deferred before its first side effect:
+      // nothing was started, so nothing was recorded and the text is still the
+      // operator's. It is *not* queued, and it does not read as a failure.
+      _draftReceipt = DraftReceipt(
+        placement: DraftPlacement.kept,
+        host: _host,
+        drainID: reply.drainID,
+      );
+      view.pendingSend = pending.withStanding(SendStanding.refused);
+      _failure = null;
+      return;
+    }
     switch (reply.code) {
       case sendCodeRequestConflict:
         // The ID already names other text. The draft is the operator's, so it
@@ -318,11 +489,20 @@ class ComposerModel extends ChangeNotifier {
             : reply.message;
         return;
     }
+    if (reply.code != null) {
+      // A code this build does not know is not a success: the bridge stopped
+      // this send for a reason this version cannot read, so the draft stays
+      // and the outcome is unproved (SendStanding.unknown). Accepting it here
+      // would clear a draft on the strength of an answer nobody understood.
+      view.pendingSend = pending.withStanding(SendStanding.unknown);
+      _failure = reply.message;
+      return;
+    }
     // Accepted: the bridge holds the send, and the draft is now its text.
     view.pendingSend = pending.withStanding(
       reply.replayed ? SendStanding.replayed : SendStanding.accepted,
     );
-    view.draft = '';
+    _clearDraft(pending.text);
     if (!pending.steer) {
       _running = true;
       _cancellationRequested = false;
@@ -338,12 +518,33 @@ class ComposerModel extends ChangeNotifier {
       _receiptsAvailable == true && view.pendingSend != null;
 
   /// Retries the pending send, resolving it under its own request ID.
+  ///
+  /// An outcome nobody received is read back before it is written again: the
+  /// bridge may already hold the send, and sending the text a second time
+  /// would be a second one rather than a resolution. Only a read that proves
+  /// nothing was admitted lets the retry post.
   Future<void> retry() async {
     final pending = view.pendingSend;
     if (pending == null || _readOnly) return;
     final record = pending.steer ? _recordSteer : _recordPrompt;
     if (record == null) return;
     _failure = null;
+    // A retry is a fresh attempt at the send: the last receipt described the
+    // answer that made this retry necessary, and is superseded by this one.
+    _draftReceipt = null;
+    if (pending.standing == SendStanding.unknown &&
+        _receipt != null &&
+        await _records()) {
+      await reconcile();
+      final settled = view.pendingSend;
+      if (settled == null) return;
+      if (settled.standing != SendStanding.refused) {
+        // Admitted, or still unproved: a retry would be a second send rather
+        // than a resolution, so nothing is posted.
+        notifyListeners();
+        return;
+      }
+    }
     view.pendingSend = pending.withStanding(SendStanding.sending);
     notifyListeners();
     try {

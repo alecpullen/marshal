@@ -47,6 +47,12 @@ func (f *Fleet) sweepIdleSessions(ctx context.Context, now time.Time) []string {
 	if timeout <= 0 {
 		return nil
 	}
+	if f.drainOwners().busy() {
+		// A drain owns every session until it settles: closing one here would
+		// invalidate the acknowledgement that accounted for it, so the sweep is
+		// suspended rather than allowed to change work ownership mid-drain.
+		return nil
+	}
 	cutoff := now.Add(-timeout)
 	var closed []string
 	for _, pc := range f.projectChildSnapshot() {

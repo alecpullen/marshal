@@ -324,6 +324,10 @@ func (c *FactoryController) reconcileDelegated(ctx context.Context, item Factory
 		if proof.Dispatched {
 			return c.delegatedUncertain(item, e, "continuation was dispatched without a recorded dispatch")
 		}
+		// The send itself is reserved by dispatchPreparedContinuation on the way
+		// through dispatchContinuation, so a restart that meets a fence leaves the
+		// continuation prepared and sends it after admission reopens. Recovery
+		// observes and reconciles; it never dispatches around the gate.
 		return c.dispatchPreparedContinuation(ctx, item, e)
 	case factoryDelegatedDispatched, factoryDelegatedUncertain:
 		proof, err := c.continuationEvidence(ctx, item, e)

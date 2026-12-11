@@ -161,6 +161,11 @@ type TurnManagerConfig struct {
 	// Service resolves a session's service, for the follower and for a
 	// cancel that reaches a followed run. Nil disables both.
 	Service func(sessionID string) (*service.Session, bool)
+	// Drain is the process's admission gate, so a wake this manager delivers
+	// runs under the reservation its watch issued rather than as independent
+	// work (durable restart, plan 2 task 3). Nil disables that: an embedded
+	// session with no owner keeps ordinary admission.
+	Drain *drainGate
 }
 
 // Turn-stop causes. An explicit cancellation is a request to stop the
@@ -219,6 +224,11 @@ type TurnManager struct {
 	// marshal reports whether the connection's client declared the marshal
 	// capability; it selects the stack flush cadence. Nil reports false.
 	marshal func() bool
+	// drain is the process's admission gate, so a wake this manager delivers
+	// runs under the reservation its watch issued (durable restart, plan 2 task
+	// 3). Nil is an embedded session with no owner: its work keeps ordinary
+	// admission.
+	drain *drainGate
 
 	activeTurnsMu sync.Mutex
 	activeTurns   map[string]*activeTurn
@@ -323,6 +333,7 @@ func NewTurnManager(cfg TurnManagerConfig) *TurnManager {
 		service:         cfg.Service,
 		clientBusy:      map[string]bool{},
 		busySet:         map[string]bool{},
+		drain:           cfg.Drain,
 	}
 	if cfg.Perms != nil {
 		tm.bridge = NewPermissionBridge(cfg.Perms)
@@ -1410,6 +1421,13 @@ func (m *TurnManager) resolveAccessRequest(ctx context.Context, sessionID string
 // watch goroutine) and the post-turn latch check (final-window fire).
 // Occupied or guarded → return; the running turn's loop-top drain or the
 // turn-end latch handles the report.
+//
+// The wake's reservation travels with the turn (durable restart, plan 2 task 3):
+// a resume is the delivery of a fire the process already admitted through the
+// watch that issued it, so the run continues that admission instead of being new
+// work a closed gate would refuse. A wake the owner never issued — an embedded
+// session, or one whose watch was armed before this process — carries no
+// reservation, and the turn is registered exactly as it always was.
 func (m *TurnManager) ResumeIfIdle(sessionID string, name string, repeat bool) {
 	rt, ok := m.lookup(sessionID)
 	if !ok || rt == nil || rt.Run == nil || rt.State == nil {
@@ -1435,10 +1453,29 @@ func (m *TurnManager) ResumeIfIdle(sessionID string, name string, repeat bool) {
 	// (the watch goroutine) never blocks on RPC.
 	lastAssistant := lastAssistantText(rt.State)
 	goal := watch.ResumeGoal(name, lastAssistant, repeat)
+	// Claim the wake atomically so exactly one delivery runs this fire. Losing
+	// the claim to another handler means this turn must not start a second run
+	// for the same fire; no wake at all means the owner issued none (an armed
+	// watch this process does not hold), and ordinary admission applies.
+	//
+	// The fire is recorded first: this path is reached from the hook (which
+	// records it itself) and from the post-turn latch, where the connection's
+	// watch forwarder may not have processed the event yet. Recording here is
+	// idempotent, so whichever arrives first mints the one wake.
+	m.drain.watchEvent(sessionID, "", name, true, repeat, false)
+	wake := m.drain.consumeWake(sessionID, name)
+	if wake == nil && m.drain.armedWatch(sessionID, name) {
+		return
+	}
 	go func() {
+		ctx := context.Background()
+		if wake != nil {
+			ctx = session.WithWorkReservation(ctx, wake)
+		}
 		// A client prompt arriving mid-resume-turn is rejected by the
 		// existing one-turn-per-session rule, same as any duplicate.
-		_, _ = m.runTurn(context.Background(), sessionID, rt, rt.Run, goal, resultOrError)
+		_, _ = m.runTurn(ctx, sessionID, rt, rt.Run, goal, resultOrError)
+		m.drain.settleWake(wake)
 	}()
 }
 

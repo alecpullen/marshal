@@ -125,7 +125,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument(
         "--require-fixtures",
         action="store_true",
-        help="a missing or broken remote-operator fixture is a failure, not a skip (CI)",
+        help="a missing or broken remote-operator fixture is a failure, not a skip, "
+        "and so is a required check that skips mid-journey for want of the state "
+        "the run declared it would have (CI)",
     )
     p.add_argument(
         "--keep-fixture",
@@ -214,7 +216,9 @@ def main(argv: list[str]) -> int:
     ctx = Ctx(client=client, env=env)
     if fixture is not None:
         ctx.set("fixture", fixture)
-    suite = Suite(ctx, verbose=args.verbose)
+    suite = Suite(
+        ctx, verbose=args.verbose, require_fixtures=args.require_fixtures
+    )
 
     print(f"Marshal E2E — {env.base} — groups {''.join(selected)}")
     print(f"  project={env.project} project2={env.project2} repo={env.repo_id} ws={env.workspace}")

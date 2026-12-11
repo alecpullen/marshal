@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Claim is what one installed daemon instance asks of this machine: the
@@ -428,4 +430,239 @@ func sharedPort(a, b []string) string {
 		}
 	}
 	return ""
+}
+
+// ---------------------------------------------------------------------------
+// the installed unit
+// ---------------------------------------------------------------------------
+
+// InstalledSpec reads the unit this instance already has back into a spec: the
+// program it runs, the arguments it was installed with and the environment
+// those arguments are run in. ok is false when the instance has no unit file.
+//
+// It exists for the first adoption, which must carry a running unit's own
+// resources — its instance, configuration, collision identity, service
+// arguments and the webbridge whose directory holds the Studio — forward,
+// rather than inferring them from the build a candidate was staged from.
+func (m *Manager) InstalledSpec() (UnitSpec, bool, error) {
+	argv, err := m.UnitArgv()
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return UnitSpec{}, false, nil
+		}
+		return UnitSpec{}, false, fmt.Errorf("read %s: %w", m.UnitPath(), err)
+	}
+	spec, err := specFromArgs(m.Instance, argv, m.Home)
+	if err != nil {
+		return UnitSpec{}, false, fmt.Errorf("read %s: %w", m.UnitPath(), err)
+	}
+	env, err := unitEnvironment(m.GOOS, m.UnitPath())
+	if err != nil {
+		return UnitSpec{}, false, fmt.Errorf("read %s: %w", m.UnitPath(), err)
+	}
+	spec.Env = env
+	return spec, true, nil
+}
+
+// CheckFirstAdoption refuses an ordinary install that would rewrite a running
+// unit installed before managed generations.
+//
+// Such a unit has no verified pair for the stable launcher to run, so replacing
+// it while it serves would leave the daemon unable to start again. The refusal
+// comes before anything is written and names the two ways forward: stop the
+// service, or stage a candidate and adopt it explicitly.
+func (m *Manager) CheckFirstAdoption(ctx context.Context, u UnitSpec) error {
+	if u.Launch != nil {
+		return nil
+	}
+	argv, err := m.UnitArgv()
+	if err != nil {
+		// No readable installed unit: nothing is running under it.
+		return nil
+	}
+	if _, managed := launcherEntry(argv); managed {
+		return nil
+	}
+	state, err := m.State(ctx)
+	if err != nil {
+		return fmt.Errorf("read the marshal daemon service: %w", err)
+	}
+	if !state.Running {
+		// A stopped legacy unit is not serving anything, so rewriting it
+		// loses no live service.
+		return nil
+	}
+	return fmt.Errorf("the running daemon in %s was installed before managed generations, so replacing its unit underneath it would leave nothing verified to start; stop it with `marshal daemon stop` first, or stage the candidate with `marshal daemon stage --from DIR` and migrate this unit with `marshal daemon install --adopt-generation`", m.UnitPath())
+}
+
+// launcherEntry reports whether argv already starts the stable launcher, and
+// which invocation it names.
+func launcherEntry(argv []string) (LaunchEntry, bool) {
+	if len(argv) < 3 || argv[1] != "daemon" || argv[2] != LaunchGenerationCommand {
+		return LaunchEntry{}, false
+	}
+	entry, err := ParseLaunchGeneration(argv[2:])
+	if err != nil {
+		return LaunchEntry{}, false
+	}
+	return entry, true
+}
+
+// specFromArgs is the spec a rendered unit's program arguments describe. Every
+// value is taken as written, so a resource only the running unit knows survives
+// a migration.
+func specFromArgs(inst Instance, argv []string, home string) (UnitSpec, error) {
+	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
+		return UnitSpec{}, errors.New("the unit names no program")
+	}
+	spec := UnitSpec{Instance: inst, Webbridge: argv[0], Paths: PathsForInstance(home, inst)}
+	for i := 1; i < len(argv); i++ {
+		name, value := argv[i], ""
+		if key, inline, ok := strings.Cut(argv[i], "="); ok && strings.HasPrefix(key, "--") {
+			name, value = key, inline
+		} else if i+1 < len(argv) && !strings.HasPrefix(argv[i+1], "--") {
+			i++
+			value = argv[i]
+		}
+		switch name {
+		case "--socket":
+			spec.Paths.Socket = value
+		case "--state-dir":
+			spec.Paths.StateDir = value
+		case "--workspace":
+			spec.Paths.Registry = value
+		case "--marshal-bin":
+			spec.Marshal = value
+		case "--idle-session-timeout":
+			if d, err := time.ParseDuration(value); err == nil {
+				spec.IdleSessionTimeout = d
+			}
+		case "--egress":
+			spec.Egress = value == "on"
+		case "--web-listen":
+			spec.WebListen = value
+		case "--web-group":
+			spec.WebGroup = value
+		case "--public-url":
+			spec.PublicURL = value
+		case "--preview-addr":
+			spec.PreviewListen = value
+		case "--preview-url":
+			spec.PreviewURL = value
+		case "--projects-dir":
+			spec.ProjectsDir = value
+		case "--secrets-key-file":
+			spec.SecretsKey = value
+			spec.Paths.SecretsKey = value
+		}
+	}
+	return spec, nil
+}
+
+// unitEnvironment is the environment a rendered unit runs with: the
+// Environment= lines of a systemd unit, or the EnvironmentVariables dictionary
+// of a launchd plist.
+func unitEnvironment(goos, path string) (map[string]string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if goos == "darwin" {
+		return plistEnvironment(data)
+	}
+	env := map[string]string{}
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.HasPrefix(line, "Environment=") {
+			continue
+		}
+		words, err := systemdWords(strings.TrimPrefix(line, "Environment="))
+		if err != nil || len(words) != 1 {
+			continue
+		}
+		if key, value, ok := strings.Cut(words[0], "="); ok {
+			env[key] = value
+		}
+	}
+	if len(env) == 0 {
+		return nil, nil
+	}
+	return env, nil
+}
+
+// plistEnvironment reads the EnvironmentVariables dictionary out of a plist.
+func plistEnvironment(src []byte) (map[string]string, error) {
+	dec := xml.NewDecoder(bytes.NewReader(src))
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		start, ok := tok.(xml.StartElement)
+		if !ok || start.Name.Local != "key" {
+			continue
+		}
+		var key string
+		if err := dec.DecodeElement(&key, &start); err != nil {
+			return nil, err
+		}
+		if key != "EnvironmentVariables" {
+			continue
+		}
+		return plistStringDict(dec)
+	}
+}
+
+// plistStringDict reads the next <dict>'s key/string pairs.
+func plistStringDict(dec *xml.Decoder) (map[string]string, error) {
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		start, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		if start.Name.Local == "dict" {
+			break
+		}
+	}
+	env := map[string]string{}
+	key := ""
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "key":
+				var name string
+				if err := dec.DecodeElement(&name, &t); err != nil {
+					return nil, err
+				}
+				key = name
+			case "string":
+				var value string
+				if err := dec.DecodeElement(&value, &t); err != nil {
+					return nil, err
+				}
+				if key != "" {
+					env[key] = value
+				}
+				key = ""
+			}
+		case xml.EndElement:
+			if t.Name.Local == "dict" {
+				if len(env) == 0 {
+					return nil, nil
+				}
+				return env, nil
+			}
+		}
+	}
 }

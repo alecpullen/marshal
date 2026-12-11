@@ -2695,6 +2695,51 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	}
 	return nil
 }
+
+// factoryDrain is the drain seam a Factory's effects offer the controller: the
+// reservation one effect takes before the journal turns it from prepared into
+// dispatched, and the hand-back that releases it once the outcome is durable.
+//
+// An adapter that offers none — every test double, and any future adapter with no
+// bridge behind it — dispatches exactly as it did before the coordinator existed.
+type factoryDrain interface {
+	admitDispatch(item FactoryItem, e FactoryEffect) (*drainReservation, error)
+	admitContinuation(item FactoryItem, e FactoryEffect) (*drainReservation, error)
+	releaseDispatch(res *drainReservation)
+}
+
+// drain is this controller's view of that seam, nil when its effects offer none.
+func (c *FactoryController) drain() factoryDrain {
+	seam, _ := c.effects.(factoryDrain)
+	return seam
+}
+
+// reserveDispatch takes the reservation one effect holds from before the journal
+// turns it from prepared into dispatched.
+//
+// A refusal is the drain's answer, not this tick's failure: the effect stays
+// prepared, the item stays queued, and the first tick after admission reopens
+// dispatches it. Nothing is written, so the journal never records a dispatch that
+// did not start.
+func (c *FactoryController) reserveDispatch(item FactoryItem, e FactoryEffect, what string) (func(), error) {
+	seam := c.drain()
+	if seam == nil {
+		return func() {}, nil
+	}
+	var res *drainReservation
+	var err error
+	switch what {
+	case "continuation":
+		res, err = seam.admitContinuation(item, e)
+	default:
+		res, err = seam.admitDispatch(item, e)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return func() { seam.releaseDispatch(res) }, nil
+}
+
 func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e FactoryEffect) error {
 	c.mu.Lock()
 	if c.closing {
@@ -2705,9 +2750,17 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 		c.mu.Unlock()
 		return nil
 	}
+	// Reserve before prepared → dispatched. A drain that is installing or draining
+	// refuses here, and the effect is left exactly as the journal has it.
+	release, err := c.reserveDispatch(i, e, "dispatch")
+	if err != nil {
+		c.mu.Unlock()
+		return nil
+	}
 	dispatched, err := c.internalUpdate(i, "dispatch", func(dst *FactoryItem) error { dst.Effects[len(dst.Effects)-1].Status = "dispatched"; return nil })
 	c.mu.Unlock()
 	if err != nil {
+		release()
 		return err
 	}
 	if c.beforeExecute != nil {
@@ -2716,6 +2769,7 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 	c.mu.Lock()
 	if c.closing {
 		c.mu.Unlock()
+		release()
 		return nil
 	}
 	done := make(chan error, 1)
@@ -2725,6 +2779,9 @@ func (c *FactoryController) dispatch(ctx context.Context, i FactoryItem, e Facto
 	go func() {
 		defer c.active.Done()
 		defer func() { c.mu.Lock(); delete(c.execCancels, e.ID); c.mu.Unlock(); cancel() }()
+		// The outcome is the journal's before the reservation is handed back: a
+		// drain waits for the effect's durable record, not for its goroutine.
+		defer release()
 		if c.afterAdmission != nil {
 			c.afterAdmission(execCtx)
 		}
@@ -2886,6 +2943,15 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 		return false, nil
 	}
 	dispatchID := fmt.Sprintf("%s@%s", e.ID, d.ContinuationID)
+	// Reserve before the continuation is dispatched. It crosses from the live turn
+	// to the worker that will run it, so the coordinator's transfer rule marks that
+	// worker waiting in the same step — a child that reported itself settled a
+	// moment ago is not counted as settled while the prompt is in flight.
+	release, gateErr := c.reserveDispatch(item, e, "continuation")
+	if gateErr != nil {
+		c.mu.Unlock()
+		return false, nil
+	}
 	dispatched, err := c.internalUpdate(item, "continuation_dispatch", func(dst *FactoryItem) error {
 		last := &dst.Effects[len(dst.Effects)-1]
 		if last.ID != e.ID || last.Delegated == nil || last.Delegated.ContinuationID != d.ContinuationID || last.Delegated.State != factoryDelegatedPrepared {
@@ -2899,6 +2965,7 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 	})
 	c.mu.Unlock()
 	if err != nil {
+		release()
 		return false, err
 	}
 	if c.beforeExecute != nil {
@@ -2907,6 +2974,7 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 	c.mu.Lock()
 	if c.closing {
 		c.mu.Unlock()
+		release()
 		return false, nil
 	}
 	execCtx, cancel := context.WithCancel(ctx)
@@ -2915,6 +2983,7 @@ func (c *FactoryController) dispatchContinuation(ctx context.Context, item Facto
 	go func() {
 		defer c.active.Done()
 		defer func() { c.mu.Lock(); delete(c.execCancels, dispatchID); c.mu.Unlock(); cancel() }()
+		defer release()
 		if c.afterAdmission != nil {
 			c.afterAdmission(execCtx)
 		}

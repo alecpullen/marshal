@@ -97,16 +97,31 @@ func (s *Server) externalAgentRegistryInstall(w http.ResponseWriter, r *http.Req
 	if !decodeJSON(w, r, &body) {
 		return
 	}
+	// An install is a side effect the bridge starts on its own: it downloads an
+	// archive, verifies it and writes an entry under the data directory. It
+	// therefore reserves with the drain coordinator before the child is asked for
+	// anything, so a fenced bridge starts no install at all.
+	res, gateErr := s.fleet.admitEffect(intakeKey{Surface: intakeSurfaceInstall, ID: "install:" + body.ID + "@" + body.Version})
+	if gateErr != nil {
+		s.writeRegistryErr(w, gateErr)
+		return
+	}
 	raw, err := s.fleet.controlCall(r.Context(), "config/install_external_agent",
 		map[string]any{"id": body.ID, "version": body.Version,
 			"archive": body.Archive, "sha256": body.SHA256}, false)
 	if err != nil {
+		s.fleet.settleEffect(res)
 		s.writeRegistryErr(w, err)
 		return
 	}
-	// The child accepted the install; it has not finished one. The audit is
-	// written when the status route first sees it done, so a download that
-	// fails or is cancelled is never recorded as an installed agent.
+	// The child accepted the install; it has not finished one. That answer is the
+	// provably resumable boundary this launch releases at: the install is now the
+	// child's own record, which config/agent_install reports and the status route
+	// audits, so a drain that follows can say what the work was without the bridge
+	// holding it in memory. The audit is written when the status route first sees
+	// it done, so a download that fails or is cancelled is never recorded as an
+	// installed agent.
+	s.fleet.settleEffect(res)
 	s.rememberInstall(body, raw)
 	writeRaw(w, raw)
 }

@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import '../../model/age.dart';
 import '../../model/fleet_store.dart'
     show HostTunnel, HostView, describeFailure;
 import '../../model/hosts_model.dart';
+import '../../model/place.dart';
 import '../kit/kit.dart';
 import '../sections/section_page.dart';
 import 'preview_capability.dart';
@@ -15,7 +18,13 @@ import 'preview_capability.dart';
 /// tunnels (one-daemon D15). A build with no daemon to add through keeps the
 /// row and marks it planned.
 class HostsSection extends StatelessWidget {
-  const HostsSection({super.key, required this.model, this.state, this.now});
+  const HostsSection({
+    super.key,
+    required this.model,
+    this.state,
+    this.now,
+    this.onOpenWork,
+  });
 
   final HostsModel model;
 
@@ -24,6 +33,11 @@ class HostsSection extends StatelessWidget {
 
   /// The clock the last contacts are read against.
   final DateTime? now;
+
+  /// Opens the work a blocker names — an existing session, approval or Factory
+  /// item — on the host that owns it. Null in a build that hands the section no
+  /// way to leave it, which draws the blocker as a fact rather than a link.
+  final void Function(Place place)? onOpenWork;
 
   @override
   Widget build(BuildContext context) {
@@ -35,12 +49,20 @@ class HostsSection extends StatelessWidget {
       state: state,
       readOnly: true,
       emptyMessage: 'No host has answered yet.',
-      row: (host, onTap) => RowItem(
-        name: host.name,
-        description: _kind(host),
-        value: host.reachWords(clock),
-        onTap: onTap,
-      ),
+      row: (host, onTap) {
+        // A build staged, a drain underway or activation needing attention is
+        // said on the row itself, so the list a person scans is where the
+        // update is noticed (durable-restart-drain § Marshal Studio).
+        final update = _updateWords(model.drainFor(host.name), clock);
+        return RowItem(
+          name: host.name,
+          description: update == null
+              ? _kind(host)
+              : '${_kind(host)} · $update',
+          value: host.reachWords(clock),
+          onTap: onTap,
+        );
+      },
       footer: [
         // Previews are the daemon's, not one host's: what a link it issues
         // would open on this device, and what sets one up when nothing would
@@ -57,8 +79,12 @@ class HostsSection extends StatelessWidget {
             RowItem.planned(name: 'Add a host', description: _addDescription),
         ]),
       ],
-      detail: (context, host) =>
-          HostDetail(model: model, host: host, now: clock),
+      detail: (context, host) => HostDetail(
+        model: model,
+        host: host,
+        now: clock,
+        onOpenWork: onOpenWork,
+      ),
     );
   }
 
@@ -83,6 +109,52 @@ class HostsSection extends StatelessWidget {
     );
     model.draftChanged(null);
   }
+
+  /// The host's daemon update in one line for its row — a build staged, a
+  /// drain underway, or the outcome that asks for attention — or null when the
+  /// host reports nothing worth a row of its own.
+  ///
+  /// A host that stopped answering keeps what it last reported, and the row
+  /// says so: the phase is what was last seen, never a claim about what the
+  /// host is doing now (durable-restart-drain: silence is not an answer).
+  static String? _updateWords(HostDrain drain, DateTime now) {
+    final words = _reportedWords(drain);
+    if (words == null || drain.reachable) return words;
+    final at = drain.confirmedAt;
+    return at == null
+        ? '$words, as last reported'
+        : '$words, as last reported ${relativeAge(at, now)} ago';
+  }
+
+  /// What the host last reported, in a row's words.
+  static String? _reportedWords(HostDrain drain) {
+    final legacy = drain.legacy;
+    final status = drain.status;
+    final waiting = legacy?.waitingFor?.trim() ?? '';
+    if (status == null) {
+      if (waiting.isNotEmpty) return 'Restart waiting for $waiting';
+      if (legacy != null) return 'Restart waiting';
+      return null;
+    }
+    final staging = status.staged;
+    return switch (status.phase) {
+      DrainPhase.drainPhaseInstalling => 'Preparing to drain',
+      DrainPhase.drainPhaseDraining => 'Draining',
+      DrainPhase.drainPhaseTargetChanged => 'A different build was staged',
+      DrainPhase.drainPhaseWithdrawing => 'Withdrawing the restart',
+      DrainPhase.drainPhaseWithdrawn => 'Restart withdrawn',
+      DrainPhase.drainPhaseActivating => 'Activating the new build',
+      DrainPhase.drainPhaseActive => 'Update active',
+      DrainPhase.drainPhaseFailed => 'Update failed',
+      DrainPhase.drainPhaseOverridden => 'Restart overridden',
+      _ => staging == null ? null : '${_versionOf(staging)} staged',
+    };
+  }
+
+  /// A pair's version, or "a build that names none": a pair that exits before
+  /// it opens its socket still has an identity, and that is what a failure
+  /// names.
+  static String _versionOf(DrainPair pair) => _versionWords(pair);
 
   /// What the host is, in one line: a local daemon, a host reached over SSH,
   /// or a page's own host — and a forwarded one says where it is reached
@@ -232,11 +304,16 @@ class HostDetail extends StatefulWidget {
     required this.model,
     required this.host,
     required this.now,
+    this.onOpenWork,
   });
 
   final HostsModel model;
   final HostView host;
   final DateTime now;
+
+  /// Opens the work a blocker names on the host that owns it. Null draws the
+  /// blocker as a fact, because this build has nowhere to open it.
+  final void Function(Place place)? onOpenWork;
 
   @override
   State<HostDetail> createState() => _HostDetailState();
@@ -248,6 +325,32 @@ class _HostDetailState extends State<HostDetail> {
   /// definition, a file whose mode went loose), and that refusal is the
   /// Studio's own, not the proxy's.
   String? _removeFailure;
+
+  @override
+  void initState() {
+    super.initState();
+    _readUpdate();
+  }
+
+  @override
+  void didUpdateWidget(covariant HostDetail old) {
+    super.didUpdateWidget(old);
+    // A host switch is another daemon: what the last one reported says nothing
+    // about this one, so the operation is read where it now is.
+    if (old.host.name != widget.host.name) _readUpdate();
+  }
+
+  /// Reads the host's daemon update on opening its detail. It is done after the
+  /// frame rather than in [initState] itself: the read starts by telling the
+  /// model's listeners, and this widget is what they are building.
+  void _readUpdate() {
+    final model = widget.model;
+    final name = widget.host.name;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(model.observeDrain(name));
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -288,6 +391,21 @@ class _HostDetailState extends State<HostDetail> {
               ? 'Never'
               : '${relativeAge(seen, widget.now)} ago · ${_stamp(seen)}',
         ),
+        // The daemon update is a fact about this host like the ones over it,
+        // and it is drawn where a person already looks for what a host is —
+        // except in a build that cannot reach a host itself, which has no
+        // update to read and so shows none (durable-restart-drain § Marshal
+        // Studio).
+        if (widget.model.drainClient != null)
+          _FactWidget(
+            'Daemon update',
+            _DaemonUpdate(
+              model: widget.model,
+              host: host,
+              now: widget.now,
+              onOpenWork: widget.onOpenWork,
+            ),
+          ),
         const SizedBox(height: Space.s12),
         Text(
           host.live
@@ -370,12 +488,7 @@ class _HostDetailState extends State<HostDetail> {
 
   /// The exact moment, in the tooltip's manner: a date and a time in UTC, so
   /// it reads the same wherever the window is.
-  static String _stamp(DateTime at) {
-    final utc = at.toUtc();
-    String two(int value) => value.toString().padLeft(2, '0');
-    return '${utc.year}-${two(utc.month)}-${two(utc.day)} '
-        '${two(utc.hour)}:${two(utc.minute)} UTC';
-  }
+  static String _stamp(DateTime at) => _stampIn(at);
 }
 
 /// One named fact of a host.
@@ -425,4 +538,448 @@ class _FactWidget extends StatelessWidget {
       ),
     );
   }
+}
+
+/// One host's daemon update (durable-restart-drain § Marshal Studio): the builds
+/// it runs and has staged, where the operation stands, what still holds it, and
+/// the one or two things this Studio may ask of a host that lets it.
+///
+/// Everything drawn here is the host's, read from that host: a read that has not
+/// answered is loading, one that failed on a host that answers is an error, one
+/// that failed on a host that does not is unreachability, and a host reporting
+/// no operation and no staging is empty — never "nothing is draining", which
+/// this panel cannot know.
+class _DaemonUpdate extends StatelessWidget {
+  const _DaemonUpdate({
+    required this.model,
+    required this.host,
+    required this.now,
+    this.onOpenWork,
+  });
+
+  final HostsModel model;
+  final HostView host;
+
+  /// The clock the host's observation is read against.
+  final DateTime now;
+
+  /// Opens the work a blocker names, on the host that owns it.
+  final void Function(Place place)? onOpenWork;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final drain = model.drainFor(host.name);
+    final retry = StateAction(
+      'Read the update again',
+      onTap: () => model.observeDrain(host.name),
+    );
+    final status = drain.status;
+    final legacy = drain.legacy;
+
+    if (status == null && legacy == null) {
+      final error = drain.error?.trim() ?? '';
+      // Nothing has answered yet: the placeholders, which is what a read in
+      // flight and a host never asked both are. Neither is an empty answer.
+      if (error.isEmpty) {
+        if (!drain.reachable || drain.reading) {
+          return const StateMessage.loading(lines: 3);
+        }
+        if (drain.control != HostDrainControl.unavailable) {
+          return StateMessage.empty(
+            message: 'No update is staged on ${host.name}.',
+            action: retry,
+          );
+        }
+      } else if (host.live) {
+        return StateMessage.error(message: error, retry: retry);
+      } else {
+        return StateMessage.unavailable(
+          host: host.name,
+          lastSeen: host.lastContact == null
+              ? null
+              : relativeAge(host.lastContact!, now),
+          action: retry,
+        );
+      }
+      return Text(
+        'This host does not report a daemon update.',
+        style: e.small.tint(e.muted),
+      );
+    }
+
+    final children = <Widget>[];
+    // A host that stopped answering keeps what it last reported, and says it
+    // is no longer current: silence is never read as a fresh answer.
+    if (!drain.reachable) {
+      children.add(
+        StateMessage.stale(
+          age: drain.confirmedAt == null
+              ? 'a while'
+              : relativeAge(drain.confirmedAt!, now),
+          detail: 'What this host last reported, before it stopped answering.',
+        ),
+      );
+      children.add(const SizedBox(height: Space.s12));
+    }
+    if (status != null) {
+      children.addAll(_facts(context, status, drain));
+    } else if (legacy != null) {
+      children.addAll(_legacy(context, legacy));
+    }
+    final conflict = drain.conflict?.trim() ?? '';
+    if (conflict.isNotEmpty) {
+      children.add(Text(conflict, style: e.small.tint(e.err)));
+      children.add(const SizedBox(height: Space.s12));
+    }
+    children.addAll(_actions(context, drain));
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    );
+  }
+
+  /// The builds and the phase, the host's own words about where it stands, and
+  /// the owners still holding activation.
+  List<Widget> _facts(
+    BuildContext context,
+    DrainStatus status,
+    HostDrain drain,
+  ) {
+    final rows = <RowItem>[
+      if (status.running != null)
+        RowItem(
+          name: 'Running',
+          description: 'The build this host serves now',
+          value: _versionWords(status.running),
+        ),
+      if (status.staged != null)
+        RowItem(
+          name: 'Staged',
+          description: 'A verified build waiting to be activated',
+          value: _versionWords(status.staged),
+        ),
+      // A pair the newest operation asked for is only news when it is not also
+      // the pair that is staged: otherwise one build would be listed twice.
+      if (status.target != null && status.staged == null)
+        RowItem(
+          name: 'Target',
+          description: 'The build the newest operation asked for',
+          value: _versionWords(status.target),
+        ),
+    ];
+    final reason = status.reason?.trim() ?? '';
+    final next = status.action?.trim() ?? '';
+    final observed = drain.confirmedAt;
+    return [
+      if (rows.isNotEmpty) ...[Rows(rows), const SizedBox(height: Space.s12)],
+      _Fact('Phase', _phaseWords(status)),
+      if (observed != null)
+        _Fact(
+          'Last observed',
+          '${relativeAge(observed, now)} ago · ${_stampIn(observed)}',
+        ),
+      if (reason.isNotEmpty) _Fact('Why', reason),
+      if (next.isNotEmpty) _Fact('Next', next),
+      if (drain.blockers.isNotEmpty) ...[
+        Label('Holding the restart', count: drain.blockers.length),
+        const SizedBox(height: Space.s8),
+        Rows([for (final blocker in drain.blockers) _blocker(blocker)]),
+        const SizedBox(height: Space.s12),
+      ],
+    ];
+  }
+
+  /// What an older daemon reports through its own restart field: the reason it
+  /// is waiting, and the new build's failure when it refused one.
+  List<Widget> _legacy(BuildContext context, DaemonRestart legacy) {
+    final e = Ember.of(context);
+    final waiting = legacy.waitingFor?.trim() ?? '';
+    final reasons = [
+      for (final reason in legacy.reasons)
+        if (reason.trim().isNotEmpty) reason.trim(),
+    ];
+    final refused = legacy.refused?.trim() ?? '';
+    return [
+      Rows([
+        RowItem(
+          name: 'Restart',
+          description: 'A restart this daemon is holding, as it reports it',
+          value: waiting.isEmpty ? 'waiting' : waiting,
+        ),
+      ]),
+      const SizedBox(height: Space.s12),
+      for (final reason in reasons)
+        Padding(
+          padding: const EdgeInsets.only(bottom: Space.s4),
+          child: Text(reason, style: e.small.tint(e.muted)),
+        ),
+      if (refused.isNotEmpty) ...[
+        const SizedBox(height: Space.s4),
+        Text(refused, style: e.small.tint(e.err)),
+      ],
+      const SizedBox(height: Space.s12),
+    ];
+  }
+
+  /// The permitted actions, and what this Studio cannot do here.
+  ///
+  /// A host that drains without Studio control is read-only: the operator runs
+  /// the command on the host itself. A host that advertises neither reports no
+  /// update, and nothing is drawn for it above.
+  List<Widget> _actions(BuildContext context, HostDrain drain) {
+    final e = Ember.of(context);
+    final status = drain.status;
+    final operation = status?.operationID?.trim() ?? '';
+    final staged = status?.staged;
+    final asking = switch (drain.action) {
+      HostDrainAction.starting =>
+        'Asking ${host.name} to restart when its work finishes.',
+      HostDrainAction.withdrawing =>
+        'Asking ${host.name} to withdraw the restart.',
+      HostDrainAction.unknown =>
+        'The host has not said what became of the last request. Read it again '
+            'before asking for anything else.',
+      HostDrainAction.none => null,
+    };
+    final children = <Widget>[
+      if (asking != null) ...[
+        Text(asking, style: e.small.tint(e.muted)),
+        const SizedBox(height: Space.s8),
+      ],
+    ];
+    if (drain.control == HostDrainControl.readOnly) {
+      children.addAll(_commands(context, drain));
+      return children;
+    }
+    if (drain.control != HostDrainControl.permitted) return children;
+    // One request at a time: while one is unconfirmed nothing else is asked.
+    // An operation the host reports still under way is withdrawn rather than
+    // restarted; a pair the host has staged is asked for whether or not an
+    // earlier operation already reached its outcome, because the daemon
+    // reports the settled operation and the newly staged pair independently
+    // (durable-restart-drain § Marshal Studio).
+    final idle = drain.action == HostDrainAction.none;
+    final canRestart =
+        idle && status != null && staged != null && !drain.pending;
+    final canWithdraw =
+        idle && status != null && operation.isNotEmpty && drain.pending;
+    if (!canRestart && !canWithdraw) return children;
+    children.add(
+      Wrap(
+        spacing: Space.s8,
+        runSpacing: Space.s8,
+        children: [
+          if (canRestart)
+            Btn(
+              'Restart when work finishes',
+              onTap: () => _restart(context, drain),
+            ),
+          if (canWithdraw)
+            Btn('Withdraw restart', onTap: () => _withdraw(context, drain)),
+        ],
+      ),
+    );
+    return children;
+  }
+
+  /// What a host that does not let this Studio act is waiting for: the command
+  /// its operator runs on that machine, in the kit's mono role because it is a
+  /// command rather than prose.
+  List<Widget> _commands(BuildContext context, HostDrain drain) {
+    final e = Ember.of(context);
+    final status = drain.status;
+    final staged = status?.staged;
+    final operation = status?.operationID?.trim() ?? '';
+    final lines = <Widget>[
+      Text(
+        'This host reports its update but does not let this Studio ask for '
+        'one. Run this on ${host.name}:',
+        style: e.small.tint(e.muted),
+      ),
+    ];
+    if (staged != null) {
+      lines.add(
+        Text(
+          'marshal daemon restart --drain --target ${staged.id}',
+          style: e.mono,
+        ),
+      );
+    }
+    if (operation.isNotEmpty && drain.pending) {
+      lines.add(
+        Text('marshal daemon restart --cancel-drain $operation', style: e.mono),
+      );
+    }
+    return [const SizedBox(height: Space.s8), ...lines];
+  }
+
+  /// Asks for a restart of the staged pair, after a confirmation that names the
+  /// host and both builds.
+  Future<void> _restart(BuildContext context, HostDrain drain) async {
+    final status = drain.status;
+    final staged = status?.staged;
+    final instance = drain.instanceId;
+    if (status == null || staged == null || instance == null) return;
+    final confirmed = await Sheet.show<bool>(
+      context,
+      Sheet(
+        title: 'Restart ${host.name} when work finishes?',
+        actions: [Btn('Cancel', onTap: () => Navigator.maybePop(context))],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${host.name} runs ${_versionWords(status.running)} now, and would '
+              'run ${_versionWords(staged)} when its work finishes. A turn '
+              'already doing work gets to finish, including the tool calls and '
+              'answers it still needs; new work waits until the new build '
+              'answers.',
+            ),
+            const SizedBox(height: Space.s16),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Btn.primary(
+                'Restart when work finishes',
+                onTap: () => Navigator.maybePop(context, true),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true) return;
+    // The confirmation was for the instance and the pair it named. A host that
+    // has moved on since is read again rather than asked for what it no longer
+    // holds.
+    final current = model.drainFor(host.name);
+    if (current.instanceId != instance ||
+        current.status?.staged?.id != staged.id) {
+      await model.observeDrain(host.name);
+      return;
+    }
+    model.selectDrainTarget(host.name, staged.id);
+    await model.startDrain(host.name);
+  }
+
+  /// Withdraws the operation this host recorded, after a confirmation that
+  /// names that drain.
+  Future<void> _withdraw(BuildContext context, HostDrain drain) async {
+    final status = drain.status;
+    final instance = drain.instanceId;
+    final operation = status?.operationID?.trim() ?? '';
+    if (status == null || instance == null || operation.isEmpty) return;
+    final confirmed = await Sheet.show<bool>(
+      context,
+      Sheet(
+        title: 'Withdraw the restart of ${host.name}?',
+        actions: [Btn('Cancel', onTap: () => Navigator.maybePop(context))],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Withdrawing $operation reopens ${host.name} to new work on '
+              '${_versionWords(status.running)}. The staged build stays where '
+              'the deployment left it, and another request asks for it again.',
+            ),
+            const SizedBox(height: Space.s16),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Btn.primary(
+                'Withdraw restart',
+                onTap: () => Navigator.maybePop(context, true),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true) return;
+    final current = model.drainFor(host.name);
+    if (current.instanceId != instance ||
+        (current.status?.operationID ?? '') != operation) {
+      await model.observeDrain(host.name);
+      return;
+    }
+    await model.withdrawDrain(host.name);
+  }
+
+  /// One owner holding activation: who it is, what it still has, and — where
+  /// the daemon names one — the work to open on this host.
+  RowItem _blocker(DrainBlocker blocker) {
+    final name = blocker.name?.trim() ?? '';
+    final work = blocker.work;
+    final open = onOpenWork;
+    // Where a blocker's work reference opens on this host: a session, an agent
+    // or a Factory item are threads here. A reference this build has no
+    // destination for — a project named by an opaque id — stays a fact.
+    final id = work?.id.trim() ?? '';
+    final Place? place = open == null || id.isEmpty
+        ? null
+        : switch (work!.kind.wire) {
+            'session' ||
+            'agent' ||
+            'task' => Place(PlaceKind.thread, host: host.name, id: id),
+            _ => null,
+          };
+    VoidCallback? onTap;
+    if (place != null && open != null) {
+      final opens = place;
+      onTap = () => open(opens);
+    }
+    return RowItem(
+      name: name.isEmpty ? blocker.owner : name,
+      description: _blockerWords(blocker),
+      onTap: onTap,
+    );
+  }
+
+  /// What a blocker still holds, in the host's own numbers: zero running agents
+  /// is written as zero, and a gate not yet installed says so.
+  static String _blockerWords(DrainBlocker blocker) {
+    final waiting = blocker.waiting;
+    final detail = blocker.detail?.trim() ?? '';
+    return [
+      '${blocker.running} running',
+      if (waiting != null) '$waiting waiting',
+      if (blocker.installing == true) 'its gate is installing',
+      if (detail.isNotEmpty) detail,
+    ].join(' · ');
+  }
+
+  /// Where the operation stands, in the design's words. "Preparing to drain"
+  /// is the phase's own name while gates install, which is what a person sees
+  /// for as long as nothing is yet waiting on them.
+  static String _phaseWords(DrainStatus status) => switch (status.phase) {
+    DrainPhase.drainPhaseInstalling => 'Preparing to drain',
+    DrainPhase.drainPhaseDraining => 'Waiting for work to finish',
+    DrainPhase.drainPhaseTargetChanged => 'A different build was staged',
+    DrainPhase.drainPhaseWithdrawing => 'Withdrawing the restart',
+    DrainPhase.drainPhaseWithdrawn => 'Withdrawn',
+    DrainPhase.drainPhaseActivating => 'Activating the new build',
+    DrainPhase.drainPhaseActive => 'Active',
+    DrainPhase.drainPhaseFailed => 'Failed',
+    DrainPhase.drainPhaseOverridden => 'Overridden by a forced restart',
+    _ =>
+      (status.operationID ?? '').isEmpty
+          ? 'Ready to restart'
+          : 'Recorded, with no phase this build knows',
+  };
+}
+
+/// A pair's version, or a name for a pair that reports none: a build that exits
+/// before it opens its socket still has an identity, and that is what a failure
+/// names.
+String _versionWords(DrainPair? pair) {
+  final version = pair?.version?.trim() ?? '';
+  return version.isEmpty ? 'a build that names no version' : version;
+}
+
+/// The exact moment, in the tooltip's manner: a date and a time in UTC, so it
+/// reads the same wherever the window is.
+String _stampIn(DateTime at) {
+  final utc = at.toUtc();
+  String two(int value) => value.toString().padLeft(2, '0');
+  return '${utc.year}-${two(utc.month)}-${two(utc.day)} '
+      '${two(utc.hour)}:${two(utc.minute)} UTC';
 }

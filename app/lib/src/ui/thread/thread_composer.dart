@@ -1,4 +1,5 @@
 import '../../model/composer_model.dart';
+import '../../model/place.dart';
 import '../../model/thread_view_state.dart';
 import '../kit/kit.dart';
 
@@ -39,6 +40,7 @@ class ThreadComposer extends StatefulWidget {
     this.recipient,
     this.onMode,
     this.onModel,
+    this.onOpenHost,
   });
 
   final ComposerModel model;
@@ -54,6 +56,12 @@ class ThreadComposer extends StatefulWidget {
 
   /// Opens the model menu.
   final VoidCallback? onModel;
+
+  /// Opens the host a receipt names — its daemon update in Settings — so the
+  /// words "Queued on …" are a way there rather than a dead end. Null draws
+  /// the receipt as a fact, because a build with no way to leave its place has
+  /// nowhere to send the link.
+  final void Function(Place place)? onOpenHost;
 
   @override
   State<ThreadComposer> createState() => _ThreadComposerState();
@@ -117,6 +125,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
           final failure = model.failure;
           final recipient = widget.recipient;
           final pending = widget.view.pendingSend;
+          final receipt = model.draftReceipt;
           final sharing = sharingWords(widget.view);
           final conflict = widget.view.sharing == DraftSharing.conflict
               ? widget.view.draftConflict
@@ -166,6 +175,13 @@ class _ThreadComposerState extends State<ThreadComposer> {
                     style: e.small.tint(_standingTone(e, pending.standing)),
                   ),
                 ),
+              // A draft a daemon that is updating could not start now (durable
+              // restart, plan 6 task 3). Only a send the daemon durably recorded
+              // reads as queued; one it refused before its first side effect is
+              // still this device's, and says so. Both name their host, and the
+              // queued one opens its update, so "Queued on Strix" is a way there
+              // rather than a dead end.
+              if (receipt != null) _receiptLine(e, receipt),
               // A stop is a request: the session has not said the turn ended
               // yet, so the composer says what it is waiting for rather than
               // claiming the turn stopped.
@@ -233,6 +249,36 @@ class _ThreadComposerState extends State<ThreadComposer> {
             ],
           );
         },
+      ),
+    );
+  }
+
+  /// The one line that says what became of a draft a daemon that is updating
+  /// deferred (durable restart, plan 6 task 3).
+  ///
+  /// A send the daemon durably recorded reads as queued on its host, and names
+  /// that host's update as a way there. One it refused before any side effect
+  /// is still this device's, and says so — never as queued, because nothing was
+  /// recorded and nothing will start when the update finishes.
+  Widget _receiptLine(Ember e, DraftReceipt receipt) {
+    final place = receipt.place;
+    final open = widget.onOpenHost;
+    final link = place != null && open != null;
+    return Padding(
+      padding: const EdgeInsets.only(top: Space.s4),
+      child: Row(
+        children: [
+          Flexible(
+            child: Text(
+              receipt.words,
+              style: e.small.tint(receipt.queued ? e.muted : e.warn),
+            ),
+          ),
+          if (link) ...[
+            const SizedBox(width: Space.s8),
+            Btn('Open ${receipt.host}', onTap: () => open(place)),
+          ],
+        ],
       ),
     );
   }

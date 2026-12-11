@@ -16,6 +16,7 @@ import (
 
 	"marshal/web/bridge/contract"
 	checkspkg "marshal/web/bridge/contract/checks"
+	"marshal/web/bridge/drainstate"
 )
 
 // DaemonInfo is contract.DaemonInfo; see that declaration.
@@ -118,7 +119,149 @@ func (s *Server) capabilities() []string {
 	if s.instanceIdentity() == "" {
 		return caps
 	}
-	return append(caps, contract.CapabilityInstanceIdentity, contract.CapabilityWorkRefs)
+	caps = append(caps, contract.CapabilityInstanceIdentity, contract.CapabilityWorkRefs)
+	if s.durableRestartDrain() {
+		// The durable restart is listed only where its three parts are really
+		// there; a daemon that could not finish a request never looks like it
+		// could (durableRestartDrain).
+		caps = append(caps, CapabilityDurableRestartDrain)
+		if s.studioDrainControl {
+			// The Studio's own two actions ride on the same three parts, and on
+			// this destination's opt-in: a browser is offered them only where
+			// this daemon would really take them (SetStudioDrainControl).
+			caps = append(caps, CapabilityStudioDrainControl)
+		}
+	}
+	return caps
+}
+
+// CapabilityDurableRestartDrain is advertised by a daemon that can serve a
+// durable restart: its instance has a coordinator, a drain store it can read,
+// and the managed launcher a committed activation hands the next generation to.
+// A caller offers `restart --drain` only where it is listed, so a daemon that
+// would answer a request it cannot finish never looks like it could.
+const CapabilityDurableRestartDrain = "durableRestartDrain"
+
+// CapabilityStudioDrainControl is contract.CapabilityStudioDrainControl: the
+// Studio's durable-restart actions, advertised only where this destination
+// opted in and the durable restart above is really installed.
+const CapabilityStudioDrainControl = contract.CapabilityStudioDrainControl
+
+// durableRestartDrain reports whether this daemon can serve a durable restart.
+//
+// It is the three things the operation needs, checked rather than assumed: a
+// coordinator installed for its instance (the admission decision), a drain store
+// the instance can read (the durable record), and the stable launcher a
+// committed activation re-executes (docs/daemon/durable-restart-drain.md,
+// "Durability and failed activation"). A daemon missing any of them answers the
+// capability's absence, and the caller keeps the plain restart it always had.
+//
+// The launcher lives beside the state directory, not inside it
+// (internal/daemon.PathsForInstance holds the layout); the bridge is stdlib-only
+// and keeps no private path of its own, so it looks beside the state directory it
+// was given.
+func (s *Server) durableRestartDrain() bool {
+	d := s.drainAccount()
+	if d == nil {
+		return false
+	}
+	id := s.instanceIdentity()
+	if id == "" {
+		return false
+	}
+	// A store this build cannot read is damage, not absence: the capability is
+	// only honest when the record it would write can be read back.
+	if _, err := drainstate.New(s.fleet.stateDir, id).Load(); err != nil && !errors.Is(err, drainstate.ErrNoRecord) {
+		return false
+	}
+	launcher := filepath.Join(filepath.Dir(s.fleet.stateDir), "launcher", "marshal")
+	info, err := os.Stat(launcher)
+	return err == nil && !info.IsDir() && info.Mode().Perm()&0o111 != 0
+}
+
+// drainStatusOf is one coordinator's projection enriched with the pairs this
+// instance's catalog staged and is running, and with the words an operator
+// reads.
+//
+// The coordinator owns the decision and names the target; where the builds are
+// is the catalog's fact, not the operation's. Nothing here acts: a status read
+// reports, and only an explicit request activates a generation.
+func (s *Server) drainStatusOf(d *fleetDrain) contract.DrainStatus {
+	if d == nil {
+		return contract.DrainStatus{}
+	}
+	st := d.c.Status()
+	if s.fleet != nil && s.fleet.stateDir != "" {
+		if catalog, err := drainstate.LoadCatalog(s.fleet.stateDir); err == nil {
+			if catalog.Active.ID != "" {
+				st.Running = &contract.DrainPair{ID: catalog.Active.ID, Version: catalog.Active.Version}
+			}
+			if catalog.Selected.ID != "" {
+				st.Staged = &contract.DrainPair{ID: catalog.Selected.ID, Version: catalog.Selected.Version}
+			}
+		}
+	}
+	if st.Running == nil && st.Phase == contract.DrainPhaseActive && st.Target != nil {
+		// A settled activation names the pair this generation was launched to
+		// serve, and that pair is what is running. The catalog is the other
+		// witness; when nothing has written its active pair, the record is still
+		// the daemon's own statement, and a status that omitted it would tell an
+		// operator the update is active while claiming nothing is running.
+		st.Running = st.Target
+	}
+	st.Reason, st.Action = drainWords(st)
+	return st
+}
+
+// drainStatus is what GET /api/daemon reports as the daemon's drain, or nil
+// when this daemon serves none and has nothing to report: no coordinator, and
+// no staged pair waiting under one.
+func (s *Server) drainStatus() *contract.DrainStatus {
+	d := s.drainAccount()
+	if d == nil {
+		return nil
+	}
+	st := s.drainStatusOf(d)
+	if st.OperationID == "" && st.Staged == nil && st.Running == nil {
+		return nil
+	}
+	return &st
+}
+
+// drainWords is the operation's phase in an operator's terms: why it stands
+// where it does, and the one thing that person does next. Both are display only,
+// and both are empty when nothing is wanted.
+func drainWords(st contract.DrainStatus) (reason, action string) {
+	switch st.Phase {
+	case contract.DrainPhaseInstalling:
+		return "the request is recorded and owners are installing their admission gates",
+			"Let the work finish, or withdraw it with `marshal daemon restart --cancel-drain " + st.OperationID + "`."
+	case contract.DrainPhaseDraining:
+		return "admission is closed and the work already running has to finish",
+			"Finish or stop the work named below, or withdraw this deployment."
+	case contract.DrainPhaseTargetChanged:
+		return "a different build appeared where this pair was staged from",
+			"Stage the build you mean and request it again, or withdraw this deployment."
+	case contract.DrainPhaseWithdrawing:
+		return "the withdrawal is committed and owners are reopening their gates",
+			"Nothing: the withdrawal settles as each owner acknowledges it."
+	case contract.DrainPhaseWithdrawn:
+		return "the withdrawal settled and admission is open again",
+			"Request it again with `marshal daemon restart --drain` if you still mean to deploy."
+	case contract.DrainPhaseActivating:
+		return "activation has begun and the process is being replaced",
+			"Nothing: teardown cannot be withdrawn once it has begun."
+	case contract.DrainPhaseActive:
+		return "the requested build is running",
+			"Nothing."
+	case contract.DrainPhaseFailed:
+		return "activation did not complete",
+			"Recover to a verified pair with `marshal daemon recover --drain " + st.OperationID + " --target PAIR_ID`."
+	case contract.DrainPhaseOverridden:
+		return "an explicit restart overrode this operation",
+			"Nothing: the restart that walked over it is the outcome."
+	}
+	return "", ""
 }
 
 // loadOrCreateInstanceID loads the instance ID at dir/instance-id, minting it
@@ -229,6 +372,10 @@ func (s *Server) daemon(w http.ResponseWriter, r *http.Request) {
 		// retained does not grow the field (F02).
 		out.Recovery = s.fleet.RecoverySummary()
 	}
+	// The durable restart intent, when this daemon serves one or has a staged
+	// pair waiting: the legacy Restart field above stays the field it always
+	// was, so a client older than the drain keeps reading it (durableRestartDrain).
+	out.Drain = s.drainStatus()
 	out.Refresh = nil
 	if s.refresh != nil {
 		pid, restarts := s.refresh.State()

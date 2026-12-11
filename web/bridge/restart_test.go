@@ -32,12 +32,16 @@ func restartFleet(t *testing.T) (*Fleet, *fakeProjectChild, *projectChild, strin
 	return f, fake, pc, pc.root
 }
 
-// fakeResult sets one of the fake's fixed answers under its own lock, so a
-// test never races the child's serving goroutines.
+// fakeResult sets one of the fake's fixed answers under the agent's own lock,
+// so a test never races the child's serving goroutines.
+//
+// The lock must be the embedded agent's: replaying an answer reads results under
+// fakeAgent.mu, while fakeProjectChild.mu guards only the child's own listener
+// fields and shadows it.
 func fakeResult(fake *fakeProjectChild, method string, value any) {
-	fake.mu.Lock()
+	fake.fakeAgent.mu.Lock()
 	fake.results[method] = value
-	fake.mu.Unlock()
+	fake.fakeAgent.mu.Unlock()
 }
 
 // reportedRestart answers the restart GET /api/daemon reports for root, and

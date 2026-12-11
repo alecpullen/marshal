@@ -29,6 +29,43 @@ jobs:
             -skip '^Test(NoticeCallBudget|ControlCallBudget|AnswerCallBudget|ResponseBarrierBudget|SettingsCallBudget|NoteCallBudget|BrowserCallBudget|EndCallBudget|StackBusyFlipBudget|StackPatchApplyBudget|StackRoundTripBudget|AKeyPressOverThePipeBudget)$'
       - name: Go vet
         run: CGO_ENABLED=1 go vet ./...
+      # The operator procedure pins this pattern as a gate to run before any
+      # host change, and Go's -run is RE2: escaped alternatives match nothing
+      # and `go test` still exits 0, so a gate that proved nothing reads exactly
+      # like one that passed. This fails when the pinned selection stops naming
+      # the launcher and the renderer tests it is supposed to cover.
+      - name: The pinned launcher and unit gate selects its tests
+        run: |
+          out="$(CGO_ENABLED=1 go test ./internal/daemon -count=1 \
+            -run 'DrainLauncher|Generation|Unit|Plist' -v 2>&1)"
+          printf '%s\n' "$out"
+          if printf '%s\n' "$out" | grep -q 'no tests to run'; then
+            echo "the pinned -run pattern selected no test: its alternatives are separated by a literal pipe, not an escaped one" >&2
+            exit 1
+          fi
+          for want in TestDrainLauncher TestDrainLauncherFailureRecovery \
+            TestThePlistNamesEverything TestTheSystemdUnitNamesEverything \
+            TestTheUnitOfAManagedSpecStartsTheStableLauncher; do
+            if ! printf '%s\n' "$out" | grep -q -- "--- PASS: $want "; then
+              echo "the pinned gate did not run $want" >&2
+              exit 1
+            fi
+          done
+
+  # The update helper's own acceptance fixture (docs/daemon/
+  # durable-restart-first-adoption.md). It runs scripts/dev-daemon.sh against
+  # fake go, marshal, systemctl/launchctl, uname, flutter and container-runtime
+  # binaries in a throwaway checkout with its own HOME, so it needs no service,
+  # no network and no C toolchain. It is the shell half of the first-adoption
+  # gate, and it runs here so those commands cannot rot unexecuted.
+  drain-fixture:
+    name: The update helper's fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every case of the helper's update path
+        run: sh scripts/dev-daemon-drain_test.sh
 
   usability:
     name: Scripted usability
@@ -65,7 +102,10 @@ jobs:
   app:
     name: App tests and Studio build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The dart tests, the drain journey on a GTK desktop build, the Studio's web
+    # build and its smoke test: the journey's Linux build is the slowest of them
+    # and it is why this is not the 20 minutes the two Dart steps alone need.
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: app
@@ -90,6 +130,23 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
+      # The two-device Studio drain journey (release acceptance plan 7, task 2)
+      # through the real widgets on a device. What it needs is what a GTK
+      # desktop build needs — clang, cmake, ninja, pkg-config, the GTK headers,
+      # and the AppIndicator library the tray plugin links (tray_manager refuses
+      # to configure without ayatana-appindicator3 or appindicator3) — none of
+      # which the runner image carries — plus a display, so it runs under Xvfb.
+      # A runner that cannot start the device fails this step: the journey is
+      # never reported as passing because nothing ran it.
+      - name: Linux desktop toolchain for the drain journey
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev xvfb \
+            libayatana-appindicator3-dev
+          flutter config --enable-linux-desktop
+      - name: Studio drain journey (Linux, virtual display)
+        run: xvfb-run -a flutter test integration_test/daemon_drain_test.dart -d linux
       # The Studio's build is what every install ships beside the binaries, at
       # share/marshal/studio, and what a local daemon serves at /. Its base href
       # is `/`, and `--no-web-resources-cdn` makes the build fetch the CanvasKit

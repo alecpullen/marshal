@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/event_stream.dart';
+import 'package:marshal_app/src/client/relayed_transport.dart';
 import 'package:marshal_app/src/client/transport.dart';
 
 import '../support/fake_bridge.dart';
@@ -1530,6 +1531,128 @@ void main() {
       'requestId': 'req-4',
       'expectedVersion': 2,
     });
+  });
+
+  test('startDrain names the instance and target under If-Match', () async {
+    // The conditional request is the whole safety of the route: the revision
+    // of the status the client displayed travels in If-Match, so a status it
+    // has not seen is refused rather than acted on.
+    fake.reply(
+      'POST',
+      '/api/daemon/update/start',
+      const FakeReply(
+        200,
+        body:
+            '{"drain":{"instanceId":"daemon-a","operationId":"op-1",'
+            '"revision":5,"phase":"installing",'
+            '"running":{"id":"pair-0","version":"1.2.2"},'
+            '"target":{"id":"pair-1","version":"1.2.3"},'
+            '"staged":{"id":"pair-1","version":"1.2.3"},'
+            '"observedAt":1763300100000},"error":""}',
+      ),
+    );
+
+    final reply = await client.startDrain('daemon-a', 'pair-1', 4);
+
+    final request = fake.requests.single;
+    expect(request.method, 'POST');
+    expect(request.uri, '/api/daemon/update/start');
+    expect(request.headers['if-match'], '4');
+    expect(jsonDecode(request.body), {
+      'instanceId': 'daemon-a',
+      'targetId': 'pair-1',
+    });
+    expect(reply.refused, isFalse);
+    expect(reply.drain?.instanceID, 'daemon-a');
+    expect(reply.drain?.operationID, 'op-1');
+    expect(reply.drain?.revision, 5);
+    expect(reply.drain?.phase, DrainPhase.drainPhaseInstalling);
+    expect(reply.drain?.target?.id, 'pair-1');
+  });
+
+  test(
+    'withdrawDrain names the instance and the drain, and no revision',
+    () async {
+      fake.reply(
+        'POST',
+        '/api/daemon/update/withdraw',
+        const FakeReply(
+          200,
+          body:
+              '{"drain":{"instanceId":"daemon-a","operationId":"op-1",'
+              '"revision":6,"phase":"withdrawn","observedAt":1763300100000},'
+              '"error":""}',
+        ),
+      );
+
+      final reply = await client.withdrawDrain('daemon-a', 'op-1');
+
+      final request = fake.requests.single;
+      expect(request.method, 'POST');
+      expect(request.uri, '/api/daemon/update/withdraw');
+      expect(
+        request.headers.containsKey('if-match'),
+        isFalse,
+        reason: 'a withdrawal names an operation, not a status',
+      );
+      expect(jsonDecode(request.body), {
+        'instanceId': 'daemon-a',
+        'drainId': 'op-1',
+      });
+      expect(reply.drain?.phase, DrainPhase.drainPhaseWithdrawn);
+    },
+  );
+
+  test('a refused update keeps the daemon’s words and its status', () async {
+    fake.reply(
+      'POST',
+      '/api/daemon/update/start',
+      const FakeReply(
+        412,
+        body:
+            '{"drain":{"instanceId":"daemon-a","revision":5,'
+            '"phase":"target_changed","observedAt":1763300100000},'
+            '"error":"the staged build changed"}',
+      ),
+    );
+
+    await expectLater(
+      client.startDrain('daemon-a', 'pair-1', 4),
+      throwsA(
+        isA<BridgeFailure>()
+            .having((failure) => failure.status, 'status', 412)
+            .having(
+              (failure) => failure.message,
+              'words',
+              contains('the staged build changed'),
+            ),
+      ),
+    );
+    expect(fake.requests.single.headers['if-match'], '4');
+  });
+
+  test('a relayed host’s update keeps its route and its If-Match', () async {
+    // A Studio in a browser reaches the host through the daemon that served
+    // the page: the route is the host's, and the relay's prefix is added at
+    // that one seam (one-daemon D10).
+    fake.reply(
+      'POST',
+      '/api/hosts/box/api/daemon/update/start',
+      const FakeReply(200, body: '{"error":""}'),
+    );
+
+    final relayed = BridgeClient(relayedTransport(transport, host: 'box'));
+    final reply = await relayed.startDrain('daemon-box', 'pair-box', 11);
+
+    final request = fake.requests.single;
+    expect(request.uri, '/api/hosts/box/api/daemon/update/start');
+    expect(request.headers['if-match'], '11');
+    expect(jsonDecode(request.body), {
+      'instanceId': 'daemon-box',
+      'targetId': 'pair-box',
+    });
+    expect(reply.drain, isNull, reason: 'the host answered no status');
+    expect(reply.refused, isFalse);
   });
 }
 

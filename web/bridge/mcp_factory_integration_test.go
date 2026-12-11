@@ -815,11 +815,10 @@ func TestMCPFactoryEndToEnd(t *testing.T) {
 	if waiting.Decision.Kind != "question" || waiting.Decision.ID != decisionID {
 		t.Fatalf("the decision is %+v, want the question %q", waiting.Decision, decisionID)
 	}
-	// A question decision records the worker's text in Reason — that is the
-	// field Studio renders and the MCP projection carries — while
-	// Decision.Question stays empty for the kinds that do not use it.
-	if waiting.Decision.Reason != "which branch should the change land on?" {
-		t.Fatalf("the decision recorded %q, want the worker's question", waiting.Decision.Reason)
+	// A question decision records the worker's question in Question and the
+	// worker's own reason, apart from it, in Reason: the person reads both.
+	if waiting.Decision.Question != "which branch should the change land on?" || waiting.Decision.Reason != "the plan names two branches" {
+		t.Fatalf("the decision recorded question %q and reason %q, want the worker's question and reason", waiting.Decision.Question, waiting.Decision.Reason)
 	}
 
 	// The client comes back — a new connection, the same token — reads the

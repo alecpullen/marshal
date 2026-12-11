@@ -314,6 +314,54 @@ const factoryReviewSeveritiesPrompt = "Grade every finding with one of three sev
 	"- nit: everything else, including style, naming, comments, duplication, efficiency without a measured cost, and test shape.\n" +
 	"Only blocking and should-fix findings send the change back for repair; nits are recorded in the pull request. Never grade a finding higher than it is in order to get it fixed.\n"
 
+// factoryDelegationCap is the concurrency a delegation section states. An
+// enabled snapshot is validated at approval, so a cap below one can only be an
+// approval written by hand; it states the tightest cap a session enforces
+// rather than telling a model it may run no child at all.
+func factoryDelegationCap(settings FactorySubagentSettings) int {
+	if settings.Concurrency < 1 {
+		return 1
+	}
+	return settings.Concurrency
+}
+
+// factoryImplementerDelegationSection is what an implementer whose approved
+// snapshot enables subagents is told about delegating. The plan's own
+// "Parallel-safe with" marks say what may run in parallel; this section says
+// how, and what the report must account for afterwards. It renders nothing at
+// all when subagents are disabled, so a worker without them has the prompt it
+// always had (design D1).
+func factoryImplementerDelegationSection(settings FactorySubagentSettings) string {
+	if !settings.Enabled {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Delegation:\n")
+	fmt.Fprintf(&b, "This approval allows subagents, up to %d at a time. A plan task marked \"Parallel-safe with\" another may be given to a child instead of done here; tasks the plan does not mark that way stay yours, in plan order.\n", factoryDelegationCap(settings))
+	b.WriteString("- Commit whatever the children need first, then call agent.run once per task, one task per child. Leave the workspace at its default: each child gets its own isolated worktree and branch.\n")
+	b.WriteString("- Tell each child to commit its own task, using the plan's commit title for that task.\n")
+	b.WriteString("- When a child finishes, inspect its candidate commit. Then either integrate it with agent.integrate, or abandon it with agent.discard and do that task yourself.\n")
+	b.WriteString("- A child you discard must be named in your narration's limitations, so the pull request says what was abandoned.\n")
+	b.WriteString("- Run the relevant tests on the integrated result before you report.\n")
+	b.WriteString("Every isolated child must be integrated, have no changes, or be discarded before you report; the factory rejects a report that leaves one unaccounted for, and a discarded child it cannot find in your limitations.\n")
+	return b.String()
+}
+
+// factoryReviewerDelegationSection is what a reviewer whose approved snapshot
+// enables subagents is told about splitting a large review. The children share
+// the reviewer's checkout and the reviewer's ask mode, so they may read but
+// never edit, and the one report is still the reviewer's own (design D1).
+func factoryReviewerDelegationSection(settings FactorySubagentSettings) string {
+	if !settings.Enabled {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Delegation:\n")
+	fmt.Fprintf(&b, "This approval allows subagents, up to %d at a time. A large review may be split by area: give each child a disjoint set of paths and dispatch it with agent.run, passing \"workspace\": \"shared\" so it reads the checkout you are reviewing.\n", factoryDelegationCap(settings))
+	b.WriteString("Tell every child to read only and edit nothing. Merge their findings into your one report and remove what they duplicate; the findings you report are yours.\n")
+	return b.String()
+}
+
 // factoryRepairFindingsMax bounds the earlier findings a repair review is
 // shown. The newest are kept, because they are the ones the round in front of
 // the reviewer was meant to answer; the older ones are counted and left out, so
@@ -434,12 +482,14 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...facto
 	fmt.Fprintf(&b, "Factory operation ID: %s\nTask: %s\nApproved plan:\n%s\nApproved spec:\n%s\n", effect.ID, item.Title, a.Plan, a.Spec)
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Use ask mode; do not edit files. Report inputsAccessible, baseSha, headSha, and findings (possibly []).\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
+		b.WriteString(factoryReviewerDelegationSection(a.ReviewerSubagents))
 		b.WriteString(factoryReviewSeveritiesPrompt)
 		b.WriteString(factoryBuiltOnSection(builtOn))
 		b.WriteString(factoryRepairReviewSection(item, effect))
 	} else {
 		b.WriteString("Implement the approved scope, run relevant tests, and provide a concise engineering report. Do not push or merge. If blocked, return needs_input with a question and reason.\n")
 		b.WriteString("Narrate the change for the pull request description: the issue and the proposed solution, the approach, the existing behaviour it changes, the alternatives and trade-offs, the implementation choice, how you verified it, and its limitations — with optional code excerpts (path, lang, code). The narration goes in the final JSON report's narration object, described below; prose outside the JSON block is not read.\n")
+		b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
 		if effect.Round > 1 {
 			var prev FactoryRound
 			found := false

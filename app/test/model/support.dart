@@ -433,7 +433,10 @@ class ModelFixture {
           'GET',
           '/api/factory/health',
           host.factoryHealth == null
-              ? const FakeReply(404, body: '{"error":"factory health is not available"}')
+              ? const FakeReply(
+                  404,
+                  body: '{"error":"factory health is not available"}',
+                )
               : _json(host.factoryHealth!.toJson()),
         )
         ..reply(

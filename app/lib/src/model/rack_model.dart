@@ -430,20 +430,23 @@ List<RackChildRow> childRowsOf(ThreadRef? agent) {
 
 RackChildRow _childRow(WorkerSubagent child) {
   final word = childStatusWord(child.status);
+  // An isolated child's integration settles when it stops; a shared child is
+  // committed by its parent and has none. Empty is unknown, never success.
+  final integration = word == 'running'
+      ? ''
+      : _integrationWord(child.integration);
   return RackChildRow(
     id: child.id,
     label: _childLabel(child),
     statusWord: word,
-    tint: _childTint(word),
+    tint: _childTint(word, integration),
     route: _childRoute(child),
     // A headline is the child's latest narration, which only a running child
     // has: a finished one keeps the last sentence it said about what it was
     // doing, and that is not what it is doing now.
     headline: word == 'running' ? (child.headline ?? '').trim() : '',
     drillable: child.drillable ?? false,
-    // An isolated child's integration settles when it stops; a shared child is
-    // committed by its parent and has none. Empty is unknown, never success.
-    integration: word == 'running' ? '' : _integrationWord(child.integration),
+    integration: integration,
   );
 }
 
@@ -452,14 +455,26 @@ String _childLabel(WorkerSubagent child) {
   return label.isEmpty ? 'Subagent ${child.id}' : label;
 }
 
-RackChildTint _childTint(String statusWord) => switch (statusWord) {
-  'running' => RackChildTint.running,
-  'done' => RackChildTint.done,
-  'failed' => RackChildTint.error,
-  // A cancelled child, and one whose status this build does not know, is
-  // muted: neither a success nor a failure is known.
-  _ => RackChildTint.muted,
-};
+/// The row's tint: what its status word says, except that a discarded child is
+/// muted — its work was abandoned, and a success colour beside the word
+/// "discarded" would claim it landed (design D5).
+///
+/// A failed child keeps the error tint even if a record of its workspace says
+/// discarded: failure is the state that needs a person, and muting it would
+/// take the one row the eye must land on down to the colour of a detail.
+RackChildTint _childTint(String statusWord, String integration) {
+  if (integration == 'discarded' && statusWord != 'failed') {
+    return RackChildTint.muted;
+  }
+  return switch (statusWord) {
+    'running' => RackChildTint.running,
+    'done' => RackChildTint.done,
+    'failed' => RackChildTint.error,
+    // A cancelled child, and one whose status this build does not know, is
+    // muted: neither a success nor a failure is known.
+    _ => RackChildTint.muted,
+  };
+}
 
 String _childRoute(WorkerSubagent child) {
   final model = (child.model ?? '').trim();

@@ -589,6 +589,39 @@ void main() {
       expect(slot.childrenLine, contains('1 cancelled'));
     });
 
+    test('a discarded child is muted, whatever status it settled in', () {
+      // design D5: a discarded child shows muted. Its work was abandoned, so a
+      // success tint beside the word "discarded" would claim it landed.
+      final slot = slotFor(
+        _agentThread(
+          id: 'a-impl',
+          subagents: [
+            child(id: 1, status: 'done', integration: 'discarded'),
+            child(id: 2, status: 'failed', integration: 'discarded'),
+            child(id: 3, status: 'done', integration: 'integrated'),
+          ],
+        ),
+      );
+
+      expect(slot.children.map((c) => c.integration), [
+        'discarded',
+        'discarded',
+        'merged',
+      ]);
+      expect(slot.children.map((c) => c.tint), [
+        RackChildTint.muted,
+        // A failure keeps the error tint even when its workspace record says
+        // discarded: it is the row that needs a person, and D5 says a failed
+        // child shows in the error tint.
+        RackChildTint.error,
+        // An integrated child keeps the done tint: the override is only for an
+        // abandoned one.
+        RackChildTint.done,
+      ]);
+      // The status word stays the agent's: the row is muted, not relabelled.
+      expect(slot.children.first.statusWord, 'done');
+    });
+
     test('the integration words, and silence when there is nothing to say', () {
       String words(String? integration) => slotFor(
         _agentThread(

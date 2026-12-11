@@ -153,56 +153,34 @@ func DiscoveredModelsFromCache(cfg config.Config, dataDir string, now time.Time)
 	return out
 }
 
-// presetRoleNote renders the role-binding annotation for one preset map
-// key: "roles: implementer, reviewer (profile single)" — one segment per
-// profile, profiles in sorted order, roles in AllRoles order. Returns ""
-// when the preset is bound by no profile, so unbound presets render
-// exactly as before.
-// rosterRoleNoteAllowed is the set of roles worth naming in the roster: the
-// ones a parent model actually dispatches a subagent for. Bookkeeping roles
-// (router, title, summarizer, knowledge) and the SDD pipeline roles are
-// dropped — they are not subagent targets, so naming them only spends
-// prompt-prefix tokens.
-var rosterRoleNoteAllowed = map[routing.AgentRole]bool{
-	routing.RoleImplementer:      true,
-	routing.RoleReviewer:         true,
-	routing.RoleSecurityReviewer: true,
-	routing.RolePlanner:          true,
-	routing.RoleRepoScout:        true,
-	routing.RoleTester:           true,
-	routing.RoleSubtask:          true,
-}
-
-func presetRoleNote(bindings map[string][]routing.PresetRoleBinding, name string) string {
-	segs, ok := bindings[name]
-	if !ok || len(segs) == 0 {
+// modelSlotNote tags a canonical "<provider>/<model>" reference with the
+// flat slots it fills, e.g. "default, fast". The slots are what decides where
+// a model is used, so they are the roster's routing annotation now that no
+// preset layer sits between a slot and a model. Returns "" for a model that
+// fills no slot (an override-only or discovered entry).
+func modelSlotNote(ref string, cfg config.Config) string {
+	if ref == "" {
 		return ""
 	}
-	parts := make([]string, 0, len(segs))
-	for _, seg := range segs {
-		roleStrs := make([]string, 0, len(seg.Roles))
-		for _, r := range seg.Roles {
-			if !rosterRoleNoteAllowed[r] {
-				continue
-			}
-			roleStrs = append(roleStrs, string(r))
-		}
-		// A profile that binds only dropped roles adds no information.
-		if len(roleStrs) == 0 {
-			continue
-		}
-		parts = append(parts, fmt.Sprintf("%s (profile %s)", strings.Join(roleStrs, ", "), seg.Profile))
+	var slots []string
+	if ref == cfg.Models.Default {
+		slots = append(slots, "default")
 	}
-	if len(parts) == 0 {
+	if ref == cfg.Models.Fast {
+		slots = append(slots, "fast")
+	}
+	if ref == cfg.Models.Reviewer {
+		slots = append(slots, "reviewer")
+	}
+	if len(slots) == 0 {
 		return ""
 	}
-	return "roles: " + strings.Join(parts, ", ")
+	return "slots: " + strings.Join(slots, ", ")
 }
 
-// fmtCtxTokens renders a context size the way model datasheets write it,
-// rounded to the nearest unit: 131072 → "131k", 1048576 → "1M", 8192 →
-// "8k", 940 → "940". (strutil.CompactTokens formats 1048576 as "1048k",
-// which is not how any model card says it.)
+// fmtCtxTokens renders a context-window figure compactly: 128000 -> "128k",
+// 1000000 -> "1M". Rounded so the figure is a readable magnitude, not a
+// precision claim.
 func fmtCtxTokens(n int) string {
 	switch {
 	case n >= 1_000_000:
@@ -214,21 +192,21 @@ func fmtCtxTokens(n int) string {
 	}
 }
 
-// cheapThreshold is the combined input+output rate below which a preset is
 // annotated "cheap": ≤ $1.00 per million tokens (rates are US cents per
 // MTok, see ModelPricing in internal/llm/pricing/prices.go).
 const cheapThreshold = 100
 
-// pricingNote classifies a preset's price from config + built-in table
-// data (pricing.Lookup). All-zero rates mean the model is unpriced — most
-// often a local deployment — and saying so is useful, not a guess; a
-// known-but-pricey model renders no price fact at all rather than a
-// guess, keeping the roster honest.
-func pricingNote(p routing.ModelPreset) string {
-	r := pricing.Lookup(p, nil)
-	// An unpriced preset renders no price fact at all. Saying "no cost data"
-	// on every unknown model distinguished nothing — it is the default state,
-	// not a property of the model — so it only spent prefix tokens.
+// pricingNote classifies a model's price from the sparse override + built-in
+// table data (pricing.Lookup). Unpriced models — most often a local
+// deployment — render no price fact at all: saying "no cost data" on every
+// unknown model distinguished nothing and only spent prefix tokens.
+func pricingNote(provider, model string, ov routing.ModelOverride, local bool) string {
+	r := pricing.Lookup(routing.ModelPreset{
+		Provider:  provider,
+		Model:     model,
+		LocalOnly: local,
+		Pricing:   ov.Pricing,
+	}, nil)
 	if r.InputPerMTokCents+r.OutputPerMTokCents == 0 {
 		return ""
 	}
@@ -238,26 +216,26 @@ func pricingNote(p routing.ModelPreset) string {
 	return ""
 }
 
-// presetFactNote renders the objective per-preset facts as " · "-joined
+// modelFactNote renders the objective per-model facts as " · "-joined
 // fragments: context window, local-only, thinking effort, price class. Only
-// configured facts appear; an unannotated preset renders "".
-func presetFactNote(p routing.ModelPreset) string {
+// configured facts appear; a model with no override and no locality renders "".
+func modelFactNote(provider, model string, ov routing.ModelOverride, local bool) string {
 	var frag []string
-	if p.ContextWindow > 0 {
-		frag = append(frag, fmtCtxTokens(p.ContextWindow)+" ctx")
+	if ov.ContextWindow > 0 {
+		frag = append(frag, fmtCtxTokens(ov.ContextWindow)+" ctx")
 	}
-	if p.LocalOnly {
+	if local {
 		frag = append(frag, "local")
 	}
-	switch p.Thinking {
+	switch ov.Thinking {
 	case "":
 		// provider default, nothing to say
 	case "off":
 		frag = append(frag, "thinking: off")
 	default:
-		frag = append(frag, "thinking: "+p.Thinking)
+		frag = append(frag, "thinking: "+ov.Thinking)
 	}
-	if note := pricingNote(p); note != "" {
+	if note := pricingNote(provider, model, ov, local); note != "" {
 		frag = append(frag, note)
 	}
 	return strings.Join(frag, " · ")
@@ -311,16 +289,14 @@ func (r *Runner) agentRoster() string {
 
 // RenderAgentRosterWithDiscovered is RenderAgentRoster with a discovered-
 // models section appended: fresh probe results from the modelcache, keyed
-// by provider. Discovered entries are labelled as such and deduplicated
-// against configured presets — they advertise what providers currently
-// serve, they are not user-pinned presets.
+// by provider. Custom agents and every configured model are listed with the
+// flat slots they fill; discovered entries are labelled as such and
+// deduplicated against what is already configured.
 func RenderAgentRosterWithDiscovered(cfg config.Config, discovered map[string][]schema.ModelInfo) string {
-	if len(cfg.CustomAgents) == 0 && len(cfg.Models.Presets) == 0 && len(discovered) == 0 {
+	configured := configuredModelRefs(cfg)
+	if len(cfg.CustomAgents) == 0 && len(configured) == 0 && len(discovered) == 0 {
 		return ""
 	}
-
-	rc := cfg.RoutingConfig()
-	bindings, _ := routing.PresetRoleBindingsSorted(rc)
 
 	var b strings.Builder
 	if len(cfg.CustomAgents) > 0 {
@@ -332,44 +308,44 @@ func RenderAgentRosterWithDiscovered(cfg config.Config, discovered map[string][]
 		sort.Strings(agentNames)
 		for _, name := range agentNames {
 			agent := cfg.CustomAgents[name]
-			preset := agent.Preset
-			if p, ok := cfg.Models.Presets[preset]; ok && p.Provider != "" && p.Model != "" {
-				preset = fmt.Sprintf("%s/%s", p.Provider, p.Model)
+			model := agent.Model
+			if model == "" {
+				// A legacy preset reference still resolves, so it is still worth
+				// naming until the config is migrated.
+				model = agent.Preset
+				if p, ok := cfg.Models.Presets[model]; ok && p.Provider != "" && p.Model != "" {
+					model = p.Provider + "/" + p.Model
+				}
 			}
-			b.WriteString(fmt.Sprintf("- %s (%s)", name, preset))
+			fmt.Fprintf(&b, "- %s (%s)", name, model)
 			if agent.SystemPrompt != "" {
 				desc := agent.SystemPrompt
 				if len(desc) > 120 {
 					desc = desc[:120] + "..."
 				}
-				b.WriteString(fmt.Sprintf(" — %s", desc))
+				fmt.Fprintf(&b, " — %s", desc)
 			}
 			b.WriteString("\n")
 		}
 	}
+
 	annotated := 0
-	if len(cfg.Models.Presets) > 0 {
-		b.WriteString("Model presets (valid provider/model pairs):\n")
-		presetNames := make([]string, 0, len(cfg.Models.Presets))
-		for name := range cfg.Models.Presets {
-			presetNames = append(presetNames, name)
-		}
-		sort.Strings(presetNames)
-		for _, pname := range presetNames {
-			// The embedding preset cannot chat, so offering it as a subagent
-			// model teaches the model to dispatch into a guaranteed failure.
-			if pname == rc.EmbeddingPreset {
+	if len(configured) > 0 {
+		b.WriteString("Configured models (valid provider/model pairs):\n")
+		for _, ref := range configured {
+			provider, model, ok := routing.ParseModelRef(ref)
+			if !ok {
 				continue
 			}
-			p := cfg.Models.Presets[pname]
 			notes := make([]string, 0, 2)
-			if note := presetRoleNote(bindings, pname); note != "" {
+			if note := modelSlotNote(ref, cfg); note != "" {
 				notes = append(notes, note)
 			}
-			if note := presetFactNote(p); note != "" {
+			local := routing.IsLocalProvider(cfg.Providers[provider].BaseURL)
+			if note := modelFactNote(provider, model, cfg.Models.Overrides[ref], local); note != "" {
 				notes = append(notes, note)
 			}
-			line := fmt.Sprintf("- %s/%s", p.Provider, p.Model)
+			line := "- " + ref
 			if len(notes) > 0 {
 				line += " — " + strings.Join(notes, " · ")
 				annotated++
@@ -378,13 +354,18 @@ func RenderAgentRosterWithDiscovered(cfg config.Config, discovered map[string][]
 			b.WriteString("\n")
 		}
 	}
+
 	// Discovered section: what providers were actually probed as serving.
-	// Deduplicated against configured presets so a pinned model is not
-	// listed twice; sorted for deterministic prompts (prefix-cache friendly).
+	// Deduplicated against the configured models so a slot model is not listed
+	// twice; sorted for deterministic prompts (prefix-cache friendly).
 	if len(discovered) > 0 {
+		seen := make(map[string]bool, len(configured))
+		for _, ref := range configured {
+			seen[ref] = true
+		}
 		names := make([]string, 0, len(discovered))
 		for name := range discovered {
-			if _, configured := cfg.Providers[name]; !configured {
+			if _, ok := cfg.Providers[name]; !ok {
 				continue
 			}
 			names = append(names, name)
@@ -392,19 +373,17 @@ func RenderAgentRosterWithDiscovered(cfg config.Config, discovered map[string][]
 		sort.Strings(names)
 		var lines []string
 		for _, name := range names {
-			seen := make(map[string]bool, len(cfg.Models.Presets))
-			for _, p := range cfg.Models.Presets {
-				if p.Provider == name {
-					seen[p.Model] = true
-				}
-			}
 			for _, mi := range discovered[name] {
-				if mi.ID == "" || seen[mi.ID] {
+				if mi.ID == "" {
 					continue
 				}
-				notes := discoveredFactNote(mi)
-				entry := fmt.Sprintf("- %s/%s (discovered)", name, mi.ID)
-				if notes != "" {
+				ref := name + "/" + mi.ID
+				if seen[ref] {
+					continue
+				}
+				seen[ref] = true
+				entry := "- " + ref + " (discovered)"
+				if notes := discoveredFactNote(mi); notes != "" {
 					entry += " · " + notes
 				}
 				lines = append(lines, entry+"\n")
@@ -419,10 +398,43 @@ func RenderAgentRosterWithDiscovered(cfg config.Config, discovered map[string][]
 		}
 	}
 	if annotated > 0 {
-		b.WriteString("Pick a subagent model by the role bindings above; prefer one marked local; omit model to use your own.\n")
+		b.WriteString("Pick a subagent model by the slots above; prefer one marked local; omit model to use your own.\n")
 	}
 	b.WriteString("model must be a provider/model pair from a configured provider.")
 	return b.String()
+}
+
+// configuredModelRefs returns every model reference the config names — the
+// flat slots plus the sparse override keys — excluding the embedding model,
+// which cannot chat. Sorted by provider then model so the roster, and with it
+// the prompt-cache prefix, is stable.
+func configuredModelRefs(cfg config.Config) []string {
+	seen := map[string]bool{}
+	refs := make([]string, 0, len(cfg.Models.Overrides)+3)
+	add := func(ref string) {
+		if ref == "" || ref == cfg.Indexing.EmbeddingModel || seen[ref] {
+			return
+		}
+		if provider, model, ok := routing.ParseModelRef(ref); ok && provider != "" && model != "" {
+			seen[ref] = true
+			refs = append(refs, ref)
+		}
+	}
+	add(cfg.Models.Default)
+	add(cfg.Models.Fast)
+	add(cfg.Models.Reviewer)
+	for ref := range cfg.Models.Overrides {
+		add(ref)
+	}
+	sort.Slice(refs, func(i, j int) bool {
+		pi, mi, _ := routing.ParseModelRef(refs[i])
+		pj, mj, _ := routing.ParseModelRef(refs[j])
+		if pi != pj {
+			return pi < pj
+		}
+		return mi < mj
+	})
+	return refs
 }
 
 // baseRules is assembled from the rule constants below so the system-access

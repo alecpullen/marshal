@@ -1358,9 +1358,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// asks every live owner to enter the operation that is in flight, and
 	// declares the set complete — and it is a no-op when no operation is
 	// recorded, so an ordinary start pays nothing for it.
+	//
+	// A withdrawal this start inherited is finished here too. The record says
+	// admission stays shut until every owner has thawed, and the process that
+	// committed the withdrawal can stop before the last acknowledgement
+	// arrives; nothing else would ever ask those owners to open their gates, so
+	// a deployment an operator withdrew would go on refusing work until the
+	// daemon was restarted again (FinishRestoredWithdrawal).
 	go func() {
 		discovered.Wait()
 		fleet.InstallDrainGates(ctx)
+		fleet.FinishRestoredWithdrawal(ctx)
 	}()
 
 	// Watch labelled issues on registered repos. Off by default; only

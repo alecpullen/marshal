@@ -742,3 +742,229 @@ func TestDrainSettledOperationLetsAReattachedChildRun(t *testing.T) {
 		t.Fatal("a settled operation still holds the fleet's admission closed")
 	}
 }
+
+// drainMemberGate reads one owner's gate as the fleet's own account holds it.
+func drainMemberGate(d *fleetDrain, owner string) drainGate {
+	if d == nil {
+		return ""
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	o := d.owners[owner]
+	if o == nil {
+		return ""
+	}
+	return o.gate
+}
+
+// startDrain commits one drain request on the fixture's coordinator and returns
+// its operation, so a test can drive the lifecycle the routes drive.
+func startDrain(t *testing.T, x *drainOwnerFixture) string {
+	t.Helper()
+	st, err := x.c.Start(drainOwnerInstance, drainTestPair("target-1"), drainRunningPair, 0)
+	if err != nil {
+		t.Fatalf("start the drain: %v", err)
+	}
+	return st.OperationID
+}
+
+// TestDrainOwnerExit pins finding 1: an owner whose process goes away after a
+// successful start is recorded gone, so the operation it belongs to can still
+// activate and still settle a withdrawal.
+//
+// The defect this holds shut is the owner that outlives its own runtime. Every
+// path that drops an agent's child — a discard, a retirement, a failed restore
+// that gave up — leaves an owner nothing can ever answer for, and a pass that
+// reported it as merely unreachable parked it at "installing" for the life of
+// the daemon: the final barrier was refused and a withdrawal could not settle,
+// so every submission answered daemon_draining until the next restart.
+func TestDrainOwnerExit(t *testing.T) {
+	t.Run("a stopped agent no longer blocks activation", func(t *testing.T) {
+		x := newDrainOwnerFixture(t)
+		f, c := x.f, x.c
+		ctx := ctlContext(t)
+
+		// An agent's own child is a work owner of its own.
+		const gitID = "own-git"
+		if _, err := f.startRuntime(ctx, Agent{ID: gitID, Project: t.TempDir(), SourceKind: "git"}); err != nil {
+			t.Fatalf("start the agent's own child: %v", err)
+		}
+		opID := startDrain(t, x)
+		f.InstallDrainGates(ctx)
+		if _, ok := drainBlockers(c.Status())[drainOwnerAgent(gitID)]; ok {
+			t.Fatalf("the sealed owner is still a blocker: %v", blockerIDs(drainBlockers(c.Status())))
+		}
+
+		// The operator discards the agent while the drain is in flight.
+		f.stopAgent(gitID)
+		if _, err := f.runtimeForAgent(gitID); err == nil {
+			t.Fatal("the discarded agent still has a runtime")
+		}
+
+		// A retry pass must not regress an owner that is proven gone, and the
+		// final barrier must accept it.
+		f.InstallDrainGates(ctx)
+		if b, ok := drainBlockers(c.Status())[drainOwnerAgent(gitID)]; ok {
+			t.Fatalf("the retry pass parked a departed owner at %+v", b)
+		}
+		if _, err := c.TryActivate(drainOwnerInstance, opID, "target-1"); err != nil {
+			t.Fatalf("activation over a departed owner: %v", err)
+		}
+		if st := c.Status(); st.Phase != contract.DrainPhaseActivating {
+			t.Fatalf("phase = %q after activation, want activating", st.Phase)
+		}
+	})
+
+	t.Run("a stopped agent no longer blocks a withdrawal", func(t *testing.T) {
+		x := newDrainOwnerFixture(t)
+		f, c := x.f, x.c
+		ctx := ctlContext(t)
+
+		const gitID = "own-git"
+		if _, err := f.startRuntime(ctx, Agent{ID: gitID, Project: t.TempDir(), SourceKind: "git"}); err != nil {
+			t.Fatalf("start the agent's own child: %v", err)
+		}
+		opID := startDrain(t, x)
+		f.InstallDrainGates(ctx)
+
+		// The withdrawal commits, and the owner is thawing until it answers.
+		if _, err := c.Withdraw(drainOwnerInstance, opID); err != nil {
+			t.Fatalf("withdraw the drain: %v", err)
+		}
+		if st := c.Status(); st.Phase != drainstate.PhaseWithdrawing {
+			t.Fatalf("phase = %q after the withdrawal committed, want withdrawing", st.Phase)
+		}
+
+		// The operator discards the agent before asking it to thaw: its process
+		// is gone, so the withdrawal must settle rather than wait on it.
+		f.stopAgent(gitID)
+		f.ThawDrainGates(ctx)
+		if st := c.Status(); st.Phase != drainstate.PhaseWithdrawn {
+			t.Fatalf("phase = %q after the thaw pass, want withdrawn: %v",
+				st.Phase, blockerIDs(drainBlockers(st)))
+		}
+		if f.drainOwners().busy() {
+			t.Fatal("the fleet still refuses work after the withdrawal settled")
+		}
+	})
+
+	t.Run("a detached container is not reported gone", func(t *testing.T) {
+		x := newDrainOwnerFixture(t)
+		f := x.f
+		ctx := ctlContext(t)
+
+		// A container agent's child keeps running under its own name when the
+		// fleet parks it, so its work is not accounted for and it may not be
+		// reported exited.
+		const containerID = "own-container"
+		if _, err := f.startRuntime(ctx, Agent{ID: containerID, Project: t.TempDir(),
+			Workspace: &AgentWorkspace{Name: "ws"}}); err != nil {
+			t.Fatalf("start the container agent's child: %v", err)
+		}
+		startDrain(t, x)
+		f.InstallDrainGates(ctx)
+
+		f.releaseAgent(containerID, false)
+		// Its process keeps running under its own name, so its work is not
+		// accounted for: the owner must not be reported gone.
+		if gate := drainMemberGate(f.drainOwners(), drainOwnerAgent(containerID)); gate == drainGateExited {
+			t.Fatalf("a detached container was reported gone: %v", gate)
+		}
+		if gate := drainMemberGate(f.drainOwners(), drainOwnerAgent(containerID)); gate != drainGateSealed {
+			t.Fatalf("detached owner gate = %q, want the sealed answer its process gave", gate)
+		}
+	})
+}
+
+// TestDrainWithdrawalWithAFreshChild pins finding 4: a child that starts while
+// the operation is being withdrawn carries no admitted work, so it must not be
+// gated, and the withdrawal still settles.
+//
+// The defect this holds shut is the withdrawing gate. A withdrawal is unsettled,
+// so a child starting behind it was handed the operation's ID and closed its own
+// gate; nothing ever asked it to thaw, because the thaw pass had already run, so
+// the owner owed an acknowledgement no process could give. Admission stayed shut
+// and a deployment an operator had withdrawn went on refusing work.
+func TestDrainWithdrawalWithAFreshChild(t *testing.T) {
+	x := newDrainOwnerFixture(t)
+	f, c := x.f, x.c
+	ctx := ctlContext(t)
+
+	// An owner that exists before the withdrawal, so the operation has something
+	// to thaw and does not settle on the spot.
+	const first = "before"
+	if _, err := f.startRuntime(ctx, Agent{ID: first, Project: t.TempDir(), SourceKind: "git"}); err != nil {
+		t.Fatalf("start the first agent's own child: %v", err)
+	}
+	opID := startDrain(t, x)
+	f.InstallDrainGates(ctx)
+	if _, err := c.Withdraw(drainOwnerInstance, opID); err != nil {
+		t.Fatalf("withdraw the drain: %v", err)
+	}
+
+	// A child starts now, while the withdrawal is in flight.
+	const second = "during"
+	if _, err := f.startRuntime(ctx, Agent{ID: second, Project: t.TempDir(), SourceKind: "git"}); err != nil {
+		t.Fatalf("start a child during the withdrawal: %v", err)
+	}
+	// It carries no admitted work, so its gate was never installed.
+	if gate := x.gate(second); gate != nil && gate.installRequests() != 0 {
+		t.Fatalf("a child that started during the withdrawal was given the gate %d times",
+			gate.installRequests())
+	}
+	// And it is not left as a blocker waiting to thaw a gate it never had.
+	if b, ok := drainBlockers(c.Status())[drainOwnerAgent(second)]; ok {
+		t.Fatalf("a child that started during the withdrawal blocks it: %+v", b)
+	}
+
+	// The withdrawal settles once the owner that was fenced has answered.
+	f.ThawDrainGates(ctx)
+	if st := c.Status(); st.Phase != drainstate.PhaseWithdrawn {
+		t.Fatalf("phase = %q after the thaw pass, want withdrawn: %v",
+			st.Phase, blockerIDs(drainBlockers(st)))
+	}
+	if f.drainOwners().busy() {
+		t.Fatal("admission is still shut after the withdrawal settled")
+	}
+}
+
+// TestDrainWithdrawalThawIsNotRegressed pins the other half of finding 4:
+// a pass that cannot reach an owner the withdrawal already thawed must not undo
+// that answer, or the operation can never settle.
+func TestDrainWithdrawalThawIsNotRegressed(t *testing.T) {
+	x := newDrainOwnerFixture(t)
+	d := x.f.drainOwners()
+
+	const owner = "agent:thawed"
+	// Binding registers the owner with the coordinator and gives it the process
+	// generation every acknowledgement has to echo.
+	d.bind(owner, owner, 1)
+	if _, err := x.c.Start(drainOwnerInstance, drainTestPair("target-1"), drainRunningPair, 0); err != nil {
+		t.Fatalf("start the drain: %v", err)
+	}
+	opID := x.c.Status().OperationID
+	if _, err := x.c.Withdraw(drainOwnerInstance, opID); err != nil {
+		t.Fatalf("withdraw the drain: %v", err)
+	}
+
+	// The owner acknowledges its thaw.
+	gen, process := drainMemberState(d, owner)
+	if _, err := x.c.AcknowledgeOwner(drainOwnerInstance, drainOwnerAck{
+		DrainID: opID, Owner: owner, Generation: gen, Process: process, Gate: drainGateThawed,
+	}); err != nil {
+		t.Fatalf("acknowledge the thaw: %v", err)
+	}
+	if st := x.c.Status(); st.Phase != drainstate.PhaseWithdrawn {
+		t.Fatalf("phase = %q after the last thaw, want withdrawn", st.Phase)
+	}
+
+	// A later pass that cannot reach the process must not undo that answer:
+	// nothing can thaw it a second time, so the operation would never settle.
+	d.unreachable(owner)
+	if st := x.c.Status(); st.Phase != drainstate.PhaseWithdrawn {
+		t.Fatalf("phase = %q after an unreachable pass, want withdrawn", st.Phase)
+	}
+	if block := drainBlockers(x.c.Status()); len(block) != 0 {
+		t.Fatalf("a thawed owner is a blocker again: %v", blockerIDs(block))
+	}
+}

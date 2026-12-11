@@ -84,6 +84,13 @@ const (
 // sentinel is what a caller branches on when it does not need them.
 var ErrIntakeDraining = errors.New("bridge: the daemon is draining, so new work is deferred")
 
+// errHeldIntakeUnreadable is what a held-intake journal that cannot be read
+// unwraps to. It is not "nothing is held": a daemon that cannot read its queue
+// cannot say whether the request it is looking at is already in it, and starting
+// the work on that silence is how one submission becomes two
+// (docs/daemon/durable-restart-drain.md, "Work that gets to finish").
+var errHeldIntakeUnreadable = errors.New("bridge: the held intake journal cannot be read")
+
 // intakeKey is one independently submitted operation's identity for the gate:
 // the surface it came from and the idempotency key that surface already uses.
 // The same key twice is the same operation, which is what lets a repeated
@@ -193,7 +200,20 @@ func (f *Fleet) admitIntake(key intakeKey) (intakeAdmission, error) {
 	// with a durable intake queue records work this way, so no other surface
 	// can resolve to one.
 	if key.Surface == intakeSurfaceSubmission {
-		if rec, ok := f.heldIntake(key); ok {
+		rec, ok, err := f.heldIntake(key)
+		switch {
+		case errors.Is(err, errHeldIntakeUnreadable):
+			// The journal that says whether this request is already queued
+			// cannot be read. Treating that as "not held" is what starts the
+			// same work twice — once from the receipt the caller never got, and
+			// once now — so the request is refused instead, and the client keeps
+			// its draft (docs/daemon/durable-restart-drain.md, "Work that gets to
+			// finish").
+			slog.Default().Warn("webbridge: the held intake journal cannot be read, so a submission is refused",
+				"surface", key.Surface, "key", key.ID, "err", err)
+			refusal := f.drainOwners().refusal(key.Surface)
+			return intakeAdmission{Held: true, Refusal: refusal}, refusal
+		case ok:
 			return intakeAdmission{
 				Held:      true,
 				PendingID: rec.ID,
@@ -366,7 +386,17 @@ func submissionKey(req SpawnRequest) string {
 type heldIntake struct {
 	ID      string `json:"id"`
 	Surface string `json:"surface"`
-	Key     string `json:"key"`
+	// Key is the identity the entry was held under, persisted so a replay
+	// resolves to this record. Without it a replay of a submission that named no
+	// request id — the key was minted by submissionKey — computes a fresh key,
+	// misses this entry and starts the work a second time
+	// (docs/daemon/durable-restart-drain.md, "Work that gets to finish").
+	Key string `json:"key"`
+	// AgentID is the agent whose first turn the entry holds, when one already
+	// exists. A submission's gate can close after its agent was spawned but
+	// before its first turn reached it; recording the agent is what lets the
+	// release deliver that turn instead of starting a second agent.
+	AgentID string `json:"agentId,omitempty"`
 	// DrainID and InstanceID name the drain that deferred it, for the receipt
 	// and for the record an operator reads.
 	DrainID    string    `json:"drainId,omitempty"`
@@ -376,6 +406,16 @@ type heldIntake struct {
 	// whole request, because resuming it must not depend on anything this
 	// process held in memory.
 	Request *SpawnRequest `json:"request,omitempty"`
+}
+
+// intakeKey is the identity this entry was held under. The key is stored as its
+// own string so a replay never has to recompute it.
+func (rec heldIntake) intakeKey() (intakeKey, error) {
+	surface, id, ok := strings.Cut(rec.Key, ":")
+	if !ok || surface == "" || id == "" {
+		return intakeKey{}, fmt.Errorf("bridge: held entry %s names no key to replay it under", rec.ID)
+	}
+	return intakeKey{Surface: surface, ID: id}, nil
 }
 
 // intakeHoldFile is the held-intake journal's body.
@@ -526,17 +566,22 @@ func (s *intakeHoldStore) put(rec heldIntake) (heldIntake, error) {
 // An entry a release has claimed is not answered: it is being handed to the very
 // dispatcher that asks, and answering "already held" would send that dispatcher
 // straight back to the receipt instead of starting the work.
-func (s *intakeHoldStore) get(key string) (heldIntake, bool) {
+//
+// A journal that cannot be read is an error, never "not held": the caller is
+// about to decide whether this request is a fresh start, and answer it from a
+// journal it could not read is to start work the daemon may already have queued
+// (docs/daemon/durable-restart-drain.md, "Work that gets to finish").
+func (s *intakeHoldStore) get(key string) (heldIntake, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.loadLocked(); err != nil {
-		return heldIntake{}, false
+		return heldIntake{}, false, err
 	}
 	if _, busy := s.claimed[key]; busy {
-		return heldIntake{}, false
+		return heldIntake{}, false, nil
 	}
 	rec, ok := s.records[key]
-	return rec, ok
+	return rec, ok, nil
 }
 
 // snapshot returns the held entries in the order they were taken, and the
@@ -659,9 +704,15 @@ func (s *intakeHoldStore) snapshotLocked() ([]heldIntake, error) {
 	return out, nil
 }
 
-// heldIntake answers the entry the gate already holds for one key.
-func (f *Fleet) heldIntake(key intakeKey) (heldIntake, bool) {
-	return f.intakeHolds().get(key.String())
+// heldIntake answers the entry the gate already holds for one key, and the
+// journal's own error when it cannot be read: whether this request is a fresh
+// start must never be decided from a journal nobody could read.
+func (f *Fleet) heldIntake(key intakeKey) (heldIntake, bool, error) {
+	rec, ok, err := f.intakeHolds().get(key.String())
+	if err != nil {
+		return heldIntake{}, false, fmt.Errorf("%w: %w", errHeldIntakeUnreadable, err)
+	}
+	return rec, ok, nil
 }
 
 // holdIntake records one deferred operation durably and answers the entry the
@@ -762,10 +813,25 @@ func (f *Fleet) resumeHeldIntake(ctx context.Context, rec heldIntake) (bool, err
 		if rec.Request == nil {
 			return false, fmt.Errorf("bridge: held %s entry %s carries no request to resume", rec.Surface, rec.Key)
 		}
-		// The original dispatcher, with the request id the entry was held
-		// under: the submission resolves to the work it named, and a gate that
-		// closed again in between re-holds it under the same key.
-		res, err := f.Submit(ctx, *rec.Request)
+		// The entry is replayed under the key it was held under, never under a
+		// key recomputed from the request: a submission that named no request id
+		// has its key minted once, at hold time, and re-deriving it here would
+		// miss the held lookup and start the work a second time
+		// (docs/daemon/durable-restart-drain.md, "Work that gets to finish").
+		key, err := rec.intakeKey()
+		if err != nil {
+			return false, err
+		}
+		if rec.AgentID != "" {
+			// The gate deferred a first turn whose agent already exists, so
+			// resuming it delivers that turn rather than starting a second agent
+			// for the same submission.
+			return f.resumeHeldFirstTurn(ctx, key, rec), nil
+		}
+		// The original dispatcher, under the recorded key: the submission
+		// resolves to the work it named, and a gate that closed again in
+		// between re-holds it under the same key.
+		res, err := f.submit(ctx, *rec.Request, key)
 		if err != nil {
 			return false, err
 		}
@@ -775,6 +841,27 @@ func (f *Fleet) resumeHeldIntake(ctx context.Context, rec heldIntake) (bool, err
 	default:
 		return false, fmt.Errorf("bridge: no dispatcher for held %s intake %s", rec.Surface, rec.Key)
 	}
+}
+
+// resumeHeldFirstTurn delivers the first turn a gate deferred to the agent that
+// submission already started.
+//
+// It is a delivery, not a start: the agent exists, and starting the submission
+// again would leave the daemon with two agents for one request. The turn keeps
+// the record — and the record's own receipt — until it has been handed to the
+// owner, so a gate that refuses it again leaves the work durably where it was.
+func (f *Fleet) resumeHeldFirstTurn(ctx context.Context, key intakeKey, rec heldIntake) bool {
+	admission, err := f.admitIntake(key)
+	if err != nil || admission.PendingID != "" {
+		// The gate is shut again, which keeps the record: releaseHeldIntake
+		// unclaims it and a later release retries it.
+		return false
+	}
+	if !admission.started() {
+		return false
+	}
+	f.deliverFirstTurn(key, *rec.Request, rec.AgentID, admission.released)
+	return true
 }
 
 // SpawnRequest is one submission, whatever adapter produced it.
@@ -936,7 +1023,20 @@ type SubmitResult struct {
 
 // Submit is the single origin-tagged intake entry point. Every adapter
 // goes through it so policy is enforced once rather than per-adapter.
+//
+// The gate key is settled here, once, and every later step of the same
+// submission works under it: the record a refused submission is held as, the
+// record a retry resolves to, and the key its replay re-enters the gate under.
+// A submission that named no request id gets a key minted at this point and
+// kept with its record, because re-deriving one from the same request later
+// would name different work (submissionKey mints a fresh identity each call).
 func (f *Fleet) Submit(ctx context.Context, req SpawnRequest) (SubmitResult, error) {
+	return f.submit(ctx, req, intakeKey{Surface: intakeSurfaceSubmission, ID: submissionKey(req)})
+}
+
+// submit is Submit under an explicit gate key, which is how a replay re-enters
+// the gate as the operation it was held as rather than as a new one.
+func (f *Fleet) submit(ctx context.Context, req SpawnRequest, key intakeKey) (SubmitResult, error) {
 	if strings.TrimSpace(req.Title) == "" {
 		return SubmitResult{}, fmt.Errorf("bridge: a submission requires a title")
 	}
@@ -997,7 +1097,6 @@ func (f *Fleet) Submit(ctx context.Context, req SpawnRequest) (SubmitResult, err
 	startable := req.Origin == OriginUI || client.Autonomous
 	var admission intakeAdmission
 	if startable {
-		key := intakeKey{Surface: intakeSurfaceSubmission, ID: submissionKey(req)}
 		admission, err = f.admitIntake(key)
 		switch {
 		case err != nil:
@@ -1022,7 +1121,11 @@ func (f *Fleet) Submit(ctx context.Context, req SpawnRequest) (SubmitResult, err
 			return SubmitResult{PendingID: admission.PendingID, Status: intakeHeldStatus,
 				DrainID: admission.Refusal.DrainID}, nil
 		}
-		defer admission.released()
+		// The admission is deliberately not deferred here: it is given back by
+		// whichever path below has settled what it admitted — the delivery that
+		// hands the first turn over, the hold that keeps it durably, or the
+		// refusal that never started anything. A release on return would let an
+		// activation commit while the prompt was still on its way to the owner.
 	}
 
 	// Sweeping here as well as on load keeps the queue bounded without a
@@ -1044,16 +1147,116 @@ func (f *Fleet) Submit(ctx context.Context, req SpawnRequest) (SubmitResult, err
 		return SubmitResult{PendingID: p.ID, Status: "pending"}, nil
 	}
 
-	id, err := f.spawnFromRequest(ctx, req)
+	id, deliver, err := f.spawnFromRequestClaimed(ctx, req, key.ID)
 	if err != nil {
+		admission.released()
 		return SubmitResult{}, err
+	}
+	if !deliver {
+		// The first turn this key names has already been dispatched: the agent an
+		// earlier attempt started is the work, so the honest answer is the one
+		// every other in-flight receipt gets. Dispatching again would be a second
+		// turn nobody asked for on the same submission
+		// (docs/daemon/durable-restart-drain.md, "Work that gets to finish").
+		admission.released()
+		return SubmitResult{AgentID: id, Status: "running"}, nil
 	}
 	// Spawning an agent is not the same as admitting its work: a startable
 	// submission is work the caller asked to begin now, so its first turn is
-	// delivered here, exactly as an approved pending submission's is. Without
+	// handed over here, exactly as an approved pending submission's is. Without
 	// this a release from the drain's held intake leaves the new agent idle.
-	f.deliverInstruction(id, req.Prompt)
+	//
+	// The admission stays open until that hand-off has settled. A spawn during
+	// a drain installs the gate on the child it started, and the child then
+	// refuses a prompt with the typed daemon_draining; answering "running" for
+	// a turn that owner will not run is a receipt for work that is neither
+	// owned nor held, so the work is held durably instead and the client is
+	// told so (docs/daemon/durable-restart-drain.md, "Work that gets to
+	// finish").
+	if refusal := f.drainOwners().refusesNewWork(f.drainOwnerForAgent(id)); refusal != nil {
+		held, herr := f.holdIntake(key, heldIntake{
+			AgentID:    id,
+			DrainID:    refusal.DrainID,
+			InstanceID: refusal.InstanceID,
+			Request:    &req,
+		})
+		admission.released()
+		if herr != nil {
+			return SubmitResult{}, fmt.Errorf("hold submission for the drain: %w", herr)
+		}
+		return SubmitResult{PendingID: held.ID, AgentID: id, Status: intakeHeldStatus, DrainID: held.DrainID}, nil
+	}
+	f.deliverFirstTurn(key, req, id, admission.released)
 	return SubmitResult{AgentID: id, Status: "running"}, nil
+}
+
+// deliverFirstTurn hands one submission's first turn to the owner that will run
+// it, and keeps the work held durably when that owner refuses it.
+//
+// It is the only path that hands a first turn over, so the rule lives here
+// once: a prompt the owner's gate refuses is not dropped with a log line. The
+// submission is recorded under its own gate key — naming the agent it already
+// started — so the release that follows the drain delivers that turn instead of
+// starting a second agent for the same request
+// (docs/daemon/durable-restart-drain.md, "Work that gets to finish").
+//
+// release gives back the admission that admitted the submission, and it is
+// called only once the hand-off has settled: an accepted turn, a refused one,
+// or a delivery that failed. Keeping it open until then is what stops an
+// activation from committing over a turn that has been dispatched but that no
+// owner has registered yet.
+func (f *Fleet) deliverFirstTurn(key intakeKey, req SpawnRequest, agentID string, release func()) {
+	if strings.TrimSpace(agentID) == "" || strings.TrimSpace(req.Prompt) == "" {
+		if release != nil {
+			release()
+		}
+		return
+	}
+	go func() {
+		// The admission is given back only once this hand-off has settled: an
+		// accepted turn, a refused one, or a delivery that failed. Releasing it
+		// before the prompt has reached the owner is what let an activation
+		// commit over work no owner had registered yet.
+		if release != nil {
+			defer release()
+		}
+		rt, err := f.RuntimeForSession(agentID)
+		if err != nil {
+			slog.Default().Warn("webbridge: a submission's first turn was not delivered",
+				"agent", agentID, "err", err)
+			return
+		}
+		err = rt.reg.Prompt(context.Background(), f.sessionIDFor(rt), req.Prompt)
+		if err == nil || !ownerDrainRefusal(err) {
+			if err != nil {
+				slog.Default().Warn("webbridge: a submission's first turn failed",
+					"agent", agentID, "err", err)
+			}
+			return
+		}
+		// The owner's fence refused the turn before it ran anything: nothing
+		// started, so the work is queued rather than lost, and the release
+		// delivers it once admission reopens.
+		f.holdRefusedFirstTurn(key, req, agentID)
+	}()
+}
+
+// holdRefusedFirstTurn records a first turn one owner's fence refused, under
+// the key the submission was admitted as and naming the agent it started.
+func (f *Fleet) holdRefusedFirstTurn(key intakeKey, req SpawnRequest, agentID string) {
+	rec := heldIntake{AgentID: agentID, Request: &req}
+	if d := f.drainOwners(); d != nil {
+		st := d.c.Status()
+		rec.DrainID, rec.InstanceID = st.OperationID, st.InstanceID
+	}
+	held, err := f.holdIntake(key, rec)
+	if err != nil {
+		slog.Default().Warn("webbridge: a refused first turn could not be held durably, so it is lost",
+			"agent", agentID, "key", key.String(), "err", err)
+		return
+	}
+	slog.Default().Info("webbridge: the owner's gate refused a submission's first turn, so it is held",
+		"agent", agentID, "key", key.String(), "held", held.ID, "drain", held.DrainID)
 }
 
 // repoAllowed reports whether a client may target a repo. An empty

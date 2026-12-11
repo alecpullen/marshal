@@ -248,12 +248,22 @@ func (f *Fleet) restoreHostFactoryWorker(ctx context.Context, item FactoryItem, 
 // gives back its slot. The checkout is not touched.
 func (f *Fleet) discardFailedFactoryRuntime(id string, rt *agentRuntime) {
 	f.mu.Lock()
-	if rt != nil && f.runtimes[id] == rt {
+	dropped := rt != nil && f.runtimes[id] == rt
+	if dropped {
 		delete(f.runtimes, id)
 	}
 	f.mu.Unlock()
 	if rt != nil && rt.child != nil {
 		rt.child.Stop()
+	}
+	if dropped {
+		// The child is stopped, so the owner holds nothing: the drain account is
+		// told rather than left to wait on a process the fleet has already
+		// ended. Without this a discarded worker parks its owner at
+		// "installing", and the operation it belongs to can neither activate nor
+		// settle a withdrawal (docs/daemon/durable-restart-drain.md, "Closing the
+		// last race").
+		f.drainOwnerProcessGone(id)
 	}
 	if f.egress != nil {
 		f.egress.remove(id)

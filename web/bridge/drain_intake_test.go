@@ -13,6 +13,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -847,6 +848,216 @@ func TestDrainIntake(t *testing.T) {
 		x.c.mu.Unlock()
 		if outstanding != 0 {
 			t.Fatalf("%d admission reservations are still outstanding after dispatch", outstanding)
+		}
+	})
+}
+
+// TestDrainSubmitDeliveryIsCovered pins finding 2: a submission's first turn is
+// handed over under the admission that admitted it, so work the owner's gate
+// refuses is kept durably rather than lost behind a "running" receipt.
+//
+// The defect this holds shut is the window between admitting a submission and
+// its prompt reaching the owner. A drain that starts inside that window fences
+// the child the spawn just created, and the child refuses the prompt with the
+// typed daemon_draining: without this the agent stayed idle and the client held
+// a receipt for work that was neither owned nor held.
+func TestDrainSubmitDeliveryIsCovered(t *testing.T) {
+	t.Run("a first turn the owner refuses is held, not lost", func(t *testing.T) {
+		x := newDrainIntakeFixture(t)
+		f := x.f
+		registerGitRepo(t, f, "r1")
+		if err := f.ws.PutClient(MCPClient{ID: "c1", OwnerID: DefaultOwnerID, Autonomous: true}); err != nil {
+			t.Fatal(err)
+		}
+		// The child refuses the prompt the way a fenced owner does, for the agent
+		// the spawn creates.
+		inner := f.newRuntime
+		f.newRuntime = func(a Agent) (*Child, error) {
+			child, err := inner(a)
+			if err == nil {
+				if fa := x.fake(a.ID); fa != nil {
+					fa.mu.Lock()
+					fa.refusals = map[string]*childError{"session/prompt": {
+						Code: -32000, Message: "the process is draining",
+						Data: json.RawMessage(`{"code":"daemon_draining","retryable":true}`),
+					}}
+					fa.mu.Unlock()
+				}
+			}
+			return child, err
+		}
+
+		req := SpawnRequest{Origin: OriginMCP, ClientID: "c1", RepoID: "r1",
+			Title: "racing", Prompt: "do it", RequestID: "req-racing-1"}
+		res, err := f.Submit(context.Background(), req)
+		if err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+		if res.AgentID == "" {
+			t.Fatalf("Submit started no agent: %+v", res)
+		}
+
+		// Either the turn was delivered exactly once, or it is durably held for
+		// the agent that was started. Never an idle agent with a running receipt
+		// and no record.
+		fa := x.fake(res.AgentID)
+		waitFor(t, 5*time.Second, "the refused first turn to be held", func() bool {
+			held := heldRecords(t, f)
+			return fakeCalls(fa, "session/prompt") > 0 || len(held) == 1
+		})
+		held := heldRecords(t, f)
+		if len(held) != 1 {
+			t.Fatalf("%d held entries, want the refused turn kept: %+v", len(held), held)
+		}
+		if held[0].AgentID != res.AgentID {
+			t.Fatalf("held entry names agent %q, want the started %q", held[0].AgentID, res.AgentID)
+		}
+
+		// The release delivers the turn to that same agent, once, rather than
+		// starting a second one for the same submission.
+		fa.mu.Lock()
+		fa.refusals = nil
+		fa.mu.Unlock()
+		if n := f.releaseHeldIntake(context.Background()); n != 1 {
+			t.Fatalf("the release resumed %d entries, want 1", n)
+		}
+		if n := len(f.ws.Agents()); n != 1 {
+			t.Fatalf("%d agents after the release, want the one the submission started", n)
+		}
+	})
+}
+
+// TestDrainHeldReplayIsExactlyOnce pins finding 3: a held entry is replayed under
+// the key it was recorded with, so a replay starts one agent, a re-held replay
+// adds no second record, and a journal nobody can read refuses rather than
+// starting the work again.
+func TestDrainHeldReplayIsExactlyOnce(t *testing.T) {
+	t.Run("a replay after a crash between the spawn and its record starts one agent", func(t *testing.T) {
+		x := newDrainIntakeFixture(t)
+		f := x.f
+		registerGitRepo(t, f, "r1")
+		if err := f.ws.PutClient(MCPClient{ID: "c1", OwnerID: DefaultOwnerID, Autonomous: true}); err != nil {
+			t.Fatal(err)
+		}
+		// This submission names no request id, so its gate key is minted at hold
+		// time and must be the one the replay re-enters the gate under.
+		req := SpawnRequest{Origin: OriginMCP, ClientID: "c1", RepoID: "r1",
+			Title: "no id", Prompt: "do it"}
+
+		opID := x.start(t)
+		if res, err := f.Submit(context.Background(), req); err != nil {
+			t.Fatalf("Submit while draining: %v", err)
+		} else if res.Status != intakeHeldStatus {
+			t.Fatalf("submit = %+v, want a held entry", res)
+		}
+		held := heldRecords(t, f)
+		if len(held) != 1 || held[0].Key == "" {
+			t.Fatalf("held journal = %+v, want one entry carrying its key", held)
+		}
+		key, kerr := held[0].intakeKey()
+		if kerr != nil {
+			t.Fatalf("the held entry carries no usable key: %v", kerr)
+		}
+
+		// The withdrawal releases it: one agent, and the entry leaves the journal.
+		x.withdraw(t, opID)
+		if n := len(f.ws.Agents()); n != 1 {
+			t.Fatalf("%d agents after the release, want 1", n)
+		}
+
+		// The release spawned that agent and then stopped before settling its
+		// record. A fresh process finds the entry in the journal and no claim.
+		store := f.intakeHolds()
+		store.mu.Lock()
+		delete(store.claimed, key.String())
+		store.mu.Unlock()
+		if _, err := store.put(held[0]); err != nil {
+			t.Fatalf("restore the unsettled record: %v", err)
+		}
+
+		// The replay resolves to the agent the first attempt started, so the
+		// daemon is not left with two agents for one submission.
+		if n := f.releaseHeldIntake(context.Background()); n != 1 {
+			t.Fatalf("the replay resumed %d entries, want 1", n)
+		}
+		if n := len(f.ws.Agents()); n != 1 {
+			t.Fatalf("%d agents after the replay, want exactly the one it resolved to", n)
+		}
+		if n := len(heldRecords(t, f)); n != 0 {
+			t.Fatalf("%d entries left held after the replay, want 0", n)
+		}
+	})
+
+	t.Run("a replay the gate holds again adds no second record", func(t *testing.T) {
+		x := newDrainIntakeFixture(t)
+		f := x.f
+		registerGitRepo(t, f, "r1")
+		if err := f.ws.PutClient(MCPClient{ID: "c1", OwnerID: DefaultOwnerID, Autonomous: true}); err != nil {
+			t.Fatal(err)
+		}
+		req := SpawnRequest{Origin: OriginMCP, ClientID: "c1", RepoID: "r1",
+			Title: "twice", Prompt: "do it"}
+		x.start(t)
+		if _, err := f.Submit(context.Background(), req); err != nil {
+			t.Fatalf("Submit while draining: %v", err)
+		}
+		held := heldRecords(t, f)
+		if len(held) != 1 {
+			t.Fatalf("%d held entries, want 1", len(held))
+		}
+		key, kerr := held[0].intakeKey()
+		if kerr != nil {
+			t.Fatalf("the held entry carries no usable key: %v", kerr)
+		}
+
+		// The recorded key resolves to the record it was held as, not to a fresh
+		// operation, so a replay that is held again re-saves the same one.
+		res, err := f.submit(context.Background(), req, key)
+		if err != nil {
+			t.Fatalf("replay under the recorded key: %v", err)
+		}
+		if res.Status != intakeHeldStatus || res.PendingID != held[0].ID {
+			t.Fatalf("replay = %+v, want the same held entry %q", res, held[0].ID)
+		}
+		if n := len(heldRecords(t, f)); n != 1 {
+			t.Fatalf("%d held entries after the replay, want the same one", n)
+		}
+		if n := x.ownChildren() + x.projectChildren(); n != 0 {
+			t.Fatalf("%d children were spawned by a held replay", n)
+		}
+	})
+
+	t.Run("a journal nobody can read refuses rather than starting", func(t *testing.T) {
+		x := newDrainIntakeFixture(t)
+		f := x.f
+		registerGitRepo(t, f, "r1")
+		if err := f.ws.PutClient(MCPClient{ID: "c1", OwnerID: DefaultOwnerID, Autonomous: true}); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(f.stateDir, intakeHoldName)
+		if err := os.MkdirAll(f.stateDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("{ this is not a journal"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		store := f.intakeHolds()
+		store.mu.Lock()
+		store.loaded, store.loadErr = false, nil
+		store.mu.Unlock()
+
+		req := SpawnRequest{Origin: OriginMCP, ClientID: "c1", RepoID: "r1",
+			Title: "unreadable", Prompt: "do it", RequestID: "req-unreadable-1"}
+		if res, err := f.Submit(context.Background(), req); err == nil {
+			t.Fatalf("Submit answered %+v from a journal nobody could read", res)
+		}
+		// Nothing was started on that silence: a request the daemon cannot prove
+		// is not already queued must not become a second copy of it.
+		if n := x.ownChildren() + x.projectChildren(); n != 0 {
+			t.Fatalf("%d children were spawned from an unreadable journal", n)
+		}
+		if n := len(f.Snapshot()); n != 0 {
+			t.Fatalf("%d agents were created from an unreadable journal", n)
 		}
 	})
 }

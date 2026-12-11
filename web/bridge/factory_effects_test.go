@@ -466,6 +466,33 @@ func TestFactoryEffectReadyRefusesItemWithoutNarration(t *testing.T) {
 	}
 }
 
+// A round the journal opened and never filled describes nothing, so the newest
+// round that did implement lends it the narration: without that the item can
+// never become ready, because nothing rewrites a round and a retry resumes into
+// the same step.
+func TestFactoryEffectReadyBorrowsAnEarlierRoundsNarration(t *testing.T) {
+	i := narratedItem()
+	i.Rounds = []FactoryRound{
+		{Number: 1, HeadSHA: "old", Implementation: &FactoryReport{OperationID: "op", Outcome: "complete", Narration: &FactoryNarration{Issue: "the issue", Approach: "the approach"}}},
+		{Number: 2, HeadSHA: "old"},
+	}
+	forge := newRacingFactoryForge(i.PRs[0])
+	effects := &factoryEffects{openForge: openForgeWith(forge, forge)}
+	if _, err := effects.Execute(context.Background(), i, FactoryEffect{ID: "ready", Kind: "set_ready", ExpectedHead: "old", ExpectedBase: "base"}); err != nil {
+		t.Fatalf("the ready step refused a head an earlier round described: %v", err)
+	}
+	if len(forge.bodies) != 1 {
+		t.Fatalf("bodies=%q, want one description written from the borrowed narration", forge.bodies)
+	}
+	if !strings.Contains(forge.bodies[0], "the approach") {
+		t.Fatalf("the body does not carry the earlier round's narration:\n%s", forge.bodies[0])
+	}
+	// The round's own record is untouched: only the composed body borrowed it.
+	if i.Rounds[1].Implementation != nil {
+		t.Fatalf("the effect wrote an implementation into round 2: %+v", i.Rounds[1].Implementation)
+	}
+}
+
 func TestFactoryEffectSetDraftWritesNoDescription(t *testing.T) {
 	i := narratedItem("the issue")
 	i.PRs[0].Draft = false

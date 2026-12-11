@@ -3534,6 +3534,12 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 		evidence = ev
 	case "refresh_pr_evidence":
 		evidence = c.completionRefreshEvidence(ctx, before)
+	case "adopt_head":
+		ev, resolveErr := c.adoptHeadEvidence(ctx, before)
+		if resolveErr != nil {
+			return FactoryItem{}, resolveErr
+		}
+		evidence = ev
 	}
 	raw, err := factoryCommandJournal(cmd, p)
 	if err != nil {
@@ -3871,6 +3877,8 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		return factoryApplyMergeCommand(i, c, p, now)
 	case "link_pr", "refresh_pr_evidence":
 		return factoryApplyCompletionLinks(i, c, p, evidence, now)
+	case "adopt_head":
+		return factoryApplyAdoptHead(i, c, p, evidence, now)
 	case "reconcile", "recover":
 		return fmt.Errorf("%w: %s is handled before the journal's apply and is not applied to an item", ErrFactoryConflict, c.Kind)
 	case "revision_propose":

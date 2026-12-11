@@ -548,11 +548,32 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 				return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 			}
 			if len(item.Rounds) == 0 {
-				return out, fmt.Errorf("%w: newest round carries no narration", ErrFactoryRefused)
+				// No round at all is the strongest form of no narration: there
+				// is nothing to describe the pull request with.
+				return out, fmt.Errorf("%w: no round carries narration", ErrFactoryRefused)
 			}
 			round := item.Rounds[len(item.Rounds)-1]
 			if round.Implementation == nil || round.Implementation.Narration == nil {
-				return out, fmt.Errorf("%w: newest round %d carries no narration", ErrFactoryRefused, round.Number)
+				// A round that recorded no narration described nothing: it is a
+				// round the journal opened and no implementer filled, or a repair
+				// that ended in a decision before it ran. The head still carries
+				// the work the newest round that did implement wrote, so the
+				// description borrows that narration rather than refusing — the
+				// refusal is permanent, because nothing rewrites the round and a
+				// retry resumes into this same step.
+				narrated, ok := factoryNarratedRound(item)
+				if !ok {
+					return out, fmt.Errorf("%w: no round carries narration", ErrFactoryRefused)
+				}
+				if round.Implementation == nil {
+					round.Implementation = narrated.Implementation
+				} else {
+					// The round's own record is not touched: only the copy the
+					// body is composed from borrows the narration.
+					copied := *round.Implementation
+					copied.Narration = narrated.Implementation.Narration
+					round.Implementation = &copied
+				}
 			}
 			// The fetch is best effort (spec D11): it runs under a
 			// five-second child of the effect context, which is cancelled as

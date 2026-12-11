@@ -1,4 +1,4 @@
-# Work item 3 — record credential presentation and report it
+# Studio attach 3 — record credential presentation and report it
 
 Factory: `key: studio-attach-3`, `needs: []`, `notAlongside: []`.
 
@@ -11,8 +11,8 @@ presented its credential". The daemon already knows the second fact — it verif
 the credential on every `/mcp` request — it just forgets it. Record it, and put it
 on the view beside the state it currently reports alone.
 
-This item is independent of items 1 and 2: it is daemon-side bookkeeping and the
-view it feeds.
+This item is independent of Studio attach 1 and Studio attach 2: it is
+daemon-side bookkeeping and the view it feeds.
 
 ## Files
 
@@ -225,7 +225,7 @@ move it, do not regenerate to match.
 
 ## Non-goals
 
-- Any retry or attach behaviour (items 1 and 2).
+- Any retry or attach behaviour (Studio attach 1 and Studio attach 2).
 - A Studio (Flutter) surface for the new fields; there is no Dart consumer of
   `MarshalAccessView` today.
 - Changing the credential's TTL, scopes or revocation.

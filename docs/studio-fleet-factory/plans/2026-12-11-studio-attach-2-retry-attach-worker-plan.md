@@ -1,4 +1,4 @@
-# Work item 2 — a bounded background attach that retries
+# Studio attach 2 — a bounded background attach that retries
 
 Factory: `key: studio-attach-2`, `needs: [key:studio-attach-1]`, `notAlongside: []`.
 
@@ -252,9 +252,9 @@ CGO_ENABLED=1 go build ./...
 
 ## Risks
 
-- **Do not hold the registry lock across `AttachMarshalStudio`.** Item 1's lock
-  is inside `Register`/`Lookup`/`listWhere`; call `RegisterTools` and let it lock
-  per tool.
+- **Do not hold the registry lock across `AttachMarshalStudio`.** Studio attach
+  1's lock is inside `Register`/`Lookup`/`listWhere`; call `RegisterTools` and
+  let it lock per tool.
 - `AttachMarshalStudio` performs a handshake over the network. Bound it: pass a
   context that the runtime's cancellation already covers, and do not invent a
   second timeout that could exceed the backoff schedule.
@@ -268,7 +268,7 @@ CGO_ENABLED=1 go build ./...
 
 ## Non-goals
 
-- Recording or reporting credential presentation (item 3).
-- The end-to-end cold-start test (item 4).
+- Recording or reporting credential presentation (Studio attach 3).
+- The end-to-end cold-start test (Studio attach 4).
 - Retrying external MCP servers.
 - A per-turn retry after the worker has given up (design open question).

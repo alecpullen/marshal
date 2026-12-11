@@ -76,23 +76,24 @@ works. The view has no field that could say otherwise.
 
 ## Scope
 
-Two defects, four work items:
+Two defects, four Studio attach items:
 
 - **D-A**: a session that loses the enrollment race never gets Studio tools,
   and nothing says so.
 - **D-B**: "connected" cannot be told apart from "actually attached", by the
   user or by a surface.
 
-Item 1 is a foundation (registry concurrency). Item 2 retries the attach (needs
-1). Item 3 records and reports credential presentation (independent). Item 4 is
-an end-to-end cold-start race test (needs 1 and 2).
+Studio attach 1 is a foundation (registry concurrency). Studio attach 2 retries
+the attach (needs 1). Studio attach 3 records and reports credential
+presentation (independent). Studio attach 4 is an end-to-end cold-start race
+test (needs 1 and 2).
 
 Nothing here changes discovery, scopes, authorization, the title/manual-rename
 path, or any external MCP server's behaviour.
 
 ## Design
 
-### 1. The registry accepts late registration (item 1)
+### 1. The registry accepts late registration (Studio attach 1)
 
 `registry.Registry` gains a `sync.RWMutex`; every method takes it. Registration
 is rare, so the write lock also covers schema compilation — simpler than
@@ -138,9 +139,9 @@ exactly what the late attach does — would otherwise deadlock against itself.
 change: `List` releases before any `Register` is attempted.
 
 This is a foundation item. It changes no behaviour on its own; its tests are the
-concurrency ones that make item 2 safe.
+concurrency ones that make Studio attach 2 safe.
 
-### 2. The attach is retried in the background (item 2)
+### 2. The attach is retried in the background (Studio attach 2)
 
 **Retryability is a property of the outcome, not of the state.**
 `enrollMarshalStudio` gains a second return value so the caller can tell an
@@ -175,8 +176,8 @@ run the schedule immediately.
 
 On a connected answer the worker does what the build would have done, in the
 same order: `mcpMgr.AttachMarshalStudio(ctx, opts)`, then
-`mcpMgr.RegisterTools(toolReg)` under item 1's lock. The credential's authority
-is checked per request by the daemon, so a late attach needs no extra policy
+`mcpMgr.RegisterTools(toolReg)` under Studio attach 1's lock. The credential's
+authority is checked per request by the daemon, so a late attach needs no extra policy
 step — the scopes were already fixed by the project's access layer when the
 credential was minted.
 
@@ -228,7 +229,7 @@ in the next turn's prompt. Child registries created before the late attach
 inherit without Studio tools and keep working — `Inherit` is a copy, and a
 second inherit after the attach would add them.
 
-### 3. Presentation is recorded, so the surface can distinguish (item 3)
+### 3. Presentation is recorded, so the surface can distinguish (Studio attach 3)
 
 The daemon already resolves a presented credential to a live binding on every
 `/mcp` request: `marshalBindingFor`
@@ -257,14 +258,14 @@ statement about a session's toolset belongs in a separate field rather than in a
 state that would then mean two things. The answer to the question that cost
 this investigation ten requests is: `state: connected` with **no**
 `credentialPresentedAt` means *enrolled, but this session's runtime has not
-presented its credential yet* — the exact silent case. After item 2 such a
-session either recovers or posts a notice, so the pair is also the evidence that
-the retry failed.
+presented its credential yet* — the exact silent case. After Studio attach 2
+such a session either recovers or posts a notice, so the pair is also the
+evidence that the retry failed.
 
 `MarshalAccessView` is defined in `web/bridge/http.go` and is not part of
 `web/bridge/contract`, so no Dart module regeneration is involved.
 
-### 4. An end-to-end cold-start race test (item 4)
+### 4. An end-to-end cold-start race test (Studio attach 4)
 
 A daemon that refuses the first N connections and then answers is the shape that
 broke. The test starts one on a temporary unix socket, builds a runtime against
@@ -272,7 +273,8 @@ it, and asserts the session ends with `mcp.marshal-studio.*` registered —
 without restarting anything. Its companion case runs the same fixture with
 retries exhausted and asserts the notice appears exactly when the socket exists.
 
-Items 1 and 2 must land first; the test is the regression guard for both.
+Studio attach 1 and Studio attach 2 must land first; the test is the regression
+guard for both.
 
 ### 5. What does not change
 
@@ -286,9 +288,9 @@ servers and the per-server failure notice; `mcpOptions`'s shape; the
 
 **A retried attach mutates a live registry.** A toolset that grows mid-session
 is new: today the set is fixed at build. Every added tool is individually valid
-(item 1's lock, `Register`'s own validation), the set is only ever additive, and
-the alternative — restarting the session to pick up a late daemon — is what the
-user already has to do wrong. Accepted.
+(Studio attach 1's lock, `Register`'s own validation), the set is only ever
+additive, and the alternative — restarting the session to pick up a late
+daemon — is what the user already has to do wrong. Accepted.
 
 **A session that genuinely has no daemon pays one failed attempt and no more.**
 `willRetry()` is only true on `ErrMarshalUnavailable`, which for an absent
@@ -333,24 +335,25 @@ the case is rare by construction now that it retries.
 
 ## Testing
 
-Item 1: concurrent `Register`/`Lookup`/`List`/`Dispatch`/`Replace`/`Inherit`
+Studio attach 1: concurrent `Register`/`Lookup`/`List`/`Dispatch`/`Replace`/`Inherit`
 under `-race`; duplicate registration across goroutines returns
 `ErrDuplicateTool` exactly once; a handler that registers during `Dispatch`
 does not deadlock.
 
-Item 2: a fake daemon (unix socket, refuses N times, then answers) proves the
-retry attaches and registers; `willRetry()` false for `unsupported`, `ambiguous`
-and token-less `connected`; no retry when the socket does not exist; the notice
-appears only with a socket present, and names no token; `Quiesce` returns with
-no worker goroutine running; a cancelled worker registers nothing.
+Studio attach 2: a fake daemon (unix socket, refuses N times, then answers)
+proves the retry attaches and registers; `willRetry()` false for `unsupported`,
+`ambiguous` and token-less `connected`; no retry when the socket does not
+exist; the notice appears only with a socket present, and names no token;
+`Quiesce` returns with no worker goroutine running; a cancelled worker
+registers nothing.
 
-Item 3: `markPresented` is first-write-wins; a revoked client is not
+Studio attach 3: `markPresented` is first-write-wins; a revoked client is not
 resurrected; the view carries both timestamps; `state` is unchanged by
 presentation (the existing access tests stay green).
 
-Item 4: the cold-start race end to end, and the exhausted-retry notice case.
+Studio attach 4: the cold-start race end to end, and the exhausted-retry notice case.
 
-`web/bridge` tests are stdlib-only (`TestWebIsStdlibOnly`); item 3 adds no
+`web/bridge` tests are stdlib-only (`TestWebIsStdlibOnly`); Studio attach 3 adds no
 import beyond what `http.go` already uses.
 
 ## Decisions and trade-offs

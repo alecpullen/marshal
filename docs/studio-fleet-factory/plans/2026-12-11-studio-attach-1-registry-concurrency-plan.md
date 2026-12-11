@@ -1,4 +1,4 @@
-# Work item 1 — registry concurrency for late tool registration
+# Studio attach 1 — registry concurrency for late tool registration
 
 Factory: `key: studio-attach-1`, `needs: []`, `notAlongside: []`.
 
@@ -9,8 +9,9 @@ Design: [`../studio-attach-resilience-design.md`](../studio-attach-resilience-de
 `registry.Registry` becomes safe to read and write concurrently, so a tool added
 after the runtime is built cannot race a running turn's lookup.
 
-This item changes no behaviour. It is the foundation item 2 stands on: without
-it, a late MCP attach registers into a map that turns read concurrently.
+This item changes no behaviour. It is the foundation Studio attach 2 stands on:
+without it, a late MCP attach registers into a map that turns read
+concurrently.
 
 ## Files
 
@@ -172,6 +173,6 @@ CGO_ENABLED=1 go build ./...
 
 ## Non-goals
 
-- Any late-attach logic (item 2).
+- Any late-attach logic (Studio attach 2).
 - A batch or staging registration API (design D3).
 - Changing tool validation, schemas or dispatch semantics.

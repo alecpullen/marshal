@@ -1,4 +1,4 @@
-# Work item 4 — the cold-start race, end to end
+# Studio attach 4 — the cold-start race, end to end
 
 Factory: `key: studio-attach-4`, `needs: [key:studio-attach-1, key:studio-attach-2]`, `notAlongside: []`.
 
@@ -10,10 +10,11 @@ A regression guard for the exact production failure: a session builds while the
 daemon is not yet answering, and ends the race holding Studio tools without a
 restart.
 
-Items 1 and 2 test their pieces — the registry's concurrency and the worker's
-retry loop with a fake manager. This item tests the composition: a real runtime,
-a real `mcp.Manager`, a real registry, and a daemon socket that refuses the first
-attempts. It is the test that would have failed before this work and passes after.
+Studio attach 1 and Studio attach 2 test their pieces — the registry's
+concurrency and the worker's retry loop with a fake manager. This item tests the
+composition: a real runtime, a real `mcp.Manager`, a real registry, and a daemon
+socket that refuses the first attempts. It is the test that would have failed
+before this work and passes after.
 
 ## Files
 
@@ -124,9 +125,9 @@ message or the item report.
 
 ## Risks
 
-- **Do not test the worker in isolation here** — that is item 2's job. If the
-  fixture has to reach into `runStudioAttach`, the composition is not being
-  tested; assert through the runtime instead.
+- **Do not test the worker in isolation here** — that is Studio attach 2's job.
+  If the fixture has to reach into `runStudioAttach`, the composition is not
+  being tested; assert through the runtime instead.
 - A listener that answers before the build's first attempt makes the test prove
   nothing. Make the refusal deterministic (Task 1) and assert assertion 1 passes
   before waiting for the tool.
@@ -139,8 +140,8 @@ message or the item report.
 
 ## Non-goals
 
-- Unit tests for the retry policy, the notice rule or the registry lock (items 1
-  and 2).
-- Credential presentation and the access view (item 3).
+- Unit tests for the retry policy, the notice rule or the registry lock (Studio
+  attach 1 and Studio attach 2).
+- Credential presentation and the access view (Studio attach 3).
 - Testing external MCP servers.
 - Load, timing or throughput assertions.

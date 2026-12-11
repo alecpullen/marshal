@@ -1116,6 +1116,58 @@ void main() {
     expect(factory.statusOf('local', 'item-1'), isNull);
   });
 
+  test('healthOf returns what the bridge served', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1')],
+        factoryHealth: FactoryHealth(
+          scheduler: 'running',
+          lastPassAt: '2026-11-17T09:55:00Z',
+          failures: 2,
+          lastError: 'tick: item item-1 could not be advanced',
+          lastErrorAt: '2026-11-17T09:56:00Z',
+          forgePausedTil: '2026-11-17T10:15:00Z',
+          failingItems: 1,
+        ),
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    await factory.refresh('local');
+
+    final health = factory.healthOf('local');
+    expect(health?.scheduler, 'running');
+    expect(health?.failures, 2);
+    expect(health?.lastError, 'tick: item item-1 could not be advanced');
+    expect(health?.forgePausedTil, '2026-11-17T10:15:00Z');
+    expect(health?.failingItems, 1);
+    expect(health?.restart, isNull);
+  });
+
+  test('an older bridge without health reads as null', () async {
+    // The fixture answers 404 for a host with no health, which is what a bridge
+    // that does not serve the route does: nothing to report, not a healthy
+    // factory, and not a failure — the items still answered.
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1')],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    await factory.refresh('local');
+
+    expect(factory.healthOf('local'), isNull);
+    expect(factory.failure('local'), isNull);
+    expect(factory.byId('local', 'item-1')?.id, 'item-1');
+  });
+
   test('isHeld reads the bridge\u2019s daemon-update hold', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(

@@ -2118,6 +2118,15 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _floorQueue(state: kind),
     },
   ),
+  // The factory itself unwell (legibility plan 4): a stopped scheduler and a
+  // new build waiting to load, above the assembly line.
+  ScreenCase(
+    name: 'floor · factory unwell',
+    ready: () => _floorUnwell(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorUnwell(state: kind),
+    },
+  ),
   ScreenCase(
     name: 'edges sheet',
     ready: () => _edgesSheet(),
@@ -2182,6 +2191,21 @@ final screens = <ScreenCase>[
           state: () => _workItemScreen(state: state, decisionKind: kind),
       },
     ),
+  // An ownership conflict: the pull request's head moved outside the factory's
+  // journal, so the card offers adopting the head the forge reports beside its
+  // retry (web/bridge/factory_adopt_head.go).
+  ScreenCase(
+    name: 'work item · an ownership conflict',
+    ready: () => _workItemScreen(decisionKind: 'conflict', adoptHead: true),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'conflict',
+          adoptHead: true,
+        ),
+    },
+  ),
   // A stop on known findings (design C5), the three states a person meets it
   // in: rounds that are not converging, the round allowance used up on a
   // finding no acceptance may pass, and a card whose acceptance the bridge
@@ -3217,8 +3241,14 @@ Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
 /// [decisionKind] is the kind of decision it waits on, which decides what its
 /// ask offers (factory decision 7): a question is answered, a failure retried,
 /// an unknown outcome reconciled, and a delivery choice stated.
-contract.FactoryItem _workItem({String decisionKind = 'question'}) =>
-    contract.FactoryItem.fromJson({
+///
+/// [pull] gives it one open pull request, which is what an adoption needs: the
+/// bridge refuses a head adoption for an item with no pull request whose head it
+/// could adopt (web/bridge/factory_adopt_head.go).
+contract.FactoryItem _workItem({
+  String decisionKind = 'question',
+  bool pull = false,
+}) => contract.FactoryItem.fromJson({
       'id': 'item-8',
       'title': 'Work item thread',
       'state': 'needs_input',
@@ -3312,7 +3342,21 @@ contract.FactoryItem _workItem({String decisionKind = 'question'}) =>
           'subagents': {'enabled': false, 'concurrency': 0},
         },
       ],
-      'prs': <Object?>[],
+      'prs': pull
+          ? <Object?>[
+              {
+                'number': 412,
+                'url': 'https://forge.test/o/r/pull/412',
+                'nodeId': 'node-412',
+                'headRef': 'factory/item-8',
+                'baseRef': 'main',
+                'headSha': 'head-412',
+                'baseSha': 'base-1',
+                'state': 'open',
+                'draft': false,
+              },
+            ]
+          : <Object?>[],
       'effects': <Object?>[],
       'decision': {
         'id': 'decision-1',
@@ -3344,21 +3388,29 @@ contract.FactoryItem _workItem({String decisionKind = 'question'}) =>
     });
 
 /// The work item's thread, or one of its §7 states.
-Widget _workItemScreen({StateKind? state, String decisionKind = 'question'}) =>
-    WorkItemScreen(
-      item: wmodel.WorkItemView.of(
-        'local',
-        _workItem(decisionKind: decisionKind),
-      ),
-      state: state,
-      now: shellNow,
-      // The profiles a retry may route the implementer to, as its host serves
-      // them (factory decision 7).
-      models: [
-        ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
-        ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
-      ],
-    );
+///
+/// [adoptHead] is the host's adoption: a host that cannot adopt draws none, so
+/// the ownership-conflict case offers one and its item holds a pull request
+/// whose head could be adopted (web/bridge/factory_adopt_head.go).
+Widget _workItemScreen({
+  StateKind? state,
+  String decisionKind = 'question',
+  bool adoptHead = false,
+}) => WorkItemScreen(
+  item: wmodel.WorkItemView.of(
+    'local',
+    _workItem(decisionKind: decisionKind, pull: adoptHead),
+  ),
+  state: state,
+  now: shellNow,
+  // The profiles a retry may route the implementer to, as its host serves
+  // them (factory decision 7).
+  models: [
+    ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+    ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
+  ],
+  onAdoptHead: adoptHead ? (_) async {} : null,
+);
 
 /// One finding a review recorded (design C5): the severity the bridge kept, the
 /// file and line it names, and the reviewer's title.
@@ -4390,6 +4442,7 @@ Widget _projectScreen({int tab = 0, StateKind? state}) => ProjectPage(
 FloorModel _floorModel({
   List<contract.WorkerSubagent>? subagents,
   bool waiting = false,
+  List<HealthRow> health = const [],
 }) {
   final planItem = factoryItem(
     id: 'wo-15',
@@ -4723,6 +4776,7 @@ FloorModel _floorModel({
       blocked: false,
     ),
     selectedItemId: multiPrItem.id,
+    health: health,
   );
   assert(floor.rack.length == 4);
   return floor;
@@ -4859,6 +4913,35 @@ Widget _floorQueue({StateKind? state}) => FloorScreen(
   onAttachTui: (_) {},
   onOpenTranscript: (_, _) {},
   onMoveQueueRow: (_, {before, after}) {},
+);
+
+/// The Floor with the factory itself unwell (legibility plan 4): a stopped
+/// scheduler and a new build waiting to load, above the assembly line.
+Widget _floorUnwell({StateKind? state}) => FloorScreen(
+  model: _floorModel(
+    health: const [
+      HealthRow(
+        'Scheduler',
+        'The factory has stopped on studio-box. '
+            'Nothing moves until the daemon restarts.',
+      ),
+      HealthRow(
+        'Daemon',
+        'A new build is waiting to load (waiting for: a running turn). '
+            'Run `marshal daemon restart` on studio-box to load it now.',
+      ),
+    ],
+  ),
+  now: shellNow,
+  state: state,
+  staleAge: state == StateKind.stale ? '4m' : null,
+  onRetry: () {},
+  onNewWorkOrder: () {},
+  onSelectOrder: (_, _) {},
+  onSelectProject: (_) {},
+  onSelectHost: (_) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: (_, _) {},
 );
 
 /// The parked-worker transcript in [status]. A held transcript is the thread

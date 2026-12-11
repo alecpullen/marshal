@@ -28,6 +28,7 @@ class FloorScreen extends StatefulWidget {
     this.onAttachTui,
     this.onOpenTranscript,
     this.onOpenSubagent,
+    this.openChildren = const {},
     this.inspectorBuilder,
     this.showQueue = false,
     this.queueState,
@@ -92,6 +93,11 @@ class FloorScreen extends StatefulWidget {
   /// drawing a control that would do nothing.
   final void Function(String? submissionID)? onApproveTogether;
 
+  /// The workers whose children start open, by `host/agentId`. Empty draws
+  /// every card closed, which is the screen's own default: a caller that knows
+  /// which worker a person came for can open it from the start.
+  final Set<String> openChildren;
+
   @override
   State<FloorScreen> createState() => _FloorScreenState();
 }
@@ -103,7 +109,7 @@ class _FloorScreenState extends State<FloorScreen> {
   /// Which workers' children are open, by host and agent id. It is the
   /// screen's state, not the card's, so a disclosure stays open across the
   /// rebuilds a live floor makes, and for as long as the Floor is shown.
-  final _openChildren = <String>{};
+  late final _openChildren = <String>{...widget.openChildren};
 
   static String _openKey(String host, String agentId) => '$host/$agentId';
 
@@ -207,7 +213,7 @@ class _FloorScreenState extends State<FloorScreen> {
                     ),
                   ),
                 ),
-                ?rack,
+                if (rack != null) _rackStrip(rack, constraints),
               ],
             );
           }
@@ -254,7 +260,7 @@ class _FloorScreenState extends State<FloorScreen> {
                               ),
                             ),
                           ),
-                          rack,
+                          _rackStrip(rack, constraints),
                         ],
                       )
                     : SingleChildScrollView(
@@ -300,7 +306,7 @@ class _FloorScreenState extends State<FloorScreen> {
                               ),
                             ),
                           ),
-                          rack,
+                          _rackStrip(rack, constraints),
                         ],
                       )
                     : SingleChildScrollView(
@@ -887,6 +893,14 @@ class _FloorScreenState extends State<FloorScreen> {
     if (node == null) return;
     _openInspectorSheet(context, order, node);
   }
+
+  /// The worker rack, kept to a share of the floor: a worker's open children
+  /// list scrolls inside the strip rather than pushing the lanes off the
+  /// screen. A closed rack is the height it always was.
+  Widget _rackStrip(Widget rack, BoxConstraints constraints) => ConstrainedBox(
+    constraints: BoxConstraints(maxHeight: constraints.maxHeight * 0.5),
+    child: SingleChildScrollView(child: rack),
+  );
 
   Widget _workerRack(FloorModel model, {bool openSheet = false}) {
     return WorkerRack(

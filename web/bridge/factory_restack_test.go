@@ -589,7 +589,7 @@ func TestFactoryConflictedRestackBecomesATurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{newHead, f.needAt, "conflicts in", "f.txt", "git rebase --onto", "Never force-push"} {
+	for _, want := range []string{newHead, "conflicts in", "f.txt", "git merge " + newHead, "never rebase", "never force-push"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("the turn's prompt lacks %q:\n%s", want, prompt)
 		}

@@ -493,6 +493,8 @@ func (g *factoryGit) remoteHead(ctx context.Context, dir, branch string, cred Cr
 
 // Publish only sends the observed local HEAD when the remote still equals the
 // controller's expected SHA. A lost push response is resolved by rereading it.
+// A head that is not built on the expected remote head is sent with the lease
+// PublishLease uses, because a plain push of it could only be rejected.
 func (g *factoryGit) Publish(ctx context.Context, item FactoryItem, worker FactoryWorker, expectedRemote string) (head, tree string, err error) {
 	return g.publish(ctx, item, worker, expectedRemote, false)
 }
@@ -542,6 +544,13 @@ func (g *factoryGit) publish(ctx context.Context, item FactoryItem, worker Facto
 	if remote != expectedRemote {
 		return "", "", fmt.Errorf("factory: remote branch changed from expected SHA")
 	}
+	// A head that does not descend from the published one — an implementer that
+	// rewrote history — cannot be a fast-forward, so a plain push would be
+	// rejected every time. It is sent leased on the head the item published,
+	// which replaces exactly that head and nothing else.
+	if !lease && expectedRemote != "" && !g.descends(ctx, a.Project, expectedRemote, head) {
+		lease = true
+	}
 	var pushErr error
 	if lease && expectedRemote != "" {
 		_, pushErr = g.fleet.git.PushLease(a.Project, item.Branch, expectedRemote, cred)
@@ -559,6 +568,16 @@ func (g *factoryGit) publish(ctx context.Context, item FactoryItem, worker Facto
 		return "", "", fmt.Errorf("factory: pushed branch but remote verification failed: %w", readErr)
 	}
 	return "", "", fmt.Errorf("factory: remote did not reach expected head")
+}
+
+// descends reports whether head is expectedRemote or built on it, so that
+// pushing head is a fast-forward of the remote. A commit the checkout does not
+// have cannot be an ancestor, and a check that fails for any reason is not a
+// proof of descent: both read as a rewrite, which only ever takes the leased
+// push.
+func (g *factoryGit) descends(ctx context.Context, dir, expectedRemote, head string) bool {
+	_, err := g.git(ctx, dir, "merge-base", "--is-ancestor", expectedRemote, head)
+	return err == nil
 }
 
 // Restack replays the item's own commits — everything after oldBase — onto

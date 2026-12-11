@@ -116,6 +116,19 @@ func factorySeedDidNotRun(item FactoryItem, o FactoryObservation) bool {
 
 // executing reports whether an execution of the effect id is in flight in this
 // controller.
+// factoryPublishDidNotLand reports whether an unconfirmed publish is known to
+// have changed nothing: the checkout is clean with a head of its own, and the
+// remote branch still holds exactly the head the item had published, which is
+// what a push that was rejected or never sent leaves behind. A push that landed
+// leaves the remote at the checkout's head, which the publish outcome accepts
+// instead, and a remote at any other commit is someone else's work, so neither
+// is read as "did not land". A first publish has no published head to compare
+// with and is never settled this way.
+func factoryPublishDidNotLand(item FactoryItem, o FactoryObservation) bool {
+	expected := factoryPublishExpected(item)
+	return expected != "" && o.Error == "" && !o.Dirty && o.HeadSHA != "" && o.HeadSHA != expected && o.RemoteHead == expected
+}
+
 func (c *FactoryController) executing(id string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -485,6 +498,24 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 				}, c.now())
 				if err == nil {
 					return c.internalUpdate(item, "seed_not_run", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
+				}
+			}
+			if e.Kind == "publish" && !c.executing(e.ID) && factoryPublishDidNotLand(item, obs) {
+				// The remote still holds the head the item published, so the
+				// push changed nothing. Record a definite failure so the retry
+				// publishes again — through the publish path as it stands now,
+				// which a rejected push may not have had when it ran — instead
+				// of leaving the item uncertain forever: a retry is refused
+				// while an effect is uncertain.
+				copy := factoryCopy(item)
+				copy.Effects[len(copy.Effects)-1].Status = "dispatched"
+				next, err := CompleteFactoryEffect(copy, e.ID, FactoryOutcome{
+					EffectID:  e.ID,
+					Error:     "publish did not land: the remote branch is still at " + factorySeedShortSHA(obs.RemoteHead),
+					Confirmed: true,
+				}, c.now())
+				if err == nil {
+					return c.internalUpdate(item, "publish_not_landed", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
 				}
 			}
 			if e.Kind == "spawn" && !c.executing(e.ID) && factorySpawnDidNotRun(e, obs) {

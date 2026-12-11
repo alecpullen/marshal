@@ -56,5 +56,10 @@ F0 was executed directly from its spec and has no plan.
 | 24 | [FF-3 Factory Floor projection models](2026-12-03-ff-3-floor-models-plan.md) | 22; parallel-safe with 23 |
 | 25 | [FF-4 Factory Floor screen & inspector](2026-12-03-ff-4-floor-screen-plan.md) | 23, 24 |
 | 26 | [FF-5 Slim Icon Rail & `/floor` cutover](2026-12-03-ff-5-shell-rail-cutover-plan.md) | 25 |
+| 27 | [Factory legibility 1: item status](2026-12-09-factory-legibility-1-item-status-plan.md) | `main` with the forge-resilience PR; spec [`../factory-legibility.md`](../factory-legibility.md) |
+| 28 | [Factory legibility 2: stop cards and one-click Retry](2026-12-09-factory-legibility-2-stop-cards-plan.md) | 27 |
+| 29 | [Factory legibility 3: Now and activity](2026-12-09-factory-legibility-3-now-and-activity-plan.md) | 28 |
+| 30 | [Factory legibility 4: factory health](2026-12-09-factory-legibility-4-health-plan.md) | 27, PR #248 |
+| 31 | [Factory legibility 5: one name and attention](2026-12-09-factory-legibility-5-names-and-attention-plan.md) | 29; its Go task may run beside 28–30 |
 
 The Svelte Studio is frozen, bug fixes only, from the start of plan 2.

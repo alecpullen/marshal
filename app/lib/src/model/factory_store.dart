@@ -50,6 +50,12 @@ class FactoryStore extends ChangeNotifier {
   // statuses could not be read keeps the ones it had while its items stay
   // readable.
   final _statuses = <String, Map<String, FactoryItemStatus>>{};
+  // How the factory's own machinery is doing, per host (legibility spec D8):
+  // the scheduler, the forge's pause, the items that cannot be read, and any
+  // new build waiting to load. It is read beside the statuses and kept the same
+  // way: a failed read leaves what was last served, and a bridge too old to
+  // answer says nothing rather than claiming a healthy factory.
+  final _health = <String, FactoryHealth>{};
   final _failure = <String, String>{};
   final _loaded = <String>{};
   final _lastRead = <String, DateTime>{};
@@ -111,6 +117,12 @@ class FactoryStore extends ChangeNotifier {
   /// (legibility spec D1): an older bridge, a host that has not answered yet, or
   /// a statuses read that failed while the item itself stayed readable.
   FactoryItemStatus? statusOf(String host, String id) => _statuses[host]?[id];
+
+  /// How [host]'s factory itself is doing, or null when its bridge said nothing
+  /// (legibility spec D8): an older bridge, a host that has not answered yet, or
+  /// a health read that failed while the host stayed readable. A null health is
+  /// "nothing to report", never "healthy", so the Floor draws no block for it.
+  FactoryHealth? healthOf(String host) => _health[host];
 
   /// Whether a daemon update holds [id]'s next step on [host]: the bridge has
   /// recorded the step and its drain admits no new one until the daemon is
@@ -352,6 +364,20 @@ class FactoryStore extends ChangeNotifier {
         _statuses[name] = statuses;
       } catch (_) {
         // Kept as it was: an outage says nothing about what was last derived.
+      }
+      // Health is a third read of the same host and is kept the same way: an
+      // older bridge answers null (nothing to say, not "healthy"), and a failed
+      // read leaves what was last served rather than clearing the rows.
+      try {
+        final health = await owner.client.factoryHealth();
+        if (_disposed || _generations[name] != generation) continue;
+        if (health == null) {
+          _health.remove(name);
+        } else {
+          _health[name] = health;
+        }
+      } catch (_) {
+        // Kept as it was: a health read that failed says nothing new.
       }
     }
   }
@@ -814,6 +840,9 @@ class FactoryStore extends ChangeNotifier {
       // — the same repository, the same worker — would otherwise draw another
       // host's cause and unpushed work until the next statuses read.
       _statuses.remove(name);
+      // Health is per host too, and about that host's daemon: a host added
+      // again must not open on the troubles the host it replaced reported.
+      _health.remove(name);
       dropped = true;
     }
     var added = false;

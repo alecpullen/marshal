@@ -691,6 +691,20 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		}
 		writeJSON(w, 200, reader.Statuses(r.Context()))
 	})
+	// How the factory's own machinery is doing (legibility spec D8): the
+	// scheduler, the forge's pause, the items that cannot be read, and the
+	// daemon's own pending restart. It is read from memory, so a Studio poll
+	// reaches neither the forge nor git, and a service that does not derive it
+	// answers 404 — which a client reads as "this bridge does not say", never
+	// as a healthy factory.
+	s.mux.HandleFunc("GET /api/factory/health", func(w http.ResponseWriter, r *http.Request) {
+		reader, ok := api.(factoryHealthReader)
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "factory health is not available"})
+			return
+		}
+		writeJSON(w, 200, reader.Health())
+	})
 	s.mux.HandleFunc("POST /api/factory/items/{id}/commands", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		var cmd FactoryCommand

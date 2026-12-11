@@ -371,6 +371,19 @@
       }
     }
   },
+  "FactoryHealth": {
+    "scheduler": "running",
+    "lastPassAt": "2026-11-17T09:55:00Z",
+    "failures": 2,
+    "lastError": "tick: item item-1 could not be advanced",
+    "lastErrorAt": "2026-11-17T09:56:00Z",
+    "forgePausedUntil": "2026-11-17T10:15:00Z",
+    "failingItems": 1,
+    "restart": {
+      "reasons": ["new build"],
+      "waitingFor": "a running turn"
+    }
+  },
   "FactoryItemClosed": {
     "id": "item-8",
     "title": "Work item thread",

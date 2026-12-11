@@ -100,6 +100,21 @@ func factoryDecision(i *FactoryItem, kind, reason string, now time.Time) {
 	i.Decision = &FactoryDecision{ID: fmt.Sprintf("decision-%s-%d", i.ID, len(i.History)+len(i.Effects)+1), Kind: kind, Reason: reason, CreatedAt: now}
 	i.History = append(i.History, FactoryEvent{At: now, Kind: kind, Message: reason})
 }
+
+// factoryQuestionDecision parks the item on a worker's needs_input report. The
+// decision carries the worker's question and, apart from it, the worker's own
+// reason for asking, so the person reads both. A journal written before this
+// kept the question in Reason and left Question empty; readers fall back to
+// Reason when Question is empty. The history event keeps both texts.
+func factoryQuestionDecision(i *FactoryItem, question, reason string, now time.Time) {
+	factoryDecision(i, "question", reason, now)
+	i.Decision.Question = question
+	msg := question
+	if strings.TrimSpace(reason) != "" {
+		msg = question + "\n\n" + reason
+	}
+	i.History[len(i.History)-1].Message = msg
+}
 func factoryNext(i *FactoryItem, kind, role string, round int, now time.Time) *FactoryEffect {
 	return factoryNextBased(i, kind, role, round, "", now)
 }
@@ -108,6 +123,14 @@ func factoryNext(i *FactoryItem, kind, role string, round int, now time.Time) *F
 // effect kind AdvanceFactory derives for it with the decision cleared, or empty
 // when it derives none. A park records it, so the resume that follows the
 // person's answer continues into the step the wait interrupted (spec §3.3).
+//
+// It derives with no view, because it is asked of one item alone — the item a
+// park is recording, or the one the status route serves as `next`. For an item
+// whose next step depends on another record, that answer is the item's own
+// record's: a stacked item whose base a need moved derives `publish` here, and
+// the scheduler, which holds the journal view, restacks at the boundary
+// instead. `next` is therefore what the item says it continues into, and the
+// restack rule can still revise it at the boundary it belongs to.
 func factoryResumeTo(i FactoryItem, now time.Time) string {
 	cleared := factoryCopy(i)
 	cleared.Decision = nil
@@ -683,7 +706,11 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 					}
 					return i, nil, nil
 				default:
-					factoryDecision(&i, "ci_unavailable", "CI evidence unavailable or blocked", now)
+					// The reason is shared with factoryStopCause, which classifies
+					// it as `checks_blocked`: a cancelled, skipped or timed-out
+					// required check is not a forge that cannot be reached, and a
+					// person must be told the one thing they can act on.
+					factoryDecision(&i, "ci_unavailable", factoryChecksBlockedReason, now)
 					return i, nil, nil
 				}
 			} else {
@@ -769,7 +796,7 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 				kind = "set_ready"
 				role = ""
 				round = 0
-			} else if prev.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && len(i.Rounds) > 1 && prev.TreeSHA != "" && prev.TreeSHA == i.Rounds[len(i.Rounds)-2].TreeSHA && prev.Review != nil && factoryReviewBlocks(*prev.Review) && (len(i.Grants) < 2 || !i.Grants[len(i.Grants)-1].At.After(prev.FinishedAt)) {
+			} else if prev.ApprovalRevision == i.Approvals[len(i.Approvals)-1].Revision && len(i.Rounds) > 1 && prev.TreeSHA != "" && prev.TreeSHA == i.Rounds[len(i.Rounds)-2].TreeSHA && prev.Review != nil && factoryReviewBlocks(*prev.Review) && factoryNoRoundGrantSince(i, prev.FinishedAt) {
 				factoryDecision(&i, "no_progress", "repair did not change the tracked tree", now)
 				return i, nil, nil
 			}
@@ -1385,7 +1412,7 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			return item, fmt.Errorf("factory: missing matching report")
 		}
 		if outcome.Report.Outcome == "needs_input" {
-			factoryDecision(&i, "question", outcome.Report.Question, now)
+			factoryQuestionDecision(&i, outcome.Report.Question, outcome.Report.Reason, now)
 			i.Decision.EffectID = e.ID
 			break
 		}
@@ -2344,6 +2371,32 @@ func (c *FactoryController) observedWithin(i FactoryItem, d time.Duration) bool 
 	return ok && c.now().Sub(at) < d
 }
 
+// LastObservation is the last observation of one item that the forge answered
+// without error, and when that read was taken. It is served beside the journal
+// record so a client can say what the forge last said about an item's pull
+// request without asking the forge again (legibility spec D1). ok is false when
+// the item has never been observed successfully, so a client can tell "nothing
+// is known" from an observation that happened to carry nothing.
+//
+// The time is the one stored with that observation, not the item's last
+// attempt: a read that failed leaves the evidence where it was, and dating it
+// to the failure would tell a client its old mergeability was just confirmed.
+func (c *FactoryController) LastObservation(id string) (FactoryObservation, time.Time, bool) {
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	obs, ok := c.obs.last[id]
+	if !ok {
+		return FactoryObservation{}, time.Time{}, false
+	}
+	at, ok := c.obs.lastAt[id]
+	if !ok {
+		// A remembered observation always has its time; falling back to the
+		// attempt keeps a zero out of a served status if that ever changes.
+		at = c.obs.observed[id]
+	}
+	return obs, at, true
+}
+
 // observeFor reads an item for the scheduler: at most once per tick, and not
 // at all while the forge is rate limited, the item's reads are backing off
 // after a failure, or the item waits on a person and was read recently.
@@ -2380,6 +2433,27 @@ func (c *FactoryController) observeFor(ctx context.Context, i FactoryItem) facto
 			c.obs.observed = map[string]time.Time{}
 		}
 		c.obs.observed[i.ID] = now
+	}
+	if factoryUsesForge(i) && r.class == observeOK && r.err == nil {
+		// Only a read the forge answered is remembered: a failure leaves the
+		// last good observation in place, so a status served during an outage
+		// reports what was last true rather than nothing or an error. The forge
+		// condition matches the one `observed` is written under, so the two maps
+		// describe the same event: an item read from local state alone has no
+		// observation time to report, and reporting one at the zero time would
+		// read as "never observed" for something the controller just read.
+		if c.obs.last == nil {
+			c.obs.last = map[string]FactoryObservation{}
+		}
+		if c.obs.lastAt == nil {
+			c.obs.lastAt = map[string]time.Time{}
+		}
+		c.obs.last[i.ID] = r.obs
+		// The time goes with the read, not with the attempt: `observed` above
+		// moves on every try, failures included, so serving it beside this
+		// observation would date an old mergeability to an outage that taught
+		// the controller nothing.
+		c.obs.lastAt[i.ID] = now
 	}
 	switch r.class {
 	case observeOK, observePermanent:
@@ -3513,7 +3587,12 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		}
 		// The answer's own event carries the attribution and names the
 		// decision it resolved: a nil principal writes the entry unchanged.
-		i.History = append(i.History, p.event("answer", c.Answer, c.DecisionID, now))
+		// The event names the effect that asked, so the prompt of the step the
+		// answer unblocks can carry the question and this answer
+		// (factoryAnsweredQuestionSection).
+		answered := p.event("answer", c.Answer, c.DecisionID, now)
+		answered.EffectID = e.ID
+		i.History = append(i.History, answered)
 		i.Decision = nil
 		i.State = "repairing"
 	case "stop":
@@ -3535,7 +3614,16 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 	case "accept":
 		return factoryApplyAcceptance(i, c, p, now)
 	case "retry":
-		if i.Decision == nil || i.Decision.ID != c.DecisionID || c.AdditionalRounds <= 0 || strings.TrimSpace(c.Reason) == "" {
+		// A retry that grants no rounds is the one-click form (legibility spec
+		// D4): it is admitted whenever the allowance is not spent, because the
+		// step it continues into is already allowed. Rounds are only demanded
+		// when there is nothing left to run, which is what retryNeedsRounds
+		// says. The grant is journalled either way, so a zero-round retry is
+		// still recorded as what the person did.
+		if i.Decision == nil || i.Decision.ID != c.DecisionID || c.AdditionalRounds < 0 || strings.TrimSpace(c.Reason) == "" {
+			return ErrFactoryConflict
+		}
+		if c.AdditionalRounds == 0 && factoryRetryNeedsRounds(*i, factoryResumeTo(*i, now)) {
 			return ErrFactoryConflict
 		}
 		if n, pending := factoryRevisionActivationPending(*i); pending {

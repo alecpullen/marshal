@@ -20,7 +20,7 @@ daemon, unit or binaries.
 
 | Command | What it establishes |
 | --- | --- |
-| `sh scripts/dev-daemon-drain_test.sh legacy-adoption` | A busy daemon that lacks `durableRestartDrain` is refused by `scripts/dev-daemon.sh` **before** it builds, stages, drains or restarts anything: the two binaries, the Studio and the unit file stay byte-identical. A legacy passive `selfRestart` that is already pending stays the daemon's own pending restart — the helper neither turns it into a drain nor sends a second restart. A staged candidate is then adopted explicitly, and the adopted unit runs the stable launcher with the installed service arguments carried verbatim. A later busy update stages and drains normally, and the launcher serves the drained pair. |
+| `sh scripts/dev-daemon-drain_test.sh legacy-adoption` | A busy daemon that lacks `durableRestartDrain` is refused by `scripts/dev-daemon.sh` **before** it builds, stages, drains or restarts anything: the two binaries, the Studio and the unit file stay byte-identical. A legacy passive `selfRestart` that is already pending stays the daemon's own pending restart — the helper neither turns it into a drain nor sends a second restart. A staged candidate is then adopted explicitly, and the adopted unit runs the stable launcher with the installed service arguments carried (including a hand-added `--max-concurrent 8`) and the Studio named explicitly. A later busy update stages and drains normally, and the launcher serves the drained pair. |
 | `sh scripts/dev-daemon-drain_test.sh` | Every case of the update helper, including the ones above; a named run must not be the only green run. |
 | the launcher and unit gate, below | The launcher's own behaviour against a real subprocess: one consumed launch attempt, a failed exec recorded rather than retried, repeated service-manager invocations that exec nothing, the offline status a failed activation leaves, and the explicit recovery that selects a verified pair. Both unit renderers are read back with their platform's own escaping. |
 | `CGO_ENABLED=1 go build ./cmd/marshal ./cmd/webbridge` | The subcommands quoted below exist in the build you are about to install. |
@@ -175,6 +175,14 @@ While the daemon answers, the same operation is printed from its own answer
 instead, which also names the target and the builds: `drain: draining drain-1
 (target pair-staged dev+built-1)`, then the running and staged pairs.
 
+With a pair staged and no drain requested, a running daemon prints
+`drain: staged <pair> (no request recorded)`. A `blocker <project>: installing
+its drain gate` line under it is not a stuck drain: a project child registers
+with the drain account when it starts, and its gate is asked for only when a
+drain request is recorded. `marshal daemon restart --drain` installs it on every
+live owner, an idle one included, and an idle owner seals at once and stops being
+listed. Until then the line only means that no request has asked.
+
 The failed activation:
 
 ```text
@@ -195,8 +203,32 @@ ExecStart="<daemon dir>/launcher/marshal" "daemon" "launch-generation" \
   "<installed webbridge>" "--socket" ... "--marshal-bin" "<installed marshal>" ...
 ```
 
-The arguments after `--` are the unit's own, verbatim. On macOS the same
-arguments are the plist's `ProgramArguments`, rendered by `LaunchdPlist`.
+The arguments after `--` are the unit's own. On macOS the same arguments are
+the plist's `ProgramArguments`, rendered by `LaunchdPlist`. Adoption reads them
+back from the installed unit rather than re-deriving them from the user's
+config, and combines them with what this release writes by one rule:
+
+- A flag the install spec owns (`--socket`, `--state-dir`, `--workspace`,
+  `--marshal-bin`, `--idle-session-timeout`, `--egress`, `--web-listen`,
+  `--web-group`, `--public-url`, `--preview-addr`, `--preview-url`,
+  `--projects-dir`, `--studio-dir`, `--secrets local` with
+  `--secrets-key-file`, `--studio-drain-control`, `--oauth-refresh`,
+  `--tunnels`) is read into the spec and rendered once, from the spec, in the
+  order a plain install writes it.
+- Every other argument (a flag an operator added by hand, such as
+  `--max-concurrent 8`, or one a newer release wrote), with its value, is
+  carried unchanged and in the order it was found. It renders after the spec's
+  own flags and before the final `--oauth-refresh --tunnels`. A carried flag the
+  spec also owns is not written a second time.
+- A later `marshal daemon install` on a managed unit reads the unit back the
+  same way, so a reinstall keeps the carried arguments and the Studio.
+
+The webbridge a managed unit runs is the staged pair's own copy, under
+`<daemon dir>/state/gen/<pair>/`, which has no `share/marshal/studio` beside it.
+Adoption therefore searches for the Studio beside the *installed* webbridge, the
+search webbridge makes at startup, prints it as `studio:`, and writes it into the
+unit as `--studio-dir <dir>`. No `--studio-dir` is written when no Studio is
+found, and one the installed unit already names is kept as it is.
 
 ## Before the maintenance window
 

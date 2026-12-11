@@ -53,6 +53,14 @@ type (
 	FactoryOutcome = contract.FactoryOutcome
 	// FactoryDecision is contract.FactoryDecision.
 	FactoryDecision = contract.FactoryDecision
+	// FactoryItemStatus is contract.FactoryItemStatus: the status a client is
+	// served beside the journal record. It is derived on request and never
+	// stored, so it has no place in the journal.
+	FactoryItemStatus = contract.FactoryItemStatus
+	// FactoryWorkerStatus is contract.FactoryWorkerStatus.
+	FactoryWorkerStatus = contract.FactoryWorkerStatus
+	// FactoryStatuses is contract.FactoryStatuses.
+	FactoryStatuses = contract.FactoryStatuses
 	// FactoryProvenance is contract.FactoryProvenance.
 	FactoryProvenance = contract.FactoryProvenance
 	// FactoryEvent is contract.FactoryEvent.

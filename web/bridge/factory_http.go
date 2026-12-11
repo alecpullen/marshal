@@ -677,6 +677,20 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		}
 		writeJSON(w, 200, map[string]any{"item": item})
 	})
+	// The derived status is served beside the journal record rather than in it
+	// (legibility spec D1): why each item stopped, what it continues into, and
+	// what its worker and retained checkout hold. It is computed on request from
+	// local state only, so a Studio poll never reaches the forge, and a service
+	// that does not derive it answers an empty map — which a client reads as
+	// "this bridge does not say", never as "nothing is stopped".
+	s.mux.HandleFunc("GET /api/factory/statuses", func(w http.ResponseWriter, r *http.Request) {
+		reader, ok := api.(factoryStatusReader)
+		if !ok {
+			writeJSON(w, 200, FactoryStatuses{Statuses: map[string]FactoryItemStatus{}})
+			return
+		}
+		writeJSON(w, 200, reader.Statuses(r.Context()))
+	})
 	s.mux.HandleFunc("POST /api/factory/items/{id}/commands", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		var cmd FactoryCommand

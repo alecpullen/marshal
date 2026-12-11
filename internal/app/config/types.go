@@ -59,12 +59,21 @@ type Config struct {
 	SessionRouting SessionRouting `toml:"-"`
 }
 
-// SessionRouting selects a routing profile for one session and rebinds
-// individual roles to presets. The zero value changes nothing.
+// SessionRouting selects the model and thinking effort for one session.
+// Model overrides the default slot for that session; absent fields change
+// nothing. Legacy profile routing is still accepted (and deprecated) so a
+// caller that has not cut over keeps working.
 type SessionRouting struct {
-	// Profile names the profile to use instead of [profile] default.
+	// Model is a canonical "<provider>/<model>" reference overriding
+	// models.default for this session.
+	Model string
+	// Thinking is an optional initial thinking effort ("off", "low",
+	// "medium", "high", …). Empty leaves the per-model override or the
+	// provider default in charge.
+	Thinking string
+	// Deprecated: transitional profile routing, accepted until M6.
 	Profile string
-	// Overrides binds roles to preset names within that profile.
+	// Deprecated: transitional per-role preset bindings, accepted until M6.
 	Overrides map[routing.AgentRole]string
 	// Role names the role this session's own turns run as. A turn resolves
 	// its role from its task class (an editing turn the implementer, a
@@ -79,13 +88,43 @@ type SessionRouting struct {
 
 // Empty reports whether the routing changes nothing.
 func (r SessionRouting) Empty() bool {
-	return r.Profile == "" && len(r.Overrides) == 0 && r.Role == ""
+	return r.Model == "" && r.Thinking == "" && r.Profile == "" &&
+		len(r.Overrides) == 0 && r.Role == ""
 }
 
-// ValidateSessionRouting checks r against the config: the profile must exist,
-// every override role must be a known role and every override value a known
-// preset.
+// ValidThinkingToken reports whether level is usable as a thinking effort: a
+// non-empty ASCII token with no whitespace. Unknown-but-well-formed levels are
+// left to the provider (an unrecognized effort is a provider decision, not a
+// config syntax error), but a stray space or an empty string is a typo.
+func ValidThinkingToken(level string) bool {
+	if level == "" {
+		return false
+	}
+	for _, r := range level {
+		if r <= ' ' || r > '~' {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidateSessionRouting checks r against the config: a model reference must
+// parse and name a configured provider (no preset or override entry is
+// required), thinking must be a well-formed token, the profile must exist,
+// and every override role must be a known role bound to a known preset.
 func (c Config) ValidateSessionRouting(r SessionRouting) error {
+	if r.Model != "" {
+		provider, _, ok := routing.ParseModelRef(r.Model)
+		if !ok {
+			return fmt.Errorf("invalid model reference %q", r.Model)
+		}
+		if _, known := c.Providers[provider]; !known {
+			return fmt.Errorf("model %q: unknown provider %q", r.Model, provider)
+		}
+	}
+	if r.Thinking != "" && !ValidThinkingToken(r.Thinking) {
+		return fmt.Errorf("invalid thinking level %q", r.Thinking)
+	}
 	if r.Profile != "" {
 		if _, ok := c.AgentProfiles[r.Profile]; !ok {
 			// The implicit default profile is valid by name: it is what
@@ -179,7 +218,21 @@ func (c *ScratchpadConfig) ApplyDefaults() {
 }
 
 type ModelsConfig struct {
-	Presets map[string]routing.ModelPreset `toml:"presets"`
+	// Default, Fast and Reviewer are the flat chat slots: canonical
+	// "<provider>/<model>" references. Fast and Reviewer are optional and
+	// fall back to Default. None requires a [models.presets] entry.
+	Default  string `toml:"default,omitempty"`
+	Fast     string `toml:"fast,omitempty"`
+	Reviewer string `toml:"reviewer,omitempty"`
+	// Overrides holds sparse per-model tuning keyed by canonical
+	// "<provider>/<model>". An absent entry means "provider probe + model
+	// catalogue + locality defaults"; a zero-value entry is pruned on save.
+	Overrides map[string]routing.ModelOverride `toml:"overrides,omitempty"`
+	// Presets is retained only as a migration source and a transitional
+	// write target until M6 deletes the preset concept.
+	//
+	// Deprecated: transitional field populated alongside Overrides.
+	Presets map[string]routing.ModelPreset `toml:"presets,omitempty"`
 }
 
 type AgentRoleConfig struct {
@@ -854,12 +907,14 @@ type IndexingConfig struct {
 	MaxSearchableFileBytes int64    `toml:"max_searchable_file_bytes"`
 	Watch                  *bool    `toml:"watch"`             // nil = auto (on iff embedding configured)
 	WatchDebounceMs        int      `toml:"watch_debounce_ms"` // default 1000
-	// EmbeddingPreset names the preset ("<provider>/<model>") used to embed
-	// code for semantic search. Empty disables embeddings. This replaced the
-	// legacy [agent_profiles.<profile>.roles] embedding role binding, which
-	// profile synthesis and model switches could silently drop;
-	// MigrateEmbeddingRoleBinding moves old bindings here at load.
-	EmbeddingPreset string `toml:"embedding_preset"`
+	// EmbeddingModel names the canonical "<provider>/<model>" used to embed
+	// code for semantic search. Empty disables embeddings. It replaces the
+	// preset-based EmbeddingPreset below and needs no pre-registration.
+	EmbeddingModel string `toml:"embedding_model,omitempty"`
+	// EmbeddingPreset is the legacy preset name used to embed code.
+	//
+	// Deprecated: MigrateLegacyRouting copies it into EmbeddingModel at load.
+	EmbeddingPreset string `toml:"embedding_preset,omitempty"`
 }
 
 // ProviderConfig is one [providers.<name>] entry. Type selects the wire

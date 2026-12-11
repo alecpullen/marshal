@@ -19,6 +19,13 @@ import (
 // path (typically .marshal/config.toml). It preserves any unrelated sections
 // already present in the file.
 //
+// [models] is never written here: its slots, sparse overrides and legacy
+// presets are user-global only, so this save adds nothing to the section. A
+// section the file already carries is preserved verbatim rather than
+// dropped — the loader deliberately keeps ignored slot values and unresolved
+// hoist conflicts on disk, and erasing them here would remove the evidence
+// their diagnostics point at.
+//
 // layers carries the load-time snapshots (config.LoadLayers). Only values
 // the project layer itself contributes are persisted: a section whose
 // merged value equals the user-layer value came from the user config or
@@ -37,10 +44,19 @@ func SaveProjectConfig(path string, cfg Config, layers Layers) error {
 		}
 	}
 
-	// [providers] and [models.presets] are user-global only: writeSections
-	// never emits them, so API keys cannot land in this shared,
-	// often-committed file (they live in the user config; see
-	// SaveUserConfigProviderAPIKey and writeGlobalSections).
+	// [providers] is user-global only: writeSections never emits it, so API
+	// keys cannot land in this shared, often-committed file (they live in the
+	// user config; see SaveUserConfigProviderAPIKey and writeGlobalSections).
+	//
+	// [models] is user-global only too, and writeSections never emits it, so
+	// a project save adds nothing to the section. It is deliberately NOT
+	// cleared here: the loader strips the ignored slot values from the copy
+	// it merges while leaving the raw mirror intact ("a value that is merely
+	// ignored must stay on disk where its author put it"), and the hoist
+	// leaves a conflicting [models.overrides]/[models.presets] entry in the
+	// project file precisely so its HoistConflicts diagnostic can be acted
+	// on. Dropping the section here would erase both before the user ever saw
+	// them, so the loaded section is written back as-is.
 	writeSections(&file, cfg, Default())
 	// snapshots.global_max_bytes is user-global only: strip it before the
 	// layer diff so it is never emitted into the project file, regardless of
@@ -145,7 +161,12 @@ func SaveUserConfigSection(path string, cfg Config, baseline ...Config) error {
 	writeSections(&file, cfg, Default())
 	// [providers] and [models.presets] are user-global only — SaveProjectConfig
 	// deliberately never calls writeGlobalSections.
-	writeGlobalSections(&file, cfg, baseline...)
+	//
+	// writeModelSlots is false: this is the general-purpose section save
+	// (config/set_routing, config/set_budgets, the config.* tools), not a
+	// models write. It must not persist a flat slot the load-time migration
+	// derived from profile.active_preset — see writeGlobalSections.
+	writeGlobalSections(&file, cfg, false, baseline...)
 	data, err := toml.Marshal(&file)
 	if err != nil {
 		return fmt.Errorf("marshal user config: %w", err)
@@ -346,6 +367,7 @@ func writeSections(file *configFile, cfg Config, def Config) {
 			MaxSearchableFileBytes: strutil.Ptr(cfg.Indexing.MaxSearchableFileBytes),
 			Watch:                  cfg.Indexing.Watch,
 			WatchDebounceMs:        strutil.Ptr(cfg.Indexing.WatchDebounceMs),
+			EmbeddingModel:         strutil.Ptr(cfg.Indexing.EmbeddingModel),
 			EmbeddingPreset:        strutil.Ptr(cfg.Indexing.EmbeddingPreset),
 		}
 	}
@@ -615,10 +637,25 @@ func writeSections(file *configFile, cfg Config, def Config) {
 }
 
 // writeGlobalSections applies the user-global-only sections of cfg onto file
-// in place: [providers] and [models.presets]. Only SaveUserConfigSection and
-// the targeted SaveUserConfig* writers may persist these — project saves
+// in place: [providers], [models.presets], [models.overrides] and — when
+// writeModelSlots is true — the flat chat slots. Only SaveUserConfigSection
+// and the targeted SaveUserConfig* writers may persist these — project saves
 // never emit them, so credentials cannot leak into a shared, often-committed
 // project file.
+//
+// writeModelSlots decides whether the flat slots may be *authored* from cfg.
+// It is false for the general-purpose section save and true for an explicit
+// models write. The distinction exists because load-time migration fills the
+// slots from profile.active_preset: persisting that derived value would pin
+// the old model, and since migration only fills empty slots every later load
+// would keep the pin — so a legacy writer that switches profile.active_preset
+// (the TUI's /models and /connect paths until they write the new schema, and
+// config/set_routing) would silently stop changing the model, and that save
+// would re-pin the stale value. Left unwritten, the slot is re-derived from
+// whatever active_preset says on each load, which is exactly the legacy
+// behaviour those paths expect. A slot the file already carries is preserved
+// either way: once models.default is on disk the user (or an explicit models
+// save) wrote it, and it outranks the legacy pointer.
 //
 // Provider entries are persisted including API keys. This is intentional:
 // the TUI /settings flow needs to save provider configuration to disk so it
@@ -627,7 +664,7 @@ func writeSections(file *configFile, cfg Config, def Config) {
 // owner-only 0600 permissions. If a user does not want keys persisted, they
 // should use api_key_env to reference an environment variable instead of
 // embedding the key directly.
-func writeGlobalSections(file *configFile, cfg Config, baseline ...Config) {
+func writeGlobalSections(file *configFile, cfg Config, writeModelSlots bool, baseline ...Config) {
 	// [budgets] is user-global only. A section equal to the defaults is
 	// removed so resetting a cap does not leave the old value on disk.
 	if cfg.Budgets == Default().Budgets {
@@ -658,16 +695,63 @@ func writeGlobalSections(file *configFile, cfg Config, baseline ...Config) {
 			file.Providers = merged
 		}
 	}
-	if len(cfg.Models.Presets) > 0 || (len(baseline) > 0 && baseline[0].Models.Presets != nil) {
-		var diskPresets map[string]routing.ModelPreset
+	// [models] is user-global only. The flat slots and the sparse override
+	// table are written alongside the legacy preset map: an empty slot is
+	// removed from the file rather than written as "", and a zero-value
+	// override is pruned so the file stays minimal.
+	//
+	// The slots are carried over from the file as they are unless
+	// writeModelSlots authorizes authoring them from cfg. The migration fills
+	// them from profile.active_preset on every load, so writing that derived
+	// value from a general-purpose save would pin the model the user has
+	// since switched away from — see the function comment.
+	writeModels := len(cfg.Models.Presets) > 0 ||
+		len(cfg.Models.Overrides) > 0 ||
+		writeModelSlots ||
+		(len(baseline) > 0 && (baseline[0].Models.Presets != nil || baseline[0].Models.Overrides != nil))
+	if writeModels {
+		models := &fileModels{}
 		if file.Models != nil {
-			diskPresets = file.Models.Presets
+			models.Default = file.Models.Default
+			models.Fast = file.Models.Fast
+			models.Reviewer = file.Models.Reviewer
 		}
-		merged := mergeMap(diskPresets, cfg.Models.Presets, baselinePresets(baseline))
-		if len(merged) == 0 {
+		if writeModelSlots {
+			models.Default = nil
+			if cfg.Models.Default != "" {
+				models.Default = strutil.Ptr(cfg.Models.Default)
+			}
+			models.Fast = nil
+			if cfg.Models.Fast != "" {
+				models.Fast = strutil.Ptr(cfg.Models.Fast)
+			}
+			models.Reviewer = nil
+			if cfg.Models.Reviewer != "" {
+				models.Reviewer = strutil.Ptr(cfg.Models.Reviewer)
+			}
+		}
+		if len(cfg.Models.Presets) > 0 || (len(baseline) > 0 && baseline[0].Models.Presets != nil) {
+			var diskPresets map[string]routing.ModelPreset
+			if file.Models != nil {
+				diskPresets = file.Models.Presets
+			}
+			merged := mergeMap(diskPresets, cfg.Models.Presets, baselinePresets(baseline))
+			if len(merged) > 0 {
+				models.Presets = normalizedPresets(merged)
+			}
+		}
+		if len(cfg.Models.Overrides) > 0 || (len(baseline) > 0 && baseline[0].Models.Overrides != nil) {
+			var diskOverrides map[string]routing.ModelOverride
+			if file.Models != nil {
+				diskOverrides = file.Models.Overrides
+			}
+			merged := prunedOverrides(mergeMap(diskOverrides, cfg.Models.Overrides, baselineOverrides(baseline)))
+			models.Overrides = merged
+		}
+		if fileModelsIsEmpty(models) {
 			file.Models = nil
 		} else {
-			file.Models = &fileModels{Presets: normalizedPresets(merged)}
+			file.Models = models
 		}
 	}
 	// [external_agents] is user-global only, and a Config that crossed the
@@ -713,6 +797,15 @@ func baselinePresets(baseline []Config) []map[string]routing.ModelPreset {
 		return nil
 	}
 	return []map[string]routing.ModelPreset{baseline[0].Models.Presets}
+}
+
+// baselineOverrides adapts the Config-form baseline to mergeMap's slice form,
+// mirroring baselineProviders.
+func baselineOverrides(baseline []Config) []map[string]routing.ModelOverride {
+	if len(baseline) == 0 {
+		return nil
+	}
+	return []map[string]routing.ModelOverride{baseline[0].Models.Overrides}
 }
 
 // baselineExternalAgents adapts the Config-form baseline to mergeMap's slice
@@ -939,25 +1032,174 @@ func SaveUserConfigPresets(path string, presets map[string]routing.ModelPreset, 
 	if err != nil {
 		return fmt.Errorf("load user config: %w", err)
 	}
+	var diskPresets map[string]routing.ModelPreset
+	if file.Models != nil {
+		diskPresets = file.Models.Presets
+	}
+	var next map[string]routing.ModelPreset
 	if len(baseline) == 0 {
-		if len(presets) == 0 {
-			file.Models = nil
-		} else {
-			file.Models = &fileModels{Presets: normalizedPresets(presets)}
-		}
+		next = normalizedPresets(presets)
 	} else {
-		var diskPresets map[string]routing.ModelPreset
-		if file.Models != nil {
-			diskPresets = file.Models.Presets
-		}
-		merged := mergeMap(diskPresets, presets, baseline)
-		if len(merged) == 0 {
-			file.Models = nil
-		} else {
-			file.Models = &fileModels{Presets: normalizedPresets(merged)}
-		}
+		next = normalizedPresets(mergeMap(diskPresets, presets, baseline))
+	}
+	// This writer owns the legacy preset map only. The rest of [models] — the
+	// flat slots and the sparse override table — is left exactly as the file
+	// carries it: replacing the section wholesale used to erase a slot the
+	// user authored (or a models save wrote) whenever a legacy
+	// config/set_presets call happened to save no presets.
+	if file.Models == nil {
+		file.Models = &fileModels{}
+	}
+	file.Models.Presets = next
+	if fileModelsIsEmpty(file.Models) {
+		file.Models = nil
 	}
 	return writeUserConfig(path, &file)
+}
+
+// SaveUserConfigModelOverrides writes the sparse [models.overrides] table of
+// the user-global config at path. Zero-value entries are pruned on the way
+// out, so resetting a model's tuning removes its key rather than leaving an
+// empty table behind.
+//
+// With a baseline (the caller's load-time snapshot), entries persisted by
+// another marshal process after the snapshot survive and baseline-only
+// entries count as intentional deletions; see SaveUserConfigProviders and
+// mergeMap. Without one the section is replaced wholesale.
+func SaveUserConfigModelOverrides(path string, overrides map[string]routing.ModelOverride, baseline ...map[string]routing.ModelOverride) error {
+	saveUserConfigValueMu.Lock()
+	defer saveUserConfigValueMu.Unlock()
+
+	file, err := loadFile(path)
+	if err != nil {
+		return fmt.Errorf("load user config: %w", err)
+	}
+	next := prunedOverrides(overrides)
+	var disk map[string]routing.ModelOverride
+	if file.Models != nil {
+		disk = file.Models.Overrides
+	}
+	var merged map[string]routing.ModelOverride
+	if len(baseline) == 0 {
+		merged = next
+	} else {
+		merged = prunedOverrides(mergeMap(disk, next, baseline))
+	}
+	if file.Models == nil {
+		file.Models = &fileModels{}
+	}
+	file.Models.Overrides = nil
+	if len(merged) > 0 {
+		file.Models.Overrides = merged
+	}
+	if fileModelsIsEmpty(file.Models) {
+		file.Models = nil
+	}
+	return writeUserConfig(path, &file)
+}
+
+// SaveUserConfigModels writes the flat chat slots, the sparse override table
+// and the embedding model slot of the user-global config at path. This is the
+// single call a /models or /connect surface makes: it needs no preset to be
+// materialized first.
+//
+// The override table is reconciled against the baseline like the other
+// user-global sections, so a concurrent writer's entries survive. Writing
+// embedding_model retires the legacy embedding_preset key, because the new
+// slot supersedes it and leaving both would make the file ambiguous; an empty
+// embeddingModel clears the slot only and leaves that legacy key alone. The
+// models.Presets field of the models argument is ignored: this writer owns the
+// slots and the override table, and the legacy preset map has its own
+// SaveUserConfigPresets.
+func SaveUserConfigModels(path string, models ModelsConfig, embeddingModel string, baseline ...map[string]routing.ModelOverride) error {
+	saveUserConfigValueMu.Lock()
+	defer saveUserConfigValueMu.Unlock()
+
+	file, err := loadFile(path)
+	if err != nil {
+		return fmt.Errorf("load user config: %w", err)
+	}
+	if file.Models == nil {
+		file.Models = &fileModels{}
+	}
+	file.Models.Default = nil
+	if models.Default != "" {
+		file.Models.Default = strutil.Ptr(models.Default)
+	}
+	file.Models.Fast = nil
+	if models.Fast != "" {
+		file.Models.Fast = strutil.Ptr(models.Fast)
+	}
+	file.Models.Reviewer = nil
+	if models.Reviewer != "" {
+		file.Models.Reviewer = strutil.Ptr(models.Reviewer)
+	}
+
+	next := prunedOverrides(models.Overrides)
+	var disk map[string]routing.ModelOverride
+	if file.Models != nil {
+		disk = file.Models.Overrides
+	}
+	var merged map[string]routing.ModelOverride
+	if len(baseline) == 0 {
+		merged = next
+	} else {
+		merged = prunedOverrides(mergeMap(disk, next, baseline))
+	}
+	file.Models.Overrides = nil
+	if len(merged) > 0 {
+		file.Models.Overrides = merged
+	}
+
+	// Writing an embedding model retires the legacy embedding_preset key: the
+	// slot supersedes it, and leaving both would make the file ambiguous.
+	// An empty embeddingModel clears only the slot. It says nothing about the
+	// legacy key, and deleting that would discard a working embedding
+	// configuration from a caller that meant to change the chat slots and
+	// passed "" because it never read [indexing] at all. The legacy key keeps
+	// resolving, and the next load re-derives the slot from it.
+	if file.Indexing == nil {
+		file.Indexing = &fileIndexing{}
+	}
+	file.Indexing.EmbeddingModel = nil
+	if embeddingModel != "" {
+		file.Indexing.EmbeddingModel = strutil.Ptr(embeddingModel)
+		file.Indexing.EmbeddingPreset = nil
+	}
+
+	if fileModelsIsEmpty(file.Models) {
+		file.Models = nil
+	}
+	return writeUserConfig(path, &file)
+}
+
+// prunedOverrides drops entries that change nothing, so an empty table never
+// reaches the file.
+func prunedOverrides(overrides map[string]routing.ModelOverride) map[string]routing.ModelOverride {
+	if len(overrides) == 0 {
+		return nil
+	}
+	out := make(map[string]routing.ModelOverride, len(overrides))
+	for ref, ov := range overrides {
+		if ov.IsZero() {
+			continue
+		}
+		out[ref] = ov
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// fileModelsIsEmpty reports whether the [models] mirror carries nothing worth
+// writing, so the section can be dropped instead of emitted empty.
+func fileModelsIsEmpty(m *fileModels) bool {
+	if m == nil {
+		return true
+	}
+	return m.Default == nil && m.Fast == nil && m.Reviewer == nil &&
+		len(m.Overrides) == 0 && len(m.Presets) == 0
 }
 
 // SaveUserConfigExternalAgents writes the [external_agents] section of the

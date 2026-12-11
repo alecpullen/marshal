@@ -569,6 +569,8 @@ type AdoptResult struct {
 }
 
 // AdoptGeneration migrates an installed legacy unit to the stable launcher.
+// find resolves the Studio beside the installed webbridge (nil resolves none);
+// see UnitSpec.WithStudioDir.
 //
 // The resources the migration carries forward come from the unit that is
 // already installed — its instance, its configuration, its collision identity,
@@ -576,7 +578,7 @@ type AdoptResult struct {
 // never from the scratch build a candidate pair was staged from. The candidate
 // pair must already be staged and verified; it is seeded as the active pair so
 // the launcher has exactly one verified generation to run.
-func AdoptGeneration(paths Paths, legacy UnitSpec) (AdoptResult, error) {
+func AdoptGeneration(paths Paths, legacy UnitSpec, find StudioFinder) (AdoptResult, error) {
 	if legacy.Paths.Socket != "" && legacy.Paths.Socket != paths.Socket {
 		return AdoptResult{}, fmt.Errorf("marshal daemon install --adopt-generation: the installed unit answers on %s, not this instance's %s; adopt it from the instance it belongs to (--instance NAME)", legacy.Paths.Socket, paths.Socket)
 	}
@@ -605,13 +607,18 @@ func AdoptGeneration(paths Paths, legacy UnitSpec) (AdoptResult, error) {
 	if inst == "" {
 		inst = legacy.instance()
 	}
+	// The pair's webbridge runs from the instance's private state, which holds
+	// no Studio beside it, so the Studio the installed webbridge served is named
+	// to the new one explicitly.
+	legacy = legacy.WithStudioDir(find)
 	entry := LaunchEntry{
 		Instance: inst,
 		Dir:      paths.Dir,
 		StateDir: paths.StateDir,
 		Log:      paths.Log,
-		// The service arguments are carried verbatim, so a flag that only the
-		// running unit knows is not lost to a re-render.
+		// Every argument the installed unit ran webbridge with is carried: the
+		// flags the spec owns are rendered from it, in their canonical order,
+		// and the rest (UnitSpec.Carried) follow unchanged and in order.
 		Args: legacy.Command(),
 	}
 	spec := legacy.WithLaunchEntry(entry)

@@ -41,6 +41,12 @@ class FactoryStore extends ChangeNotifier {
 
   final DateTime Function() _now;
   final _items = <String, List<FactoryItem>>{};
+  // The derived status of each item, per host (legibility spec D1). It is read
+  // beside the items and never merged into them: a status is what the bridge
+  // derived at that read, not part of the journal record, and a host whose
+  // statuses could not be read keeps the ones it had while its items stay
+  // readable.
+  final _statuses = <String, Map<String, FactoryItemStatus>>{};
   final _failure = <String, String>{};
   final _loaded = <String>{};
   final _lastRead = <String, DateTime>{};
@@ -97,6 +103,11 @@ class FactoryStore extends ChangeNotifier {
     }
     return null;
   }
+
+  /// What [host]'s bridge derived about one item, or null when it said nothing
+  /// (legibility spec D1): an older bridge, a host that has not answered yet, or
+  /// a statuses read that failed while the item itself stayed readable.
+  FactoryItemStatus? statusOf(String host, String id) => _statuses[host]?[id];
 
   /// Every check this project's recorded work has observed, newest first and
   /// deduped by (kind, name, appID): the evidence an editor may suggest.
@@ -290,6 +301,11 @@ class FactoryStore extends ChangeNotifier {
 
   /// Reads each of [names] once, keeping what answered and why the rest did
   /// not.
+  ///
+  /// Each host's items go up as soon as they answer, before its statuses are
+  /// asked for. The items are what the screens draw; a status is derived beside
+  /// them and costs the bridge a git read per item, so a queue must not hold
+  /// the list back behind it.
   Future<void> _read(List<String> names) async {
     for (final name in names) {
       final owner = _ownerOf(name);
@@ -306,6 +322,19 @@ class FactoryStore extends ChangeNotifier {
       } catch (error) {
         if (_disposed || _generations[name] != generation) continue;
         _failure[name] = describeFailure(error);
+        continue;
+      }
+      notifyListeners();
+      // The statuses are a second read of the same host, and they are not what
+      // makes the items readable: a bridge that fails only this one leaves the
+      // items and the statuses it already served in place, and never marks the
+      // host failed for it.
+      try {
+        final statuses = await owner.client.factoryStatuses();
+        if (_disposed || _generations[name] != generation) continue;
+        _statuses[name] = statuses;
+      } catch (_) {
+        // Kept as it was: an outage says nothing about what was last derived.
       }
     }
   }
@@ -674,6 +703,11 @@ class FactoryStore extends ChangeNotifier {
       _failure.remove(name);
       _generations.remove(name);
       _conflicts.removeWhere((key, _) => key.startsWith('$name|'));
+      // A status describes one item of one host, so a host that is added again
+      // must not open on what the host it replaced derived: an id that repeats
+      // — the same repository, the same worker — would otherwise draw another
+      // host's cause and unpushed work until the next statuses read.
+      _statuses.remove(name);
       dropped = true;
     }
     var added = false;

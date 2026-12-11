@@ -1076,7 +1076,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   String? _tuiNotice;
   Timer? _tuiNoticeTimer;
   String? _floorItemId;
-  String? _floorNodeId;
   String? _floorProjectFilter;
   String? _floorHostFilter;
 
@@ -2722,7 +2721,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         spend: overview.spend,
         projectFilter: _floorProjectFilter,
         selectedItemId: _floorItemId,
-        selectedNodeId: _floorNodeId,
         queueRows: queue?.rows ?? const [],
         lanes: queue?.lanes ?? 0,
         held: queue?.held ?? 0,
@@ -2750,11 +2748,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         onNewWorkOrder: (widget.newWorkFor != null || widget.handoffFor != null)
             ? () => unawaited(_openFloorNewWorkOrder(navigation, floorModel))
             : null,
-        onSelectOrder: (_, id) => setState(() {
-          _floorItemId = id;
-          _floorNodeId = null;
-        }),
-        onSelectNode: (nodeId) => setState(() => _floorNodeId = nodeId),
+        onSelectOrder: (_, id) => setState(() => _floorItemId = id),
         onSelectProject: (project) =>
             setState(() => _floorProjectFilter = project),
         onSelectHost: (host) => setState(() {

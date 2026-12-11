@@ -946,7 +946,7 @@ class BridgeClient {
       _put('/api/models/routing', update);
 
   /// PUT /api/models/overrides: sends the sparse per-model tuning keyed by
-  /// "<provider>/<model>". A null or zero-value entry removes the override.
+  /// `<provider>/<model>`. A null or zero-value entry removes the override.
   Future<void> setModelOverrides(ModelOverridesUpdate update) =>
       _put('/api/models/overrides', update);
 

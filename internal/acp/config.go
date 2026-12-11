@@ -635,7 +635,8 @@ func (m *ConfigManager) SetRouting(ctx context.Context, params json.RawMessage) 
 	// general section save deliberately leaves the slots alone. A call that
 	// changed both surfaces saves both, the section first so the slot write is
 	// the one that lands last.
-	if p.Profiles != nil || p.DefaultProfile != nil || p.ActivePreset != nil {
+	sectionChanged := p.Profiles != nil || p.DefaultProfile != nil || p.ActivePreset != nil
+	if sectionChanged {
 		if err := config.SaveUserConfigSection(m.path(), cfg); err != nil {
 			return nil, serverErrorf("save routing: %v", err)
 		}
@@ -645,7 +646,12 @@ func (m *ConfigManager) SetRouting(ctx context.Context, params json.RawMessage) 
 			return nil, serverErrorf("save routing: %v", err)
 		}
 	}
-	m.reportWrite()
+	// A body that named none of these fields changed nothing: announcing a
+	// config write would wake the watchers and reload listeners for a file
+	// that was never touched.
+	if sectionChanged || slotsChanged {
+		m.reportWrite()
+	}
 	return map[string]any{}, nil
 }
 

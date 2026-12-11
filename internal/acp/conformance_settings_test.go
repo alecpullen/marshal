@@ -2069,6 +2069,13 @@ func TestSaveUserModelsRoundTrip(t *testing.T) {
 			if got.Models.Default != "alpha/big" {
 				t.Errorf("default = %q, want %q kept", got.Models.Default, "alpha/big")
 			}
+			// A nil override map means "leave the table alone", so the earlier
+			// entry survives a write that only cleared slots. M4's editing
+			// surface relies on this to save slots without rewriting every
+			// model's tuning.
+			if ov := got.Models.Overrides["alpha/big"]; ov.Thinking != "high" {
+				t.Errorf("override after the clearing write = %+v, want the kept thinking", ov)
+			}
 		})
 	}
 }

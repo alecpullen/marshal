@@ -1,0 +1,5 @@
+The spec is the design document docs/studio-flutter/factory-legibility.md on branch docs/factory-legibility (draft PR #250), the same text submitted as plan 1's spec. It is not in this checkout: fetch it with `git fetch origin docs/factory-legibility && git show FETCH_HEAD:docs/studio-flutter/factory-legibility.md`. This plan implements decisions D3, D4 and D5; the D3 tables of titles, explanations, actions and next-step notes are normative, copy them exactly.
+
+State of main when these plans were submitted (2026-12-10): main is at dd9e6731 and carries #247, #248 and #249. This item is stacked on plan 1's work (it needs plan 1), so FactoryItemStatus, statusOf and zero-round retries are in the base it starts from. Re-read every anchor before editing.
+
+Commit once per task, titled `legibility-2: task <n> — <title>`.

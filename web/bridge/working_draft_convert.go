@@ -407,12 +407,13 @@ func workingDraftFactoryRequest(draft WorkingDraft, requestID string) (FactoryCr
 		config.Workspace = strings.TrimSpace(content.WorkspaceOverride)
 	}
 	config.TargetBranch = strings.TrimSpace(content.TargetBranchOverride)
-	if profile := strings.TrimSpace(content.ImplementerOverride); profile != "" {
-		config.ImplementerRouting = factoryProfileRouting(profile)
-	}
-	if profile := strings.TrimSpace(content.ReviewerOverride); profile != "" {
-		config.ReviewerRouting = factoryProfileRouting(profile)
-	}
+	// Each role's two override fields are one route: a model the person
+	// picked, and the effort they chose for it. An override that states only
+	// an effort is a thinking-only route, which resolution completes from the
+	// project's own model (factoryRouteInheritingModel) — so a draft can raise
+	// the effort without restating a model it never chose.
+	config.ImplementerRouting = workingDraftRoute(content.ImplementerOverride, content.ImplementerThinkingOverride)
+	config.ReviewerRouting = workingDraftRoute(content.ReviewerOverride, content.ReviewerThinkingOverride)
 	config.ReviewerInstructions = strings.TrimSpace(content.ReviewerInstructions)
 	checks, err := workingDraftExpectedChecks(content.ChecksMode, content.ExpectedChecksText)
 	if err != nil {
@@ -433,6 +434,30 @@ func workingDraftFactoryRequest(draft WorkingDraft, requestID string) (FactoryCr
 		BacklogEntryID: strings.TrimSpace(content.BacklogEntryID),
 		Config:         config,
 	}, nil
+}
+
+// workingDraftRoute builds one role's route from the two override fields the
+// draft editor states. Both blank is no route at all, which leaves the field
+// unset so the project's defaults fill it exactly as they do for a typed
+// handoff. A model without an effort is the common case; an effort without a
+// model states no model and resolution completes it from the project's own.
+//
+// A model override that is not a canonical "<provider>/<model>" reference is a
+// preset profile: a Studio written before direct models stores the profile name
+// it offered in that field, and the route rules resolve a profile to the
+// configuration's default model. Reading it that way is what lets an unchanged
+// Studio keep converting, and the value it names is never silently rewritten
+// into a model it never chose.
+func workingDraftRoute(model, thinking string) json.RawMessage {
+	model = strings.TrimSpace(model)
+	thinking = strings.TrimSpace(thinking)
+	if model == "" && thinking == "" {
+		return nil
+	}
+	if _, _, ok := parseBridgeModelRef(model); model != "" && !ok {
+		return factoryProfileRouting(model)
+	}
+	return factoryModelRouting(model, thinking)
 }
 
 // workingDraftExpectedChecks maps the editor's checks mode onto the factory

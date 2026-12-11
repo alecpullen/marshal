@@ -34,10 +34,12 @@ type factoryDefaultsFixture struct {
 	root  string
 }
 
-// factoryDefaultsRouting is the routing profile the canned config/get result
-// serves, so an inherited or hand-written routing passes preflight.
+// factoryDefaultsRouting is the route the canned config/get result serves, so
+// an inherited or hand-written routing passes preflight. It names a model of
+// the harness's own "test" provider, which the canned configuration always
+// contains.
 func factoryDefaultsRouting() json.RawMessage {
-	return json.RawMessage(`{"profile":"chosen"}`)
+	return json.RawMessage(`{"model":"test/model"}`)
 }
 
 func newFactoryDefaultsFixture(t *testing.T) *factoryDefaultsFixture {
@@ -62,12 +64,7 @@ func newFactoryDefaultsFixture(t *testing.T) *factoryDefaultsFixture {
 	fleet.creds = NewCredentialStore([]Credential{{ID: "test-pat", Kind: "pat", OwnerID: DefaultOwnerID, EnvVar: "FACTORY_DEFAULTS_TEST_PAT"}})
 	agent.results["config/get"] = map[string]any{
 		"providers": map[string]any{"test": map[string]any{"type": "openai_compatible", "hasKey": true}},
-		"presets":   map[string]any{"test/model": map[string]any{"provider": "test", "model": "model"}},
-		"profiles": map[string]any{"chosen": map[string]any{
-			"implementer": map[string]any{"preset": "test/model"},
-			"reviewer":    map[string]any{"preset": "test/model"},
-		}},
-		"defaultProfile": "chosen",
+		"models":    map[string]any{"default": "test/model", "fast": "test/model", "reviewer": "test/model"},
 	}
 	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
 	if err != nil {
@@ -81,25 +78,6 @@ func newFactoryDefaultsFixture(t *testing.T) *factoryDefaultsFixture {
 
 func (f *factoryDefaultsFixture) headers() map[string]string {
 	return map[string]string{"Authorization": "Bearer secret"}
-}
-
-// addProfile registers an extra routing profile in the canned model
-// configuration, so a test can move a project's routing profile between two
-// creates without preflight rejecting the new one.
-func (f *factoryDefaultsFixture) addProfile(t *testing.T, name string) {
-	t.Helper()
-	config, ok := f.agent.results["config/get"].(map[string]any)
-	if !ok {
-		t.Fatalf("canned model configuration is %T, not an object", f.agent.results["config/get"])
-	}
-	profiles, ok := config["profiles"].(map[string]any)
-	if !ok {
-		t.Fatalf("canned model profiles is %T, not an object", config["profiles"])
-	}
-	profiles[name] = map[string]any{
-		"implementer": map[string]any{"preset": "test/model"},
-		"reviewer":    map[string]any{"preset": "test/model"},
-	}
 }
 
 // resolve runs resolution alone: no normalisation and no preflight. A
@@ -834,11 +812,10 @@ func TestFactoryBootstrapAcceptanceContractStillHolds(t *testing.T) {
 // draft stays a snapshot of the settings its own create resolved against.
 func TestFactoryAgentDefaultsFollowProject(t *testing.T) {
 	f := newFactoryDefaultsFixture(t)
-	f.addProfile(t, "later")
 	firstWorkspace, secondWorkspace := "first", "second"
 	f.putSettings(t, f.root, ProjectSettings{
 		Workspace: firstWorkspace,
-		Routing:   json.RawMessage(`{"profile":"chosen"}`),
+		Routing:   json.RawMessage(`{"model":"test/model"}`),
 	})
 
 	// Resolution alone pins the workspace half of the fallback: a published
@@ -850,7 +827,7 @@ func TestFactoryAgentDefaultsFollowProject(t *testing.T) {
 	if resolved.Workspace != firstWorkspace {
 		t.Fatalf("workspace = %q, want the project agent workspace %q", resolved.Workspace, firstWorkspace)
 	}
-	assertFactoryRoutes(t, resolved, `{"profile":"chosen"}`)
+	assertFactoryRoutes(t, resolved, `{"model":"test/model"}`)
 
 	// A native handoff suppresses that fallback, so these creates need no
 	// published workspace to reach preflight.
@@ -863,12 +840,12 @@ func TestFactoryAgentDefaultsFollowProject(t *testing.T) {
 	if first.Draft.Config.Workspace != "" {
 		t.Fatalf("workspace = %q, want none for a native handoff", first.Draft.Config.Workspace)
 	}
-	assertFactoryRoutes(t, first.Draft.Config, `{"profile":"chosen"}`)
+	assertFactoryRoutes(t, first.Draft.Config, `{"model":"test/model"}`)
 
 	// Move both project agent defaults between the two creates.
 	f.putSettings(t, f.root, ProjectSettings{
 		Workspace: secondWorkspace,
-		Routing:   json.RawMessage(`{"profile":"later"}`),
+		Routing:   json.RawMessage(`{"model":"test/later"}`),
 	})
 	plain = f.handoff("agent-defaults-plain-2", f.root)
 	plain.Config.Native = false
@@ -876,10 +853,10 @@ func TestFactoryAgentDefaultsFollowProject(t *testing.T) {
 	if resolved.Workspace != secondWorkspace {
 		t.Fatalf("workspace = %q, want the project agent workspace %q", resolved.Workspace, secondWorkspace)
 	}
-	assertFactoryRoutes(t, resolved, `{"profile":"later"}`)
+	assertFactoryRoutes(t, resolved, `{"model":"test/later"}`)
 
 	second := f.created(t, nativeCreate("agent-defaults-create-2"))
-	assertFactoryRoutes(t, second.Draft.Config, `{"profile":"later"}`)
+	assertFactoryRoutes(t, second.Draft.Config, `{"model":"test/later"}`)
 
 	// The first draft keeps the profile it resolved against: both roles follow
 	// the project, but only for creates made after the change.
@@ -887,7 +864,7 @@ func TestFactoryAgentDefaultsFollowProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertFactoryRoutes(t, stored.Draft.Config, `{"profile":"chosen"}`)
+	assertFactoryRoutes(t, stored.Draft.Config, `{"model":"test/model"}`)
 }
 
 // TestFactoryExplicitOverridesAndReset pins the precedence of each of the three
@@ -896,11 +873,10 @@ func TestFactoryAgentDefaultsFollowProject(t *testing.T) {
 // override restores the fallback for that field alone.
 func TestFactoryExplicitOverridesAndReset(t *testing.T) {
 	f := newFactoryDefaultsFixture(t)
-	f.addProfile(t, "later")
 	projectWorkspace := "project"
-	fallback := json.RawMessage(`{"profile":"later"}`)
+	fallback := json.RawMessage(`{"model":"test/later"}`)
 	f.putSettings(t, f.root, ProjectSettings{Workspace: projectWorkspace, Routing: fallback})
-	explicit := json.RawMessage(`{"profile":"chosen"}`)
+	explicit := json.RawMessage(`{"model":"test/model"}`)
 
 	// The three fields resolve independently, so setting one leaves the other
 	// two on the project's fallback.
@@ -916,27 +892,27 @@ func TestFactoryExplicitOverridesAndReset(t *testing.T) {
 	}{
 		{
 			key: "none", name: "nothing explicit",
-			wantImpl: `{"profile":"later"}`, wantRev: `{"profile":"later"}`, wantWorkspace: projectWorkspace,
+			wantImpl: `{"model":"test/later"}`, wantRev: `{"model":"test/later"}`, wantWorkspace: projectWorkspace,
 		},
 		{
 			key: "implementer", name: "implementer profile only",
 			implementer: explicit,
-			wantImpl:    `{"profile":"chosen"}`, wantRev: `{"profile":"later"}`, wantWorkspace: projectWorkspace,
+			wantImpl:    `{"model":"test/model"}`, wantRev: `{"model":"test/later"}`, wantWorkspace: projectWorkspace,
 		},
 		{
 			key: "reviewer", name: "reviewer profile only",
 			reviewer: explicit,
-			wantImpl: `{"profile":"later"}`, wantRev: `{"profile":"chosen"}`, wantWorkspace: projectWorkspace,
+			wantImpl: `{"model":"test/later"}`, wantRev: `{"model":"test/model"}`, wantWorkspace: projectWorkspace,
 		},
 		{
 			key: "workspace", name: "workspace only",
 			workspace: "ws://handoff/explicit",
-			wantImpl:  `{"profile":"later"}`, wantRev: `{"profile":"later"}`, wantWorkspace: "ws://handoff/explicit",
+			wantImpl:  `{"model":"test/later"}`, wantRev: `{"model":"test/later"}`, wantWorkspace: "ws://handoff/explicit",
 		},
 		{
 			key: "all", name: "all three explicit",
 			implementer: explicit, reviewer: explicit, workspace: "ws://handoff/explicit",
-			wantImpl: `{"profile":"chosen"}`, wantRev: `{"profile":"chosen"}`, wantWorkspace: "ws://handoff/explicit",
+			wantImpl: `{"model":"test/model"}`, wantRev: `{"model":"test/model"}`, wantWorkspace: "ws://handoff/explicit",
 		},
 	}
 	for _, tc := range cases {
@@ -1027,7 +1003,7 @@ func TestFactoryNativeSuppressesAgentWorkspace(t *testing.T) {
 	projectWorkspace := "example"
 	f.putSettings(t, f.root, ProjectSettings{
 		Workspace: projectWorkspace,
-		Routing:   json.RawMessage(`{"profile":"chosen"}`),
+		Routing:   json.RawMessage(`{"model":"test/model"}`),
 	})
 
 	// A native handoff suppresses the fallback rather than conflicting with
@@ -1044,7 +1020,7 @@ func TestFactoryNativeSuppressesAgentWorkspace(t *testing.T) {
 	if created.Draft.Config.Workspace != "" {
 		t.Fatalf("workspace = %q, want none", created.Draft.Config.Workspace)
 	}
-	assertFactoryRoutes(t, created.Draft.Config, `{"profile":"chosen"}`)
+	assertFactoryRoutes(t, created.Draft.Config, `{"model":"test/model"}`)
 
 	// Without native the same project supplies the workspace.
 	plain := native
@@ -1085,20 +1061,19 @@ func TestFactoryNativeSuppressesAgentWorkspace(t *testing.T) {
 // a retry replacement stays literal.
 func TestFactoryReplayAfterAgentDefaultsChange(t *testing.T) {
 	f := newFactoryDefaultsFixture(t)
-	f.addProfile(t, "later")
 	f.putSettings(t, f.root, ProjectSettings{
 		Workspace: "first",
-		Routing:   json.RawMessage(`{"profile":"chosen"}`),
+		Routing:   json.RawMessage(`{"model":"test/model"}`),
 	})
 	req := f.handoff("replay-agent-defaults", f.root)
 	req.Config.TargetBranch = "main"
 	original := f.created(t, req)
-	assertFactoryRoutes(t, original.Draft.Config, `{"profile":"chosen"}`)
+	assertFactoryRoutes(t, original.Draft.Config, `{"model":"test/model"}`)
 
 	// Move both project agent defaults between the request and its replay.
 	f.putSettings(t, f.root, ProjectSettings{
 		Workspace: "second",
-		Routing:   json.RawMessage(`{"profile":"later"}`),
+		Routing:   json.RawMessage(`{"model":"test/later"}`),
 	})
 
 	// The same request id and payload returns the original draft: replay
@@ -1115,18 +1090,18 @@ func TestFactoryReplayAfterAgentDefaultsChange(t *testing.T) {
 	if body.Item.ID != original.ID || body.Item.Version != original.Version {
 		t.Fatalf("replay returned %s@%d, want the original %s@%d", body.Item.ID, body.Item.Version, original.ID, original.Version)
 	}
-	assertFactoryRoutes(t, body.Item.Draft.Config, `{"profile":"chosen"}`)
+	assertFactoryRoutes(t, body.Item.Draft.Config, `{"model":"test/model"}`)
 	stored, err := f.store.Get(original.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertFactoryRoutes(t, stored.Draft.Config, `{"profile":"chosen"}`)
+	assertFactoryRoutes(t, stored.Draft.Config, `{"model":"test/model"}`)
 
 	// A request the journal has not seen is resolved against the new settings,
 	// which proves the change took effect.
 	fresh := f.handoff("replay-agent-defaults-fresh", f.root)
 	fresh.Config.TargetBranch = "main"
-	assertFactoryRoutes(t, f.created(t, fresh).Draft.Config, `{"profile":"later"}`)
+	assertFactoryRoutes(t, f.created(t, fresh).Draft.Config, `{"model":"test/later"}`)
 
 	// The retry path stays unchanged: a replacement is an authored
 	// configuration and remains literal, so the project's new profile is not
@@ -1148,8 +1123,8 @@ func TestFactoryReplayAfterAgentDefaultsChange(t *testing.T) {
 			ProjectRoot:              f.root,
 			TargetBranch:             "main",
 			Native:                   true,
-			ImplementerRouting:       json.RawMessage(`{"profile":"chosen"}`),
-			ReviewerRouting:          json.RawMessage(`{"profile":"chosen"}`),
+			ImplementerRouting:       json.RawMessage(`{"model":"test/model"}`),
+			ReviewerRouting:          json.RawMessage(`{"model":"test/model"}`),
 			NoRequiredCIAcknowledged: true,
 		},
 	}
@@ -1168,7 +1143,7 @@ func TestFactoryReplayAfterAgentDefaultsChange(t *testing.T) {
 	if len(got.Approvals) != 1 {
 		t.Fatalf("approvals = %+v, want the replacement's single approval", got.Approvals)
 	}
-	assertFactoryRoutes(t, got.Approvals[0].Config, `{"profile":"chosen"}`)
+	assertFactoryRoutes(t, got.Approvals[0].Config, `{"model":"test/model"}`)
 }
 
 // TestFactoryDefaultsEndToEnd drives the defaults chain through the served API
@@ -1182,14 +1157,13 @@ func TestFactoryReplayAfterAgentDefaultsChange(t *testing.T) {
 // required checks.
 func TestFactoryDefaultsEndToEnd(t *testing.T) {
 	f := newFactoryDefaultsFixture(t)
-	f.addProfile(t, "later")
 
 	// The first set of project defaults: a routing profile both roles follow,
 	// an agent workspace the native choice suppresses, and a target branch the
 	// handoff never states.
 	f.putSettings(t, f.root, ProjectSettings{
 		Workspace:       "project-one",
-		Routing:         json.RawMessage(`{"profile":"chosen"}`),
+		Routing:         json.RawMessage(`{"model":"test/model"}`),
 		FactoryDefaults: &FactoryDefaults{TargetBranch: "main"},
 	})
 	// The workspace really is in effect, so the empty workspace on the draft
@@ -1210,8 +1184,8 @@ func TestFactoryDefaultsEndToEnd(t *testing.T) {
 		HostID:                   "local",
 		TargetBranch:             "main",
 		Native:                   true,
-		ImplementerRouting:       json.RawMessage(`{"profile":"chosen"}`),
-		ReviewerRouting:          json.RawMessage(`{"profile":"chosen"}`),
+		ImplementerRouting:       json.RawMessage(`{"model":"test/model"}`),
+		ReviewerRouting:          json.RawMessage(`{"model":"test/model"}`),
 		NoRequiredCIAcknowledged: true,
 		MaxRounds:                5,
 		CIPollSeconds:            15,
@@ -1231,7 +1205,7 @@ func TestFactoryDefaultsEndToEnd(t *testing.T) {
 	// check list the first set did not have.
 	f.putSettings(t, f.root, ProjectSettings{
 		Workspace: "project-two",
-		Routing:   json.RawMessage(`{"profile":"later"}`),
+		Routing:   json.RawMessage(`{"model":"test/later"}`),
 		FactoryDefaults: &FactoryDefaults{
 			TargetBranch:   "trunk",
 			ExpectedChecks: []FactoryCheckKey{{Kind: "check_run", Name: "build", AppID: 7}},
@@ -1243,8 +1217,8 @@ func TestFactoryDefaultsEndToEnd(t *testing.T) {
 		HostID:                   "local",
 		TargetBranch:             "trunk",
 		Native:                   true,
-		ImplementerRouting:       json.RawMessage(`{"profile":"later"}`),
-		ReviewerRouting:          json.RawMessage(`{"profile":"later"}`),
+		ImplementerRouting:       json.RawMessage(`{"model":"test/later"}`),
+		ReviewerRouting:          json.RawMessage(`{"model":"test/later"}`),
 		ExpectedChecks:           []FactoryCheckKey{{Kind: "check_run", Name: "build", AppID: 7}},
 		NoRequiredCIAcknowledged: true,
 		MaxRounds:                5,
@@ -1283,9 +1257,9 @@ func TestFactoryDefaultsEndToEnd(t *testing.T) {
 	// A handoff that states one role's route outranks both project levels for
 	// that role alone: the reviewer still follows the project's profile.
 	override := f.handoff("end-to-end-3", f.root)
-	override.Config.ImplementerRouting = json.RawMessage(`{"profile":"chosen"}`)
+	override.Config.ImplementerRouting = json.RawMessage(`{"model":"test/model"}`)
 	overrideWant := secondWant
-	overrideWant.ImplementerRouting = json.RawMessage(`{"profile":"chosen"}`)
+	overrideWant.ImplementerRouting = json.RawMessage(`{"model":"test/model"}`)
 	overridden := f.created(t, override)
 	sameFactoryConfig(t, overridden.Draft.Config, overrideWant)
 

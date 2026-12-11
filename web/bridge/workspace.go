@@ -384,7 +384,7 @@ type workspaceFile struct {
 
 // WatchRule is what the bridge does when a Studio watch fires.
 type WatchRule struct {
-	// Reroute rebinds a role to a preset on the active routing profile.
+	// Reroute switches one model slot to a directly named model.
 	Reroute *RerouteRule `json:"reroute,omitempty"`
 	// Notify and Resume echo the trip actions the watch was started with.
 	// The engine's watch list does not report them, so the bridge keeps
@@ -394,10 +394,53 @@ type WatchRule struct {
 	Resume bool  `json:"resume,omitempty"`
 }
 
-// RerouteRule names the role to rebind and the preset to bind it to.
-type RerouteRule struct {
-	Role   string `json:"role"`
-	Preset string `json:"preset"`
+// RerouteRule names the slot to switch and the model to switch it to. It
+// matches contract.RerouteRule, which both clients are generated from.
+type RerouteRule = contract.RerouteRule
+
+// The slots a reroute may switch. They are the flat direct-model slots the
+// engine's routing surface exposes; embedding is not among them, because a
+// watch that trips is never about the indexer.
+const (
+	rerouteSlotDefault  = "default"
+	rerouteSlotFast     = "fast"
+	rerouteSlotReviewer = "reviewer"
+)
+
+// normalizeRerouteRule rewrites a rule read from an older fleet.json into the
+// direct form. A rule stored before direct models names a role and a preset;
+// the role is folded onto the slot it stands for and the preset becomes the
+// model, which for a canonical "<provider>/<model>" preset is the reference the
+// new form wants. Anything the rule already states in the new form is left
+// alone, so loading a current file changes nothing.
+//
+// The mapping is by role family: a role whose work is cheap and quick runs on
+// the fast slot, a reviewing role on the reviewer slot, and everything else —
+// the implementer included — on the default slot.
+func normalizeRerouteRule(r *RerouteRule) {
+	if r == nil {
+		return
+	}
+	if r.Slot == "" && r.Role != "" {
+		r.Slot = rerouteSlotForRole(r.Role)
+	}
+	r.Role = ""
+	if r.Model == "" && r.Preset != "" {
+		r.Model = r.Preset
+	}
+	r.Preset = ""
+}
+
+// rerouteSlotForRole maps a preset-era role name onto the slot it stands for.
+func rerouteSlotForRole(role string) string {
+	switch role {
+	case "fast", "title", "router", "summarizer", "repo_scout":
+		return rerouteSlotFast
+	case "reviewer", "security_reviewer", "sdd_reviewer", "sdd_branch_reviewer":
+		return rerouteSlotReviewer
+	default:
+		return rerouteSlotDefault
+	}
 }
 
 type Workspace struct {
@@ -543,6 +586,9 @@ func (w *Workspace) Load() (string, error) {
 	}
 	w.watchRules = make(map[string]WatchRule, len(f.WatchRules))
 	for id, r := range f.WatchRules {
+		// A rule written before direct models names a role and a preset; it is
+		// migrated on the way in so everything after load sees one shape.
+		normalizeRerouteRule(r.Reroute)
 		w.watchRules[id] = r
 	}
 	w.credentials = make(map[string]Credential, len(f.Credentials))

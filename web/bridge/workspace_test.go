@@ -1190,3 +1190,46 @@ func TestSetDesiredLifecycleClearRestoresUnknownIntent(t *testing.T) {
 		t.Fatalf("DesiredLifecycle = %q after clearing, want empty", got.DesiredLifecycle)
 	}
 }
+
+// TestWorkspaceMigratesLegacyWatchRerouteRule pins the read compatibility the
+// specification requires of a persisted watch rule: a fleet.json written before
+// direct models names a role and a preset, and loading it yields the slot and
+// model the rule stands for, with the preset-era fields cleared so nothing
+// downstream sees two shapes. A rule already in the direct form is untouched, so
+// loading a current file changes nothing.
+func TestWorkspaceMigratesLegacyWatchRerouteRule(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fleet.json")
+	legacy := `{"version":12,"projects":["/p"],"agents":[],"watchRules":{` +
+		`"w-reviewer":{"reroute":{"role":"reviewer","preset":"anthropic/claude-opus"}},` +
+		`"w-fast":{"reroute":{"role":"repo_scout","preset":"test/fast"}},` +
+		`"w-implementer":{"reroute":{"role":"implementer","preset":"test/model"}},` +
+		`"w-current":{"reroute":{"slot":"reviewer","model":"test/current"}}}}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws := NewWorkspace(path)
+	if backup, err := ws.Load(); err != nil || backup != "" {
+		t.Fatalf("a legacy watch rule quarantined the file: %q, %v", backup, err)
+	}
+	for _, tc := range []struct {
+		watch, slot, model string
+	}{
+		{"w-reviewer", "reviewer", "anthropic/claude-opus"},
+		{"w-fast", "fast", "test/fast"},
+		{"w-implementer", "default", "test/model"},
+		{"w-current", "reviewer", "test/current"},
+	} {
+		rule, ok := ws.WatchRule(tc.watch)
+		if !ok || rule.Reroute == nil {
+			t.Fatalf("%s: rule = %+v ok=%v, want a reroute", tc.watch, rule, ok)
+		}
+		if rule.Reroute.Slot != tc.slot || rule.Reroute.Model != tc.model {
+			t.Fatalf("%s: reroute = %+v, want slot %q model %q", tc.watch, *rule.Reroute, tc.slot, tc.model)
+		}
+		// The preset-era fields are cleared, so a reader never has to know
+		// which form a stored rule was written in.
+		if rule.Reroute.Role != "" || rule.Reroute.Preset != "" {
+			t.Fatalf("%s: legacy fields survived the load: %+v", tc.watch, *rule.Reroute)
+		}
+	}
+}

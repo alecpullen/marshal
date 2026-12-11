@@ -342,7 +342,7 @@ func TestFactorySpawnFactoryWorkerUsesTheLatestApprovalRouting(t *testing.T) {
 	tr := &captureTransport{}
 	f.newRuntime = func(Agent) (*Child, error) { return &Child{Transport: tr}, nil }
 	t.Cleanup(f.Close)
-	reviewerRoute := json.RawMessage(`{"profile":"cheap-review"}`)
+	reviewerRoute := json.RawMessage(`{"model":"test/cheap-review"}`)
 	item := FactoryItem{
 		ID:      "item-1",
 		RepoID:  "repo-1",
@@ -352,7 +352,7 @@ func TestFactorySpawnFactoryWorkerUsesTheLatestApprovalRouting(t *testing.T) {
 			ProjectRoot:              t.TempDir(),
 			TargetBranch:             "main",
 			Native:                   true,
-			ImplementerRouting:       json.RawMessage(`{"profile":"frontier"}`),
+			ImplementerRouting:       json.RawMessage(`{"model":"test/frontier"}`),
 			ReviewerRouting:          reviewerRoute,
 			NoRequiredCIAcknowledged: true,
 			MaxRounds:                5,
@@ -378,8 +378,13 @@ func TestFactorySpawnFactoryWorkerUsesTheLatestApprovalRouting(t *testing.T) {
 		t.Fatalf("no session/new frame was sent: %+v", frames)
 	}
 	routing, _ := params["routing"].(map[string]any)
-	if routing["profile"] != "cheap-review" {
+	if routing["model"] != "test/cheap-review" {
 		t.Fatalf("session/new routing = %v, want the reviewer route from the latest approval", params["routing"])
+	}
+	// The route names the role the session's turns run as, so the engine does
+	// not resolve them from a task class to a different binding.
+	if routing["role"] != "reviewer" {
+		t.Fatalf("session/new routing role = %v, want reviewer", routing["role"])
 	}
 }
 
@@ -453,8 +458,8 @@ func (fx *factorySubagentWorkerFixture) approval(impl, rev FactorySubagentSettin
 		Plan: "plan", Spec: "spec", PlanHash: FactoryPlanHash("plan", "spec"),
 		Config: FactoryConfig{
 			RepoID: "repo-1", ProjectRoot: fx.root, TargetBranch: "main", Native: true,
-			ImplementerRouting:       json.RawMessage(`{"profile":"frontier"}`),
-			ReviewerRouting:          json.RawMessage(`{"profile":"cheap-review"}`),
+			ImplementerRouting:       json.RawMessage(`{"model":"test/frontier"}`),
+			ReviewerRouting:          json.RawMessage(`{"model":"test/cheap-review"}`),
 			NoRequiredCIAcknowledged: true,
 			MaxRounds:                5,
 		},

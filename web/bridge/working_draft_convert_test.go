@@ -277,8 +277,44 @@ func (f *convertFixture) createDraft(content WorkingDraftContent) WorkingDraft {
 func convertTestContent() WorkingDraftContent {
 	return WorkingDraftContent{
 		Title: "Task", Plan: "do the work", Spec: "notes", RepoID: "repo-1",
-		TargetBranchOverride: "main", ImplementerOverride: "chosen", ReviewerOverride: "chosen",
+		TargetBranchOverride: "main", ImplementerOverride: "test/model", ReviewerOverride: "test/model",
 		Native: true, ChecksMode: workingDraftChecksNone, NoRequiredCIAcknowledged: true,
+	}
+}
+
+// TestWorkingDraftRouteOverrides pins how a draft's two override fields per
+// role become one route. A model alone states the model; a model with an effort
+// states both; an effort alone states only the effort, which resolution
+// completes from the project's own model; and neither states no route at all,
+// so the project's defaults fill it exactly as they do for a typed handoff.
+func TestWorkingDraftRouteOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		model    string
+		thinking string
+		want     string
+	}{
+		{name: "neither", want: ""},
+		{name: "model only", model: "test/model", want: `{"model":"test/model"}`},
+		{name: "model and effort", model: "test/model", thinking: "high", want: `{"model":"test/model","thinking":"high"}`},
+		{name: "effort only", thinking: "high", want: `{"thinking":"high"}`},
+		{name: "whitespace is trimmed", model: " test/model ", thinking: " high ", want: `{"model":"test/model","thinking":"high"}`},
+		// A value that is not a canonical reference is a preset-era profile the
+		// Studio still stores, and is carried as the route it is.
+		{name: "legacy profile", model: "single", want: `{"profile":"single"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := workingDraftRoute(tc.model, tc.thinking)
+			if tc.want == "" {
+				if len(got) != 0 {
+					t.Fatalf("route = %s, want unset", got)
+				}
+				return
+			}
+			if string(got) != tc.want {
+				t.Fatalf("route = %s, want %s", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1184,7 +1220,7 @@ func TestWorkingDraftConvertFrozenEmptyFieldsDoNotReinherit(t *testing.T) {
 	// project's defaults at the time of the conversion.
 	content := WorkingDraftContent{
 		Title: "Task", Plan: "do the work", RepoID: "repo", Native: true,
-		ImplementerOverride: "chosen", ReviewerOverride: "chosen", ChecksMode: workingDraftChecksNone,
+		ImplementerOverride: "test/model", ReviewerOverride: "test/model", ChecksMode: workingDraftChecksNone,
 	}
 	draft, err := store.Create(root, "create", content)
 	if err != nil {
@@ -1325,7 +1361,7 @@ func TestWorkingDraftConvertLegacyFactoryReplay(t *testing.T) {
 
 	req := FactoryCreate{RequestID: "legacy-1", Title: "Task", Plan: "build", Config: FactoryConfig{
 		RepoID: "repo-1", ProjectRoot: "/projects/alpha", TargetBranch: "main", Native: true,
-		ImplementerRouting: json.RawMessage(`{"profile":"chosen"}`), ReviewerRouting: json.RawMessage(`{"profile":"chosen"}`),
+		ImplementerRouting: json.RawMessage(`{"model":"test/model"}`), ReviewerRouting: json.RawMessage(`{"model":"test/model"}`),
 		ExpectedChecks: []FactoryCheckKey{},
 	}}
 	original, err := store.Create(req, workingDraftTestTime)

@@ -499,7 +499,7 @@ func TestFactoryHTTPCreateApprovalAndReplay(t *testing.T) {
 	defer store.Close()
 	controller := NewFactoryController(store, nil, nil)
 	srv := NewServer(fleet, "", NewFactoryAPI(store, controller, fleet))
-	req := FactoryCreate{RequestID: "create-1", Title: "Task", Plan: "build", Config: FactoryConfig{RepoID: "repo", ProjectRoot: root, TargetBranch: "main", Native: true, ImplementerRouting: json.RawMessage(`{"profile":"chosen"}`), ReviewerRouting: json.RawMessage(`{"profile":"chosen"}`)}}
+	req := FactoryCreate{RequestID: "create-1", Title: "Task", Plan: "build", Config: FactoryConfig{RepoID: "repo", ProjectRoot: root, TargetBranch: "main", Native: true, ImplementerRouting: json.RawMessage(`{"model":"test/model"}`), ReviewerRouting: json.RawMessage(`{"model":"test/model"}`)}}
 	post := func(v any, path string) *httptest.ResponseRecorder {
 		t.Helper()
 		raw, _ := json.Marshal(v)
@@ -564,7 +564,9 @@ func TestFactoryHTTPCreateApprovalAndReplay(t *testing.T) {
 	}
 	invalidModel := req
 	invalidModel.RequestID = "bad-model"
-	invalidModel.Config.ImplementerRouting = json.RawMessage(`{"profile":"missing"}`)
+	// An uncanonical reference: the provider/model split is what the rule
+	// checks, so a bare model name is refused however the provider is set up.
+	invalidModel.Config.ImplementerRouting = json.RawMessage(`{"model":"missing"}`)
 	if bad := post(invalidModel, "/api/factory/items"); bad.Code != 422 {
 		t.Fatalf("model %d: %s", bad.Code, bad.Body.String())
 	}
@@ -587,13 +589,17 @@ func TestFactoryHTTPCreateApprovalAndReplay(t *testing.T) {
 	if bad := post(invalidEnvironment, "/api/factory/items"); bad.Code != 422 {
 		t.Fatalf("pending build %d: %s", bad.Code, bad.Body.String())
 	}
-	agent.results["config/get"] = map[string]any{"providers": map[string]any{"test": map[string]any{"type": "anthropic", "hasKey": false}}, "presets": map[string]any{"test/model": map[string]any{"provider": "test", "model": "model"}}, "profiles": map[string]any{"chosen": map[string]any{"implementer": map[string]any{"preset": "test/model"}, "reviewer": map[string]any{"preset": "test/model"}}}}
+	// An anthropic provider with no stored key: the one provider type the
+	// credential rule requires a key for besides openai_compatible.
+	agent.results["config/get"] = map[string]any{"providers": map[string]any{"test": map[string]any{"type": "anthropic", "hasKey": false}}}
 	missingKey := req
 	missingKey.RequestID = "missing-key"
 	if bad := post(missingKey, "/api/factory/items"); bad.Code != 422 {
 		t.Fatalf("missing provider key %d: %s", bad.Code, bad.Body.String())
 	}
-	agent.results["config/get"] = map[string]any{"providers": map[string]any{"oauth": map[string]any{"type": "openai_codex", "auth": "oauth", "apiKeyEnv": "FACTORY_STALE_OPTIONAL_KEY", "hasKey": false}}, "presets": map[string]any{"test/model": map[string]any{"provider": "oauth", "model": "model"}}, "profiles": map[string]any{"chosen": map[string]any{"implementer": map[string]any{"preset": "test/model"}, "reviewer": map[string]any{"preset": "test/model"}}}}
+	// An OAuth provider whose optional key is stale: openai_codex is exempt
+	// from the credential rule, so the route is accepted without one.
+	agent.results["config/get"] = map[string]any{"providers": map[string]any{"test": map[string]any{"type": "openai_codex", "auth": "oauth", "apiKeyEnv": "FACTORY_STALE_OPTIONAL_KEY", "hasKey": false}}}
 	oauth := req
 	oauth.RequestID = "oauth-with-stale-env"
 	if accepted := post(oauth, "/api/factory/items"); accepted.Code != 201 {

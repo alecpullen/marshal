@@ -336,8 +336,7 @@ final _codecs = <String, _Codec>{
   // models.json
   'Binding': (json) => Binding.fromJson(_object(json)).toJson(),
   'BudgetsUpdate': (json) => BudgetsUpdate.fromJson(_object(json)).toJson(),
-  'DiscoveredModel': (json) =>
-      DiscoveredModel.fromJson(_object(json)).toJson(),
+  'DiscoveredModel': (json) => DiscoveredModel.fromJson(_object(json)).toJson(),
   'ModelsConfig': (json) => ModelsConfig.fromJson(_object(json)).toJson(),
   'ModelOverride': (json) => ModelOverride.fromJson(_object(json)).toJson(),
   'ModelOverridesUpdate': (json) =>

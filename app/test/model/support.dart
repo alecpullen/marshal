@@ -33,6 +33,7 @@ AgentStatus agent({
   String? model,
   String? provider,
   String? preset,
+  List<WorkerSubagent>? subagents,
 }) => AgentStatus(
   id: id,
   project: project,
@@ -50,6 +51,7 @@ AgentStatus agent({
   model: model,
   provider: provider,
   preset: preset,
+  subagents: subagents,
   updatedAt: (lastActive ?? DateTime.utc(2026, 11, 17, 4)).toIso8601String(),
 );
 

@@ -601,7 +601,7 @@ class _RackSlotCard extends StatelessWidget {
       padding: const EdgeInsets.only(left: Space.s12, top: Space.s2),
       child: body,
     );
-    return Tip(
+    final tipped = Tip(
       message: child.tooltip,
       child: Press(
         onTap: child.onTap,
@@ -614,6 +614,15 @@ class _RackSlotCard extends StatelessWidget {
           child: row,
         ),
       ),
+    );
+    if (child.onTap != null) return tipped;
+    // A row that cannot be opened still belongs to the row, not to the card's
+    // own tap: a tap on it opens nothing, rather than the worker's transcript
+    // the row is not about.
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {},
+      child: tipped,
     );
   }
 }

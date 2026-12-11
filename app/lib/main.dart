@@ -233,6 +233,16 @@ Future<void> main() async {
                   : null,
             );
           },
+          // A factory worker's child is read by its own id on the worker's
+          // client. It passes no opener: opening a child's transcript is a
+          // read, and never reopens or resumes the worker's session (the
+          // bridge refuses to start a factory worker from a read anyway).
+          subagentStore: (thread, subagentId) {
+            final client = hosts.hosts
+                .firstWhere((host) => host.name == thread.host)
+                .client;
+            return StackStore(client, thread.id, subagentId: subagentId);
+          },
           // A factory worker with no running agent has no session to follow:
           // the bridge refuses that read so it cannot start the worker behind
           // its item. Its stored transcript is read another way, and starts

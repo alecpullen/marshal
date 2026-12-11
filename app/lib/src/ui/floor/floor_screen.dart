@@ -1007,7 +1007,7 @@ class _FloorScreenState extends State<FloorScreen> {
       order: order,
       node: node,
       now: now ?? widget.now,
-      itemView: WorkItemView.of(order.host, order.item),
+      itemView: WorkItemView.of(order.host, order.item, held: order.held),
       onAttachTui: widget.onAttachTui,
       onOpenTranscript: widget.onOpenTranscript != null
           ? () => widget.onOpenTranscript!(order.host, transcriptId)

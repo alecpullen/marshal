@@ -11346,6 +11346,7 @@ class FactoryItemStatus {
     required this.unpushedKnown,
     this.mergeable,
     required this.observedAt,
+    this.held,
   });
 
   /// ItemID is the item this status describes.
@@ -11379,6 +11380,12 @@ class FactoryItemStatus {
   /// read's time and not the item's last attempt, so a failed read during an
   /// outage does not make stale evidence look freshly confirmed.
   final String observedAt;
+  /// Held is set while the daemon's restart drain is closed to new work and the
+  /// item's next step is journalled but not started. The item is waiting for
+  /// the daemon update, not running: the step is dispatched by the new daemon.
+  /// It is nil when nothing holds the item, which is every item on a daemon
+  /// with no drain in flight.
+  final FactoryHold? held;
 
   factory FactoryItemStatus.fromJson(Map<String, dynamic> json) {
     return FactoryItemStatus(
@@ -11396,6 +11403,10 @@ class FactoryItemStatus {
       unpushedKnown: json['unpushedKnown'] as bool,
       mergeable: json['mergeable'] as String?,
       observedAt: json['observedAt'] as String,
+      held: _objectOrNull(
+        json['held'],
+        FactoryHold.fromJson,
+      ),
     );
   }
 
@@ -11424,6 +11435,44 @@ class FactoryItemStatus {
       json['mergeable'] = mergeable;
     }
     json['observedAt'] = observedAt;
+    if (held != null) {
+      json['held'] = held!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryHold says why a factory item's next step has not started.
+class FactoryHold {
+  const FactoryHold({
+    required this.reason,
+    required this.step,
+    this.drainID,
+  });
+
+  /// Reason is a closed vocabulary; today only FactoryHoldDaemonUpdate.
+  final String reason;
+  /// Step is the kind of the journalled effect that waits (publish, implement,
+  /// review, spawn, ...), or "continuation" for a delegated turn's next prompt.
+  final String step;
+  /// DrainID names the drain that holds admission, empty when it is not known.
+  final String? drainID;
+
+  factory FactoryHold.fromJson(Map<String, dynamic> json) {
+    return FactoryHold(
+      reason: json['reason'] as String,
+      step: json['step'] as String,
+      drainID: json['drainId'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['reason'] = reason;
+    json['step'] = step;
+    if (drainID != null) {
+      json['drainId'] = drainID;
+    }
     return json;
   }
 }

@@ -75,14 +75,17 @@ class FloorDag {
 
 /// Projects [item] into a truthful [FloorDag]: a stacked PR DAG when two or
 /// more PRs are linked, or the 4-stage lifecycle pipeline otherwise.
-FloorDag buildItemDag(FactoryItem item) {
+///
+/// [held] says a daemon update holds the item's next step: its current node is
+/// idle, never running.
+FloorDag buildItemDag(FactoryItem item, {bool held = false}) {
   if (item.pRs.length >= 2) {
-    return _buildMultiPrDag(item);
+    return _buildMultiPrDag(item, held);
   }
-  return _buildStageDag(item);
+  return _buildStageDag(item, held);
 }
 
-FloorDag _buildMultiPrDag(FactoryItem item) {
+FloorDag _buildMultiPrDag(FactoryItem item, bool held) {
   final prs = item.pRs;
   final n = prs.length;
 
@@ -147,6 +150,7 @@ FloorDag _buildMultiPrDag(FactoryItem item) {
     final hasDecision = isHead && item.decision != null;
     final checks = _matchingChecks(item, pr);
     final status = _prNodeStatus(
+      held: held,
       item: item,
       pr: pr,
       checks: checks,
@@ -203,7 +207,7 @@ FloorDag _buildMultiPrDag(FactoryItem item) {
   );
 }
 
-FloorDag _buildStageDag(FactoryItem item) {
+FloorDag _buildStageDag(FactoryItem item, bool held) {
   const specs = <(Stage, String, String, String, String?)>[
     (Stage.plan, 'plan', '01', 'Plan & contract', 'planner'),
     (Stage.implement, 'implement', '02', 'Implement', 'implementer'),
@@ -213,7 +217,7 @@ FloorDag _buildStageDag(FactoryItem item) {
   ];
 
   final currentStage = stageOf(item);
-  final currentStatus = statusOfItem(item);
+  final currentStatus = statusOfItem(item, held: held);
   final conflict = conflictOfItem(item);
   final pr = item.pRs.isEmpty ? null : item.pRs.first;
   final approval = item.approvals.isEmpty ? null : item.approvals.last;
@@ -377,6 +381,7 @@ FactoryWorker? _workerForRole(FactoryItem item, String role) {
 }
 
 ThreadStatus _prNodeStatus({
+  required bool held,
   required FactoryItem item,
   required FactoryPR pr,
   required (FactoryCI?, List<FactoryCheck>) checks,
@@ -406,7 +411,7 @@ ThreadStatus _prNodeStatus({
   }
 
   if (isHead) {
-    return statusOfItem(item);
+    return statusOfItem(item, held: held);
   }
   if (item.state == 'ready') return ThreadStatus.ready;
   if (isHistoricalItem(item)) return ThreadStatus.idle;

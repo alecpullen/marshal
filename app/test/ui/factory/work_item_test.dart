@@ -483,4 +483,33 @@ void main() {
       reason: 'a phone still reaches the revision entry before the timeline',
     );
   });
+
+  testWidgets('an item a daemon update holds is waiting, not running', (
+    tester,
+  ) async {
+    final held = item(state: 'implementing');
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of('local', held, held: true),
+        now: now,
+        pulls: const [],
+      ),
+      width: 1000,
+      height: 2000,
+    );
+    final strip = tester.widget<StageStrip>(find.byType(StageStrip));
+    expect(strip.current, 1);
+    expect(strip.status, Status.idle);
+    expect(strip.endWord, 'Waiting for the daemon update');
+    expect(find.text('Waiting for the daemon update'), findsWidgets);
+
+    // The same item with nothing holding it is running, so the difference is
+    // the hold and not the state.
+    await pump(tester, held);
+    expect(
+      tester.widget<StageStrip>(find.byType(StageStrip)).status,
+      Status.running,
+    );
+  });
 }

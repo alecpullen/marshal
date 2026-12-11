@@ -576,6 +576,15 @@ func (f *Fleet) driveDrain(ctx context.Context) bool {
 	}
 	// The same holds a requested restart waits on, so a daemon with work the
 	// coordinator cannot see yet still says what it is waiting for.
+	// Ask every owner for its gate before anything else is decided. What the
+	// status reports for an owner is the last answer it gave, and the barrier is
+	// the only other place that asks again: the holds below return before the
+	// barrier whenever any agent is running, so without this an owner whose turn
+	// had ended kept reporting the turn it had when its gate was installed, for
+	// as long as any other agent ran. The request is idempotent in the owner and
+	// seals nothing new (docs/daemon/durable-restart-drain.md, "Closing the last
+	// race").
+	f.InstallDrainGates(ctx)
 	holds := f.daemonHolds(ctx, time.Now(), false)
 	if len(holds) > 0 {
 		f.setOwnRestart(&DaemonRestart{
@@ -629,6 +638,9 @@ func (f *Fleet) requestRestart(ctx context.Context, now bool, progress func(Daem
 	}
 	for {
 		f.sweepMu.Lock()
+		// An operation in flight is asked again before the holds are read, for
+		// the reason driveDrain does: the holds return before the barrier.
+		f.InstallDrainGates(ctx)
 		holds := f.daemonHolds(ctx, time.Now(), false)
 		var line DaemonRestartProgress
 		if len(holds) > 0 {

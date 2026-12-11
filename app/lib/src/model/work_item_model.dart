@@ -66,12 +66,21 @@ Stage _endStage(FactoryItem item) => switch (item.stage) {
 /// The word shown beside the strip for an item that is ending, and null for an
 /// item that is working: stopping, stopped and closed are words, never a fifth
 /// stage (F6 decision 2).
-String? endStateWord(FactoryItem item) => switch (item.state) {
-  'stopping' => 'Stopping',
-  'stopped' => 'Stopped',
-  'closed' => 'Closed',
-  _ => null,
-};
+///
+/// An item whose next step a daemon update holds ([held]) says so in the same
+/// place: it is waiting, and nothing is running for it.
+String? endStateWord(FactoryItem item, {bool held = false}) =>
+    switch (item.state) {
+      'stopping' => 'Stopping',
+      'stopped' => 'Stopped',
+      'closed' => 'Closed',
+      _ => held ? heldForUpdateWords : null,
+    };
+
+/// What an item says while the daemon is being updated and its next step, which
+/// the factory has recorded, has not started. The new daemon starts it, so the
+/// item is waiting rather than running.
+const heldForUpdateWords = 'Waiting for the daemon update';
 
 /// Whether [item] only waits for its checks, which the factory keeps reading
 /// itself: a wait is never a question for the person.
@@ -106,9 +115,14 @@ bool checksWaitIsLong(FactoryItem item) {
 /// pending or the item is a draft or waiting on a person; ready when ready;
 /// failed when it stopped with an error; idle when it stopped or closed;
 /// running otherwise.
-ThreadStatus statusOfItem(FactoryItem item) {
+///
+/// An item the bridge reports as [held] by a daemon update has nothing running:
+/// it is idle, never running, however its state reads.
+ThreadStatus statusOfItem(FactoryItem item, {bool held = false}) {
   final stopped = item.state == 'stopped';
-  if (waitsForChecksItself(item)) return ThreadStatus.running;
+  if (waitsForChecksItself(item)) {
+    return held ? ThreadStatus.idle : ThreadStatus.running;
+  }
   if (item.decision != null ||
       item.state == 'draft' ||
       item.state == 'needs_input') {
@@ -118,7 +132,7 @@ ThreadStatus statusOfItem(FactoryItem item) {
   if (stopped && (item.completion?.stopState == 'failed')) {
     return ThreadStatus.failed;
   }
-  if (item.state == 'closed' || stopped) return ThreadStatus.idle;
+  if (item.state == 'closed' || stopped || held) return ThreadStatus.idle;
   return ThreadStatus.running;
 }
 
@@ -165,20 +179,21 @@ DateTime lastActiveOfItem(FactoryItem item) =>
 
 /// The thread [item] is, on [host]: what the sidebar, the overview and the
 /// inbox draw it as (F6 decision 13).
-ThreadRef threadOfItem(String host, FactoryItem item) => ThreadRef(
-  host: host,
-  id: item.id,
-  project: item.projectRoot,
-  title: item.title.trim().isEmpty ? item.id : item.title.trim(),
-  kind: ThreadKind.workItem,
-  status: statusOfItem(item),
-  headline: _headline(item),
-  lastActive: lastActiveOfItem(item),
-);
+ThreadRef threadOfItem(String host, FactoryItem item, {bool held = false}) =>
+    ThreadRef(
+      host: host,
+      id: item.id,
+      project: item.projectRoot,
+      title: item.title.trim().isEmpty ? item.id : item.title.trim(),
+      kind: ThreadKind.workItem,
+      status: statusOfItem(item, held: held),
+      headline: _headline(item, held),
+      lastActive: lastActiveOfItem(item),
+    );
 
 /// One line about what the item is doing: the decision it waits on, else the
 /// stage it is at. Empty when the state says it all.
-String _headline(FactoryItem item) {
+String _headline(FactoryItem item, bool held) {
   final decision = item.decision;
   if (decision != null && decision.question.trim().isNotEmpty) {
     return decision.question.trim();
@@ -190,6 +205,9 @@ String _headline(FactoryItem item) {
   }
   if (item.state == 'ready' && stoppedMergeOf(item) != null) {
     return 'The merge did not go through';
+  }
+  if (held && endStateWord(item, held: true) == heldForUpdateWords) {
+    return heldForUpdateWords;
   }
   return switch (item.state) {
     'draft' => 'Waiting for approval',
@@ -444,9 +462,9 @@ const cannotAnswerYet = 'The Studio cannot answer this yet.';
 /// top (F6 decision 5): a draft awaiting approval, a decision, a recovery, a
 /// completion assessment. At most one of each, and none for an item that is
 /// simply working.
-List<Ask> asksOf(String host, FactoryItem item) {
+List<Ask> asksOf(String host, FactoryItem item, {bool held = false}) {
   final asks = <Ask>[];
-  final thread = threadOfItem(host, item);
+  final thread = threadOfItem(host, item, held: held);
   final since = lastActiveOfItem(item);
   final created = DateTime.tryParse(item.createdAt) ?? since;
 
@@ -1275,6 +1293,7 @@ class WorkItemView {
     String host,
     FactoryItem item, {
     List<FactoryItem> items = const [],
+    bool held = false,
   }) {
     final byID = {for (final each in items) each.id: each};
     final stack = item.stack;
@@ -1288,8 +1307,8 @@ class WorkItemView {
       title: item.title.trim().isEmpty ? item.id : item.title.trim(),
       state: item.state,
       stage: stageOf(item),
-      status: statusOfItem(item),
-      endWord: endStateWord(item),
+      status: statusOfItem(item, held: held),
+      endWord: endStateWord(item, held: held),
       lastActive: lastActiveOfItem(item),
       version: item.version,
       decisionID: item.decision?.id ?? '',
@@ -1329,7 +1348,7 @@ class WorkItemView {
       ],
       activity: activityOf(item),
       conflict: conflictOfItem(item),
-      asks: asksOf(host, item),
+      asks: asksOf(host, item, held: held),
       convergence: convergenceOf(item),
       merge: mergeTargetOf(item),
       decisionNeedID: item.decision?.needID ?? '',

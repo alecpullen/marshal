@@ -487,4 +487,101 @@ void main() {
       }
     });
   });
+
+  group('an item a daemon update holds', () {
+    final item = factoryItem(
+      id: 'wo-held',
+      state: 'implementing',
+      project: '/home/u/widgets',
+    );
+
+    FloorModel build({required bool held}) => buildFloorModel(
+      items: [(host: 'local', item: item)],
+      independentAgents: const [],
+      hosts: [_host('local')],
+      needsYouCount: 0,
+      readyPullCount: 0,
+      heldItems: held ? {('local', 'wo-held')} : const {},
+    );
+
+    test('is waiting, not running', () {
+      final running = build(held: false).allOrders.single;
+      expect(running.status, ThreadStatus.running);
+      expect(running.summaryLabel, 'Implementing');
+
+      final order = build(held: true).allOrders.single;
+      expect(order.held, isTrue);
+      expect(order.status, ThreadStatus.idle);
+      expect(order.summaryStatus, ThreadStatus.idle);
+      expect(order.summaryLabel, heldForUpdateWords);
+      // The stage it is at is still the implement stage, and no node of its
+      // graph is running.
+      expect(order.stage, Stage.implement);
+      expect(
+        order.dag.nodes.map((n) => n.status),
+        isNot(contains(ThreadStatus.running)),
+      );
+    });
+
+    test('says so as a thread and in the work item', () {
+      final thread = threadOfItem('local', item, held: true);
+      expect(thread.status, ThreadStatus.idle);
+      expect(thread.headline, heldForUpdateWords);
+      final view = WorkItemView.of('local', item, held: true);
+      expect(view.status, ThreadStatus.idle);
+      expect(view.endWord, heldForUpdateWords);
+      // A person's question outranks the hold.
+      expect(
+        statusOfItem(
+          factoryItem(
+            state: 'implementing',
+            decision: FactoryDecision(
+              id: 'd1',
+              kind: 'question',
+              question: 'Which one?',
+              reason: '',
+              effectID: 'e1',
+              createdAt: '2026-11-17T11:00:00Z',
+            ),
+          ),
+          held: true,
+        ),
+        ThreadStatus.needsYou,
+      );
+      // Ended work keeps its own word.
+      expect(
+        endStateWord(factoryItem(state: 'stopped'), held: true),
+        'Stopped',
+      );
+    });
+
+    test('keeps its lane and runs nothing in it', () {
+      final model = buildFloorModel(
+        items: [(host: 'local', item: item)],
+        independentAgents: const [],
+        hosts: [_host('local')],
+        needsYouCount: 0,
+        readyPullCount: 0,
+        queueRows: [
+          QueueRow(
+            entry: FactoryQueueEntry.fromJson({
+              'itemId': 'wo-held',
+              'rank': 'a0',
+              'lane': true,
+              'waiting': null,
+              'on': <String>[],
+            }),
+            item: item,
+            on: const [],
+          ),
+        ],
+        lanes: 1,
+        held: 1,
+        queueHost: 'local',
+        heldItems: {('local', 'wo-held')},
+      );
+      expect(model.lanes.single.itemID, 'wo-held');
+      expect(model.lanes.single.status, ThreadStatus.idle);
+    });
+  });
 }

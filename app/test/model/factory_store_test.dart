@@ -850,4 +850,48 @@ void main() {
     expect(factory.failure('local'), isNull);
     expect(factory.statusOf('local', 'item-1'), isNull);
   });
+
+  test('isHeld reads the bridge\u2019s daemon-update hold', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [
+          factoryItem(id: 'item-1'),
+          factoryItem(id: 'item-2'),
+        ],
+        factoryStatuses: {
+          'item-1': FactoryItemStatus(
+            itemID: 'item-1',
+            retryNeedsRounds: false,
+            unpushed: 0,
+            unpushedKnown: false,
+            observedAt: '2026-11-17T09:45:00Z',
+            held: FactoryHold(
+              reason: 'daemon_update',
+              step: 'publish',
+              drainID: 'drain-1',
+            ),
+          ),
+          'item-2': FactoryItemStatus(
+            itemID: 'item-2',
+            retryNeedsRounds: false,
+            unpushed: 0,
+            unpushedKnown: false,
+            observedAt: '2026-11-17T09:45:00Z',
+          ),
+        },
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+
+    await factory.refresh('local');
+
+    expect(factory.isHeld('local', 'item-1'), isTrue);
+    expect(factory.isHeld('local', 'item-2'), isFalse);
+    // An item the bridge said nothing about is not held.
+    expect(factory.isHeld('local', 'item-9'), isFalse);
+    expect(factory.heldItems, {('local', 'item-1')});
+  });
 }

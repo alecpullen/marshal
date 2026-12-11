@@ -908,4 +908,38 @@ void main() {
     // The ask opens the sheet on its own group, not on every draft.
     expect(asked, ['sub-9']);
   });
+
+  testWidgets('an order a daemon update holds shows waiting, not running', (
+    tester,
+  ) async {
+    final held = factoryItem(
+      id: 'wo-held',
+      title: 'Direct models',
+      state: 'implementing',
+      project: '/home/u/widgets',
+    );
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: buildFloorModel(
+          items: [(host: 'local', item: held)],
+          independentAgents: const [],
+          hosts: const [],
+          needsYouCount: 0,
+          readyPullCount: 0,
+          heldItems: {('local', 'wo-held')},
+        ),
+        now: now,
+        onNewWorkOrder: () {},
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    final card = tester.widget<OrderCard>(find.byType(OrderCard));
+    expect(card.status, Status.idle);
+    expect(card.summaryStatus, Status.idle);
+    expect(card.summaryLabel, 'Waiting for the daemon update');
+    expect(find.text('Waiting for the daemon update'), findsWidgets);
+  });
 }

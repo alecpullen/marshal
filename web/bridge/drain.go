@@ -728,6 +728,14 @@ func reservationDetail(r drainReservation) string {
 		if r.Owner == "" {
 			return "an admitted operation is being handed to a work owner"
 		}
+		// An operation's own reservation names the operation, never a work
+		// owner: it is held until the operation's outcome is durable, and the
+		// work it started is counted on its owner meanwhile. Saying "not
+		// registered" for it, as for a child still being created, told an
+		// operator that a turn which was in fact running had never started.
+		if key, ok := strings.CutPrefix(r.Owner, "intake/"); ok {
+			return fmt.Sprintf("the admitted operation %s is held until its outcome is recorded (any turn it started is counted on its own owner)", key)
+		}
 		return fmt.Sprintf("an admitted operation for %s has not been registered yet", r.Owner)
 	}
 }

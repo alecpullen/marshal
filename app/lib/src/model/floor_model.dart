@@ -26,6 +26,7 @@ class FloorOrderSummary {
     required this.summaryLabel,
     required this.summaryStatus,
     required this.dag,
+    this.held = false,
   });
 
   final String host;
@@ -43,6 +44,10 @@ class FloorOrderSummary {
   /// order waiting on checks one of which has failed reads as failed.
   final ThreadStatus summaryStatus;
   final FloorDag dag;
+
+  /// Whether a daemon update holds the order's next step: it is waiting for
+  /// the update, and nothing is running for it.
+  final bool held;
 }
 
 /// One lane of the host's queue as the rack draws it (queue spec §8): the
@@ -256,6 +261,7 @@ FloorModel buildFloorModel({
   String? selectedNodeId,
   List<ThreadRef> workerAgents = const [],
   Map<(String, String), PlanTaskProgress> planProgress = const {},
+  Set<(String, String)> heldItems = const {},
 }) {
   final activeItems = [
     for (final entry in items)
@@ -283,7 +289,12 @@ FloorModel buildFloorModel({
         ];
 
   final allOrders = [
-    for (final entry in filteredItems) _summarize(entry.host, entry.item),
+    for (final entry in filteredItems)
+      _summarize(
+        entry.host,
+        entry.item,
+        held: heldItems.contains((entry.host, entry.item.id)),
+      ),
   ]..sort(_compareOrders);
 
   final grouped = <Stage, List<FloorOrderSummary>>{
@@ -307,6 +318,7 @@ FloorModel buildFloorModel({
     queueRows,
     lanes: lanes,
     host: queueHost,
+    heldItems: heldItems,
   );
 
   return FloorModel(
@@ -354,6 +366,7 @@ _QueueProjection _projectQueue(
   List<QueueRow> rows, {
   required int lanes,
   required String? host,
+  Set<(String, String)> heldItems = const {},
 }) {
   final titleOf = <String, String>{
     for (final row in rows) row.itemID: row.title,
@@ -378,7 +391,10 @@ _QueueProjection _projectQueue(
           host: host ?? '',
           itemID: holding[i].itemID,
           title: holding[i].title,
-          status: ThreadStatus.running,
+          // An order a daemon update holds keeps its lane and runs nothing.
+          status: heldItems.contains((host ?? '', holding[i].itemID))
+              ? ThreadStatus.idle
+              : ThreadStatus.running,
         )
       else
         FloorLaneSlot(number: i + 1, host: host ?? ''),
@@ -529,10 +545,14 @@ Map<String, int> _queueLayers(List<QueueRow> rows, Set<String> inGraph) {
   return memo;
 }
 
-FloorOrderSummary _summarize(String host, FactoryItem item) {
+FloorOrderSummary _summarize(
+  String host,
+  FactoryItem item, {
+  required bool held,
+}) {
   final stage = stageOf(item);
-  final status = statusOfItem(item);
-  final dag = buildItemDag(item);
+  final status = statusOfItem(item, held: held);
+  final dag = buildItemDag(item, held: held);
   final doneSteps = dag.nodes
       .where((node) => node.status == ThreadStatus.ready)
       .length;
@@ -552,7 +572,7 @@ FloorOrderSummary _summarize(String host, FactoryItem item) {
     doneSteps: doneSteps,
     totalSteps: totalSteps,
     progressLabel: progressLabel,
-    summaryLabel: _summaryLabel(item, stage, status),
+    summaryLabel: _summaryLabel(item, stage, status, held),
     summaryStatus:
         stage == Stage.checks &&
             item.decision == null &&
@@ -560,6 +580,7 @@ FloorOrderSummary _summarize(String host, FactoryItem item) {
         ? ThreadStatus.failed
         : status,
     dag: dag,
+    held: held,
   );
 }
 
@@ -569,7 +590,12 @@ String _orderCode(String id) {
   return trimmed.substring(0, 6);
 }
 
-String _summaryLabel(FactoryItem item, Stage stage, ThreadStatus status) {
+String _summaryLabel(
+  FactoryItem item,
+  Stage stage,
+  ThreadStatus status,
+  bool held,
+) {
   final decision = item.decision;
   if (decision != null) {
     final question = decision.question.trim();
@@ -586,6 +612,9 @@ String _summaryLabel(FactoryItem item, Stage stage, ThreadStatus status) {
   }
   if (stage == Stage.ready && stoppedMergeOf(item) != null) {
     return 'Merge failed';
+  }
+  if (held && endStateWord(item, held: true) == heldForUpdateWords) {
+    return heldForUpdateWords;
   }
   if (item.state == 'repairing' || status == ThreadStatus.failed) {
     final config = item.approvals.isEmpty

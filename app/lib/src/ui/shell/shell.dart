@@ -2167,7 +2167,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     final run = _runs[id];
     if (run != null && run.host == host) return run;
     final item = widget.factory?.byId(host, id);
-    if (item != null) return threadOfItem(host, item);
+    if (item != null) {
+      return threadOfItem(
+        host,
+        item,
+        held: widget.factory?.isHeld(host, id) ?? false,
+      );
+    }
     // A session the bridge's index lists is a thread of its own (P7). The two
     // cannot collide: the index leaves out the sessions agents run in, so an
     // agent's id and a session's name the same thread only by impossible
@@ -2732,6 +2738,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         lanes: queue?.lanes ?? 0,
         held: queue?.held ?? 0,
         queueHost: queueHost,
+        heldItems: widget.factory?.heldItems ?? const {},
       );
       final state = _state(store);
       return FloorScreen(
@@ -4115,6 +4122,7 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       host,
       item,
       items: widget.factory.items(host: host),
+      held: widget.factory.isHeld(host, item.id),
     );
     final store = widget.factory;
     final worker = _worker;
@@ -4432,7 +4440,11 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
       for (final item
           in factory?.items(host: widget.host, projectRoot: widget.root) ??
               const [])
-        WorkItemView.of(widget.host, item),
+        WorkItemView.of(
+          widget.host,
+          item,
+          held: factory?.isHeld(widget.host, item.id) ?? false,
+        ),
     ];
     // A factory worker is not an independent agent (F6 decision 13).
     final workers = factory?.workerAgentIds ?? const <String>{};
@@ -4771,7 +4783,7 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
     final order = widget.order;
     final host = order.host;
     final item = order.item;
-    final view = WorkItemView.of(host, item);
+    final view = WorkItemView.of(host, item, held: order.held);
     final store = widget.factory;
     final steerId = _steerSessionId(view);
 

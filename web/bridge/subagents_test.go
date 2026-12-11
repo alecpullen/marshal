@@ -19,6 +19,21 @@ func subagentsDeltas(f *Fleet) []contract.FleetDelta {
 	return out
 }
 
+// waitSubagentsDeltas waits until the fleet stream carries want subagents
+// deltas, then returns them. The classifier applies the live state before it
+// emits the delta, so a test that waited only on the live list could read the
+// stream one step early; waiting for the delta is what makes the live list
+// safe to read afterwards.
+func waitSubagentsDeltas(t *testing.T, f *Fleet, want int) []contract.FleetDelta {
+	t.Helper()
+	var deltas []contract.FleetDelta
+	eventually(t, "the subagents deltas", func() bool {
+		deltas = subagentsDeltas(f)
+		return len(deltas) >= want
+	})
+	return deltas
+}
+
 // TestASubagentsUpdateSetsTheListAndEmitsOneDelta pins the path Task 1 chose:
 // the agent's "subagents" session/update is what tells the bridge about a
 // child, and one update produces exactly one delta and one live list.
@@ -38,9 +53,10 @@ func TestASubagentsUpdateSetsTheListAndEmitsOneDelta(t *testing.T) {
 		}},
 	})
 
-	eventually(t, "the child list to reach the live state", func() bool {
-		return len(f.live.get("agent-a").subagents) == 2
-	})
+	// Wait for the delta, not the live list: the classifier applies the live
+	// state first, so waiting on the list alone could read the stream before
+	// the delta landed.
+	deltas := waitSubagentsDeltas(t, f, 1)
 	live := f.live.get("agent-a").subagents
 	if live[0].ID != 3 || live[0].Label != "scout" || live[0].Status != "running" {
 		t.Fatalf("first child = %+v", live[0])
@@ -56,8 +72,7 @@ func TestASubagentsUpdateSetsTheListAndEmitsOneDelta(t *testing.T) {
 		t.Errorf("a child with no drill is drillable: %+v", live[1])
 	}
 
-	deltas := subagentsDeltas(f)
-	if len(deltas) != 1 {
+	if deltas = subagentsDeltas(f); len(deltas) != 1 {
 		t.Fatalf("subagents deltas = %d, want exactly one: %+v", len(deltas), deltas)
 	}
 	if got := deltas[0]; got.SessionID != "agent-a" || len(got.Subagents) != 2 {
@@ -81,7 +96,7 @@ func TestASecondSubagentsUpdateReplacesTheList(t *testing.T) {
 			map[string]any{"id": 4, "status": "running"},
 		}},
 	})
-	eventually(t, "the first child list", func() bool { return len(f.live.get("agent-a").subagents) == 2 })
+	waitSubagentsDeltas(t, f, 1)
 
 	fa.notify("session/update", map[string]any{
 		"sessionId": "s-1",
@@ -89,12 +104,14 @@ func TestASecondSubagentsUpdateReplacesTheList(t *testing.T) {
 			map[string]any{"id": 3, "status": "running", "headline": "Running the tests."},
 		}},
 	})
-	eventually(t, "the changed list", func() bool {
-		list := f.live.get("agent-a").subagents
-		return len(list) == 1 && list[0].Headline == "Running the tests."
-	})
+	// Waiting for the second delta also covers the live list: the classifier
+	// applies the state before it emits, so the list is the changed one by the
+	// time the delta lands.
+	deltas := waitSubagentsDeltas(t, f, 2)
+	if list := f.live.get("agent-a").subagents; len(list) != 1 || list[0].Headline != "Running the tests." {
+		t.Fatalf("the changed list = %+v, want the replaced one", list)
+	}
 
-	deltas := subagentsDeltas(f)
 	if len(deltas) != 2 {
 		t.Fatalf("subagents deltas = %d, want two, one per change", len(deltas))
 	}

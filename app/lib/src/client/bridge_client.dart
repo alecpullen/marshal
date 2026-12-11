@@ -939,10 +939,16 @@ class BridgeClient {
   Future<void> setPresets(PresetsUpdate update) =>
       _put('/api/models/presets', update);
 
-  /// PUT /api/models/routing: the profiles, the default profile and the active
-  /// preset, in the user's global config.
+  /// PUT /api/models/routing: the slots (default, fast, reviewer, embedding),
+  /// the profiles, the default profile and the active preset, in the user's
+  /// global config.
   Future<void> setRouting(RoutingUpdate update) =>
       _put('/api/models/routing', update);
+
+  /// PUT /api/models/overrides: sends the sparse per-model tuning keyed by
+  /// "<provider>/<model>". A null or zero-value entry removes the override.
+  Future<void> setModelOverrides(ModelOverridesUpdate update) =>
+      _put('/api/models/overrides', update);
 
   /// POST /api/models/probe: lists the models a provider answers with. A probe
   /// that fails is its answer, not a refusal.

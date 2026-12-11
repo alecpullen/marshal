@@ -7,13 +7,13 @@
     "notify": true,
     "resume": false,
     "reroute": {
-      "role": "implementer",
-      "preset": "local"
+      "slot": "fast",
+      "model": "local/qwen3-small"
     }
   },
   "RerouteRule": {
-    "role": "implementer",
-    "preset": "local"
+    "slot": "fast",
+    "model": "local/qwen3-small"
   },
   "WatchCreate": {
     "agentId": "studio",

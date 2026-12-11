@@ -50,6 +50,9 @@ void main() {
         'keySource': 'none',
       },
     },
+    'models': <String, dynamic>{},
+    'overrides': <String, dynamic>{},
+    'discovered': <String, dynamic>{},
     'presets': {
       'local/qwen': {'provider': 'local', 'model': 'qwen3-coder'},
     },

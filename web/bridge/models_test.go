@@ -19,6 +19,8 @@ func TestModelsRoutesProxyToConfigMethods(t *testing.T) {
 			map[string]any{"presets": map[string]any{"fast": map[string]any{"model": "m"}}}, "presets"},
 		{"routing", http.MethodPut, "/api/models/routing", "config/set_routing",
 			map[string]any{"profiles": map[string]any{}, "defaultProfile": "d", "activePreset": "fast"}, "routing"},
+		{"overrides", http.MethodPut, "/api/models/overrides", "config/set_overrides",
+			map[string]any{"overrides": map[string]any{"local/qwen": map[string]any{"thinking": "high"}}}, "overrides"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f, agent := libraryServer(t)
@@ -46,6 +48,41 @@ func TestModelsRoutesProxyToConfigMethods(t *testing.T) {
 				t.Errorf("audit = %+v, want section %q", e, tc.section)
 			}
 		})
+	}
+}
+
+// TestModelsOverridesRouteProxiesToConfigSetOverrides pins the direct-model
+// override write: the body is forwarded verbatim to config/set_overrides (a
+// null entry included, so a delete reaches the engine as one) and the audit
+// records only the section name.
+func TestModelsOverridesRouteProxiesToConfigSetOverrides(t *testing.T) {
+	s, f, agent := libraryServer(t)
+	body := map[string]any{
+		"overrides": map[string]any{
+			"local/qwen": map[string]any{"contextWindow": 65536, "thinking": "high"},
+			"local/gone": nil,
+		},
+	}
+	rec := doReq(t, s, http.MethodPut, "/api/models/overrides", body, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	calls := agent.calls("config/set_overrides")
+	if len(calls) != 1 {
+		t.Fatalf("config/set_overrides sent %d times", len(calls))
+	}
+	want, _ := json.Marshal(body)
+	var sent, expect map[string]json.RawMessage
+	_ = json.Unmarshal([]byte(calls[0]), &sent)
+	_ = json.Unmarshal(want, &expect)
+	if string(sent["overrides"]) != string(expect["overrides"]) {
+		t.Errorf("overrides = %s, want %s forwarded verbatim", sent["overrides"], expect["overrides"])
+	}
+	if _, has := sent["sessionId"]; has {
+		t.Error("config/set_overrides takes no session")
+	}
+	if e := findEvent(auditTail(t, f), AuditModelsChanged); e == nil || e.Detail != "overrides" {
+		t.Errorf("audit = %+v, want section %q", e, "overrides")
 	}
 }
 

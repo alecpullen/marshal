@@ -113,10 +113,7 @@ func TestDrainActivationCrashPoints(t *testing.T) {
 		}
 
 		inst.awaitServing()
-		active := inst.record()
-		if active.Phase != drainstate.PhaseActive {
-			t.Fatalf("phase after the candidate served = %q, want %q", active.Phase, drainstate.PhaseActive)
-		}
+		active := inst.awaitPhase(drainstate.PhaseActive)
 		if active.Target.ID != inst.pair.ID {
 			t.Fatalf("the active pair = %q, want %q", active.Target.ID, inst.pair.ID)
 		}
@@ -267,9 +264,7 @@ func TestDrainActivationCrashPoints(t *testing.T) {
 			t.Fatalf("the launcher selected pair %q, want the active %q", decision.Pair.ID, inst.pair.ID)
 		}
 		inst.awaitServing()
-		if rec := inst.record(); rec.Phase != drainstate.PhaseActive {
-			t.Fatalf("phase = %q after a start on an active pair, want %q", rec.Phase, drainstate.PhaseActive)
-		}
+		inst.awaitPhase(drainstate.PhaseActive)
 
 		// A crash after readiness is ordinary service recovery: the manager
 		// restarts the same generation, and nothing holds it back.
@@ -279,9 +274,7 @@ func TestDrainActivationCrashPoints(t *testing.T) {
 			t.Fatalf("the restart after readiness was refused: %+v", again)
 		}
 		inst.awaitServing()
-		if rec := inst.record(); rec.Phase != drainstate.PhaseActive {
-			t.Fatalf("phase = %q after a restart on an active pair, want %q", rec.Phase, drainstate.PhaseActive)
-		}
+		inst.awaitPhase(drainstate.PhaseActive)
 		inst.stop()
 	})
 
@@ -542,6 +535,28 @@ func (inst *activationInstance) start(bin string, args []string, env map[string]
 func (inst *activationInstance) awaitServing() bridge.DaemonInfo {
 	inst.t.Helper()
 	return waitForDaemon(inst.t, inst.client())
+}
+
+// awaitPhase waits until the instance's private record reports want.
+//
+// Readiness is committed just after the listener answers, so a reader that looks
+// only at the socket can catch the phase that was there a moment before it —
+// which is what made this assertion fail on a loaded CI runner while passing on
+// a quiet laptop. The socket answer is still the evidence; this waits for the
+// record that evidence produces.
+func (inst *activationInstance) awaitPhase(want string) drainstate.Record {
+	inst.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		rec := inst.record()
+		if rec.Phase == want {
+			return rec
+		}
+		if time.Now().After(deadline) {
+			inst.t.Fatalf("the record stayed at phase %q, want %q", rec.Phase, want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // awaitExit waits for the running generation to exit and answers its status.

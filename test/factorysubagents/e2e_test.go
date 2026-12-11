@@ -667,7 +667,7 @@ func TestFactorySubagentRealSession(t *testing.T) {
 		t.Fatalf("the early report was accepted as the continuation's result: %+v", report)
 	}
 	if item.Rounds[0].Implementation == nil || item.Rounds[0].Implementation.Summary != report.Summary {
-		t.Fatalf("round evidence does not carry the continuation's report: %+v", item.Rounds[0].Implementation)
+		t.Fatalf("round evidence does not carry the continuation's report: %+v (decision %+v)", item.Rounds[0].Implementation, item.Decision)
 	}
 
 	// --- 5. The reviewer runs independently.

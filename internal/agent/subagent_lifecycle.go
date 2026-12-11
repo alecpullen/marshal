@@ -45,6 +45,25 @@ type lifecycleTool struct {
 	deps   subagentwork.MutationDeps
 	auth   *policy.Authorizer
 	mutate func(context.Context, subagentwork.Mutation, subagentwork.MutationDeps) (subagentwork.Record, error)
+	// onRecord applies the record a mutation wrote to the conversation's own
+	// view of its children. Without it the session's status would keep the
+	// evidence from the child's last observation, and a card — or the factory's
+	// integration check — would read "never integrated" for work this very call
+	// just settled.
+	onRecord func(subagentwork.Record)
+}
+
+// LifecycleOption configures a parent-only lifecycle tool.
+type LifecycleOption func(*lifecycleTool)
+
+// WithLifecycleRecordSink reports every record the tool's mutation writes, so
+// the caller can retain it. It is called for a refusal too: a conflict or an
+// unknown state is exactly the evidence a reader needs to explain why the work
+// did not reach the branch.
+func WithLifecycleRecordSink(apply func(subagentwork.Record)) LifecycleOption {
+	return func(t *lifecycleTool) {
+		t.onRecord = apply
+	}
 }
 
 // NewSubagentIntegrateTool builds the parent-only tool that integrates one owned
@@ -56,8 +75,8 @@ type lifecycleTool struct {
 // record's source and target facts are known and locked. Its risks are ordinary
 // ones, so the existing approval rules, the explicit-deny rules and the
 // conversation end gate all still apply.
-func NewSubagentIntegrateTool(owner string, svc *subagentwork.Service, deps subagentwork.MutationDeps, authorizer *policy.Authorizer) registry.Tool {
-	return newSubagentLifecycleTool(subagentIntegrateTool, registry.RiskWorkspaceWrite, owner, svc, deps, authorizer,
+func NewSubagentIntegrateTool(owner string, svc *subagentwork.Service, deps subagentwork.MutationDeps, authorizer *policy.Authorizer, opts ...LifecycleOption) registry.Tool {
+	return newSubagentLifecycleTool(subagentIntegrateTool, registry.RiskWorkspaceWrite, owner, svc, deps, authorizer, opts,
 		func(ctx context.Context, m subagentwork.Mutation, d subagentwork.MutationDeps) (subagentwork.Record, error) {
 			return svc.Integrate(ctx, m, d)
 		})
@@ -66,8 +85,8 @@ func NewSubagentIntegrateTool(owner string, svc *subagentwork.Service, deps suba
 // NewSubagentDiscardTool builds the parent-only tool that discards one owned
 // child the parent deliberately abandons. It is destructive, so the existing
 // destructive-operation approval rules decide it.
-func NewSubagentDiscardTool(owner string, svc *subagentwork.Service, deps subagentwork.MutationDeps, authorizer *policy.Authorizer) registry.Tool {
-	return newSubagentLifecycleTool(subagentDiscardTool, registry.RiskDestructive, owner, svc, deps, authorizer,
+func NewSubagentDiscardTool(owner string, svc *subagentwork.Service, deps subagentwork.MutationDeps, authorizer *policy.Authorizer, opts ...LifecycleOption) registry.Tool {
+	return newSubagentLifecycleTool(subagentDiscardTool, registry.RiskDestructive, owner, svc, deps, authorizer, opts,
 		func(ctx context.Context, m subagentwork.Mutation, d subagentwork.MutationDeps) (subagentwork.Record, error) {
 			return svc.Discard(ctx, m, d)
 		})
@@ -76,7 +95,7 @@ func NewSubagentDiscardTool(owner string, svc *subagentwork.Service, deps subage
 // newSubagentLifecycleTool assembles one parent-only tool. Its schema names no
 // free path, its preparation reads the record, and its handler builds the
 // admission from the proof dispatch attached.
-func newSubagentLifecycleTool(name string, risk registry.RiskLevel, owner string, svc *subagentwork.Service, deps subagentwork.MutationDeps, authorizer *policy.Authorizer, mutate func(context.Context, subagentwork.Mutation, subagentwork.MutationDeps) (subagentwork.Record, error)) registry.Tool {
+func newSubagentLifecycleTool(name string, risk registry.RiskLevel, owner string, svc *subagentwork.Service, deps subagentwork.MutationDeps, authorizer *policy.Authorizer, opts []LifecycleOption, mutate func(context.Context, subagentwork.Mutation, subagentwork.MutationDeps) (subagentwork.Record, error)) registry.Tool {
 	impl := &lifecycleTool{
 		name:   name,
 		owner:  owner,
@@ -84,6 +103,11 @@ func newSubagentLifecycleTool(name string, risk registry.RiskLevel, owner string
 		deps:   deps,
 		auth:   authorizer,
 		mutate: mutate,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(impl)
+		}
 	}
 	tool := registry.Tool{
 		Name:            name,
@@ -139,6 +163,12 @@ func (t *lifecycleTool) handler(ctx context.Context, call registry.ToolCall) (re
 	}
 
 	rec, mutateErr := t.mutate(ctx, mutation, callDeps)
+	if t.onRecord != nil && rec.TaskKey != "" {
+		// Applied on a refusal too: the record a refused mutation wrote is the
+		// conflict, unknown or refusal state a reader explains the work with,
+		// and it is newer than anything the child's own last observation left.
+		t.onRecord(rec)
+	}
 	result := lifecycleResult(t.name, mutation, rec)
 	if mutateErr != nil {
 		return result, mutateErr

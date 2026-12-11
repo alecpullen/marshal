@@ -481,11 +481,11 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...facto
 //
 // children is the session's projection, never the rejected decision's prose: the
 // decision says a report was refused, while the session's record says of what.
-func BuildFactoryRepairPrompt(item FactoryItem, effect FactoryEffect, children []FactoryChild, builtOn ...factoryBuiltOn) (string, error) {
+func BuildFactoryRepairPrompt(item FactoryItem, effect FactoryEffect, children []FactoryRepairChild, builtOn ...factoryBuiltOn) (string, error) {
 	return buildFactoryPrompt(item, effect, children, builtOn)
 }
 
-func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []FactoryChild, builtOn []factoryBuiltOn) (string, error) {
+func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn) (string, error) {
 	if effect.ID == "" || (effect.Kind != "implement" && effect.Kind != "review") {
 		return "", fmt.Errorf("factory: unsupported prompt effect")
 	}
@@ -549,19 +549,31 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 // follows the existing "CI failure" and "Review finding" lines, so a round reads
 // one list of evidence in one shape. An empty list renders nothing at all: a
 // repair for a review finding has nothing to say here (design D2).
-func factoryUnintegratedSection(children []FactoryChild) string {
+//
+// A discarded child is the one case with no integration to attempt: its line is
+// its own, and its sentence asks only for the explanation the narration owes, so
+// a round is never sent to integrate work that no longer exists.
+func factoryUnintegratedSection(children []FactoryRepairChild) string {
 	if len(children) == 0 {
 		return ""
 	}
-	var b strings.Builder
+	var unintegrated, discarded strings.Builder
 	for _, child := range children {
-		state := child.Integration
-		if state == "" {
-			state = "no integration record"
+		if child.Child.Integration == factoryChildIntegrationDiscarded {
+			fmt.Fprintf(&discarded, "Discarded subagent %d (%s): not named in the narration's limitations\n", child.Child.ID, factoryChildName(child.Child))
+			continue
 		}
-		fmt.Fprintf(&b, "Unintegrated subagent %d (%s): %s\n", child.ID, factoryChildName(child), state)
+		fmt.Fprintf(&unintegrated, "Unintegrated subagent %d (%s): %s\n", child.Child.ID, factoryChildName(child.Child), child.State)
 	}
-	b.WriteString("Integrate each of these subagents' work into your branch with agent.integrate, or discard it with agent.discard and name it in your narration's limitations. Your report is rejected while one is unaccounted for.\n")
+	var b strings.Builder
+	b.WriteString(unintegrated.String())
+	if unintegrated.Len() > 0 {
+		b.WriteString("Integrate each of these subagents' work into your branch with agent.integrate, or discard it with agent.discard and name it in your narration's limitations. Your report is rejected while one is unaccounted for.\n")
+	}
+	b.WriteString(discarded.String())
+	if discarded.Len() > 0 {
+		b.WriteString("A discarded subagent has no work to integrate: name it in your narration's limitations, and your report accepts it.\n")
+	}
 	return b.String()
 }
 

@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -1003,7 +1006,10 @@ func TestFactoryRepairPromptNamesUnintegratedChildren(t *testing.T) {
 	t.Run("an integration rejection's children are listed", func(t *testing.T) {
 		i := repairPromptItem()
 		e := factoryNext(&i, "implement", "implementer", 2, time.Now())
-		prompt, err := BuildFactoryRepairPrompt(i, *e, []FactoryChild{conflict, silent})
+		prompt, err := BuildFactoryRepairPrompt(i, *e, []FactoryRepairChild{
+			{Child: conflict, State: "conflict"},
+			{Child: silent, State: "no integration record"},
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1063,6 +1069,93 @@ func TestFactoryRepairPromptNamesUnintegratedChildren(t *testing.T) {
 			t.Fatalf("an unread projection named children: %+v", got)
 		}
 	})
+
+	t.Run("a discarded child asks only for its explanation", func(t *testing.T) {
+		i := repairPromptItem()
+		e := factoryNext(&i, "implement", "implementer", 2, time.Now())
+		prompt, err := BuildFactoryRepairPrompt(i, *e, []FactoryRepairChild{{
+			Child: FactoryChild{ID: 6, Label: "task 7", TaskKey: "task 7", Mode: "isolated", Integration: "discarded"},
+			State: "discarded",
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(prompt, "Discarded subagent 6 (task 7): not named in the narration's limitations") {
+			t.Fatalf("the repair prompt does not name the discarded child:\n%s", prompt)
+		}
+		if strings.Contains(prompt, "Unintegrated subagent") {
+			t.Fatalf("a discarded child was listed as work to integrate:\n%s", prompt)
+		}
+		if strings.Contains(prompt, "with agent.integrate") {
+			t.Fatalf("a discarded child was told to integrate something:\n%s", prompt)
+		}
+	})
+}
+
+// TestFactoryRepairPromptNamesAnIntegratedChildOutOfTheBranch pins the half the
+// state rules cannot see: a child recorded as integrated passes them, but a
+// candidate that is not in the checkout's HEAD is still lost work. The next
+// round must be told which child, or it can only repeat the report it already
+// wrote. The list reads a real repository, because ancestry is a fact of the
+// checkout and not of the projection.
+func TestFactoryRepairPromptNamesAnIntegratedChildOutOfTheBranch(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	checkout := t.TempDir()
+	mustGit(t, "", "init", "--initial-branch=main", checkout)
+	mustGit(t, checkout, "config", "user.email", "test@example.com")
+	mustGit(t, checkout, "config", "user.name", "Test")
+	commitFile := func(name, body, message string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(checkout, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, checkout, "add", name)
+		mustGit(t, checkout, "commit", "-m", message)
+		return strings.TrimSpace(gitOutput(t, checkout, "rev-parse", "HEAD"))
+	}
+	commitFile("README.md", "seed\n", "seed")
+	// A candidate on its own branch, committed there, so it is not an ancestor
+	// of the main line until it is merged.
+	mustGit(t, checkout, "checkout", "-b", "side")
+	candidate := commitFile("side.txt", "side\n", "side work")
+	mustGit(t, checkout, "checkout", "main")
+	head := commitFile("main.txt", "main\n", "main work")
+
+	fleet := NewFleet(NewWorkspace(filepath.Join(t.TempDir(), "fleet.json")), "", nil, t.TempDir(), Limits{}, "")
+	workers := newFactoryWorkers(fleet)
+	child := FactoryChild{ID: 9, Label: "task 9", TaskKey: "task 9", Mode: "isolated", Integration: "integrated", Candidate: candidate}
+
+	got := workers.factoryRepairChildren(context.Background(), checkout, FactoryChildSession{Known: true, Children: []FactoryChild{child}})
+	if len(got) != 1 {
+		t.Fatalf("the integrated child outside the branch was not named: %+v", got)
+	}
+	if !strings.Contains(got[0].State, "not in your branch") {
+		t.Fatalf("the child was named as %q, want the ancestry failure", got[0].State)
+	}
+
+	// Once the candidate is merged, HEAD holds it and the round has nothing to
+	// integrate (design D2's accepted state).
+	mustGit(t, checkout, "merge", "--no-ff", "-m", "integrate side", "side")
+	if merged := strings.TrimSpace(gitOutput(t, checkout, "rev-parse", "HEAD")); merged == head {
+		t.Fatal("the merge did not move HEAD")
+	}
+	if got := workers.factoryRepairChildren(context.Background(), checkout, FactoryChildSession{Known: true, Children: []FactoryChild{child}}); len(got) != 0 {
+		t.Fatalf("an integrated candidate in the branch was still named: %+v", got)
+	}
+}
+
+// gitOutput runs one git command and returns its standard output.
+func gitOutput(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return string(out)
 }
 
 // TestFactoryRepairPromptReachesTheWorker proves the wiring: the prompt the

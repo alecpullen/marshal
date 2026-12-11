@@ -237,11 +237,17 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	// A repair round is told which of its session's subagents have not reached
 	// its branch, read from the session's own projection rather than from the
 	// rejected decision's words: the decision says a report was refused, the
-	// session says of what. Nothing is read on a first round, which has no
+	// session says of what. An integrated child is only accounted for when its
+	// candidate is really in the checkout, so the list reads the same ancestry
+	// the rejection will read. Nothing is read on a first round, which has no
 	// earlier work to account for (design D2).
-	unintegrated := []FactoryChild(nil)
+	unintegrated := []FactoryRepairChild(nil)
 	if effect.Kind == "implement" && effect.Round > 1 && factoryEffectSubagentSnapshot(item, worker).Enabled {
-		unintegrated = factoryUnintegratedChildren(w.sessionChildren(ctx, rt, worker.SessionID))
+		checkout := ""
+		if a, ok := w.fleet.ws.Agent(worker.AgentID); ok {
+			checkout = a.Project
+		}
+		unintegrated = w.factoryRepairChildren(ctx, checkout, w.sessionChildren(ctx, rt, worker.SessionID))
 	}
 	prompt, err := BuildFactoryRepairPrompt(item, effect, unintegrated, builtOn...)
 	if err != nil {

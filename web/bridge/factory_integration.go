@@ -110,57 +110,117 @@ func (w *factoryWorkers) factoryCommitIsAncestor(ctx context.Context, checkout, 
 	return err == nil
 }
 
-// factoryChildStateProblem reports why one child's recorded integration state is
-// not accepted, or "" when it is. It reads no history and no head: whether an
-// integrated candidate is an ancestor of the head being reported is the caller's
-// own read, and a discarded child's explanation belongs to the report being
-// judged — a nil report names none of them, which is exactly what a repair
-// prompt can see before the round it is prompting has reported.
-func factoryChildStateProblem(child FactoryChild, report *FactoryReport) string {
+// factoryChildStateVerdict is the one state rule: the child's compact state as a
+// person and a model read it, and — when that state is not accepted — the
+// sentence the rejection is told about it. The check and the repair prompt both
+// read this function, so a round is told what the rejection will look for
+// instead of a second list that could drift from it.
+//
+// It reads no history and no head: whether an integrated candidate is an ancestor
+// of the head being reported is the caller's own read, and a discarded child's
+// explanation belongs to the report being judged — a nil report names none of
+// them, which is exactly what a repair prompt can see before the round it is
+// prompting has reported.
+func factoryChildStateVerdict(child FactoryChild, report *FactoryReport) (state, problem string) {
 	switch child.Integration {
 	case factoryChildIntegrationIntegrated:
 		if child.Candidate == "" {
-			return "was integrated but produced no candidate commit"
+			return child.Integration, "was integrated but produced no candidate commit"
 		}
-		return ""
+		return child.Integration, ""
 	case factoryChildIntegrationNoChanges:
 		// The child committed nothing, so there is nothing to integrate.
-		return ""
+		return child.Integration, ""
 	case factoryChildIntegrationDiscarded:
 		if !factoryNarrationNamesChild(report, child) {
-			return "was discarded but the narration's limitations do not name it"
+			return child.Integration, "was discarded but the narration's limitations do not name it"
 		}
-		return ""
+		return child.Integration, ""
 	case "":
-		return "finished but was never integrated (no integration record)"
+		return "no integration record", "finished but was never integrated (no integration record)"
 	default:
-		return fmt.Sprintf("finished but was never integrated (state %s)", child.Integration)
+		return child.Integration, fmt.Sprintf("finished but was never integrated (state %s)", child.Integration)
 	}
 }
 
+// factoryChildStateProblem reports why one child's recorded integration state is
+// not accepted, or "" when it is.
+func factoryChildStateProblem(child FactoryChild, report *FactoryReport) string {
+	_, problem := factoryChildStateVerdict(child, report)
+	return problem
+}
+
+// FactoryRepairChild is one child a repair round must account for, and the state
+// the round is told. It is not a record of its own: it pairs the session's
+// evidence with this round's read of it, so the prompt can name a child the
+// state rules accept but the ancestry rule does not.
+type FactoryRepairChild struct {
+	Child FactoryChild
+	State string
+}
+
 // factoryUnintegratedChildren names the children of one worker session whose
-// isolated work has not reached the parent's branch, for a repair prompt. The
-// rules are the integration check's own state rules, so a round is told what the
-// rejection will look for instead of a second list that could drift from it.
+// isolated work has not reached the parent's branch, for a repair prompt, by the
+// integration check's own state rules.
 //
 // A projection the bridge could not read names nothing: there is no child to
 // name, and the round's own report is checked afterwards either way. A child
 // with no workspace evidence is skipped for the same reason the check skips it —
 // it cannot be told apart from one an older agent ran.
-func factoryUnintegratedChildren(projection FactoryChildSession) []FactoryChild {
+func factoryUnintegratedChildren(projection FactoryChildSession) []FactoryRepairChild {
 	if !projection.Known {
 		return nil
 	}
-	var out []FactoryChild
+	var out []FactoryRepairChild
 	for _, child := range projection.Children {
 		if child.Mode != factoryChildModeIsolated {
 			continue
 		}
-		if factoryChildStateProblem(child, nil) != "" {
-			out = append(out, child)
+		state, problem := factoryChildStateVerdict(child, nil)
+		if problem != "" {
+			out = append(out, FactoryRepairChild{Child: child, State: state})
 		}
 	}
 	return out
+}
+
+// factoryRepairChildren is the repair prompt's whole list: the state rules above,
+// plus the check's other half for an integrated child — its candidate must be in
+// the branch the round will report on.
+//
+// The ancestry is read against the checkout's current HEAD, which is what the
+// round's own report will move. A HEAD that cannot be read lists no integrated
+// child: nothing then proves one is out of the branch, and inventing such a line
+// would send a worker to integrate work that is already there.
+func (w *factoryWorkers) factoryRepairChildren(ctx context.Context, checkout string, projection FactoryChildSession) []FactoryRepairChild {
+	children := factoryUnintegratedChildren(projection)
+	if !projection.Known || w == nil || w.fleet == nil || w.fleet.git == nil || checkout == "" {
+		return children
+	}
+	out, err := w.fleet.git.runCtx(ctx, checkout, Credential{}, "rev-parse", "HEAD")
+	if err != nil {
+		return children
+	}
+	head := strings.TrimSpace(string(out))
+	if head == "" {
+		return children
+	}
+	listed := make(map[int64]bool, len(children))
+	for _, child := range children {
+		listed[child.Child.ID] = true
+	}
+	for _, child := range projection.Children {
+		if child.Mode != factoryChildModeIsolated || listed[child.ID] {
+			continue
+		}
+		if child.Integration != factoryChildIntegrationIntegrated || child.Candidate == "" {
+			continue
+		}
+		if !w.factoryCommitIsAncestor(ctx, checkout, child.Candidate, head) {
+			children = append(children, FactoryRepairChild{Child: child, State: "integrated, but its candidate is not in your branch"})
+		}
+	}
+	return children
 }
 
 // factoryDelegatedIntegration reports every child of one worker session whose

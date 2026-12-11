@@ -19,7 +19,6 @@ import (
 	"marshal/internal/app/tui/fuzzy"
 	"marshal/internal/app/tui/layout"
 	"marshal/internal/app/tui/picker"
-	"marshal/internal/app/tui/presetflow"
 	"marshal/internal/app/tui/probe"
 	"marshal/internal/app/tui/textfield"
 	"marshal/internal/app/tui/theme"
@@ -96,12 +95,6 @@ type BrowserPanel struct {
 	pickerModel  *picker.Model
 	pickerOnPick func(string) error
 	pickerField  string
-
-	confirm        *presetflow.ConfirmState
-	confirmTarget  *pendingMaterialization
-	detectingCaps  bool
-	capProbeID     uint64
-	cancelCapProbe context.CancelFunc
 
 	// ctx is the parent of every bounded call this panel makes. The model owns
 	// it and cancels it at shutdown; nil reads as context.Background().
@@ -431,12 +424,8 @@ func (b *BrowserPanel) Update(msg tea.Msg) tea.Cmd {
 			b.reg.st.discovered[msg.Provider] = msg.Models
 		}
 		return nil
-	case canProbeMsg:
-		return b.handleCanProbeAnswered(msg)
 	case SaveDoneMsg:
 		return b.handleSaveDone(msg)
-	case presetflow.CapabilityProbedMsg:
-		return b.handleCapabilityProbed(msg)
 	case actionResultMsg:
 		b.reg.st.applyActionResult(msg.FieldID, msg.Label)
 		return nil
@@ -447,12 +436,6 @@ func (b *BrowserPanel) Update(msg tea.Msg) tea.Cmd {
 	// Forward paste to the active picker, the drilled pane stack, the field
 	// being edited, or the flat filter input.
 	if paste, ok := msg.(tea.PasteMsg); ok {
-		if b.confirm != nil {
-			if b.detectingCaps || !b.confirm.Editing() {
-				return nil
-			}
-			return b.confirm.UpdateInput(paste)
-		}
 		if b.pickerModel != nil {
 			return b.pickerModel.Update(paste)
 		}
@@ -473,9 +456,6 @@ func (b *BrowserPanel) Update(msg tea.Msg) tea.Cmd {
 	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return nil
-	}
-	if b.confirm != nil {
-		return b.handleConfirmKey(key)
 	}
 	if b.pickerModel != nil {
 		return b.pickerModel.Update(key)
@@ -562,9 +542,6 @@ func (b *BrowserPanel) handlePickerPicked(value string) tea.Cmd {
 		}
 	}
 	b.closePicker()
-	if pending := b.reg.st.takePendingMaterialization(); pending != nil {
-		return b.startConfirm(*pending)
-	}
 	if b.reg.st.takeConnectRequested() {
 		return func() tea.Msg { return OpenConnectMsg{} }
 	}
@@ -580,133 +557,6 @@ func (b *BrowserPanel) closePicker() {
 	b.pickerModel = nil
 	b.pickerOnPick = nil
 	b.pickerField = ""
-}
-
-// canProbeMsg is the answer to startConfirm's CanProbeModel check. It carries
-// the provider config the check was made against, so the probe that follows
-// uses the entry the picker saw rather than whatever the config holds when the
-// answer lands.
-type canProbeMsg struct {
-	RequestID   int
-	Provider    string
-	Model       string
-	ProviderCfg config.ProviderConfig
-	CanProbe    bool
-}
-
-// startConfirm opens the shared confirm-limits screen for a just-picked
-// discovered model. It asks whether the client host can tell anything about
-// the model through a command rather than inline, so the Update loop never
-// waits on the host while the screen opens. Only a yes answer starts the
-// capability probe; that keeps the "detecting…" state from ever appearing for
-// providers that can't report anything beyond their bulk model list.
-func (b *BrowserPanel) startConfirm(pending pendingMaterialization) tea.Cmd {
-	b.cancelCapabilityProbe()
-	pc := b.reg.st.cfg.Providers[pending.ProviderName]
-	lim := presetflow.Resolve(b.reg.st.discovered[pending.ProviderName], pending.ModelID, probe.IsLocalhost(pc.BaseURL))
-	if preset, ok := findPresetFor(b.reg.st, pending.ProviderName, pending.ModelID); ok {
-		lim = lim.WithPreset(preset.ContextWindow, preset.MaxOutputTokens)
-	}
-	b.confirm = presetflow.NewConfirmState(lim)
-	b.confirmTarget = &pending
-
-	// Capability probing only needs the client host. Limit-table discovery
-	// already happened during model-list discovery and must not block the TUI
-	// while this confirmation screen is opening.
-	host := b.reg.st.host
-	if host == nil {
-		return nil
-	}
-	requestID := b.capProbeID
-	parent := b.callContext()
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(parent, settingsSaveTimeout)
-		defer cancel()
-		return canProbeMsg{
-			RequestID:   int(requestID),
-			Provider:    pending.ProviderName,
-			Model:       pending.ModelID,
-			ProviderCfg: pc,
-			CanProbe:    host.CanProbeModel(ctx, pending.ProviderName, pc),
-		}
-	}
-}
-
-// handleCanProbeAnswered acts on startConfirm's check: a stale answer — one for
-// a confirm screen that has since been abandoned or replaced — is dropped, and
-// only a "yes" starts the capability probe.
-func (b *BrowserPanel) handleCanProbeAnswered(msg canProbeMsg) tea.Cmd {
-	if uint64(msg.RequestID) != b.capProbeID || b.confirm == nil || b.confirmTarget == nil ||
-		msg.Provider != b.confirmTarget.ProviderName || msg.Model != b.confirmTarget.ModelID ||
-		b.detectingCaps {
-		return nil // stale answer from an abandoned confirm
-	}
-	if !msg.CanProbe {
-		return nil
-	}
-	b.detectingCaps = true
-	cmd, cancel := presetflow.ProbeCapabilitiesCmdWithCancel(b.reg.st.host, msg.Provider,
-		msg.ProviderCfg, msg.Model, b.capProbeID)
-	b.cancelCapProbe = cancel
-	return cmd
-}
-
-func (b *BrowserPanel) handleCapabilityProbed(msg presetflow.CapabilityProbedMsg) tea.Cmd {
-	if !b.detectingCaps || msg.RequestID != b.capProbeID || b.confirm == nil || b.confirmTarget == nil ||
-		msg.Provider != b.confirmTarget.ProviderName || msg.Model != b.confirmTarget.ModelID {
-		return nil // stale result from an abandoned confirm
-	}
-	b.finishCapabilityProbe()
-	b.confirm.Limits = b.confirm.Limits.WithProbed(msg.Caps.ToolCalling, msg.Caps.ContextWindow)
-	return nil
-}
-
-func (b *BrowserPanel) handleConfirmKey(k tea.KeyPressMsg) tea.Cmd {
-	if b.detectingCaps {
-		if k.String() == "esc" {
-			b.cancelCapabilityProbe()
-			b.confirm, b.confirmTarget = nil, nil
-			b.pendingKey = ""
-		}
-		return nil
-	}
-	result, cmd := b.confirm.HandleKey(k)
-	switch result {
-	case presetflow.ConfirmDone:
-		target := *b.confirmTarget
-		pc := b.reg.st.cfg.Providers[target.ProviderName]
-		name, err := presetflow.Materialize(&b.reg.st.cfg, target.ProviderName, target.ModelID, pc.BaseURL, b.confirm.Limits)
-		if err != nil {
-			b.confirm.Err = err.Error()
-			return nil
-		}
-		setRoleBinding(b.reg.st, target.Profile, target.Role, name)
-		b.confirm, b.confirmTarget = nil, nil
-		return b.flushChanges(nil, true)
-	case presetflow.ConfirmCancelled:
-		b.cancelCapabilityProbe()
-		b.confirm, b.confirmTarget = nil, nil
-		b.pendingKey = ""
-		return nil
-	}
-	return cmd
-}
-
-func (b *BrowserPanel) cancelCapabilityProbe() {
-	if b.cancelCapProbe != nil {
-		b.cancelCapProbe()
-		b.cancelCapProbe = nil
-	}
-	b.capProbeID++
-	b.detectingCaps = false
-}
-
-func (b *BrowserPanel) finishCapabilityProbe() {
-	if b.cancelCapProbe != nil {
-		b.cancelCapProbe()
-		b.cancelCapProbe = nil
-	}
-	b.detectingCaps = false
 }
 
 // userPath is the user config path the global writes go to, or "" when there
@@ -815,11 +665,11 @@ func (b *BrowserPanel) flushChanges(inner tea.Cmd, commitAttempted bool) tea.Cmd
 	// retry branch repeats the writes because the baseline was rolled
 	// forward past the failed attempt, hiding the diff.
 	providersChanged := !reflect.DeepEqual(base.Providers, newCfg.Providers)
-	presetsChanged := !reflect.DeepEqual(base.Models.Presets, newCfg.Models.Presets)
-	saveUsers := providersChanged || presetsChanged || (retry && b.userPath() != "")
+	modelsChanged := !reflect.DeepEqual(base.Models, newCfg.Models)
+	saveUsers := providersChanged || modelsChanged || (retry && b.userPath() != "")
 	var immediateErr error
-	if (providersChanged || presetsChanged) && b.userPath() == "" {
-		immediateErr = fmt.Errorf("cannot save providers or presets: user config path is unavailable")
+	if (providersChanged || modelsChanged) && b.userPath() == "" {
+		immediateErr = fmt.Errorf("cannot save providers or models: user config path is unavailable")
 		saveUsers = false
 	}
 	var receipts []string
@@ -852,7 +702,10 @@ func (b *BrowserPanel) flushChanges(inner tea.Cmd, commitAttempted bool) tea.Cmd
 		err := immediateErr
 		if err == nil && saveUsers {
 			if err = host.SaveUserProviders(ctx, newCfg.Providers, base.Providers, renamed); err == nil {
-				err = host.SaveUserPresets(ctx, newCfg.Models.Presets, base.Models.Presets)
+				// The flat slots and the sparse overrides round-trip through one
+				// write, so a slot edit and an override edit cannot interleave
+				// into a half-saved models table.
+				err = host.SaveUserModels(ctx, newCfg.Models, newCfg.Indexing.EmbeddingModel, base.Models.Overrides)
 			}
 		}
 		if err == nil && sess != nil {
@@ -1010,20 +863,6 @@ func (b *BrowserPanel) View(width, maxHeight int) string {
 	if b.pickerModel != nil {
 		return b.pickerModel.View(width, maxHeight)
 	}
-	if b.confirm != nil {
-		panelWidth := layout.PanelWidth(width)
-		var content, hints string
-		if b.detectingCaps {
-			content = flDescStyle().Render("detecting model capabilities…")
-			hints = "please wait…"
-		} else {
-			content = b.confirm.Render(panelWidth - 3)
-			hints = "[↵] confirm  [c] edit context  [o] edit max output  [Esc] cancel"
-		}
-		panelHeight := min(lipgloss.Height(content)+1, maxHeight)
-		return chrome.PanelWithHints("Confirm model limits", hints, content, panelWidth, panelHeight, true, settingsTheme())
-	}
-
 	panelWidth := layout.PanelWidth(width)
 	innerWidth := panelWidth - 3
 

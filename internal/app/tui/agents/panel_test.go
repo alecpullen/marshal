@@ -31,20 +31,19 @@ func testSession(t *testing.T, workDir string) acpclient.Session {
 	return sess
 }
 
-func TestRosterRendersPresetBinding(t *testing.T) {
+func TestRosterRendersModelSlots(t *testing.T) {
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Models.Presets = map[string]routing.ModelPreset{"reason": {Provider: "ollama", Model: "qwen"}}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"local_balanced": {Name: "local_balanced", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RolePlanner: {Preset: "reason"},
-		}},
+	cfg.Providers = map[string]config.ProviderConfig{
+		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
-	cfg.Profile.Default = "local_balanced"
+	cfg.Models.Default = "ollama/qwen"
 	p := NewRosterPanel(cfg, nil, "", nil)
-	view := p.View(80, 24)
-	if !containsGlyph(view, "●") {
-		t.Fatalf("preset binding should show ● glyph:\n%s", view)
+	view := ansi.Strip(p.View(100, 30))
+	for _, want := range []string{"Model Slots", "Default model", "qwen"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("roster should show %q:\n%s", want, view)
+		}
 	}
 }
 
@@ -93,59 +92,50 @@ func TestRosterQuotaClearedByNil(t *testing.T) {
 	}
 }
 
-func TestRosterRendersCustomAgentBinding(t *testing.T) {
+func TestRosterRendersCustomAgentModel(t *testing.T) {
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Models.Presets = map[string]routing.ModelPreset{"reason": {Provider: "ollama", Model: "qwen"}}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"local_balanced": {Name: "local_balanced", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleReviewer: {CustomAgent: "strict"},
-		}},
+	cfg.Providers = map[string]config.ProviderConfig{
+		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
 	cfg.CustomAgents = map[string]routing.CustomAgent{
-		"strict": {Name: "strict", Preset: "reason"},
+		"strict": {Name: "strict", Model: "ollama/qwen"},
 	}
-	cfg.Profile.Default = "local_balanced"
 	p := NewRosterPanel(cfg, nil, "", nil)
-	view := p.View(80, 24)
-	if !containsGlyph(view, "◆") {
-		t.Fatalf("custom-agent binding should show ◆ glyph:\n%s", view)
+	view := ansi.Strip(p.View(100, 30))
+	if !strings.Contains(view, "strict") {
+		t.Fatalf("roster should list the custom agent:\n%s", view)
+	}
+	if !strings.Contains(view, "ollama/qwen") {
+		t.Fatalf("roster should describe the custom agent's model:\n%s", view)
 	}
 }
-
-func TestRosterRendersFallbackGlyph(t *testing.T) {
-	// When a role is unset and falls back to the implementer preset,
-	// it resolves to a preset (● glyph). The ↩ glyph is for legacy
-	// provider/model fallback.
+func TestRosterOmitsTheRoleCastTable(t *testing.T) {
+	// The 14-role cast table is gone: models are flat slots now, and the
+	// roster no longer lists individual roles.
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Models.Presets = map[string]routing.ModelPreset{"impl": {Provider: "ollama", Model: "qwen"}}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"local_balanced": {Name: "local_balanced", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "impl"},
-		}},
+	cfg.Providers = map[string]config.ProviderConfig{
+		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
-	cfg.Profile.Default = "local_balanced"
+	cfg.Models.Default = "ollama/qwen"
 	p := NewRosterPanel(cfg, nil, "", nil)
-	view := p.View(80, 24)
-	// The planner role is unset and falls back to implementer → preset.
-	if !containsGlyph(view, "●") {
-		t.Fatalf("resolved role should show ● glyph:\n%s", view)
+	view := ansi.Strip(p.View(100, 30))
+	for _, gone := range []string{"Swarm Roles", "SDD Roles", "Housekeeping Roles", "Planner"} {
+		if strings.Contains(view, gone) {
+			t.Fatalf("roster must not list role %q any more:\n%s", gone, view)
+		}
 	}
 }
-
-func TestRosterRendersUnresolvedGlyph(t *testing.T) {
-	// When no profile exists and no legacy config, roles show ⚠.
-	cfg := config.Default()
-	cfg.AgentProfiles = map[string]routing.AgentProfile{}
-	cfg.Profile.Default = "nonexistent"
-	p := NewRosterPanel(cfg, nil, "", nil)
-	view := p.View(80, 24)
-	if !containsGlyph(view, "⚠") {
-		t.Fatalf("unresolved role should show ⚠ glyph:\n%s", view)
+func TestRosterRendersWithoutAnyModels(t *testing.T) {
+	// With nothing configured the roster still renders: the slots show as
+	// required/unset rather than the panel failing.
+	p := NewRosterPanel(config.Default(), nil, "", nil)
+	view := ansi.Strip(p.View(100, 30))
+	if !strings.Contains(view, "Default model") {
+		t.Fatalf("roster should still show the default slot:\n%s", view)
 	}
 }
-
 func TestRosterFilterPreFill(t *testing.T) {
 	cfg := config.Default()
 	p := NewRosterPanel(cfg, nil, "planner", nil)
@@ -154,27 +144,29 @@ func TestRosterFilterPreFill(t *testing.T) {
 	}
 }
 
-func TestCustomAgentDrillEditsPreset(t *testing.T) {
+func TestCustomAgentDrillEditsModel(t *testing.T) {
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Models.Presets = map[string]routing.ModelPreset{"fast": {Provider: "ollama", Model: "qwen"}}
-	cfg.CustomAgents = map[string]routing.CustomAgent{"my-scout": {Name: "my-scout", Preset: "fast"}}
+	cfg.Providers = map[string]config.ProviderConfig{
+		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
+	}
+	cfg.CustomAgents = map[string]routing.CustomAgent{"my-scout": {Name: "my-scout", Model: "ollama/qwen"}}
 	p := NewRosterPanel(cfg, nil, "", nil)
-	// Build the custom-agent frame and verify the preset field reads "fast".
+	// Build the custom-agent frame and verify the model field reads the reference.
 	frame := p.customAgentFrame("my-scout")
 	fields := settings.FrameList(frame).Rows()
-	var presetField *settings.Field
+	var modelField *settings.Field
 	for _, f := range fields {
-		if settings.FieldID(f) == "roster.ca.my-scout.preset" {
-			presetField = f
+		if settings.FieldID(f) == "roster.ca.my-scout.model" {
+			modelField = f
 			break
 		}
 	}
-	if presetField == nil {
-		t.Fatal("preset field not found in custom agent frame")
+	if modelField == nil {
+		t.Fatal("model field not found in custom agent frame")
 	}
-	if settings.FieldGetStr(presetField) != "fast" {
-		t.Fatalf("preset = %q, want fast", settings.FieldGetStr(presetField))
+	if settings.FieldGetStr(modelField) != "ollama/qwen" {
+		t.Fatalf("model = %q, want ollama/qwen", settings.FieldGetStr(modelField))
 	}
 }
 
@@ -328,51 +320,38 @@ func TestRosterPersistNoopWhenNoCommit(t *testing.T) {
 	}
 }
 
-// TestRosterProfilePickerMutatesState verifies that picking a new active
-// profile from the roster root actually changes the working state's profile
-// default, not just a captured struct copy.
-func TestRosterProfilePickerMutatesState(t *testing.T) {
+func TestRosterModelSlotPickerMutatesState(t *testing.T) {
 	cfg := config.Default()
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"fast": {Name: "fast", Roles: map[routing.AgentRole]routing.RoleBinding{}},
-		"slow": {Name: "slow", Roles: map[routing.AgentRole]routing.RoleBinding{}},
+	cfg.Providers = map[string]config.ProviderConfig{
+		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
-	cfg.Profile.Default = "fast"
+	cfg.Models.Default = "ollama/first"
 	p := NewRosterPanel(cfg, nil, "", nil)
 
-	// Simulate the profile picker's OnPick callback directly; in the UI this is
-	// invoked via the picker overlay after pressing Enter on the Profile row.
-	profileField := settings.FieldListCursorRow(p.list)
-	if settings.FieldTitle(profileField) != "Profile" {
-		t.Fatalf("cursor not on Profile row: %q", settings.FieldTitle(profileField))
+	// The cursor starts on the Default model slot.
+	slot := settings.FieldListCursorRow(p.list)
+	if settings.FieldTitle(slot) != "Default model" {
+		t.Fatalf("cursor not on Default model row: %q", settings.FieldTitle(slot))
 	}
-	if err := settings.FieldPickOnPick(profileField)("slow"); err != nil {
+	if err := settings.FieldPickOnPick(slot)("ollama/second"); err != nil {
 		t.Fatalf("OnPick failed: %v", err)
 	}
 
-	if got := settings.StateCfg(p.state).Profile.Default; got != "slow" {
-		t.Fatalf("profile default = %q, want slow (picker wrote to a copy)", got)
+	if got := settings.StateCfg(p.state).Models.Default; got != "ollama/second" {
+		t.Fatalf("models.default = %q, want ollama/second (pick wrote to a copy)", got)
 	}
 }
-
-// TestRosterRolePickerOpensOverlay tests that pressing Enter on a role field
-// opens a picker overlay locally, and that PickedMsg triggers persistence.
-func TestRosterRolePickerOpensOverlay(t *testing.T) {
+func TestRosterModelSlotPickerOpensOverlay(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, ".marshal", "config.toml")
 
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"fast": {Provider: "ollama", Model: "tiny"},
-		"slow": {Provider: "ollama", Model: "big"},
+	cfg.Providers = map[string]config.ProviderConfig{
+		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"default": {Name: "default", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "fast"},
-		}},
-	}
-	cfg.Profile.Default = "default"
+	cfg.Models.Default = "ollama/tiny"
+	cfg.Models.Fast = "ollama/big"
 
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0755); err != nil {
 		t.Fatal(err)
@@ -383,70 +362,31 @@ func TestRosterRolePickerOpensOverlay(t *testing.T) {
 
 	p := NewRosterPanel(cfg, testSession(t, dir), "", nil)
 
-	// Navigate down to the Planner role field.
-	// Cursor starts at 0 (Profile). Press down once to reach Planner:
-	//   0 = Profile (kindPicker)
-	//   1 = header.swarm_roles (kindHeader, skipped by cursor)
-	//   2 = Planner (kindPicker)
-	p.Update(tea.KeyPressMsg{Code: tea.KeyDown, Text: "down"})
-
-	// Press Enter on the Planner role field to trigger the picker.
-	cmd := p.Update(tea.KeyPressMsg{Code: tea.KeyEnter, Text: "enter"})
-
-	// Verify a picker overlay was opened.
-	if !p.pickerActive {
-		t.Fatal("expected pickerActive to be true after Enter on a role field")
-	}
-	if p.pickerModel == nil {
-		t.Fatal("expected pickerModel to be non-nil after Enter on a role field")
-	}
-	if p.pendingPick == nil {
-		t.Fatal("expected pendingPick to be set after Enter on a role field")
+	// Cursor starts on the Default model slot; Enter opens its picker.
+	p.Update(tea.KeyPressMsg{Code: tea.KeyEnter, Text: "enter"})
+	if !p.pickerActive || p.pickerModel == nil || p.pendingPick == nil {
+		t.Fatal("Enter on the Default model slot should open its picker")
 	}
 
-	// The field list's openRow for kindPicker returns nil (it just stores the
-	// picker request). The panel opens the picker model itself, so cmd may be
-	// nil here — that's fine. The important thing is pickerActive/pickerModel.
-
-	// Simulate a picker selection: PickedMsg with value "slow".
-	cmd = p.Update(picker.PickedMsg{Value: "slow"})
+	cmd := p.Update(picker.PickedMsg{Value: "ollama/big"})
 	if cmd == nil {
 		t.Fatal("expected a Cmd after picker commit, got nil")
 	}
-
-	// Verify picker state is cleared.
-	if p.pickerActive {
-		t.Fatal("expected pickerActive to be false after PickedMsg")
-	}
-	if p.pickerModel != nil {
-		t.Fatal("expected pickerModel to be nil after PickedMsg")
-	}
-	if p.pendingPick != nil {
-		t.Fatal("expected pendingPick to be nil after PickedMsg")
+	if p.pickerActive || p.pickerModel != nil || p.pendingPick != nil {
+		t.Fatal("picker state should be cleared after PickedMsg")
 	}
 
-	// Verify persistence via ChangedMsg.
-	got := cmd()
-	changed, ok := got.(settings.ChangedMsg)
+	changed, ok := cmd().(settings.ChangedMsg)
 	if !ok {
-		t.Fatalf("expected settings.ChangedMsg, got %T: %+v", got, got)
+		t.Fatalf("expected settings.ChangedMsg, got %T", cmd())
 	}
 	if changed.SaveErr != nil {
 		t.Fatalf("ChangedMsg.SaveErr = %v", changed.SaveErr)
 	}
-	profile, ok := changed.Cfg.AgentProfiles["default"]
-	if !ok {
-		t.Fatal("ChangedMsg.Cfg missing default profile")
-	}
-	binding, ok := profile.Roles[routing.RolePlanner]
-	if !ok {
-		t.Fatal("ChangedMsg.Cfg missing planner role")
-	}
-	if binding.Preset != "slow" {
-		t.Fatalf("planner preset = %q, want %q", binding.Preset, "slow")
+	if changed.Cfg.Models.Default != "ollama/big" {
+		t.Fatalf("models.default = %q, want ollama/big", changed.Cfg.Models.Default)
 	}
 }
-
 func TestRosterDrillOpensCustomAgentFrame(t *testing.T) {
 	cfg := config.Default()
 	cfg.CustomAgents = map[string]routing.CustomAgent{
@@ -520,7 +460,7 @@ func TestRosterCreatesCustomAgent(t *testing.T) {
 	// The new agent's edit frame opens immediately — the preset picker is
 	// the first field, so "pick a preset it layers on" is the next gesture.
 	out := p.View(120, 30)
-	if !strings.Contains(out, "Preset") || !strings.Contains(out, "System prompt") {
+	if !strings.Contains(out, "Model") || !strings.Contains(out, "System prompt") {
 		t.Fatalf("expected the new agent's edit frame after creation:\n%s", out)
 	}
 
@@ -681,16 +621,13 @@ func TestDrilledFrameRendersHeader(t *testing.T) {
 	}
 }
 
-// The root roster's five KindHeader rows keep flHeaderStyle in the two-column
-// layout, which this renders: in two columns a divider would erase the detail
-// pane's text on its row, so the panel leaves group dividers off.
 func TestRootRosterHeadersUnchanged(t *testing.T) {
 	p := NewRosterPanel(config.Default(), nil, "", nil)
 	out := ansi.Strip(p.View(120, 30))
-	if !strings.Contains(out, "Swarm Roles") {
+	if !strings.Contains(out, "Model Slots") {
 		t.Fatalf("precondition: root roster missing its section headers:\n%s", out)
 	}
-	if strings.Contains(out, "Swarm Roles ─") {
+	if strings.Contains(out, "Model Slots ─") {
 		t.Errorf("root section header gained a rule; it must keep flHeaderStyle:\n%s", out)
 	}
 }
@@ -809,18 +746,15 @@ func rosterFixture(t *testing.T) (*Panel, string) {
 	cfgPath := filepath.Join(dir, ".marshal", "config.toml")
 	cfg := config.Default()
 	cfg.Privacy.RemoteProvidersAllowed = true
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"fast": {Provider: "ollama", Model: "tiny"},
-		"slow": {Provider: "ollama", Model: "big"},
+	cfg.Providers = map[string]config.ProviderConfig{
+		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"default": {Name: "default", Roles: map[routing.AgentRole]routing.RoleBinding{
-			routing.RoleImplementer: {Preset: "fast"},
-		}},
-	}
-	cfg.Profile.Default = "default"
+	cfg.Models.Default = "ollama/tiny"
+	// A second known model, so the Fast slot's picker has something to pick:
+	// the rows are the configured slots plus the sparse override keys.
+	cfg.Models.Overrides = map[string]routing.ModelOverride{"ollama/big": {}}
 	cfg.CustomAgents = map[string]routing.CustomAgent{
-		"scout": {Name: "scout", Preset: "fast"},
+		"scout": {Name: "scout", Model: "ollama/tiny"},
 	}
 	return NewRosterPanel(cfg, testSession(t, dir), "", nil), cfgPath
 }
@@ -957,29 +891,30 @@ func TestAgentPasteFollowsFocusedControl(t *testing.T) {
 
 	t.Run("choice picker", func(t *testing.T) {
 		p, _ := rosterFixture(t)
-		drillToRow(t, p, "Planner")
+		drillToRow(t, p, "Fast model")
 		runCommand(t, p, p.Update(tea.KeyPressMsg{Code: tea.KeyEnter}))
 		if !p.pickerActive || p.pickerModel == nil {
-			t.Fatal("enter on a role row did not open its picker")
+			t.Fatal("enter on a model slot did not open its picker")
 		}
-		p.Update(tea.PasteMsg{Content: "slow"})
-		if got := p.pickerModel.FilterValue(); got != "slow" {
-			t.Fatalf("picker filter = %q, want %q", got, "slow")
+		// The slot picker allows a custom value, so the filter text itself is
+		// what Enter commits: type the full reference.
+		p.Update(tea.PasteMsg{Content: "ollama/big"})
+		if got := p.pickerModel.FilterValue(); got != "ollama/big" {
+			t.Fatalf("picker filter = %q, want %q", got, "ollama/big")
 		}
 		if got := p.FilterValue(); got != "" {
 			t.Fatalf("roster filter = %q, want empty", got)
 		}
-		if got := settings.StateCfg(p.state).AgentProfiles["default"].Roles[routing.RolePlanner]; got.Preset != "" {
-			t.Fatalf("planner preset = %q before the picker's Enter, want unset", got.Preset)
+		if got := settings.StateCfg(p.state).Models.Fast; got != "" {
+			t.Fatalf("fast slot = %q before the picker's Enter, want unset", got)
 		}
 		pick := p.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 		if pick == nil {
 			t.Fatal("the picker's Enter emitted no command")
 		}
 		changed := changedReceipt(t, p.Update(pick()))
-		profile := changed.Cfg.AgentProfiles["default"]
-		if got := profile.Roles[routing.RolePlanner].Preset; got != "slow" {
-			t.Fatalf("planner preset = %q after picking, want %q", got, "slow")
+		if got := changed.Cfg.Models.Fast; got != "ollama/big" {
+			t.Fatalf("fast slot = %q after picking, want ollama/big", got)
 		}
 	})
 }
@@ -1071,10 +1006,10 @@ func TestAgentQuestionMarkAndEscapeRespectEditor(t *testing.T) {
 
 	t.Run("picker", func(t *testing.T) {
 		p, _ := rosterFixture(t)
-		drillToRow(t, p, "Planner")
+		drillToRow(t, p, "Fast model")
 		runCommand(t, p, p.Update(tea.KeyPressMsg{Code: tea.KeyEnter}))
 		if !p.pickerActive || p.pickerModel == nil {
-			t.Fatal("enter on a role row did not open its picker")
+			t.Fatal("enter on a model slot did not open its picker")
 		}
 		p.Update(tea.KeyPressMsg{Text: "?"})
 		if p.showLegend {

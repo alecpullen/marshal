@@ -12204,11 +12204,11 @@ func sendHost(t *testing.T, m *Model, msg tea.Msg) tea.Cmd {
 // an undershooting count fails loudly rather than passing quietly.
 func walkToCustomAgent(t *testing.T, m *Model, width, height int) {
 	t.Helper()
-	down := tea.KeyPressMsg{Code: tea.KeyDown}
 	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
-	for i := 0; i < 15; i++ {
-		sendHost(t, m, down)
-	}
+	// Walk to the custom agent by name: the roster's row layout above it has
+	// changed more than once, and a fixed row count silently overshoots into
+	// the run-budget drills when it does.
+	walkPanelTo(t, m, width, height, "scout")
 	sendHost(t, m, enter)
 	if view := dockPanelView(t, *m, width, height); !strings.Contains(view, "System prompt") {
 		t.Fatalf("the custom agent frame did not open after walking the roster:\n%s", view)
@@ -12360,18 +12360,18 @@ func TestManagementPanelPasteAndEscapeThroughModel(t *testing.T) {
 		}
 		m.dispatchCommand("/agents")
 		walkToCustomAgent(t, &m, 100, 30)
-		sendHost(t, &m, enter) // Enter on the Preset row opens its picker
+		sendHost(t, &m, enter) // Enter on the Model row opens its picker
 
 		view := dockPanelView(t, m, 100, 30)
-		if !strings.Contains(view, "Preset") {
-			t.Fatalf("the Preset picker did not open:\n%s", view)
+		if !strings.Contains(view, "Model") {
+			t.Fatalf("the Model picker did not open:\n%s", view)
 		}
 		sendHost(t, &m, tea.PasteMsg{Content: "?"})
 		view = dockPanelView(t, m, 100, 30)
 		if !strings.Contains(view, "?") {
 			t.Fatalf("the pasted ? did not reach the picker:\n%s", view)
 		}
-		if strings.Contains(view, "preset bound") {
+		if strings.Contains(view, "model slot") {
 			t.Fatalf("the legend rendered behind the picker:\n%s", view)
 		}
 
@@ -12384,14 +12384,14 @@ func TestManagementPanelPasteAndEscapeThroughModel(t *testing.T) {
 		// Back to the roster root, where the legend would render if it were on.
 		sendHost(t, &m, esc)
 		view = dockPanelView(t, m, 100, 30)
-		if strings.Contains(view, "preset bound") {
+		if strings.Contains(view, "model slot") {
 			t.Fatalf("? toggled the legend that no control was showing:\n%s", view)
 		}
 
 		// With nothing owning the key, "?" still toggles the roster legend.
 		sendHost(t, &m, tea.KeyPressMsg{Text: "?"})
 		view = dockPanelView(t, m, 100, 30)
-		if !strings.Contains(view, "preset bound") {
+		if !strings.Contains(view, "model slot") {
 			t.Fatalf("? no longer toggles the legend when no control owns it:\n%s", view)
 		}
 	})

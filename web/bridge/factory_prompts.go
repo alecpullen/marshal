@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 // The narration bounds are fixed, so an oversized report fails at parse time
@@ -87,8 +88,20 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 		if wire.InputsAccessible == nil || !*wire.InputsAccessible || wire.Findings == nil || wire.BaseSHA != baseSHA || wire.HeadSHA != headSHA || baseSHA == "" || headSHA == "" {
 			return FactoryReport{}, fmt.Errorf("factory: review evidence incomplete or mismatched")
 		}
+		// A finding with no title takes one from its body, so a finished
+		// review is not lost to one missing field. A finding with neither a
+		// title nor a body says nothing: a nit is dropped, but a blocking or
+		// should-fix finding (or one with an invalid severity) rejects the
+		// report, because dropping it would let the change pass unreviewed.
+		kept := make([]ReviewFinding, 0, len(*wire.Findings))
 		for _, finding := range *wire.Findings {
 			if strings.TrimSpace(finding.Title) == "" {
+				finding.Title = factoryFindingTitleFromBody(finding.Body)
+			}
+			if finding.Title == "" {
+				if finding.Severity == "nit" {
+					continue
+				}
 				return FactoryReport{}, fmt.Errorf("factory: review finding requires title")
 			}
 			switch finding.Severity {
@@ -96,7 +109,9 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 			default:
 				return FactoryReport{}, fmt.Errorf("factory: invalid review finding severity")
 			}
+			kept = append(kept, finding)
 		}
+		wire.Findings = &kept
 	}
 	// Placed after the reviewer block so a reviewer report is never rejected
 	// for a missing narration.
@@ -122,6 +137,35 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 		}
 		return *wire.Findings
 	}(), Narration: wire.Narration}, nil
+}
+
+// factoryFindingTitleMaxRunes bounds a title derived from a finding's body,
+// the ellipsis included. The wire carries no title limit of its own.
+const factoryFindingTitleMaxRunes = 80
+
+// factoryFindingTitleFromBody derives a finding's title from its body: the
+// first non-empty line, trimmed, and cut at a word boundary to
+// factoryFindingTitleMaxRunes with a trailing ellipsis when it is longer. A
+// body with no text yields "".
+func factoryFindingTitleFromBody(body string) string {
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		runes := []rune(line)
+		if len(runes) <= factoryFindingTitleMaxRunes {
+			return line
+		}
+		cut := runes[:factoryFindingTitleMaxRunes-1]
+		if !unicode.IsSpace(runes[factoryFindingTitleMaxRunes-1]) {
+			if at := strings.LastIndexFunc(string(cut), unicode.IsSpace); at > 0 {
+				cut = []rune(string(cut)[:at])
+			}
+		}
+		return strings.TrimRightFunc(string(cut), unicode.IsSpace) + "…"
+	}
+	return ""
 }
 
 // validateFactoryNarration enforces the fixed bounds, the repository-relative
@@ -484,7 +528,7 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...facto
 		}
 	}
 	b.WriteString(factoryAnsweredQuestionSection(item, effect))
-	b.WriteString(factoryReportFieldsPrompt(effect.Kind, ""))
+	b.WriteString(factoryReportFieldsPrompt(effect.Kind, effect.ID, ""))
 	return b.String(), nil
 }
 
@@ -551,15 +595,21 @@ func factoryRepairFindingsSection(review *FactoryReport) string {
 
 // factoryReportFieldsPrompt tells a worker which fields its final JSON block
 // carries. A reviewer reports its evidence and findings; an implementer
-// reports its outcome and narration, and is never asked for findings. A
-// non-empty continuationID is named first, for a continuation turn.
-func factoryReportFieldsPrompt(kind, continuationID string) string {
+// reports its outcome and narration, and is never asked for findings. The
+// operationID is the effect's own and is quoted for both roles. A non-empty
+// continuationID is named first, for a continuation turn.
+func factoryReportFieldsPrompt(kind, operationID, continuationID string) string {
 	var b strings.Builder
 	b.WriteString("Finish with a fenced JSON block containing ")
 	if continuationID != "" {
 		fmt.Fprintf(&b, "continuationId (%q), ", continuationID)
 	}
-	b.WriteString("operationId, outcome (complete or needs_input), summary, question, reason")
+	// The ID is quoted here, beside the field, because the header that first
+	// names it sits far above a long prompt. A worker resumed for a later
+	// round still has its earlier report in context and copies that report's
+	// ID, which ParseFactoryReport rightly rejects as another operation's.
+	fmt.Fprintf(&b, "operationId (%q: this operation's; never copy an operation ID from an earlier report), ", operationID)
+	b.WriteString("outcome (complete or needs_input), summary, question, reason")
 	if kind == "review" {
 		b.WriteString(", baseSha, headSha, inputsAccessible, and findings.\n")
 		b.WriteString("findings is an array with one object per finding, each with severity (blocking, should-fix or nit), title, and optionally path, line and body. Use [] when there are none. Never write a finding as a plain string.\n")

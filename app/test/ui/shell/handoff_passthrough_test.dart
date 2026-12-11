@@ -114,7 +114,7 @@ void main() {
           ],
           defaultModel: 'local/single',
           reviewerModel: 'local/single',
-          configuredProviders: const {'local'},
+          configuredProviders: {'local'},
         ),
         reviewedSnapshot: snapshot,
         agentID: agentID,

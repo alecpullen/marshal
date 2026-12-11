@@ -32,7 +32,7 @@ const _choices = HandoffChoices(
   ],
   defaultModel: 'local/single',
   reviewerModel: 'local/single',
-  configuredProviders: const {'local'},
+  configuredProviders: {'local'},
 );
 
 void main() {

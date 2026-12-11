@@ -3932,7 +3932,7 @@ const _handoffChoices = HandoffChoices(
   ],
   defaultModel: 'local/single',
   reviewerModel: 'local/single',
-  configuredProviders: const {'local'},
+  configuredProviders: {'local'},
 );
 
 /// A review whose files were changed against a commit the target branch has

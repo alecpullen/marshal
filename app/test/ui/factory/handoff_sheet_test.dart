@@ -103,7 +103,7 @@ const _choices = HandoffChoices(
   ],
   defaultModel: 'local/single',
   reviewerModel: 'local/single',
-  configuredProviders: const {'local'},
+  configuredProviders: {'local'},
 );
 
 /// The one check the sheet's approvable reviews state: the bridge needs a
@@ -388,7 +388,7 @@ void main() {
         ],
         defaultModel: 'local/single',
         reviewerModel: 'local/single',
-        configuredProviders: const {'local'},
+        configuredProviders: {'local'},
       ),
     );
     addTearDown(model.dispose);
@@ -416,7 +416,7 @@ void main() {
         ],
         defaultModel: 'local/single',
         reviewerModel: 'local/single',
-        configuredProviders: const {'local'},
+        configuredProviders: {'local'},
       ),
     );
     addTearDown(model.dispose);
@@ -457,7 +457,7 @@ void main() {
         ],
         defaultModel: 'local/single',
         reviewerModel: 'local/single',
-        configuredProviders: const {'local'},
+        configuredProviders: {'local'},
       ),
     );
     addTearDown(model.dispose);

@@ -102,7 +102,7 @@ const _choices = HandoffChoices(
   ],
   defaultModel: 'local/single',
   reviewerModel: 'local/single',
-  configuredProviders: const {'local'},
+  configuredProviders: {'local'},
 );
 
 FactoryItem _item(String id, FactoryCreate draft) => FactoryItem.fromJson({

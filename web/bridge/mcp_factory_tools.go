@@ -2036,7 +2036,19 @@ type factoryToolDetail struct {
 	// its own, "needs_you" when a person has to act.
 	Completion *factoryToolCompletionView `json:"completion,omitempty"`
 	Conflict   *factoryToolConflictView   `json:"conflict,omitempty"`
-	Link       string                     `json:"link"`
+	// Held is present while the daemon is being updated and the item's next
+	// step is journalled but has not started: the item is waiting, not running,
+	// and the new daemon starts the step. It is absent otherwise.
+	Held *factoryToolHeldView `json:"held,omitempty"`
+	Link string               `json:"link"`
+}
+
+// factoryToolHeldView says that a daemon update holds an item's next step.
+type factoryToolHeldView struct {
+	Reason  string `json:"reason"`
+	Step    string `json:"step"`
+	DrainID string `json:"drainId,omitempty"`
+	Message string `json:"message"`
 }
 
 // factoryToolCompletionView is the part of an item's completion a client acts
@@ -2154,6 +2166,15 @@ func (s *Server) factoryToolDetail(projectID string, item FactoryItem) factoryTo
 	view.Completion = factoryToolCompletion(item)
 	if state, reason := factoryConflictStatus(item); state != "" {
 		view.Conflict = &factoryToolConflictView{State: state, Reason: factoryToolClip(reason, factoryToolTextLimit)}
+	}
+	if s.fleet != nil {
+		if hold := s.fleet.factoryHold(item); hold != nil {
+			view.Held = &factoryToolHeldView{
+				Reason: hold.Reason, Step: hold.Step, DrainID: hold.DrainID,
+				Message: "Waiting for the daemon update: the " + hold.Step + " step is recorded and has not started. " +
+					"Nothing is running for this item; the updated daemon starts the step.",
+			}
+		}
 	}
 	return view
 }

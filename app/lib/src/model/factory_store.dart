@@ -109,6 +109,20 @@ class FactoryStore extends ChangeNotifier {
   /// a statuses read that failed while the item itself stayed readable.
   FactoryItemStatus? statusOf(String host, String id) => _statuses[host]?[id];
 
+  /// Whether a daemon update holds [id]'s next step on [host]: the bridge has
+  /// recorded the step and its drain admits no new one until the daemon is
+  /// replaced. Such an item is waiting, not running. False when the bridge said
+  /// nothing, which an older one never does.
+  bool isHeld(String host, String id) =>
+      statusOf(host, id)?.held?.reason == 'daemon_update';
+
+  /// Every item [host]s hold, as the (host, id) pairs the models read.
+  Set<(String, String)> get heldItems => {
+    for (final host in hosts)
+      for (final entry in (_statuses[host] ?? const {}).entries)
+        if (isHeld(host, entry.key)) (host, entry.key),
+  };
+
   /// Every check this project's recorded work has observed, newest first and
   /// deduped by (kind, name, appID): the evidence an editor may suggest.
   ///

@@ -9,6 +9,16 @@ import (
 	"marshal/internal/strutil"
 )
 
+// SubagentsOf projects the session's subagent views onto the wire, leaving out
+// the child state. It returns nil for none.
+//
+// It is exported so a change to the list can be pushed as well as read: the
+// status carries it, and the "subagents" session/update carries the same list,
+// so both read it through this one projection.
+func SubagentsOf(views []session.SubagentView) []acpwire.Subagent {
+	return subagentsOf(views)
+}
+
 // subagentsOf projects the session's subagent views onto the wire, leaving out
 // the child state. It returns nil for none.
 func subagentsOf(views []session.SubagentView) []acpwire.Subagent {

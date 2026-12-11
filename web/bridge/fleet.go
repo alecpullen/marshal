@@ -3904,6 +3904,15 @@ func (d *fleetDrain) install(ctx context.Context, owner string, child *Child) {
 	}
 	id := d.installID()
 	if id == "" {
+		// Nothing is installed on a child the fleet reaches now: no operation is
+		// in flight, or the one recorded has settled. A child this process
+		// started afresh has an open gate, but a process that outlived the daemon
+		// which gated it — a containerized worker reattached after a switch, or
+		// one a worker session was started in during it — still carries the gate
+		// the previous process installed, and nothing else would ever ask it to
+		// open. So the recorded operation is withdrawn here; a gate that was
+		// already open answers the same way.
+		d.reopen(ctx, owner, child)
 		return
 	}
 	sctx, cancel := context.WithTimeout(ctx, drainInstallTimeout)
@@ -3925,6 +3934,45 @@ func (d *fleetDrain) install(ctx context.Context, owner string, child *Child) {
 		return
 	}
 	d.record(owner, raw)
+}
+
+// reopen asks an owner's process to withdraw the operation the daemon this one
+// replaced installed on it, so a worker session that was started during a switch
+// opens with the daemon that now owns it.
+//
+// It is the counterpart of install for an owner this process never fenced. A
+// process that outlives the daemon which gated it keeps the gate that daemon
+// installed — a containerized worker is the case, and a worker session spawned
+// during a switch is the one a person notices — and after the operation settles
+// nothing else asks it to open. The recorded operation is what it was given, so
+// naming it is the withdrawal that opens the gate; a process that never held one
+// answers "open" and is recorded that way, and a process that does not serve the
+// drain methods is left alone, because no operation is waiting on it.
+func (d *fleetDrain) reopen(ctx context.Context, owner string, child *Child) {
+	if d == nil || owner == "" || child == nil {
+		return
+	}
+	id := d.operationID()
+	if id == "" {
+		return
+	}
+	sctx, cancel := context.WithTimeout(ctx, drainInstallTimeout)
+	defer cancel()
+	raw, err := child.Request(sctx, drainThawMethod, map[string]any{"drainId": id})
+	if err != nil {
+		return
+	}
+	var st struct {
+		Gate string `json:"gate"`
+	}
+	if json.Unmarshal(raw, &st) != nil || (st.Gate != "" && st.Gate != "open") {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	// The owner's gate is open: recording that is what stops the fleet from
+	// reporting a process it just opened as sealed or still installing.
+	d.recordOpenGateLocked(owner)
 }
 
 // record stores one owner's answer about its gate. The counts it reports are

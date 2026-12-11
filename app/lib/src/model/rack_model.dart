@@ -34,6 +34,85 @@ class RackProgress {
   String toString() => 'RackProgress($label $done of $total)';
 }
 
+/// The tint a child's row takes (design-system.md §6): running is `active`,
+/// done `ok`, a failure `err`, and everything else — a cancelled or a status
+/// this build has never seen — is `muted`, never a colour that claims success.
+enum RackChildTint { running, done, error, muted }
+
+/// One child of a worker, as its card's disclosed list draws it.
+///
+/// The words are the agent's: a status this build does not know is carried
+/// through rather than mapped onto one of its own, and the model is left out
+/// when the agent reported none.
+@immutable
+class RackChildRow {
+  const RackChildRow({
+    required this.id,
+    required this.label,
+    required this.statusWord,
+    required this.tint,
+    this.route = '',
+    this.headline = '',
+    this.drillable = false,
+    this.integration = '',
+  });
+
+  /// The child's own session id: what a client drills into for its transcript.
+  final int id;
+
+  /// What the session called it, or "Subagent {id}" when it named none.
+  final String label;
+
+  /// What it is doing, in the agent's words: "running", "done", "failed",
+  /// "cancelled", or whatever status it reported that this build does not know.
+  final String statusWord;
+
+  final RackChildTint tint;
+
+  /// The route it runs on — "model · provider", a preset id, or the bare model
+  /// — or empty when the agent reported none. Never a guess.
+  final String route;
+
+  /// The first sentence of the running child's latest narration, or empty for
+  /// one that has not narrated or is no longer running.
+  final String headline;
+
+  /// Whether the agent keeps the child's state, and so whether its transcript
+  /// can be opened. False is a status-only row, not a dead button.
+  final bool drillable;
+
+  /// What became of an isolated child's work: "merged", "no changes",
+  /// "discarded" or "merge conflict", or empty when there is nothing to say.
+  final String integration;
+
+  @override
+  bool operator ==(Object other) =>
+      other is RackChildRow &&
+      other.id == id &&
+      other.label == label &&
+      other.statusWord == statusWord &&
+      other.tint == tint &&
+      other.route == route &&
+      other.headline == headline &&
+      other.drillable == drillable &&
+      other.integration == integration;
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    label,
+    statusWord,
+    tint,
+    route,
+    headline,
+    drillable,
+    integration,
+  );
+
+  @override
+  String toString() => 'RackChildRow($id $label, $statusWord)';
+}
+
 /// One worker slot shown in the Factory Floor's bottom worker rack: a live
 /// worker, or a parked one of an item still in flight.
 @immutable
@@ -53,6 +132,8 @@ class RackSlot {
     this.todoCurrent = '',
     this.progress = const [],
     this.route = '',
+    this.children = const [],
+    this.childrenLine,
   });
 
   final String slotCode;
@@ -89,6 +170,17 @@ class RackSlot {
   /// has one, else "model · provider" — or empty when the agent has not
   /// reported a model. Never a guess.
   final String route;
+
+  /// The worker's children, one row each, in child-id order: what its card
+  /// discloses. Empty when it has none, and when the agent reported no list at
+  /// all — the two are the same to a list, and a card that draws it says
+  /// nothing about children either way.
+  final List<RackChildRow> children;
+
+  /// The card's one children line: "3 subagents: 2 running · 1 done", or the
+  /// bridge's own reason the report is held back, "Waiting for 2 subagents to
+  /// finish". Null when there is nothing to say about children.
+  final String? childrenLine;
 }
 
 /// Projects active factory workers and running/needs-you independent agents
@@ -142,6 +234,10 @@ List<RackSlot> buildWorkerRack({
               todoCurrent: '',
               progress: const <RackProgress>[],
               route: routeLineOf(agentOf[(entry.host, worker.agentID)]),
+              children: childRowsOf(agentOf[(entry.host, worker.agentID)]),
+              childrenLine: childrenSummaryOf(
+                agentOf[(entry.host, worker.agentID)],
+              ),
             ),
           ),
         );
@@ -162,6 +258,7 @@ List<RackSlot> buildWorkerRack({
             plan: worker.role == 'implementer'
                 ? planProgress[(entry.host, item.id)]
                 : null,
+            waiting: waitingLineOf(item, worker),
           ),
         ),
       );
@@ -233,6 +330,8 @@ List<RackSlot> buildWorkerRack({
         todoCurrent: all[i].extra.todoCurrent,
         progress: all[i].extra.progress,
         route: all[i].extra.route,
+        children: all[i].extra.children,
+        childrenLine: all[i].extra.childrenLine,
       ),
   ]);
 }
@@ -262,13 +361,16 @@ class _PendingSlot {
 }
 
 /// What a slot says beyond its role and item: the worker's summary line, when
-/// it last changed, its in-progress todo and its progress rows.
+/// it last changed, its in-progress todo, its progress rows, its children and
+/// the one line the card says about them.
 typedef _Extra = ({
   String summary,
   DateTime? at,
   String todoCurrent,
   List<RackProgress> progress,
   String route,
+  List<RackChildRow> children,
+  String? childrenLine,
 });
 
 const _Extra _noExtra = (
@@ -277,7 +379,20 @@ const _Extra _noExtra = (
   todoCurrent: '',
   progress: <RackProgress>[],
   route: '',
+  children: <RackChildRow>[],
+  childrenLine: null,
 );
+
+/// The order a children line names its counts: a failed child first, because
+/// it is the one that needs a person, then what is running, what is done, and
+/// what was cancelled.
+const _childStatusOrder = ['failed', 'running', 'done', 'cancelled'];
+
+/// The word a status this build does not know is counted and drawn as: the
+/// agent's own, never one of ours.
+const _unknownChildStatus = 'unknown';
+
+const _delegatedWaiting = 'waiting';
 
 /// The route line for [agent]: its preset id when it reported one — a preset
 /// such as "ollama-cloud/deepseek-v4.1-flash:1017" names more than the bare
@@ -295,16 +410,138 @@ String routeLineOf(ThreadRef? agent) {
 /// A parked worker is resting: its runtime is stopped and its session saved.
 const _parkedWords = 'Parked · session saved';
 
-/// The summary, age and progress for a worker's slot, read from the agent the
-/// fleet reports for it ([agent], null when it has not been heard from) and
-/// the item's plan-task [plan] progress for an implementer.
+/// The word a child's status is drawn and counted as: what the agent said, or
+/// [unknownChildStatus] when it said nothing. A status this build has never
+/// seen is carried through, never folded into one of its own — "done" would
+/// claim work finished that may not be.
+String childStatusWord(String status) {
+  final word = status.trim();
+  return word.isEmpty ? _unknownChildStatus : word;
+}
+
+/// What the agent's [subagents] are, one row each, in id order — the order the
+/// list is stable in, so a row does not jump as children report.
+List<RackChildRow> childRowsOf(ThreadRef? agent) {
+  final children = agent?.subagents;
+  if (children == null || children.isEmpty) return const [];
+  final ordered = [...children]..sort((a, b) => a.id.compareTo(b.id));
+  return List.unmodifiable([for (final child in ordered) _childRow(child)]);
+}
+
+RackChildRow _childRow(WorkerSubagent child) {
+  final word = childStatusWord(child.status);
+  return RackChildRow(
+    id: child.id,
+    label: _childLabel(child),
+    statusWord: word,
+    tint: _childTint(word),
+    route: _childRoute(child),
+    // A headline is the child's latest narration, which only a running child
+    // has: a finished one keeps the last sentence it said about what it was
+    // doing, and that is not what it is doing now.
+    headline: word == 'running' ? (child.headline ?? '').trim() : '',
+    drillable: child.drillable ?? false,
+    // An isolated child's integration settles when it stops; a shared child is
+    // committed by its parent and has none. Empty is unknown, never success.
+    integration: word == 'running' ? '' : _integrationWord(child.integration),
+  );
+}
+
+String _childLabel(WorkerSubagent child) {
+  final label = (child.label ?? '').trim();
+  return label.isEmpty ? 'Subagent ${child.id}' : label;
+}
+
+RackChildTint _childTint(String statusWord) => switch (statusWord) {
+  'running' => RackChildTint.running,
+  'done' => RackChildTint.done,
+  'failed' => RackChildTint.error,
+  // A cancelled child, and one whose status this build does not know, is
+  // muted: neither a success nor a failure is known.
+  _ => RackChildTint.muted,
+};
+
+String _childRoute(WorkerSubagent child) {
+  final model = (child.model ?? '').trim();
+  if (model.isEmpty) return '';
+  final provider = (child.provider ?? '').trim();
+  return provider.isEmpty ? model : '$model · $provider';
+}
+
+/// What became of an isolated child's work, in the design's words, or empty
+/// when there is nothing to say — a settled success, a refusal, or a record
+/// that predates the field.
+String _integrationWord(String? integration) =>
+    switch ((integration ?? '').trim()) {
+      'integrated' => 'merged',
+      'no_changes' => 'no changes',
+      'discarded' => 'discarded',
+      'conflict' => 'merge conflict',
+      _ => '',
+    };
+
+/// The one line a card says about a worker's children: "3 subagents: 2 running
+/// · 1 done". Null when the agent reported no list, and when the list is
+/// empty: a worker with no children says nothing about them.
+///
+/// A failed child is named first — it is the one that needs a person — a count
+/// of zero is left out rather than printed, and one child is a subagent, not
+/// "1 subagents". A status this build does not know keeps the agent's own word
+/// and is never counted as done.
+String? childrenSummaryOf(ThreadRef? agent) {
+  final children = agent?.subagents;
+  if (children == null || children.isEmpty) return null;
+  final counts = <String, int>{};
+  for (final child in children) {
+    final word = childStatusWord(child.status);
+    counts[word] = (counts[word] ?? 0) + 1;
+  }
+  final named = <String>{};
+  final parts = <String>[];
+  for (final word in _childStatusOrder) {
+    named.add(word);
+    final count = counts[word] ?? 0;
+    if (count > 0) parts.add('$count $word');
+  }
+  for (final entry in counts.entries) {
+    if (named.contains(entry.key)) continue;
+    parts.add('${entry.value} ${entry.key}');
+  }
+  final total = children.length;
+  final noun = total == 1 ? 'subagent' : 'subagents';
+  return '$total $noun: ${parts.join(' · ')}';
+}
+
+/// The bridge's own reason a worker's report is held back: a delegated turn
+/// that has launched children and not proven them settled. The line says how
+/// many, or null when no delegated turn of [worker] is waiting.
+String? waitingLineOf(FactoryItem item, FactoryWorker worker) {
+  FactoryDelegatedTurn? latest;
+  for (final effect in item.effects) {
+    final delegated = effect.delegated;
+    if (delegated == null) continue;
+    if (delegated.workerID.isNotEmpty && delegated.workerID != worker.agentID) {
+      continue;
+    }
+    latest = delegated;
+  }
+  if (latest == null || latest.state != _delegatedWaiting) return null;
+  final count = latest.childIDs.length;
+  if (count == 0) return null;
+  return 'Waiting for $count ${count == 1 ? 'subagent' : 'subagents'} to finish';
+}
+
+/// The summary, age, progress and children for a worker's slot, read from the
+/// agent the fleet reports for it ([agent], null when it has not been heard
+/// from), the item's plan-task [plan] progress for an implementer, and
+/// [waiting] — the bridge's own reason a report is held back, when it has one.
 ///
 /// The summary is the agent's headline — what it waits on, else its live
 /// activity — falling back to its status in a word; an agent that has not been
 /// heard from has none, rather than a guess. A todo row appears only for a
 /// non-zero total, and a plan row only for a plan that has tasks: "0 of 0" is
 /// never progress.
-_Extra _extraOf(ThreadRef? agent, {PlanTaskProgress? plan}) {
+_Extra _extraOf(ThreadRef? agent, {PlanTaskProgress? plan, String? waiting}) {
   final progress = <RackProgress>[
     if (agent != null && (agent.todosTotal ?? 0) > 0)
       RackProgress(
@@ -322,6 +559,8 @@ _Extra _extraOf(ThreadRef? agent, {PlanTaskProgress? plan}) {
       todoCurrent: '',
       progress: progress,
       route: '',
+      children: const <RackChildRow>[],
+      childrenLine: null,
     );
   }
   final headline = agent.headline.trim();
@@ -343,6 +582,10 @@ _Extra _extraOf(ThreadRef? agent, {PlanTaskProgress? plan}) {
     todoCurrent: agent.todoCurrent ?? '',
     progress: progress,
     route: routeLineOf(agent),
+    children: childRowsOf(agent),
+    // The bridge's own reason the report is held back wins over the counts:
+    // "Waiting for 2 subagents to finish" says why nothing has settled yet.
+    childrenLine: waiting ?? childrenSummaryOf(agent),
   );
 }
 

@@ -21,6 +21,7 @@ ThreadRef _agentThread({
   String? provider,
   String? preset,
   DateTime? lastActive,
+  List<WorkerSubagent>? subagents,
 }) => ThreadRef(
   host: host,
   id: id,
@@ -37,6 +38,7 @@ ThreadRef _agentThread({
   model: model,
   provider: provider,
   preset: preset,
+  subagents: subagents,
 );
 
 void main() {
@@ -418,4 +420,355 @@ void main() {
       expect(rack.firstWhere((s) => s.agentId == 'a-rev').route, 'm · p');
     });
   });
+
+  group('the children a worker reported', () {
+    final items = [
+      (
+        host: 'local',
+        item: factoryItem(
+          id: 'item-1',
+          state: 'implementing',
+          workers: [factoryWorker(agentId: 'a-impl', role: 'implementer')],
+        ),
+      ),
+    ];
+
+    RackSlot slotFor(ThreadRef agent) => buildWorkerRack(
+      items: items,
+      independentAgents: const [],
+      workerAgents: [agent],
+    ).firstWhere((s) => s.agentId == 'a-impl');
+
+    test('one row a child, in id order, whichever order they were sent in', () {
+      final slot = slotFor(
+        _agentThread(
+          id: 'a-impl',
+          subagents: [
+            child(id: 7, label: 'scout', status: 'running', headline: 'Read.'),
+            child(id: 3, label: 'tests', status: 'done'),
+          ],
+        ),
+      );
+
+      expect(slot.children.map((c) => c.id), [3, 7]);
+      expect(slot.children.first.label, 'tests');
+      // A running child carries its headline; a finished one says nothing it is
+      // not doing any more.
+      expect(slot.children.last.headline, 'Read.');
+      expect(slot.children.first.headline, isEmpty);
+    });
+
+    test('a child with no label is named by its id, never left blank', () {
+      final slot = slotFor(
+        _agentThread(
+          id: 'a-impl',
+          subagents: [child(id: 12, status: 'running')],
+        ),
+      );
+      expect(slot.children.single.label, 'Subagent 12');
+    });
+
+    test(
+      'a child carries its model and provider, and nothing when unknown',
+      () {
+        final slot = slotFor(
+          _agentThread(
+            id: 'a-impl',
+            subagents: [
+              child(
+                id: 1,
+                status: 'running',
+                model: 'deepseek-v4.1-flash:1017',
+                provider: 'ollama-cloud',
+              ),
+              child(id: 2, status: 'running'),
+            ],
+          ),
+        );
+        expect(
+          slot.children.first.route,
+          'deepseek-v4.1-flash:1017 · ollama-cloud',
+        );
+        expect(slot.children.last.route, isEmpty);
+      },
+    );
+
+    test('a child is drillable only when the agent keeps its state', () {
+      final slot = slotFor(
+        _agentThread(
+          id: 'a-impl',
+          subagents: [
+            child(id: 1, status: 'running', drillable: true),
+            child(id: 2, status: 'running'),
+          ],
+        ),
+      );
+      expect(slot.children.first.drillable, isTrue);
+      expect(slot.children.last.drillable, isFalse);
+    });
+
+    test('the summary line counts them, leaving out zero counts', () {
+      expect(
+        slotFor(
+          _agentThread(
+            id: 'a-impl',
+            subagents: [
+              child(id: 1, status: 'running'),
+              child(id: 2, status: 'running'),
+              child(id: 3, status: 'done'),
+            ],
+          ),
+        ).childrenLine,
+        '3 subagents: 2 running · 1 done',
+      );
+    });
+
+    test('one child is a subagent, not "1 subagents"', () {
+      expect(
+        slotFor(
+          _agentThread(
+            id: 'a-impl',
+            subagents: [child(id: 1, status: 'done')],
+          ),
+        ).childrenLine,
+        '1 subagent: 1 done',
+      );
+    });
+
+    test('a failed child is named first', () {
+      expect(
+        slotFor(
+          _agentThread(
+            id: 'a-impl',
+            subagents: [
+              child(id: 1, status: 'running'),
+              child(id: 2, status: 'running'),
+              child(id: 3, status: 'failed'),
+            ],
+          ),
+        ).childrenLine,
+        '3 subagents: 1 failed · 2 running',
+      );
+    });
+
+    test('a status this build does not know is never counted as done', () {
+      final slot = slotFor(
+        _agentThread(
+          id: 'a-impl',
+          subagents: [
+            child(id: 1, status: 'done'),
+            child(id: 2, status: 'quiesced'),
+          ],
+        ),
+      );
+
+      expect(slot.childrenLine, '2 subagents: 1 done · 1 quiesced');
+      // The word is the agent's, and the tint claims neither success nor
+      // failure.
+      expect(slot.children.last.statusWord, 'quiesced');
+      expect(slot.children.last.tint, RackChildTint.muted);
+    });
+
+    test('a failed child is the error tint and a done one the done tint', () {
+      final slot = slotFor(
+        _agentThread(
+          id: 'a-impl',
+          subagents: [
+            child(id: 1, status: 'failed'),
+            child(id: 2, status: 'done'),
+            child(id: 3, status: 'cancelled'),
+          ],
+        ),
+      );
+      expect(slot.children.map((c) => c.tint), [
+        RackChildTint.error,
+        RackChildTint.done,
+        RackChildTint.muted,
+      ]);
+      // Cancelled is a word of its own, counted in the line.
+      expect(slot.childrenLine, contains('1 cancelled'));
+    });
+
+    test('the integration words, and silence when there is nothing to say', () {
+      String words(String? integration) => slotFor(
+        _agentThread(
+          id: 'a-impl',
+          subagents: [child(id: 1, status: 'done', integration: integration)],
+        ),
+      ).children.single.integration;
+
+      expect(words('integrated'), 'merged');
+      expect(words('no_changes'), 'no changes');
+      expect(words('discarded'), 'discarded');
+      expect(words('conflict'), 'merge conflict');
+      // A settled success that names no integration, a refusal, and a record
+      // that predates the field are all silent.
+      expect(words('ready'), isEmpty);
+      expect(words('refused'), isEmpty);
+      expect(words(null), isEmpty);
+    });
+
+    test('no list, and an empty list, are both no line and no rows', () {
+      final unknown = slotFor(_agentThread(id: 'a-impl'));
+      expect(unknown.children, isEmpty);
+      expect(unknown.childrenLine, isNull);
+
+      final none = slotFor(_agentThread(id: 'a-impl', subagents: const []));
+      expect(none.children, isEmpty);
+      expect(none.childrenLine, isNull);
+    });
+
+    test('a waiting delegated turn says why the report is held back', () {
+      final waiting = [
+        (
+          host: 'local',
+          item: factoryItem(
+            id: 'item-1',
+            state: 'implementing',
+            workers: [factoryWorker(agentId: 'a-impl', role: 'implementer')],
+            effects: [
+              effect(
+                delegated: delegated(state: 'waiting', childIDs: const [3, 4]),
+              ),
+            ],
+          ),
+        ),
+      ];
+
+      final slot = buildWorkerRack(
+        items: waiting,
+        independentAgents: const [],
+        workerAgents: [
+          _agentThread(
+            id: 'a-impl',
+            subagents: [
+              child(id: 3, status: 'running'),
+              child(id: 4, status: 'running'),
+            ],
+          ),
+        ],
+      ).single;
+
+      // The bridge's own reason replaces the counts: it says why nothing has
+      // settled, which a running count does not.
+      expect(slot.childrenLine, 'Waiting for 2 subagents to finish');
+      // The children are still listed; only the line changes.
+      expect(slot.children, hasLength(2));
+    });
+
+    test('a delegated turn that settled draws the counts again', () {
+      final settled = [
+        (
+          host: 'local',
+          item: factoryItem(
+            id: 'item-1',
+            state: 'implementing',
+            workers: [factoryWorker(agentId: 'a-impl', role: 'implementer')],
+            effects: [
+              effect(
+                delegated: delegated(state: 'settled', childIDs: const [3, 4]),
+              ),
+            ],
+          ),
+        ),
+      ];
+
+      final slot = buildWorkerRack(
+        items: settled,
+        independentAgents: const [],
+        workerAgents: [
+          _agentThread(
+            id: 'a-impl',
+            subagents: [child(id: 3, status: 'done')],
+          ),
+        ],
+      ).single;
+
+      expect(slot.childrenLine, '1 subagent: 1 done');
+    });
+
+    test('a delegated turn of another worker is not this worker’s line', () {
+      final other = [
+        (
+          host: 'local',
+          item: factoryItem(
+            id: 'item-1',
+            state: 'implementing',
+            workers: [factoryWorker(agentId: 'a-impl', role: 'implementer')],
+            effects: [
+              effect(
+                delegated: delegated(
+                  workerID: 'a-reviewer',
+                  state: 'waiting',
+                  childIDs: const [3, 4],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ];
+
+      final slot = buildWorkerRack(
+        items: other,
+        independentAgents: const [],
+        workerAgents: [_agentThread(id: 'a-impl')],
+      ).single;
+
+      expect(slot.childrenLine, isNull);
+    });
+  });
 }
+
+/// One child as a session reports it.
+WorkerSubagent child({
+  required int id,
+  String? label,
+  String status = 'running',
+  String? model,
+  String? provider,
+  String? headline,
+  bool? drillable,
+  String? mode,
+  String? integration,
+}) => WorkerSubagent.fromJson({
+  'id': id,
+  'label': ?label,
+  'status': status,
+  'model': ?model,
+  'provider': ?provider,
+  'headline': ?headline,
+  'drillable': ?drillable,
+  'mode': ?mode,
+  'integration': ?integration,
+});
+
+/// One effect as a children test writes one: only the delegated turn varies.
+FactoryEffect effect({Map<String, Object?>? delegated}) =>
+    FactoryEffect.fromJson({
+      'id': 'effect-implementer',
+      'kind': 'implement',
+      'status': 'dispatched',
+      'workerRole': 'implementer',
+      'round': 1,
+      'approvalRevision': 1,
+      'worker': null,
+      'expectedHead': 'head-1',
+      'expectedBase': 'base-1',
+      'createdAt': '2026-11-17T09:10:00Z',
+      'outcome': null,
+      'delegated': ?delegated,
+    });
+
+/// One delegated turn's record, as the bridge journals it beside its effect.
+Map<String, Object?> delegated({
+  String workerID = 'a-impl',
+  String state = 'waiting',
+  List<int> childIDs = const [],
+}) => {
+  'effectId': 'effect-implementer',
+  'workerId': workerID,
+  'sessionId': 'sess-1',
+  'parentTurnId': 'turn-1',
+  'childIds': childIDs,
+  'state': state,
+};

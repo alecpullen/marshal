@@ -233,6 +233,9 @@ func WithSubagentSettings(settings session.SubagentSettings) Option {
 // rebind roles to presets. Both apply for the life of the session, including
 // across config reloads, and the session keeps them when it is restored: the
 // runtime records them with the session. The TUI path never sets it.
+//
+// Deprecated: profile routing is transitional; new callers use
+// WithSessionModelRouting, which needs no preset or profile.
 func WithSessionRouting(profile string, overrides map[routing.AgentRole]string) Option {
 	return func(opts *options) {
 		opts.sessionRouting.Profile = profile
@@ -247,6 +250,28 @@ func WithSessionRouting(profile string, overrides map[routing.AgentRole]string) 
 func WithSessionRole(role routing.AgentRole) Option {
 	return func(opts *options) {
 		opts.sessionRouting.Role = role
+	}
+}
+
+// WithSessionModelRouting gives the runtime's session its own model and
+// optional initial thinking effort: model is a canonical "<provider>/<model>"
+// reference that replaces models.default for this session's turns, and
+// thinking ("off", "low", "medium", "high", …; "" for none) sets the effort
+// the session starts at. Both survive a config reload. Neither needs a preset
+// or an override entry to exist.
+//
+// It sets those two fields only, so it composes with WithSessionRole and
+// WithSessionRouting in either order — unlike them it never replaces the
+// whole routing. A session that also names a legacy profile or per-role
+// override through WithSessionRouting resolves through the profile chain
+// instead, and model is not applied: the profile is the more specific
+// transitional request, and honouring the model as well would flip the router
+// into direct-model mode and drop the role overrides (see
+// config.Config.RoutingConfig).
+func WithSessionModelRouting(model, thinking string) Option {
+	return func(opts *options) {
+		opts.sessionRouting.Model = model
+		opts.sessionRouting.Thinking = thinking
 	}
 }
 
@@ -479,8 +504,13 @@ func (r *routedProviderResolver) withSessionID(sessionID string) *routedProvider
 	if r.sessionID == sessionID {
 		return r
 	}
+	router := routing.NewStaticRouter(r.cfg.RoutingConfig())
+	// Vision facts belong to the runtime, not to the session ID: a copy that
+	// dropped them would fall back to the name heuristic and attempt images
+	// the original had already ruled out for this model.
+	router.Vision = r.router.Vision
 	return &routedProviderResolver{
-		router:    routing.NewStaticRouter(r.cfg.RoutingConfig()),
+		router:    router,
 		cfg:       r.cfg,
 		dataDir:   r.dataDir,
 		mu:        r.mu,
@@ -495,16 +525,27 @@ func (r *routedProviderResolver) withSessionID(sessionID string) *routedProvider
 // routing config with the given per-run overrides applied. The provider
 // cache is shared with the original resolver so providers are not rebuilt
 // per run. The original resolver is not mutated.
+//
+// WithRunRoleOverride rather than WithRoleOverride: a loaded config is in
+// direct-model mode, where the profile binding an override writes is never
+// read, so the override has to reach the slots (see the castlist confirmation
+// and the pipeline dispatch, which both come through here). It records a
+// per-role pin, so this loop is order-independent: two roles that share a
+// slot each keep their own model instead of racing for it.
 func (r *routedProviderResolver) withRoleOverrides(overrides map[routing.AgentRole]string) *routedProviderResolver {
 	if len(overrides) == 0 {
 		return r
 	}
 	rc := r.cfg.RoutingConfig()
 	for role, preset := range overrides {
-		rc = rc.WithRoleOverride(role, preset)
+		rc = rc.WithRunRoleOverride(role, preset)
 	}
+	router := routing.NewStaticRouter(rc)
+	// A per-run role override changes which model is used, never whether
+	// images may reach the wire: keep the parent's learned vision facts.
+	router.Vision = r.router.Vision
 	return &routedProviderResolver{
-		router:    routing.NewStaticRouter(rc),
+		router:    router,
 		cfg:       r.cfg,
 		dataDir:   r.dataDir,
 		providers: r.providers, // shared cache

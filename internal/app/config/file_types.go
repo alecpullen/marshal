@@ -80,7 +80,8 @@ type fileAgent struct {
 // an explicit false or Ask.
 type fileCustomAgent struct {
 	Name                   string                `toml:"name"`
-	Preset                 string                `toml:"preset"`
+	Preset                 string                `toml:"preset,omitempty"`
+	Model                  string                `toml:"model,omitempty"`
 	SystemPrompt           string                `toml:"system_prompt,omitempty"`
 	ToolDenylist           []string              `toml:"tool_denylist,omitempty"`
 	Mode                   *interaction.Mode     `toml:"mode,omitempty"`
@@ -116,6 +117,7 @@ type fileIndexing struct {
 	MaxSearchableFileBytes *int64   `toml:"max_searchable_file_bytes"`
 	Watch                  *bool    `toml:"watch"`
 	WatchDebounceMs        *int     `toml:"watch_debounce_ms"`
+	EmbeddingModel         *string  `toml:"embedding_model"`
 	EmbeddingPreset        *string  `toml:"embedding_preset"`
 }
 
@@ -348,6 +350,12 @@ type fileHooks struct {
 }
 
 type fileModels struct {
+	Default   *string                          `toml:"default"`
+	Fast      *string                          `toml:"fast"`
+	Reviewer  *string                          `toml:"reviewer"`
+	Overrides map[string]routing.ModelOverride `toml:"overrides"`
+	// Presets is the legacy model table. It is still read (and hoisted) so an
+	// unmigrated file loads, and it is only written while it is non-empty.
 	Presets map[string]routing.ModelPreset `toml:"presets"`
 }
 

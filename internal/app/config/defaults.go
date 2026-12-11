@@ -80,7 +80,8 @@ func Default() Config {
 			MaxSearchableFileBytes: 1 * 1024 * 1024, // 1 MiB
 		},
 		Models: ModelsConfig{
-			Presets: map[string]routing.ModelPreset{},
+			Presets:   map[string]routing.ModelPreset{},
+			Overrides: map[string]routing.ModelOverride{},
 		},
 		AgentProfiles: map[string]routing.AgentProfile{},
 		CustomAgents:  map[string]routing.CustomAgent{},

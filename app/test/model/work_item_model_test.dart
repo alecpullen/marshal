@@ -484,23 +484,28 @@ void main() {
     expect(ask.actions.last, const AskAction(changeRetryLabel));
   });
 
-  test('ci_wait offers keep waiting', () {
-    final ask = asksOf(
+  test('a ci_wait the bridge keeps raises no card', () {
+    // The bridge keeps a check wait and resumes it by itself as soon as the
+    // forge answers, so the Studio never asks anyone to press Keep waiting for
+    // a wait that is not theirs.
+    final asks = asksOf(
       'local',
       factoryItem(
         state: 'needs_input',
         decision: decisionSaying('ci_wait', 'checks still pending'),
       ),
       status: statusOf(next: 'review'),
-    ).single;
-    expect(ask.title, 'The checks are taking a long time');
-    expect(ask.actions, [
-      const AskAction(
-        keepWaitingLabel,
-        primary: true,
-        note: 'Starts the review',
-      ),
-    ], reason: 'checks that are merely slow are waited on, not retried');
+    );
+    expect(asks, isEmpty, reason: 'the item waits for its checks by itself');
+  });
+
+  test('ci_wait still has its D3 words', () {
+    // The wording stays for any surface that names a long check wait, even
+    // though a kept wait raises no card of its own.
+    final copy = stopCopyOf('ci_wait', '');
+    expect(copy.title, 'The checks are taking a long time');
+    expect(copy.explanation, 'Required checks are still pending.');
+    expect(nextStepNote('review', 0), 'Starts the review');
   });
 
   test('without a status the card still explains from the kind', () {

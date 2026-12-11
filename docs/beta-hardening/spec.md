@@ -4,7 +4,7 @@
 
 ## 1. Goal & Scope
 
-Resolve all verified P0, P1, and P2 stability, security, data-integrity, concurrency, resource-leak, and state-machine bugs discovered across the full-repository alpha-to-beta audits: core agent (`B1`–`B5`), TUI & client seam (`B6`–`B7`), daemon service (`B8`–`B11`), ACP/external agents (`B12`), trust/plugins/hooks/redaction/DB/CLI (`B13`), repo/LSP/diagnostics/retrieval/SDD plans (`B14`), and Flutter Studio & Tray app (`B15`).
+Resolve all verified P0, P1, and P2 stability, security, data-integrity, concurrency, resource-leak, and state-machine bugs discovered across the full-repository alpha-to-beta audits and 255 collected production postmortems: core agent (`B1`–`B5`), TUI & client seam (`B6`–`B7`), daemon service (`B8`–`B11`), ACP/external agents (`B12`), trust/plugins/hooks/redaction/DB/CLI (`B13`), repo/LSP/diagnostics/retrieval/SDD plans (`B14`), Flutter Studio & Tray app (`B15`), and postmortem snapshot reclamation & tool ergonomics (`B16`).
 
 ### Non-goals
 - Do **not** change user-facing configuration schemas or remove model presets/profiles (handled separately by `docs/direct-models/`, which lands ahead of B6 — so B6 intentionally excludes `presetflow/` and `ActivePreset`/`AgentProfiles` panel paths).
@@ -203,3 +203,11 @@ Resolve all verified P0, P1, and P2 stability, security, data-integrity, concurr
    - `NewProjectModel` supports empty `clients` (`String? _host`); `StackStore.reopen()` restarts stopped streams; `ChangeNotifier` models (`TerminalSession`, `AgentRegistryModel`, `FilesModel`, `PreviewModel`, `ComposerModel`, `SectionModel` + subclasses, `ProjectModel`, `EnvironmentModel`, `RunModel`, `HandoffModel`, `ConnectRepoModel`, `FactorySettingsModel`, `SignalsStore`) guard `_disposed` and clean up timers/PTYs; `MarshalModel`, `InspectModel`, and `ChangesModel` add async epoch guards.
 3. **UI & composition root stability (`app/lib/main.dart`, `app/lib/src/ui/`)**:
    - `main.dart` replaces all 15 unguarded `firstWhere` host lookups with a safe helper and manages `EnvironmentModel` disposal cleanly; `_ThreadPlaceState._sendBack` re-checks `mounted` and `_pull != null` and catches errors; `_MarshalDraftComposerState` updates listeners in `didUpdateWidget`; `_MarshalRegionState` stops calling `store.start()` inside `build()`; `_StudioState` guards host-scope report epochs and prunes forgotten hosts; UI actions catch async failures; `SelectionLayer` wires `onPointerCancel`.
+
+### Domain B16 — Snapshot Dead-Workspace Reclamation & Postmortem Tool Ergonomics
+1. **Reclaimable ephemeral/dead worktree snapshot stores (`internal/snapshot/`, `internal/subagentwork/`, `internal/app/subagent_idle.go`)**:
+   - Under global budget pressure (`ReclaimForAdmission` Phase B) and global expiry (`ReclaimExpired`), seal and reclaim unprotected `GenerationActive` generations belonging to deleted checkouts (`!os.Exists(man.Root)`) first and remove their empty `v2/<hash>` directories so `UsageContext` stops walking hundreds of dead stores; fall back to sealing and reclaiming the oldest inactive non-current workspace's unprotected active generation if still over `GlobalMaxBytes`.
+   - Expose `Manager.SealWorkspace` and invoke it via `MutationDeps.SealSnapshots` after `subagentwork` cleans up an integrated or discarded subagent worktree.
+2. **Postmortem tool-ergonomics fixes (`internal/app/app.go`, `internal/tools/native/file.go`, `internal/agent/execute.go`)**:
+   - Fall back to resolving built-in `routing.AgentRole` names when passed in `agent.run`'s `agent` parameter (with `role == ""`) instead of failing with `"custom agent not found"`.
+   - Enrich `"was never read this session"` with an explicit `file.read` directive and inject a targeted read-first hint on repeated unread `file.edit` failures.

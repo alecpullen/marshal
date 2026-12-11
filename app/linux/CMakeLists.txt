@@ -42,6 +42,13 @@ endif()
 function(APPLY_STANDARD_SETTINGS TARGET)
   target_compile_features(${TARGET} PUBLIC cxx_std_14)
   target_compile_options(${TARGET} PRIVATE -Wall -Werror)
+  # A plugin compiled against a system library that has since deprecated an API
+  # it uses is not an error in this app. This function is applied to every
+  # plugin, and tray_manager calls the deprecated app_indicator_new on the
+  # libayatana-appindicator the Linux desktop runner links (0.5.94 on Ubuntu
+  # 26.04), where `-Werror` turned that deprecation into a failed desktop build.
+  # Only this category stops being an error; every other warning still is.
+  target_compile_options(${TARGET} PRIVATE -Wno-error=deprecated-declarations)
   target_compile_options(${TARGET} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:-O3>")
   target_compile_definitions(${TARGET} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:NDEBUG>")
 endfunction()

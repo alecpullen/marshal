@@ -110,7 +110,7 @@ type sheetEntry struct {
        - Under `s.mu`, ensure `entry := s.sheets[0]` exists (if newly created, leave `ready == nil` because `RefreshSheet` is explicitly fetching). Capture `startGen := entry.gen` (do **not** reset a boolean `updated = false` flag that races with `Sheet(0)`).
        - After `s.conn.Call(...)`:
          - On `err != nil`: only delete `s.sheets[0]` if we created it AND `entry.gen == startGen`.
-         - On `err == nil`: under `s.mu`, if `s.sheets[0] == entry && entry.gen == startGen` (or if `entry.gen` wasn't superseded by a push notification that arrived *after* `RefreshSheet` started — bump `entry.gen++` on both push notifications and `RefreshSheet` commit!), update `entry.sheet = sheet` and bump `entry.gen++`, then call `s.signalLocked()`.
+         - On `err == nil`: under `s.mu`, if `s.sheets[0] == entry && entry.gen == startGen`, update `entry.sheet = sheet` and bump `entry.gen++`, then call `s.signalLocked()`. (Because push notifications also bump `entry.gen++`, a push that landed while `RefreshSheet` was in flight wins cleanly.)
      - Update the push-notification handler in `transcript.go` to bump `entry.gen++` whenever it writes a pushed sheet update.
   2. In `internal/acpclient/rpc/transcript_test.go`, add:
      - `TestSheetConcurrentCallersWaitForInitialFetch`: launches two concurrent `Sheet(0)` calls against a gated fake server and asserts neither returns an empty `SessionSheet{}`.
@@ -146,7 +146,7 @@ type sheetEntry struct {
   4. **Help overlay key capture (`fleet/keys.go:13-119`):**
      - In `handleKey` (right after `ctrl+c`), when `m.help` is true: close help on `?`, `esc`, or `q` (returning `m, nil`), and swallow all other keys so hidden modals/actions cannot trigger behind the help overlay.
   5. **Diff tab transient error retry (`fleet/diff.go:85-163`):**
-     - When `m.diff.err != nil` (either list error where `!m.diff.loaded` or file error), allow `syncDiff()` / `diffFileCmd()` (or switching back to Diff / pressing `r`) to re-issue the RPC by clearing `m.diff.path = ""` on file-read error (`L157-162`) and re-fetching the file list in `syncDiff()` when `m.diff.err != nil && !m.diff.loaded` (guarded against tight-loop spam on state ticks by retrying on explicit user navigation or explicit retry key `r`).
+     - When a file read fails (`msg.err != nil` with `msg.path != ""`, `L157-162`), clear `m.diff.path = ""` so navigating away/back or pressing `r` re-issues `diffFileCmd()`. When the file-list read fails (`msg.path == ""`, `msg.err != nil`), bind `r` in the Diff tab to clear `m.diff.agent = ""` and invoke `syncDiff()` (avoiding automatic tight-loop retries on background state ticks).
   6. **Nil-client guard (`fleet/model.go:268-282`):**
      - In `waitForChange()`: return `nil` immediately if `m.fleet == nil`.
   7. Add targeted tests:

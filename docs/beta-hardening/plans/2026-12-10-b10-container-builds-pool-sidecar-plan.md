@@ -24,7 +24,7 @@ No new cross-package exported types are required. Internal helpers added inside 
 - **Steps:**
   1. In `web/bridge/container.go`:
      - Add `stopping bool` (guarded by `c.mu`) on `containerTransport`.
-     - In `(*containerTransport).Signal` (`L399-408`): mark `c.stopping = true` under `c.mu` and run `c.exec("stop", c.cfg.Name)` **before** closing `c.conn` (or close `c.conn` only after `stop` finishes / when `Wait()` ignores `<-lost` while `c.stopping` is true). Either way, `Wait()` must wait for `<-waitErr` (actual container termination) once `Signal`/`Kill` has been invoked so `Child.Stop()` never returns while the container is still writing to `/work`.
+     - In `(*containerTransport).Signal` (`L399-408`): mark `c.stopping = true` under `c.mu` and run `c.exec("stop", c.cfg.Name)` **before** closing `c.conn`. In `Wait()`, when `c.stopping` is true, wait on `<-waitErr` (ignoring `<-lost`) so `Child.Stop()` never returns while the container is still writing to `/work`.
      - In `(*containerTransport).Wait` (`L369-392`): create `waitCtx, cancel := context.WithCancel(context.Background())` with `defer cancel()`, and run `wait` via `c.execCtx(waitCtx, "wait", c.cfg.Name)` (using `exec.CommandContext` when not using a fake `runner`) so returning on `<-lost` immediately kills and reaps the `docker wait` subprocess instead of leaking it on every idle reconnect.
      - In `listAgentContainers` (`L298-305`): include `-a` (or check exited containers before `start()`) so a leftover exited container with `c.cfg.Name` does not cause name conflicts on restart.
   2. In `web/bridge/terminal.go` (`OpenWorkspaceShell`, `L946`): call `egressAttachedAs` (matching regular container spawns) so workspace shells get their egress IP pinned when egress is active.

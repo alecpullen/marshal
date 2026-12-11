@@ -20,6 +20,23 @@
 // and private/RFC1918/ULA destination IP addresses.
 func egressDialControl(network, address string, c syscall.RawConn) error
 
+// web/bridge/egress_policy.go
+// EgressInjection carries AllowHTTP (default false) as an explicit opt-in
+// escape hatch for self-hosted plain-HTTP / non-443 hosts, propagated from
+// [secrets.inject.<host>] allow_http = true (workspacecfg.Inject -> WSInject
+// -> EgressInjectSpec -> EgressInjection).
+type EgressInjection struct {
+	Header    string `json:"header"`
+	Value     string `json:"value"`
+	AllowHTTP bool   `json:"allowHttp,omitempty"`
+}
+
+// web/bridge/repos_http.go (or mirror.go)
+// validateRepoURL accepts remote git URLs AND local bare-repo filesystem paths,
+// while rejecting empty strings, leading '-', whitespace, ASCII control chars,
+// and the dangerous "ext::" git transport prefix.
+func validateRepoURL(raw string) error
+
 // web/bridge/worktree.go (or git.go)
 // validateGitRef rejects empty refs, refs starting with '-', whitespace/control
 // characters, and ".." range syntax so untrusted refs cannot inject git flags.
@@ -61,6 +78,11 @@ func acquireWorkingDraftLock(path string) (*os.File, error)
 
 - **Goal:** Block private/link-local/loopback SSRF in `EgressProxy`, restrict credential injection to HTTPS port `443`, fail closed for restricted workspaces when `f.egress == nil`, wire `[setup].run` containers through `egressPrepare`, and guard `egressWire` against concurrent `remove`.
 - **Files:**
+  - `internal/workspacecfg/doc.go`
+  - `internal/workspacecfg/parse_test.go`
+  - `web/bridge/wsresolve.go`
+  - `web/bridge/wsegress.go`
+  - `web/bridge/egresshost.go`
   - `web/bridge/egress_proxy.go`
   - `web/bridge/egress_inject.go`
   - `web/bridge/egress_policy.go`
@@ -73,10 +95,11 @@ func acquireWorkingDraftLock(path string) (*os.File, error)
      - Add `allowPrivateForTest bool` and `allowNon443InjectForTest bool` unexported fields on `EgressProxy` (both default `false`).
      - Implement `egressDialControl(network, address string, _ syscall.RawConn) error` using `net/netip.ParseAddrPort`: reject any address where `addr.IsLoopback()`, `addr.IsPrivate()`, `addr.IsLinkLocalUnicast()`, `addr.IsLinkLocalMulticast()`, `addr.IsMulticast()`, `addr.IsUnspecified()`, or IPv4-mapped versions thereof (`addr.Unmap()`).
      - Wire `Control: egressDialControl` into `NewEgressProxy`'s default `&net.Dialer{Timeout: egressDialTimeout}` (and into `plainTransport()`'s `DialContext` so plain HTTP requests use `p.dial` instead of `http.DefaultTransport`!).
-  2. **HTTPS / port-443-only secret injection (`egress_proxy.go:274-308`, `egress_inject.go:59-141`):**
-     - In `EgressProxy.forward` (`egress_proxy.go:283-294`): if `_, ok := pol.injectionFor(host); ok`, refuse the cleartext request with `http.StatusForbidden` (never inject secrets over plain `http://`!).
-     - In `EgressProxy.connect` / `connectInjected` (`egress_proxy.go:160-173`, `egress_inject.go:59-123`): when `pol.injectionFor(host)` matches and `port != 443 && !p.allowNon443InjectForTest`, refuse with `http.StatusForbidden` so secrets cannot be redirected to arbitrary non-TLS ports on the same host.
-     - In `web/bridge/egress_proxy_test.go`: update `newEgressRig` to set `rig.proxy.allowPrivateForTest = true` (via custom `rig.proxy.dial` without `Control`) and `rig.proxy.allowNon443InjectForTest = true` so existing loopback `httptest` tests stay green, and add dedicated default-config security tests `TestEgressProxyBlocksPrivateAndMetadataIPs` and `TestEgressProxyRefusesCleartextAndNon443Injection`.
+  2. **HTTPS / port-443-only secret injection with explicit `allow_http` opt-in (`workspacecfg/doc.go`, `wsresolve.go`, `wsegress.go`, `egresshost.go`, `egress_policy.go`, `egress_proxy.go:274-308`, `egress_inject.go:59-141`):**
+     - Add `AllowHTTP bool` (`toml:"allow_http,omitempty" json:"allowHttp,omitempty"`) on `internal/workspacecfg/doc.go` (`Inject`), `web/bridge/wsresolve.go` (`WSInject`), `web/bridge/egresshost.go` (`EgressInjectSpec`), and `web/bridge/egress_policy.go` (`EgressInjection`), propagating it through `egressSpecFor` (`wsegress.go:30`) and `buildPolicy` (`egresshost.go:455`). Default is `false`.
+     - In `EgressProxy.forward` (`egress_proxy.go:283-294`): if `inj, ok := pol.injectionFor(host); ok && !inj.AllowHTTP`, refuse the cleartext request with `http.StatusForbidden` (never inject secrets over plain `http://` unless `allow_http = true` is explicitly configured on that host entry).
+     - In `EgressProxy.connect` / `connectInjected` (`egress_proxy.go:160-173`, `egress_inject.go:59-123`): when `inj, ok := pol.injectionFor(host); ok` and `port != 443 && !inj.AllowHTTP && !p.allowNon443InjectForTest`, refuse with `http.StatusForbidden`.
+     - In `web/bridge/egress_proxy_test.go`: update `newEgressRig` to set `rig.proxy.allowPrivateForTest = true` (via custom `rig.proxy.dial` without `Control`) and `rig.proxy.allowNon443InjectForTest = true` so existing loopback `httptest` tests stay green, and add dedicated default-config security tests `TestEgressProxyBlocksPrivateAndMetadataIPs`, `TestEgressProxyRefusesCleartextAndNon443InjectionByDefault`, and `TestEgressProxyAllowsCleartextInjectionWithAllowHTTPOptIn`.
   3. **Fail-closed restricted workspaces & `[setup].run` egress wiring (`egress_fleet.go:293-355`, `fleet.go:1901-1906`):**
      - In `(*Fleet).egressPrepare` (`egress_fleet.go:295-310`): when `h == nil` and `f.workspaceEgress != nil`, ALWAYS check `spec` regardless of `f.egressWanted`: if `spec.Mode == EgressModeAllowlist || spec.Mode == EgressModeOff || len(spec.Inject) > 0`, return an error explaining that the workspace requires `--egress` (matching `wspool.go:129`). Open workspaces with no `[inject]` still succeed when `f.egress == nil`.
      - In `(*Fleet).egressWire` (`egress_fleet.go:347-350`): check `ag, ok := h.agents[id]; !ok` under `h.mu` before accessing `ag.policy.Inject` and return an error if removed concurrently. Also check `f.egress != nil` under `f.egressMu` in `StartEgress` (`egress_fleet.go:56`).
@@ -84,7 +107,7 @@ func acquireWorkingDraftLock(path string) (*os.File, error)
   4. Add tests in `web/bridge/wsegress_followup_test.go`:
      - `TestEgressPrepareFailsClosedForRestrictedWorkspaceWhenEgressOff`
      - `TestEgressWireConcurrentRemoveDoesNotPanic`
-- **Verify:** `go test -race -count=1 ./web/bridge -run 'TestEgress|TestWorkspaceEgress'` — all pass.
+- **Verify:** `go test -race -count=1 ./internal/workspacecfg/... ./web/bridge -run 'TestEgress|TestWorkspaceEgress|TestParse'` — all pass.
 - **Commit:** `bh-8: task 2 — block egress SSRF and cleartext injection, fail closed on restricted workspaces, and guard egressWire`
 
 ---
@@ -110,7 +133,7 @@ func acquireWorkingDraftLock(path string) (*os.File, error)
   - `web/bridge/notify_test.go`
 - **Steps:**
   1. **`Repo.URL` validation & `--` (`repos_http.go:192-200`, `mirror.go:50, 91`):**
-     - Call `checkCloneURL` (reusing `newproject.go`'s validator, allowing local paths only where `repos_http_test.go` tests local bare repos if applicable — check existing `repos_http_test.go` first; at minimum reject leading `-`, control chars, whitespace, and dangerous schemes like `ext::`).
+     - Implement `validateRepoURL(raw string) error`: allow remote URLs (`https://`, `http://`, `ssh://`, `git@host:path`) **and** local bare-repo filesystem paths, strictly rejecting empty strings, leading `"-"`, any ASCII control char (`< 0x20` or `0x7f`), any whitespace (`unicode.IsSpace`), and `ext::` (case-insensitive). Call `validateRepoURL` in `registerRepo` (`repos_http.go:196`) and `EnsureMirror`/`EnsureMirrorCapped`.
      - Pass `"--"` before `url` in both `g.run(..., "clone", "--mirror", "--", url, dir)` (`mirror.go:50`) and `g.runCtx(..., "clone", "--mirror", "--", url, dir)` (`mirror.go:91`).
   2. **`SpawnRequest.Ref` & `FormatPatch` validation (`worktree.go:85-89`, `patch.go:15-24`, `intake.go:172-246`):**
      - Implement `validateGitRef(ref string) error`: reject leading `"-"`, ASCII control chars, whitespace, `".."`, `"@{"`, or trailing `"/"`.
@@ -175,10 +198,11 @@ func acquireWorkingDraftLock(path string) (*os.File, error)
 ## Final verification
 
 ```bash
+go test -race -count=1 ./internal/workspacecfg/...
 go test -race -count=1 ./web/bridge -run 'TestWebIsStdlibOnly|TestPreview|TestEgress|TestRegisterRepo|TestMirror|TestWorktree|TestFormatPatch|TestResolveWorkspace|TestNotify|TestWorkingDraft|TestBacklog|TestValidateProjectRoot|TestWebGuard|TestDoJSON'
 go build ./cmd/webbridge
-go vet ./web/bridge/... ./cmd/webbridge/...
-gofmt -l web/bridge cmd/webbridge
+go vet ./internal/workspacecfg/... ./web/bridge/... ./cmd/webbridge/...
+gofmt -l internal/workspacecfg web/bridge cmd/webbridge
 ```
 
 Expected: `TestWebIsStdlibOnly` and all tests pass with `-race`, `cmd/webbridge` builds cleanly, `go vet` and `gofmt -l` produce no output.

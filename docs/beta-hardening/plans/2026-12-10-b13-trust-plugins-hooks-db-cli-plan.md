@@ -51,7 +51,7 @@ func ConfigHashFor(workingDir string) (string, error)
   - `cmd/marshal/plugin_test.go`
 - **Steps:**
   1. **`internal/trust` (`trust.go:179-216, 260-271, 310-318`, `agents.go:59-72`):**
-     - Add helper `pluginFiles(workingDir string) ([]string, error)` collecting `.marshal/plugins-lock.json` (if present) and all files under `.marshal/plugins/` (sorted deterministically; rejecting or hashing symlinks so symlinked plugin files invalidate trust).
+     - Add helper `pluginFiles(workingDir string) ([]string, error)` collecting `.marshal/plugins-lock.json` (if present) and regular files under `.marshal/plugins/`, sorted deterministically by slash-normalized relative path (hashing only relative path + file bytes — never mtimes/inodes — so a trusted repo re-prompts at most once on upgrade and never re-prompts spuriously; reject symlinks under `.marshal/plugins/` with an error).
      - Include `pluginFiles` in `ConfigHashFor`, `HasProjectConfig`, and `filesFor`. Keep the single-file fast path (`len(files) == 0 && len(plugFiles) == 0`) returning raw `sha256(config.toml)` so existing trusted repos without plugins keep identical hashes.
      - Make `Store.Save` (`trust.go:102-117`) and `AgentProjects.save` (`agents.go:59-72`) atomic (`os.CreateTemp` in same dir, `Chmod(0600)`, `Write`, `Sync`, `Close`, `os.Rename`).
      - In `SetTrust` (`trust.go:260-271`): only treat `os.IsNotExist(err)` as empty records; if `trust.json` exists and fails JSON parsing, return an error instead of silently wiping all trusted projects.

@@ -4,7 +4,7 @@ import '../../model/age.dart';
 import '../../model/dag_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/overview_model.dart' show HostCapacity;
-import '../../model/rack_model.dart' show RackSlot;
+import '../../model/rack_model.dart' show RackChildTint, RackSlot;
 import '../../model/thread_ref.dart';
 import '../../model/tui_command.dart';
 import '../../model/work_item_model.dart';
@@ -29,6 +29,8 @@ class FloorScreen extends StatefulWidget {
     this.hostFilter,
     this.onAttachTui,
     this.onOpenTranscript,
+    this.onOpenSubagent,
+    this.openChildren = const {},
     this.inspectorBuilder,
     this.showQueue = false,
     this.queueState,
@@ -60,6 +62,12 @@ class FloorScreen extends StatefulWidget {
   final String? hostFilter;
   final void Function(String command)? onAttachTui;
   final void Function(String host, String id)? onOpenTranscript;
+
+  /// Opens one of a worker's children, by its own session id, in the same
+  /// popup a worker's transcript uses. Null leaves the rows facts rather than
+  /// buttons.
+  final void Function(String host, String agentId, int subagentId)?
+  onOpenSubagent;
   final Widget Function(FloorOrderSummary order, FloorDagNode node)?
   inspectorBuilder;
 
@@ -91,6 +99,11 @@ class FloorScreen extends StatefulWidget {
   /// drawing a control that would do nothing.
   final void Function(String? submissionID)? onApproveTogether;
 
+  /// The workers whose children start open, by `host/agentId`. Empty draws
+  /// every card closed, which is the screen's own default: a caller that knows
+  /// which worker a person came for can open it from the start.
+  final Set<String> openChildren;
+
   @override
   State<FloorScreen> createState() => _FloorScreenState();
 }
@@ -98,6 +111,13 @@ class FloorScreen extends StatefulWidget {
 class _FloorScreenState extends State<FloorScreen> {
   /// Whether the queue view is the one the bays' header is showing.
   late bool _queue = widget.showQueue;
+
+  /// Which workers' children are open, by host and agent id. It is the
+  /// screen's state, not the card's, so a disclosure stays open across the
+  /// rebuilds a live floor makes, and for as long as the Floor is shown.
+  late final _openChildren = <String>{...widget.openChildren};
+
+  static String _openKey(String host, String agentId) => '$host/$agentId';
 
   /// What the floor draws now, for the sheet an order opens: a sheet lives in
   /// the navigator's overlay, outside this screen's subtree, so it cannot
@@ -238,7 +258,7 @@ class _FloorScreenState extends State<FloorScreen> {
                     ),
                   ),
                 ),
-                ?rack,
+                if (rack != null) _rackStrip(rack, constraints),
               ],
             );
           }
@@ -285,7 +305,7 @@ class _FloorScreenState extends State<FloorScreen> {
                               ),
                             ),
                           ),
-                          rack,
+                          _rackStrip(rack, constraints),
                         ],
                       )
                     : SingleChildScrollView(
@@ -331,7 +351,7 @@ class _FloorScreenState extends State<FloorScreen> {
                               ),
                             ),
                           ),
-                          rack,
+                          _rackStrip(rack, constraints),
                         ],
                       )
                     : SingleChildScrollView(
@@ -920,6 +940,14 @@ class _FloorScreenState extends State<FloorScreen> {
     _openInspectorSheet(context, order, node);
   }
 
+  /// The worker rack, kept to a share of the floor: a worker's open children
+  /// list scrolls inside the strip rather than pushing the lanes off the
+  /// screen. A closed rack is the height it always was.
+  Widget _rackStrip(Widget rack, BoxConstraints constraints) => ConstrainedBox(
+    constraints: BoxConstraints(maxHeight: constraints.maxHeight * 0.5),
+    child: SingleChildScrollView(child: rack),
+  );
+
   Widget _workerRack(FloorModel model, {bool openSheet = false}) {
     return WorkerRack(
       label: model.lanes.isEmpty ? 'Workers' : 'Lanes & workers',
@@ -954,6 +982,17 @@ class _FloorScreenState extends State<FloorScreen> {
             tooltip: _slotTooltip(slot),
             summary: slot.summary,
             route: slot.route,
+            childrenLine: slot.childrenLine,
+            children: _childrenOf(slot),
+            childrenOpen: _openChildren.contains(
+              _openKey(slot.host, slot.agentId),
+            ),
+            onToggleChildren: () {
+              final key = _openKey(slot.host, slot.agentId);
+              setState(() {
+                if (!_openChildren.remove(key)) _openChildren.add(key);
+              });
+            },
             // A parked worker is not changing, so it carries no age.
             age: slot.parked || slot.activityAt == null
                 ? ''
@@ -992,6 +1031,39 @@ class _FloorScreenState extends State<FloorScreen> {
     ];
     return parts.join(' · ');
   }
+
+  /// A worker's children as the card's rows draw them. A row opens its own
+  /// transcript only where the agent kept the child's state and this screen has
+  /// somewhere to open it; every other row is a fact whose tooltip says why.
+  List<RackChildData> _childrenOf(RackSlot slot) {
+    final open = widget.onOpenSubagent;
+    return [
+      for (final child in slot.children)
+        RackChildData(
+          label: child.label,
+          statusWord: child.statusWord,
+          tone: _childTone(child.tint),
+          route: child.route,
+          headline: child.headline,
+          integration: child.integration,
+          tooltip: child.drillable
+              ? "Open ${child.label}'s transcript"
+              : "This subagent's transcript is no longer kept",
+          onTap: child.drillable && open != null
+              ? () => open(slot.host, slot.agentId, child.id)
+              : null,
+        ),
+    ];
+  }
+
+  /// The model's tint role in the kit's words. The kit does not import the
+  /// model, so the two vocabularies meet here.
+  static RackChildTone _childTone(RackChildTint tint) => switch (tint) {
+    RackChildTint.running => RackChildTone.running,
+    RackChildTint.done => RackChildTone.done,
+    RackChildTint.error => RackChildTone.error,
+    RackChildTint.muted => RackChildTone.muted,
+  };
 
   Widget _buildInspector(
     FloorOrderSummary order,

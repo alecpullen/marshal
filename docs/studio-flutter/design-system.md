@@ -234,7 +234,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `PipelineBay` | A numbered assembly-line station column | The Floor draws five (Plan, Implement, Checks, Review, Ready); the Checks station's cards say "N of M checks passed" (error tint when one failed) or "Waiting for checks to start". Ordinal, label, count, `SurfaceLevel.surface`, vertical stack of children, and empty placeholder |
 | `OrderCard` | A selectable work-order card | `SurfaceLevel.card`, accent selection border, code/project mono header, status `Dot`, title, `Segments` progress strip, and footer facts (the right-hand fact may take two lines, so a narrow station does not cut "2 of 5 checks passed") |
 | `DagCanvas` | An interactive layered DAG on the `canvasDot` grid | Cubic Bezier status conduits and clickable node cards; fits columns on wide/medium and stacks vertically on narrow with no horizontal scroll |
-| `WorkerRack` | A horizontal strip of worker slot tiles | Shows host, role, status `Dot`, task detail, and tap callback across wrapped cards. A slot may also carry the model route it answers on as one faint mono line under its item (left out when none was reported), a one-line summary of what the worker is doing now (cut with an ellipsis, whole in its tooltip) with its age at the right, and one progress row for each thing counted — `RackProgressData`: the label and "3 of 7" in words with a `Segments` bar, or the label and a word when the count cannot be read, and never a row for a total of zero; below `Layout.narrow` the rack is a list, not tiles: one full-width row for each slot, whose lines wrap (up to two or three, cut with an ellipsis after) instead of one line each. A row opens with its status's word ("Running", "Needs you"; a slot's `stateWord` replaces it, as "Free" for an empty lane) beside the dot, then the role, the detail, the summary and the progress, and last the slot code and host and the model route. A row that opens something is a `Surface` with a tap, so it meets the narrow layout's 44 target. Wide and medium keep the tiles |
+| `WorkerRack` | A horizontal strip of worker slot tiles | Shows host, role, status `Dot`, task detail, and tap callback across wrapped cards. A slot may also carry the model route it answers on as one faint mono line under its item (left out when none was reported), a one-line summary of what the worker is doing now (cut with an ellipsis, whole in its tooltip) with its age at the right, and one progress row for each thing counted — `RackProgressData`: the label and "3 of 7" in words with a `Segments` bar, or the label and a word when the count cannot be read, and never a row for a total of zero. Under those, one children line (`RackSlotData.childrenLine`) discloses the worker's children, one `RackChildData` row each — see §10; below `Layout.narrow` the rack is a list, not tiles: one full-width row for each slot, whose lines wrap (up to two or three, cut with an ellipsis after) instead of one line each. A row opens with its status's word ("Running", "Needs you"; a slot's `stateWord` replaces it, as "Free" for an empty lane) beside the dot, then the role, the detail, the summary, the progress and the same children line, and last the slot code and host and the model route. A row that opens something is a `Surface` with a tap, so it meets the narrow layout's 44 target. Wide and medium keep the tiles |
 | `TuiAttachBtn` | A standardized `Open in TUI` handoff button | Required tooltip naming the exact `marshal attach …` command |
 
 Added in F2: `NavRow`, the sidebar's row (an icon or a disclosure chevron, a
@@ -561,6 +561,44 @@ What it must not be used for:
 
 Its one primary: Review stays the card's single primary. The replacement is a
 plain `Btn`, and Merge is not drawn beside it.
+
+### A worker card's children disclosure (added for factory subagents)
+
+What it is: one line under a worker slot's progress rows that says what the
+worker's children are — "3 subagents: 2 running · 1 done", or the bridge's own
+reason its report is held back, "Waiting for 2 subagents to finish" — and, on
+opening, one compact row per child.
+
+Anatomy: a chevron and the line, in `monoSmall` `muted`, on a `Press` that
+toggles it; then, while open, a `RackChildData` row per child — its label in
+`small` `fg` and its status word in its tint on the first line, its model in
+`monoSmall` `faint` and its headline in `monoSmall` `muted` on the second. A
+child row that opens its transcript is a `Press`; one that cannot is the same
+row with no `onTap`.
+
+Its tokens: `Space.s4`/`s6` between the parts, `Sizes.iconInline` for the
+chevron, `Radii.control` for the hover fill, and `Ember.hover` for it. The
+status word takes `active` while running, `ok` when done, `err` when failed,
+and `muted` for cancelled or a status this build does not know. Nothing else
+on the row is coloured.
+
+Its states: **closed** (the line alone, the card the height it always was),
+**open** (the rows below it), and **focused** (the `Press` ring on the line,
+and on each row in turn). The line is drawn as plain text when the caller
+passes no toggle, so a card that cannot open them still says how many there
+are.
+
+What it must not be used for:
+
+- Hiding the only route to an action. A disclosure may hide the rows, never the
+  worker's own transcript, the copy-TUI command, or anything else the card is
+  the only way to reach. Opening a child is an extra, and its rows are always
+  reachable from the worker's own card.
+- Anything that is not a short list of one worker's children. A list whose
+  order the caller does not own is `Rows`; a tree of nested things is the
+  sidebar's (`NavRow`).
+- Children as workers. A child never becomes a `RackSlotData` of its own and
+  never changes a lane's fill.
 
 ## 11. Enforcement
 

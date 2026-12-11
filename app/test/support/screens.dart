@@ -2090,6 +2090,23 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
     },
   ),
+  // A worker card's children (factory subagents, D5): the counts line, the rows
+  // it discloses, and the line the bridge's own reason replaces it with.
+  ScreenCase(
+    name: 'floor · a worker with subagents',
+    ready: () => _floorSubagents(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorSubagents(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · waiting for subagents',
+    ready: () => _floorWaiting(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorWaiting(state: kind),
+    },
+  ),
   ScreenCase(
     name: 'factory floor queue',
     ready: () => _floorQueue(),
@@ -4356,7 +4373,10 @@ Widget _projectScreen({int tab = 0, StateKind? state}) => ProjectPage(
   initialTab: tab,
 );
 
-FloorModel _floorModel() {
+FloorModel _floorModel({
+  List<contract.WorkerSubagent>? subagents,
+  bool waiting = false,
+}) {
   final planItem = factoryItem(
     id: 'wo-15',
     title: 'Prioritize intake queue labels',
@@ -4419,6 +4439,33 @@ FloorModel _floorModel() {
         'draft': true,
       }),
     ],
+    // A delegated turn the bridge has launched and not proven settled: the
+    // card's line says why its report is held back.
+    effects: waiting
+        ? [
+            contract.FactoryEffect.fromJson({
+              'id': 'effect-1',
+              'kind': 'implement',
+              'status': 'dispatched',
+              'workerRole': 'implementer',
+              'round': 1,
+              'approvalRevision': 1,
+              'worker': null,
+              'expectedHead': 'head-1',
+              'expectedBase': 'base-1',
+              'createdAt': '2026-11-17T09:10:00Z',
+              'outcome': null,
+              'delegated': {
+                'effectId': 'effect-1',
+                'workerId': 'ag-impl-1',
+                'sessionId': 'sess-impl-1',
+                'parentTurnId': 'turn-1',
+                'childIds': [3, 4],
+                'state': 'waiting',
+              },
+            }),
+          ]
+        : const [],
     decision: contract.FactoryDecision.fromJson({
       'id': 'dec-1',
       'kind': 'question',
@@ -4598,6 +4645,7 @@ FloorModel _floorModel() {
           model: 'deepseek-v4.1-flash:1017',
           provider: 'ollama-cloud',
           preset: 'ollama-cloud/deepseek-v4.1-flash:1017',
+          subagents: subagents,
         ),
       ),
       model.threadFor(
@@ -4686,11 +4734,20 @@ FactoryItem _submittedDraft({
   return FactoryItem.fromJson(json);
 }
 
-Widget _floorScreen({StateKind? state}) => FloorScreen(
-  model: _floorModel(),
+Widget _floorScreen({StateKind? state}) =>
+    _floorWith(_floorModel(), state: state);
+
+/// One Floor over [model], with the callbacks every Floor fixture wires.
+Widget _floorWith(
+  FloorModel model, {
+  StateKind? state,
+  Set<String> openChildren = const {},
+}) => FloorScreen(
+  model: model,
   now: shellNow,
   state: state,
   staleAge: state == StateKind.stale ? '4m' : null,
+  openChildren: openChildren,
   onRetry: () {},
   onNewWorkOrder: () {},
   onSelectOrder: (_, _) {},
@@ -4698,6 +4755,72 @@ Widget _floorScreen({StateKind? state}) => FloorScreen(
   onSelectHost: (_) {},
   onAttachTui: (_) {},
   onOpenTranscript: (_, _) {},
+);
+
+/// The children an implementer reports, as its card lists them: a failed child
+/// first, one that finished and was merged, and two still running with the
+/// model each answers on and the last thing each said. The failed child has the
+/// lowest id because the list is in id order, so the row that needs a person is
+/// the one the eye lands on.
+List<contract.WorkerSubagent> _workerChildren() => [
+  contract.WorkerSubagent.fromJson({
+    'id': 1,
+    'label': 'docs',
+    'status': 'failed',
+    'model': 'gpt-oss:120b',
+    'provider': 'ollama-cloud',
+    'headline': 'The docs build refused the page.',
+    'drillable': true,
+    'integration': 'discarded',
+  }),
+  contract.WorkerSubagent.fromJson({
+    'id': 2,
+    'label': 'verify',
+    'status': 'done',
+    'model': 'deepseek-v4.1-flash:1017',
+    'provider': 'ollama-cloud',
+    'drillable': true,
+    'mode': 'isolated',
+    'integration': 'integrated',
+  }),
+  contract.WorkerSubagent.fromJson({
+    'id': 3,
+    'label': 'scout',
+    'status': 'running',
+    'model': 'gpt-oss:120b',
+    'provider': 'ollama-cloud',
+    'headline': 'Reading the config loader.',
+    'drillable': true,
+    'mode': 'isolated',
+    'integration': 'ready',
+  }),
+  contract.WorkerSubagent.fromJson({
+    'id': 4,
+    'label': 'tests',
+    'status': 'running',
+    'model': 'deepseek-v4.1-flash:1017',
+    'provider': 'ollama-cloud',
+    'headline': 'Writing the failing test.',
+    'drillable': true,
+    'mode': 'isolated',
+    'integration': 'ready',
+  }),
+];
+
+/// The Floor with the implementer's children open: the counts line, then a row
+/// per child.
+Widget _floorSubagents({StateKind? state}) => _floorWith(
+  _floorModel(subagents: _workerChildren()),
+  state: state,
+  openChildren: const {'studio-box/ag-impl-1'},
+);
+
+/// The Floor while a delegated turn waits on two children: the card's line says
+/// why the bridge is holding the worker's report back.
+Widget _floorWaiting({StateKind? state}) => _floorWith(
+  _floorModel(subagents: _workerChildren(), waiting: true),
+  state: state,
+  openChildren: const {'studio-box/ag-impl-1'},
 );
 
 /// The Floor with the queue open: a lane held, three orders waiting, and the

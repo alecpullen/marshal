@@ -4,6 +4,7 @@ import '../tokens.dart';
 import 'dot.dart';
 import 'hairline.dart';
 import 'label.dart';
+import 'press.dart';
 import 'running_bar.dart';
 import 'segments.dart';
 import 'surface.dart';
@@ -56,6 +57,10 @@ class RackSlotData {
     this.progress = const [],
     this.route = '',
     this.stateWord = '',
+    this.childrenLine,
+    this.children = const [],
+    this.childrenOpen = false,
+    this.onToggleChildren,
   });
 
   final String slotCode;
@@ -87,6 +92,91 @@ class RackSlotData {
   /// status's own word ([Status.word]) is not the right one: "Free" for an
   /// empty lane. Empty uses the status's word.
   final String stateWord;
+
+  /// The one line the card says about the worker's children — the counts, or
+  /// why the bridge is holding its report back — or null when it has none to
+  /// speak of. It is the disclosure's label, and the card draws nothing in its
+  /// place when it is null.
+  final String? childrenLine;
+
+  /// The worker's children, one row each. Drawn only while [childrenOpen], so
+  /// a closed card stays the height it always was.
+  final List<RackChildData> children;
+
+  /// Whether the child rows are open. Closed by default, and kept open per
+  /// worker by whoever holds the card's state — a disclosure is not a modal,
+  /// so it survives the rebuilds a live screen makes.
+  final bool childrenOpen;
+
+  /// Opens and closes the child rows. Null draws the line as plain text: a
+  /// card that cannot disclose says the count and no more.
+  final VoidCallback? onToggleChildren;
+}
+
+/// The tint a child's row takes: running work, a finished child, a failure, and
+/// everything else — cancelled, or a status this build does not know.
+///
+/// It mirrors `RackChildTint` in the model, which the kit does not import. The
+/// words are not coloured by it alone: the row spells out the status the agent
+/// reported, so colour is never the only carrier (design-system.md §6).
+enum RackChildTone {
+  running,
+  done,
+  error,
+  muted;
+
+  /// Its colour: `active` while it runs, `ok` when it finished, `err` when it
+  /// failed, and `muted` for a cancelled child or a status this build has never
+  /// seen — never a colour that claims success.
+  Color color(Ember e) => switch (this) {
+    RackChildTone.running => e.active,
+    RackChildTone.done => e.ok,
+    RackChildTone.error => e.err,
+    RackChildTone.muted => e.muted,
+  };
+}
+
+/// One child inside a worker's disclosed list: what the session called it, what
+/// it is doing, where it runs and — while it runs — what it last said.
+@immutable
+class RackChildData {
+  const RackChildData({
+    required this.label,
+    required this.statusWord,
+    required this.tone,
+    required this.tooltip,
+    this.route = '',
+    this.headline = '',
+    this.integration = '',
+    this.onTap,
+  });
+
+  /// What the session called it, or "Subagent {id}" when it named none.
+  final String label;
+
+  /// What it is doing, in the agent's words. It is always drawn: a row's
+  /// status is never its colour alone.
+  final String statusWord;
+
+  final RackChildTone tone;
+
+  /// What the row says on hover: what opening it does, or why it cannot be
+  /// opened.
+  final String tooltip;
+
+  /// Its route in mono, or empty when the agent reported none.
+  final String route;
+
+  /// The running child's latest narration in one line, or empty.
+  final String headline;
+
+  /// What became of an isolated child's work — "merged", "no changes",
+  /// "discarded", "merge conflict" — or empty.
+  final String integration;
+
+  /// Opens the child's transcript, or null when the agent keeps no state to
+  /// read: the row is then a fact, not a disabled button.
+  final VoidCallback? onTap;
 }
 
 /// Bottom live worker rack strip (factory-floor.md §5).
@@ -269,6 +359,14 @@ class _RackSlotRow extends StatelessWidget {
                 ),
               ],
             ],
+            if (slot.childrenLine != null) ...[
+              const SizedBox(height: Space.s6),
+              _childrenLine(context, slot),
+            ],
+            if (slot.childrenOpen && slot.children.isNotEmpty) ...[
+              const SizedBox(height: Space.s4),
+              for (final child in slot.children) _childRow(context, child),
+            ],
             if (slot.status == Status.running) ...[
               const SizedBox(height: Space.s6),
               RunningBar(tooltip: '${slot.role} running'),
@@ -386,6 +484,14 @@ class _RackSlotCard extends StatelessWidget {
                     ),
                   ],
                 ],
+                if (slot.childrenLine != null) ...[
+                  const SizedBox(height: Space.s6),
+                  _childrenLine(context, slot),
+                ],
+                if (slot.childrenOpen && slot.children.isNotEmpty) ...[
+                  const SizedBox(height: Space.s4),
+                  for (final child in slot.children) _childRow(context, child),
+                ],
                 if (slot.status == Status.running) ...[
                   const SizedBox(height: Space.s6),
                   RunningBar(tooltip: '${slot.role} running'),
@@ -397,4 +503,134 @@ class _RackSlotCard extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The line that says what the worker's children are and, when the caller can
+/// open them, discloses the rows. A line with no toggle is plain text: a card
+/// that cannot open them still says how many there are.
+///
+/// Shared by both rack layouts: the tiles and, below `Layout.narrow`, the
+/// compact full-width rows, so a worker's children are never a wide-only extra.
+Widget _childrenLine(BuildContext context, RackSlotData slot) {
+  final open = slot.childrenOpen;
+  final toggle = slot.onToggleChildren;
+  final message = open ? 'Hide its subagents' : 'Show its subagents';
+  final line = Row(
+    children: [
+      if (toggle != null)
+        Icon(
+          open ? Glyphs.chevron_down : Glyphs.chevron_right,
+          size: Sizes.iconInline,
+          color: Ember.of(context).faint,
+        ),
+      if (toggle != null) const SizedBox(width: Space.s4),
+      Flexible(
+        child: Text(
+          slot.childrenLine!,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: Ember.of(context).monoSmall.tint(Ember.of(context).muted),
+        ),
+      ),
+    ],
+  );
+  if (toggle == null) return line;
+  return Tip(
+    message: message,
+    child: Press(
+      onTap: toggle,
+      semanticLabel: message,
+      builder: (context, state) => DecoratedBox(
+        decoration: BoxDecoration(
+          color: state.hovered ? Ember.of(context).hover : null,
+          borderRadius: BorderRadius.circular(Radii.control),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: Space.s2),
+          child: line,
+        ),
+      ),
+    ),
+  );
+}
+
+/// One child: its label and status above, its model and what it is doing
+/// below. A row that can be opened is a button; one that cannot is a fact
+/// with a tooltip that says why.
+Widget _childRow(BuildContext context, RackChildData child) {
+  final e = Ember.of(context);
+  final body = Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Row(
+        children: [
+          // The label and the status never truncate: they are how a person
+          // finds the child, so the model and headline below give way first.
+          Expanded(
+            child: Text(child.label, maxLines: 2, style: e.small.tint(e.fg)),
+          ),
+          const SizedBox(width: Space.s6),
+          Text(child.statusWord, style: e.monoSmall.tint(child.tone.color(e))),
+          if (child.integration.isNotEmpty) ...[
+            const SizedBox(width: Space.s4),
+            Text(child.integration, style: e.monoSmall.tint(e.muted)),
+          ],
+        ],
+      ),
+      if (child.route.isNotEmpty || child.headline.isNotEmpty)
+        Row(
+          children: [
+            if (child.route.isNotEmpty)
+              Flexible(
+                child: Text(
+                  child.route,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: e.monoSmall.tint(e.faint),
+                ),
+              ),
+            if (child.route.isNotEmpty && child.headline.isNotEmpty)
+              const SizedBox(width: Space.s6),
+            if (child.headline.isNotEmpty)
+              Expanded(
+                child: Text(
+                  child.headline,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
+                  style: e.monoSmall.tint(e.muted),
+                ),
+              ),
+          ],
+        ),
+    ],
+  );
+  final row = Padding(
+    padding: const EdgeInsets.only(left: Space.s12, top: Space.s2),
+    child: body,
+  );
+  final tipped = Tip(
+    message: child.tooltip,
+    child: Press(
+      onTap: child.onTap,
+      semanticLabel: child.tooltip,
+      builder: (context, state) => DecoratedBox(
+        decoration: BoxDecoration(
+          color: state.hovered ? e.hover : null,
+          borderRadius: BorderRadius.circular(Radii.control),
+        ),
+        child: row,
+      ),
+    ),
+  );
+  if (child.onTap != null) return tipped;
+  // A row that cannot be opened still belongs to the row, not to the card's
+  // own tap: a tap on it opens nothing, rather than the worker's transcript
+  // the row is not about.
+  return GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onTap: () {},
+    child: tipped,
+  );
 }

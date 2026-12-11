@@ -1,0 +1,5 @@
+The spec is the design document docs/studio-flutter/factory-legibility.md on branch docs/factory-legibility (draft PR #250), the same text submitted as plan 1's spec. It is not in this checkout: fetch it with `git fetch origin docs/factory-legibility && git show FETCH_HEAD:docs/studio-flutter/factory-legibility.md`. This plan implements decision D8.
+
+State of main when these plans were submitted (2026-12-10): main is at dd9e6731 and carries #248 (restart reattach) and #249 (forge resilience), so the names this plan assumes (obsMu, factoryObserveState with failing and pauseUntil, the Run loop with factoryTickErrorBackoff) are on main; the plan's references to "the forge-resilience branch" now mean main. This item is stacked on plan 1's work (it needs plan 1), so contract/factory_status.go and the factoryStatusReader pattern are in its base. Re-read every anchor before editing.
+
+Commit once per task, titled `legibility-4: task <n> — <title>`.

@@ -425,7 +425,25 @@ test covers each:
   it will live, with one line saying so. It is never drawn as working.
 
 An action the user took is acknowledged at once and shows as pending until
-the daemon confirms it. A sent message is not shown as done work.
+the daemon confirms it. A sent message is not shown as done work. A refusal is
+said where the person took the action, in the bridge's own words, and the
+control is offered again: an action that fails with nothing on screen reads as
+one that was never made.
+
+A route is not part of the screen that opened it. A `Sheet` or dialog is
+shown by `showGeneralDialog`, outside the opener's subtree, so what the opener
+rebuilds never reaches it:
+
+- A sheet that shows something a store changes — a thread's status, the
+  drafts waiting, a worker's run — opens with `Sheet.show` only if it holds no
+  such thing. Otherwise it opens with `Sheet.showLive(listenable:, build:)`,
+  which builds the sheet again whenever the store notifies, and `build` reads
+  the store by id, never a value captured at the call.
+- A thing that left the store while its route was open is a `StateMessage`
+  that says so, with a way out, not its last values.
+- A read-only detail whose rows the model refreshes sets `followsRows` on its
+  `SectionModel`, so a copy kept for the detail follows the row until the
+  person edits it.
 
 ## 8. Words
 

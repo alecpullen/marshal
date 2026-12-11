@@ -106,10 +106,10 @@ class FloorQueue extends StatelessWidget {
               detail: stateDetail,
             ),
           ),
-        if (moveFailure case final failure?) ...[
+        if (moveFailure case final why?) ...[
           Box(
             tone: BoxTone.failing,
-            child: Text('The order was not moved: $failure', style: e.body),
+            child: Text('The order was not moved: $why', style: e.body),
           ),
           const SizedBox(height: Space.s12),
         ],

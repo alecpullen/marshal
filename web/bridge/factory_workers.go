@@ -1102,11 +1102,19 @@ func (f *Fleet) ParkFactoryWorker(ctx context.Context, worker FactoryWorker) err
 	f.closeTerminals(worker.AgentID)
 	rt.stopTimeout()
 	f.mu.Lock()
+	dropped := false
 	if f.runtimes[worker.AgentID] == rt {
 		delete(f.runtimes, worker.AgentID)
 		delete(f.sessionAgent, worker.SessionID)
+		dropped = true
 	}
 	f.mu.Unlock()
+	if dropped {
+		// The process was stopped and confirmed gone above, so the owner holds
+		// nothing: the drain account is told now rather than waiting for a gate
+		// pass to prove it.
+		f.drainOwnerProcessGone(worker.AgentID)
+	}
 	f.slots.release()
 	return nil
 }
@@ -1144,6 +1152,9 @@ func (f *Fleet) stopFactoryRuntimeForRetry(rt *agentRuntime, a Agent) error {
 	delete(f.runtimes, a.ID)
 	delete(f.sessionAgent, a.SessionID)
 	f.mu.Unlock()
+	// The resumed container was stopped and confirmed gone above, so this owner
+	// holds no process and holds no work.
+	f.drainOwnerProcessGone(a.ID)
 	f.slots.release()
 	return nil
 }

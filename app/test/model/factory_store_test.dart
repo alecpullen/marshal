@@ -325,6 +325,7 @@ void main() {
       required String reason,
       required int currentVersion,
       required FactoryItem now,
+      bool stale = false,
     }) {
       fixture.bridges['local']!
         ..reply(
@@ -339,6 +340,7 @@ void main() {
               'reason': reason,
               'itemId': 'item-1',
               'currentVersion': currentVersion,
+              if (stale) 'stale': true,
             }),
           ),
         )
@@ -361,6 +363,7 @@ void main() {
             'the item moved on: it is at version 5, and the command was '
             'made against version 3',
         currentVersion: 5,
+        stale: true,
         now: factoryItem(
           id: 'item-1',
           state: 'closed',
@@ -399,6 +402,7 @@ void main() {
         fixture,
         reason: 'the item moved on',
         currentVersion: 4,
+        stale: true,
         now: factoryItem(id: 'item-1', state: 'checking', version: 4),
       );
 
@@ -432,6 +436,35 @@ void main() {
         reason: 'nothing changed, so "this changed" would be false',
       );
     });
+
+    test(
+      'a stale version with nothing to name says the general words',
+      () async {
+        final (fixture, factory) = await ready();
+        refuse(
+          fixture,
+          reason:
+              'the item moved on: it is at version 4, and the command was '
+              'made against version 3',
+          currentVersion: 4,
+          stale: true,
+          now: factoryItem(
+            id: 'item-1',
+            state: 'ready',
+            version: 4,
+            prs: [factoryPR()],
+          ),
+        );
+
+        await factory.mergeAndComplete('local', 'item-1');
+
+        expect(
+          factory.conflictOf('local', 'item-1'),
+          FactoryStore.conflictWords,
+          reason: 'version numbers are not words for a person',
+        );
+      },
+    );
 
     test('a thrown conflict carries the same words', () async {
       final (fixture, factory) = await ready();

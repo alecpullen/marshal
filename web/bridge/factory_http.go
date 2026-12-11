@@ -844,6 +844,12 @@ func factoryWriteError(w http.ResponseWriter, err error, id string, expected uin
 		// changed, and a client whose version was current has only this reason
 		// to give the person.
 		body["reason"] = factoryConflictReason(err)
+		// A stale version is the one refusal that is the client's own read
+		// having moved on, and its reason is the version numbers: a client that
+		// can say what changed says that instead.
+		if stale := (*factoryStaleError)(nil); errors.As(err, &stale) {
+			body["stale"] = true
+		}
 		if expected != 0 {
 			body["currentVersion"] = expected
 		}

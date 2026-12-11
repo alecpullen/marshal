@@ -427,17 +427,35 @@ class FactoryStore extends ChangeNotifier {
   /// What a 409 says. When the item's version moved past the one the command
   /// was made against, what changed on it; when it did not, nothing changed and
   /// the bridge's reason is the whole answer.
+  ///
+  /// A moved item whose change cannot be named says the bridge's reason when
+  /// the refusal was a rule's (an acceptance the findings forbid), and the
+  /// general words when it was only the stale version, whose reason is a pair
+  /// of version numbers.
   static String _refusalWords(
     BridgeFailure failure,
     FactoryItem? before,
     FactoryItem after,
     int expectedVersion,
   ) {
-    if (after.version != expectedVersion) {
-      return changeWords(before, after) ?? conflictWords;
-    }
     final reason = refusalReason(failure);
+    final stale = _isStale(failure);
+    if (after.version != expectedVersion) {
+      final changed = changeWords(before, after);
+      if (changed != null) return changed;
+      return stale || reason.isEmpty ? conflictWords : reason;
+    }
     return reason.isEmpty ? conflictWords : reason;
+  }
+
+  /// Whether the bridge's 409 was only the command's version being behind.
+  static bool _isStale(BridgeFailure failure) {
+    try {
+      final decoded = jsonDecode(failure.message);
+      return decoded is Map<String, dynamic> && decoded['stale'] == true;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// The reason a bridge's 409 gave: its `reason` field, else its `error`

@@ -20,6 +20,7 @@ type refusal struct {
 	Error          string `json:"error"`
 	Reason         string `json:"reason"`
 	CurrentVersion uint64 `json:"currentVersion"`
+	Stale          bool   `json:"stale"`
 }
 
 // postAbsent sends cmd the way the Studio does: a field it did not set is
@@ -93,6 +94,9 @@ func TestFactoryHTTPRefusalsGiveTheirReason(t *testing.T) {
 			}
 			if got.CurrentVersion != item.Version {
 				t.Fatalf("currentVersion %d, want %d", got.CurrentVersion, item.Version)
+			}
+			if got.Stale != (tc.name == "a stale version") {
+				t.Fatalf("stale=%v for %s: only a version behind is stale", got.Stale, tc.name)
 			}
 		})
 	}

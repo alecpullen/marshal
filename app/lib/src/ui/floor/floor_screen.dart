@@ -724,7 +724,7 @@ class _FloorScreenState extends State<FloorScreen> {
         Expanded(
           child: Tabs(
             tabs: [
-              TabItem('Assembly line', count: model.allOrders.length),
+              TabItem('Assembly line', count: model.lineCount),
               TabItem('Queue', count: model.queue.length),
             ],
             index: _queue ? 1 : 0,

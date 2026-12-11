@@ -17,7 +17,7 @@ void main() {
     final planItem = factoryItem(
       id: 'wo-plan',
       title: 'Draft intake workflow',
-      state: 'queued',
+      state: 'draft',
       project: '/home/u/marshal',
       workers: [
         factoryWorker(agentId: 'ag-plan', sessionId: 's-plan', role: 'planner'),
@@ -372,7 +372,7 @@ void main() {
           item: factoryItem(
             id: 'wo-plan-$i',
             title: 'Planned order $i',
-            state: 'queued',
+            state: 'draft',
             project: '/home/u/marshal',
           ),
         ),

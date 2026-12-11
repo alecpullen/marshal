@@ -92,6 +92,32 @@ void main() {
     expect(repairOrder.summaryLabel, 'Repair 2/3');
   });
 
+  test('a queued order waits in the queue, not in the Plan station', () {
+    final floor = buildFloorModel(
+      items: [
+        (host: 'local', item: factoryItem(id: 'item-draft', state: 'draft')),
+        (host: 'local', item: factoryItem(id: 'item-queued', state: 'queued')),
+        (
+          host: 'local',
+          item: factoryItem(id: 'item-impl', state: 'implementing'),
+        ),
+      ],
+      independentAgents: const [],
+      hosts: [_host('local')],
+      needsYouCount: 0,
+      readyPullCount: 0,
+    );
+
+    expect(floor.byStage[Stage.plan]!.map((o) => o.item.id), ['item-draft']);
+    expect(
+      floor.byStage.values.expand((orders) => orders).map((o) => o.item.id),
+      isNot(contains('item-queued')),
+    );
+    expect(floor.lineCount, 2);
+    // Still an active order: the header counts it and the queue lists it.
+    expect(floor.allOrders.map((o) => o.item.id), contains('item-queued'));
+  });
+
   test('currentStageNode picks the decision stage, then the last stage', () {
     final decision = FactoryDecision(
       id: 'dec-1',

@@ -645,6 +645,30 @@ void main() {
     );
   });
 
+  testWidgets('an outcome is drawn under the actions', (tester) async {
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(state: 'needs_input', pending: failure()),
+          status: itemStatus(next: 'publish'),
+        ),
+        now: now,
+        outcome: commandChangedNothing,
+        onRetryWork: (_) async {},
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    expect(
+      find.text(commandChangedNothing),
+      findsOneWidget,
+      reason: 'a command that changed nothing says so (D5)',
+    );
+  });
+
   testWidgets('an attestation confirms first', (tester) async {
     final reconciles = <bool>[];
     await pumpKit(

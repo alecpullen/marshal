@@ -11,6 +11,7 @@ import 'factory_change.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'merge_target.dart';
 import 'plan_progress.dart';
+import 'work_item_model.dart' show commandOutcomeOf;
 
 /// Every factory work item the app knows, per host (F6 decision 14).
 ///
@@ -53,6 +54,11 @@ class FactoryStore extends ChangeNotifier {
   final _loaded = <String>{};
   final _lastRead = <String, DateTime>{};
   final _conflicts = <String, String>{};
+  // What a command that changed nothing left on its card, per host and item,
+  // with the item version it was recorded at (factory-legibility D5). A newer
+  // version clears it: the line is about that answer, not about the item for
+  // ever.
+  final _outcomes = <String, ({int version, String text})>{};
   final _generations = <String, int>{};
   Timer? _timer;
   bool _reading = false;
@@ -209,6 +215,11 @@ class FactoryStore extends ChangeNotifier {
   /// changed underneath, so what was on screen is no longer what is there.
   String? conflictOf(String host, String id) => _conflicts[_key(host, id)];
 
+  /// What a command that changed nothing left on [id]'s card, or null when
+  /// the item moved or the line has been cleared (factory-legibility D5).
+  String? outcomeOf(String host, String id) =>
+      _outcomes[_key(host, id)]?.text;
+
   /// Forgets a conflict once the person has seen it.
   void clearConflict(String host, String id) {
     if (_conflicts.remove(_key(host, id)) == null) return;
@@ -332,6 +343,16 @@ class FactoryStore extends ChangeNotifier {
         final items = await owner.client.factoryItems();
         if (_disposed || _generations[name] != generation) continue;
         _items[name] = List.unmodifiable(items);
+        // A newer version has moved past whatever a command answered, so the
+        // line it left describes an answer that no longer applies
+        // (factory-legibility D5).
+        for (final item in items) {
+          final key = _key(name, item.id);
+          final held = _outcomes[key];
+          if (held != null && item.version > held.version) {
+            _outcomes.remove(key);
+          }
+        }
         _loaded.add(name);
         _lastRead[name] = _now();
         _failure.remove(name);
@@ -389,6 +410,15 @@ class FactoryStore extends ChangeNotifier {
     _conflicts.remove(_key(host, id));
     try {
       final item = await owner.client.factoryCommand(id, request);
+      // What the command answered is compared with what was on screen: a
+      // command the bridge took but that left the decision as it was says so
+      // on its card (factory-legibility D5).
+      final outcome = current == null ? null : commandOutcomeOf(current, item);
+      if (outcome == null) {
+        _outcomes.remove(_key(host, id));
+      } else {
+        _outcomes[_key(host, id)] = (version: item.version, text: outcome);
+      }
       _apply(host, item);
       // A merge answers with the item still ready and its batch under way: the
       // item closes a moment later, and a minute is too long to show it ready.
@@ -808,6 +838,9 @@ class FactoryStore extends ChangeNotifier {
       _failure.remove(name);
       _generations.remove(name);
       _conflicts.removeWhere((key, _) => key.startsWith('$name|'));
+      // A line a command left describes one host's item, so a host that is
+      // added again must not open on it.
+      _outcomes.removeWhere((key, _) => key.startsWith('$name|'));
       // A status describes one item of one host, so a host that is added again
       // must not open on what the host it replaced derived: an id that repeats
       // — the same repository, the same worker — would otherwise draw another

@@ -40,6 +40,7 @@ class WorkItemScreen extends StatefulWidget {
     this.onBack,
     this.onRetry,
     this.conflict,
+    this.outcome,
     this.onApprove,
     this.onAnswer,
     this.onRetryWork,
@@ -86,6 +87,10 @@ class WorkItemScreen extends StatefulWidget {
   /// The bridge's refusal of the last action, when it was a version
   /// conflict: the item moved, and the action is still available.
   final String? conflict;
+
+  /// What a command the bridge took but that changed nothing said
+  /// (factory-legibility D5), or null when the item moved.
+  final String? outcome;
 
   /// Approves a draft and starts it.
   final Future<void> Function()? onApprove;
@@ -251,6 +256,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             now: _now,
             draft: _askDraft,
             conflict: widget.conflict,
+            outcome: widget.outcome,
             onApprove: widget.onApprove,
             onAnswer: widget.onAnswer,
             onRetryWork: widget.onRetryWork,

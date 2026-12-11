@@ -30,6 +30,7 @@ class ItemAsks extends StatefulWidget {
     required this.now,
     this.draft,
     this.conflict,
+    this.outcome,
     this.profiles = const [],
     this.onApprove,
     this.onAnswer,
@@ -56,6 +57,11 @@ class ItemAsks extends StatefulWidget {
   /// The bridge's refusal of the last action, in its own words: a conflict is
   /// not an error the person made.
   final String? conflict;
+
+  /// What a command the bridge took but that changed nothing said
+  /// (factory-legibility D5), or null when the item moved. It is a fact, not
+  /// an error, so it is drawn muted rather than in the error colour.
+  final String? outcome;
 
   /// The profiles the host serves, for the retry's profile menu. Empty leaves
   /// the current profile the only choice, which is what an unreadable list is
@@ -194,11 +200,18 @@ class _ItemAsksState extends State<ItemAsks> {
     if (asks.isEmpty) return const SizedBox.shrink();
     final e = Ember.of(context);
     final conflict = widget.conflict;
+    final outcome = widget.outcome;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (conflict != null && conflict.isNotEmpty) ...[
           Text(conflict, style: e.small.tint(e.err)),
+          const SizedBox(height: Space.s8),
+        ],
+        // A command the bridge took but that changed nothing says so, muted:
+        // it is a fact about the answer, not a failure (factory-legibility D5).
+        if (outcome != null && outcome.isNotEmpty) ...[
+          Text(outcome, style: e.small.tint(e.muted)),
           const SizedBox(height: Space.s8),
         ],
         for (final ask in asks) ...[

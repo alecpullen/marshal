@@ -594,6 +594,26 @@ String? nextStepNote(String next, int nextRound) => switch (next) {
   _ => null,
 };
 
+/// The one line a command that changed nothing leaves on its card, or null
+/// when the item moved (factory-legibility D5).
+///
+/// A reconcile that re-raises the same decision writes a new id, so the ids are
+/// not compared: what the person needs to know is whether the decision they
+/// answered is still the decision the item holds. A refusal is a different
+/// answer and keeps the existing conflict text.
+String? commandOutcomeOf(FactoryItem before, FactoryItem after) {
+  final was = before.decision;
+  final now = after.decision;
+  if (was == null || now == null) return null;
+  if (was.kind != now.kind) return null;
+  if (was.reason.trim() != now.reason.trim()) return null;
+  return commandChangedNothing;
+}
+
+/// What a command that left the item's decision as it was says (D5).
+const commandChangedNothing =
+    'Sent. Nothing changed: the factory still holds this decision.';
+
 /// [words] with its first letter capitalised, for the start of a sentence.
 String _capitalise(String words) => words.isEmpty
     ? words

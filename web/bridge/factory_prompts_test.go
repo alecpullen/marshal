@@ -1196,3 +1196,41 @@ func TestFactoryRepairPromptReachesTheWorker(t *testing.T) {
 		t.Fatalf("a first round named unintegrated children:\n%s", prompt)
 	}
 }
+
+// A model that writes a literal tab or newline inside a report's string lost a
+// finished item to "invalid character '\t' in string literal". The controls are
+// escaped inside strings only, so the report keeps its text.
+func TestParseFactoryReportTakesRawControlsInsideStrings(t *testing.T) {
+	text := "```json\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"first\tsecond\nthird\r\\\"quoted\\\"\x01 end\",\"narration\":{\"issue\":\"i\",\"approach\":\"a\"}}\n```"
+	report, err := ParseFactoryReport(text, "op-1", "implementer", "", "")
+	if err != nil {
+		t.Fatalf("a report with raw controls inside a string was refused: %v", err)
+	}
+	if want := "first\tsecond\nthird\r\"quoted\"\x01 end"; report.Summary != want {
+		t.Fatalf("summary=%q, want %q", report.Summary, want)
+	}
+	// Whitespace between tokens is outside any string and stays as it was, and
+	// JSON that is malformed in any other way is still refused.
+	spaced := "```json\n{\n\t\"operationId\": \"op-1\",\n\t\"outcome\": \"complete\",\n\t\"summary\": \"ok\",\n\t\"narration\":{\"issue\":\"i\",\"approach\":\"a\"}\n}\n```"
+	if _, err := ParseFactoryReport(spaced, "op-1", "implementer", "", ""); err != nil {
+		t.Fatalf("pretty-printed report refused: %v", err)
+	}
+	for name, bad := range map[string]string{
+		"unterminated":   "```json\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"a\tb}\n```",
+		"missing comma":  "```json\n{\"operationId\":\"op-1\" \"outcome\":\"complete\"}\n```",
+		"control in key": "```json\n{\"operation\tId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"x\"}\n```",
+	} {
+		_, err := ParseFactoryReport(bad, "op-1", "implementer", "", "")
+		if name == "control in key" {
+			// A key is a string too, so it is escaped; the report then names no
+			// operation and is refused for that.
+			if err == nil {
+				t.Fatalf("%s: accepted", name)
+			}
+			continue
+		}
+		if err == nil {
+			t.Fatalf("%s: malformed JSON accepted", name)
+		}
+	}
+}

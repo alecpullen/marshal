@@ -180,6 +180,13 @@ type FactoryObservation struct {
 	// confirmed is still recorded parked but has one, and only this field tells
 	// the two apart. It is bridge-internal and never serialized.
 	LiveRuntimes []string `json:"-"`
+	// AbsentWorkers names each worker the journal records as unparked whose
+	// agent the registry accounts for, whose runtime the fleet does not hold
+	// (a restart took its process), and whose agent is marked interrupted. Such
+	// a worker is running nothing: it has no process to confirm idle, so
+	// RuntimeKnown stays false for it, and it is the controller's to park rather
+	// than a decision for a person. It is bridge-internal and never serialized.
+	AbsentWorkers []string `json:"-"`
 	// Children is each live worker session's own child projection, keyed by the
 	// session that reported it: child ids are session-local, so a child is the
 	// pair and never the id alone. A session whose projection could not be read

@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart';
+import 'package:marshal_app/src/client/transport.dart' show BridgeFailure;
 import 'package:marshal_app/src/model/factory_store.dart';
+import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
@@ -292,6 +294,269 @@ void main() {
 
     factory.clearConflict('local', 'item-1');
     expect(factory.conflictOf('local', 'item-1'), isNull);
+  });
+
+  group('a refused command', () {
+    /// A host with one ready item the person is about to merge.
+    Future<(ModelFixture, FactoryStore)> ready({int version = 3}) async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          factoryItems: [
+            factoryItem(
+              id: 'item-1',
+              state: 'ready',
+              version: version,
+              prs: [factoryPR()],
+              approvals: const [],
+            ),
+          ],
+        ),
+      ]);
+      final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+      addTearDown(factory.dispose);
+      await factory.refresh('local');
+      return (fixture, factory);
+    }
+
+    void refuse(
+      ModelFixture fixture, {
+      required String reason,
+      required int currentVersion,
+      required FactoryItem now,
+      bool stale = false,
+    }) {
+      fixture.bridges['local']!
+        ..reply(
+          'POST',
+          '/api/factory/items/item-1/commands',
+          FakeReply(
+            409,
+            headers: const {'content-type': 'application/json'},
+            body: jsonEncode({
+              'error': 'factory conflict: $reason',
+              'code': 'conflict',
+              'reason': reason,
+              'itemId': 'item-1',
+              'currentVersion': currentVersion,
+              if (stale) 'stale': true,
+            }),
+          ),
+        )
+        ..reply(
+          'GET',
+          '/api/factory/items/item-1',
+          FakeReply(
+            200,
+            headers: const {'content-type': 'application/json'},
+            body: jsonEncode({'item': now.toJson()}),
+          ),
+        );
+    }
+
+    test('a merge on an item that closed reads it again and says so', () async {
+      final (fixture, factory) = await ready();
+      refuse(
+        fixture,
+        reason:
+            'the item moved on: it is at version 5, and the command was '
+            'made against version 3',
+        currentVersion: 5,
+        stale: true,
+        now: factoryItem(
+          id: 'item-1',
+          state: 'closed',
+          version: 5,
+          prs: [factoryPR(state: 'merged')],
+        ),
+      );
+
+      final item = await factory.mergeAndComplete('local', 'item-1');
+
+      // The store holds the live item, so every surface draws it: not the
+      // ready card the person pressed on.
+      expect(item.state, 'closed');
+      expect(factory.byId('local', 'item-1')?.state, 'closed');
+      expect(factory.byId('local', 'item-1')?.version, 5);
+      expect(
+        factory.conflictOf('local', 'item-1'),
+        'It was merged and closed.',
+        reason: 'the version moved, so the words say what happened',
+      );
+      // The Floor draws an item that closed as departed, not as an order.
+      final model = buildFloorModel(
+        items: [(host: 'local', item: factory.byId('local', 'item-1')!)],
+        independentAgents: const [],
+        hosts: const [],
+        needsYouCount: 0,
+        readyPullCount: 0,
+      );
+      expect(model.allOrders, isEmpty);
+      expect(model.departed.keys, contains(('local', 'item-1')));
+    });
+
+    test('the item moving to checks is said as that', () async {
+      final (fixture, factory) = await ready();
+      refuse(
+        fixture,
+        reason: 'the item moved on',
+        currentVersion: 4,
+        stale: true,
+        now: factoryItem(id: 'item-1', state: 'checking', version: 4),
+      );
+
+      await factory.mergeAndComplete('local', 'item-1');
+
+      expect(factory.conflictOf('local', 'item-1'), 'It moved to checks.');
+    });
+
+    test('an unchanged version shows the bridge\u2019s reason', () async {
+      final (fixture, factory) = await ready();
+      refuse(
+        fixture,
+        reason:
+            'a worker is still recorded active and its runtime cannot be '
+            'observed',
+        currentVersion: 3,
+        now: factoryItem(
+          id: 'item-1',
+          state: 'ready',
+          version: 3,
+          prs: [factoryPR()],
+        ),
+      );
+
+      await factory.mergeAndComplete('local', 'item-1');
+
+      expect(
+        factory.conflictOf('local', 'item-1'),
+        'A worker is still recorded active and its runtime cannot be '
+        'observed.',
+        reason: 'nothing changed, so "this changed" would be false',
+      );
+    });
+
+    test(
+      'a stale version with nothing to name says the general words',
+      () async {
+        final (fixture, factory) = await ready();
+        refuse(
+          fixture,
+          reason:
+              'the item moved on: it is at version 4, and the command was '
+              'made against version 3',
+          currentVersion: 4,
+          stale: true,
+          now: factoryItem(
+            id: 'item-1',
+            state: 'ready',
+            version: 4,
+            prs: [factoryPR()],
+          ),
+        );
+
+        await factory.mergeAndComplete('local', 'item-1');
+
+        expect(
+          factory.conflictOf('local', 'item-1'),
+          FactoryStore.conflictWords,
+          reason: 'version numbers are not words for a person',
+        );
+      },
+    );
+
+    test('a thrown conflict carries the same words', () async {
+      final (fixture, factory) = await ready();
+      refuse(
+        fixture,
+        reason: 'the round allowance is spent; grant rounds to retry',
+        currentVersion: 3,
+        now: factoryItem(
+          id: 'item-1',
+          state: 'ready',
+          version: 3,
+          prs: [factoryPR()],
+        ),
+      );
+
+      await expectLater(
+        factory.command(
+          'local',
+          'item-1',
+          answerCommand(),
+          rethrowConflict: true,
+        ),
+        throwsA(
+          isA<BridgeFailure>().having(
+            (failure) => failure.message,
+            'message',
+            'The round allowance is spent; grant rounds to retry.',
+          ),
+        ),
+      );
+    });
+
+    test('a refusal that is not a conflict still reads the item', () async {
+      final (fixture, factory) = await ready();
+      fixture.bridges['local']!
+        ..reply(
+          'POST',
+          '/api/factory/items/item-1/commands',
+          const FakeReply(
+            422,
+            headers: {'content-type': 'application/json'},
+            body: '{"error":"unsupported","code":"unsupported"}',
+          ),
+        )
+        ..reply(
+          'GET',
+          '/api/factory/items/item-1',
+          FakeReply(
+            200,
+            headers: const {'content-type': 'application/json'},
+            body: jsonEncode({
+              'item': factoryItem(
+                id: 'item-1',
+                state: 'closed',
+                version: 6,
+              ).toJson(),
+            }),
+          ),
+        );
+
+      var notified = 0;
+      factory.addListener(() => notified++);
+
+      await expectLater(
+        factory.command('local', 'item-1', answerCommand()),
+        throwsA(isA<BridgeFailure>()),
+      );
+      expect(factory.byId('local', 'item-1')?.state, 'closed');
+      expect(notified, greaterThan(0), reason: 'the screens are told');
+    });
+
+    test('a merge under way is read every few seconds, not every minute', () {
+      final batch = FactoryCompletion.fromJson({
+        'status': 'open',
+        'links': [],
+        'records': [],
+        'batch': {
+          'id': 'batch-1',
+          'requestId': 'r',
+          'state': 'active',
+          'completeAfter': true,
+          'steps': [],
+        },
+      });
+      expect(
+        isActiveItem(
+          factoryItem(state: 'ready', completion: batch, prs: [factoryPR()]),
+        ),
+        isTrue,
+      );
+      expect(isActiveItem(factoryItem(state: 'ready')), isFalse);
+    });
   });
 
   test('dropping a need names the need in the queue payload', () async {

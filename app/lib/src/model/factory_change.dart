@@ -1,0 +1,55 @@
+import '../client/contract.g.dart';
+
+/// What changed on a work item between [before], the copy a person pressed a
+/// button on, and [after], the item as the bridge holds it now, in words for
+/// that person. It is the answer to "this changed while you were deciding":
+/// said as what happened, so the screen that is now showing the live item does
+/// not leave the person to work out why their button did nothing.
+///
+/// It answers null when nothing in the item it can name differs, or when there
+/// is no [before] to compare to; the caller says the general words then.
+String? changeWords(FactoryItem? before, FactoryItem after) {
+  if (before == null) return _stateWords(after);
+  if (before.state != after.state) return _stateWords(after);
+  final was = before.decision;
+  final now = after.decision;
+  if (was != null && now == null) return 'The decision was already answered.';
+  if (was?.id != now?.id && now != null) {
+    return 'It now needs a different decision.';
+  }
+  final done = _complete(after);
+  if (done != _complete(before)) {
+    return done ? 'It was marked complete.' : 'It was reopened.';
+  }
+  final batch = after.completion?.batch;
+  if (batch != null &&
+      batch.state == 'active' &&
+      before.completion?.batch?.id != batch.id) {
+    return 'A merge is already under way.';
+  }
+  if (after.pRs.length != before.pRs.length) {
+    return 'Its pull request changed.';
+  }
+  return null;
+}
+
+bool _complete(FactoryItem item) => item.completion?.status == 'complete';
+
+/// Where the item is now, as the thing that happened to it.
+String _stateWords(FactoryItem item) {
+  final merged = item.pRs.isNotEmpty && item.pRs.last.state == 'merged';
+  return switch (item.state) {
+    'closed' => merged ? 'It was merged and closed.' : 'It was closed.',
+    'stopped' => 'It was stopped.',
+    'stopping' => 'It is stopping.',
+    'ready' => 'It is ready to finish.',
+    'checking' => 'It moved to checks.',
+    'reviewing' => 'It moved to review.',
+    'implementing' || 'repairing' => 'It went back to implementing.',
+    'needs_input' => 'It now needs you.',
+    'recovering' => 'It is recovering.',
+    'queued' => 'It was queued.',
+    'draft' => 'It is a draft again.',
+    _ => 'It is now ${item.state}.',
+  };
+}

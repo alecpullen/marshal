@@ -135,7 +135,14 @@ func factoryFailureOf(err error) factoryToolFailure {
 	case errors.Is(err, errFactoryToolAuthority):
 		return factoryToolFailure{Code: factoryCodeDenied, Message: "authority does not match the configured grant"}
 	case errors.Is(err, ErrFactoryConflict):
-		return factoryToolFailure{Code: factoryCodeConflict, Message: "conflict with the item's current state or version"}
+		// The reason is the refusal's own: composed by the journal from the
+		// item's state and the command's kind, never from the caller's text,
+		// so a client can say why it was refused (and an agent can act on it).
+		message := "conflict with the item's current state or version"
+		if reason := factoryConflictReason(err); reason != factoryConflictReasonFallback {
+			message += ": " + reason
+		}
+		return factoryToolFailure{Code: factoryCodeConflict, Message: message}
 	case errors.Is(err, ErrFactoryUnavailable), errors.Is(err, ErrFactoryLocked), errors.Is(err, ErrFactoryCorrupt):
 		return factoryToolFailure{Code: factoryCodeUnavailable, Message: "factory unavailable"}
 	case errors.Is(err, errFactoryConfig), errors.Is(err, ErrFactoryForgeUnsupported):
@@ -1690,6 +1697,9 @@ func (s *Server) factoryToolProjectItem(itemID, root string) error {
 // reason of its own, such as a stale version, keeps the answer every other tool
 // gives it.
 func factoryToolRuleFailure(err error) factoryToolFailure {
+	if stale := (*factoryStaleError)(nil); errors.As(err, &stale) {
+		return factoryFailureOf(err)
+	}
 	for _, stated := range []error{ErrFactoryConflict, errFactoryInput} {
 		if !errors.Is(err, stated) {
 			continue

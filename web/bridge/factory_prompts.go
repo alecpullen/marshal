@@ -25,10 +25,74 @@ const (
 	factoryNarrationMaxTotalRunes = 64_000
 )
 
+// factoryReportBlock is the last fenced JSON block of a worker's message with
+// the control characters inside its string literals escaped. A model writing a
+// report often puts a literal tab or newline inside a string, which encoding/json
+// refuses ("invalid character '\t' in string literal") and which cost a finished
+// item its report. Bytes outside string literals are never touched, so JSON that
+// is malformed in any other way is still refused.
+func factoryReportBlock(text string) (string, bool) {
+	block, ok := lastJSONBlock(text)
+	if !ok {
+		return "", false
+	}
+	return factoryEscapeControlsInStrings(block), true
+}
+
+// factoryEscapeControlsInStrings escapes each raw control character (below
+// U+0020) that sits inside a JSON string literal, tracking the quote and escape
+// state so an escaped quote does not end the string.
+func factoryEscapeControlsInStrings(s string) string {
+	var b strings.Builder
+	inString, escaped := false, false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		switch {
+		case !inString:
+			if ch == '"' {
+				inString = true
+			}
+			b.WriteByte(ch)
+		case escaped:
+			escaped = false
+			// A backslash followed by a raw control character is not a legal
+			// escape; the control is escaped like any other inside the string.
+			if ch < 0x20 {
+				b.WriteString(factoryControlEscape(ch))
+			} else {
+				b.WriteByte(ch)
+			}
+		case ch == '\\':
+			escaped = true
+			b.WriteByte(ch)
+		case ch == '"':
+			inString = false
+			b.WriteByte(ch)
+		case ch < 0x20:
+			b.WriteString(factoryControlEscape(ch))
+		default:
+			b.WriteByte(ch)
+		}
+	}
+	return b.String()
+}
+
+func factoryControlEscape(ch byte) string {
+	switch ch {
+	case '\n':
+		return `\n`
+	case '\r':
+		return `\r`
+	case '\t':
+		return `\t`
+	}
+	return fmt.Sprintf(`\u%04x`, ch)
+}
+
 // ParseFactoryReport accepts only the final structured block for this effect.
 // The caller is responsible for proving that the message came from this turn.
 func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (FactoryReport, error) {
-	block, ok := lastJSONBlock(text)
+	block, ok := factoryReportBlock(text)
 	if !ok {
 		return FactoryReport{}, fmt.Errorf("factory: missing final JSON report")
 	}

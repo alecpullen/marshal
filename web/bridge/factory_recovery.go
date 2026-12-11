@@ -581,6 +581,14 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 		})
 	}
 	for _, w := range item.Workers {
+		if !w.Parked && factoryWorkerAbsent(item, obs, w) && item.Decision != nil && item.Decision.Kind != "recovery" {
+			// A restart took this worker's process and the item is stopped for
+			// the person with a decision of its own. Replacing that decision
+			// with a recovery question would hide it, and the worker has
+			// nothing running to confirm: the controller parks it on its next
+			// pass (parkWaiting), which is all that is owed.
+			continue
+		}
 		if !w.Parked && (!obs.RuntimeKnown || !obs.ActiveWorkKnown || !obs.TurnIdle || !obs.WorkIdle) {
 			// Every effect has settled, so the unconfirmed worker is between
 			// steps and no effect names it: a daemon restart took its runtime,

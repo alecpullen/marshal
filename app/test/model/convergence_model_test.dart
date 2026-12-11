@@ -309,7 +309,7 @@ void main() {
         isA<BridgeFailure>().having(
           (failure) => failure.message,
           'message',
-          reason,
+          'The review carries a blocking finding a repair has to answer.',
         ),
       ),
     );

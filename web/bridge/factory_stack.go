@@ -309,6 +309,23 @@ func factoryRestackConflictReason(base string, paths []string) string {
 	return fmt.Sprintf("rebasing onto %s conflicts in %s", base, strings.Join(paths, ", "))
 }
 
+// factoryRestackRepairStandsOnBase reports whether the item's newest restack is
+// one whose rebase git could not apply and the item still stands on the base that
+// restack moved it to. The restack is the factory's own act: the journal moved
+// the item (and its pull request's recorded base) onto that base, so the forge
+// reporting some other base is the forge catching up, not a change made outside
+// the factory's ownership.
+func factoryRestackRepairStandsOnBase(i FactoryItem) bool {
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		e := i.Effects[n]
+		if e.Kind != "restack" {
+			continue
+		}
+		return e.Status == "completed" && factoryRestackRepair(&e) && e.Outcome.BaseSHA == i.BaseSHA
+	}
+	return false
+}
+
 // factoryStackExplainsBase reports whether a base a forge reports for a stacked
 // item's delivery pull request is one the item's own journal explains: the base
 // it stands on, a head the stack records for a need, the base one of its rounds

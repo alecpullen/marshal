@@ -518,7 +518,7 @@ func TestFactoryRecoveryUnknownPromptRemainsBlocked(t *testing.T) {
 		t.Fatalf("unknown prompt replayed or lost: %+v", got)
 	}
 	_, err = c.Command(context.Background(), i.ID, FactoryCommand{Kind: "retry", RequestID: "retry-unknown", ExpectedVersion: got.Version, DecisionID: got.Decision.ID, AdditionalRounds: 1, Reason: "try again"})
-	if err != ErrFactoryConflict {
+	if !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "recovering") {
 		t.Fatalf("retry bypassed unknown prompt: %v", err)
 	}
 }
@@ -545,7 +545,7 @@ func TestFactoryRecoveryAttestationNamesWorker(t *testing.T) {
 	}
 	c := NewFactoryController(s, &recoveryEffects{}, time.Now)
 	cmd := FactoryCommand{Kind: "recover", RequestID: "attest", ExpectedVersion: i.Version, ConfirmPreviousWorkerStopped: true, Reason: "previous worker is stopped"}
-	if _, err := c.Command(context.Background(), i.ID, cmd); err != ErrFactoryConflict {
+	if _, err := c.Command(context.Background(), i.ID, cmd); !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "known-worker") {
 		t.Fatalf("unnamed attestation: %v", err)
 	}
 	cmd.Reason = "known-worker was stopped by operator"

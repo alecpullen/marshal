@@ -2,6 +2,7 @@ package routing
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"marshal/internal/llm/schema"
@@ -492,7 +493,7 @@ func TestRunRoleOverrideReachesSlots(t *testing.T) {
 		t.Fatalf("model = %q, want the per-run override's tuned", route.Preset.Model)
 	}
 
-	// A reviewer override sets the reviewer slot, which reviewer roles read.
+	// A reviewer override reaches the reviewer role.
 	r = NewStaticRouter(base.WithRunRoleOverride(RoleReviewer, "ollama/critic"))
 	route, err = r.ResolveRole(RoleReviewer)
 	if err != nil {
@@ -501,7 +502,7 @@ func TestRunRoleOverrideReachesSlots(t *testing.T) {
 	if route.Preset.Model != "critic" {
 		t.Fatalf("reviewer model = %q, want the override's critic", route.Preset.Model)
 	}
-	// A fast-role override sets the fast slot, leaving the default alone.
+	// A fast-role override reaches the fast role, leaving the implementer alone.
 	r = NewStaticRouter(base.WithRunRoleOverride(RoleTitle, "ollama/tiny"))
 	if route, err = r.ResolveRole(RoleTitle); err != nil {
 		t.Fatalf("ResolveRole(title): %v", err)
@@ -514,6 +515,15 @@ func TestRunRoleOverrideReachesSlots(t *testing.T) {
 	}
 	if route.Preset.Model != "big" {
 		t.Fatalf("implementer model = %q, want the untouched default big", route.Preset.Model)
+	}
+
+	// A pinned role counts as bound even when its own slot is unset, so a
+	// "pin only when explicitly bound" caller (/review) honours the pin.
+	pinned := base.WithRunRoleOverride(RoleReviewer, "ollama/critic")
+	if route, ok := NewStaticRouter(pinned).ResolveRoleIfBound(RoleReviewer); !ok {
+		t.Fatalf("ResolveRoleIfBound(reviewer) = false, want true for a pinned role")
+	} else if route.Preset.Model != "critic" {
+		t.Fatalf("bound reviewer model = %q, want critic", route.Preset.Model)
 	}
 
 	// In profile mode the override must NOT touch a slot: setting one would
@@ -530,8 +540,9 @@ func TestRunRoleOverrideReachesSlots(t *testing.T) {
 		},
 	}
 	overridden := profileMode.WithRunRoleOverride(RoleImplementer, "ollama/tuned")
-	if overridden.DefaultModel != "" {
-		t.Fatalf("DefaultModel = %q, want empty in profile mode", overridden.DefaultModel)
+	if overridden.DefaultModel != "" || len(overridden.RunRoleOverrides) != 0 {
+		t.Fatalf("profile mode: DefaultModel = %q, pins = %v, want both empty",
+			overridden.DefaultModel, overridden.RunRoleOverrides)
 	}
 	route, err = NewStaticRouter(overridden).ResolveRole(RoleImplementer)
 	if err != nil {
@@ -539,6 +550,56 @@ func TestRunRoleOverrideReachesSlots(t *testing.T) {
 	}
 	if route.Preset.Name != "ollama/tuned" {
 		t.Fatalf("profile-mode model = %q, want the overridden binding", route.Preset.Name)
+	}
+}
+
+// TestRunRoleOverridesSameSlotArePerRole: two roles that share a flat slot must
+// each keep the model the caller gave them. Landing the overrides on the slot
+// instead made the result depend on Go's map iteration order, so the implementer
+// could run on the planner's model.
+func TestRunRoleOverridesSameSlotArePerRole(t *testing.T) {
+	base := Config{
+		DefaultProfile:   "local_balanced",
+		ProviderBaseURLs: map[string]string{"ollama": "http://localhost:11434/v1"},
+		DefaultModel:     "ollama/big",
+	}
+	overrides := map[AgentRole]string{
+		RolePlanner:     "ollama/planner",
+		RoleImplementer: "ollama/coder",
+		RoleTester:      "ollama/tester",
+	}
+	// Apply in several orders — the caller iterates a map, so any order is
+	// what actually happens at run time.
+	for _, order := range [][]AgentRole{
+		{RolePlanner, RoleImplementer, RoleTester},
+		{RoleTester, RoleImplementer, RolePlanner},
+		{RoleImplementer, RoleTester, RolePlanner},
+	} {
+		rc := base
+		for _, role := range order {
+			rc = rc.WithRunRoleOverride(role, overrides[role])
+		}
+		r := NewStaticRouter(rc)
+		for _, role := range []AgentRole{RolePlanner, RoleImplementer, RoleTester} {
+			route, err := r.ResolveRole(role)
+			if err != nil {
+				t.Fatalf("order %v: ResolveRole(%s): %v", order, role, err)
+			}
+			want := strings.TrimPrefix(overrides[role], "ollama/")
+			if route.Preset.Model != want {
+				t.Fatalf("order %v: %s resolved %q, want its own %q",
+					order, role, route.Preset.Model, want)
+			}
+		}
+		// A role nobody overrode keeps its slot.
+		route, err := r.ResolveRole(RoleSubtask)
+		if err != nil {
+			t.Fatalf("order %v: ResolveRole(subtask): %v", order, err)
+		}
+		if route.Preset.Model != "big" {
+			t.Fatalf("order %v: subtask resolved %q, want the slot's big",
+				order, route.Preset.Model)
+		}
 	}
 }
 

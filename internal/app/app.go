@@ -528,8 +528,10 @@ func (r *routedProviderResolver) withSessionID(sessionID string) *routedProvider
 //
 // WithRunRoleOverride rather than WithRoleOverride: a loaded config is in
 // direct-model mode, where the profile binding an override writes is never
-// read, so the override has to land on the role's flat slot (see the castlist
-// confirmation and the pipeline dispatch, which both come through here).
+// read, so the override has to reach the slots (see the castlist confirmation
+// and the pipeline dispatch, which both come through here). It records a
+// per-role pin, so this loop is order-independent: two roles that share a
+// slot each keep their own model instead of racing for it.
 func (r *routedProviderResolver) withRoleOverrides(overrides map[routing.AgentRole]string) *routedProviderResolver {
 	if len(overrides) == 0 {
 		return r

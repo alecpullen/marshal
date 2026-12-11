@@ -679,11 +679,25 @@ func rewritePresetReferences(cfg *Config, renames map[string]string) {
 		}
 	}
 	for name, agent := range cfg.CustomAgents {
+		changed := false
 		if agent.Preset != "" {
 			if canon, ok := renames[agent.Preset]; ok {
 				agent.Preset = canon
-				cfg.CustomAgents[name] = agent
+				changed = true
 			}
+		}
+		// A custom agent's model is the new-schema key (plan Task 2 step 3):
+		// a hand-written model = "fast" has to become the canonical
+		// provider/model reference the same way its legacy preset does, or the
+		// name is left dangling once the preset entry is rekeyed.
+		if agent.Model != "" {
+			if canon, ok := renames[agent.Model]; ok {
+				agent.Model = canon
+				changed = true
+			}
+		}
+		if changed {
+			cfg.CustomAgents[name] = agent
 		}
 	}
 }

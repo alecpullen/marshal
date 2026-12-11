@@ -451,6 +451,58 @@ model = "qwen3"
 	}
 }
 
+// TestMigrateLegacyCustomAgentModelIsRewritten: a custom agent's model key
+// takes a canonical "<provider>/<model>" reference, but a hand-written
+// model = "fast" names a preset key — and merge rekeys that preset away. The
+// model reference has to be rewritten in the same pass as the legacy preset
+// field, or the agent points at a name that no longer exists.
+func TestMigrateLegacyCustomAgentModelIsRewritten(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	writeFile(t, UserConfigPath(home), `
+[profile]
+default = "single"
+active_preset = "big"
+
+[providers.ollama]
+type = "openai_compatible"
+base_url = "http://localhost:11434/v1"
+
+[models.presets.big]
+provider = "ollama"
+model = "qwen3"
+
+[custom_agents.by_model]
+model = "big"
+system_prompt = "audit"
+
+[custom_agents.by_preset]
+preset = "big"
+system_prompt = "audit"
+`)
+
+	l, err := LoadLayers(LoadOptions{HomeDir: home, WorkingDir: work})
+	if err != nil {
+		t.Fatalf("LoadLayers: %v", err)
+	}
+	cfg := l.Merged
+	if got := cfg.CustomAgents["by_model"].Model; got != "ollama/qwen3" {
+		t.Fatalf("custom agent model = %q, want the rewritten ollama/qwen3", got)
+	}
+	if got := cfg.CustomAgents["by_preset"].Model; got != "ollama/qwen3" {
+		t.Fatalf("custom agent model from its preset = %q, want ollama/qwen3", got)
+	}
+	// The migrated reference must resolve rather than name a missing preset.
+	r := routing.NewStaticRouter(cfg.RoutingConfig())
+	route, err := r.ResolveCustomAgent("by_model", routing.RoleImplementer)
+	if err != nil {
+		t.Fatalf("ResolveCustomAgent(by_model): %v", err)
+	}
+	if route.Preset.Provider != "ollama" || route.Preset.Model != "qwen3" {
+		t.Fatalf("resolved %s/%s, want ollama/qwen3", route.Preset.Provider, route.Preset.Model)
+	}
+}
+
 // TestMigrateLegacyUniformFastRolesBinding: a profile that spelled the fast
 // split out by binding the FastRoles members individually — without binding
 // the "fast" rung — carries the same information as models.fast.

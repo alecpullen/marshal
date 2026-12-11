@@ -439,6 +439,19 @@ type Config struct {
 	// "<provider>/<model>". Absent entry = provider probe + catalogue +
 	// locality defaults.
 	Overrides map[string]ModelOverride
+
+	// RunRoleOverrides pins individual roles to a model reference for one run
+	// (a swarm castlist confirmation or a pipeline dispatch). It is set only
+	// on a per-run copy of the config by WithRunRoleOverride, is never
+	// persisted, and is consulted before the flat slots.
+	//
+	// It is a map rather than a slot mutation because several roles share a
+	// slot: a run that names both a planner model and an implementer model
+	// would otherwise write DefaultModel twice, and which of the two survived
+	// would depend on Go's map iteration order — so the implementer could run
+	// on whichever model the planner was given. Per-role pinning keeps what
+	// the profile chain gave each role.
+	RunRoleOverrides map[AgentRole]string `json:"-" toml:"-"`
 }
 
 // directChatModel reports whether any flat chat slot is configured, i.e.

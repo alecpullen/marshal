@@ -116,20 +116,25 @@ func (r *StaticRouter) resolveDirectRole(role AgentRole) (Route, error) {
 		// Embedding has its own slot and no chat fallback.
 		return r.ResolveEmbedding()
 	}
-	var ref string
-	switch RoleSlot(role) {
-	case SlotFast:
-		ref = r.config.FastModel
-		if ref == "" {
+	// A per-run pin (swarm castlist, pipeline dispatch) names this role
+	// directly and outranks the slot: it is the only way to give two roles
+	// that share a slot different models for one run.
+	ref, pinned := r.config.RunRoleOverrides[role]
+	if !pinned {
+		switch RoleSlot(role) {
+		case SlotFast:
+			ref = r.config.FastModel
+			if ref == "" {
+				ref = r.config.DefaultModel
+			}
+		case SlotReviewer:
+			ref = r.config.ReviewerModel
+			if ref == "" {
+				ref = r.config.DefaultModel
+			}
+		default:
 			ref = r.config.DefaultModel
 		}
-	case SlotReviewer:
-		ref = r.config.ReviewerModel
-		if ref == "" {
-			ref = r.config.DefaultModel
-		}
-	default:
-		ref = r.config.DefaultModel
 	}
 	if ref == "" {
 		return Route{}, ErrNoModelConfigured
@@ -179,6 +184,15 @@ func (r *StaticRouter) resolveModelRef(ref string, role AgentRole) (Route, error
 // back to the caller's active model.
 func (r *StaticRouter) ResolveRoleIfBound(role AgentRole) (Route, bool) {
 	if r.config.directChatModel() {
+		if _, pinned := r.config.RunRoleOverrides[role]; pinned {
+			// A per-run pin names this role explicitly for this run, so it is
+			// bound whatever its slot says.
+			route, err := r.ResolveRole(role)
+			if err != nil {
+				return Route{}, false
+			}
+			return route, true
+		}
 		bound := (FastRoles[role] && r.config.FastModel != "") ||
 			(ReviewerRoles[role] && r.config.ReviewerModel != "") ||
 			(role == RoleImplementer && r.config.DefaultModel != "")
@@ -596,28 +610,29 @@ func (c Config) WithRoleOverride(role AgentRole, preset string) Config {
 // ref for one run — a swarm castlist confirmation or a pipeline dispatch.
 //
 // In direct-model mode the flat slots decide every role and the profile
-// bindings are inert, so the override has to land on the role's slot
-// (RoleSlot) or it would select nothing at all. Several roles share a slot:
-// overriding the planner and the implementer both set the default slot, and
-// the last one wins, which is exactly the collapse the flat-slot schema
-// describes — per-role selection is a profile-era feature. In profile mode
-// the slot is left alone: setting it would flip the router into direct-model
-// mode and bypass the very profile chain the override binds into.
+// bindings are inert, so the override has to reach the resolver some other
+// way: it is recorded in RunRoleOverrides, which resolveDirectRole reads
+// before the slots. Landing it on the role's slot (RoleSlot) instead would
+// collapse roles that share a slot — overriding the planner and the
+// implementer both write the default slot, and whichever the caller's map
+// iteration visited last would win, so the implementer could run on the
+// planner's model. Pinning the role keeps per-role selection deterministic
+// and leaves every other role on its slot.
+//
+// In profile mode the slot fields and the pin are both left alone: setting a
+// slot would flip the router into direct-model mode and bypass the very
+// profile chain the override binds into.
 func (c Config) WithRunRoleOverride(role AgentRole, ref string) Config {
 	out := c.WithRoleOverride(role, ref)
 	if !out.directChatModel() {
 		return out
 	}
-	switch RoleSlot(role) {
-	case SlotFast:
-		out.FastModel = ref
-	case SlotReviewer:
-		out.ReviewerModel = ref
-	case SlotEmbedding:
-		out.EmbeddingModel = ref
-	default:
-		out.DefaultModel = ref
+	pins := make(map[AgentRole]string, len(c.RunRoleOverrides)+1)
+	for r, v := range c.RunRoleOverrides {
+		pins[r] = v
 	}
+	pins[role] = ref
+	out.RunRoleOverrides = pins
 	return out
 }
 
@@ -641,6 +656,15 @@ func TurnRoles() []AgentRole {
 // own turns can resolve (TurnRoles) is bound to what role resolves to in the
 // default profile, through the profile's inheritance chain. A role the profile
 // does not bind at all changes nothing. The original config is not mutated.
+//
+// It rebinds profile roles only, so it has no effect on a direct-model config:
+// resolveDirectRole never reads the profile, and a session started for a role
+// therefore still resolves its turn roles through the flat slots. Giving role
+// naming a direct-mode equivalent (point the turn roles at the named role's
+// slot) is a routing decision left to M2, which moves session routing onto
+// {model, thinking} — recording it here so the gap is not mistaken for a
+// working feature. It is currently unreachable in the Factory, whose approved
+// routes carry a profile or per-role overrides and so select profile mode.
 func (c Config) WithSessionRole(role AgentRole) Config {
 	profile, ok := c.Profiles[c.DefaultProfile]
 	if !ok {

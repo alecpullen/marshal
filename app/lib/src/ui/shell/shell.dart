@@ -4348,6 +4348,10 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
       // the card rather than swallowed into this screen's banner (design C5).
       onAccept: (reason) =>
           store.accept(host, item.id, view.decisionID, reason),
+      // An adoption's refusal is the bridge's own answer too: it re-reads the
+      // pull request, so its words belong beside the reason the person kept.
+      onAdoptHead: (reason) =>
+          store.adoptHead(host, item.id, view.decisionID, reason),
       onRetryWork: (choice) => _command(
         () => store.retry(
           host,
@@ -4961,6 +4965,9 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
       onAccept: store == null
           ? null
           : (reason) => store.accept(host, item.id, view.decisionID, reason),
+      onAdoptHead: store == null
+          ? null
+          : (reason) => store.adoptHead(host, item.id, view.decisionID, reason),
       onRetryWork: store == null
           ? null
           : (choice) => _command(

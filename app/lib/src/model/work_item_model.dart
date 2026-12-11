@@ -579,9 +579,10 @@ StopCopy stopCopyOf(
 /// named no step (factory-legibility D3).
 String? nextStepNote(String next, int nextRound) => switch (next) {
   'publish' => 'Pushes the kept work, then waits for checks',
-  'implement' => nextRound > 0
-      ? 'Starts implementation round $nextRound'
-      : 'Starts another implementation round',
+  'implement' =>
+    nextRound > 0
+        ? 'Starts implementation round $nextRound'
+        : 'Starts another implementation round',
   'resume' => "Reopens the implementer's session",
   'spawn' => 'Starts a new worker',
   'seed' => 'Prepares the checkout',
@@ -615,9 +616,8 @@ const commandChangedNothing =
     'Sent. Nothing changed: the factory still holds this decision.';
 
 /// [words] with its first letter capitalised, for the start of a sentence.
-String _capitalise(String words) => words.isEmpty
-    ? words
-    : '${words[0].toUpperCase()}${words.substring(1)}';
+String _capitalise(String words) =>
+    words.isEmpty ? words : '${words[0].toUpperCase()}${words.substring(1)}';
 
 /// What the Studio can say about a delivery choice: it cannot answer one, and
 /// the ask says so rather than offering a control that would be refused.
@@ -768,9 +768,7 @@ List<Ask> asksOf(
           'delivery_decision' => const <AskAction>[],
           // Checks still running are waited on, not retried: the item is
           // where it should be, only slower than expected (D3).
-          'ci_wait' => [
-            AskAction(keepWaitingLabel, primary: true, note: note),
-          ],
+          'ci_wait' => [AskAction(keepWaitingLabel, primary: true, note: note)],
           // Every other stop is one click: the retry sends no form, and the
           // second action opens the rounds and profile for the rare case
           // (D4).

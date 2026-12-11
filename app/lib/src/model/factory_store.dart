@@ -217,8 +217,7 @@ class FactoryStore extends ChangeNotifier {
 
   /// What a command that changed nothing left on [id]'s card, or null when
   /// the item moved or the line has been cleared (factory-legibility D5).
-  String? outcomeOf(String host, String id) =>
-      _outcomes[_key(host, id)]?.text;
+  String? outcomeOf(String host, String id) => _outcomes[_key(host, id)]?.text;
 
   /// Forgets a conflict once the person has seen it.
   void clearConflict(String host, String id) {

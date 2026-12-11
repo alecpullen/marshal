@@ -337,8 +337,13 @@ void main() {
     expect(ask.title, 'The factory lost track of the worker');
     expect(
       ask.body,
-      allOf(contains('agent-1'), contains('The factory said: the plan names '
-          'two')),
+      allOf(
+        contains('agent-1'),
+        contains(
+          'The factory said: the plan names '
+          'two',
+        ),
+      ),
       reason: 'the bridge\u2019s own words follow the explanation as evidence',
     );
     expect(ask.actions, [
@@ -898,7 +903,8 @@ void main() {
       expect(
         copy.title,
         'GitHub has been unreachable for a while',
-        reason: 'a stop that clears itself is not the same stop as a dead forge',
+        reason:
+            'a stop that clears itself is not the same stop as a dead forge',
       );
       expect(copy.explanation, contains('carries on by itself'));
     });
@@ -906,8 +912,11 @@ void main() {
     test('a failed step names the step', () {
       final copy = stopCopyOf('worker_failed', 'step_failed', step: 'publish');
       expect(copy.title, 'Publishing the work failed');
-      expect(copy.explanation, 'The factory could not finish publishing the '
-          'work.');
+      expect(
+        copy.explanation,
+        'The factory could not finish publishing the '
+        'work.',
+      );
     });
 
     test('checks blocked and forge unreachable differ', () {

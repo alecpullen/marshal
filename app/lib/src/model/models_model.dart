@@ -2,15 +2,21 @@ import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
+import 'model_choices.dart';
 import 'section_model.dart';
 
-/// What one row of Models and routing sets (F7 decision 7).
-enum ModelRowKind {
-  /// A role and the preset it runs.
-  role,
+// A row's tuning is the contract's own type, and a row carries it, so a
+// screen reads it from here rather than reaching into client/ (which ui/
+// never does — test/boundary_test.dart).
+export '../client/contract.g.dart' show ModelOverride;
 
-  /// A preset and its limits: read here.
-  preset,
+/// What one row of Models and routing sets.
+enum ModelRowKind {
+  /// One of the four flat slots: default, fast, reviewer or embedding.
+  slot,
+
+  /// Sparse per-model tuning, keyed by `"<provider>/<model>"`.
+  override,
 
   /// A provider's key, which is written and never read back.
   key,
@@ -22,9 +28,17 @@ enum ModelRowKind {
   capBehaviour,
 }
 
-/// How a row is edited: by choosing a value, by typing an amount, by typing a
-/// secret that is never shown again, or not at all.
-enum ModelEditor { choices, amount, secret, readOnly }
+/// How a row is edited: by choosing a model, by tuning that model, by
+/// choosing one of a few answers, by typing an amount, by typing a secret
+/// that is never shown again, or not at all.
+enum ModelEditor {
+  modelPicker,
+  overrideEditor,
+  choices,
+  amount,
+  secret,
+  readOnly,
+}
 
 /// A failure the person made, in words: a cap that is not a number.
 @immutable
@@ -51,6 +65,8 @@ class ModelRow {
     this.choices = const [],
     this.facts = const [],
     this.note,
+    this.emptyLabel = '',
+    this.override,
   });
 
   final ModelRowKind kind;
@@ -58,7 +74,8 @@ class ModelRow {
   /// The row's own key.
   final String id;
 
-  /// What a save writes about: the role, the provider, or the cap.
+  /// What a save writes about: the slot, the model ref, the provider, or the
+  /// cap.
   final String subject;
 
   final String name;
@@ -78,11 +95,17 @@ class ModelRow {
 
   final String? note;
 
+  /// What an unset row says instead of an empty value: "Follows default" for
+  /// the slots that fall back, "Not set" for the ones that do not.
+  final String emptyLabel;
+
+  /// An override row's tuning. Every field is optional, so an override says
+  /// only what it changes.
+  final ModelOverride? override;
+
   /// What is chosen now, in the design system's words.
   String get shownValue {
-    // A role with none of its own runs the active preset, and says so; the
-    // row's note names which one that is.
-    if (kind == ModelRowKind.role && value.isEmpty) return 'Active preset';
+    if (value.isEmpty && emptyLabel.isNotEmpty) return emptyLabel;
     if (editor != ModelEditor.choices) return value;
     for (final (choice, about) in choices) {
       if (choice == value) return about;
@@ -91,28 +114,52 @@ class ModelRow {
   }
 
   /// This row with [value] chosen or typed, which is the edit a save writes.
-  ModelRow withValue(String value) => ModelRow(
+  ModelRow withValue(String value) => _copy(value: value);
+
+  /// This row with [override] tuned, which is the edit its save writes.
+  ModelRow withOverride(ModelOverride override) => _copy(override: override);
+
+  /// This row naming another model: creating an override names the model it
+  /// tunes, and naming none again sends it back to the picker.
+  ModelRow withSubject(String ref) => ModelRow(
+    kind: kind,
+    id: 'override/$ref',
+    subject: ref,
+    name: ref.isEmpty ? 'New override' : ref,
+    description: description,
+    value: ref,
+    editor: editor,
+    choices: choices,
+    facts: facts,
+    note: note,
+    emptyLabel: emptyLabel,
+    override: override,
+  );
+
+  ModelRow _copy({String? value, ModelOverride? override}) => ModelRow(
     kind: kind,
     id: id,
     subject: subject,
     name: name,
     description: description,
-    value: value,
+    value: value ?? this.value,
     editor: editor,
     choices: choices,
     facts: facts,
     note: note,
+    emptyLabel: emptyLabel,
+    override: override ?? this.override,
   );
 }
 
-/// Settings' Models and routing section (F7 decision 7): the role-to-model
-/// map, the presets, the caps and what happens at them, and each provider's
-/// key.
+/// Settings' Models and routing section: the four flat slots, the sparse
+/// per-model overrides, the caps and what happens at them, and each
+/// provider's key.
 ///
 /// Everything a save writes goes to the user's global config: a project never
-/// carries providers or presets, and the section says so. A provider's key
-/// goes one way — it is written and never read back, so the row reports
-/// whether one is stored and nothing else.
+/// carries providers, slots or overrides, and the section says so. A
+/// provider's key goes one way — it is written and never read back, so the
+/// row reports whether one is stored and nothing else.
 class ModelsModel extends SectionModel<ModelRow> {
   ModelsModel(this._client);
 
@@ -125,12 +172,21 @@ class ModelsModel extends SectionModel<ModelRow> {
   final BridgeClient? _client;
 
   ModelsConfig? _config;
-  final _assignments = <String, String>{};
+  final _slots = <String, String>{};
+  final _overrides = <String, ModelOverride>{};
   Budgets? _budgets;
 
   /// The providers a key was written for in this window. What a key is cannot
   /// be read back, so this is the only way the row knows one was stored.
   final _keysWritten = <String>{};
+
+  /// Every model a picker may offer: the discovery cache unioned with the
+  /// slots and the override keys.
+  List<ModelChoice> get choices {
+    final config = _config;
+    if (config == null) return const [];
+    return modelChoicesOf(config);
+  }
 
   @override
   Future<List<ModelRow>> fetch() async {
@@ -143,8 +199,47 @@ class ModelsModel extends SectionModel<ModelRow> {
   @override
   Object keyOf(ModelRow item) => item.id;
 
+  /// A sparse override the config does not carry yet is one a save creates:
+  /// every model may be tuned, and only an override that says something is
+  /// stored.
   @override
-  bool isNew(ModelRow item) => false;
+  bool isNew(ModelRow item) =>
+      item.kind == ModelRowKind.override && !_overrides.containsKey(item.subject);
+
+  /// Probes every provider the config names, then rereads the models so the
+  /// pickers offer what the probes found. A provider that cannot answer keeps
+  /// its cached list rather than emptying the picker.
+  Future<List<ModelChoice>> probeAllProviders() async {
+    final client = _client;
+    final config = _config;
+    if (client == null || config == null) return choices;
+    for (final name in config.providers.keys.toList()) {
+      try {
+        await client.probeProvider(name);
+      } catch (_) {
+        // A provider that cannot answer keeps its cached list: one bad
+        // provider must not empty a picker that is otherwise useful.
+      }
+    }
+    _load(await client.models());
+    replaceItems(_rows());
+    return choices;
+  }
+
+  /// Drops an override, which the bridge stores as a null entry.
+  Future<void> removeOverride(ModelRow item) async {
+    final ref = item.subject.trim();
+    if (ref.isEmpty) return;
+    final client = _client;
+    if (client != null) {
+      await client.setModelOverrides(
+        ModelOverridesUpdate(overrides: {ref: null}),
+      );
+    }
+    _overrides.remove(ref);
+    replaceItems(_rows());
+    cancel();
+  }
 
   /// The rows as the model holds them now, after a save: the caller reads the
   /// same row back with what the bridge stored.
@@ -152,20 +247,40 @@ class ModelsModel extends SectionModel<ModelRow> {
   Future<ModelRow> persist(ModelRow item) async {
     final client = _client;
     switch (item.kind) {
-      case ModelRowKind.role:
-        if (client == null) {
-          _assignments[item.subject] = item.value;
-        } else {
-          final profile = _config?.defaultProfile ?? 'default';
-          await client.setRouting(
-            RoutingUpdate(
-              profiles: {
-                profile: {item.subject: Binding(preset: item.value)},
-              },
-            ),
-          );
-          _assignments[item.subject] = item.value;
+      case ModelRowKind.slot:
+        final value = item.value.trim();
+        if (value.isNotEmpty && !value.contains('/')) {
+          throw const ModelValueError('A model is named as provider/model');
         }
+        if (item.subject == 'default' && value.isEmpty) {
+          throw const ModelValueError('The default slot names a model');
+        }
+        if (client != null) {
+          await client.setRouting(switch (item.subject) {
+            'fast' => RoutingUpdate(fast: value),
+            'reviewer' => RoutingUpdate(reviewer: value),
+            'embedding' => RoutingUpdate(embedding: value),
+            _ => RoutingUpdate(default_: value),
+          });
+        }
+        _slots[item.subject] = value;
+      case ModelRowKind.override:
+        final ref = item.subject.trim();
+        if (ref.isEmpty) {
+          throw const ModelValueError(
+            'Choose the model this override applies to',
+          );
+        }
+        if (!ref.contains('/')) {
+          throw const ModelValueError('A model is named as provider/model');
+        }
+        final tuned = item.override ?? const ModelOverride();
+        if (client != null) {
+          await client.setModelOverrides(
+            ModelOverridesUpdate(overrides: {ref: tuned}),
+          );
+        }
+        _overrides[ref] = tuned;
       case ModelRowKind.key:
         if (client != null && item.value.isNotEmpty) {
           await client.setProviderKey(item.subject, item.value);
@@ -187,15 +302,15 @@ class ModelsModel extends SectionModel<ModelRow> {
           _ => _budgetCopyWith(onAgentCap: item.value),
         };
         await _writeBudgets(next);
-      case ModelRowKind.preset:
-        // A preset's limits are read here; changing them is the engine's own
-        // config editor, which this build does not carry.
-        break;
     }
-    replaceItems(_rows());
+    final rows = _rows();
+    final key = item.kind == ModelRowKind.override
+        ? 'override/${item.subject.trim()}'
+        : item.id;
+    replaceItems(rows);
     // A key row never answers what was typed: the row reports that one is
     // stored, which is all any route says.
-    return _rows().firstWhere((row) => row.id == item.id);
+    return rows.firstWhere((row) => row.id == key, orElse: () => rows.first);
   }
 
   Budgets _budgetCopyWith({
@@ -235,69 +350,84 @@ class ModelsModel extends SectionModel<ModelRow> {
 
   void _load(ModelsConfig config) {
     _config = config;
-    _assignments.clear();
-    final held = config.profiles[config.defaultProfile];
-    for (final role in config.roles) {
-      _assignments[role] = held?[role]?.preset ?? '';
-    }
+    _slots
+      ..clear()
+      ..['default'] = config.models.default_ ?? ''
+      ..['fast'] = config.models.fast ?? ''
+      ..['reviewer'] = config.models.reviewer ?? ''
+      ..['embedding'] = config.models.embedding ?? '';
+    _overrides
+      ..clear()
+      ..addAll(config.overrides);
     _budgets = config.budgets;
   }
 
   /// A cap in dollars, as the row says it.
   static String _money(double value) => '\$${value.toStringAsFixed(2)}';
 
+  /// The four slots, in the order a person thinks about them: what runs by
+  /// default, then what the cheaper and the reviewing passes fall back to,
+  /// then what embeds.
+  static const _slotRows = <(String, String, String, String)>[
+    (
+      'default',
+      'Default model',
+      'What every agent runs unless a slot or a pass names another',
+      'Not set',
+    ),
+    (
+      'fast',
+      'Fast model',
+      'The cheap model for short, mechanical work',
+      'Follows default',
+    ),
+    (
+      'reviewer',
+      'Reviewer model',
+      'The model a review pass runs on',
+      'Follows default',
+    ),
+    (
+      'embedding',
+      'Embedding model',
+      'The model the code index embeds with',
+      'Not set',
+    ),
+  ];
+
   List<ModelRow> _rows() {
     final config = _config;
     if (config == null) return const [];
-    final presets = config.presets.keys.toList()..sort();
     final providers = config.providers.keys.toList()..sort();
+    final overrides = _overrides.keys.toList()..sort();
     final budgets = _budgets ?? config.budgets;
     final rows = <ModelRow>[
-      for (final role in config.roles)
+      for (final (slot, name, description, empty) in _slotRows)
         ModelRow(
-          kind: ModelRowKind.role,
-          id: 'role/$role',
-          subject: role,
-          name: role,
-          description: 'The preset this role runs',
-          value: _assignments[role] ?? '',
-          editor: ModelEditor.choices,
-          choices: [
-            for (final preset in presets)
-              (preset, _presetWords(config.presets[preset]!)),
-          ],
-          note: _assignments[role] == null || _assignments[role]!.isEmpty
-              ? 'No preset: this role runs the active preset, '
-                    '${config.activePreset.isEmpty ? 'none' : config.activePreset}.'
+          kind: ModelRowKind.slot,
+          id: 'slot/$slot',
+          subject: slot,
+          name: name,
+          description: description,
+          value: _slots[slot] ?? '',
+          editor: ModelEditor.modelPicker,
+          emptyLabel: empty,
+          note: slot == 'default'
+              ? 'Fast, reviewer and a project’s passes fall back to this '
+                    'model when they name none of their own.'
               : null,
         ),
-      for (final name in presets)
+      for (final ref in overrides)
         ModelRow(
-          kind: ModelRowKind.preset,
-          id: 'preset/$name',
-          subject: name,
-          name: name,
-          description: _presetWords(config.presets[name]!),
-          value: config.presets[name]!.model,
-          facts: [
-            ('Provider', config.presets[name]!.provider),
-            ('Model', config.presets[name]!.model),
-            if (config.presets[name]!.contextWindow != null)
-              (
-                'Context window',
-                '${config.presets[name]!.contextWindow} tokens',
-              ),
-            if (config.presets[name]!.maxOutputTokens != null)
-              ('Max output', '${config.presets[name]!.maxOutputTokens} tokens'),
-            if (config.presets[name]!.toolCalling != null)
-              ('Tool calling', config.presets[name]!.toolCalling!),
-            if (config.presets[name]!.thinking != null)
-              ('Thinking', config.presets[name]!.thinking!),
-            if (config.presets[name]!.localOnly ?? false)
-              ('Runs', 'Locally only'),
-            if (config.presets[name]!.verificationGate == false)
-              ('Gate', 'Off for this preset'),
-          ],
+          kind: ModelRowKind.override,
+          id: 'override/$ref',
+          subject: ref,
+          name: ref,
+          description: _overrideWords(_overrides[ref]!),
+          value: ref,
+          editor: ModelEditor.overrideEditor,
+          override: _overrides[ref],
+          emptyLabel: 'No tuning',
         ),
       for (final name in providers)
         ModelRow(
@@ -354,15 +484,32 @@ class ModelsModel extends SectionModel<ModelRow> {
     return rows;
   }
 
+  /// What an override changes, in the fewest words: the fields it sets.
+  static String _overrideWords(ModelOverride override) {
+    final parts = <String>[
+      if (override.contextWindow != null)
+        '${override.contextWindow} context',
+      if (override.maxOutputTokens != null)
+        '${override.maxOutputTokens} output',
+      if (override.thinking != null && override.thinking!.isNotEmpty)
+        'thinking ${override.thinking}',
+      if (override.toolCalling != null && override.toolCalling!.isNotEmpty)
+        'tools ${override.toolCalling}',
+      if (override.vision != null && override.vision!.isNotEmpty)
+        'vision ${override.vision}',
+      if (override.temperature != null) 'temperature ${override.temperature}',
+      if (override.verificationGate != null)
+        'gate ${override.verificationGate! ? 'on' : 'off'}',
+    ];
+    return parts.isEmpty ? 'No tuning' : parts.join(' · ');
+  }
+
   /// The three answers to a cap, and what each does.
   static const _capChoices = <(String, String)>[
     ('warn', 'Warn and carry on'),
     ('block', 'Block new turns'),
     ('pause', 'Pause the agent'),
   ];
-
-  static String _presetWords(Preset preset) =>
-      '${preset.provider}/${preset.model}';
 
   String _keyWords(String name, ProviderView provider) {
     if (_keysWritten.contains(name)) return 'A key is stored';

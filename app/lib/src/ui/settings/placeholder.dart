@@ -12,8 +12,8 @@ String plannedSettingsNote(SettingsSectionKind kind) => switch (kind) {
     'Forges with what their credential permits, and model providers with '
         'their health, arrive with the next step of this phase',
   SettingsSectionKind.models =>
-    'Role to model, presets, budgets and what happens at the cap arrive with '
-        'the next step of this phase',
+    'Model slots, per-model overrides, budgets and what happens at the cap '
+        'arrive with the next step of this phase',
   SettingsSectionKind.agents =>
     'Other coding agents Marshal can run, the ones this machine was found to '
         'have, and the projects allowed to start one',

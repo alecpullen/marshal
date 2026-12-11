@@ -2741,6 +2741,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             ? null
             : (itemID, {before, after}) =>
                   unawaited(queue.move(itemID, before: before, after: after)),
+        queueMoveFailure: queue?.moveFailure,
         onRetryQueue: queue == null ? null : () => unawaited(queue.refresh()),
         onApproveTogether: queue == null || widget.factory == null
             ? null

@@ -35,6 +35,7 @@ class FloorScreen extends StatefulWidget {
     this.queueDetail,
     this.queueStaleAge,
     this.onMoveQueueRow,
+    this.queueMoveFailure,
     this.onRetryQueue,
     this.onApproveTogether,
   });
@@ -78,6 +79,9 @@ class FloorScreen extends StatefulWidget {
   /// Ranks an order beside a neighbour — `QueueModel.move`.
   final void Function(String itemID, {String? before, String? after})?
   onMoveQueueRow;
+
+  /// Why the last [onMoveQueueRow] was refused, said above the queue.
+  final String? queueMoveFailure;
 
   /// Reads the queue again.
   final VoidCallback? onRetryQueue;
@@ -783,6 +787,7 @@ class _FloorScreenState extends State<FloorScreen> {
     staleAge: widget.queueStaleAge ?? widget.staleAge,
     onRetry: widget.onRetryQueue ?? widget.onRetry,
     onMove: widget.onMoveQueueRow,
+    moveFailure: widget.queueMoveFailure,
     onOpenOrder: widget.onSelectOrder,
     onShowBays: () => setState(() => _queue = false),
   );

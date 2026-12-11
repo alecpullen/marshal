@@ -207,6 +207,14 @@ class QueueModel extends ChangeNotifier {
   /// null when it was not. A successful command clears it.
   String? failureOf(String itemID) => _writeFailures[itemID];
 
+  String? _moveFailure;
+
+  /// Why the last move in the queue was refused, in the bridge's words, or
+  /// null when it was not: the Floor says it above the rows, because a drag
+  /// that did nothing looks like a drag that was not made. The next move
+  /// clears it.
+  String? get moveFailure => _moveFailure;
+
   /// Reads the host's queue once.
   ///
   /// A read that fails keeps the rows it has and says why: a host being away is
@@ -239,11 +247,18 @@ class QueueModel extends ChangeNotifier {
         'a move names the neighbour it goes before or after, not both',
       );
     }
+    _moveFailure = null;
     await _send(
       itemID,
       'rank',
       queue: FactoryQueueCommand(before: before, after: after),
     );
+    if (_disposed) return;
+    final refused = failureOf(itemID);
+    if (refused != null) {
+      _moveFailure = refused;
+      notifyListeners();
+    }
   }
 
   /// Sets [itemID]'s needs and not-alongside edges with the `set_edges`

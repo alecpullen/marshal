@@ -343,7 +343,9 @@ func TestParseFactoryReportReviewerRefusesMalformedFindings(t *testing.T) {
 		t.Fatalf("report=%+v err=%v", report, err)
 	}
 	for name, findings := range map[string]string{
-		"no title":         `[{"severity":"nit"}]`,
+		// A should-fix with neither a title nor a body is rejected; a nit
+		// with neither is dropped (factory_report_rejections_test.go).
+		"no title":         `[{"severity":"should-fix"}]`,
 		"unknown severity": `[{"severity":"huge","title":"t"}]`,
 	} {
 		if _, err := ParseFactoryReport(review(findings), "op-1", "reviewer", "base", "head"); err == nil {
@@ -653,7 +655,7 @@ func reviewPromptWithoutRepair(i FactoryItem, e FactoryEffect) string {
 		"Review base SHA: " + e.ExpectedBase + "\nCandidate head SHA: " + e.ExpectedHead + "\nReviewer instructions:\n" + a.Config.ReviewerInstructions + "\nRead the diff and approved inputs. Use ask mode; do not edit files. Report inputsAccessible, baseSha, headSha, and findings (possibly []).\n" +
 		factoryReviewSeveritiesPrompt +
 		factoryReviewerNeedsInputPrompt +
-		factoryReportFieldsPrompt("review", "")
+		factoryReportFieldsPrompt("review", e.ID, "")
 }
 
 // TestFactoryFirstReviewPromptIsUnchanged pins the first half of decision C2: a

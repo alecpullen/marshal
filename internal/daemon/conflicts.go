@@ -452,6 +452,12 @@ func (m *Manager) InstalledSpec() (UnitSpec, bool, error) {
 		}
 		return UnitSpec{}, false, fmt.Errorf("read %s: %w", m.UnitPath(), err)
 	}
+	// A unit that already starts the launcher carries its webbridge invocation
+	// after `--`; that is what holds the service arguments, not the launcher's
+	// own.
+	if entry, managed := launcherEntry(argv); managed {
+		argv = entry.Args
+	}
 	spec, err := specFromArgs(m.Instance, argv, m.Home)
 	if err != nil {
 		return UnitSpec{}, false, fmt.Errorf("read %s: %w", m.UnitPath(), err)
@@ -508,19 +514,34 @@ func launcherEntry(argv []string) (LaunchEntry, bool) {
 	return entry, true
 }
 
-// specFromArgs is the spec a rendered unit's program arguments describe. Every
-// value is taken as written, so a resource only the running unit knows survives
-// a migration.
+// specFromArgs is the spec a rendered unit's program arguments describe.
+//
+// Each flag the spec owns (ownedFlags) is read into its field. Every other
+// argument — a flag only the installed unit knows, with its value — is kept
+// exactly as written and in order in Carried, so rendering the spec again
+// neither drops nor reorders it. The spec's own flags are then rendered in
+// their canonical order, and a flag that is both owned and present is
+// rendered once, from the field.
 func specFromArgs(inst Instance, argv []string, home string) (UnitSpec, error) {
 	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
 		return UnitSpec{}, errors.New("the unit names no program")
 	}
 	spec := UnitSpec{Instance: inst, Webbridge: argv[0], Paths: PathsForInstance(home, inst)}
+	secretsLocal := false
 	for i := 1; i < len(argv); i++ {
-		name, value := argv[i], ""
-		if key, inline, ok := strings.Cut(argv[i], "="); ok && strings.HasPrefix(key, "--") {
-			name, value = key, inline
-		} else if i+1 < len(argv) && !strings.HasPrefix(argv[i+1], "--") {
+		name, value, inline := argv[i], "", false
+		if key, v, ok := strings.Cut(argv[i], "="); ok && strings.HasPrefix(key, "--") {
+			name, value, inline = key, v, true
+		}
+		takesValue, owned := ownedFlags[name]
+		if name == "--secrets" {
+			takesValue, owned = true, true
+		}
+		if !owned {
+			spec.Carried = append(spec.Carried, argv[i])
+			continue
+		}
+		if takesValue && !inline && i+1 < len(argv) && !strings.HasPrefix(argv[i+1], "--") {
 			i++
 			value = argv[i]
 		}
@@ -551,10 +572,26 @@ func specFromArgs(inst Instance, argv []string, home string) (UnitSpec, error) {
 			spec.PreviewURL = value
 		case "--projects-dir":
 			spec.ProjectsDir = value
+		case "--studio-dir":
+			spec.StudioDir = value
+		case "--studio-drain-control":
+			spec.StudioDrainControl = true
+		case "--secrets":
+			// The spec renders --secrets only as "local" beside a key file; any
+			// other backend is the unit's own and is carried as written.
+			if value == "local" {
+				secretsLocal = true
+			} else {
+				spec.Carried = append(spec.Carried, name, value)
+			}
 		case "--secrets-key-file":
 			spec.SecretsKey = value
 			spec.Paths.SecretsKey = value
 		}
+	}
+	if secretsLocal && spec.SecretsKey == "" {
+		// A local backend with no key file would render as neither flag.
+		spec.Carried = append(spec.Carried, "--secrets", "local")
 	}
 	return spec, nil
 }

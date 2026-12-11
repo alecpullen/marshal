@@ -5,6 +5,7 @@ package daemon
 
 import (
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -89,11 +90,26 @@ type UnitSpec struct {
 	PreviewURL    string // written as --preview-url
 	// ProjectsDir is where a project the Studio makes is put by name.
 	ProjectsDir string // written as --projects-dir
+	// StudioDir is the directory webbridge serves the Studio from, written as
+	// --studio-dir only when set. A managed unit runs webbridge from a staged
+	// pair's private directory, which holds no Studio beside it, so a managed
+	// render names the directory the installed webbridge found; an unmanaged
+	// unit leaves it empty and webbridge searches beside itself, as it always
+	// has.
+	StudioDir string // written as --studio-dir
 	// StudioDrainControl is the destination's opt-in to the Studio's durable
 	// restart actions ([daemon] studio_drain_control). It is written as
 	// --studio-drain-control only where it is on, so a unit that predates the
 	// setting renders byte-for-byte what it always did.
 	StudioDrainControl bool // written as --studio-drain-control
+	// Carried are the arguments an installed unit's webbridge was started with
+	// that this spec has no field for — a flag an operator added by hand, or one
+	// a newer release wrote — exactly as they were written and in the order they
+	// were found, each flag followed by its value. Args writes them after the
+	// flags the spec owns and before the two it always ends with, so a re-render
+	// of an installed unit loses none of them. A carried flag the spec does own
+	// is never written twice: the spec's own value is the one that renders.
+	Carried []string
 	// SecretsKey is the key file the local secrets backend seals its store
 	// with; it is written as --secrets local --secrets-key-file <path>.
 	SecretsKey string
@@ -129,6 +145,40 @@ func (u UnitSpec) WithLauncher() UnitSpec {
 		Log:      u.Paths.Log,
 		Args:     append([]string{u.Webbridge}, u.Args()...),
 	})
+}
+
+// StudioFinder answers the Studio directory the webbridge at the given path
+// serves when it is started from where it is installed, or "" when it finds
+// none. The daemon package does not import the bridge that owns the search, so
+// the caller hands it in (bridge.FindStudioDir).
+type StudioFinder func(webbridge string) string
+
+// WithStudioDir names the Studio directory the unit's webbridge serves, found
+// beside the installed webbridge. A managed unit runs the staged pair's own copy
+// of webbridge, which holds no Studio beside it, so without this the daemon
+// would serve the "Studio files are not installed" page the legacy one did not.
+// A StudioDir already on the spec (an operator's own --studio-dir) is kept, and
+// nothing is added when the finder answers "" or is nil, so a unit with no
+// Studio files renders no --studio-dir.
+func (u UnitSpec) WithStudioDir(find StudioFinder) UnitSpec {
+	if u.StudioDir != "" || find == nil || u.Webbridge == "" {
+		return u
+	}
+	u.StudioDir = find(u.Webbridge)
+	return u
+}
+
+// CarryInstalled makes a freshly built spec keep what the unit it replaces was
+// running with that the spec cannot derive: the arguments in Carried, and a
+// Studio directory the installed unit named when this spec names none. Every
+// other value stays the spec's own, so a changed setting still takes effect at
+// the reinstall.
+func (u UnitSpec) CarryInstalled(installed UnitSpec) UnitSpec {
+	u.Carried = append([]string(nil), installed.Carried...)
+	if u.StudioDir == "" {
+		u.StudioDir = installed.StudioDir
+	}
+	return u
 }
 
 // WithLaunchEntry makes the unit start the launcher invocation it is given,
@@ -193,6 +243,10 @@ func (u UnitSpec) Args() []string {
 	if u.StudioDrainControl {
 		args = append(args, "--studio-drain-control")
 	}
+	if u.StudioDir != "" {
+		args = append(args, "--studio-dir", u.StudioDir)
+	}
+	args = append(args, u.carriedArgs()...)
 	// The installed daemon always supervises a refresh helper and a
 	// tunnel helper, so both flags are written rather than configured
 	// (decision 5). They come last: they are the arguments that are
@@ -201,4 +255,53 @@ func (u UnitSpec) Args() []string {
 		"--oauth-refresh",
 		"--tunnels",
 	)
+}
+
+// ownedFlags are the flags a UnitSpec renders from its own fields, with whether
+// each takes a value. A flag in this table is parsed into the spec when an
+// installed unit is read back, and is never carried as an opaque argument, so
+// the one flag has one source of truth and a re-render writes it exactly once.
+var ownedFlags = map[string]bool{
+	"--socket":               true,
+	"--state-dir":            true,
+	"--workspace":            true,
+	"--marshal-bin":          true,
+	"--idle-session-timeout": true,
+	"--egress":               true,
+	"--web-listen":           true,
+	"--web-group":            true,
+	"--public-url":           true,
+	"--preview-addr":         true,
+	"--preview-url":          true,
+	"--projects-dir":         true,
+	"--studio-dir":           true,
+	"--secrets-key-file":     true,
+	"--studio-drain-control": false,
+	"--oauth-refresh":        false,
+	"--tunnels":              false,
+}
+
+// carriedArgs is Carried without any flag the spec owns, so a spec built by
+// hand, or read from a unit written by a release whose flags were not all
+// fields, can never render one of its own flags twice.
+func (u UnitSpec) carriedArgs() []string {
+	out := make([]string, 0, len(u.Carried))
+	for i := 0; i < len(u.Carried); i++ {
+		arg := u.Carried[i]
+		name, _, hasValue := strings.Cut(arg, "=")
+		takesValue, owned := ownedFlags[name]
+		if name == "--secrets" && !hasValue && i+1 < len(u.Carried) && u.Carried[i+1] == "local" && u.SecretsKey != "" {
+			// The spec's own --secrets local, written beside its key file.
+			i++
+			continue
+		}
+		if !strings.HasPrefix(arg, "--") || !owned {
+			out = append(out, arg)
+			continue
+		}
+		if takesValue && !hasValue && i+1 < len(u.Carried) && !strings.HasPrefix(u.Carried[i+1], "--") {
+			i++
+		}
+	}
+	return out
 }

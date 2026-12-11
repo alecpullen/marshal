@@ -3,6 +3,7 @@ import '../client/contract.g.dart';
 import 'attention.dart';
 import 'inbox_model.dart';
 import 'merge_target.dart';
+import 'model_choices.dart';
 import 'thread_ref.dart';
 
 /// The five stages a work item is drawn on (F6 decision 2), in order. Checks
@@ -313,17 +314,17 @@ String roleWords(String role) => switch (role) {
 String workerIDOf(FactoryItem item) =>
     item.workers.isEmpty ? '' : item.workers.last.agentID;
 
-/// The profiles [client]'s host serves, for a retry's menu: its stored
-/// profiles, sorted, read once when an item's screen opens.
+/// The models [client]'s host serves, for a retry's picker: the discovery
+/// cache unioned with the refs its config names, read once when an item's
+/// screen opens.
 ///
 /// A list that cannot be read is empty rather than an error: the retry then
-/// offers `Keep the current profile` alone, because a menu of names nobody
-/// read would be worse than the one choice that changes nothing (factory
-/// decision 7).
-Future<List<String>> retryProfiles(BridgeClient client) async {
+/// offers `Keep the current model` alone, because a picker of refs nobody read
+/// would be worse than the one choice that changes nothing (factory decision
+/// 7).
+Future<List<ModelChoice>> retryModelChoices(BridgeClient client) async {
   try {
-    final models = await client.models();
-    return List.unmodifiable(models.profiles.keys.toList()..sort());
+    return modelChoicesOf(await client.models());
   } catch (_) {
     return const [];
   }

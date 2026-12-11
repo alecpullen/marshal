@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/inbox_model.dart' as model;
 import '../../model/merge_target.dart';
+import '../../model/model_choices.dart';
 import '../../model/work_item_model.dart';
 import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
@@ -30,7 +31,7 @@ class ItemAsks extends StatefulWidget {
     required this.now,
     this.draft,
     this.conflict,
-    this.profiles = const [],
+    this.models = const [],
     this.onApprove,
     this.onAnswer,
     this.onRetryWork,
@@ -57,10 +58,10 @@ class ItemAsks extends StatefulWidget {
   /// not an error the person made.
   final String? conflict;
 
-  /// The profiles the host serves, for the retry's profile menu. Empty leaves
-  /// the current profile the only choice, which is what an unreadable list is
-  /// worth (factory decision 7).
-  final List<String> profiles;
+  /// The models the host serves, for the retry's picker. Empty leaves the
+  /// current model the only choice, which is what an unreadable list is worth
+  /// (factory decision 7).
+  final List<ModelChoice> models;
 
   /// Approves a draft and starts it.
   final Future<void> Function()? onApprove;
@@ -263,7 +264,7 @@ class _ItemAsksState extends State<ItemAsks> {
         if (_retries(ask)) ...[
           const SizedBox(height: Space.s12),
           RecoveryForm(
-            profiles: widget.profiles,
+            models: widget.models,
             enabled: enabled,
             onChanged: (choice) => setState(() => _choice = choice),
           ),

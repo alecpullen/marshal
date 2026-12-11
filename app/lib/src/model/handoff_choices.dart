@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
+import 'model_choices.dart';
 
 /// Whether a repository's credential can do what the factory needs.
 enum RepositoryCredential { ready, none, missing, pushOnly }
@@ -44,13 +45,15 @@ class HandoffRepository {
   }
 }
 
-/// What a host offers a handoff: its repositories and its model profiles.
+/// What a host offers a handoff: its repositories and the models it serves.
 @immutable
 class HandoffChoices {
   const HandoffChoices({
     this.repositories = const [],
-    this.profiles = const [],
-    this.defaultProfile = '',
+    this.models = const [],
+    this.defaultModel = '',
+    this.reviewerModel = '',
+    this.configuredProviders = const {},
     this.failure,
   });
 
@@ -59,9 +62,9 @@ class HandoffChoices {
   ///
   /// A repository is joined to its credential by the reference it names, and
   /// the credential's kind decides whether the factory can open a pull request
-  /// with it. A profile whose name is not stored is still a real default when
-  /// the host implies it — an active preset, or one preset — because the
-  /// bridge resolves that name itself; anything else it lists is stored.
+  /// with it. A model ref needs no registration: `[models] default` names what
+  /// runs when nothing says otherwise, and the reviewer slot (or the default,
+  /// when it states none) is what a review pass starts on.
   factory HandoffChoices.of({
     required List<Repo> repos,
     required List<Credential> credentials,
@@ -70,18 +73,8 @@ class HandoffChoices {
     final credentialsByID = {
       for (final credential in credentials) credential.id: credential,
     };
-    final declared = models.defaultProfile.trim();
-    final stored = models.profiles.keys.toList()..sort();
-    final implicit =
-        declared.isNotEmpty &&
-        !stored.contains(declared) &&
-        (models.activePreset.trim().isNotEmpty || models.presets.length == 1);
-    final profiles = [
-      if (declared.isNotEmpty && (stored.contains(declared) || implicit))
-        declared,
-      for (final name in stored)
-        if (name != declared) name,
-    ];
+    final defaultModel = (models.models.default_ ?? '').trim();
+    final reviewer = (models.models.reviewer ?? '').trim();
     return HandoffChoices(
       repositories: List.unmodifiable([
         for (final repo in repos)
@@ -93,16 +86,28 @@ class HandoffChoices {
             credential: _credential(repo.credRef, credentialsByID),
           ),
       ]),
-      profiles: List.unmodifiable(profiles),
-      defaultProfile: profiles.isEmpty ? '' : profiles.first,
+      models: modelChoicesOf(models),
+      defaultModel: defaultModel,
+      reviewerModel: reviewer.isNotEmpty ? reviewer : defaultModel,
+      configuredProviders: Set.unmodifiable(models.providers.keys),
     );
   }
 
   final List<HandoffRepository> repositories;
 
-  /// The profiles a route may name, the default first.
-  final List<String> profiles;
-  final String defaultProfile;
+  /// Every model a pass may name: the host's discovery cache unioned with the
+  /// refs its config already holds.
+  final List<ModelChoice> models;
+
+  /// What runs when a pass names nothing: `[models] default`.
+  final String defaultModel;
+
+  /// What a review pass starts on: the reviewer slot, else the default.
+  final String reviewerModel;
+
+  /// The providers a model ref must belong to. A ref naming any other
+  /// provider could never resolve, so the sheet refuses it before sending.
+  final Set<String> configuredProviders;
 
   /// Why the host's choices could not be read, or null.
   final String? failure;
@@ -115,8 +120,13 @@ class HandoffChoices {
     return null;
   }
 
-  /// Whether [name] is a profile the host can route to.
-  bool hasProfile(String name) => profiles.contains(name);
+  /// Whether [model] is a `provider/model` whose provider this host
+  /// configures.
+  bool hasProviderFor(String model) {
+    final (provider, name) = ModelChoice.split(model.trim());
+    if (provider.isEmpty || name.isEmpty) return false;
+    return configuredProviders.contains(provider);
+  }
 
   /// The credential [credRef] names, as the factory may use it.
   static RepositoryCredential _credential(

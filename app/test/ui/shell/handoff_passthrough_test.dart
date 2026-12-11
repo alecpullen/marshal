@@ -110,7 +110,11 @@ void main() {
             ),
           ],
           models: [
-            ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+            ModelChoice(
+              ref: 'local/single',
+              provider: 'local',
+              model: 'single',
+            ),
           ],
           defaultModel: 'local/single',
           reviewerModel: 'local/single',

@@ -112,7 +112,7 @@ class _RecoveryFormState extends State<RecoveryForm> {
       _model = model;
       // A level belongs to a model: keeping one while the model changes would
       // send a level the new model may not offer.
-      if (model.isEmpty) _thinking = '';
+      _thinking = '';
     });
     _report();
   }
@@ -136,11 +136,14 @@ class _RecoveryFormState extends State<RecoveryForm> {
   }
 
   /// The thinking menu: the level in force first, because keeping it is the
-  /// answer that changes nothing else.
+  /// answer that changes nothing else. Offered only once the model is the
+  /// person's own: a level alone is a route the bridge refuses, since it names
+  /// neither a model nor a profile.
   Widget _thinkingMenu() {
     final e = Ember.of(context);
     final keeping = _thinking.isEmpty;
     final levels = thinkingLevelsFor(widget.models, _model);
+    final usable = widget.enabled && _model.isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -165,7 +168,7 @@ class _RecoveryFormState extends State<RecoveryForm> {
             anchor: (context, toggle) => Btn(
               keeping ? keepThinkingLabel : _thinking,
               icon: Glyphs.chevron_down,
-              onTap: widget.enabled ? toggle : null,
+              onTap: usable ? toggle : null,
             ),
           ),
         ),

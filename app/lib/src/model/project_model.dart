@@ -7,7 +7,8 @@ import 'expected_checks.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'handoff_model.dart' show FieldSource;
 import 'model_choices.dart';
-import 'section_model.dart' show SaveState, UnsavedEditsSource;import 'thread_ref.dart' show ThreadStatus;
+import 'section_model.dart' show SaveState, UnsavedEditsSource;
+import 'thread_ref.dart' show ThreadStatus;
 
 // The schedule and watch types the Automations tab lists reach their screens
 // through the model, so `ui/` reads `model/` and never `client/`
@@ -1136,8 +1137,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
 
   /// Puts one pass back on the project's agent default: its own route is
   /// removed, so it follows the project again.
-  void resetImplementerRoute() =>
-      setImplementerRoute(const RouteSpec());
+  void resetImplementerRoute() => setImplementerRoute(const RouteSpec());
 
   /// Puts the reviewer pass back on the project's agent default.
   void resetReviewerRoute() => setReviewerRoute(const RouteSpec());

@@ -23,7 +23,8 @@ class ModelsSection extends StatelessWidget {
   Widget build(BuildContext context) {
     return SectionPage<ModelRow>(
       title: 'Models and routing',
-      subtitle: 'What each slot runs, how a model is tuned, and what it may spend',
+      subtitle:
+          'What each slot runs, how a model is tuned, and what it may spend',
       model: model,
       state: state,
       emptyMessage: 'No provider is configured yet.',
@@ -101,17 +102,9 @@ class _ModelDetail extends StatelessWidget {
   Widget build(BuildContext context) {
     switch (row.editor) {
       case ModelEditor.modelPicker:
-        return _ModelPicker(
-          key: ValueKey(row.id),
-          model: model,
-          row: row,
-        );
+        return _ModelPicker(key: ValueKey(row.id), model: model, row: row);
       case ModelEditor.overrideEditor:
-        return _OverrideEditor(
-          key: ValueKey(row.id),
-          model: model,
-          row: row,
-        );
+        return _OverrideEditor(key: ValueKey(row.id), model: model, row: row);
       case ModelEditor.choices:
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -154,10 +147,7 @@ class _ModelDetail extends StatelessWidget {
           note: row.note,
         );
       case ModelEditor.readOnly:
-        return Text(
-          row.note ?? row.shownValue,
-          style: Ember.of(context).body,
-        );
+        return Text(row.note ?? row.shownValue, style: Ember.of(context).body);
     }
   }
 }
@@ -240,7 +230,8 @@ class _ModelPickerState extends State<_ModelPicker> {
         const SizedBox(height: Space.s16),
         if (visible.isEmpty)
           StateMessage.empty(
-            message: 'No model matches. Probe the providers, or name one as '
+            message:
+                'No model matches. Probe the providers, or name one as '
                 'provider/model.',
             action: StateAction(
               'Clear the filter',
@@ -289,11 +280,7 @@ class _ModelPickerState extends State<_ModelPicker> {
 /// Every field is optional, so an override says only what it changes and the
 /// rest keeps following the provider probe and the model catalogue.
 class _OverrideEditor extends StatelessWidget {
-  const _OverrideEditor({
-    super.key,
-    required this.model,
-    required this.row,
-  });
+  const _OverrideEditor({super.key, required this.model, required this.row});
 
   final ModelsModel model;
   final ModelRow row;

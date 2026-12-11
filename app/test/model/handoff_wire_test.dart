@@ -79,12 +79,10 @@ void main() {
     expect(config['implementerRouting'], {'model': 'local/single'});
     expect(config['reviewerRouting'], {'model': 'local/single'});
 
-    final fixture =
-        jsonDecode(
-              File('../web/bridge/testdata/studio_factory_create.json')
-                  .readAsStringSync(),
-            )
-            as Map<String, dynamic>;
+    final fixture = jsonDecode(
+      File('../web/bridge/testdata/studio_factory_create.json')
+          .readAsStringSync(),
+    ) as Map<String, dynamic>;
     final fixtureConfig = fixture['config'] as Map<String, dynamic>;
     fixtureConfig['implementerRouting'] = config['implementerRouting'];
     fixtureConfig['reviewerRouting'] = config['reviewerRouting'];
@@ -135,12 +133,10 @@ void main() {
     // M6 replaces it.
     expect(saved['implementerOverride'], 'local/single');
     expect(saved['reviewerOverride'], 'local/single');
-    final fixture =
-        jsonDecode(
-              File('../web/bridge/testdata/studio_working_draft.json')
-                  .readAsStringSync(),
-            )
-            as Map<String, dynamic>;
+    final fixture = jsonDecode(
+      File('../web/bridge/testdata/studio_working_draft.json')
+          .readAsStringSync(),
+    ) as Map<String, dynamic>;
     fixture['implementerOverride'] = saved['implementerOverride'];
     fixture['reviewerOverride'] = saved['reviewerOverride'];
     expect(

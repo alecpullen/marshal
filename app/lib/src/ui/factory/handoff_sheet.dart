@@ -600,10 +600,7 @@ class _HandoffFormState extends State<HandoffForm> {
   Widget _modelField(String field) {
     final models = widget.model.choices.models;
     if (models.isEmpty) {
-      return _field(
-        field,
-        hint: 'provider/model, as Settings names it',
-      );
+      return _field(field, hint: 'provider/model, as Settings names it');
     }
     return _menu(field, [
       for (final choice in models)

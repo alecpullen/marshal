@@ -57,23 +57,26 @@ class Scripted {
   /// Every write the model sent, oldest first: the document and the tag.
   final writes = <({ProjectSettings settings, String? etag})>[];
 
-  ProjectModel model({Future<ExternalAgents> Function()? readAgents}) =>
-      ProjectModel(
-        root: '/home/u/alpha',
-        name: 'alpha',
-        now: () => DateTime.utc(2026, 11, 17, 4, 12),
-        read: () async =>
-            ProjectSettingsVersion(settings: current, etag: currentTag),
-        write: (settings, etag) async {
-          writes.add((settings: settings, etag: etag));
-          final scripted = _write;
-          if (scripted != null) return scripted(settings, etag);
-          current = settings;
-          currentTag = 'v2';
-          return ProjectSettingsVersion(settings: settings, etag: currentTag);
-        },
-        readAgents: readAgents,
-      );
+  ProjectModel model({
+    Future<ExternalAgents> Function()? readAgents,
+    Future<List<ModelChoice>> Function()? readModels,
+  }) => ProjectModel(
+    root: '/home/u/alpha',
+    name: 'alpha',
+    now: () => DateTime.utc(2026, 11, 17, 4, 12),
+    read: () async =>
+        ProjectSettingsVersion(settings: current, etag: currentTag),
+    write: (settings, etag) async {
+      writes.add((settings: settings, etag: etag));
+      final scripted = _write;
+      if (scripted != null) return scripted(settings, etag);
+      current = settings;
+      currentTag = 'v2';
+      return ProjectSettingsVersion(settings: settings, etag: currentTag);
+    },
+    readAgents: readAgents,
+    readModels: readModels,
+  );
 }
 
 /// One host's configured external agents, as the bridge lists them: the
@@ -172,10 +175,7 @@ void main() {
       model.sourceOf(ProjectField.implementerRoute),
       FieldSource.inherited,
     );
-    expect(
-      model.draft!.effectiveImplementer,
-      const RouteSpec(model: 'kept'),
-    );
+    expect(model.draft!.effectiveImplementer, const RouteSpec(model: 'kept'));
 
     // An override is marked as one and takes effect at once.
     model.setImplementerRoute(const RouteSpec(model: 'local/deep'));
@@ -327,6 +327,44 @@ void main() {
     );
     expect(model.settings!.agent, isNull);
     expect(model.draft!.agent, '');
+  });
+
+  test('the models a host serves are what the pickers offer', () async {
+    final fixture = Scripted();
+    final model = fixture.model(
+      readModels: () async => [
+        const ModelChoice(
+          ref: 'local/deep',
+          provider: 'local',
+          model: 'deep',
+          thinkingLevels: ['low', 'high'],
+        ),
+      ],
+    );
+    addTearDown(model.dispose);
+
+    await model.load();
+
+    expect(
+      [for (final choice in model.modelChoices) choice.ref],
+      ['local/deep'],
+    );
+    expect(model.modelChoices.single.thinkingLevels, ['low', 'high']);
+  });
+
+  test('a model list that will not read leaves the pickers empty', () async {
+    // The Defaults tab draws what it has: the route sheet's field still names
+    // a ref, so an unreadable list is empty rather than a failed page.
+    final fixture = Scripted();
+    final model = fixture.model(
+      readModels: () async => throw StateError('the host said no'),
+    );
+    addTearDown(model.dispose);
+
+    await model.load();
+
+    expect(model.modelChoices, isEmpty);
+    expect(model.settings, isNotNull, reason: 'the page still loaded');
   });
 
   test('an unsaved edit is discarded back to the stored document', () async {

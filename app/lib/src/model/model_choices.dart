@@ -176,7 +176,9 @@ List<ModelChoice> modelChoicesOf(ModelsConfig config) {
     slots.reviewer,
     slots.embedding,
   ]) {
-    if (ref != null) add(ref, contextWindow: config.overrides[ref]?.contextWindow ?? 0);
+    if (ref != null) {
+      add(ref, contextWindow: config.overrides[ref]?.contextWindow ?? 0);
+    }
   }
 
   for (final ref in config.overrides.keys) {

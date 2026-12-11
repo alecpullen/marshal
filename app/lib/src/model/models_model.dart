@@ -204,7 +204,8 @@ class ModelsModel extends SectionModel<ModelRow> {
   /// stored.
   @override
   bool isNew(ModelRow item) =>
-      item.kind == ModelRowKind.override && !_overrides.containsKey(item.subject);
+      item.kind == ModelRowKind.override &&
+      !_overrides.containsKey(item.subject);
 
   /// Probes every provider the config names, then rereads the models so the
   /// pickers offer what the probes found. A provider that cannot answer keeps
@@ -487,8 +488,7 @@ class ModelsModel extends SectionModel<ModelRow> {
   /// What an override changes, in the fewest words: the fields it sets.
   static String _overrideWords(ModelOverride override) {
     final parts = <String>[
-      if (override.contextWindow != null)
-        '${override.contextWindow} context',
+      if (override.contextWindow != null) '${override.contextWindow} context',
       if (override.maxOutputTokens != null)
         '${override.maxOutputTokens} output',
       if (override.thinking != null && override.thinking!.isNotEmpty)

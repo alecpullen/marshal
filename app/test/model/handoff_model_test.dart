@@ -295,7 +295,10 @@ void main() {
       const ExpectedCheck(kind: 'commit_status', name: 'unit'),
     ]);
     expect(defaults.maxRounds, 5);
-    expect(defaults.agentRoute, const RouteSpec(model: 'local/project-profile'));
+    expect(
+      defaults.agentRoute,
+      const RouteSpec(model: 'local/project-profile'),
+    );
     expect(defaults.factoryWorkspace, 'factory-ws');
     expect(defaults.agentWorkspace, 'agent-ws');
     expect(defaults.ciPollSeconds, 45);
@@ -737,7 +740,9 @@ void main() {
       addTearDown(model.dispose);
 
       expect(model.words(HandoffField.implementer), 'local/reviewer');
-      expect(model.draft.config.implementerRouting, {'model': 'local/reviewer'});
+      expect(model.draft.config.implementerRouting, {
+        'model': 'local/reviewer',
+      });
     },
   );
 
@@ -928,7 +933,10 @@ void main() {
     addTearDown(model.dispose);
 
     expect(model.canApprove, isFalse);
-    expect(model.blockers, contains('The host configures no provider for remote/gone.'));
+    expect(
+      model.blockers,
+      contains('The host configures no provider for remote/gone.'),
+    );
 
     model.set(HandoffField.implementer, 'local/single');
     expect(model.canApprove, isTrue);
@@ -1307,10 +1315,7 @@ void main() {
     // a blank override while the field is inherited, so converting it sends
     // the stored object again rather than a profile name with the overrides
     // stripped off it.
-    const routing = {
-      'model': 'local/single',
-      'thinking': 'high',
-    };
+    const routing = {'model': 'local/single', 'thinking': 'high'};
     final model = _handoff(
       defaults: const ProjectDefaults(
         repoID: 'repo-1',

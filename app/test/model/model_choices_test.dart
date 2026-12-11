@@ -42,10 +42,10 @@ void main() {
   group('ModelChoice', () {
     test('splits a ref at its first slash, so a model id may hold one', () {
       expect(ModelChoice.split('local/qwen3-coder'), ('local', 'qwen3-coder'));
-      expect(
-        ModelChoice.split('openrouter/meta-llama/llama-3'),
-        ('openrouter', 'meta-llama/llama-3'),
-      );
+      expect(ModelChoice.split('openrouter/meta-llama/llama-3'), (
+        'openrouter',
+        'meta-llama/llama-3',
+      ));
     });
 
     test('a ref with no provider or no model is not a choice', () {
@@ -75,7 +75,10 @@ void main() {
     });
 
     test('reads a bare string as the model alone', () {
-      expect(RouteSpec.of('local/qwen3'), const RouteSpec(model: 'local/qwen3'));
+      expect(
+        RouteSpec.of('local/qwen3'),
+        const RouteSpec(model: 'local/qwen3'),
+      );
     });
 
     test('anything else is no routing at all', () {
@@ -85,10 +88,10 @@ void main() {
     });
 
     test('toJson omits what it does not set', () {
-      expect(
-        const RouteSpec(model: 'local/qwen3', thinking: 'high').toJson(),
-        {'model': 'local/qwen3', 'thinking': 'high'},
-      );
+      expect(const RouteSpec(model: 'local/qwen3', thinking: 'high').toJson(), {
+        'model': 'local/qwen3',
+        'thinking': 'high',
+      });
       expect(const RouteSpec(model: 'local/qwen3').toJson(), {
         'model': 'local/qwen3',
       });
@@ -234,7 +237,10 @@ void main() {
     });
 
     test('falls back for a model the list has never seen', () {
-      expect(thinkingLevelsFor(const [], 'local/unknown'), defaultThinkingLevels);
+      expect(
+        thinkingLevelsFor(const [], 'local/unknown'),
+        defaultThinkingLevels,
+      );
     });
 
     test('the ladder runs from off to max', () {

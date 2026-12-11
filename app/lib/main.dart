@@ -60,6 +60,7 @@ import 'src/model/thread_inspector_models.dart';
 import 'src/model/thread_ref.dart' as threads;
 import 'src/model/usage_model.dart';
 import 'src/model/watches_model.dart';
+import 'src/model/work_item_model.dart' show retryModelChoices;
 import 'src/model/nav_model.dart' show projectName;
 import 'src/model/overview_model.dart' show readFleetAudit, readFleetUsage;
 import 'src/ui/automations/automations_place.dart';
@@ -553,6 +554,9 @@ Future<void> main() async {
               // The Defaults tab's Agent row offers this host's configured
               // agents, read from the same client as the rest of the page.
               readAgents: () => client.externalAgents(root: root),
+              // The Defaults tab's model pickers offer the refs this host
+              // serves, read the same way the retry card reads them.
+              readModels: () => retryModelChoices(client),
               projectOfAgent: (agentID) {
                 for (final agent in store.agents()) {
                   if (agent.id == agentID) return agent.project;

@@ -152,7 +152,8 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
         const SizedBox(height: Space.s16),
         if (typed == null && visible.isEmpty)
           StateMessage.empty(
-            message: 'This host reports no model. Name one as provider/model '
+            message:
+                'This host reports no model. Name one as provider/model '
                 'above, or probe the providers again.',
             action: StateAction('Clear the filter', onTap: _clearFilter),
           )

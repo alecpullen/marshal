@@ -84,9 +84,7 @@ class _WatchFormState extends State<_WatchForm> {
       _nameValue.isNotEmpty &&
       _detailValue.isNotEmpty &&
       _seconds >= _minInterval &&
-      (!_reroute ||
-          (!_isStudio) ||
-          (_slot.isNotEmpty && _model.isNotEmpty));
+      (!_reroute || (!_isStudio) || (_slot.isNotEmpty && _model.isNotEmpty));
 
   WatchCreate get _request => WatchCreate(
     agentID: _isStudio ? '' : _agent,

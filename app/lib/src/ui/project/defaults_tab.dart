@@ -359,7 +359,8 @@ class DefaultsTab extends StatelessWidget {
       onTap: () => _route(
         context,
         title: name,
-        own: effective,
+        own: own,
+        effective: effective,
         models: models,
         onSaved: onSaved,
         onReset: follows ? null : onReset,
@@ -380,37 +381,51 @@ class DefaultsTab extends StatelessWidget {
   /// that filters them or names one outright, and the thinking levels under
   /// them. One sheet, so a person chooses the model and its effort together
   /// and nothing appears over anything else.
+  ///
+  /// [own] is what the project itself states; [effective] is what the route
+  /// resolves to after inheritance. The sheet opens on the effective route, so
+  /// a person sees what is in force, but an untouched Save saves nothing: it
+  /// would otherwise pin an inherited pass as its own choice.
   Future<void> _route(
     BuildContext context, {
     required String title,
     required RouteSpec own,
+    RouteSpec? effective,
     required List<ModelChoice> models,
     required ValueChanged<RouteSpec> onSaved,
     VoidCallback? onReset,
   }) async {
     final filter = TextEditingController();
-    var chosen = own;
+    final initial = own.isEmpty ? (effective ?? own) : own;
+    var chosen = initial;
     final answer = await Sheet.show<Object>(
       context,
       Sheet(
         title: title,
         actions: [
-          Btn.primary(
-            'Save',
-            onTap: () => Navigator.maybePop(context, chosen),
-          ),
+          Btn.primary('Save', onTap: () => Navigator.maybePop(context, chosen)),
           if (onReset != null)
             Btn('Reset', onTap: () => Navigator.maybePop(context, reset)),
         ],
         child: StatefulBuilder(
           builder: (context, setSheet) {
             final e = Ember.of(context);
-            final needle = filter.text.trim().toLowerCase();
+            final typed = filter.text.trim();
+            final needle = typed.toLowerCase();
             final visible = [
               for (final choice in models)
                 if (needle.isEmpty || choice.ref.toLowerCase().contains(needle))
                   choice,
             ];
+            // A ref the person typed that the list does not hold, so a host
+            // whose cache is empty (or stale) still lets them name a model.
+            final (typedProvider, typedModel) = ModelChoice.split(typed);
+            final useTyped =
+                typedProvider.isNotEmpty &&
+                    typedModel.isNotEmpty &&
+                    !visible.any((choice) => choice.ref == typed)
+                ? typed
+                : null;
             final levels = thinkingLevelsFor(models, chosen.model);
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -422,14 +437,26 @@ class DefaultsTab extends StatelessWidget {
                   onChanged: (_) => setSheet(() {}),
                 ),
                 const SizedBox(height: Space.s12),
-                if (visible.isEmpty)
+                if (visible.isEmpty && useTyped == null)
                   Text(
                     'No model matches. The list is what the host last '
-                    'reported; pick one from Settings, under Models.',
+                    'reported; type one as provider/model above, or pick one '
+                    'from Settings, under Models.',
                     style: e.small.tint(e.muted),
                   )
                 else
                   Rows([
+                    if (useTyped != null)
+                      RowItem(
+                        name: useTyped,
+                        description: 'Use this model as typed',
+                        value: useTyped == chosen.model ? 'Current' : null,
+                        mono: true,
+                        selected: useTyped == chosen.model,
+                        onTap: () => setSheet(
+                          () => chosen = chosen.copyWith(model: useTyped),
+                        ),
+                      ),
                     for (final choice in visible)
                       RowItem(
                         name: choice.ref,
@@ -479,7 +506,9 @@ class DefaultsTab extends StatelessWidget {
     if (answer == reset) {
       onReset?.call();
     } else if (answer is RouteSpec) {
-      onSaved(answer);
+      // An inherited pass opens on its effective route; saving that value
+      // unchanged would pin the inheritance as the pass's own choice.
+      if (answer != initial || !own.isEmpty) onSaved(answer);
     }
   }
 

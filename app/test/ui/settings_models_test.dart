@@ -285,9 +285,8 @@ void main() {
           request,
     ];
     expect(puts, hasLength(1));
-    expect(
-      (puts.single.body! as ModelOverridesUpdate).overrides.keys,
-      ['local/qwen3-coder'],
-    );
+    expect((puts.single.body! as ModelOverridesUpdate).overrides.keys, [
+      'local/qwen3-coder',
+    ]);
   });
 }

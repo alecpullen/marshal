@@ -174,6 +174,11 @@ class FloorModel {
 
   final Map<Stage, List<FloorOrderSummary>> byStage;
   final List<FloorOrderSummary> allOrders;
+
+  /// How many orders the assembly line's stations draw: [allOrders] without
+  /// the ones waiting in the queue.
+  int get lineCount =>
+      byStage.values.fold(0, (count, orders) => count + orders.length);
   final FloorOrderSummary? selectedOrder;
   final FloorDagNode? selectedNode;
   final List<RackSlot> rack;
@@ -265,6 +270,10 @@ FloorModel buildFloorModel({
     for (final stage in Stage.values) stage: <FloorOrderSummary>[],
   };
   for (final order in allOrders) {
+    // An approved item waiting for a lane or for its needs has finished
+    // planning: it is shown in the Queue view, not in the Plan station
+    // (stageOf still names Plan for it, which the work item's strip draws).
+    if (isQueuedOrder(order)) continue;
     grouped[order.stage]!.add(order);
   }
   final byStage = Map<Stage, List<FloorOrderSummary>>.unmodifiable({
@@ -594,6 +603,26 @@ FloorOrderSummary? _resolveSelectedOrder(
     if (order.status == ThreadStatus.failed) return order;
   }
   return orders.first;
+}
+
+/// Whether [order] is approved and waiting in the queue: it is listed in the
+/// Queue view, and no assembly-line station draws it.
+bool isQueuedOrder(FloorOrderSummary order) => order.item.state == 'queued';
+
+/// The stage the inspector describes for [order]: the node whose id is
+/// `order.dag.defaultSelectedId` (a pending decision, else a failed stage, else
+/// a running one, else the last), else the first node, or null when the order
+/// has no nodes.
+FloorDagNode? currentStageNode(FloorOrderSummary order) {
+  final nodes = order.dag.nodes;
+  if (nodes.isEmpty) return null;
+  final defaultId = order.dag.defaultSelectedId;
+  if (defaultId != null) {
+    for (final node in nodes) {
+      if (node.id == defaultId) return node;
+    }
+  }
+  return nodes.first;
 }
 
 FloorDagNode? _resolveSelectedNode(

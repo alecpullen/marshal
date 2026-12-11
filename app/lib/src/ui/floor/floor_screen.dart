@@ -22,7 +22,6 @@ class FloorScreen extends StatefulWidget {
     this.onRetry,
     this.onNewWorkOrder,
     this.onSelectOrder,
-    this.onSelectNode,
     this.onSelectProject,
     this.onSelectHost,
     this.hostFilter,
@@ -46,7 +45,6 @@ class FloorScreen extends StatefulWidget {
   final VoidCallback? onRetry;
   final VoidCallback? onNewWorkOrder;
   final void Function(String host, String itemId)? onSelectOrder;
-  final void Function(String nodeId)? onSelectNode;
   final void Function(String? project)? onSelectProject;
 
   /// Chooses which host's orders the floor shows, or every host when it is
@@ -200,20 +198,14 @@ class _FloorScreenState extends State<FloorScreen> {
             );
           }
 
-          final bays = _pipelineBays(model);
+          final bays = _pipelineBays(model, openSheet: !isWide);
           final bayLayout = _bayLayout(
             bays,
             isWide: isWide,
             isMedium: isMedium,
           );
 
-          final dagSection = _dagSection(
-            context,
-            model,
-            openSheetOnTap: !isWide,
-            expandCanvas: isWide,
-          );
-          final rack = _workerRack(model);
+          final rack = _workerRack(model, openSheet: !isWide);
           // What the floor says above its two views: a submission of drafts
           // waiting for one person's approval, then the assembly line and the
           // queue.
@@ -275,36 +267,22 @@ class _FloorScreenState extends State<FloorScreen> {
                     ? Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          // The assembly line takes the whole height above
+                          // the rack (factory-floor.md §7, A1).
                           Expanded(
-                            child: LayoutBuilder(
-                              builder: (context, area) => Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  ConstrainedBox(
-                                    constraints: BoxConstraints(
-                                      maxHeight: area.maxHeight / 2,
-                                    ),
-                                    child: SingleChildScrollView(
-                                      child: Padding(
-                                        padding: const EdgeInsets.all(
-                                          Space.s16,
-                                        ),
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.stretch,
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            ...header,
-                                            const SizedBox(height: Space.s12),
-                                            bayLayout,
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const Hairline(),
-                                  Expanded(child: dagSection),
-                                ],
+                            child: SingleChildScrollView(
+                              child: Padding(
+                                padding: const EdgeInsets.all(Space.s16),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    ...header,
+                                    const SizedBox(height: Space.s12),
+                                    bayLayout,
+                                  ],
+                                ),
                               ),
                             ),
                           ),
@@ -327,8 +305,6 @@ class _FloorScreenState extends State<FloorScreen> {
                                 ],
                               ),
                             ),
-                            const Hairline(),
-                            dagSection,
                             rack,
                           ],
                         ),
@@ -748,7 +724,7 @@ class _FloorScreenState extends State<FloorScreen> {
         Expanded(
           child: Tabs(
             tabs: [
-              TabItem('Assembly line', count: model.allOrders.length),
+              TabItem('Assembly line', count: model.lineCount),
               TabItem('Queue', count: model.queue.length),
             ],
             index: _queue ? 1 : 0,
@@ -820,7 +796,11 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
-  List<PipelineBay> _pipelineBays(FloorModel model, {bool emptyOnly = false}) {
+  List<PipelineBay> _pipelineBays(
+    FloorModel model, {
+    bool emptyOnly = false,
+    bool openSheet = false,
+  }) {
     const stations = [
       (Stage.plan, '01', 'Plan'),
       (Stage.implement, '02', 'Implement'),
@@ -830,7 +810,14 @@ class _FloorScreenState extends State<FloorScreen> {
     ];
     return [
       for (final (stage, ordinal, label) in stations)
-        _bayFor(model, stage, ordinal, label, emptyOnly: emptyOnly),
+        _bayFor(
+          model,
+          stage,
+          ordinal,
+          label,
+          emptyOnly: emptyOnly,
+          openSheet: openSheet,
+        ),
     ];
   }
 
@@ -840,6 +827,7 @@ class _FloorScreenState extends State<FloorScreen> {
     String ordinal,
     String label, {
     bool emptyOnly = false,
+    bool openSheet = false,
   }) {
     final orders = emptyOnly
         ? const <FloorOrderSummary>[]
@@ -869,155 +857,24 @@ class _FloorScreenState extends State<FloorScreen> {
             selected:
                 model.selectedOrder?.item.id == order.item.id &&
                 model.selectedOrder?.host == order.host,
-            onTap: () => widget.onSelectOrder?.call(order.host, order.item.id),
+            onTap: () => _selectOrder(order, openSheet: openSheet),
           ),
       ],
     );
   }
 
-  Widget _dagSection(
-    BuildContext context,
-    FloorModel model, {
-    required bool openSheetOnTap,
-    required bool expandCanvas,
-  }) {
-    final e = Ember.of(context);
-    final order = model.selectedOrder;
-    if (order == null) {
-      if (!expandCanvas) {
-        return const Padding(
-          padding: EdgeInsets.all(Space.s16),
-          child: DagCanvas(nodes: [], edges: []),
-        );
-      }
-      return Padding(
-        padding: const EdgeInsets.all(Space.s16),
-        child: LayoutBuilder(
-          builder: (context, box) => SingleChildScrollView(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minHeight: box.maxHeight),
-              child: const DagCanvas(nodes: [], edges: []),
-            ),
-          ),
-        ),
-      );
-    }
-    final status = _status(order.status);
-    final title = order.item.title.trim().isEmpty
-        ? order.item.id
-        : order.item.title.trim();
-
-    final nodes = [
-      for (final n in order.dag.nodes)
-        DagNodeData(
-          id: n.id,
-          badge: n.badge,
-          title: n.title,
-          status: _status(n.status),
-          layer: n.layer,
-          index: n.index,
-          workerLabel: n.workerLabel,
-          metricLabel: n.metricLabel,
-          selected: model.selectedNode?.id == n.id,
-          onTap: () {
-            widget.onSelectNode?.call(n.id);
-            if (openSheetOnTap) {
-              _openInspectorSheet(context, order, n);
-            }
-          },
-        ),
-    ];
-    final edges = [
-      for (final edge in order.dag.edges)
-        DagEdgeData(from: edge.from, to: edge.to, status: _status(edge.status)),
-    ];
-
-    final canvas = DagCanvas(nodes: nodes, edges: edges);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: expandCanvas ? MainAxisSize.max : MainAxisSize.min,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            Space.s16,
-            Space.s16,
-            Space.s16,
-            Space.s8,
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '${order.code} · ${order.projectName}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: e.monoSmall.tint(e.muted),
-                    ),
-                    const SizedBox(height: Space.s2),
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: e.strong,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: Space.s12),
-              Dot(status, tooltip: status.word),
-              const SizedBox(width: Space.s6),
-              Flexible(
-                child: Text(
-                  order.summaryLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.end,
-                  style: e.monoSmall.tint(
-                    _status(order.summaryStatus).color(e),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        if (expandCanvas)
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(
-                Space.s16,
-                0,
-                Space.s16,
-                Space.s16,
-              ),
-              child: LayoutBuilder(
-                builder: (context, box) => SingleChildScrollView(
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(minHeight: box.maxHeight),
-                    child: canvas,
-                  ),
-                ),
-              ),
-            ),
-          )
-        else
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              Space.s16,
-              0,
-              Space.s16,
-              Space.s16,
-            ),
-            child: canvas,
-          ),
-      ],
-    );
+  /// Selects [order]. Where the inspector is not docked (medium and narrow,
+  /// factory-floor.md §7, A4) it also opens in a sheet on the order's current
+  /// stage, so a phone reaches the order's asks in one tap.
+  void _selectOrder(FloorOrderSummary order, {required bool openSheet}) {
+    widget.onSelectOrder?.call(order.host, order.item.id);
+    if (!openSheet) return;
+    final node = currentStageNode(order);
+    if (node == null) return;
+    _openInspectorSheet(context, order, node);
   }
 
-  Widget _workerRack(FloorModel model) {
+  Widget _workerRack(FloorModel model, {bool openSheet = false}) {
     return WorkerRack(
       label: model.lanes.isEmpty ? 'Workers' : 'Lanes & workers',
       hint: 'Click a worker to inspect transcript or copy TUI command',
@@ -1035,7 +892,7 @@ class _FloorScreenState extends State<FloorScreen> {
                 ? 'Lane ${lane.number} · ${lane.title ?? lane.itemID}'
                 : 'Lane ${lane.number} · empty',
             onTap: lane.filled && widget.onSelectOrder != null
-                ? () => widget.onSelectOrder!(lane.host, lane.itemID!)
+                ? () => _selectLane(model, lane, openSheet: openSheet)
                 : null,
           ),
         for (final slot in model.rack)
@@ -1107,17 +964,32 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
+  /// A filled lane's tap: the order it holds, as a card's tap selects it.
+  /// An order the floor does not list (filtered out) is only selected.
+  void _selectLane(
+    FloorModel model,
+    FloorLaneSlot lane, {
+    required bool openSheet,
+  }) {
+    for (final order in model.allOrders) {
+      if (order.host == lane.host && order.item.id == lane.itemID) {
+        _selectOrder(order, openSheet: openSheet);
+        return;
+      }
+    }
+    widget.onSelectOrder?.call(lane.host, lane.itemID!);
+  }
+
   void _openInspectorSheet(
     BuildContext context,
     FloorOrderSummary order,
     FloorDagNode node,
   ) {
-    final title = order.item.title.trim().isEmpty
-        ? order.code
-        : order.item.title.trim();
+    // The inspector's header names the order's title, so the sheet carries
+    // only its code rather than saying the title twice.
     Sheet.show<void>(
       context,
-      Sheet(title: title, child: _buildInspector(order, node)),
+      Sheet(title: order.code, child: _buildInspector(order, node)),
     );
   }
 }

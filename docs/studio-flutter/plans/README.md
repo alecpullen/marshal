@@ -56,5 +56,6 @@ F0 was executed directly from its spec and has no plan.
 | 24 | [FF-3 Factory Floor projection models](2026-12-03-ff-3-floor-models-plan.md) | 22; parallel-safe with 23 |
 | 25 | [FF-4 Factory Floor screen & inspector](2026-12-03-ff-4-floor-screen-plan.md) | 23, 24 |
 | 26 | [FF-5 Slim Icon Rail & `/floor` cutover](2026-12-03-ff-5-shell-rail-cutover-plan.md) | 25 |
+| 27 | [The Floor without the order graph](2026-12-11-floor-without-order-graph-plan.md) | 25; spec [`../factory-floor.md`](../factory-floor.md) §7 |
 
 The Svelte Studio is frozen, bug fixes only, from the start of plan 2.

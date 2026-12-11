@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"reflect"
 	"sort"
 	"sync"
 	"time"
@@ -30,19 +29,19 @@ var ErrUnknownReroute = errors.New("bridge: unknown reroute")
 // it was already undone, or the binding changed since.
 var errRerouteConflict = errors.New("bridge: reroute cannot be undone")
 
-// Reroute records one automatic rebinding so it can be undone. From and To
-// are the role's binding as the engine reports it; a nil From means the
-// role had no binding before.
+// Reroute records one automatic rebinding so it can be undone. Slot names the
+// model slot it switched, and From and To are the model references it held
+// before and after: a canonical "<provider>/<model>", or "" for a slot that was
+// unset — which the engine reads as falling back to the default slot.
 type Reroute struct {
-	ID      string          `json:"id"`
-	WatchID string          `json:"watchId"`
-	Watch   string          `json:"watch"`
-	Role    string          `json:"role"`
-	Profile string          `json:"profile"`
-	From    json.RawMessage `json:"from"`
-	To      json.RawMessage `json:"to"`
-	At      time.Time       `json:"at"`
-	Undone  bool            `json:"undone,omitempty"`
+	ID      string    `json:"id"`
+	WatchID string    `json:"watchId"`
+	Watch   string    `json:"watch"`
+	Slot    string    `json:"slot"`
+	From    string    `json:"from"`
+	To      string    `json:"to"`
+	At      time.Time `json:"at"`
+	Undone  bool      `json:"undone,omitempty"`
 }
 
 // rerouteLog holds reroutes in memory: an undo after a bridge restart is
@@ -149,13 +148,31 @@ func (f *Fleet) onControlNotification(method string, params json.RawMessage) {
 	}
 }
 
-// routingSnapshot is the slice of config/get a reroute needs. Bindings are
-// kept raw so fields the bridge does not know survive the round trip.
+// routingSnapshot is the slice of config/get a reroute needs: the flat
+// direct-model slots and the providers a model reference must name.
 type routingSnapshot struct {
-	Profiles       map[string]map[string]json.RawMessage `json:"profiles"`
-	DefaultProfile string                                `json:"defaultProfile"`
-	Presets        map[string]json.RawMessage            `json:"presets"`
-	Roles          []string                              `json:"roles"`
+	Providers map[string]struct {
+		Type string `json:"type"`
+	} `json:"providers"`
+	Models struct {
+		Default  string `json:"default"`
+		Fast     string `json:"fast"`
+		Reviewer string `json:"reviewer"`
+	} `json:"models"`
+}
+
+// slot returns the model reference one slot holds, or "" when it is unset.
+func (s routingSnapshot) slot(slot string) string {
+	switch slot {
+	case rerouteSlotDefault:
+		return s.Models.Default
+	case rerouteSlotFast:
+		return s.Models.Fast
+	case rerouteSlotReviewer:
+		return s.Models.Reviewer
+	default:
+		return ""
+	}
 }
 
 func (f *Fleet) routingSnapshot(ctx context.Context) (routingSnapshot, error) {
@@ -167,35 +184,24 @@ func (f *Fleet) routingSnapshot(ctx context.Context) (routingSnapshot, error) {
 	if err := json.Unmarshal(raw, &snap); err != nil {
 		return routingSnapshot{}, fmt.Errorf("decode config/get: %w", err)
 	}
-	if snap.Profiles == nil {
-		snap.Profiles = map[string]map[string]json.RawMessage{}
+	if snap.Providers == nil {
+		snap.Providers = map[string]struct {
+			Type string `json:"type"`
+		}{}
 	}
 	return snap, nil
 }
 
-// setRoleBinding writes one role's binding into the active profile and
-// saves the whole routing section. A nil binding removes the role. The
-// engine replaces profiles wholesale, so every other binding is sent back
-// unchanged.
-func (f *Fleet) setRoleBinding(ctx context.Context, snap routingSnapshot, role string, binding json.RawMessage) error {
-	profile := snap.Profiles[snap.DefaultProfile]
-	if profile == nil {
-		profile = map[string]json.RawMessage{}
-	}
-	if binding == nil {
-		delete(profile, role)
-	} else {
-		profile[role] = binding
-	}
-	snap.Profiles[snap.DefaultProfile] = profile
-	_, err := f.controlCall(ctx, "config/set_routing", map[string]any{
-		"profiles": snap.Profiles, "defaultProfile": snap.DefaultProfile,
-	}, false)
+// setSlot writes one direct-model slot and saves it. Every other slot is left
+// alone: config/set_routing patches the slots it is given and keeps the rest,
+// so a reroute of one slot never disturbs another.
+func (f *Fleet) setSlot(ctx context.Context, slot, model string) error {
+	_, err := f.controlCall(ctx, "config/set_routing", map[string]any{slot: model}, false)
 	return err
 }
 
-// applyReroute rebinds a role after its watch fired, records how to undo
-// it, and tells the fleet. It runs at most once per watch: the rule is
+// applyReroute switches a model slot after its watch fired, records how to
+// undo it, and tells the fleet. It runs at most once per watch: the rule is
 // dropped first, so a repeated event cannot reroute twice.
 func (f *Fleet) applyReroute(watchID, watchName string, rule RerouteRule) {
 	// Spend the reroute but keep the rest of the rule, so the watch still
@@ -206,7 +212,7 @@ func (f *Fleet) applyReroute(watchID, watchName string, rule RerouteRule) {
 	if err := f.ws.PutWatchRule(watchID, spent); err != nil {
 		slog.Default().Warn("webbridge: drop watch rule failed", "watch", watchID, "err", err)
 	}
-	if err := f.rerouteRole(watchID, watchName, rule); err != nil {
+	if err := f.rerouteSlot(watchID, watchName, rule); err != nil {
 		slog.Default().Warn("webbridge: reroute failed", "watch", watchName, "err", err)
 		// The rule was spent but nothing changed: put it back so the watch
 		// can still act the next time it fires, and leave a record.
@@ -216,11 +222,11 @@ func (f *Fleet) applyReroute(watchID, watchName string, rule RerouteRule) {
 			slog.Default().Warn("webbridge: restore watch rule failed", "watch", watchID, "err", perr)
 		}
 		f.auditf(AuditEvent{Event: AuditRerouteFailed, OwnerID: DefaultOwnerID,
-			Detail: sectionRouting + ":" + rule.Role, Reason: "watch:" + watchName})
+			Detail: sectionRouting + ":" + rule.Slot, Reason: "watch:" + watchName})
 	}
 }
 
-func (f *Fleet) rerouteRole(watchID, watchName string, rule RerouteRule) error {
+func (f *Fleet) rerouteSlot(watchID, watchName string, rule RerouteRule) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	f.routingMu.Lock()
@@ -229,27 +235,33 @@ func (f *Fleet) rerouteRole(watchID, watchName string, rule RerouteRule) error {
 	if err != nil {
 		return err
 	}
-	if snap.DefaultProfile == "" || snap.Profiles[snap.DefaultProfile] == nil {
-		return errors.New("no active routing profile")
+	if _, known := snap.Providers[modelProviderOf(rule.Model)]; !known {
+		return fmt.Errorf("unknown provider %q", modelProviderOf(rule.Model))
 	}
-	from := snap.Profiles[snap.DefaultProfile][rule.Role]
-	to, _ := json.Marshal(map[string]string{"preset": rule.Preset})
-	if err := f.setRoleBinding(ctx, snap, rule.Role, to); err != nil {
+	from := snap.slot(rule.Slot)
+	if err := f.setSlot(ctx, rule.Slot, rule.Model); err != nil {
 		return err
 	}
 	rr := &Reroute{
-		ID: newAgentID(), WatchID: watchID, Watch: watchName, Role: rule.Role,
-		Profile: snap.DefaultProfile, From: from, To: to, At: f.now(),
+		ID: newAgentID(), WatchID: watchID, Watch: watchName, Slot: rule.Slot,
+		From: from, To: rule.Model, At: f.now(),
 	}
 	f.reroutes.put(rr)
 	f.auditf(AuditEvent{Event: AuditModelsChanged, OwnerID: DefaultOwnerID,
-		Detail: sectionRouting + ":" + rule.Role, Reason: "watch:" + watchName})
+		Detail: sectionRouting + ":" + rule.Slot, Reason: "watch:" + watchName})
 	f.emitReroute(rr)
 	return nil
 }
 
+// modelProviderOf is the provider half of a canonical model reference, or ""
+// when the reference is not canonical.
+func modelProviderOf(model string) string {
+	provider, _, _ := parseBridgeModelRef(model)
+	return provider
+}
+
 // rerouteDelta is a "reroute" fleet delta. Its fields are flat, as the spec
-// lists them, with from and to as display names rather than raw bindings.
+// lists them, with from and to as model references rather than raw bindings.
 type rerouteDelta struct {
 	Kind      string `json:"kind"`
 	SessionID string `json:"sessionId"`
@@ -257,7 +269,7 @@ type rerouteDelta struct {
 	ID        string `json:"id"`
 	WatchID   string `json:"watchId"`
 	Watch     string `json:"watch"`
-	Role      string `json:"role"`
+	Slot      string `json:"slot"`
 	From      string `json:"from"`
 	To        string `json:"to"`
 	At        int64  `json:"at"`
@@ -266,25 +278,9 @@ type rerouteDelta struct {
 func (f *Fleet) emitReroute(rr *Reroute) {
 	f.emit(rerouteDelta{
 		Kind: "reroute", SessionID: studioOwner, AgentID: studioOwner,
-		ID: rr.ID, WatchID: rr.WatchID, Watch: rr.Watch, Role: rr.Role,
-		From: bindingLabel(rr.From), To: bindingLabel(rr.To), At: rr.At.UnixMilli(),
+		ID: rr.ID, WatchID: rr.WatchID, Watch: rr.Watch, Slot: rr.Slot,
+		From: rr.From, To: rr.To, At: rr.At.UnixMilli(),
 	})
-}
-
-// bindingLabel names a role binding for display: its preset, else its
-// custom agent, else empty (an unbound role).
-func bindingLabel(raw json.RawMessage) string {
-	var b struct {
-		Preset      string `json:"preset"`
-		CustomAgent string `json:"customAgent"`
-	}
-	if json.Unmarshal(raw, &b) != nil {
-		return ""
-	}
-	if b.Preset != "" {
-		return b.Preset
-	}
-	return b.CustomAgent
 }
 
 // UndoReroute restores a role's earlier binding. It refuses when the
@@ -302,26 +298,19 @@ func (f *Fleet) UndoReroute(ctx context.Context, id string) (Reroute, error) {
 		f.reroutes.releaseUndo(id)
 		return Reroute{}, err
 	}
-	if snap.DefaultProfile != rr.Profile || !sameJSON(snap.Profiles[rr.Profile][rr.Role], rr.To) {
+	// The slot must still hold exactly what the reroute put there: an undo
+	// never overwrites an edit made since.
+	if snap.slot(rr.Slot) != rr.To {
 		f.reroutes.releaseUndo(id)
-		return Reroute{}, fmt.Errorf("%w: the %s binding changed since", errRerouteConflict, rr.Role)
+		return Reroute{}, fmt.Errorf("%w: the %s slot changed since", errRerouteConflict, rr.Slot)
 	}
-	if err := f.setRoleBinding(ctx, snap, rr.Role, rr.From); err != nil {
+	if err := f.setSlot(ctx, rr.Slot, rr.From); err != nil {
 		f.reroutes.releaseUndo(id)
 		return Reroute{}, err
 	}
 	f.auditf(AuditEvent{Event: AuditModelsChanged, OwnerID: DefaultOwnerID,
-		Detail: sectionRouting + ":" + rr.Role, Reason: "undo-watch:" + rr.Watch})
+		Detail: sectionRouting + ":" + rr.Slot, Reason: "undo-watch:" + rr.Watch})
 	return rr, nil
-}
-
-// sameJSON compares two JSON values by content, not spelling.
-func sameJSON(a, b json.RawMessage) bool {
-	var x, y any
-	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
-		return false
-	}
-	return reflect.DeepEqual(x, y)
 }
 
 // watchSource is one place watches live: an agent's session or the
@@ -461,8 +450,14 @@ func (s *Server) startWatch(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "onTrip.reroute is allowed only on Studio watches"})
 			return
 		}
-		if rule.Role == "" || rule.Preset == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "onTrip.reroute needs a role and a preset"})
+		if rule.Slot == "" || rule.Model == "" {
+			// A client written before direct models names a role and a preset;
+			// it is migrated here, so the rule is refused only when it states
+			// neither form.
+			normalizeRerouteRule(rule)
+		}
+		if rule.Slot == "" || rule.Model == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "onTrip.reroute needs a slot and a model"})
 			return
 		}
 		if err := s.fleet.validateReroute(r.Context(), *rule); err != nil {
@@ -523,25 +518,29 @@ func agentIfOwner(owner string) string {
 	return owner
 }
 
-// validateReroute checks a rule against the stored config so a typo
-// fails at creation rather than silently never rerouting. A config the
-// bridge cannot read does not block creation.
+// validateReroute checks a rule against the stored config so a typo fails at
+// creation rather than silently never rerouting. A config the bridge cannot
+// read does not block creation.
+//
+// A rule that still names a role and a preset — a client written before direct
+// models — is migrated first, so a mixed-version operator is never refused for
+// using the form this version reads on load.
 func (f *Fleet) validateReroute(ctx context.Context, rule RerouteRule) error {
+	normalizeRerouteRule(&rule)
+	switch rule.Slot {
+	case rerouteSlotDefault, rerouteSlotFast, rerouteSlotReviewer:
+	default:
+		return fmt.Errorf("unknown slot %q", rule.Slot)
+	}
+	if _, _, ok := parseBridgeModelRef(rule.Model); !ok {
+		return fmt.Errorf("%q is not a canonical \"<provider>/<model>\" reference", rule.Model)
+	}
 	snap, err := f.routingSnapshot(ctx)
 	if err != nil {
 		return nil
 	}
-	if _, ok := snap.Presets[rule.Preset]; !ok {
-		return fmt.Errorf("unknown preset %q", rule.Preset)
-	}
-	if len(snap.Roles) > 0 {
-		known := false
-		for _, r := range snap.Roles {
-			known = known || r == rule.Role
-		}
-		if !known {
-			return fmt.Errorf("unknown role %q", rule.Role)
-		}
+	if _, known := snap.Providers[modelProviderOf(rule.Model)]; !known {
+		return fmt.Errorf("unknown provider %q", modelProviderOf(rule.Model))
 	}
 	return nil
 }

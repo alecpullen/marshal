@@ -116,13 +116,18 @@ func TestBudgetAndRerouteDeltasAreFlat(t *testing.T) {
 		if json.Unmarshal(e.Data, &m) != nil || m["kind"] != "reroute" {
 			continue
 		}
-		for _, k := range []string{"id", "watchId", "watch", "role", "from", "to", "at"} {
+		for _, k := range []string{"id", "watchId", "watch", "slot", "from", "to", "at"} {
 			if _, ok := m[k]; !ok {
 				t.Errorf("reroute delta lacks top-level %q: %v", k, m)
 			}
 		}
+		// From and To are model references in the clear, not raw bindings: a
+		// client renders them without knowing the routing document.
 		if _, ok := m["from"].(string); !ok {
-			t.Errorf("from = %v, want a display string", m["from"])
+			t.Errorf("from = %v, want a model reference", m["from"])
+		}
+		if _, ok := m["to"].(string); !ok {
+			t.Errorf("to = %v, want a model reference", m["to"])
 		}
 	}
 }
@@ -174,7 +179,7 @@ func TestRerouteFailureRestoresTheRuleAndAudits(t *testing.T) {
 	if _, ok := h.f.ws.WatchRule("w1"); !ok {
 		t.Fatal("a failed reroute dropped the rule for good")
 	}
-	if h.binding("implementer") != `{"preset":"slow"}` {
+	if h.slot("fast") != "test/slow" {
 		t.Fatal("binding changed despite the failure")
 	}
 	// The next firing succeeds now that the rule was restored.
@@ -182,7 +187,7 @@ func TestRerouteFailureRestoresTheRuleAndAudits(t *testing.T) {
 	failing = false
 	failSet.Unlock()
 	h.fire("fired")
-	waitFor(t, 5*time.Second, "reroute applied", func() bool { return h.binding("implementer") == `{"preset":"fast"}` })
+	waitFor(t, 5*time.Second, "reroute applied", func() bool { return h.slot("fast") == "test/fast" })
 }
 
 func TestRerouteUndoIsAtomic(t *testing.T) {

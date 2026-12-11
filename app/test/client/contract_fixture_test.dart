@@ -54,6 +54,7 @@ final _codecs = <String, _Codec>{
   'AgentState': (json) => AgentState.fromWire(json! as String).wire,
   'AgentStatus': (json) => AgentStatus.fromJson(_object(json)).toJson(),
   'AgentWorkspace': (json) => AgentWorkspace.fromJson(_object(json)).toJson(),
+  'WorkerSubagent': (json) => WorkerSubagent.fromJson(_object(json)).toJson(),
   'GateOverride': (json) => GateOverride.fromJson(_object(json)).toJson(),
   'PendingKind': (json) => PendingKind.fromWire(json! as String).wire,
   'PendingRequest': (json) => PendingRequest.fromJson(_object(json)).toJson(),

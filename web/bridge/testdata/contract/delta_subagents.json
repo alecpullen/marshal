@@ -1,0 +1,1 @@
+{"kind":"subagents","sessionId":"s-1","subagents":[{"id":3,"label":"scout","status":"running","model":"m","provider":"ollama-cloud","headline":"Reading the config.","drillable":true,"mode":"worktree","integration":"ready"},{"id":4,"label":"reviewer","status":"done"}]}

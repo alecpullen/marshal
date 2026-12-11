@@ -162,6 +162,7 @@ func (f *runFollower) run(events <-chan pubsub.Event[session.Event]) {
 			if f.following() && f.state != nil {
 				f.tm.flushDirtyStack(f.sessionID, f.state)
 			}
+			f.sendSubagents()
 		}
 	}
 }
@@ -328,6 +329,19 @@ func (f *runFollower) forward(ev pubsub.Event[session.Event]) {
 		return
 	}
 	fwd.forward(ev)
+}
+
+// sendSubagents pushes the session's child list through the followed run's
+// forwarder. With no run followed nothing is sent: the turn that dispatches
+// children carries its own list, and a session with no run has none to report.
+func (f *runFollower) sendSubagents() {
+	f.mu.Lock()
+	fwd := f.fwd
+	f.mu.Unlock()
+	if fwd == nil {
+		return
+	}
+	fwd.sendSubagents()
 }
 
 // notifyUpdate sends one followed_run update. A notification failure is

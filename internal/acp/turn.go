@@ -751,6 +751,14 @@ type turnForwarder struct {
 	// whenever it changes — a resume can come back on another route.
 	lastRoute routeSummary
 	routeSent bool
+
+	// subagentsMu guards lastSubagents (the encoded "subagents" update last
+	// sent) and subagentsSent. The encoding is compared rather than the list
+	// because the whole list travels, so a change to any child — a start, a
+	// headline, a finish — is what makes the encoding differ.
+	subagentsMu   sync.Mutex
+	lastSubagents []byte
+	subagentsSent bool
 }
 
 // sendRoute sends the session's route as a "route" session/update when it
@@ -836,6 +844,7 @@ func (f *turnForwarder) forward(ev pubsub.Event[session.Event]) {
 	f.m.markStackDirty(f.sessionID)
 	f.sendTodos(ev)
 	f.sendRoute()
+	f.sendSubagents()
 	update, hasUpdate := eventToSessionUpdate(ev, f.proj)
 	if hasUpdate {
 		if notifyErr := f.m.notify("session/update", SessionUpdateParams{
@@ -1209,12 +1218,13 @@ func (m *TurnManager) runTurn(
 	// that used to live here, built as a value so the follower can share it:
 	// a failed notify, a failed bridge call or a failed access resolution
 	// cancels the turn and its subscription, as those paths always did.
-	forward := m.newTurnForwarder(turnCtx, sessionID, rt, forwarderOptions{
+	fwd := m.newTurnForwarder(turnCtx, sessionID, rt, forwarderOptions{
 		failed: func() {
 			slotCancel()
 			subCancel()
 		},
-	}).forward
+	})
+	forward := fwd.forward
 
 	// serveFence answers one fence request: it forwards the events already
 	// buffered in the subscription — the ones published before the caller
@@ -1251,6 +1261,10 @@ func (m *TurnManager) runTurn(
 			if rt.State != nil {
 				m.flushDirtyStack(sessionID, rt.State)
 			}
+			// A child that starts, changes its headline or finishes need not
+			// publish a parent transcript event, so the ticker is what carries
+			// its list to a client that is not reading the session's status.
+			fwd.sendSubagents()
 		case answer := <-turnFence.requests():
 			serveFence(answer)
 		case <-turnCtx.Done():

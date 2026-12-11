@@ -123,6 +123,7 @@ var fixtureTypes = map[string]reflect.Type{
 	"AgentState":      reflect.TypeOf(AgentState("")),
 	"AgentStatus":     reflect.TypeOf(AgentStatus{}),
 	"AgentWorkspace":  reflect.TypeOf(AgentWorkspace{}),
+	"WorkerSubagent":  reflect.TypeOf(WorkerSubagent{}),
 	"GateOverride":    reflect.TypeOf(GateOverride{}),
 	"PendingKind":     reflect.TypeOf(PendingKind("")),
 	"PendingRequest":  reflect.TypeOf(PendingRequest{}),

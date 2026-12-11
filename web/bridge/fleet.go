@@ -2665,7 +2665,11 @@ func (f *Fleet) Snapshot() []AgentStatus {
 			StepsDone: live.stepsDone,
 			TodosDone: live.todosDone, TodosTotal: live.todosTotal, TodoCurrent: live.todoCurrent,
 			Model: live.model, Provider: live.provider, Preset: live.preset,
-			Isolated: a.Isolated, Branch: a.Branch, UpdatedAt: live.updatedAt,
+			// The session's children, as it last reported them. Nil is
+			// "not reported" and an empty list is "reported none", so a
+			// client only clears the children it showed on the second.
+			Subagents: live.subagents,
+			Isolated:  a.Isolated, Branch: a.Branch, UpdatedAt: live.updatedAt,
 			SourceKind: a.SourceKind, ReadOnly: a.ReadOnly,
 			TargetBranch: a.TargetBranch, PRUrl: a.PRUrl,
 			GateOverride: a.GateOverride, Workspace: a.Workspace,
@@ -3100,7 +3104,36 @@ func (f *Fleet) restoreSession(ctx context.Context, rt *agentRuntime, a Agent) e
 	if st, err := rt.reg.AccessState(ctx, a.SessionID); err == nil {
 		f.live.setAccess(rt.id, a.SessionID, st)
 	}
+	// Children likewise: a reattached session sends no "subagents" update for
+	// the children it already had, so its first status read is what fills the
+	// list and a reloaded Studio shows them without waiting for a change.
+	if list, ok := f.readSubagents(ctx, rt, a.SessionID); ok {
+		f.live.setSubagents(rt.id, list)
+	}
 	return nil
+}
+
+// readSubagents reads one session's child list from its own status. It is the
+// reattach path: nothing pushes the children a reattached session already had,
+// so the list is read once rather than waited for. A session the bridge cannot
+// ask, or one that does not project its children, reports not-known rather
+// than an empty list — the two are different, and only the second may clear
+// what a row shows.
+func (f *Fleet) readSubagents(ctx context.Context, rt *agentRuntime, sessionID string) ([]contract.WorkerSubagent, bool) {
+	if rt == nil || rt.child == nil || sessionID == "" {
+		return nil, false
+	}
+	raw, err := rt.child.Request(ctx, "session/status", map[string]any{"sessionId": sessionID})
+	if err != nil {
+		return nil, false
+	}
+	var status struct {
+		Subagents json.RawMessage `json:"subagents"`
+	}
+	if json.Unmarshal(raw, &status) != nil || len(status.Subagents) == 0 {
+		return nil, false
+	}
+	return workerSubagentsOf(status.Subagents)
 }
 
 // ReattachAll reconnects to every retained ordinary agent that start-up

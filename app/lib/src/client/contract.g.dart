@@ -592,6 +592,95 @@ class AccessState {
   }
 }
 
+/// WorkerSubagent is one child of an agent's session, as the agent reports it.
+/// It is what an agent's row nests under it, so a worker's own children show
+/// where the work is.
+///
+/// The agent sends it on its status and on the "subagents" delta, both from the
+/// same projection, so the two cannot describe a child differently.
+class WorkerSubagent {
+  const WorkerSubagent({
+    required this.id,
+    this.label,
+    required this.status,
+    this.model,
+    this.provider,
+    this.headline,
+    this.drillable,
+    this.mode,
+    this.integration,
+  });
+
+  /// ID is the session's own child id: the id a client drills into for the
+  /// child's transcript, stable for the child's life.
+  final int id;
+  /// Label is what the session called the child (its agent name, or a short
+  /// description of the task).
+  final String? label;
+  /// Status is exactly what the agent reported — "running", "done" or
+  /// "failed". A client counts a status it does not know as neither done nor
+  /// failed: a newer agent may report one this client has never seen.
+  final String status;
+  /// Model and Provider are the route the child runs on, as the session
+  /// dispatched it. Empty is unknown, never a guess.
+  final String? model;
+  final String? provider;
+  /// Headline is the first sentence of the running child's latest narration.
+  /// Empty for a child that has not narrated, and for one no longer running.
+  final String? headline;
+  /// Drillable is true when the agent keeps the child's state, which is what
+  /// makes its transcript readable. False is a status-only card: a client then
+  /// offers no drill rather than a dead one.
+  final bool? drillable;
+  /// Mode and Integration are the child's owned-workspace evidence: how it
+  /// ran, and what became of its integration. Empty is unknown — a record
+  /// that predates the field, or has not settled — and is never success.
+  final String? mode;
+  final String? integration;
+
+  factory WorkerSubagent.fromJson(Map<String, dynamic> json) {
+    return WorkerSubagent(
+      id: (json['id'] as num).toInt(),
+      label: json['label'] as String?,
+      status: json['status'] as String,
+      model: json['model'] as String?,
+      provider: json['provider'] as String?,
+      headline: json['headline'] as String?,
+      drillable: json['drillable'] as bool?,
+      mode: json['mode'] as String?,
+      integration: json['integration'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    if (label != null) {
+      json['label'] = label;
+    }
+    json['status'] = status;
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (provider != null) {
+      json['provider'] = provider;
+    }
+    if (headline != null) {
+      json['headline'] = headline;
+    }
+    if (drillable != null) {
+      json['drillable'] = drillable;
+    }
+    if (mode != null) {
+      json['mode'] = mode;
+    }
+    if (integration != null) {
+      json['integration'] = integration;
+    }
+    return json;
+  }
+}
+
 /// AgentStatus is one agent as GET /api/agents reports it.
 class AgentStatus {
   const AgentStatus({
@@ -610,6 +699,7 @@ class AgentStatus {
     this.stepsDone,
     this.todosDone,
     this.todosTotal,
+    this.subagents,
     this.todoCurrent,
     this.model,
     this.provider,
@@ -667,6 +757,12 @@ class AgentStatus {
   /// shows a progress row only for a non-zero total, never "0 of 0".
   final int? todosDone;
   final int? todosTotal;
+  /// Subagents are the session's children, whole. Nil means the agent has not
+  /// reported children — an agent on an older marshal, or one that has never
+  /// dispatched a child — and an empty list means it reported none. A client
+  /// keeps the two apart, because only the second is evidence that a child it
+  /// was showing is gone.
+  final List<WorkerSubagent>? subagents;
   /// TodoCurrent is the content of the first todo in progress, in one line,
   /// or empty when none is.
   final String? todoCurrent;
@@ -753,6 +849,10 @@ class AgentStatus {
       stepsDone: (json['stepsDone'] as num?)?.toInt(),
       todosDone: (json['todosDone'] as num?)?.toInt(),
       todosTotal: (json['todosTotal'] as num?)?.toInt(),
+      subagents: _listOrNull(
+        json['subagents'],
+        (value) => _object(value, WorkerSubagent.fromJson),
+      ),
       todoCurrent: json['todoCurrent'] as String?,
       model: json['model'] as String?,
       provider: json['provider'] as String?,
@@ -830,6 +930,11 @@ class AgentStatus {
     }
     if (todosTotal != null) {
       json['todosTotal'] = todosTotal;
+    }
+    if (subagents != null) {
+      json['subagents'] = [
+        for (final value in subagents!) value.toJson(),
+      ];
     }
     if (todoCurrent != null) {
       json['todoCurrent'] = todoCurrent;
@@ -21332,6 +21437,7 @@ enum DeltaKind {
   deltaTelemetry('telemetry'),
   deltaTodos('todos'),
   deltaRoute('route'),
+  deltaSubagents('subagents'),
   deltaWatch('watch'),
   deltaRun('run'),
   deltaPending('pending'),
@@ -21378,6 +21484,7 @@ class FleetDelta {
     this.model,
     this.provider,
     this.preset,
+    this.subagents,
     this.pendingKind,
     this.gate,
     this.agentID,
@@ -21409,6 +21516,11 @@ class FleetDelta {
   final String? model;
   final String? provider;
   final String? preset;
+  /// Subagents is the session's child list, whole. A delta that carries it
+  /// replaces the agent's list; a delta that does not says nothing about it.
+  /// An empty list is the agent's report that it has no children, which is
+  /// not the same as a nil (absent) list.
+  final List<WorkerSubagent>? subagents;
   final PendingKind? pendingKind;
   final GateRecord? gate;
   final String? agentID;
@@ -21453,6 +21565,10 @@ class FleetDelta {
       model: json['model'] as String?,
       provider: json['provider'] as String?,
       preset: json['preset'] as String?,
+      subagents: _listOrNull(
+        json['subagents'],
+        (value) => _object(value, WorkerSubagent.fromJson),
+      ),
       pendingKind: pendingKind,
       gate: _objectOrNull(
         json['gate'],
@@ -21506,6 +21622,11 @@ class FleetDelta {
     }
     if (preset != null) {
       json['preset'] = preset;
+    }
+    if (subagents != null) {
+      json['subagents'] = [
+        for (final value in subagents!) value.toJson(),
+      ];
     }
     if (pendingKind != null) {
       json['pendingKind'] = rawEnums['pendingKind'] ?? pendingKind!.wire;

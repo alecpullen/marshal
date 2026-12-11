@@ -1,0 +1,5 @@
+The spec is the design document docs/studio-fleet-factory/factory-subagents-design.md on branch docs/factory-subagents (draft PR #254), the same text submitted as plan 1's spec. It is not in this checkout: fetch it with `git fetch origin docs/factory-subagents && git show FETCH_HEAD:docs/studio-fleet-factory/factory-subagents-design.md`. This plan implements decision D4.
+
+Prerequisite: the Floor pull request (branch fix/floor-lanes-parked-workers) must be merged into main before this runs; it adds the neighbouring AgentStatus/FleetDelta fields (todos, route) and the agent-reported-state path this plan follows. If its fields are not on main when you start, stop and return needs_input saying so. This item is not run alongside plan 1 (both touch factoryChildProjection); if plan 1's widened projection is on main, reuse it.
+
+Commit once per task, titled `factory-subagents-2: task <n> — <title>`.

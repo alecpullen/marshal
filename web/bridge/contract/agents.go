@@ -116,6 +116,41 @@ type AccessState struct {
 	Revision uint64 `json:"access_revision"`
 }
 
+// WorkerSubagent is one child of an agent's session, as the agent reports it.
+// It is what an agent's row nests under it, so a worker's own children show
+// where the work is.
+//
+// The agent sends it on its status and on the "subagents" delta, both from the
+// same projection, so the two cannot describe a child differently.
+type WorkerSubagent struct {
+	// ID is the session's own child id: the id a client drills into for the
+	// child's transcript, stable for the child's life.
+	ID int64 `json:"id"`
+	// Label is what the session called the child (its agent name, or a short
+	// description of the task).
+	Label string `json:"label,omitempty"`
+	// Status is exactly what the agent reported — "running", "done" or
+	// "failed". A client counts a status it does not know as neither done nor
+	// failed: a newer agent may report one this client has never seen.
+	Status string `json:"status"`
+	// Model and Provider are the route the child runs on, as the session
+	// dispatched it. Empty is unknown, never a guess.
+	Model    string `json:"model,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	// Headline is the first sentence of the running child's latest narration.
+	// Empty for a child that has not narrated, and for one no longer running.
+	Headline string `json:"headline,omitempty"`
+	// Drillable is true when the agent keeps the child's state, which is what
+	// makes its transcript readable. False is a status-only card: a client then
+	// offers no drill rather than a dead one.
+	Drillable bool `json:"drillable,omitempty"`
+	// Mode and Integration are the child's owned-workspace evidence: how it
+	// ran, and what became of its integration. Empty is unknown — a record
+	// that predates the field, or has not settled — and is never success.
+	Mode        string `json:"mode,omitempty"`
+	Integration string `json:"integration,omitempty"`
+}
+
 // AgentStatus is one agent as GET /api/agents reports it.
 type AgentStatus struct {
 	ID      string `json:"id"`
@@ -151,6 +186,12 @@ type AgentStatus struct {
 	// shows a progress row only for a non-zero total, never "0 of 0".
 	TodosDone  int `json:"todosDone,omitempty"`
 	TodosTotal int `json:"todosTotal,omitempty"`
+	// Subagents are the session's children, whole. Nil means the agent has not
+	// reported children — an agent on an older marshal, or one that has never
+	// dispatched a child — and an empty list means it reported none. A client
+	// keeps the two apart, because only the second is evidence that a child it
+	// was showing is gone.
+	Subagents []WorkerSubagent `json:"subagents,omitempty"`
 	// TodoCurrent is the content of the first todo in progress, in one line,
 	// or empty when none is.
 	TodoCurrent string `json:"todoCurrent,omitempty"`

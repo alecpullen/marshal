@@ -17,7 +17,11 @@ const (
 	// DeltaRoute reports the model route the session answers on: Model,
 	// Provider and Preset. A telemetry delta carries them when the agent's
 	// telemetry did.
-	DeltaRoute          DeltaKind = "route"
+	DeltaRoute DeltaKind = "route"
+	// DeltaSubagents reports the session's children: Subagents, whole. The
+	// delta always carries the complete list rather than a patch — lists are
+	// short, and a whole list cannot drift the way a patch can.
+	DeltaSubagents      DeltaKind = "subagents"
 	DeltaWatch          DeltaKind = "watch"
 	DeltaRun            DeltaKind = "run"
 	DeltaPending        DeltaKind = "pending"
@@ -53,19 +57,24 @@ type FleetDelta struct {
 	TodoCurrent *string `json:"todoCurrent,omitempty"`
 	// Model, Provider and Preset are the route the session answers on. A delta
 	// that carries a Model replaces all three.
-	Model       string          `json:"model,omitempty"`
-	Provider    string          `json:"provider,omitempty"`
-	Preset      string          `json:"preset,omitempty"`
-	PendingKind PendingKind     `json:"pendingKind,omitempty"`
-	Gate        *GateRecord     `json:"gate,omitempty"`
-	AgentID     string          `json:"agentId,omitempty"`
-	Run         json.RawMessage `json:"run,omitempty"`
-	Watch       json.RawMessage `json:"event,omitempty"`
-	At          int64           `json:"at,omitempty"`
-	ToolStats   json.RawMessage `json:"toolStats,omitempty"`
-	Rules       json.RawMessage `json:"rules,omitempty"`
-	Held        *bool           `json:"held,omitempty"`
-	By          string          `json:"by,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	Preset   string `json:"preset,omitempty"`
+	// Subagents is the session's child list, whole. A delta that carries it
+	// replaces the agent's list; a delta that does not says nothing about it.
+	// An empty list is the agent's report that it has no children, which is
+	// not the same as a nil (absent) list.
+	Subagents   []WorkerSubagent `json:"subagents,omitempty"`
+	PendingKind PendingKind      `json:"pendingKind,omitempty"`
+	Gate        *GateRecord      `json:"gate,omitempty"`
+	AgentID     string           `json:"agentId,omitempty"`
+	Run         json.RawMessage  `json:"run,omitempty"`
+	Watch       json.RawMessage  `json:"event,omitempty"`
+	At          int64            `json:"at,omitempty"`
+	ToolStats   json.RawMessage  `json:"toolStats,omitempty"`
+	Rules       json.RawMessage  `json:"rules,omitempty"`
+	Held        *bool            `json:"held,omitempty"`
+	By          string           `json:"by,omitempty"`
 }
 
 // BudgetScope is which cap a budget delta reports on.

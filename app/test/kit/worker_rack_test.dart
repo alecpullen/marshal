@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -239,4 +240,74 @@ void main() {
       );
     }
   }
+
+  testWidgets(
+    'a narrow WorkerRack is one full-width row per slot, with its state in a '
+    'word and its long lines whole',
+    (tester) async {
+      const summary =
+          'Waiting on you: keep the inspector docked at 1080px and say why';
+      const detail =
+          'Make the Factory Floor lanes and workers section read well on a '
+          'phone, whatever the length of its title';
+      var taps = 0;
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 358,
+          child: WorkerRack(
+            label: 'Workers',
+            hint: 'Click a slot to open in TUI',
+            slots: [
+              RackSlotData(
+                slotCode: 'W1',
+                host: 'studio-box-under-the-stairs',
+                role: 'Implementer',
+                detail: detail,
+                status: Status.needsYou,
+                tooltip: 'marshal attach ag-1',
+                summary: summary,
+                age: '2m',
+                onTap: () => taps++,
+              ),
+              const RackSlotData(
+                slotCode: 'L2',
+                host: 'mac-mini',
+                role: 'Empty',
+                detail: 'Lane 2',
+                status: Status.idle,
+                stateWord: 'Free',
+                tooltip: 'Lane 2 · empty',
+              ),
+            ],
+          ),
+        ),
+        width: 390,
+        height: 900,
+      );
+
+      expect(find.text('Click a slot to open in TUI'), findsNothing);
+      expect(find.text('Needs you'), findsOneWidget);
+      expect(find.text('Free'), findsOneWidget);
+      expect(find.text('2m'), findsOneWidget);
+      for (final text in [summary, detail]) {
+        final paragraph = tester.renderObject<RenderParagraph>(find.text(text));
+        expect(paragraph.didExceedMaxLines, isFalse, reason: text);
+      }
+
+      final frame = tester.getRect(find.byType(WorkerRack));
+      final rows = find.descendant(
+        of: find.byType(WorkerRack),
+        matching: find.byType(Surface),
+      );
+      for (final element in rows.evaluate().skip(1)) {
+        final r = tester.getRect(find.byWidget(element.widget));
+        expect(r.width, frame.width - 2 * Space.s12);
+        expect(r.height, greaterThanOrEqualTo(Sizes.touch));
+      }
+
+      await tester.tap(find.text('Implementer'));
+      expect(taps, 1);
+    },
+  );
 }

@@ -1,0 +1,184 @@
+import 'package:marshal_app/src/client/contract.g.dart' as contract;
+import 'package:marshal_app/src/client/host.dart';
+import 'package:marshal_app/src/model/floor_model.dart';
+import 'package:marshal_app/src/model/overview_model.dart';
+import 'package:marshal_app/src/model/plan_progress.dart';
+import 'package:marshal_app/src/model/queue_model.dart';
+import 'package:marshal_app/src/model/thread_ref.dart';
+
+import '../../model/support.dart';
+
+/// The Floor a person with several lanes and workers sees: three lanes held
+/// by orders with long titles and one empty, six workers on hosts and
+/// projects with long names, one of them waiting on the person, and one
+/// parked.
+FloorModel busyRackFloor({DateTime? now}) {
+  final at = now ?? DateTime.utc(2026, 11, 17, 12);
+  const hostA = 'studio-box-under-the-stairs';
+  const hostB = 'build-arm-mac-mini-two';
+  const projectA = '/home/u/marshal-with-a-very-long-project-name';
+  const projectB = '/home/u/widgets';
+
+  final implementing = factoryItem(
+    id: 'wo-12',
+    title:
+        'Make the Factory Floor lanes and workers section read well on a phone',
+    state: 'implementing',
+    project: projectA,
+    repo: 'acme/marshal',
+    workers: [
+      factoryWorker(
+        agentId: 'ag-impl-1',
+        role: 'implementer',
+        spawnEffectId: 'effect-1',
+      ),
+    ],
+  );
+  final asking = factoryItem(
+    id: 'wo-13',
+    title: 'Telemetry host reachability chips and a long name beside them',
+    state: 'implementing',
+    project: projectB,
+    repo: 'acme/widgets',
+    workers: [
+      factoryWorker(
+        agentId: 'ag-impl-2',
+        role: 'implementer',
+        spawnEffectId: 'effect-2',
+      ),
+    ],
+    decision: contract.FactoryDecision.fromJson({
+      'id': 'dec-1',
+      'kind': 'question',
+      'question': 'Keep the inspector docked at 1080px?',
+      'reason': 'Medium opens it inside a sheet.',
+      'effectId': 'effect-2',
+      'createdAt': '2026-11-17T04:02:00Z',
+    }),
+  );
+  final reviewing = factoryItem(
+    id: 'wo-14',
+    title: 'Reviewer parked beside a title that goes on and on past the edge',
+    state: 'reviewing',
+    project: projectB,
+    repo: 'acme/widgets',
+    workers: [
+      factoryWorker(agentId: 'ag-rev-1', role: 'reviewer'),
+      factoryWorker(agentId: 'ag-impl-3', role: 'implementer', parked: true),
+    ],
+  );
+  final queuedOne = factoryItem(
+    id: 'wo-15',
+    title: 'Prioritize intake queue labels',
+    state: 'queued',
+    project: projectA,
+    repo: 'acme/marshal',
+  );
+
+  QueueRow row(contract.FactoryItem item, {required bool lane}) => QueueRow(
+    entry: contract.FactoryQueueEntry.fromJson({
+      'itemId': item.id,
+      'rank': 'a${item.id}',
+      'lane': lane,
+      if (!lane) 'waiting': 'lane',
+    }),
+    item: item,
+    on: const [],
+  );
+
+  ThreadRef worker(
+    String hostName,
+    String id,
+    String project, {
+    String? activity,
+    int? todosDone,
+    int? todosTotal,
+    String? model,
+    String? provider,
+  }) => threadFor(
+    hostName,
+    agent(
+      id: id,
+      project: project,
+      status: contract.AgentState.agentRunning,
+      activity: activity,
+      lastActive: at.subtract(const Duration(minutes: 2)),
+      todosDone: todosDone,
+      todosTotal: todosTotal,
+      model: model,
+      provider: provider,
+    ),
+  );
+
+  return buildFloorModel(
+    items: [
+      (host: hostA, item: implementing),
+      (host: hostA, item: asking),
+      (host: hostB, item: reviewing),
+      (host: hostA, item: queuedOne),
+    ],
+    queueRows: [
+      row(implementing, lane: true),
+      row(asking, lane: true),
+      row(reviewing, lane: true),
+      row(queuedOne, lane: false),
+    ],
+    lanes: 4,
+    held: 3,
+    queueHost: hostA,
+    workerAgents: [
+      worker(
+        hostA,
+        'ag-impl-1',
+        projectA,
+        activity: 'file.edit app/lib/src/ui/kit/worker_rack.dart',
+        todosDone: 3,
+        todosTotal: 7,
+        model: 'deepseek-v4.1-flash:1017',
+        provider: 'ollama-cloud',
+      ),
+      worker(
+        hostA,
+        'ag-impl-2',
+        projectB,
+        activity: 'Waiting on you: keep the inspector docked at 1080px?',
+      ),
+      worker(
+        hostB,
+        'ag-rev-1',
+        projectB,
+        activity: 'shell.run go test ./... -run TestSomethingVeryLongIndeed',
+        model: 'gpt-x',
+        provider: 'openai',
+      ),
+    ],
+    planProgress: const {(hostA, 'wo-12'): PlanTaskProgress(total: 5, done: 2)},
+    independentAgents: [
+      worker(
+        hostB,
+        'ag-coord-1',
+        projectA,
+        activity: 'Balancing host queues across every reachable machine',
+      ),
+    ],
+    hosts: [
+      HostCapacity(
+        host: hostA,
+        reach: HostReach.live,
+        lastContact: at,
+        threads: 3,
+        needsYou: 1,
+      ),
+      HostCapacity(
+        host: hostB,
+        reach: HostReach.live,
+        lastContact: at,
+        threads: 2,
+        needsYou: 0,
+      ),
+    ],
+    needsYouCount: 1,
+    readyPullCount: 0,
+    selectedItemId: implementing.id,
+  );
+}

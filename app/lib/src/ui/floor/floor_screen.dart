@@ -888,6 +888,7 @@ class _FloorScreenState extends State<FloorScreen> {
             role: lane.filled ? (lane.title ?? lane.itemID!) : 'Empty',
             detail: 'Lane ${lane.number}',
             status: lane.filled ? Status.running : Status.idle,
+            stateWord: lane.filled ? '' : 'Free',
             tooltip: lane.filled
                 ? 'Lane ${lane.number} · ${lane.title ?? lane.itemID}'
                 : 'Lane ${lane.number} · empty',

@@ -984,3 +984,118 @@ func TestFactoryPromptDelegationOnlyWhenEnabled(t *testing.T) {
 		}
 	})
 }
+
+// repairPromptItem is the item a repair round follows: one completed round whose
+// review sent the change back, so round 2 is a repair with evidence.
+func repairPromptItem() FactoryItem {
+	i := loopItem()
+	i.Rounds = []FactoryRound{{Number: 1, HeadSHA: "prior-head", Review: &FactoryReport{Findings: []ReviewFinding{{Title: "the gate is broken", Severity: "blocking", Path: "web/bridge/factory_gate.go", Line: 7, Body: "a blocking body"}}}}}
+	return i
+}
+
+// TestFactoryRepairPromptNamesUnintegratedChildren pins design D2's repair half:
+// a round that follows a rejection is told, one line per subagent, what its
+// session reports as never integrated, and a round with nothing unaccounted for
+// carries no such lines at all.
+func TestFactoryRepairPromptNamesUnintegratedChildren(t *testing.T) {
+	conflict := FactoryChild{ID: 2, Label: "task 3", TaskKey: "task 3", Mode: "isolated", Integration: "conflict", Candidate: "c0ffee"}
+	silent := FactoryChild{ID: 4, Label: "task 5", TaskKey: "task 5", Mode: "isolated"}
+	t.Run("an integration rejection's children are listed", func(t *testing.T) {
+		i := repairPromptItem()
+		e := factoryNext(&i, "implement", "implementer", 2, time.Now())
+		prompt, err := BuildFactoryRepairPrompt(i, *e, []FactoryChild{conflict, silent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			"Unintegrated subagent 2 (task 3): conflict",
+			"Unintegrated subagent 4 (task 5): no integration record",
+			"agent.integrate",
+			"agent.discard",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("the repair prompt does not name %q:\n%s", want, prompt)
+			}
+		}
+		// The lines follow the existing evidence, and the review finding the
+		// round also answers is still there.
+		if !strings.Contains(prompt, "Review finding [blocking] the gate is broken") {
+			t.Fatalf("the repair prompt lost its review finding:\n%s", prompt)
+		}
+	})
+
+	t.Run("a repair with nothing unaccounted for carries no lines", func(t *testing.T) {
+		i := repairPromptItem()
+		e := factoryNext(&i, "implement", "implementer", 2, time.Now())
+		prompt, err := BuildFactoryRepairPrompt(i, *e, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(prompt, "Unintegrated subagent") {
+			t.Fatalf("a repair with no unintegrated child named one:\n%s", prompt)
+		}
+		// Byte for byte what the plain builder gives for the same round, so a
+		// repair that has nothing to integrate is the prompt it always was.
+		plain, err := BuildFactoryPrompt(i, *e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prompt != plain {
+			t.Fatalf("a repair with no unintegrated child changed:\n got %q\nwant %q", prompt, plain)
+		}
+	})
+
+	t.Run("an accepted child is never named", func(t *testing.T) {
+		// The list is computed from the same state rules the check applies, so
+		// an integrated child with a candidate and a child with no changes are
+		// both left out, and so is a shared one.
+		children := []FactoryChild{
+			{ID: 1, Mode: "isolated", Integration: "integrated", Candidate: "abc"},
+			{ID: 2, Mode: "isolated", Integration: "no_changes"},
+			{ID: 3, Mode: "shared", Integration: "conflict"},
+			{ID: 4, Mode: "", Integration: "conflict"},
+		}
+		if got := factoryUnintegratedChildren(FactoryChildSession{Known: true, Children: children}); len(got) != 0 {
+			t.Fatalf("accepted children were named: %+v", got)
+		}
+		// An unread projection names nothing: there is no child to name.
+		if got := factoryUnintegratedChildren(FactoryChildSession{Known: false, Children: children}); len(got) != 0 {
+			t.Fatalf("an unread projection named children: %+v", got)
+		}
+	})
+}
+
+// TestFactoryRepairPromptReachesTheWorker proves the wiring: the prompt the
+// worker is actually sent on a repair round names the child its session reports
+// as unintegrated, and a first round reads nothing at all.
+func TestFactoryRepairPromptReachesTheWorker(t *testing.T) {
+	dw := newDelegatedWorkers(t, "i1", "s1")
+	dw.item.Approvals[0].ImplementerSubagents = factoryEnabledSnapshot()
+	dw.item.Rounds = []FactoryRound{{Number: 1, HeadSHA: "prior-head"}}
+	dw.script(t, 0,
+		delegatedTurnStack(t, "turn:1", nil, ""),
+		delegatedTurnStack(t, "turn:2", nil, delegatedReport("op1")),
+		delegatedStatus(t, true, delegatedChildWorkspace(7, "done", isolatedWorkspace("task 3", "marshal/sub/task-3", "c0ffee", "conflict"))))
+	effect := FactoryEffect{ID: "op1", Kind: "implement", Round: 2, Worker: &dw.workers[0]}
+	if _, err := newFactoryWorkers(dw.fleet).Execute(context.Background(), dw.item, effect); err != nil {
+		t.Fatal(err)
+	}
+	prompt := dw.sentPrompt(t, 0)
+	if !strings.Contains(prompt, "Unintegrated subagent 7 (task 3): conflict") {
+		t.Fatalf("the repair round was not told what to integrate:\n%s", prompt)
+	}
+
+	// A first round has nothing behind it to account for, so it is not told.
+	dw.script(t, 0,
+		delegatedTurnStack(t, "turn:1", nil, ""),
+		delegatedTurnStack(t, "turn:2", nil, delegatedReport("op1")),
+		delegatedStatus(t, true, delegatedChildWorkspace(7, "done", isolatedWorkspace("task 3", "marshal/sub/task-3", "c0ffee", "conflict"))))
+	first := FactoryEffect{ID: "op1", Kind: "implement", Round: 1, Worker: &dw.workers[0]}
+	dw.item.Rounds = nil
+	if _, err := newFactoryWorkers(dw.fleet).Execute(context.Background(), dw.item, first); err != nil {
+		t.Fatal(err)
+	}
+	if prompt := dw.sentPrompt(t, 0); strings.Contains(prompt, "Unintegrated subagent") {
+		t.Fatalf("a first round named unintegrated children:\n%s", prompt)
+	}
+}

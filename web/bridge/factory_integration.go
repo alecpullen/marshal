@@ -110,6 +110,59 @@ func (w *factoryWorkers) factoryCommitIsAncestor(ctx context.Context, checkout, 
 	return err == nil
 }
 
+// factoryChildStateProblem reports why one child's recorded integration state is
+// not accepted, or "" when it is. It reads no history and no head: whether an
+// integrated candidate is an ancestor of the head being reported is the caller's
+// own read, and a discarded child's explanation belongs to the report being
+// judged — a nil report names none of them, which is exactly what a repair
+// prompt can see before the round it is prompting has reported.
+func factoryChildStateProblem(child FactoryChild, report *FactoryReport) string {
+	switch child.Integration {
+	case factoryChildIntegrationIntegrated:
+		if child.Candidate == "" {
+			return "was integrated but produced no candidate commit"
+		}
+		return ""
+	case factoryChildIntegrationNoChanges:
+		// The child committed nothing, so there is nothing to integrate.
+		return ""
+	case factoryChildIntegrationDiscarded:
+		if !factoryNarrationNamesChild(report, child) {
+			return "was discarded but the narration's limitations do not name it"
+		}
+		return ""
+	case "":
+		return "finished but was never integrated (no integration record)"
+	default:
+		return fmt.Sprintf("finished but was never integrated (state %s)", child.Integration)
+	}
+}
+
+// factoryUnintegratedChildren names the children of one worker session whose
+// isolated work has not reached the parent's branch, for a repair prompt. The
+// rules are the integration check's own state rules, so a round is told what the
+// rejection will look for instead of a second list that could drift from it.
+//
+// A projection the bridge could not read names nothing: there is no child to
+// name, and the round's own report is checked afterwards either way. A child
+// with no workspace evidence is skipped for the same reason the check skips it —
+// it cannot be told apart from one an older agent ran.
+func factoryUnintegratedChildren(projection FactoryChildSession) []FactoryChild {
+	if !projection.Known {
+		return nil
+	}
+	var out []FactoryChild
+	for _, child := range projection.Children {
+		if child.Mode != factoryChildModeIsolated {
+			continue
+		}
+		if factoryChildStateProblem(child, nil) != "" {
+			out = append(out, child)
+		}
+	}
+	return out
+}
+
 // factoryDelegatedIntegration reports every child of one worker session whose
 // delegated work never reached the head being reported (design D2). It returns
 // nil when each child is accounted for, and an error naming each one that is
@@ -161,25 +214,18 @@ func (w *factoryWorkers) factoryDelegatedIntegration(ctx context.Context, item F
 			failures = append(failures, name+" ran although delegation is disabled")
 			continue
 		}
-		switch child.Integration {
-		case factoryChildIntegrationIntegrated:
-			if child.Candidate == "" {
-				failures = append(failures, name+" was integrated but produced no candidate commit")
-				continue
-			}
-			if !w.factoryCommitIsAncestor(ctx, checkout, child.Candidate, head) {
-				failures = append(failures, fmt.Sprintf("%s was integrated but %s is not an ancestor of the reported head %s", name, child.Candidate, head))
-			}
-		case factoryChildIntegrationNoChanges:
-			// The child committed nothing, so there is nothing to integrate.
-		case factoryChildIntegrationDiscarded:
-			if !factoryNarrationNamesChild(report, child) {
-				failures = append(failures, name+" was discarded but the narration's limitations do not name it")
-			}
-		case "":
-			failures = append(failures, name+" finished but was never integrated (no integration record)")
-		default:
-			failures = append(failures, fmt.Sprintf("%s finished but was never integrated (state %s)", name, child.Integration))
+		// The state rules are shared with the repair prompt, so a round is told
+		// what this check will look for rather than a second list that drifts.
+		if problem := factoryChildStateProblem(child, report); problem != "" {
+			failures = append(failures, name+" "+problem)
+			continue
+		}
+		// An integrated child is accepted on its state alone only if its
+		// candidate is in the head being reported: the integration state is the
+		// agent's record of what it did, and the ancestry is the checkout
+		// proving the work arrived.
+		if child.Integration == factoryChildIntegrationIntegrated && !w.factoryCommitIsAncestor(ctx, checkout, child.Candidate, head) {
+			failures = append(failures, fmt.Sprintf("%s was integrated but %s is not an ancestor of the reported head %s", name, child.Candidate, head))
 		}
 	}
 	if len(unevidenced) > 0 {

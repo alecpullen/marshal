@@ -234,7 +234,16 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	if effect.Kind == "review" {
 		builtOn = w.builtOnNeeds(item)
 	}
-	prompt, err := BuildFactoryPrompt(item, effect, builtOn...)
+	// A repair round is told which of its session's subagents have not reached
+	// its branch, read from the session's own projection rather than from the
+	// rejected decision's words: the decision says a report was refused, the
+	// session says of what. Nothing is read on a first round, which has no
+	// earlier work to account for (design D2).
+	unintegrated := []FactoryChild(nil)
+	if effect.Kind == "implement" && effect.Round > 1 && factoryEffectSubagentSnapshot(item, worker).Enabled {
+		unintegrated = factoryUnintegratedChildren(w.sessionChildren(ctx, rt, worker.SessionID))
+	}
+	prompt, err := BuildFactoryRepairPrompt(item, effect, unintegrated, builtOn...)
 	if err != nil {
 		return result, err
 	}

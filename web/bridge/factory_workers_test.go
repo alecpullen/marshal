@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -754,6 +755,35 @@ func newDelegatedWorkers(t *testing.T, itemID string, sessions ...string) *deleg
 func (d *delegatedWorkers) effect(n int, effectID string) FactoryEffect {
 	w := d.workers[n]
 	return FactoryEffect{ID: effectID, Kind: "implement", Worker: &w}
+}
+
+// sentPrompt is the text of the last session/prompt one worker's transport was
+// sent, which is how a test reads what the bridge actually asked the worker.
+func (d *delegatedWorkers) sentPrompt(t *testing.T, n int) string {
+	t.Helper()
+	tr := d.transports[n]
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	for i := len(tr.seen) - 1; i >= 0; i-- {
+		if tr.seen[i].method != "session/prompt" {
+			continue
+		}
+		var params struct {
+			Prompt []struct {
+				Text string `json:"text"`
+			} `json:"prompt"`
+		}
+		if err := json.Unmarshal([]byte(tr.seen[i].params), &params); err != nil {
+			t.Fatalf("session/prompt params are not readable: %v", err)
+		}
+		var b strings.Builder
+		for _, part := range params.Prompt {
+			b.WriteString(part.Text)
+		}
+		return b.String()
+	}
+	t.Fatalf("the worker was never prompted")
+	return ""
 }
 
 // script states one worker's turn: the stack its session reported before the

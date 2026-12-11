@@ -471,6 +471,21 @@ func factoryRepairReviewSection(item FactoryItem, effect FactoryEffect) string {
 // stacked item is built on, and is read only for a review: a reviewer sees what
 // its candidate stands on, and an implementer never gets that section.
 func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...factoryBuiltOn) (string, error) {
+	return buildFactoryPrompt(item, effect, nil, builtOn)
+}
+
+// BuildFactoryRepairPrompt is BuildFactoryPrompt for a turn that follows a
+// rejection, with the worker session's own child evidence in hand. A repair
+// round is told which isolated children have not reached its branch, so the same
+// report that was refused for them is not written again (design D2).
+//
+// children is the session's projection, never the rejected decision's prose: the
+// decision says a report was refused, while the session's record says of what.
+func BuildFactoryRepairPrompt(item FactoryItem, effect FactoryEffect, children []FactoryChild, builtOn ...factoryBuiltOn) (string, error) {
+	return buildFactoryPrompt(item, effect, children, builtOn)
+}
+
+func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []FactoryChild, builtOn []factoryBuiltOn) (string, error) {
 	if effect.ID == "" || (effect.Kind != "implement" && effect.Kind != "review") {
 		return "", fmt.Errorf("factory: unsupported prompt effect")
 	}
@@ -521,11 +536,33 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...facto
 			if prev.Review != nil {
 				b.WriteString(factoryRepairFindingsSection(prev.Review))
 			}
+			b.WriteString(factoryUnintegratedSection(unintegrated))
 			b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
 		}
 	}
 	b.WriteString(factoryReportFieldsPrompt(effect.Kind, ""))
 	return b.String(), nil
+}
+
+// factoryUnintegratedSection renders, for a repair round, the subagents of the
+// worker's session whose isolated work has not reached its branch. Each line
+// follows the existing "CI failure" and "Review finding" lines, so a round reads
+// one list of evidence in one shape. An empty list renders nothing at all: a
+// repair for a review finding has nothing to say here (design D2).
+func factoryUnintegratedSection(children []FactoryChild) string {
+	if len(children) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, child := range children {
+		state := child.Integration
+		if state == "" {
+			state = "no integration record"
+		}
+		fmt.Fprintf(&b, "Unintegrated subagent %d (%s): %s\n", child.ID, factoryChildName(child), state)
+	}
+	b.WriteString("Integrate each of these subagents' work into your branch with agent.integrate, or discard it with agent.discard and name it in your narration's limitations. Your report is rejected while one is unaccounted for.\n")
+	return b.String()
 }
 
 // factoryRepairFindingsSection renders the previous review's findings for a

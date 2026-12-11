@@ -4,6 +4,9 @@
 /bin/
 # the Studio's web build (flutter build web --output ../share/marshal/studio)
 /share/
+# an older build location some hosts' sync scripts still write to; a build
+# there is output, never source (one was committed by mistake in de0e3eaba)
+/web/bridge/static/
 # GoReleaser build output
 /dist/
 

@@ -111,7 +111,9 @@ scripts/test.sh full ./internal/daemon -run 'DrainLauncher|Generation|Unit|Plist
 unit a release before managed generations installed: a busy legacy daemon the
 helper refuses without touching the binaries or the unit, a passive
 `selfRestart` it does not turn into a drain, the operator's
-`daemon install --adopt-generation`, and the busy update that drains normally
+`daemon install --adopt-generation` (which carries the unit's own arguments,
+such as a hand-added `--max-concurrent 8`, and names the Studio beside the
+installed webbridge as `--studio-dir`), and the busy update that drains normally
 afterwards. Naming a case runs only it, plus any supporting case it names; a
 bare run is every case. The macOS layout — the plist, `LauncherPath` and the
 launcher's byte-for-byte copy — is asserted from the production renderers in

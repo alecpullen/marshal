@@ -131,7 +131,7 @@ install_unit() {
 Description=Marshal daemon
 
 [Service]
-ExecStart="$work/repo/webbridge" "--socket" "$daemon_dir/marshal.sock" "--state-dir" "$daemon_dir/state" "--workspace" "$daemon_dir/fleet.json" "--marshal-bin" "$work/repo/marshal" "--idle-session-timeout" "30m0s" "--egress" "off"
+ExecStart="$work/repo/webbridge" "--socket" "$daemon_dir/marshal.sock" "--state-dir" "$daemon_dir/state" "--workspace" "$daemon_dir/fleet.json" "--marshal-bin" "$work/repo/marshal" "--idle-session-timeout" "30m0s" "--max-concurrent" "8" "--egress" "off"
 Environment="PATH=/usr/local/bin:/usr/bin:/bin"
 Restart=on-failure
 StandardOutput=append:$daemon_dir/webbridge.log
@@ -540,6 +540,14 @@ JSON
 			printf 'ExecStart="%s" "daemon" "launch-generation" "--daemon-dir" "%s" "--state-dir" "%s/state" "--log" "%s/webbridge.log" "--"' \
 				"$launcher" "$daemon_dir" "$daemon_dir" "$daemon_dir"
 			for word in "$@"; do printf ' "%s"' "$word"; done
+			# The pair's webbridge runs from the state directory, which holds no
+			# Studio, so the Studio found beside the installed webbridge is named
+			# to it, unless the unit already names one.
+			studio="${1%/*}/share/marshal/studio"
+			case " $* " in
+			*" --studio-dir "*) ;;
+			*) if [ -f "$studio/index.html" ]; then printf ' "--studio-dir" "%s"' "$studio"; fi ;;
+			esac
 			printf '\n'
 			printf 'Environment="PATH=/usr/local/bin:/usr/bin:/bin"\n'
 			printf 'Restart=on-failure\n'
@@ -1023,10 +1031,16 @@ case_legacy_adoption() {
 		fail 'the unit does not run the launcher subcommand'
 	fi
 	# The installed unit's own service arguments follow the separator verbatim,
-	# so a flag only the old unit knew is not lost to a re-render.
+	# so a flag only the old unit knew (--max-concurrent 8) is not lost to a
+	# re-render, and the Studio beside the installed webbridge is named to the
+	# pair's webbridge, which has none beside itself.
 	unit_exec_start | awk 'seen { print } /^--$/ { seen = 1 }' >"$work/adopted.argv"
-	if ! cmp -s "$work/legacy.argv" "$work/adopted.argv"; then
-		fail "the adopted unit does not carry the installed arguments: $(tr '\n' ' ' <"$work/adopted.argv")"
+	{
+		cat "$work/legacy.argv"
+		printf '%s\n' --studio-dir "$work/repo/share/marshal/studio"
+	} >"$work/want.argv"
+	if ! cmp -s "$work/want.argv" "$work/adopted.argv"; then
+		fail "the adopted unit does not carry the installed arguments and the Studio: $(tr '\n' ' ' <"$work/adopted.argv")"
 	fi
 	# And the entry point the unit now runs serves the pair the migration
 	# adopted, not the binary the old unit started.

@@ -43,6 +43,19 @@
       "step": 1
     },
     "sessionId": "s-1",
+    "subagents": [
+      {
+        "id": 3,
+        "label": "scout",
+        "status": "running",
+        "model": "deepseek-v4.1-flash:1017",
+        "provider": "ollama-cloud",
+        "headline": "Reading the config.",
+        "drillable": true,
+        "mode": "worktree",
+        "integration": "ready"
+      }
+    ],
     "todoCurrent": "Write the failing test",
     "model": "deepseek-v4.1-flash:1017",
     "provider": "ollama-cloud",

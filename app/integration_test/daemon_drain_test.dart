@@ -96,14 +96,22 @@ void main() {
         '/api/daemon/update/start',
         json({'drain': daemon()['drain']}),
       );
-    final client = BridgeClient(socket.transport);
 
+    // Each device reaches the host through its own client: nothing in one
+    // device's client is what the other reads.
     final a = HostsModel.fixture(
       [box()],
-      drainClient: (_) => client,
+      drainClient: (_) => BridgeClient(socket.transport),
       drainTimer: (_, _) => _NeverTimer(),
     );
-    addTearDown(a.dispose);
+    var aClosed = false;
+    void closeA() {
+      if (aClosed) return;
+      aClosed = true;
+      a.dispose();
+    }
+
+    addTearDown(closeA);
     await tester.pumpWidget(
       EmberApp(
         brightness: Brightness.light,
@@ -130,10 +138,13 @@ void main() {
     });
     expect(sent.headers['if-match'], '7');
 
-    // A second device has no local state: it reads the host's truth.
+    // The first device closes before the second one reads: what device B sees
+    // comes from the host, not from the first device's model.
+    closeA();
+
     final b = HostsModel.fixture(
       [box()],
-      drainClient: (_) => client,
+      drainClient: (_) => BridgeClient(socket.transport),
       drainTimer: (_, _) => _NeverTimer(),
     );
     addTearDown(b.dispose);
@@ -143,8 +154,6 @@ void main() {
       () => b.drainFor('worker').status?.operationID == 'op-4711',
       'the second device reads the same operation',
     );
-    a.dispose();
-    b.dispose();
   });
 
   testWidgets('a blocker names the parked turn and opens its work', (
@@ -207,7 +216,6 @@ void main() {
     await tester.tap(find.text('marshal').last);
     await tester.pumpAndSettle();
     expect(opened, ['worker/sess-1']);
-    model.dispose();
   });
 
   testWidgets('a lost answer never reads as a restart', (tester) async {
@@ -231,10 +239,19 @@ void main() {
 
     model.selectDrainTarget('worker', 'pair-staged');
     await model.startDrain('worker');
-    expect(model.drainFor('worker').action, HostDrainAction.unknown);
-    expect(model.drainFor('worker').status?.phase, isNot('active'));
-    expect(model.drainFor('worker').pending, isFalse);
-    model.dispose();
+    final lost = model.drainFor('worker');
+    expect(lost.action, HostDrainAction.unknown);
+    expect(
+      lost.status?.phase,
+      isNot(DrainPhase.drainPhaseActive),
+      reason: 'a lost answer is not an activation',
+    );
+    expect(
+      lost.status?.phase,
+      DrainPhase.unknown,
+      reason: 'the host reported no phase, and nothing was inferred from it',
+    );
+    expect(lost.pending, isFalse, reason: 'nothing was recorded, so nothing runs');
   });
 
   testWidgets('an unsent draft and a queue receipt read differently', (
@@ -258,12 +275,14 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      final other = want == 'Queued on worker'
+          ? 'Draft kept on this device'
+          : 'Queued on worker';
       expect(find.textContaining(want), findsWidgets);
       expect(
-        want == 'Queued on worker'
-            ? 'Draft kept on this device'
-            : 'Queued on worker',
-        isNot(want),
+        find.textContaining(other),
+        findsNothing,
+        reason: 'a queued send and a kept draft never read alike',
       );
     }
 

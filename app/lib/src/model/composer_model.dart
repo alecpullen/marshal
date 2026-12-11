@@ -489,6 +489,15 @@ class ComposerModel extends ChangeNotifier {
             : reply.message;
         return;
     }
+    if (reply.code != null) {
+      // A code this build does not know is not a success: the bridge stopped
+      // this send for a reason this version cannot read, so the draft stays
+      // and the outcome is unproved (SendStanding.unknown). Accepting it here
+      // would clear a draft on the strength of an answer nobody understood.
+      view.pendingSend = pending.withStanding(SendStanding.unknown);
+      _failure = reply.message;
+      return;
+    }
     // Accepted: the bridge holds the send, and the draft is now its text.
     view.pendingSend = pending.withStanding(
       reply.replayed ? SendStanding.replayed : SendStanding.accepted,

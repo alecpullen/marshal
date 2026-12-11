@@ -169,6 +169,62 @@ class _HeldBridge implements Transport {
   Stream<String> lines(Request request) => const Stream.empty();
 }
 
+/// A daemon whose forward died, or whose alias now reaches another daemon: the
+/// send route answers a bare failure, with no receipt and no code saying what
+/// became of the payload.
+///
+/// It is a [Transport] because "there is no code" is the whole case, and only
+/// the real client's answer shape can show whether the composer read it as an
+/// acceptance.
+class _GatewayBridge implements Transport {
+  _GatewayBridge(this.status);
+
+  /// The status the send route answers with.
+  final int status;
+
+  @override
+  Future<Response> send(Request request) async {
+    switch ('${request.method} ${request.path}') {
+      case 'GET /api/daemon':
+        return Response(
+          status: 200,
+          body: jsonEncode({
+            'version': 'dev',
+            'profile': 'default',
+            'pid': 1,
+            'startedAt': 0,
+            'socket': '/tmp/strix.sock',
+            'capabilities': const [sendReceiptCapability],
+            'projects': const [],
+            'pinned': const [],
+            'children': const [],
+            'hosts': const [],
+          }),
+        );
+      case 'GET /api/operator/state':
+        return Response(
+          status: 200,
+          body: jsonEncode({
+            'daemon': 'strix',
+            'drafts': const [],
+            'dismissals': const [],
+            'destinations': const [],
+          }),
+        );
+      case 'POST /api/sessions/s-1/prompt':
+        // What a stopped forward or a repointed alias says: prose, no code.
+        return Response(
+          status: status,
+          body: jsonEncode({'error': 'upstream connect error'}),
+        );
+    }
+    return const Response(status: 404, body: '{}');
+  }
+
+  @override
+  Stream<String> lines(Request request) => const Stream.empty();
+}
+
 void main() {
   late ThreadViewState view;
   late _Ledger ledger;
@@ -630,6 +686,61 @@ void main() {
     );
     expect(model.canRetrySafely, isTrue);
     model.dispose();
+  });
+
+  test('a refusal code this build does not know keeps the draft', () async {
+    // A daemon may refuse a send with a code a later Studio introduces. The
+    // send was not accepted — nothing says it was — so the text stays and the
+    // outcome is unproved rather than "delivered".
+    final model = ledger.model(view);
+    ledger.answer = (text, requestID) => const SendReply(
+      code: 'send_deferred_for_a_reason_this_build_cannot_read',
+      message: 'the send was not taken',
+    );
+    view.draft = 'fix the login bug';
+
+    await model.send('fix the login bug');
+
+    expect(view.draft, 'fix the login bug');
+    expect(view.pendingSend?.standing, SendStanding.unknown);
+    expect(
+      view.pendingSend?.standing,
+      isNot(SendStanding.accepted),
+      reason: 'an answer nobody understood is not a delivery',
+    );
+    model.dispose();
+  });
+
+  test('an HTTP failure with no code is never an acceptance', () async {
+    // The client, not a fake of the receipt seam: a 502 from a forward that
+    // died and a 404 from an alias repointed at another daemon are answers
+    // with no code at all, and neither acknowledged the send.
+    for (final status in [502, 503, 404]) {
+      final draftView = ThreadViewState();
+      addTearDown(draftView.dispose);
+      final model = ComposerModel.forSession(
+        BridgeClient(_GatewayBridge(status)),
+        's-1',
+        view: draftView,
+        host: 'strix',
+      );
+      addTearDown(model.dispose);
+      draftView.draft = 'run the tests';
+
+      await model.send('run the tests');
+
+      expect(
+        draftView.draft,
+        'run the tests',
+        reason: 'HTTP $status acknowledged nothing',
+      );
+      expect(
+        draftView.pendingSend?.standing,
+        SendStanding.unknown,
+        reason: 'HTTP $status is a failure this build cannot read',
+      );
+      expect(model.running, isFalse, reason: 'no turn was started');
+    }
   });
 
   test('a session composer names the host it was built for, and links there',

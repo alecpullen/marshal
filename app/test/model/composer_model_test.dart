@@ -1,6 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
-import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/composer_model.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 

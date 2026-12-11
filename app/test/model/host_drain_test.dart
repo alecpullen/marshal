@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart' as contract;
+import 'package:marshal_app/src/client/fleet_profiles.dart' show FleetProfiles;
 import 'package:marshal_app/src/client/host.dart' show HostKind, HostReach;
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/fleet_store.dart' show HostView;
@@ -140,13 +141,13 @@ Map<String, dynamic> _daemonDocument({
   'pid': 7,
   'startedAt': 1763300000000,
   'socket': '/tmp/${instance ?? 'legacy'}.sock',
-  if (instance != null) 'instanceId': instance,
+  'instanceId': ?instance,
   if (capabilities.isNotEmpty) 'capabilities': capabilities,
   'projects': <String>[],
   'pinned': <String>[],
   'children': <Object?>[],
-  if (drain != null) 'drain': drain,
-  if (restart != null) 'restart': restart,
+  'drain': ?drain,
+  'restart': ?restart,
 };
 
 /// One drain status, as a host reports it (contract.DrainStatus). Two daemons
@@ -164,7 +165,7 @@ Map<String, dynamic> _drainStatus({
   List<Map<String, dynamic>> blockers = const [],
 }) => {
   'instanceId': instance,
-  if (operation != null) 'operationId': operation,
+  'operationId': ?operation,
   'revision': revision,
   'phase': phase,
   'running': {'id': runningId, 'version': '1.2.2'},
@@ -186,8 +187,21 @@ HostsModel _model(Map<String, _HostBridge> bridges, {_Tickers? tickers}) =>
     HostsModel(
       () => [for (final name in bridges.keys) _row(name)],
       drainClient: (name) => bridges[name]!.client,
-      drainTimer: tickers == null ? null : tickers.call,
+      drainTimer: tickers?.call,
     );
+
+/// The hosts commands, as the model runs them: a removal is what a test does,
+/// and the answer is that it happened.
+class _Profiles implements FleetProfiles {
+  @override
+  bool get supported => true;
+
+  @override
+  Future<void> add(String name, String destination) async {}
+
+  @override
+  Future<void> remove(String name) async {}
+}
 
 void main() {
   test(
@@ -694,5 +708,109 @@ void main() {
     model.dispose();
 
     expect(tickers.cancelled, hasLength(1));
+  });
+
+  test('a read that lands after disposal changes nothing', () async {
+    // The case the test above does not reach: the read is still out when the
+    // model goes. Applying it would notify a disposed model and arm a poll
+    // nothing holds a handle to any more.
+    final tickers = _Tickers();
+    final box = _HostBridge(
+      _daemonDocument(
+        instance: 'daemon-a',
+        drain: _drainStatus(instance: 'daemon-a', phase: 'draining'),
+      ),
+    );
+    final model = _model({'box': box}, tickers: tickers);
+
+    final held = Completer<void>();
+    box.hold = held;
+    final read = model.observeDrain('box');
+
+    model.dispose();
+    held.complete();
+    // A disposed notifier throws when told; nothing may be armed after it.
+    await read;
+
+    expect(tickers.scheduled, 0, reason: 'a disposed model watches nothing');
+  });
+
+  test('a read still out when its host is removed puts nothing back', () async {
+    // `remove` forgets the host, which releases its state and cancels the
+    // ticker alive then. A read that was already out must not rebuild one:
+    // that state would be polled forever and nothing would dispose it.
+    final tickers = _Tickers();
+    final box = _HostBridge(
+      _daemonDocument(
+        instance: 'daemon-a',
+        drain: _drainStatus(instance: 'daemon-a', phase: 'draining'),
+      ),
+    );
+    final model = HostsModel(
+      () => [_row('box')],
+      profiles: _Profiles(),
+      drainClient: (_) => box.client,
+      drainTimer: tickers.call,
+    );
+
+    final held = Completer<void>();
+    box.hold = held;
+    final read = model.observeDrain('box');
+
+    await model.remove('box');
+    held.complete();
+    await read;
+
+    expect(
+      tickers.scheduled,
+      0,
+      reason: 'a host that left the fleet is not polled again',
+    );
+  });
+
+  test('a refusal settles the action even when the read after it fails', () async {
+    // A 412 is an answer: the request was refused, and nothing is in flight.
+    // The read that follows is how the app learns the host's new state, but a
+    // host that stopped answering cannot be what keeps "Asking …" on screen
+    // and every later action refused.
+    final box = _HostBridge(
+      _daemonDocument(
+        instance: 'daemon-a',
+        drain: _drainStatus(
+          instance: 'daemon-a',
+          revision: 4,
+          targetId: 'pair-a',
+        ),
+      ),
+    );
+    final model = _model({'box': box});
+    await model.observeDrain('box');
+    model.selectDrainTarget('box', 'pair-a');
+
+    box.answerStatus = 412;
+    box.answer = {'error': 'the staged build changed'};
+    // And it stops answering before the follow-up read can settle anything.
+    box.offline = const _Lost();
+
+    await model.startDrain('box');
+
+    final refused = model.drainFor('box');
+    expect(refused.conflict, contains('the staged build changed'));
+    expect(
+      refused.action,
+      HostDrainAction.none,
+      reason: 'a refusal is an answer, not a request still out',
+    );
+    expect(refused.reachable, isFalse, reason: 'the read after it failed');
+    expect(
+      refused.status?.revision,
+      4,
+      reason: 'nothing new was reported, so nothing is claimed',
+    );
+
+    // The conflict stands until a fresh selection, and it is what a person
+    // reads before asking again.
+    model.selectDrainTarget('box', 'pair-a');
+    expect(model.drainFor('box').conflict, isNull);
   });
 }

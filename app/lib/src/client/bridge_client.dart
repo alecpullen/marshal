@@ -1367,6 +1367,20 @@ class BridgeClient {
       // Signed out is terminal: it is not this send's outcome.
       throw bridgeFailure(response.status, response.body);
     }
+    if (!response.ok && answer.code == null && !answer.queued) {
+      // A failure this build cannot read as an answer about the send: a 502
+      // from a forward that died, a 404 from an alias repointed at another
+      // daemon. It proves nothing about the payload — the daemon may never
+      // have seen it — so it is the unknown outcome, never an acceptance, and
+      // the draft stays the operator's (SendStanding.unknown).
+      return SendReply(
+        receipt: answer.receipt,
+        replayed: answer.replayed,
+        code: sendCodeOutcomeUnknown,
+        message: answer.message,
+        drainID: answer.drainID,
+      );
+    }
     return answer;
   }
 

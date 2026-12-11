@@ -600,6 +600,113 @@ void main() {
     expect(find.text('Withdraw restart'), findsNothing);
   });
 
+  testWidgets('a pair staged after a finished update can be asked for', (
+    tester,
+  ) async {
+    // The daemon reports the settled operation and the newly staged pair
+    // independently: the outcome is the last one's, and the staged build is
+    // the next request. Before, the operation id alone hid every restart.
+    final box = _Bridge(
+      _document(
+        drain: _drain(
+          phase: 'active',
+          operation: 'op-1',
+          revision: 9,
+          running: '1.2.3',
+          staged: '1.4.0',
+        ),
+      ),
+    );
+    final model = _model({'box': box});
+    await model.observeDrain('box');
+
+    await pump(tester, model);
+    expect(
+      find.textContaining('Update active'),
+      findsOneWidget,
+      reason: 'the row still reports the outcome that happened',
+    );
+
+    await open(tester, 'box');
+    expect(find.text('Active'), findsOneWidget);
+    expect(find.text('1.4.0'), findsOneWidget, reason: 'the new staged build');
+    expect(
+      find.text('Restart when work finishes'),
+      findsOneWidget,
+      reason: 'the pair staged after the finished update is a new request',
+    );
+    expect(
+      find.text('Withdraw restart'),
+      findsNothing,
+      reason: 'nothing is under way to withdraw',
+    );
+
+    await press(tester, 'Restart when work finishes');
+    await press(tester, 'Restart when work finishes');
+    expect(box.starts.single['targetId'], 'pair-1');
+    expect(
+      box.posts,
+      contains('/api/daemon/update/start'),
+      reason: 'the second update is startable',
+    );
+  });
+
+  testWidgets('a refused request settles, whatever the read after it does', (
+    tester,
+  ) async {
+    // The host moved on and then stopped answering: the refusal is still an
+    // answer, so the panel must not keep saying it is asking, and must not
+    // refuse the next action for ever.
+    final box = _Bridge(
+      _document(drain: _drain(phase: 'draining', operation: 'op-1')),
+    );
+    final model = _model({'box': box});
+    await model.observeDrain('box');
+
+    await pump(tester, model);
+    await open(tester, 'box');
+    box.answerStatus = 412;
+    box.answer = {'error': 'the staged build changed'};
+    box.offline = const _Offline();
+    await press(tester, 'Withdraw restart');
+    await press(tester, 'Withdraw restart');
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('the staged build changed'),
+      findsOneWidget,
+      reason: 'the host’s words for the refusal are what is shown',
+    );
+    expect(
+      find.textContaining('Asking'),
+      findsNothing,
+      reason: 'the request was answered, so nothing is in flight',
+    );
+  });
+
+  testWidgets('a row says a phase was last reported, never that it is current', (
+    tester,
+  ) async {
+    final box = _Bridge(_document(drain: _drain(phase: 'draining')));
+    final model = _model({'box': box});
+    await model.observeDrain('box');
+    box.offline = const _Offline();
+    await model.observeDrain('box');
+
+    await pump(tester, model);
+
+    expect(
+      find.textContaining('Draining, as last reported'),
+      findsOneWidget,
+      reason: 'a host that stopped answering is not still draining',
+    );
+    expect(
+      find.textContaining('Draining,'),
+      findsOneWidget,
+      reason: 'the phase is qualified as last reported, never stated plainly',
+    );
+  });
+
   // ——— The states of §7 the update has of its own ———
 
   testWidgets('a host that has not answered yet reads as loading', (
@@ -728,6 +835,10 @@ class _Bridge implements Transport {
   /// What the update routes answer.
   Map<String, dynamic> answer = const {'error': ''};
 
+  /// The status the update routes answer with: 200 unless a test scripts a
+  /// refusal (a 409 or 412 the host sends when it moved on).
+  int answerStatus = 200;
+
   /// Thrown instead of the document by every read, when set: a host that
   /// stopped answering.
   Object? offline;
@@ -771,7 +882,7 @@ class _Bridge implements Transport {
       if (wait != null) await wait.future;
       return Response(status: 200, body: body);
     }
-    return Response(status: 200, body: jsonEncode(answer));
+    return Response(status: answerStatus, body: jsonEncode(answer));
   }
 
   @override
@@ -816,13 +927,13 @@ Map<String, dynamic> _document({
   'pid': 7,
   'startedAt': 1763300000000,
   'socket': '/tmp/box.sock',
-  if (instance != null) 'instanceId': instance,
+  'instanceId': ?instance,
   if (capabilities.isNotEmpty) 'capabilities': capabilities,
   'projects': <String>[],
   'pinned': <String>[],
   'children': <Object?>[],
-  if (drain != null) 'drain': drain,
-  if (restart != null) 'restart': restart,
+  'drain': ?drain,
+  'restart': ?restart,
 };
 
 /// One drain status, as a host reports it (contract.DrainStatus).
@@ -838,15 +949,15 @@ Map<String, dynamic> _drain({
   String? action,
 }) => {
   'instanceId': instance,
-  if (operation != null) 'operationId': operation,
+  'operationId': ?operation,
   'revision': revision,
   'phase': phase,
   'running': {'id': 'pair-0', 'version': running},
   if (staged != null) 'target': {'id': 'pair-1', 'version': staged},
   if (staged != null) 'staged': {'id': 'pair-1', 'version': staged},
   'observedAt': 1763300040000,
-  if (reason != null) 'reason': reason,
-  if (action != null) 'action': action,
+  'reason': ?reason,
+  'action': ?action,
   if (blockers.isNotEmpty) 'blockers': blockers,
 };
 

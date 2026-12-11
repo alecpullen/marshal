@@ -53,7 +53,7 @@ class HostsSection extends StatelessWidget {
         // A build staged, a drain underway or activation needing attention is
         // said on the row itself, so the list a person scans is where the
         // update is noticed (durable-restart-drain § Marshal Studio).
-        final update = _updateWords(model.drainFor(host.name));
+        final update = _updateWords(model.drainFor(host.name), clock);
         return RowItem(
           name: host.name,
           description: update == null ? _kind(host) : '${_kind(host)} · $update',
@@ -111,7 +111,21 @@ class HostsSection extends StatelessWidget {
   /// The host's daemon update in one line for its row — a build staged, a
   /// drain underway, or the outcome that asks for attention — or null when the
   /// host reports nothing worth a row of its own.
-  static String? _updateWords(HostDrain drain) {
+  ///
+  /// A host that stopped answering keeps what it last reported, and the row
+  /// says so: the phase is what was last seen, never a claim about what the
+  /// host is doing now (durable-restart-drain: silence is not an answer).
+  static String? _updateWords(HostDrain drain, DateTime now) {
+    final words = _reportedWords(drain);
+    if (words == null || drain.reachable) return words;
+    final at = drain.confirmedAt;
+    return at == null
+        ? '$words, as last reported'
+        : '$words, as last reported ${relativeAge(at, now)} ago';
+  }
+
+  /// What the host last reported, in a row's words.
+  static String? _reportedWords(HostDrain drain) {
     final legacy = drain.legacy;
     final status = drain.status;
     final waiting = legacy?.waitingFor?.trim() ?? '';
@@ -740,15 +754,15 @@ class _DaemonUpdate extends StatelessWidget {
       return children;
     }
     if (drain.control != HostDrainControl.permitted) return children;
-    // One request at a time: while one is unconfirmed nothing else is asked,
-    // and an operation the host recorded is withdrawn rather than restarted.
+    // One request at a time: while one is unconfirmed nothing else is asked.
+    // An operation the host reports still under way is withdrawn rather than
+    // restarted; a pair the host has staged is asked for whether or not an
+    // earlier operation already reached its outcome, because the daemon
+    // reports the settled operation and the newly staged pair independently
+    // (durable-restart-drain § Marshal Studio).
     final idle = drain.action == HostDrainAction.none;
     final canRestart =
-        idle &&
-        status != null &&
-        staged != null &&
-        !drain.pending &&
-        operation.isEmpty;
+        idle && status != null && staged != null && !drain.pending;
     final canWithdraw =
         idle && status != null && operation.isNotEmpty && drain.pending;
     if (!canRestart && !canWithdraw) return children;

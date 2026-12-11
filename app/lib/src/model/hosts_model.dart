@@ -167,6 +167,12 @@ class _DrainState {
   /// The repeated read a pending operation is watched with.
   Timer? ticker;
 
+  /// Whether this host's value was released — by [PerHost.forget] after a
+  /// removal, or by the model's own disposal. A read still in flight then has
+  /// nobody to answer: applying its result would rebuild state nothing
+  /// disposes and arm a poll nothing cancels.
+  bool disposed = false;
+
   bool get pending => _pendingPhase(status?.phase);
 
   HostDrain snapshot() => HostDrain(
@@ -295,8 +301,26 @@ class HostsModel extends SectionModel<HostView> {
   /// disposal.
   late final PerHost<_DrainState> _drains = PerHost<_DrainState>(
     (host) => _DrainState(host),
-    dispose: (state) => state.ticker?.cancel(),
+    dispose: (state) {
+      // Nothing lands on a released host: a read still in flight and a tick
+      // already queued both find their state gone, and a poll armed here would
+      // be one nothing left to cancel it.
+      state
+        ..disposed = true
+        ..ticker?.cancel()
+        ..ticker = null;
+    },
   );
+
+  /// Whether this model was disposed. A read that answers afterwards has
+  /// nobody to tell — and a disposed notifier throws when told.
+  bool _disposed = false;
+
+  /// Tells this section's listeners, unless the model is gone.
+  void _notify() {
+    if (_disposed) return;
+    notifyListeners();
+  }
 
   Map<String, contract.HostProblem> _problems = const {};
   Map<String, DateTime> _enrolledAt = const {};
@@ -383,7 +407,7 @@ class HostsModel extends SectionModel<HostView> {
     }
     await rediscover?.call();
     await _readHosts();
-    notifyListeners();
+    _notify();
   }
 
   /// Removes a host and its table, then drops it from the fleet (spec D9).
@@ -394,9 +418,11 @@ class HostsModel extends SectionModel<HostView> {
     }
     await runner.remove(host);
     forget?.call(host);
+    // The removal releases the host's update, which cancels the ticker and
+    // makes any read still in flight land on nobody (see [_DrainState]).
     _drains.forget(host);
     await _readHosts();
-    notifyListeners();
+    _notify();
   }
 
   /// [host]'s daemon update as this Studio last confirmed it.
@@ -412,31 +438,40 @@ class HostsModel extends SectionModel<HostView> {
   /// app did not start becomes visible. A failed read keeps the last confirmed
   /// status, its time and the fact that it is no longer current.
   Future<void> observeDrain(String host) async {
+    if (_disposed) return;
     final client = _drainClientFor(host);
     if (client == null) return;
     final state = _drains.of(host);
     final token = ++state.token;
     state.reading = true;
-    notifyListeners();
+    _notify();
     final contract.DaemonInfo info;
     try {
       info = await client.daemon();
     } catch (error) {
-      if (token != state.token) return;
+      if (!_answers(state, token)) return;
       state
         ..reading = false
         ..reachable = false
         ..error = describeFailure(error);
       // The operation is still pending, so the watch stays: it is how a host
       // that comes back is read again without the person asking.
-      notifyListeners();
+      _notify();
       return;
     }
-    if (token != state.token) return;
+    if (!_answers(state, token)) return;
     state.reading = false;
     _applyDaemon(state, info);
-    notifyListeners();
+    _notify();
   }
+
+  /// Whether the read [token] on [state] is still the answer somebody wants.
+  ///
+  /// A host that was forgotten, a model that was disposed and a read a newer
+  /// one replaced are all "nobody": what came back describes a state the app
+  /// no longer holds, and applying it would rebuild or re-arm that state.
+  bool _answers(_DrainState state, int token) =>
+      !_disposed && !state.disposed && token == state.token;
 
   /// Selects the pair the sheet displays and the operator confirmed on [host],
   /// or clears it with null.
@@ -508,7 +543,7 @@ class HostsModel extends SectionModel<HostView> {
       ..sending = true
       ..action = intent
       ..conflict = null;
-    notifyListeners();
+    _notify();
     var settled = false;
     try {
       settled = _applyReply(state, await send(client));
@@ -516,9 +551,15 @@ class HostsModel extends SectionModel<HostView> {
       if (failure.status == 409 || failure.status == 412) {
         // The host moved on: the target or the operation is not the one the
         // sheet displayed. Show what it says now, and ask for a selection.
+        //
+        // The refusal settles the request: it was answered, and it was not
+        // done. Leaving it "starting" would draw a request still in flight and
+        // refuse every later action until a read happened to succeed — which
+        // is exactly what a host that has stopped answering never does.
         state
           ..conflict = describeFailure(failure)
-          ..targetId = null;
+          ..targetId = null
+          ..action = HostDrainAction.none;
       } else {
         state
           ..error = describeFailure(failure)
@@ -529,8 +570,9 @@ class HostsModel extends SectionModel<HostView> {
         ..error = describeFailure(error)
         ..action = HostDrainAction.unknown;
     }
+    if (state.disposed || _disposed) return;
     state.sending = false;
-    notifyListeners();
+    _notify();
     // An answer that does not say where the operation stands settles nothing:
     // a lost answer, a refusal and a conflict are all read back from the host
     // rather than guessed at.
@@ -546,9 +588,13 @@ class HostsModel extends SectionModel<HostView> {
   bool _applyReply(_DrainState state, DrainReply reply) {
     final drain = reply.drain;
     if (reply.refused) {
+      // A refusal is an answer: the request was not done, and nothing is in
+      // flight any more. The sheet asks for a fresh selection for the next one,
+      // and the words stay until it gets one.
       state
         ..conflict = reply.error
-        ..targetId = null;
+        ..targetId = null
+        ..action = HostDrainAction.none;
       if (drain != null) _applyStatus(state, drain);
       return false;
     }
@@ -618,7 +664,12 @@ class HostsModel extends SectionModel<HostView> {
 
   /// Watches [state] while its operation is pending, and stops when it has an
   /// outcome. The read is repeated on the host, never inferred here.
+  ///
+  /// Nothing is armed for a host whose value was released or a model that was
+  /// disposed: a poll there would outlive both, reading a host nobody is
+  /// watching, for as long as the process runs.
   void _watch(_DrainState state) {
+    if (_disposed || state.disposed) return;
     if (!state.pending) {
       state.ticker?.cancel();
       state.ticker = null;
@@ -627,10 +678,13 @@ class HostsModel extends SectionModel<HostView> {
     state.ticker ??=
         (drainTimer == null
         ? (every, tick) => Timer.periodic(every, (_) => tick())
-        : drainTimer!)(
-          drainRefreshEvery,
-          () => unawaited(observeDrain(state.host)),
-        );
+        : drainTimer!)(drainRefreshEvery, () {
+          // A tick already queued when the host was removed or the model
+          // disposed is not a read: rebuilding the state here would put one
+          // back that nothing releases, and it would poll forever.
+          if (_disposed || state.disposed) return;
+          unawaited(observeDrain(state.host));
+        });
   }
 
   /// [host]'s own client, or null when this build cannot name it.
@@ -646,6 +700,9 @@ class HostsModel extends SectionModel<HostView> {
 
   @override
   void dispose() {
+    // Marked first: releasing each host runs a read's completion later on the
+    // event queue, not inline, but anything already queued checks this too.
+    _disposed = true;
     _drains.dispose();
     super.dispose();
   }

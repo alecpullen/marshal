@@ -29,7 +29,7 @@ func privacyFrame(s *state) *frame {
 				SetBool:  func(v bool) { s.cfg.Privacy.IncludeGitignoredFiles = v }},
 			func() *field {
 				f := NewField("privacy.models_dev_enrichment", "models.dev enrichment", KindEnum)
-				SetFieldDesc(f, "enrich new provider presets from the public models.dev catalog")
+				SetFieldDesc(f, "enrich unknown models' limits from the public models.dev catalog")
 				SetFieldGetStr(f, func() string {
 					if s.cfg.Privacy.ModelsDevEnrichment == nil {
 						return "ask"

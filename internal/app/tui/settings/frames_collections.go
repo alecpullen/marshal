@@ -98,7 +98,7 @@ func providersFrame(s *state) *frame {
 						k = v
 						return nil
 					})
-				nameField.Desc = "unique provider name used in presets and profiles"
+				nameField.Desc = "unique provider name used in provider/model references and the model slots"
 				typeField := scalarField("providers."+k+".type", "Type",
 					func() string { return s.cfg.Providers[k].Type },
 					func(v string) error { mut(func(p *config.ProviderConfig) { p.Type = v }); return nil })

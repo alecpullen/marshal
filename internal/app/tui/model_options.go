@@ -76,6 +76,7 @@ func (m *Model) openModelOptionsForProvider(providerName string) {
 	add(cfg.Models.Default)
 	add(cfg.Models.Fast)
 	add(cfg.Models.Reviewer)
+	add(cfg.Indexing.EmbeddingModel)
 	sort.Strings(models)
 	if len(models) == 0 {
 		m.note(fmt.Sprintf("No models known for %q yet. Use /connect or /models to pick one.", providerName))

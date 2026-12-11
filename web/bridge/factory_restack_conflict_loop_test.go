@@ -83,7 +83,7 @@ func TestFactoryRestackConflictIsNotRetriedInATightLoop(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, want := range []string{"new-main", "app/floor.dart", "git rebase --onto"} {
+				for _, want := range []string{"new-main", "app/floor.dart", "git merge new-main"} {
 					if !strings.Contains(prompt, want) {
 						t.Fatalf("the turn's prompt lacks %q:\n%s", want, prompt)
 					}

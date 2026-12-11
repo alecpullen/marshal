@@ -170,6 +170,7 @@ class FloorModel {
     required this.needsYouCount,
     required this.readyPullCount,
     this.spend,
+    this.departed = const {},
   });
 
   final Map<Stage, List<FloorOrderSummary>> byStage;
@@ -207,6 +208,25 @@ class FloorModel {
   final int needsYouCount;
   final int readyPullCount;
   final SpendSummary? spend;
+
+  /// The orders that left the floor because they ended, by host and id: the
+  /// closed and the stopped. The floor draws none of them, so a sheet that was
+  /// open on one when it ended reads how it ended here instead of showing the
+  /// work it had.
+  final Map<(String, String), FactoryItem> departed;
+}
+
+/// Says how the order [code] left the floor, in the words the work item's strip
+/// uses for an ending item. [item] is the ended order the model kept
+/// ([FloorModel.departed]); an order the model does not know at all, filtered
+/// out or no longer reported, is only said to be off the floor.
+String departureWords(String code, FactoryItem? item) {
+  if (item == null) return '$code is no longer on the floor';
+  if (item.state == 'stopped') return '$code stopped and left the floor';
+  final complete = item.completion?.status == 'complete';
+  return complete
+      ? '$code is complete and closed. It left the floor'
+      : '$code is closed. It left the floor';
 }
 
 /// Projects active factory items, independent agents, host capacities,
@@ -312,6 +332,11 @@ FloorModel buildFloorModel({
     needsYouCount: needsYouCount,
     readyPullCount: readyPullCount,
     spend: spend,
+    departed: {
+      for (final entry in items)
+        if (isHistoricalItem(entry.item))
+          (entry.host, entry.item.id): entry.item,
+    },
   );
 }
 

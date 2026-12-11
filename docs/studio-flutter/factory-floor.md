@@ -128,6 +128,11 @@ radius; `design_rules_test.dart` continues to fail on off-scale literals.
 - **Medium (`760px .. 1079px`):** Slim `Rail` (52px) + Floor center. Two
   `PipelineBay` columns per row. Clicking an order card, or a filled lane in
   the rack, selects the order and opens the Station Inspector in a `Sheet`.
+  The sheet is live: it reads its order by id from the floor as it is now, so
+  an ask pressed there shows pending, refused or answered exactly as in the
+  docked inspector. An order that ends while the sheet is open (closed or
+  stopped, so no longer on the floor) replaces the sheet's content with one
+  `StateMessage.empty` line saying how it ended, and its one action, Close.
 - **Narrow (`< 760px`):** Slim `Rail` collapses to a top app bar with drawer
   toggle + Needs you count + `+ Work order`. `PipelineBay` stations stack
   vertically (1 column). Clicking a card or a filled lane opens the inspector

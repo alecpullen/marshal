@@ -122,6 +122,21 @@ func (f *factoryEffects) preview(ctx context.Context, repo Repo, filter PreviewF
 	}
 	return f.fleet.PreviewEnvironments(ctx, repo, filter)
 }
+
+// factoryPublishExpected is the remote head a publish of item may replace: the
+// head its pull request was last published at, else the base of its newest
+// round, else nothing (a first publish onto a branch that does not exist yet).
+func factoryPublishExpected(item FactoryItem) string {
+	expected := ""
+	if len(item.Rounds) > 0 {
+		expected = item.Rounds[len(item.Rounds)-1].BaseSHA
+	}
+	if len(item.PRs) > 0 {
+		expected = item.PRs[len(item.PRs)-1].HeadSHA
+	}
+	return expected
+}
+
 func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (FactoryObservation, error) {
 	if f.fleet == nil {
 		return FactoryObservation{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
@@ -375,16 +390,7 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 				return out, fmt.Errorf("%w: commit: %v", ErrFactoryUncertain, err)
 			}
 		}
-		expected := ""
-		if len(item.Rounds) > 0 {
-			expected = item.Rounds[len(item.Rounds)-1].BaseSHA
-		} else {
-			expected = ""
-		}
-		if len(item.PRs) > 0 {
-			expected = item.PRs[len(item.PRs)-1].HeadSHA
-		}
-		head, tree, err := f.git.Publish(ctx, item, *e.Worker, expected)
+		head, tree, err := f.git.Publish(ctx, item, *e.Worker, factoryPublishExpected(item))
 		if err != nil {
 			return out, fmt.Errorf("%w: publish: %v", ErrFactoryUncertain, err)
 		}

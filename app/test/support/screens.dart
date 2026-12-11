@@ -1250,7 +1250,6 @@ class _FixtureTimer implements Timer {
 /// A drain status as one host reports it (contract.DrainStatus).
 Map<String, dynamic> _drainDocument({
   String instance = 'daemon-box',
-  String version = '1.9.0',
   List<String> capabilities = const [
     'durableRestartDrain',
     'studioDrainControl',
@@ -1281,7 +1280,7 @@ Map<String, dynamic> _drainDocument({
   if (staged != null || operation != null)
     'drain': {
       'instanceId': instance,
-      if (operation != null) 'operationId': operation,
+      'operationId': ?operation,
       'revision': revision,
       'phase': phase,
       'running': {'id': 'pair-running', 'version': running},
@@ -1290,11 +1289,11 @@ Map<String, dynamic> _drainDocument({
       'observedAt': shellNow
           .subtract(const Duration(minutes: 1))
           .millisecondsSinceEpoch,
-      if (reason != null) 'reason': reason,
-      if (action != null) 'action': action,
+      'reason': ?reason,
+      'action': ?action,
       if (blockers.isNotEmpty) 'blockers': blockers,
     },
-  if (restart != null) 'restart': restart,
+  'restart': ?restart,
 };
 
 /// One owner holding a restart (contract.DrainBlocker), with the session a
@@ -1390,6 +1389,30 @@ Widget _hostsReadOnly() => _hostsUpdate(
     capabilities: const ['durableRestartDrain'],
     operation: null,
     phase: '',
+    blockers: const [],
+  ),
+);
+
+/// An update that is over: the durable outcome, and nothing left to press.
+Widget _hostsActive() => _hostsUpdate(
+  document: _drainDocument(
+    phase: 'active',
+    operation: 'op-4711',
+    running: '1.9.0',
+    staged: null,
+    blockers: const [],
+  ),
+);
+
+/// A build staged after an earlier update finished. The daemon reports the
+/// settled operation and the newly staged pair independently, so the second
+/// update is offered while the first one's outcome is still shown.
+Widget _hostsStagedAfterUpdate() => _hostsUpdate(
+  document: _drainDocument(
+    phase: 'active',
+    operation: 'op-4711',
+    running: '1.9.0',
+    staged: '2.0.0',
     blockers: const [],
   ),
 );
@@ -2306,6 +2329,22 @@ final screens = <ScreenCase>[
   ScreenCase(
     name: 'settings · hosts · update read-only',
     ready: () => _hostsReadOnly(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update active',
+    ready: () => _hostsActive(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 0, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · hosts · update staged after update',
+    ready: () => _hostsStagedAfterUpdate(),
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 0, state: kind),

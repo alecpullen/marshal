@@ -19,68 +19,86 @@ import (
 // saved to disk while the runner was busy and still needs to be reloaded and
 // applied when the model becomes idle.
 type pendingModelOptionsState struct {
-	presetName string
-	cfg        config.Config
-	retry      bool
+	modelKey string
+	cfg      config.Config
+	retry    bool
 }
 
 // resolveReasoningSupport controls visibility from resolved provider metadata.
 // Unknown models retain a provider-default row; saved values remain editable.
-func (m *Model) resolveReasoningSupport(presetName string) bool {
-	options := m.modelThinkingOptions(presetName)
-	return options == nil || len(options.Levels) > 0 || m.sess.Config().Models.Presets[presetName].Thinking != ""
+func (m *Model) resolveReasoningSupport(modelKey string) bool {
+	options := m.modelThinkingOptions(modelKey)
+	return options == nil || len(options.Levels) > 0 || m.sess.Config().Models.Overrides[modelKey].Thinking != ""
 }
 
-// openModelOptions opens the model-options panel for the active route's preset.
+// openModelOptions opens the model-options panel for the active route's
+// canonical "<provider>/<model>" key. It does not require a pre-existing
+// override entry: editing any row creates one, and clearing every row prunes
+// it again.
 func (m *Model) openModelOptions() tea.Cmd {
 	route := m.sess.Status().ActiveRoute
-	if !route.Active || route.Preset == "" {
-		m.note("No active model preset. Use /models to pick one first.")
+	if !route.Active || route.Provider == "" || route.Model == "" {
+		m.note("No active model. Use /models to pick one first.")
 		return nil
 	}
-	presetName := route.Preset
-	if m.pendingModelOptions != nil && m.pendingModelOptions.presetName == presetName {
-		m.dock.Open(modeloptions.New(m.pendingModelOptions.cfg, presetName, m.resolveReasoningSupport(presetName), m.modelThinkingOptions(presetName)))
-		return m.probeThinkingOptions(presetName)
+	modelKey := route.Provider + "/" + route.Model
+	if m.pendingModelOptions != nil && m.pendingModelOptions.modelKey == modelKey {
+		m.dock.Open(modeloptions.New(m.pendingModelOptions.cfg, modelKey, m.resolveReasoningSupport(modelKey), m.modelThinkingOptions(modelKey)))
+		return m.probeThinkingOptions(modelKey)
 	}
-	if _, ok := m.sess.Config().Models.Presets[presetName]; !ok {
-		m.note(fmt.Sprintf("Preset %q is not configured.", presetName))
-		return nil
-	}
-	m.dock.Open(modeloptions.New(m.sess.Config(), presetName, m.resolveReasoningSupport(presetName), m.modelThinkingOptions(presetName)))
-	return m.probeThinkingOptions(presetName)
+	m.dock.Open(modeloptions.New(m.sess.Config(), modelKey, m.resolveReasoningSupport(modelKey), m.modelThinkingOptions(modelKey)))
+	return m.probeThinkingOptions(modelKey)
 }
 
-// openModelOptionsForProvider opens a picker listing the model pairs that use
-// the named provider, then opens the model-options editor for the selected
-// pair. It is wired to the "Model options" action in the provider drill-in.
+// openModelOptionsForProvider opens a picker listing the canonical
+// "<provider>/<model>" keys that use the named provider — discovered models,
+// override keys, and the configured slots — then opens the model-options
+// editor for the selected key. It is wired to the "Model options" action in
+// the provider drill-in.
 func (m *Model) openModelOptionsForProvider(providerName string) {
-	var items []picker.Item
-	for name, preset := range m.sess.Config().Models.Presets {
-		if preset.Provider != providerName {
-			continue
+	cfg := m.sess.Config()
+	seen := map[string]bool{}
+	var models []string
+	add := func(ref string) {
+		p, mdl, ok := routing.ParseModelRef(ref)
+		if !ok || p != providerName || seen[mdl] {
+			return
 		}
-		items = append(items, picker.Item{Label: preset.Model, Value: name})
+		seen[mdl] = true
+		models = append(models, mdl)
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Label < items[j].Label })
-	if len(items) == 0 {
-		m.note(fmt.Sprintf("No model pairs configured for %q yet. Use /connect or /models to pick one.", providerName))
+	for _, mi := range m.discovered[providerName] {
+		add(providerName + "/" + mi.ID)
+	}
+	for key := range cfg.Models.Overrides {
+		add(key)
+	}
+	add(cfg.Models.Default)
+	add(cfg.Models.Fast)
+	add(cfg.Models.Reviewer)
+	sort.Strings(models)
+	if len(models) == 0 {
+		m.note(fmt.Sprintf("No models known for %q yet. Use /connect or /models to pick one.", providerName))
 		return
 	}
-	p := picker.New("Pick a model pair", "override context/max-output", items)
+	items := make([]picker.Item, 0, len(models))
+	for _, mdl := range models {
+		items = append(items, picker.Item{Label: mdl, Value: providerName + "/" + mdl})
+	}
+	p := picker.New("Pick a model", "override context/max-output", items)
 	m.dock.Open(p)
 	m.pickerCommand = "model-options"
 }
 
 // handleModelOptionsChanged persists the candidate config and either reloads
 // it immediately when idle, or defers the reload until the runner is no longer
-// busy. Presets are user-global, so both paths write the user config; the
+// busy. Overrides are user-global, so both paths write the user config; the
 // project file carries nothing for this change.
 func (m *Model) handleModelOptionsChanged(msg modeloptions.ChangedMsg) tea.Cmd {
 	// One read of the session config: the panel's candidate is msg.Config, so
 	// this snapshot is the baseline both save paths diff against.
 	cfg := m.sess.Config()
-	if m.pendingModelOptions != nil && m.pendingModelOptions.presetName == msg.PresetName {
+	if m.pendingModelOptions != nil && m.pendingModelOptions.modelKey == msg.ModelKey {
 		m.pendingModelOptions.retry = false
 	}
 	if _, homeErr := m.userHome(); homeErr != nil {
@@ -89,7 +107,7 @@ func (m *Model) handleModelOptionsChanged(msg modeloptions.ChangedMsg) tea.Cmd {
 	}
 	// Baseline: the session's config, read once above, which seeded the
 	// panel. The panel emitted a mutated clone, so that snapshot carries the
-	// pre-edit membership — presets another marshal process persisted after
+	// pre-edit membership — overrides another marshal process persisted after
 	// this process loaded survive the merge.
 	//
 	// A running background command does not defer the reload: command
@@ -97,7 +115,7 @@ func (m *Model) handleModelOptionsChanged(msg modeloptions.ChangedMsg) tea.Cmd {
 	// captured runner, cwd, output policy and wait, and only future launches
 	// resolve the new defaults.
 	if !m.busy {
-		m.savePresetsAndReload(msg.Config, msg.PresetName, cfg.Models.Presets, func(mm *Model, saveErr, reloadErr error) {
+		m.saveModelOverridesAndReload(msg.Config, msg.ModelKey, cfg.Models.Overrides, func(mm *Model, saveErr, reloadErr error) {
 			if saveErr != nil || reloadErr != nil {
 				mm.note(fmt.Sprintf("Could not apply %s option: save=%v reload=%v", msg.FieldID, saveErr, reloadErr))
 				return
@@ -107,31 +125,31 @@ func (m *Model) handleModelOptionsChanged(msg modeloptions.ChangedMsg) tea.Cmd {
 		return nil
 	}
 
-	if err := m.host.SaveUserPresets(m.ctx, msg.Config.Models.Presets, cfg.Models.Presets); err != nil {
+	if err := m.host.SaveUserModelOverrides(m.ctx, msg.Config.Models.Overrides, cfg.Models.Overrides); err != nil {
 		m.note(fmt.Sprintf("Saved %s option failed: %v", msg.FieldID, err))
 		return nil
 	}
 	m.pendingModelOptions = &pendingModelOptionsState{
-		presetName: msg.PresetName,
-		cfg:        msg.Config,
+		modelKey: msg.ModelKey,
+		cfg:      msg.Config,
 	}
 	m.note(fmt.Sprintf("%s: %s → %s (saved for next idle turn)", fieldLabel(msg.FieldID), msg.OldValue, msg.NewValue))
 	return nil
 }
 
-// savePresetsAndReload persists the presets of cfg to the user-global config
-// and reloads the runtime, mirroring persistAndReload minus the project
-// write (SaveProjectConfig never emits presets). baseline is this process's
-// load-time preset map — the merge keeps presets other marshal processes
-// wrote after it was captured. It reports the save error or, when saving
-// succeeded, the reload error (nil on full success); reporting happens off the
-// blocking path, when the reload's result lands or the save failed.
+// saveModelOverridesAndReload persists the overrides of cfg to the
+// user-global config and reloads the runtime, mirroring persistAndReload minus
+// the project write (SaveProjectConfig never emits models). baseline is this
+// process's load-time override map — the merge keeps overrides other marshal
+// processes wrote after it was captured. It reports the save error or, when
+// saving succeeded, the reload error (nil on full success); reporting happens
+// off the blocking path, when the reload's result lands or the save failed.
 //
 // A turn that starts between this call and the reload's turn in the queue keeps
 // the runtime from being rebuilt under it: the candidate is parked as pending
 // options and the next idle turn activates it.
-func (m *Model) savePresetsAndReload(cfg config.Config, presetName string, baseline map[string]routing.ModelPreset, report func(m *Model, saveErr, reloadErr error)) {
-	if err := m.host.SaveUserPresets(m.ctx, cfg.Models.Presets, baseline); err != nil {
+func (m *Model) saveModelOverridesAndReload(cfg config.Config, modelKey string, baseline map[string]routing.ModelOverride, report func(m *Model, saveErr, reloadErr error)) {
+	if err := m.host.SaveUserModelOverrides(m.ctx, cfg.Models.Overrides, baseline); err != nil {
 		m.applyNewConfig(cfg)
 		m.configSavePending = true
 		report(m, err, nil)
@@ -146,7 +164,7 @@ func (m *Model) savePresetsAndReload(cfg config.Config, presetName string, basel
 	m.enqueueCall(func(mm *Model) callRun {
 		if mm.busy {
 			// The turn began while this waited its turn in the queue.
-			mm.pendingModelOptions = &pendingModelOptionsState{presetName: presetName, cfg: cfg}
+			mm.pendingModelOptions = &pendingModelOptionsState{modelKey: modelKey, cfg: cfg}
 			return nil
 		}
 		sess := mm.sess
@@ -205,12 +223,12 @@ func (m *Model) flushPendingModelOptions() {
 			return func(mm *Model) tea.Cmd {
 				if reloadErr != nil {
 					pending.retry = true
-					mm.note(fmt.Sprintf("Could not activate %s options: %v", pending.presetName, reloadErr))
+					mm.note(fmt.Sprintf("Could not activate %s options: %v", pending.modelKey, reloadErr))
 					return nil
 				}
 				mm.applyNewConfig(pending.cfg)
 				mm.pendingModelOptions = nil
-				mm.note(fmt.Sprintf("Activated %s options", pending.presetName))
+				mm.note(fmt.Sprintf("Activated %s options", pending.modelKey))
 				return nil
 			}
 		}
@@ -225,25 +243,41 @@ func fieldLabel(id string) string {
 		return "Max output tokens"
 	case "tool_calling":
 		return "Tool calling"
-	case "local_only":
-		return "Local only"
+	case "vision":
+		return "Vision"
+	case "temperature":
+		return "Temperature"
+	case "verification_gate":
+		return "Verification gate"
+	case "thinking":
+		return "Thinking effort"
 	}
 	return id
 }
 
-func (m *Model) modelThinkingOptions(presetName string) *schema.ThinkingOptions {
+// modelThinkingOptions resolves the thinking controls for a canonical
+// "<provider>/<model>" key from the provider entry and its sparse override.
+func (m *Model) modelThinkingOptions(modelKey string) *schema.ThinkingOptions {
 	cfg := m.sess.Config()
-	preset := cfg.Models.Presets[presetName]
-	pc := cfg.Providers[preset.Provider]
-	return schema.ResolveThinkingOptions(pc.Type, preset.Model, preset.ThinkingOptions, m.discovered[preset.Provider])
+	provider, model, ok := routing.ParseModelRef(modelKey)
+	if !ok {
+		return nil
+	}
+	pc := cfg.Providers[provider]
+	return schema.ResolveThinkingOptions(pc.Type, model, cfg.Models.Overrides[modelKey].ThinkingOptions, m.discovered[provider])
 }
 
-func (m *Model) probeThinkingOptions(presetName string) tea.Cmd {
+// probeThinkingOptions asks the provider for a model's thinking controls when
+// the provider is reachable under the privacy rules.
+func (m *Model) probeThinkingOptions(modelKey string) tea.Cmd {
 	cfg := m.sess.Config()
-	preset := cfg.Models.Presets[presetName]
-	pc, ok := cfg.Providers[preset.Provider]
+	provider, _, ok := routing.ParseModelRef(modelKey)
+	if !ok {
+		return nil
+	}
+	pc, ok := cfg.Providers[provider]
 	if !ok || (!probe.IsLocalhost(pc.BaseURL) && !cfg.Privacy.RemoteProvidersAllowed) {
 		return nil
 	}
-	return probe.Provider(m.host, "thinking-options", preset.Provider, pc)
+	return probe.Provider(m.host, "thinking-options", provider, pc)
 }

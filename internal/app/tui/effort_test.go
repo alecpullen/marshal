@@ -11,6 +11,7 @@ import (
 	"marshal/internal/acp/acptest"
 	"marshal/internal/acp/service"
 	"marshal/internal/acpwire"
+	"marshal/internal/app/config"
 	"marshal/internal/app/session"
 	"marshal/internal/app/tui/picker"
 	"marshal/internal/llm/routing"
@@ -89,12 +90,13 @@ func TestEffortCommandShowsSetterError(t *testing.T) {
 // applying each step through the setter.
 func TestAltECyclesEffort(t *testing.T) {
 	m := newTestModel(t)
-	stateOf(m).Config.Models.Presets["test"] = routing.ModelPreset{
-		Provider:        "p",
-		Model:           "m",
-		ThinkingOptions: &schema.ThinkingOptions{Levels: []string{"low", "high"}},
+	stateOf(m).Config.Providers = map[string]config.ProviderConfig{
+		"p": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
-	stateOf(m).SetActiveRoute(session.RouteInfo{Active: true, Preset: "test", Model: "m", Provider: "p", ReasoningCapable: true})
+	stateOf(m).Config.Models.Overrides = map[string]routing.ModelOverride{
+		"p/m": {ThinkingOptions: &schema.ThinkingOptions{Levels: []string{"low", "high"}}},
+	}
+	stateOf(m).SetActiveRoute(session.RouteInfo{Active: true, Model: "m", Provider: "p", ReasoningCapable: true})
 	var got []string
 	m = withEffortSetter(t, m, func(level string) (string, error) {
 		got = append(got, level)
@@ -170,12 +172,13 @@ func TestStatusIgnoresStaleOverride(t *testing.T) {
 // clearing from the picker a silent no-op.
 func TestEffortPickerMarksCurrentAndClears(t *testing.T) {
 	m := newTestModel(t)
-	stateOf(m).Config.Models.Presets["test"] = routing.ModelPreset{
-		Provider:        "p",
-		Model:           "m",
-		ThinkingOptions: &schema.ThinkingOptions{Levels: []string{"low", "high"}},
+	stateOf(m).Config.Providers = map[string]config.ProviderConfig{
+		"p": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
-	stateOf(m).SetActiveRoute(session.RouteInfo{Active: true, Preset: "test", Model: "m", Provider: "p", ReasoningCapable: true})
+	stateOf(m).Config.Models.Overrides = map[string]routing.ModelOverride{
+		"p/m": {ThinkingOptions: &schema.ThinkingOptions{Levels: []string{"low", "high"}}},
+	}
+	stateOf(m).SetActiveRoute(session.RouteInfo{Active: true, Model: "m", Provider: "p", ReasoningCapable: true})
 	stateOf(m).SetEffortOverride(session.EffortOverride{Level: "low", Provider: "p", Model: "m"})
 
 	m.openEffortPicker()

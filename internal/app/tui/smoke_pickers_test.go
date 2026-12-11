@@ -12,23 +12,20 @@ import (
 	"marshal/internal/app/session"
 	"marshal/internal/app/tui/picker"
 	"marshal/internal/commands"
-	"marshal/internal/llm/routing"
 )
 
 // makeSmokeModel builds a fresh Model with two user messages, two
-// presets, and a command registry — enough to exercise every picker.
+// configured models, and a command registry — enough to exercise every
+// picker.
 func makeSmokeModel(t *testing.T) Model {
 	t.Helper()
 	cfg := config.Default()
-	if cfg.Models.Presets == nil {
-		cfg.Models.Presets = map[string]routing.ModelPreset{}
+	cfg.Providers = map[string]config.ProviderConfig{
+		"ollama":    {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
+		"anthropic": {Type: "openai_compatible", BaseURL: "https://api.anthropic.com/v1"},
 	}
-	cfg.Models.Presets["qwen-local"] = routing.ModelPreset{
-		Name: "qwen-local", Provider: "ollama", Model: "qwen2.5", LocalOnly: true,
-	}
-	cfg.Models.Presets["sonnet"] = routing.ModelPreset{
-		Name: "sonnet", Provider: "anthropic", Model: "sonnet-5",
-	}
+	cfg.Models.Default = "ollama/qwen2.5"
+	cfg.Models.Fast = "anthropic/sonnet-5"
 	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{SessionID: unnamedSessionID})
 	state.AddMessage(session.RoleUser, "first turn", session.ContentTypePlain)
 	state.AddMessage(session.RoleUser, "second turn about parsing", session.ContentTypePlain)
@@ -57,7 +54,7 @@ func TestSmokePickersProgrammatic(t *testing.T) {
 	cases := []tcase{
 		{"/models bare opens connect overlay", "/models", false, true},
 		{"/models with unknown arg opens connect overlay", "/models qw", false, true},
-		{"/models exact arg switches directly", "/models sonnet", false, false},
+		{"/models exact arg switches directly", "/models anthropic/sonnet-5", false, false},
 		{"/rewind opens picker", "/rewind", true, false},
 		{"/branches with 1 leaf opens doc panel", "/branches", false, true},
 		{"/mode opens picker", "/mode", true, false},
@@ -104,11 +101,11 @@ func TestSmokePickersProgrammatic(t *testing.T) {
 		})
 	}
 
-	// /models with no presets and no providers falls through to the connect
-	// overlay.
-	t.Run("/models with no presets opens connect overlay", func(t *testing.T) {
+	// /models with no configured models and no providers falls through to the
+	// connect overlay.
+	t.Run("/models with no models opens connect overlay", func(t *testing.T) {
 		emptyCfg := config.Default()
-		emptyCfg.Models.Presets = map[string]routing.ModelPreset{}
+		emptyCfg.Models = config.ModelsConfig{}
 		emptyState := session.New(emptyCfg, t.TempDir(), time.Unix(100, 0), session.Persistence{SessionID: unnamedSessionID})
 		emptyReg := commands.New()
 		if err := commands.RegisterAll(emptyReg, nil); err != nil {
@@ -119,10 +116,10 @@ func TestSmokePickersProgrammatic(t *testing.T) {
 		updated, _ := mm.dispatchCommand("/models")
 		mm2 := *(updated.(*Model))
 		if !mm2.dock.IsOpen() {
-			t.Fatal("no presets/providers: connect overlay should open")
+			t.Fatal("no models/providers: connect overlay should open")
 		}
 		if _, ok := mm2.dock.Panel().(*picker.Model); ok {
-			t.Fatal("no presets/providers: should open the connect overlay, not a picker")
+			t.Fatal("no models/providers: should open the connect overlay, not a picker")
 		}
 	})
 

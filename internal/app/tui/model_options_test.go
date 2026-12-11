@@ -13,6 +13,23 @@ import (
 	"marshal/internal/llm/routing"
 )
 
+// coderKey is the canonical model reference the options tests edit.
+const coderKey = "ollama/qwen2.5-coder:7b"
+
+// setCoderRoute points the session's active route at coderKey so /options and
+// the thinking-options lookups resolve a provider and model.
+func setCoderRoute(m Model) {
+	stateOf(m).SetActiveRoute(session.RouteInfo{
+		Role: routing.RoleImplementer, Profile: "p", Provider: "ollama", Model: "qwen2.5-coder:7b", Active: true,
+	})
+}
+
+func coderOverrides(window, maxOutput int) map[string]routing.ModelOverride {
+	return map[string]routing.ModelOverride{
+		coderKey: {ContextWindow: window, MaxOutputTokens: maxOutput},
+	}
+}
+
 func TestOptionsIdleChangePersistsAndReloads(t *testing.T) {
 	reloads := 0
 	m, workDir, homeDir := newModelForConfigTest(t, func(d *service.Deps) {
@@ -22,34 +39,24 @@ func TestOptionsIdleChangePersistsAndReloads(t *testing.T) {
 			return nil
 		}
 	})
-	stateOf(m).SetActiveRoute(session.RouteInfo{
-		Role: routing.RoleImplementer, Profile: "p", Preset: "coder", Active: true,
-	})
-	stateOf(m).Config.Models.Presets["coder"] = routing.ModelPreset{
-		Name: "coder", Provider: "ollama", Model: "qwen2.5-coder:7b",
-		ContextWindow: 32000, MaxOutputTokens: 2048,
-	}
+	setCoderRoute(m)
+	stateOf(m).Config.Models.Overrides = coderOverrides(32000, 2048)
 
 	m2, settle := m.Update(modeloptions.ChangedMsg{
 		Config: config.Config{
 			Models: config.ModelsConfig{
-				Presets: map[string]routing.ModelPreset{
-					"coder": {
-						Name: "coder", Provider: "ollama", Model: "qwen2.5-coder:7b",
-						ContextWindow: 64000, MaxOutputTokens: 4096,
-					},
-				},
+				Overrides: coderOverrides(64000, 4096),
 			},
 		},
-		PresetName: "coder",
-		FieldID:    "context_window",
-		OldValue:   "32000",
-		NewValue:   "64000",
+		ModelKey: coderKey,
+		FieldID:  "context_window",
+		OldValue: "32000",
+		NewValue: "64000",
 	})
 	m = asModel(t, m2)
 
-	// The reload runs from the call queue, so the preset lands when its result
-	// is handled.
+	// The reload runs from the call queue, so the override lands when its
+	// result is handled.
 	m = settleCalls(t, m, settle)
 	if reloads != 1 {
 		t.Fatalf("the runtime reload ran %d times, want 1", reloads)
@@ -57,10 +64,10 @@ func TestOptionsIdleChangePersistsAndReloads(t *testing.T) {
 	if m.pendingModelOptions != nil {
 		t.Fatal("pending state should be nil after idle commit")
 	}
-	if stateOf(m).Config.Models.Presets["coder"].ContextWindow != 64000 {
-		t.Fatalf("live preset context window = %d, want 64000", stateOf(m).Config.Models.Presets["coder"].ContextWindow)
+	if stateOf(m).Config.Models.Overrides[coderKey].ContextWindow != 64000 {
+		t.Fatalf("live override context window = %d, want 64000", stateOf(m).Config.Models.Overrides[coderKey].ContextWindow)
 	}
-	// Presets are user-global: the new value lands in the user config and
+	// Overrides are user-global: the new value lands in the user config and
 	// never in the project file.
 	data, err := os.ReadFile(config.UserConfigPath(homeDir))
 	if err != nil {
@@ -70,7 +77,7 @@ func TestOptionsIdleChangePersistsAndReloads(t *testing.T) {
 		t.Fatalf("saved user config missing new value:\n%s", string(data))
 	}
 	if data, err := os.ReadFile(config.ProjectConfigPath(workDir)); err == nil && strings.Contains(string(data), "64000") {
-		t.Fatalf("preset value leaked into project config:\n%s", string(data))
+		t.Fatalf("override value leaked into project config:\n%s", string(data))
 	}
 }
 
@@ -80,37 +87,27 @@ func TestOptionsBusyChangeSavesWithoutReloading(t *testing.T) {
 		d.ReloadConfig = func(config.Config) error { reloads++; return nil }
 	})
 	m.busy = true
-	stateOf(m).SetActiveRoute(session.RouteInfo{
-		Role: routing.RoleImplementer, Profile: "p", Preset: "coder", Active: true,
-	})
-	stateOf(m).Config.Models.Presets["coder"] = routing.ModelPreset{
-		Name: "coder", Provider: "ollama", Model: "qwen2.5-coder:7b",
-		ContextWindow: 32000, MaxOutputTokens: 2048,
-	}
+	setCoderRoute(m)
+	stateOf(m).Config.Models.Overrides = coderOverrides(32000, 2048)
 
 	m2, _ := m.Update(modeloptions.ChangedMsg{
 		Config: config.Config{
 			Models: config.ModelsConfig{
-				Presets: map[string]routing.ModelPreset{
-					"coder": {
-						Name: "coder", Provider: "ollama", Model: "qwen2.5-coder:7b",
-						ContextWindow: 64000, MaxOutputTokens: 4096,
-					},
-				},
+				Overrides: coderOverrides(64000, 4096),
 			},
 		},
-		PresetName: "coder",
-		FieldID:    "context_window",
-		OldValue:   "32000",
-		NewValue:   "64000",
+		ModelKey: coderKey,
+		FieldID:  "context_window",
+		OldValue: "32000",
+		NewValue: "64000",
 	})
 	m = asModel(t, m2)
 
 	if reloads != 0 {
 		t.Fatalf("the runtime reload ran %d times while busy, want 0", reloads)
 	}
-	if stateOf(m).Config.Models.Presets["coder"].ContextWindow != 32000 {
-		t.Fatalf("live preset changed while busy: got %d, want 32000", stateOf(m).Config.Models.Presets["coder"].ContextWindow)
+	if stateOf(m).Config.Models.Overrides[coderKey].ContextWindow != 32000 {
+		t.Fatalf("live override changed while busy: got %d, want 32000", stateOf(m).Config.Models.Overrides[coderKey].ContextWindow)
 	}
 	if m.pendingModelOptions == nil {
 		msgs := stateOf(m).Messages()
@@ -128,7 +125,7 @@ func TestOptionsBusyChangeSavesWithoutReloading(t *testing.T) {
 		t.Fatalf("saved user config missing candidate value:\n%s", string(data))
 	}
 	if data, err := os.ReadFile(config.ProjectConfigPath(workDir)); err == nil && strings.Contains(string(data), "64000") {
-		t.Fatalf("preset value leaked into project config:\n%s", string(data))
+		t.Fatalf("override value leaked into project config:\n%s", string(data))
 	}
 }
 
@@ -142,29 +139,19 @@ func TestOptionsPendingChangeFlushesWhenIdle(t *testing.T) {
 		}
 	})
 	m.busy = true
-	stateOf(m).SetActiveRoute(session.RouteInfo{
-		Role: routing.RoleImplementer, Profile: "p", Preset: "coder", Active: true,
-	})
-	stateOf(m).Config.Models.Presets["coder"] = routing.ModelPreset{
-		Name: "coder", Provider: "ollama", Model: "qwen2.5-coder:7b",
-		ContextWindow: 32000, MaxOutputTokens: 2048,
-	}
+	setCoderRoute(m)
+	stateOf(m).Config.Models.Overrides = coderOverrides(32000, 2048)
 
 	m2, _ := m.Update(modeloptions.ChangedMsg{
 		Config: config.Config{
 			Models: config.ModelsConfig{
-				Presets: map[string]routing.ModelPreset{
-					"coder": {
-						Name: "coder", Provider: "ollama", Model: "qwen2.5-coder:7b",
-						ContextWindow: 64000, MaxOutputTokens: 4096,
-					},
-				},
+				Overrides: coderOverrides(64000, 4096),
 			},
 		},
-		PresetName: "coder",
-		FieldID:    "context_window",
-		OldValue:   "32000",
-		NewValue:   "64000",
+		ModelKey: coderKey,
+		FieldID:  "context_window",
+		OldValue: "32000",
+		NewValue: "64000",
 	})
 	m = asModel(t, m2)
 
@@ -181,8 +168,8 @@ func TestOptionsPendingChangeFlushesWhenIdle(t *testing.T) {
 	if m.pendingModelOptions != nil {
 		t.Fatal("pending state should be cleared after flush")
 	}
-	if stateOf(m).Config.Models.Presets["coder"].ContextWindow != 64000 {
-		t.Fatalf("live preset context window = %d, want 64000", stateOf(m).Config.Models.Presets["coder"].ContextWindow)
+	if stateOf(m).Config.Models.Overrides[coderKey].ContextWindow != 64000 {
+		t.Fatalf("live override context window = %d, want 64000", stateOf(m).Config.Models.Overrides[coderKey].ContextWindow)
 	}
 }
 
@@ -195,29 +182,19 @@ func TestOptionsReloadFailureRetainsPendingCandidate(t *testing.T) {
 		}
 	})
 	m.busy = true
-	stateOf(m).SetActiveRoute(session.RouteInfo{
-		Role: routing.RoleImplementer, Profile: "p", Preset: "coder", Active: true,
-	})
-	stateOf(m).Config.Models.Presets["coder"] = routing.ModelPreset{
-		Name: "coder", Provider: "ollama", Model: "qwen2.5-coder:7b",
-		ContextWindow: 32000, MaxOutputTokens: 2048,
-	}
+	setCoderRoute(m)
+	stateOf(m).Config.Models.Overrides = coderOverrides(32000, 2048)
 
 	m2, _ := m.Update(modeloptions.ChangedMsg{
 		Config: config.Config{
 			Models: config.ModelsConfig{
-				Presets: map[string]routing.ModelPreset{
-					"coder": {
-						Name: "coder", Provider: "ollama", Model: "qwen2.5-coder:7b",
-						ContextWindow: 64000, MaxOutputTokens: 4096,
-					},
-				},
+				Overrides: coderOverrides(64000, 4096),
 			},
 		},
-		PresetName: "coder",
-		FieldID:    "context_window",
-		OldValue:   "32000",
-		NewValue:   "64000",
+		ModelKey: coderKey,
+		FieldID:  "context_window",
+		OldValue: "32000",
+		NewValue: "64000",
 	})
 	m = asModel(t, m2)
 
@@ -235,7 +212,7 @@ func TestOptionsReloadFailureRetainsPendingCandidate(t *testing.T) {
 	if !m.pendingModelOptions.retry {
 		t.Fatal("retry flag should be set after reload failure")
 	}
-	if stateOf(m).Config.Models.Presets["coder"].ContextWindow != 32000 {
-		t.Fatalf("live preset should remain usable: got %d, want 32000", stateOf(m).Config.Models.Presets["coder"].ContextWindow)
+	if stateOf(m).Config.Models.Overrides[coderKey].ContextWindow != 32000 {
+		t.Fatalf("live override should remain usable: got %d, want 32000", stateOf(m).Config.Models.Overrides[coderKey].ContextWindow)
 	}
 }

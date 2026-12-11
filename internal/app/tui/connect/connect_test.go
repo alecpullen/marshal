@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -280,31 +278,17 @@ func TestSkipProbeUsesCatalogAndAdvances(t *testing.T) {
 }
 
 func TestPickModelEmitsDone(t *testing.T) {
-	cfg := config.Default()
-	deny := false
-	cfg.Privacy.ModelsDevEnrichment = &deny
-	m := newTestWizard(t, Opts{Cfg: cfg, Discovered: map[string][]schema.ModelInfo{}})
+	m := newTestWizard(t, Opts{Cfg: config.Default(), Discovered: map[string][]schema.ModelInfo{}})
 	m, _ = m.Update(pickerPicked("ollama"))
 	m, _ = m.Update(wizardResult(m, probe.ResultMsg{Provider: m.providerName, Models: []schema.ModelInfo{{ID: "qwen2.5-coder:7b"}}}))
 	m, cmd := m.Update(pickerPicked("qwen2.5-coder:7b"))
-	if m.step != stepPreparing {
-		t.Fatalf("after pickModel should be stepPreparing, got %v", m.step)
-	}
-	if cmd == nil {
-		t.Fatal("expected a prepare cmd")
-	}
-
-	// Deliver the prepared result directly: the prepare cmd itself would
-	// probe the provider, which this unit test must not do.
-	m, _ = m.Update(PreparedMsg{
-		Provider: m.providerName,
-		Presets: map[string]routing.ModelPreset{
-			"ollama/qwen2.5-coder:7b": {Name: "ollama/qwen2.5-coder:7b", Provider: "ollama", Model: "qwen2.5-coder:7b"},
-		},
-		Setup: acpwire.PresetSetup{Prepared: 1, Fallback: 1},
-	})
+	// /connect still shows the review summary so the provider can be
+	// confirmed or renamed.
 	if m.step != stepSummary {
-		t.Fatalf("after prepare should be stepSummary, got %v", m.step)
+		t.Fatalf("after pickModel should be stepSummary, got %v", m.step)
+	}
+	if cmd != nil {
+		t.Fatalf("picking a model should not emit a command before summary, got %T", cmd())
 	}
 
 	// Press Enter on summary to emit DoneMsg.
@@ -320,23 +304,24 @@ func TestPickModelEmitsDone(t *testing.T) {
 	if dm.Model != "qwen2.5-coder:7b" {
 		t.Fatalf("DoneMsg.Model = %q", dm.Model)
 	}
-	if _, ok := dm.Presets["ollama/qwen2.5-coder:7b"]; !ok {
-		t.Fatalf("DoneMsg.Presets missing the prepared preset: %v", dm.Presets)
+	if dm.Provider != m.providerName {
+		t.Fatalf("DoneMsg.Provider = %q, want %q", dm.Provider, m.providerName)
 	}
 }
 
-func TestConsentEscReturnsToModelPick(t *testing.T) {
+func TestModelPickEscCancelsWithoutConsentStep(t *testing.T) {
 	m := newTestWizard(t, Opts{Cfg: config.Default(), Discovered: map[string][]schema.ModelInfo{}})
 	m, _ = m.Update(pickerPicked("ollama"))
 	m, _ = m.Update(wizardResult(m, probe.ResultMsg{Provider: m.providerName, Models: []schema.ModelInfo{{ID: "qwen3"}}}))
-	m, _ = m.Update(pickerPicked("qwen3"))
-	if m.step != stepConsent {
-		t.Fatalf("step = %v, want stepConsent", m.step)
-	}
 
-	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	// There is no models.dev consent step any more: a model pick goes straight
+	// to the summary, and Esc at the model picker cancels.
 	if m.step != stepPickModel {
-		t.Fatalf("Esc should return to the model picker, got %v", m.step)
+		t.Fatalf("step = %v, want stepPickModel", m.step)
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.step != stepCancelled {
+		t.Fatalf("Esc at the model picker should cancel, got %v", m.step)
 	}
 }
 
@@ -491,14 +476,10 @@ func TestDoneMsgCarriesEnabledRemote(t *testing.T) {
 	m, _ = m.Update(tea.KeyPressMsg{Code: 13}) // enter -> probing
 	// Skip probe
 	m, _ = m.Update(tea.KeyPressMsg{Code: 115}) // s -> skip
-	// Pick a model -> lands on preparing
+	// Pick a model -> lands on the review summary
 	m, _ = m.Update(pickerPicked("gpt-4o"))
-	if m.step != stepPreparing {
-		t.Fatalf("after pickModel should be stepPreparing, got %v", m.step)
-	}
-	m, _ = m.Update(PreparedMsg{Provider: m.providerName, Setup: acpwire.PresetSetup{Prepared: 1, Fallback: 1}})
 	if m.step != stepSummary {
-		t.Fatalf("after prepare should be stepSummary, got %v", m.step)
+		t.Fatalf("after pickModel should be stepSummary, got %v", m.step)
 	}
 	// Press Enter on summary to emit DoneMsg
 	_, cmd := m.Update(tea.KeyPressMsg{Code: 13})
@@ -611,37 +592,6 @@ func TestSummaryRenameChangesProviderName(t *testing.T) {
 	}
 	if dm.Provider != "my-ollama" {
 		t.Fatalf("DoneMsg.Provider = %q, want %q", dm.Provider, "my-ollama")
-	}
-}
-
-func TestScopedModelSwitchPreparesPresets(t *testing.T) {
-	cfg := config.Default()
-	deny := false
-	cfg.Privacy.ModelsDevEnrichment = &deny
-	m := newTestWizard(t, Opts{Cfg: cfg, SkipToIntroModel: true, ScopedProvider: "ollama", Discovered: map[string][]schema.ModelInfo{}})
-	if m.step != stepPickModel {
-		t.Fatalf("expected stepPickModel, got %v", m.step)
-	}
-	// Picking a model now lands on preparing, not stepDone.
-	m, _ = m.Update(pickerPicked("qwen2.5-coder:7b"))
-	if m.step != stepPreparing {
-		t.Fatalf("expected stepPreparing, got %v", m.step)
-	}
-	m, _ = m.Update(PreparedMsg{Provider: m.providerName, Setup: acpwire.PresetSetup{Prepared: 1, Fallback: 1}})
-	if m.step != stepSummary {
-		t.Fatalf("expected stepSummary, got %v", m.step)
-	}
-	_, cmd := m.Update(tea.KeyPressMsg{Code: 13})
-	if cmd == nil {
-		t.Fatal("Enter on summary should emit a DoneMsg cmd")
-	}
-	msg := cmd()
-	dm, ok := msg.(DoneMsg)
-	if !ok {
-		t.Fatalf("cmd produced %T, want DoneMsg", msg)
-	}
-	if dm.Model != "qwen2.5-coder:7b" {
-		t.Fatalf("DoneMsg.Model = %q", dm.Model)
 	}
 }
 
@@ -836,14 +786,10 @@ func TestModelPickerUsesStoredTemplateID(t *testing.T) {
 	}
 }
 
-// advanceToSummary drives the consent/prepare flow to the summary step
-// without running the prepare cmd, which would probe the provider.
-func advanceToSummary(m *Model) {
-	if m.step == stepConsent {
-		m.Update(tea.KeyPressMsg{Code: 110}) // n
-	}
-	m.Update(PreparedMsg{Provider: m.providerName, Setup: acpwire.PresetSetup{Prepared: 1, Fallback: 1}})
-}
+// advanceToSummary documents the no-op: a model pick now reaches the review
+// summary directly, so tests that used to answer the consent prompt and
+// deliver a prepared result have nothing left to drive.
+func advanceToSummary(m *Model) {}
 
 // newConnectForModelPick builds a Model at stepPickModel with a discovered
 // model that has known limits, ready to test the consent/prepare flow.
@@ -863,116 +809,6 @@ func newConnectForModelPick(t *testing.T) *Model {
 		t.Fatalf("newConnectForModelPick: step = %v, want stepPickModel", m.step)
 	}
 	return m
-}
-
-func TestPickingAModelEntersConsent(t *testing.T) {
-	m := newConnectForModelPick(t)
-	m.handlePickerPicked(encodeModelValue("openai", "gpt-4o"))
-
-	if m.step != stepConsent {
-		t.Fatalf("step = %v, want stepConsent", m.step)
-	}
-}
-
-func TestScopedModelsFlowReachesConsent(t *testing.T) {
-	m := newConnectForModelPick(t)
-	m.scopedProvider = "openai" // the /models flow
-	m.handlePickerPicked(encodeModelValue("openai", "gpt-4o"))
-
-	if m.step != stepConsent {
-		t.Fatalf("step = %v, want stepConsent — /models must not skip it", m.step)
-	}
-}
-
-func TestConsentAllowSetsPreferenceAndPrepares(t *testing.T) {
-	m := newConnectForModelPick(t)
-	m.handlePickerPicked(encodeModelValue("openai", "gpt-4o"))
-	m, _ = m.Update(tea.KeyPressMsg{Code: 121}) // y
-
-	if m.step != stepPreparing {
-		t.Fatalf("step = %v, want stepPreparing", m.step)
-	}
-	if m.cfg.Privacy.ModelsDevEnrichment == nil || !*m.cfg.Privacy.ModelsDevEnrichment {
-		t.Fatal("answering y must record an allow preference")
-	}
-}
-
-func TestConsentDenySetsPreferenceAndPrepares(t *testing.T) {
-	m := newConnectForModelPick(t)
-	m.handlePickerPicked(encodeModelValue("openai", "gpt-4o"))
-	m, _ = m.Update(tea.KeyPressMsg{Code: 110}) // n
-
-	if m.step != stepPreparing {
-		t.Fatalf("step = %v, want stepPreparing", m.step)
-	}
-	if m.cfg.Privacy.ModelsDevEnrichment == nil || *m.cfg.Privacy.ModelsDevEnrichment {
-		t.Fatal("answering n must record a deny preference")
-	}
-}
-
-func TestConnectSkipsConsentWhenAnswered(t *testing.T) {
-	cfg := config.Default()
-	deny := false
-	cfg.Privacy.ModelsDevEnrichment = &deny
-	m := newTestWizard(t, Opts{
-		Cfg: cfg,
-		Discovered: map[string][]schema.ModelInfo{
-			"openai": {{ID: "gpt-4o", ContextWindow: 128000}},
-		},
-		SkipToIntroModel: true,
-		ScopedProvider:   "openai",
-	})
-	m.handlePickerPicked(encodeModelValue("openai", "gpt-4o"))
-
-	if m.step != stepPreparing {
-		t.Fatalf("step = %v, want stepPreparing (consent already answered)", m.step)
-	}
-}
-
-func TestConnectReachesSummaryWithoutConfirmScreen(t *testing.T) {
-	m := newConnectForModelPick(t)
-	m.handlePickerPicked(encodeModelValue("openai", "gpt-4o"))
-	m, _ = m.Update(tea.KeyPressMsg{Code: 110}) // n
-	m, _ = m.Update(PreparedMsg{Provider: m.providerName, Setup: acpwire.PresetSetup{Prepared: 1, Fallback: 1}})
-
-	if m.step != stepSummary {
-		t.Fatalf("step = %v, want stepSummary", m.step)
-	}
-}
-
-func TestConnectDoneCarriesPreparedPresets(t *testing.T) {
-	m := newConnectForModelPick(t)
-	m.handlePickerPicked(encodeModelValue("openai", "gpt-4o"))
-	m, _ = m.Update(tea.KeyPressMsg{Code: 110}) // n
-	m, _ = m.Update(PreparedMsg{
-		Provider: m.providerName,
-		Presets: map[string]routing.ModelPreset{
-			"openai/gpt-4o":      {Name: "openai/gpt-4o", Provider: "openai", Model: "gpt-4o"},
-			"openai/gpt-4o-mini": {Name: "openai/gpt-4o-mini", Provider: "openai", Model: "gpt-4o-mini"},
-		},
-		Setup: acpwire.PresetSetup{Prepared: 2, Matched: 2},
-	})
-	_, cmd := m.Update(tea.KeyPressMsg{Code: 13})
-	if cmd == nil {
-		t.Fatal("Enter on summary should emit a DoneMsg cmd")
-	}
-	dm, ok := cmd().(DoneMsg)
-	if !ok {
-		t.Fatalf("cmd produced %T, want DoneMsg", cmd())
-	}
-	if len(dm.Presets) != 2 {
-		t.Fatalf("DoneMsg.Presets = %v, want 2 entries", dm.Presets)
-	}
-}
-
-func TestConfirmLimitsEscGoesBackToModelPick(t *testing.T) {
-	m := newConnectForModelPick(t)
-	m.handlePickerPicked(encodeModelValue("openai", "gpt-4o"))
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-
-	if m.step != stepPickModel {
-		t.Errorf("step = %v, want stepPickModel after Esc", m.step)
-	}
 }
 
 func pickerPicked(value string) tea.Msg { return picker.PickedMsg{Value: value} }
@@ -1394,10 +1230,10 @@ func TestModelPickerPickAttributesTheRightProvider(t *testing.T) {
 	if m.modelChosen != "llama-3.3-70b" {
 		t.Errorf("modelChosen = %q, want llama-3.3-70b", m.modelChosen)
 	}
-	// The scoped flow (scopedProvider is empty since AllProviders doesn't set it)
-	// should land on the consent step, not stepDone.
-	if m.step != stepConsent {
-		t.Errorf("step = %v, want stepConsent", m.step)
+	// The /models flow treats the pick as the whole interaction and completes
+	// at once, so it does not stop at the review summary.
+	if m.step != stepDone {
+		t.Errorf("step = %v, want stepDone", m.step)
 	}
 	_ = cmd
 }
@@ -1696,119 +1532,6 @@ func TestDoneWithoutPreparedResultDoesNotPanic(t *testing.T) {
 	}
 }
 
-func TestDoneCarriesProbedCaps(t *testing.T) {
-	m := newConnectForModelPick(t)
-	m.handlePickerPicked(encodeModelValue("openai", "gpt-4o"))
-	m, _ = m.Update(tea.KeyPressMsg{Code: 110}) // n
-	toolCalling := true
-	m, _ = m.Update(PreparedMsg{
-		Provider: m.providerName,
-		Caps:     acpwire.ModelCapabilities{ContextWindow: 32768, ToolCalling: &toolCalling},
-		Setup:    acpwire.PresetSetup{Prepared: 1, Fallback: 1},
-	})
-	_, cmd := m.Update(tea.KeyPressMsg{Code: 13})
-	if cmd == nil {
-		t.Fatal("Enter on summary should emit a DoneMsg cmd")
-	}
-	dm, ok := cmd().(DoneMsg)
-	if !ok {
-		t.Fatalf("cmd produced %T, want DoneMsg", cmd())
-	}
-	if dm.ContextWindow != 32768 {
-		t.Fatalf("DoneMsg.ContextWindow = %d, want 32768", dm.ContextWindow)
-	}
-	if dm.ToolCalling == nil || !*dm.ToolCalling {
-		t.Fatalf("DoneMsg.ToolCalling = %v, want true", dm.ToolCalling)
-	}
-}
-
-func TestPreparedMsgFromAnotherProviderIsIgnored(t *testing.T) {
-	m := newConnectForModelPick(t)
-	m.handlePickerPicked(encodeModelValue("openai", "gpt-4o"))
-	m, _ = m.Update(tea.KeyPressMsg{Code: 110}) // n
-	if m.step != stepPreparing {
-		t.Fatalf("step = %v, want stepPreparing", m.step)
-	}
-	m, _ = m.Update(PreparedMsg{Provider: "some-other-provider", Setup: acpwire.PresetSetup{Prepared: 1}})
-	if m.step != stepPreparing {
-		t.Fatalf("stale PreparedMsg moved the wizard to %v, want stepPreparing", m.step)
-	}
-}
-
-func TestPrepareCmdDoesNotMutateLivePresetMap(t *testing.T) {
-	cfg := config.Default()
-	deny := false
-	cfg.Privacy.ModelsDevEnrichment = &deny
-	const name = "openai/gpt-4o"
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		name: {Name: name, Provider: "openai", Model: "gpt-4o", ContextWindow: 128000},
-	}
-	m := newTestWizard(t, Opts{
-		Cfg: cfg,
-		Discovered: map[string][]schema.ModelInfo{
-			"openai": {{ID: "gpt-4o"}, {ID: "gpt-4o-mini"}},
-		},
-		SkipToIntroModel: true,
-		ScopedProvider:   "openai",
-		Host:             testHostIn(t, t.TempDir()),
-	})
-	m.handlePickerPicked(encodeModelValue("openai", "gpt-4o"))
-	if m.step != stepPreparing {
-		t.Fatalf("step = %v, want stepPreparing", m.step)
-	}
-	msg := m.prepareCmd()()
-	pm, ok := msg.(PreparedMsg)
-	if !ok {
-		t.Fatalf("prepareCmd produced %T, want PreparedMsg", msg)
-	}
-	if len(pm.Presets) != 2 {
-		t.Fatalf("prepared %d presets, want 2", len(pm.Presets))
-	}
-	// The wizard works on a copy: a cancelled connect must leave the live
-	// config's preset map exactly as it was.
-	if _, ok := cfg.Models.Presets["openai/gpt-4o-mini"]; ok {
-		t.Fatal("prepareCmd added a preset to the live config")
-	}
-	if got := cfg.Models.Presets[name].ContextWindow; got != 128000 {
-		t.Fatalf("live preset ContextWindow = %d, want 128000", got)
-	}
-}
-
-func TestPrepareCmdSkipsCatalogWhenDenied(t *testing.T) {
-	cfg := config.Default()
-	deny := false
-	cfg.Privacy.ModelsDevEnrichment = &deny
-	dataDir := t.TempDir()
-	m := newTestWizard(t, Opts{
-		Cfg: cfg,
-		Discovered: map[string][]schema.ModelInfo{
-			"openai": {{ID: "gpt-4o"}},
-		},
-		SkipToIntroModel: true,
-		ScopedProvider:   "openai",
-		Host:             testHostIn(t, dataDir),
-	})
-	m.handlePickerPicked(encodeModelValue("openai", "gpt-4o"))
-	if m.step != stepPreparing {
-		t.Fatalf("step = %v, want stepPreparing", m.step)
-	}
-	msg := m.prepareCmd()()
-	pm, ok := msg.(PreparedMsg)
-	if !ok {
-		t.Fatalf("prepareCmd produced %T, want PreparedMsg", msg)
-	}
-	// Preset setup still ran agent side: the reported model got its preset,
-	// built from fallbacks rather than a catalog fetch.
-	if pm.Setup.Prepared != 1 || pm.Setup.Fallback != 1 {
-		t.Fatalf("Setup = %+v, want one prepared preset from fallbacks", pm.Setup)
-	}
-	// A denied consent must not touch the network, so no catalog cache is
-	// written.
-	if _, err := os.Stat(filepath.Join(dataDir, "models-dev", "catalog.json")); err == nil {
-		t.Fatal("denied consent still fetched the models.dev catalog")
-	}
-}
-
 // assertNoSetup fails when setup reports anything at all: a wizard that could
 // not run preset setup must propose no managed preset and no provenance.
 func assertNoSetup(t *testing.T, setup acpwire.PresetSetup) {
@@ -1852,62 +1575,6 @@ func (failingPrepareHost) ProbeModel(context.Context, string, config.ProviderCon
 
 func (failingPrepareHost) PreparePresets(context.Context, config.Config, string, string, []schema.ModelInfo) (map[string]routing.ModelPreset, acpwire.PresetSetup, error) {
 	return nil, acpwire.PresetSetup{}, errors.New("preset setup failed")
-}
-
-// TestPrepareCmdWithoutHostReportsNoSetup pins the host-less wizard shape
-// built directly rather than through newTestWizard: with nobody to run preset
-// setup, the prepared message carries the unchanged preset copy and no setup.
-func TestPrepareCmdWithoutHostReportsNoSetup(t *testing.T) {
-	cfg := presetsForSetupGap(t)
-	m := New(Opts{
-		Cfg: cfg,
-		Discovered: map[string][]schema.ModelInfo{
-			"openai": {{ID: "gpt-4o"}, {ID: "gpt-4o-mini"}},
-		},
-		SkipToIntroModel: true,
-		ScopedProvider:   "openai",
-	})
-	m.handlePickerPicked(encodeModelValue("openai", "gpt-4o"))
-	if m.step != stepPreparing {
-		t.Fatalf("step = %v, want stepPreparing", m.step)
-	}
-	pm, ok := m.prepareCmd()().(PreparedMsg)
-	if !ok {
-		t.Fatalf("prepareCmd produced %T, want PreparedMsg", m.prepareCmd()())
-	}
-	assertNoSetup(t, pm.Setup)
-	if len(pm.Presets) != len(cfg.Models.Presets) {
-		t.Fatalf("prepared %d presets, want the %d unchanged", len(pm.Presets), len(cfg.Models.Presets))
-	}
-}
-
-// TestPrepareCmdReportsNoSetupWhenPresetSetupFails pins the other half of the
-// same contract: a host that cannot prepare presets proposes nothing and
-// manages nothing, while the preset copy still travels back so the summary and
-// the done message render as they did before the seam.
-func TestPrepareCmdReportsNoSetupWhenPresetSetupFails(t *testing.T) {
-	cfg := presetsForSetupGap(t)
-	m := New(Opts{
-		Cfg: cfg,
-		Discovered: map[string][]schema.ModelInfo{
-			"openai": {{ID: "gpt-4o"}, {ID: "gpt-4o-mini"}},
-		},
-		SkipToIntroModel: true,
-		ScopedProvider:   "openai",
-		Host:             failingPrepareHost{},
-	})
-	m.handlePickerPicked(encodeModelValue("openai", "gpt-4o"))
-	if m.step != stepPreparing {
-		t.Fatalf("step = %v, want stepPreparing", m.step)
-	}
-	pm, ok := m.prepareCmd()().(PreparedMsg)
-	if !ok {
-		t.Fatalf("prepareCmd produced %T, want PreparedMsg", m.prepareCmd()())
-	}
-	assertNoSetup(t, pm.Setup)
-	if len(pm.Presets) != len(cfg.Models.Presets) {
-		t.Fatalf("prepared %d presets, want the %d unchanged", len(pm.Presets), len(cfg.Models.Presets))
-	}
 }
 
 // ── Auth/browser dependency injection ────────────────────────────────
@@ -2416,13 +2083,6 @@ func TestSetupProbeRejectsSkippedAndSupersededResults(t *testing.T) {
 		// wizard sits well past both probing and model selection.
 		m, _ = m.Update(wizardResult(m, probe.ResultMsg{Provider: m.providerName, Models: []schema.ModelInfo{{ID: "qwen2.5-coder:7b"}}}))
 		m, _ = m.Update(pickerPicked("qwen2.5-coder:7b"))
-		m, _ = m.Update(PreparedMsg{
-			Provider: m.providerName,
-			Presets: map[string]routing.ModelPreset{
-				"ollama/qwen2.5-coder:7b": {Name: "ollama/qwen2.5-coder:7b", Provider: "ollama", Model: "qwen2.5-coder:7b"},
-			},
-			Setup: acpwire.PresetSetup{Prepared: 1, Fallback: 1},
-		})
 		if m.step != stepSummary {
 			t.Fatalf("step = %v, want stepSummary", m.step)
 		}
@@ -2598,14 +2258,14 @@ func TestDiscoveryRemovedSelectionRequiresChoice(t *testing.T) {
 
 func TestAllProviderResultDoesNotReopenLaterWizardStep(t *testing.T) {
 	m := newDiscoveryModel(t)
-	// Enter on the first row accepts groq/llama-3.3-70b and leaves the picker
-	// for the consent step.
+	// Enter on the first row accepts groq/llama-3.3-70b and completes the
+	// /models flow at once.
 	m, msg := enterCmd(t, m)
 	if _, ok := msg.(picker.PickedMsg); !ok {
 		t.Fatalf("Enter on the picker produced %T, want picker.PickedMsg", msg)
 	}
-	if m.step != stepConsent {
-		t.Fatalf("step = %v, want stepConsent after the pick", m.step)
+	if m.step != stepDone {
+		t.Fatalf("step = %v, want stepDone after the pick", m.step)
 	}
 	if m.picker != nil {
 		t.Fatal("the picker should be gone once the selection advanced")
@@ -2618,8 +2278,8 @@ func TestAllProviderResultDoesNotReopenLaterWizardStep(t *testing.T) {
 		Provider: "openai",
 		Models:   []schema.ModelInfo{{ID: "gpt-4o-mini"}},
 	})
-	if m.step != stepConsent {
-		t.Fatalf("success moved the wizard to %v, want stepConsent", m.step)
+	if m.step != stepDone {
+		t.Fatalf("success moved the wizard to %v, want stepDone", m.step)
 	}
 	if m.picker != nil {
 		t.Fatal("success reopened the model picker")
@@ -2631,14 +2291,9 @@ func TestAllProviderResultDoesNotReopenLaterWizardStep(t *testing.T) {
 		t.Fatalf("err = %q, want empty", m.err)
 	}
 
-	// Advance to the summary, then deliver a failure.
-	m = pressKeys(m, tea.KeyPressMsg{Code: 110}) // n: skip models.dev
-	if m.step != stepPreparing {
-		t.Fatalf("step = %v, want stepPreparing", m.step)
-	}
-	m, _ = m.Update(PreparedMsg{Provider: m.providerName, Setup: acpwire.PresetSetup{Prepared: 1, Fallback: 1}})
-	if m.step != stepSummary {
-		t.Fatalf("step = %v, want stepSummary", m.step)
+	// The pick already completed the flow; a failure changes nothing.
+	if m.step != stepDone {
+		t.Fatalf("step = %v, want stepDone", m.step)
 	}
 
 	m = deliverProbe(m, probe.ResultMsg{
@@ -2646,8 +2301,8 @@ func TestAllProviderResultDoesNotReopenLaterWizardStep(t *testing.T) {
 		Provider: "openai",
 		Err:      errors.New("401 unauthorized"),
 	})
-	if m.step != stepSummary {
-		t.Fatalf("failure moved the wizard to %v, want stepSummary", m.step)
+	if m.step != stepDone {
+		t.Fatalf("failure moved the wizard to %v, want stepDone", m.step)
 	}
 	if m.picker != nil {
 		t.Fatal("failure reopened the model picker")

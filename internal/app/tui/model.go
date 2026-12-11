@@ -48,7 +48,6 @@ import (
 	"marshal/internal/app/tui/modeloptions"
 	"marshal/internal/app/tui/picker"
 	"marshal/internal/app/tui/postmortempanel"
-	"marshal/internal/app/tui/presetflow"
 	"marshal/internal/app/tui/probe"
 	"marshal/internal/app/tui/sddreview"
 	"marshal/internal/app/tui/sessionsheet"
@@ -137,10 +136,6 @@ const (
 	// take the new defaults), so a running job no longer blocks a settings
 	// write.
 	settingsBusyMessage = "Stop the active turn before applying settings."
-
-	// singleModelProfileName is the profile /connect and /models write into when
-	// the user picks one model for everything.
-	singleModelProfileName = "single"
 
 	// sddCustomPlanPathValue is the picker value emitted by the "Custom plan
 	// path..." item in the SDD plan picker. It is not a valid filesystem path,
@@ -2308,7 +2303,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.refreshViewport()
 		return m, nil
-	case connect.OAuthDoneMsg, connect.TickMsg, connect.PreparedMsg:
+	case connect.OAuthDoneMsg, connect.TickMsg:
 		if _, ok := m.dock.Panel().(connect.Panel); ok {
 			return m, m.dock.Update(pm)
 		}
@@ -2335,17 +2330,12 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.discovered[pm.Provider] = pm.Models
 			m.persistDiscovered(pm.Provider, pm.Models)
 			if panel, ok := m.dock.Panel().(*modeloptions.Panel); ok {
-				preset := m.sess.Config().Models.Presets[panel.PresetName()]
-				if preset.Provider == pm.Provider {
-					panel.SetThinkingOptions(m.modelThinkingOptions(panel.PresetName()))
+				provider, _, _ := routing.ParseModelRef(panel.ModelKey())
+				if provider == pm.Provider {
+					panel.SetThinkingOptions(m.modelThinkingOptions(panel.ModelKey()))
 				}
 			}
 		}
-		if _, ok := m.dock.Panel().(connect.Panel); ok {
-			return m, m.dock.Update(pm)
-		}
-		return m, nil
-	case presetflow.CapabilityProbedMsg:
 		if _, ok := m.dock.Panel().(connect.Panel); ok {
 			return m, m.dock.Update(pm)
 		}
@@ -2367,9 +2357,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.refreshViewport()
 			return m, nil
 		case cmdName == "model":
-			// preset names may contain spaces; apply directly instead of
+			// model references may contain spaces; apply directly instead of
 			// round-tripping through the arg splitter
-			m.switchModelPreset(pm.Value)
+			m.switchModel(pm.Value)
 			m.refreshViewport()
 			return m, nil
 		case cmdName == "model-options":
@@ -4188,8 +4178,9 @@ func (m *Model) openRunPreflight(kind, goal string, pf *acpwire.PlanPreflight) {
 		if entry.Err != nil {
 			row.Err = strutil.Truncate(entry.Err.Error(), 44, true)
 		} else {
-			row.Detail = entry.Route.Preset.Provider + "/" + entry.Route.Preset.Model
-			row.Badge = entry.Route.Preset.Name
+			ref := entry.Route.Preset.Provider + "/" + entry.Route.Preset.Model
+			row.Detail = ref
+			row.Badge = modelSlotBadge(ref, cfg)
 		}
 		rows = append(rows, row)
 	}
@@ -4204,17 +4195,16 @@ func (m *Model) openRunPreflight(kind, goal string, pf *acpwire.PlanPreflight) {
 	}
 	m.pendingRun = &pendingAgentRun{goal: goal, kind: kind}
 	panel := castlist.New(title, rows, meta, "agent")
-	// Provide the config's model presets so the castlist's in-panel
+	// Provide the configured and discovered models so the castlist's in-panel
 	// override picker can offer them.
-	presetNames := make([]string, 0, len(cfg.Models.Presets))
-	for n := range cfg.Models.Presets {
-		presetNames = append(presetNames, n)
-	}
-	sort.Strings(presetNames)
-	pickerItems := make([]picker.Item, 0, len(presetNames))
-	for _, name := range presetNames {
-		preset := cfg.Models.Presets[name]
-		pickerItems = append(pickerItems, picker.Item{Label: name, Detail: preset.Provider + "/" + preset.Model, Value: name})
+	refs := m.sortedModelRefs()
+	pickerItems := make([]picker.Item, 0, len(refs))
+	for _, ref := range refs {
+		provider, model, ok := routing.ParseModelRef(ref)
+		if !ok {
+			continue
+		}
+		pickerItems = append(pickerItems, picker.Item{Label: model, Detail: provider, Value: ref})
 	}
 	panel.SetPickerItems(pickerItems)
 	if kind == "sdd" && pf != nil {
@@ -4423,11 +4413,13 @@ func (m *Model) imageChip(img acpwire.PromptImage, n int) string {
 	return imageChipPrefix + strings.Join(parts, " · ") + "]"
 }
 
-// routeTextOnly reports whether the active route's preset says it takes no
+// routeTextOnly reports whether the active route's model says it takes no
 // images. The chip only warns: routing can change before the prompt is sent.
 func (m *Model) routeTextOnly() bool {
-	preset, ok := m.sess.Config().Models.Presets[m.sess.Status().ActiveRoute.Preset]
-	return ok && preset.Vision == routing.VisionOff
+	cfg := m.sess.Config()
+	route := m.sess.Status().ActiveRoute
+	ov, ok := cfg.Models.Overrides[route.Provider+"/"+route.Model]
+	return ok && ov.Vision == routing.VisionOff
 }
 
 // imageSize formats a byte count the way a chip shows it.
@@ -7088,9 +7080,9 @@ func (m *Model) handleModelsProbeResult(msg modelsProbeResultMsg) (tea.Model, te
 		m.discovered[msg.Provider] = msg.Result.Models
 		m.persistDiscovered(msg.Provider, msg.Result.Models)
 		if panel, ok := m.dock.Panel().(*modeloptions.Panel); ok {
-			preset := m.sess.Config().Models.Presets[panel.PresetName()]
-			if preset.Provider == msg.Provider {
-				panel.SetThinkingOptions(m.modelThinkingOptions(panel.PresetName()))
+			provider, _, _ := routing.ParseModelRef(panel.ModelKey())
+			if provider == msg.Provider {
+				panel.SetThinkingOptions(m.modelThinkingOptions(panel.ModelKey()))
 			}
 		}
 	}
@@ -7420,32 +7412,32 @@ func (m *Model) cycleMode(forward bool) {
 	m.setInteractionMode(next)
 }
 
-// cycleModel advances (forward=true) or reverses the active model preset,
-// wrapping around. Order matches modelPickerItems() (provider then name).
-// Session-only: delegates to switchModelPreset.
+// cycleModel advances (forward=true) or reverses the active model,
+// wrapping around. Order matches modelPickerItems() (provider then model).
 func (m *Model) cycleModel(forward bool) {
 	if m.busy {
 		m.note("Busy — switch the model after this turn completes.")
 		m.refreshViewport()
 		return
 	}
-	names := m.sortedPresetNames()
-	if len(names) == 0 {
-		m.note("No model presets configured. Use /connect to add a provider or /profiles to assign a discovered model.")
+	refs := m.sortedModelRefs()
+	if len(refs) == 0 {
+		m.note("No models configured. Use /connect to add a provider or /models to pick one.")
 		m.refreshViewport()
 		return
 	}
-	cur := m.sess.Status().ActiveRoute.Preset
-	idx := slices.Index(names, cur)
+	route := m.sess.Status().ActiveRoute
+	cur := route.Provider + "/" + route.Model
+	idx := slices.Index(refs, cur)
 	if idx < 0 {
-		idx = 0 // legacy/unknown route → start at the first preset
+		idx = 0 // an unknown route starts at the first configured model
 	}
 	step := 1
 	if !forward {
 		step = -1
 	}
-	target := names[(idx+step+len(names))%len(names)]
-	m.switchModelPreset(target)
+	target := refs[(idx+step+len(refs))%len(refs)]
+	m.switchModel(target)
 	m.refreshViewport()
 }
 
@@ -7520,9 +7512,10 @@ func (m *Model) openSDDCustomPlanPathPicker() {
 }
 
 // applyConnectDone persists the provider and model chosen through the
-// connect overlay. It writes the provider entry to cfg.Providers,
-// materializes a preset for the provider/model pair, sets the default profile
-// to the single-model profile name with the new preset as active, and saves.
+// connect overlay. It writes the provider entry to cfg.Providers, sets
+// cfg.Models.Default to the canonical "<provider>/<model>" reference, and
+// saves both. No preset is materialized: the model's tuning lives in a sparse
+// ModelOverride that /options writes on demand.
 func (m *Model) applyConnectDone(msg connect.DoneMsg) {
 	if msg.Provider == "" || msg.Model == "" {
 		return
@@ -7557,65 +7550,20 @@ func (m *Model) applyConnectDone(msg connect.DoneMsg) {
 	if msg.EnabledRemote {
 		newCfg.Privacy.RemoteProvidersAllowed = true
 	}
-	// Selecting a model synthesizes a preset plus a profile binding every
-	// role to it. The router resolves through profiles only; there is no
-	// legacy pair and no implicit "empty default means fall through".
-	if newCfg.Models.Presets != nil {
-		presets := make(map[string]routing.ModelPreset, len(newCfg.Models.Presets)+1)
-		for k, v := range newCfg.Models.Presets {
-			presets[k] = v
-		}
-		newCfg.Models.Presets = presets
-	} else {
-		newCfg.Models.Presets = map[string]routing.ModelPreset{}
-	}
-	// Merge the presets the connect wizard prepared for every reported model.
-	// A preset the setup's provenance manages carries refreshed catalog
-	// values, so it replaces the live entry; an unmanaged entry is the user's
-	// own and is kept (Apply refuses to mutate those anyway). The active
-	// model's preset is materialized below, which only ever fills or grows a
-	// figure, so it cannot undo a refresh.
-	var managed map[string]bool
-	if len(msg.Setup.Managed) > 0 {
-		managed = make(map[string]bool, len(msg.Setup.Managed))
-		for _, name := range msg.Setup.Managed {
-			managed[name] = true
-		}
-	}
-	for name, preset := range msg.Presets {
-		if _, exists := newCfg.Models.Presets[name]; exists && !managed[name] {
-			continue
-		}
-		newCfg.Models.Presets[name] = preset
-	}
-	presetName, err := presetflow.Materialize(&newCfg, msg.Provider, msg.Model, msg.ProviderCfg.BaseURL, presetflow.Limits{
-		ContextWindow: msg.ContextWindow,
-		ToolCalling:   msg.ToolCalling,
-	})
-	if err != nil {
-		m.note(fmt.Sprintf("✗ Failed to materialize model preset: %v", err))
-		return
-	}
+	modelRef := msg.Provider + "/" + msg.Model
+	newCfg.Models.Default = modelRef
 
-	newCfg.Profile.Default = singleModelProfileName
-	newCfg.Profile.ActivePreset = presetName
-	// The "single" profile is synthesized in memory by RoutingConfig when no
-	// explicit agent_profiles entry matches the default profile. When
-	// ActivePreset is set, RoutingConfig always (re)synthesizes from it,
-	// overwriting any stale entry left by a legacy migration. Do not persist
-	// it here; that keeps the config file limited to provider + model pair.
-
-	// Providers and presets are user-global; SaveProjectConfig never writes
+	// Providers and models are user-global; SaveProjectConfig never writes
 	// them. Persist both to the user config first — credentials included.
 	// If that fails, configure nothing rather than leaving a provider entry
 	// pointing at a key that was never saved. The in-memory config keeps the
 	// key so the reloaded runtime can use it.
 	// Baseline: the session's config, read once above before any mutation.
-	// The provider/preset maps were copied into newCfg before mutation, so
-	// that snapshot still carries the pre-edit membership: entries another
-	// marshal process persisted after this process loaded are on disk but in
-	// neither the write nor the baseline, and the merge preserves them
-	// instead of clobbering (the cross-process regression fixed here).
+	// The provider map was copied into newCfg before mutation, so that
+	// snapshot still carries the pre-edit membership: entries another marshal
+	// process persisted after this process loaded are on disk but in neither
+	// the write nor the baseline, and the merge preserves them instead of
+	// clobbering (the cross-process regression fixed here).
 	//
 	// The userHome gate stays even though the adapter resolves the same path
 	// itself: it keeps the miss reported as a missing home directory rather
@@ -7628,25 +7576,9 @@ func (m *Model) applyConnectDone(msg connect.DoneMsg) {
 		m.note(fmt.Sprintf("✗ Failed to save provider: %v", err))
 		return
 	}
-	if err := m.host.SaveUserPresets(m.ctx, newCfg.Models.Presets, cfg.Models.Presets); err != nil {
-		m.note(fmt.Sprintf("✗ Failed to save model preset: %v", err))
+	if err := m.host.SaveUserModels(m.ctx, newCfg.Models, newCfg.Indexing.EmbeddingModel, cfg.Models.Overrides); err != nil {
+		m.note(fmt.Sprintf("✗ Failed to save model: %v", err))
 		return
-	}
-	// The consent answer is a user-global preference; persist it only when the
-	// wizard actually asked (nil means the user has never answered).
-	if msg.EnrichmentConsent != nil {
-		if err := m.host.SaveUserValue(m.ctx, "privacy.models_dev_enrichment", *msg.EnrichmentConsent); err != nil {
-			m.note(fmt.Sprintf("⚠ Could not save models.dev preference: %v", err))
-		}
-	}
-	// Provenance is written after the presets: if it fails, the presets are
-	// already saved and the next refresh fails safe rather than overwriting a
-	// user edit. An unreadable sidecar gave no raw value, so there is nothing
-	// to save and every preset stays unmanaged.
-	if len(msg.Setup.Provenance) > 0 {
-		if err := m.host.SaveProvenance(m.ctx, msg.Setup.Provenance); err != nil {
-			m.note(fmt.Sprintf("⚠ Presets saved, but models.dev provenance was not: %v", err))
-		}
 	}
 
 	m.persistAndReload(newCfg, func(mm *Model, saveErr, reloadErr error) {
@@ -7660,148 +7592,165 @@ func (m *Model) applyConnectDone(msg connect.DoneMsg) {
 			// new config — clear any stale provider/config notice.
 			_ = mm.sess.ClearNotice(mm.ctx, acpwire.NoticeProvider)
 			_ = mm.sess.ClearNotice(mm.ctx, acpwire.NoticeConfig)
-			mm.note(fmt.Sprintf("✓ Switched to model: %s (%s)", msg.Model, msg.Provider))
+			mm.note(fmt.Sprintf("✓ Switched to model: %s", modelRef))
 		}
 	})
 }
 
-// switchModelPreset applies a model switch by binding every role to the given
-// preset through a single-model profile. The change is persisted before
-// the runtime is asked to reload, matching the /set and settings.ChangedMsg
+// switchModel applies a model switch to a canonical "<provider>/<model>"
+// reference by setting models.default. The change is persisted before the
+// runtime is asked to reload, matching the /set and settings.ChangedMsg
 // contracts.
-func (m *Model) switchModelPreset(presetName string) {
+func (m *Model) switchModel(pair string) {
+	provider, model, ok := routing.ParseModelRef(pair)
+	if !ok {
+		m.note(fmt.Sprintf("✗ Invalid model: %s (use <provider>/<model>)", pair))
+		return
+	}
 	// One read of the session config: newCfg is mutated below, cfg is the
 	// pre-edit snapshot the user-config save at the end diffs against.
 	cfg := m.sess.Config()
 	newCfg := cfg
-	provider, model, ok := strings.Cut(presetName, "/")
-	if !ok || provider == "" || model == "" {
-		m.note(fmt.Sprintf("✗ Invalid preset pair: %s", presetName))
-		return
-	}
 	if _, ok := newCfg.Providers[provider]; !ok {
 		m.note(fmt.Sprintf("✗ Provider %q is not configured", provider))
 		return
 	}
-	// Ensure an override exists if the user explicitly named a preset.
-	presetCreated := false
-	if _, ok := newCfg.Models.Presets[presetName]; !ok {
-		if newCfg.Models.Presets == nil {
-			newCfg.Models.Presets = map[string]routing.ModelPreset{}
-		}
-		local := routing.IsLocalProvider(newCfg.Providers[provider].BaseURL)
-		// Seed the same documented pair presetflow.Materialize persists, so
-		// a preset created here and one created by /connect carry identical
-		// explicit figures instead of one relying on resolution-time defaults.
-		defCtx, defOut := routing.DefaultModelLimits(local)
-		newCfg.Models.Presets[presetName] = routing.ModelPreset{
-			Name:            presetName,
-			Provider:        provider,
-			Model:           model,
-			ContextWindow:   defCtx,
-			MaxOutputTokens: defOut,
-			LocalOnly:       local,
-		}
-		presetCreated = true
-	}
-	preset := newCfg.Models.Presets[presetName]
-	newCfg.Profile.Default = singleModelProfileName
-	newCfg.Profile.ActivePreset = presetName
-	// In-memory profile synthesis in RoutingConfig handles role bindings.
-	// When ActivePreset is set, RoutingConfig always (re)synthesizes the
-	// "single" profile from it, overwriting any stale entry left by a
-	// legacy [agent] model migration.
+	newCfg.Models.Default = provider + "/" + model
 
-	// Presets are user-global; persist a newly created override to the user
-	// config before the project save ([profile] lives there).
-	if presetCreated {
-		if _, err := m.userHome(); err != nil {
-			m.note(fmt.Sprintf("✗ Failed to locate home directory: %v", err))
-			return
-		}
-		// Baseline: the shared preset map (which just gained the created
-		// override). Model switches only ever add a preset, so baseline
-		// membership equals pre-switch disk membership plus the new key:
-		// the merge keeps presets other marshal processes wrote after this
-		// process loaded its snapshot.
-		if err := m.host.SaveUserPresets(m.ctx, newCfg.Models.Presets, cfg.Models.Presets); err != nil {
-			m.note(fmt.Sprintf("✗ Failed to save model preset: %v", err))
-			return
-		}
+	if _, err := m.userHome(); err != nil {
+		m.note(fmt.Sprintf("✗ Failed to locate home directory: %v", err))
+		return
+	}
+	// Baseline: this process's load-time override map, so overrides another
+	// marshal process wrote after it was captured survive the merge.
+	if err := m.host.SaveUserModels(m.ctx, newCfg.Models, newCfg.Indexing.EmbeddingModel, cfg.Models.Overrides); err != nil {
+		m.note(fmt.Sprintf("✗ Failed to save model: %v", err))
+		return
 	}
 
 	m.persistAndReload(newCfg, func(mm *Model, saveErr, reloadErr error) {
 		switch {
 		case saveErr != nil:
-			mm.note(fmt.Sprintf("✗ Failed to save model preset: %v", saveErr))
+			mm.note(fmt.Sprintf("✗ Failed to save model: %v", saveErr))
 		case reloadErr != nil:
 			mm.note(fmt.Sprintf("✗ Failed to switch model: %v", reloadErr))
 		default:
-			mm.note(fmt.Sprintf("✓ Switched to model: %s (%s)", presetName, preset.Model))
+			mm.note(fmt.Sprintf("✓ Switched to model: %s/%s", provider, model))
 		}
 	})
 }
 
-// resolveModelArg maps a /models argument to a preset name: first an exact
-// preset-name match, then a bare model ID (e.g. "glm-5.2") against each
-// preset's Model field. Model-ID matches scan presets in sorted order so
-// the result is deterministic when several presets share a model.
+// resolveModelArg maps a /models argument to a canonical model reference.
+// It accepts a full "<provider>/<model>" reference, and otherwise matches a
+// bare model ID (e.g. "glm-5.2") against the configured models. Bare-ID
+// matches scan in sorted order so the result is deterministic when several
+// providers serve the same model.
 func (m *Model) resolveModelArg(arg string) (string, bool) {
-	presets := m.sess.Config().Models.Presets
-	if _, ok := presets[arg]; ok {
-		return arg, true
+	if provider, _, ok := routing.ParseModelRef(arg); ok {
+		if _, configured := m.sess.Config().Providers[provider]; configured {
+			return arg, true
+		}
 	}
-	for _, name := range m.sortedPresetNames() {
-		if presets[name].Model == arg {
-			return name, true
+	for _, ref := range m.sortedModelRefs() {
+		if _, model, ok := routing.ParseModelRef(ref); ok && model == arg {
+			return ref, true
 		}
 	}
 	return "", false
 }
 
-// sortedPresetNames returns model preset names sorted by provider then name,
-// matching the order used by modelPickerItems. Shared by the model picker and
-// the Alt+M hotkey so they stay in lock-step.
-func (m *Model) sortedPresetNames() []string {
-	presets := m.sess.Config().Models.Presets
-	names := make([]string, 0, len(presets))
-	for n := range presets {
-		names = append(names, n)
-	}
-	sort.Slice(names, func(i, j int) bool {
-		pi, pj := presets[names[i]], presets[names[j]]
-		if pi.Provider != pj.Provider {
-			return pi.Provider < pj.Provider
+// sortedModelRefs returns the canonical "<provider>/<model>" references this
+// config knows about — discovered models unioned with the configured slots and
+// override keys — sorted by provider then model. Shared by the model picker
+// and the Alt+M hotkey so they stay in lock-step.
+func (m *Model) sortedModelRefs() []string {
+	cfg := m.sess.Config()
+	seen := map[string]bool{}
+	refs := make([]string, 0, len(cfg.Models.Overrides)+3)
+	add := func(ref string) {
+		if ref == "" || seen[ref] {
+			return
 		}
-		return names[i] < names[j]
+		if provider, model, ok := routing.ParseModelRef(ref); ok && provider != "" && model != "" {
+			seen[ref] = true
+			refs = append(refs, ref)
+		}
+	}
+	add(cfg.Models.Default)
+	add(cfg.Models.Fast)
+	add(cfg.Models.Reviewer)
+	for ref := range cfg.Models.Overrides {
+		add(ref)
+	}
+	providers := make([]string, 0, len(m.discovered))
+	for p := range m.discovered {
+		providers = append(providers, p)
+	}
+	sort.Strings(providers)
+	for _, p := range providers {
+		for _, mi := range m.discovered[p] {
+			add(p + "/" + mi.ID)
+		}
+	}
+	sort.Slice(refs, func(i, j int) bool {
+		pi, mi, _ := routing.ParseModelRef(refs[i])
+		pj, mj, _ := routing.ParseModelRef(refs[j])
+		if pi != pj {
+			return pi < pj
+		}
+		return mi < mj
 	})
-	return names
+	return refs
 }
 
-// modelPickerItems builds sorted picker items from configured model presets.
+// modelPickerItems builds sorted picker items from the configured and
+// discovered models.
 func (m *Model) modelPickerItems() []picker.Item {
-	presets := m.sess.Config().Models.Presets
-	names := m.sortedPresetNames()
-	current := m.sess.Status().ActiveRoute.Preset
-	items := make([]picker.Item, 0, len(names))
-	for _, n := range names {
-		p := presets[n]
+	cfg := m.sess.Config()
+	refs := m.sortedModelRefs()
+	route := m.sess.Status().ActiveRoute
+	current := route.Provider + "/" + route.Model
+	items := make([]picker.Item, 0, len(refs))
+	for _, ref := range refs {
+		provider, model, ok := routing.ParseModelRef(ref)
+		if !ok {
+			continue
+		}
 		var badges []string
-		if n == current {
+		if ref == current {
 			badges = append(badges, "● now")
 		}
-		if p.LocalOnly {
+		if _, configured := cfg.Models.Overrides[ref]; configured {
+			badges = append(badges, "tuned")
+		}
+		if routing.IsLocalProvider(cfg.Providers[provider].BaseURL) {
 			badges = append(badges, "local")
 		}
 		items = append(items, picker.Item{
-			Group:  p.Provider,
-			Label:  n,
-			Detail: p.Provider + "/" + p.Model,
+			Group:  provider,
+			Label:  model,
+			Detail: ref,
 			Badge:  strings.Join(badges, " "),
-			Value:  n,
+			Value:  ref,
 		})
 	}
 	return items
+}
+
+// modelSlotBadge labels a model reference with the flat slot(s) it fills, or
+// "" when it is only reachable through a role binding or a custom agent.
+func modelSlotBadge(ref string, cfg config.Config) string {
+	var slots []string
+	if ref != "" && ref == cfg.Models.Default {
+		slots = append(slots, "default")
+	}
+	if ref != "" && ref == cfg.Models.Fast {
+		slots = append(slots, "fast")
+	}
+	if ref != "" && ref == cfg.Models.Reviewer {
+		slots = append(slots, "reviewer")
+	}
+	return strings.Join(slots, " ")
 }
 
 // rewindPickerItems builds picker items from user turns, newest first.

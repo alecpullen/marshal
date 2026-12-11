@@ -781,6 +781,54 @@ void main() {
     expect(find.text('Merge and complete'), findsOneWidget);
   });
 
+  testWidgets('a stopped merge batch says the merge failed and why, on the '
+      'work item', (tester) async {
+    final stopped = FactoryCompletion.fromJson({
+      'status': 'open',
+      'links': [],
+      'records': [],
+      'batch': {
+        'id': 'batch-1',
+        'requestId': 'req-1',
+        'state': 'stopped',
+        'completeAfter': true,
+        'steps': [
+          {
+            'repoId': 'repo-1',
+            'number': 271,
+            'nodeId': 'node-271',
+            'headSha': 'head',
+            'baseRef': 'main',
+            'strategy': 'squash',
+            'state': 'failed',
+            'result':
+                'forge API returned 405: Pull Request has merge conflicts',
+          },
+        ],
+      },
+    });
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of(
+          'local',
+          item(state: 'ready', completion: stopped),
+        ),
+        now: now,
+      ),
+      width: 1000,
+      height: 2200,
+    );
+
+    expect(find.text(mergeFailedAskTitle), findsOneWidget);
+    expect(find.text('The work is ready to finish'), findsNothing);
+    expect(
+      find.textContaining('Pull Request has merge conflicts'),
+      findsOneWidget,
+      reason: 'the reason is the bridge\'s, shown where the person pressed',
+    );
+  });
+
   testWidgets('a completed item does not ask again', (tester) async {
     await pumpKit(
       tester,

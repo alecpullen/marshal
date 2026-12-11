@@ -214,6 +214,7 @@ FloorDag _buildStageDag(FactoryItem item) {
 
   final currentStage = stageOf(item);
   final currentStatus = statusOfItem(item);
+  final conflict = conflictOfItem(item);
   final pr = item.pRs.isEmpty ? null : item.pRs.first;
   final approval = item.approvals.isEmpty ? null : item.approvals.last;
   final config = approval?.config ?? item.draft.config;
@@ -254,6 +255,12 @@ FloorDag _buildStageDag(FactoryItem item) {
     final String detail;
     if (hasDecision) {
       detail = _decisionDetail(item.decision!);
+    } else if (stage == currentStage &&
+        conflict?.state == ConflictState.repairing) {
+      // The wait the stage would describe is not what the item is doing: the
+      // forge runs no checks on a pull request that conflicts, so the factory
+      // is resolving the conflict first.
+      detail = conflictRepairingWords;
     } else {
       detail = switch (stage) {
         Stage.plan => planSummary(planText),
@@ -261,7 +268,10 @@ FloorDag _buildStageDag(FactoryItem item) {
           item.rounds.isNotEmpty
               ? 'Round ${item.rounds.length} of ${config.maxRounds}'
               : 'Target ${config.targetBranch}',
-        Stage.checks => ChecksProgress.of(item).words,
+        Stage.checks =>
+          checksWaitIsLong(item)
+              ? '${ChecksProgress.of(item).words} · $checksWaitLongWords'
+              : ChecksProgress.of(item).words,
         Stage.review =>
           item.rounds.isNotEmpty ? recoveryDetail(item) : 'Awaiting review',
         Stage.ready =>

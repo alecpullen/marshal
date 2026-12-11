@@ -169,7 +169,8 @@ func TestFactoryConflictingDeliveryPRRetryOfCIWait(t *testing.T) {
 // TestFactoryUnconflictedDeliveryPRKeepsWaiting proves the change is limited to
 // a PR GitHub says conflicts: a clean one, one whose mergeability is unknown or
 // not yet computed, and one whose target head could not be read all wait as
-// before, and raise ci_wait once the wait is over.
+// before, and say in the journal that the wait is long once it is over, without asking
+// a person.
 func TestFactoryUnconflictedDeliveryPRKeepsWaiting(t *testing.T) {
 	for _, tc := range []struct{ name, mergeable, target string }{
 		{"clean", "clean", "target"},
@@ -186,8 +187,8 @@ func TestFactoryUnconflictedDeliveryPRKeepsWaiting(t *testing.T) {
 				t.Fatalf("while waiting: effect=%+v decision=%+v state=%s err=%v", e, got.Decision, got.State, err)
 			}
 			got, e, err = AdvanceFactory(i, obs, published.Add(time.Hour))
-			if err != nil || e != nil || got.Decision == nil || got.Decision.Kind != "ci_wait" {
-				t.Fatalf("after the wait: effect=%+v decision=%+v err=%v", e, got.Decision, err)
+			if err != nil || e != nil || got.Decision != nil || got.State != "checking" || !factoryHistoryHas(got, factoryEventCIWait) {
+				t.Fatalf("after the wait: effect=%+v decision=%+v state=%s err=%v, want a wait the factory keeps, said in the journal", e, got.Decision, got.State, err)
 			}
 		})
 	}

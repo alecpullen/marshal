@@ -553,6 +553,15 @@ String _summaryLabel(FactoryItem item, Stage stage, ThreadStatus status) {
     if (reason.isNotEmpty) return reason;
     return 'Decision needed';
   }
+  // What the item is doing about a conflict, or that its merge failed, is the
+  // most useful thing the card can say: the stage's own words would say the
+  // checks are pending, or that the work is ready, and neither is true.
+  if (conflictOfItem(item)?.state == ConflictState.repairing) {
+    return conflictRepairingWords;
+  }
+  if (stage == Stage.ready && stoppedMergeOf(item) != null) {
+    return 'Merge failed';
+  }
   if (item.state == 'repairing' || status == ThreadStatus.failed) {
     final config = item.approvals.isEmpty
         ? item.draft.config
@@ -562,7 +571,10 @@ String _summaryLabel(FactoryItem item, Stage stage, ThreadStatus status) {
   return switch (stage) {
     Stage.plan => item.state == 'draft' ? 'Draft' : 'Planning',
     Stage.implement => 'Implementing',
-    Stage.checks => ChecksProgress.of(item).words,
+    Stage.checks =>
+      checksWaitIsLong(item)
+          ? checksWaitLongWords
+          : ChecksProgress.of(item).words,
     Stage.review => 'Reviewing',
     Stage.ready => 'Ready',
   };

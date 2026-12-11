@@ -274,6 +274,23 @@ func factoryRestackDue(view factoryItemView, i FactoryItem, o FactoryObservation
 		return false
 	}
 	if o.PR.Mergeable == "conflicting" {
+		// A rebase git could not apply is answered by the implementer's turn,
+		// not by the same rebase again: the forge goes on saying the pull
+		// request conflicts until that turn publishes, so the word alone would
+		// restack the same conflict on every tick. The conflict is attempted
+		// again only once the branch or the base has changed, which is a head
+		// the repair published (the effect that follows the restack is no longer
+		// the restack) or a need that moved (the journal check below).
+		if factoryRestackRepair(factoryLastEffect(i)) {
+			return factoryRestackNeeded(view, i, o.PR.BaseSHA, nil)
+		}
+		// A stack onto the target branch stands on that branch's head. The
+		// forge's word is news about the base only while the base is not the
+		// one the item already stands on: rebasing onto the head it is on
+		// would repeat itself and change nothing.
+		if i.Stack.Kind == factoryStackTarget && o.TargetHead != "" && o.TargetHead == i.BaseSHA {
+			return factoryRestackNeeded(view, i, o.PR.BaseSHA, nil)
+		}
 		return true
 	}
 	// The journal is the evidence, not the forge. A forge reports a pull
@@ -368,4 +385,32 @@ func (c *FactoryController) stackQueued(ctx context.Context, i FactoryItem, view
 		return err
 	}
 	return c.dispatchIfLaneFree(ctx, saved, *e)
+}
+
+// factoryStackedConflictPersists reports whether a stacked item's delivery
+// pull request still conflicts after the factory did what it can do about it: a
+// restack that git could not apply was answered by an implementer's turn, and
+// the forge still says the pull request conflicts with a base the item already
+// stands on. Nothing in the factory's rules rebases or merges again, so the
+// conflict is the person's to resolve, and the item says so rather than waiting
+// for checks the forge will not run on a conflicting pull request.
+func factoryStackedConflictPersists(i FactoryItem, o FactoryObservation) bool {
+	if i.Stack == nil || o.Error != "" || o.PR == nil || o.PR.State != "open" || o.PR.Mergeable != "conflicting" {
+		return false
+	}
+	if factoryRestackRepair(factoryLastEffect(i)) {
+		return false
+	}
+	for _, e := range i.Effects {
+		if factoryRestackRepair(&e) {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryStackedConflictReason is the sentence a persistent conflict is raised
+// with.
+func factoryStackedConflictReason(i FactoryItem, o FactoryObservation) string {
+	return fmt.Sprintf("pull request #%d still conflicts with %s after the implementer resolved the conflict of its restack, and the item already stands on the target's head, so nothing more is rebased or merged for it; resolve the conflict by hand, retry, or stop this item", o.PR.Number, factoryTargetBranch(i))
 }

@@ -129,6 +129,70 @@ void main() {
     expect(find.text('Implement · Running'), findsOneWidget);
   });
 
+  testWidgets('a ready order whose merge failed says why in the inspector', (
+    tester,
+  ) async {
+    final item = factoryItem(
+      id: 'wo-12ab',
+      state: 'ready',
+      repo: 'acme/marshal',
+      completion: FactoryCompletion.fromJson({
+        'status': 'open',
+        'links': [],
+        'records': [],
+        'batch': {
+          'id': 'batch-1',
+          'requestId': 'req-1',
+          'state': 'stopped',
+          'completeAfter': true,
+          'steps': [
+            {
+              'repoId': 'acme/marshal',
+              'number': 271,
+              'nodeId': 'node-271',
+              'headSha': 'head',
+              'baseRef': 'main',
+              'strategy': 'squash',
+              'state': 'failed',
+              'result': 'Pull Request has merge conflicts',
+            },
+          ],
+        },
+      }),
+    );
+    final floor = buildFloorModel(
+      items: [(host: 'studio-box', item: item)],
+      independentAgents: const [],
+      hosts: const <HostCapacity>[],
+      needsYouCount: 0,
+      readyPullCount: 0,
+      selectedItemId: item.id,
+      selectedNodeId: 'ready',
+    );
+    final order = floor.selectedOrder!;
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: Layout.inspectorFloor,
+        height: 900,
+        child: FloorInspector(
+          order: order,
+          node: floor.selectedNode!,
+          now: now,
+          itemView: WorkItemView.of(order.host, order.item),
+        ),
+      ),
+      width: 500,
+      height: 1000,
+    );
+
+    expect(find.text(mergeFailedAskTitle), findsOneWidget);
+    expect(
+      find.textContaining('Pull Request has merge conflicts'),
+      findsWidgets,
+    );
+  });
+
   testWidgets('renders ItemAsks when itemView has a pending decision', (
     tester,
   ) async {

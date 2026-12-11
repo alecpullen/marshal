@@ -184,7 +184,7 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 			// conflicts with it, which is the one case that merges it. A read
 			// that fails leaves it empty, and the item waits as it did before
 			// the conflict was known to mean anything.
-			if p.State == "open" && p.Mergeable == "conflicting" && f.fleet.git != nil {
+			if p.State == "open" && (p.Mergeable == "conflicting" || factoryConflictRepairOwed(item)) && f.fleet.git != nil {
 				if sha, e := f.targetHead(ctx, item, repo, cred); e == nil {
 					o.TargetHead = sha
 				}

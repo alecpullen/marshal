@@ -1421,11 +1421,17 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 	// one that could only refuse.
 	if workspaceService != nil {
 		lifecycleDeps := workspaceGate.lifecycleMutationDeps(commandService)
-		if err := reg.Register(agent.NewSubagentIntegrateTool(state.SessionID(), workspaceService, lifecycleDeps, rootAuthorizer)); err != nil {
+		// Each mutation's record is applied to the conversation's own view of
+		// its children, so a status read (and the factory's integration check)
+		// sees the integration or discard this call settled instead of the
+		// evidence the child's last observation left behind.
+		if err := reg.Register(agent.NewSubagentIntegrateTool(state.SessionID(), workspaceService, lifecycleDeps, rootAuthorizer,
+			agent.WithLifecycleRecordSink(state.ApplySubagentWorkspace))); err != nil {
 			buildErr = err
 			return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("register agent.integrate: %w", err)
 		}
-		if err := reg.Register(agent.NewSubagentDiscardTool(state.SessionID(), workspaceService, lifecycleDeps, rootAuthorizer)); err != nil {
+		if err := reg.Register(agent.NewSubagentDiscardTool(state.SessionID(), workspaceService, lifecycleDeps, rootAuthorizer,
+			agent.WithLifecycleRecordSink(state.ApplySubagentWorkspace))); err != nil {
 			buildErr = err
 			return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("register agent.discard: %w", err)
 		}

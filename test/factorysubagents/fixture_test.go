@@ -338,6 +338,40 @@ func (r chatRequest) delegateResults() int {
 	return n
 }
 
+// integrateResults counts the results of an agent.integrate call in this
+// request: whether the continuation has already integrated the child.
+func (r chatRequest) integrateResults() int {
+	n := 0
+	for _, m := range r.Messages {
+		text := m.text()
+		if strings.HasPrefix(text, "Tool agent.integrate result:") || strings.HasPrefix(text, "Tool agent.integrate failed:") {
+			n++
+		}
+	}
+	return n
+}
+
+var (
+	subagentTaskPattern      = regexp.MustCompile(`(?m)^task: (\S+)$`)
+	subagentCandidatePattern = regexp.MustCompile(`(?m)^candidate: (\S+)$`)
+)
+
+// subagentHandle reads the task key and candidate commit a settled child's
+// report carries. They are what agent.integrate is addressed by, so the
+// continuation reads them exactly as a model would: from the child's own report.
+func (r chatRequest) subagentHandle() (taskKey, candidate string) {
+	for _, m := range r.Messages {
+		text := m.text()
+		if match := subagentTaskPattern.FindStringSubmatch(text); match != nil {
+			taskKey = match[1]
+		}
+		if match := subagentCandidatePattern.FindStringSubmatch(text); match != nil {
+			candidate = match[1]
+		}
+	}
+	return taskKey, candidate
+}
+
 // classify decides which part of the script a request is, from the request
 // itself. A delegated child is told apart by its own prompt: the runtime never
 // offers it agent.run, and the test asserts that from the same text.
@@ -498,6 +532,21 @@ func (p *provider) answer(kind requestKind, req chatRequest) (reply, error) {
 		<-p.childGate
 		return reply{calls: []toolCall{{ID: "call_child_1", Name: "file_read", Args: map[string]any{"path": "README.md"}}}}, nil
 	case kindContinuation:
+		// The continuation is a second turn of the same effect. Design D2 accepts
+		// its report only once the child's isolated work has reached the branch,
+		// so the turn integrates the child first. This child committed nothing,
+		// so the integration records no_changes; the call is addressed by the
+		// task key and candidate the child's settled report carries.
+		if req.integrateResults() == 0 {
+			taskKey, candidate := req.subagentHandle()
+			if taskKey == "" || candidate == "" {
+				return reply{}, fmt.Errorf("the continuation transcript names no child task and candidate to integrate")
+			}
+			return reply{calls: []toolCall{{ID: "call_integrate_1", Name: "agent_integrate", Args: map[string]any{
+				"task_key":      taskKey,
+				"expected_head": candidate,
+			}}}}, nil
+		}
 		text, err := implementationReport(req.factoryPrompt())
 		return reply{text: text}, err
 	case kindReview:

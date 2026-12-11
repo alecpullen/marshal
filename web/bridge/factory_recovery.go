@@ -159,7 +159,7 @@ func recoveryStopConfirmed(item FactoryItem, obs FactoryObservation) bool {
 // There is no ACP completion receipt for an interrupted model prompt. A
 // continuation is accepted only on the proof its own session's transcript
 // carries, which the caller reads before calling this.
-func (c *FactoryController) recoveryOutcome(item FactoryItem, e FactoryEffect, o FactoryObservation, proof factoryContinuationEvidence) (FactoryOutcome, bool) {
+func (c *FactoryController) recoveryOutcome(ctx context.Context, item FactoryItem, e FactoryEffect, o FactoryObservation, proof factoryContinuationEvidence) (FactoryOutcome, bool) {
 	out := FactoryOutcome{EffectID: e.ID, Confirmed: true}
 	switch e.Kind {
 	case "spawn":
@@ -226,7 +226,7 @@ func (c *FactoryController) recoveryOutcome(item FactoryItem, e FactoryEffect, o
 			// reached the journal or it did not.
 			return out, false
 		}
-		return c.recoveryContinuationOutcome(item, e, o, proof)
+		return c.recoveryContinuationOutcome(ctx, item, e, o, proof)
 	default:
 		return out, false
 	}
@@ -238,7 +238,7 @@ func (c *FactoryController) recoveryOutcome(item FactoryItem, e FactoryEffect, o
 // report naming this continuation, for this worker and this candidate. A prompt
 // that was sent with no proof stays unknown: it is never accepted and never
 // re-sent.
-func (c *FactoryController) recoveryContinuationOutcome(item FactoryItem, e FactoryEffect, o FactoryObservation, proof factoryContinuationEvidence) (FactoryOutcome, bool) {
+func (c *FactoryController) recoveryContinuationOutcome(ctx context.Context, item FactoryItem, e FactoryEffect, o FactoryObservation, proof factoryContinuationEvidence) (FactoryOutcome, bool) {
 	out := FactoryOutcome{EffectID: e.ID, Confirmed: true}
 	d := e.Delegated
 	if d == nil || e.Worker == nil || d.ContinuationID == "" || !proof.Accepted {
@@ -278,6 +278,13 @@ func (c *FactoryController) recoveryContinuationOutcome(item FactoryItem, e Fact
 		return out, true
 	}
 	if o.Error != "" || o.Dirty || o.HeadSHA == "" || o.TreeSHA == "" {
+		return out, false
+	}
+	// A recovered completion is accepted on exactly the evidence a live turn is:
+	// every isolated child of the session must have reached the head being
+	// reported, or the recovery is not proven and the effect stays uncertain
+	// (design D2).
+	if err := c.checkDelegatedIntegration(ctx, item, *worker, factoryChildSession(o, worker.SessionID), o.HeadSHA, &report); err != nil {
 		return out, false
 	}
 	out.HeadSHA, out.TreeSHA = o.HeadSHA, o.TreeSHA
@@ -332,7 +339,7 @@ func (c *FactoryController) reconcileDelegated(ctx context.Context, item Factory
 	case factoryDelegatedDispatched, factoryDelegatedUncertain:
 		proof, err := c.continuationEvidence(ctx, item, e)
 		if err == nil {
-			if out, ok := c.recoveryOutcome(item, e, obs, proof); ok {
+			if out, ok := c.recoveryOutcome(ctx, item, e, obs, proof); ok {
 				next, completeErr := CompleteFactoryEffect(factoryCopy(item), e.ID, out, c.now())
 				if completeErr != nil {
 					return c.delegatedUncertain(item, e, "continuation report rejected: "+completeErr.Error())
@@ -447,7 +454,7 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			if e.Delegated != nil {
 				return c.reconcileDelegated(ctx, item, e, obs)
 			}
-			if out, ok := c.recoveryOutcome(item, e, obs, factoryContinuationEvidence{}); ok {
+			if out, ok := c.recoveryOutcome(ctx, item, e, obs, factoryContinuationEvidence{}); ok {
 				// CompleteFactoryEffect only accepts a dispatched intent.
 				copy := factoryCopy(item)
 				copy.Effects[len(copy.Effects)-1].Status = "dispatched"

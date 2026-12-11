@@ -234,7 +234,22 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	if effect.Kind == "review" {
 		builtOn = w.builtOnNeeds(item)
 	}
-	prompt, err := BuildFactoryPrompt(item, effect, builtOn...)
+	// A repair round is told which of its session's subagents have not reached
+	// its branch, read from the session's own projection rather than from the
+	// rejected decision's words: the decision says a report was refused, the
+	// session says of what. An integrated child is only accounted for when its
+	// candidate is really in the checkout, so the list reads the same ancestry
+	// the rejection will read. Nothing is read on a first round, which has no
+	// earlier work to account for (design D2).
+	unintegrated := []FactoryRepairChild(nil)
+	if effect.Kind == "implement" && effect.Round > 1 && factoryEffectSubagentSnapshot(item, worker).Enabled {
+		checkout := ""
+		if a, ok := w.fleet.ws.Agent(worker.AgentID); ok {
+			checkout = a.Project
+		}
+		unintegrated = w.factoryRepairChildren(ctx, checkout, w.sessionChildren(ctx, rt, worker.SessionID))
+	}
+	prompt, err := BuildFactoryRepairPrompt(item, effect, unintegrated, builtOn...)
 	if err != nil {
 		return result, err
 	}
@@ -291,6 +306,16 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	}
 	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
 		return result, fmt.Errorf("factory: reviewer checkout head changed")
+	}
+	// A completed implementation is published as this head, so every child of
+	// the worker session that owned an isolated workspace must have reached it.
+	// The check reads the session's own evidence, never the worker's word
+	// (design D2). A reviewer is not checked: its checkout staying clean already
+	// covers its children.
+	if worker.Role == "implementer" {
+		if err := w.factoryDelegatedIntegration(ctx, item, worker, factoryChildSession(obs, worker.SessionID), obs.HeadSHA, result.Report); err != nil {
+			return result, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
+		}
 	}
 	result.Confirmed = true
 	if worker.Role == "reviewer" {
@@ -478,16 +503,30 @@ func factoryChildTerminal(status string) bool {
 //
 // A child whose id is not a positive number, or one a second entry claims, is an
 // ambiguous identity: the projection then cannot say which child is which, so it
-// names none of them.
+// names none of them. A malformed workspace object is the same: the answer
+// cannot be read, so the whole projection is unknown rather than partly read.
 func factoryChildProjection(raw json.RawMessage) ([]FactoryChild, bool) {
+	// The workspace is the agent's SubagentWorkspace. web/ is
+	// standard-library-only and cannot import it, so its field names are
+	// mirrored here; a field this forgets is empty, never wrong.
+	type workspace struct {
+		TaskKey      string `json:"taskKey"`
+		Mode         string `json:"mode"`
+		Branch       string `json:"branch"`
+		CandidateSHA string `json:"candidateSha"`
+		TargetBranch string `json:"targetBranch"`
+		Integration  string `json:"integration"`
+		Reason       string `json:"reason"`
+	}
 	var status struct {
 		SubagentControls *struct {
 			Observe bool `json:"observe"`
 		} `json:"subagentControls"`
 		Subagents []struct {
-			ID     int64  `json:"id"`
-			Label  string `json:"label"`
-			Status string `json:"status"`
+			ID        int64      `json:"id"`
+			Label     string     `json:"label"`
+			Status    string     `json:"status"`
+			Workspace *workspace `json:"workspace"`
 		} `json:"subagents"`
 	}
 	if json.Unmarshal(raw, &status) != nil || status.SubagentControls == nil || !status.SubagentControls.Observe {
@@ -500,7 +539,15 @@ func factoryChildProjection(raw json.RawMessage) ([]FactoryChild, bool) {
 			return nil, false
 		}
 		seen[s.ID] = true
-		out = append(out, FactoryChild{ID: s.ID, Label: s.Label, Status: s.Status, Terminal: factoryChildTerminal(s.Status)})
+		child := FactoryChild{ID: s.ID, Label: s.Label, Status: s.Status, Terminal: factoryChildTerminal(s.Status)}
+		// A child without a workspace object keeps empty workspace fields: it
+		// owns no isolated worktree, or its agent never recorded one.
+		if w := s.Workspace; w != nil {
+			child.TaskKey, child.Mode, child.Branch = w.TaskKey, w.Mode, w.Branch
+			child.Candidate, child.TargetBranch = w.CandidateSHA, w.TargetBranch
+			child.Integration, child.Reason = w.Integration, w.Reason
+		}
+		out = append(out, child)
 	}
 	return out, true
 }
@@ -852,6 +899,14 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	}
 	if worker.Role == "reviewer" && obs.HeadSHA != effect.ExpectedHead {
 		return result, fmt.Errorf("factory: reviewer checkout head changed")
+	}
+	// A continuation completes the same implementation, so it is subject to the
+	// same integration check: every isolated child of the session must have
+	// reached the head the continuation reports (design D2).
+	if worker.Role == "implementer" {
+		if err := w.factoryDelegatedIntegration(ctx, item, worker, factoryChildSession(obs, worker.SessionID), obs.HeadSHA, result.Report); err != nil {
+			return result, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
+		}
 	}
 	result.Confirmed = true
 	// A continuation completes the same review, so it reports the same repair's

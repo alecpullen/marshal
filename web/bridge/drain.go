@@ -1232,6 +1232,39 @@ func (c *drainCoordinator) TryActivate(instanceID, drainID, targetID string) (co
 	return c.statusLocked(), nil
 }
 
+// waitingTarget is the pair the operation in flight asked for, and whether an
+// operation is in flight at all: installing, or draining. It is what a driver
+// reads to know there is a decision to take, and which build it is about.
+func (c *drainCoordinator) waitingTarget() (drainstate.Pair, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.held || !waitingDrainPhase(c.rec.Phase) {
+		return drainstate.Pair{}, false
+	}
+	return c.rec.Target, true
+}
+
+// quietHold says why an operation that lists no blocker has not activated, in
+// the operator's terms, and what that person does about it. It is meant for an
+// operation that is installing or draining with an empty blocker list: the list
+// is what an owner reported, and an empty one does not mean nothing holds the
+// operation.
+func (c *drainCoordinator) quietHold() (reason, action string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case !c.ownersComplete:
+		return "this daemon has not finished finding the work owners it has, so it cannot yet tell an idle daemon from one it has not looked at",
+			"Nothing: the owner set is sealed once discovery finishes. If this stays, withdraw the drain and restart the daemon."
+	case len(c.reservations) > 0:
+		return fmt.Sprintf("%d admitted operation(s) have not reached a work owner yet", len(c.reservations)),
+			"Nothing: activation follows once each reaches its owner."
+	default:
+		return "every owner is sealed and nothing is reserved: the drain is ready, and activates at the daemon's next restart sweep (every " + restartSweepInterval.String() + ")",
+			"Nothing: activation follows by itself. If it does not, read the daemon's log for the refusal."
+	}
+}
+
 // nonNegative keeps a reported count from going backwards: a negative count is
 // a broken report, and zero is the only honest reading of it.
 func nonNegative(n int) int {

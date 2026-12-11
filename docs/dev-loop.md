@@ -481,6 +481,22 @@ launchd gives the daemon the login's agent.
   respawn from the activated pair on the next attach. Pinned projects stay
   pinned. `marshal daemon restart --cancel-drain ID` withdraws a request before
   activation commits.
+- The helper's scratch build directory is removed when it exits, and the drain
+  it leaves is not held for that: the daemon verifies and launches the private
+  copies `daemon stage` made, and a source directory that has gone is not a
+  different build. Rebuilding the checkout's own binaries under a drain you
+  staged with `--no-build` is one, and holds that drain at `target_changed`.
+- Nobody has to stay connected. The daemon evaluates a recorded drain on its
+  restart sweep (every 30 seconds) and activates it once every owner has sealed
+  its gate, so an idle host activates within about half a minute of the request.
+  `daemon status` names what is holding a drain that has not activated, including
+  the quiet case of no blocker at all.
+- Staging removes no generation. The generation the daemon runs, the one it
+  replaced and the catalog's selection stay until a new generation reports
+  readiness, which is also when older ones are pruned. A `systemctl restart`
+  while a drain waits runs the generation that was running, and the drain keeps
+  waiting; a restart that lands on the requested pair settles the drain as
+  active.
 - A Studio rebuild is not a restart: the daemon reads
   `share/marshal/studio` on each request, so `--studio --no-build
   --no-restart` puts a new Studio in front of the same daemon and ends nothing.

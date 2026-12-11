@@ -566,6 +566,17 @@ sign_development_build() {
 # scratch directory and talks to the daemon with the build it just made; a
 # --no-build run stages the pair already on disk with the marshal that is
 # there. Nothing here writes the paths the unit names.
+#
+# The scratch directory is removed when this shell exits, and an accepted drain
+# outlives the shell: it may activate minutes or hours later. That is by design
+# and needs nothing from the scratch directory. `daemon stage` copies exactly the
+# two executables into the daemon's private state, and the daemon verifies and
+# launches those copies by digest. The directory they were copied from is only
+# remembered, to notice a *different* build appearing there; one that has simply
+# gone is not a different build (drainstate.Target.VerifySource), so the drain
+# is not held for it. A --no-build run stages the checkout's own binaries, which
+# do stay on disk: rebuilding them under a waiting drain is a different build
+# appearing there, and holds that drain at target_changed.
 stage_source=""
 scratch=""
 client="$repo_root/marshal"

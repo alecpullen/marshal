@@ -210,6 +210,11 @@ func (s *Server) drainStatusOf(d *fleetDrain) contract.DrainStatus {
 		st.Running = st.Target
 	}
 	st.Reason, st.Action = drainWords(st)
+	if len(st.Blockers) == 0 && (st.Phase == contract.DrainPhaseInstalling || st.Phase == contract.DrainPhaseDraining) {
+		// An empty blocker list is not an empty hold: drainWords points at "the
+		// work named below", and nothing is below. Name the condition itself.
+		st.Reason, st.Action = d.c.quietHold()
+	}
 	return st
 }
 

@@ -652,6 +652,7 @@ func reviewPromptWithoutRepair(i FactoryItem, e FactoryEffect) string {
 	return "Factory operation ID: " + e.ID + "\nTask: " + i.Title + "\nApproved plan:\n" + a.Plan + "\nApproved spec:\n" + a.Spec + "\n" +
 		"Review base SHA: " + e.ExpectedBase + "\nCandidate head SHA: " + e.ExpectedHead + "\nReviewer instructions:\n" + a.Config.ReviewerInstructions + "\nRead the diff and approved inputs. Use ask mode; do not edit files. Report inputsAccessible, baseSha, headSha, and findings (possibly []).\n" +
 		factoryReviewSeveritiesPrompt +
+		factoryReviewerNeedsInputPrompt +
 		factoryReportFieldsPrompt("review", "")
 }
 

@@ -314,6 +314,14 @@ const factoryReviewSeveritiesPrompt = "Grade every finding with one of three sev
 	"- nit: everything else, including style, naming, comments, duplication, efficiency without a measured cost, and test shape.\n" +
 	"Only blocking and should-fix findings send the change back for repair; nits are recorded in the pull request. Never grade a finding higher than it is in order to get it fixed.\n"
 
+// factoryReviewerNeedsInputPrompt keeps a reviewer from stopping for the person
+// over a code-review finding. A finding, an unresolved earlier one included,
+// belongs in a complete review at its severity, where it starts a repair round
+// by itself; needs_input is the person's alone to resolve.
+const factoryReviewerNeedsInputPrompt = "Report every finding, including an earlier finding that is still unresolved, in a complete review at its severity; a complete review with blocking or should-fix findings starts a repair by itself.\n" +
+	"Return needs_input only for a decision only the person can make: product intent, scope, a conflict between the plan and the spec, or missing access.\n" +
+	"Example: an earlier should-fix that is still open is a finding. Whether the change should also cover a feature the plan leaves out is the person's decision.\n"
+
 // factoryRepairFindingsMax bounds the earlier findings a repair review is
 // shown. The newest are kept, because they are the ones the round in front of
 // the reviewer was meant to answer; the older ones are counted and left out, so
@@ -435,6 +443,7 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...facto
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Use ask mode; do not edit files. Report inputsAccessible, baseSha, headSha, and findings (possibly []).\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
 		b.WriteString(factoryReviewSeveritiesPrompt)
+		b.WriteString(factoryReviewerNeedsInputPrompt)
 		b.WriteString(factoryBuiltOnSection(builtOn))
 		b.WriteString(factoryRepairReviewSection(item, effect))
 	} else {
@@ -474,8 +483,46 @@ func BuildFactoryPrompt(item FactoryItem, effect FactoryEffect, builtOn ...facto
 			b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
 		}
 	}
+	b.WriteString(factoryAnsweredQuestionSection(item, effect))
 	b.WriteString(factoryReportFieldsPrompt(effect.Kind, ""))
 	return b.String(), nil
+}
+
+// factoryAnsweredQuestionSection tells a worker the person's answer to the
+// question it asked. The answer command journals an "answer" event that names
+// the effect which asked, and that effect's report holds the question.
+//
+// Only the first implement or review effect after the asker carries it: that
+// is the step the answer unblocks, whichever role asked, and the worker keeps
+// the answer in its own session from then on. A later round is a different
+// piece of work and is not shown it again. A second dispatch of the same effect
+// (a retry) is the same step and is shown it again. The section is per-item
+// text at the end of the prompt, after everything the item already carried, so
+// a prompt with no answered question is byte for byte what it was.
+func factoryAnsweredQuestionSection(item FactoryItem, effect FactoryEffect) string {
+	at := -1
+	for n := range item.Effects {
+		if item.Effects[n].ID == effect.ID {
+			at = n
+			break
+		}
+	}
+	for n := at - 1; n >= 0; n-- {
+		asker := item.Effects[n]
+		if asker.Kind != "implement" && asker.Kind != "review" {
+			continue
+		}
+		if asker.Outcome == nil || asker.Outcome.Report == nil || asker.Outcome.Report.Outcome != "needs_input" {
+			return ""
+		}
+		for h := len(item.History) - 1; h >= 0; h-- {
+			if ev := item.History[h]; ev.Kind == "answer" && ev.EffectID == asker.ID {
+				return fmt.Sprintf("You asked: %s\nThe person answered: %s\nFollow the answer and do not ask the same question again.\n", asker.Outcome.Report.Question, ev.Message)
+			}
+		}
+		return ""
+	}
+	return ""
 }
 
 // factoryRepairFindingsSection renders the previous review's findings for a

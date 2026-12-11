@@ -743,8 +743,7 @@ void main() {
     }
   });
 
-  test('a session composer names the host it was built for, and links there',
-      () async {
+  test('a session composer names the host it was built for, and links there', () async {
     // The composition root builds a thread's composer for the host that owns
     // the thread (main.dart, `composerFor`). Built without it the receipt drew
     // "Queued" with no machine named and nowhere to open.

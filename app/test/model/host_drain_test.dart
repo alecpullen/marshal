@@ -768,49 +768,52 @@ void main() {
     );
   });
 
-  test('a refusal settles the action even when the read after it fails', () async {
-    // A 412 is an answer: the request was refused, and nothing is in flight.
-    // The read that follows is how the app learns the host's new state, but a
-    // host that stopped answering cannot be what keeps "Asking …" on screen
-    // and every later action refused.
-    final box = _HostBridge(
-      _daemonDocument(
-        instance: 'daemon-a',
-        drain: _drainStatus(
+  test(
+    'a refusal settles the action even when the read after it fails',
+    () async {
+      // A 412 is an answer: the request was refused, and nothing is in flight.
+      // The read that follows is how the app learns the host's new state, but a
+      // host that stopped answering cannot be what keeps "Asking …" on screen
+      // and every later action refused.
+      final box = _HostBridge(
+        _daemonDocument(
           instance: 'daemon-a',
-          revision: 4,
-          targetId: 'pair-a',
+          drain: _drainStatus(
+            instance: 'daemon-a',
+            revision: 4,
+            targetId: 'pair-a',
+          ),
         ),
-      ),
-    );
-    final model = _model({'box': box});
-    await model.observeDrain('box');
-    model.selectDrainTarget('box', 'pair-a');
+      );
+      final model = _model({'box': box});
+      await model.observeDrain('box');
+      model.selectDrainTarget('box', 'pair-a');
 
-    box.answerStatus = 412;
-    box.answer = {'error': 'the staged build changed'};
-    // And it stops answering before the follow-up read can settle anything.
-    box.offline = const _Lost();
+      box.answerStatus = 412;
+      box.answer = {'error': 'the staged build changed'};
+      // And it stops answering before the follow-up read can settle anything.
+      box.offline = const _Lost();
 
-    await model.startDrain('box');
+      await model.startDrain('box');
 
-    final refused = model.drainFor('box');
-    expect(refused.conflict, contains('the staged build changed'));
-    expect(
-      refused.action,
-      HostDrainAction.none,
-      reason: 'a refusal is an answer, not a request still out',
-    );
-    expect(refused.reachable, isFalse, reason: 'the read after it failed');
-    expect(
-      refused.status?.revision,
-      4,
-      reason: 'nothing new was reported, so nothing is claimed',
-    );
+      final refused = model.drainFor('box');
+      expect(refused.conflict, contains('the staged build changed'));
+      expect(
+        refused.action,
+        HostDrainAction.none,
+        reason: 'a refusal is an answer, not a request still out',
+      );
+      expect(refused.reachable, isFalse, reason: 'the read after it failed');
+      expect(
+        refused.status?.revision,
+        4,
+        reason: 'nothing new was reported, so nothing is claimed',
+      );
 
-    // The conflict stands until a fresh selection, and it is what a person
-    // reads before asking again.
-    model.selectDrainTarget('box', 'pair-a');
-    expect(model.drainFor('box').conflict, isNull);
-  });
+      // The conflict stands until a fresh selection, and it is what a person
+      // reads before asking again.
+      model.selectDrainTarget('box', 'pair-a');
+      expect(model.drainFor('box').conflict, isNull);
+    },
+  );
 }

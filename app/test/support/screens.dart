@@ -1340,9 +1340,7 @@ Widget _hostsInstalling() => _hostsUpdate(
   document: _drainDocument(
     phase: 'installing',
     operation: 'op-4711',
-    blockers: [
-      _updateBlocker(owner: 'alpha', name: 'alpha', work: 'sess-1'),
-    ],
+    blockers: [_updateBlocker(owner: 'alpha', name: 'alpha', work: 'sess-1')],
   ),
 );
 

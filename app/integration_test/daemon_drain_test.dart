@@ -99,7 +99,10 @@ void main() {
 
     addTearDown(closeA);
     await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: HostsSection(model: a, now: now)),
+      EmberApp(
+        brightness: Brightness.light,
+        home: HostsSection(model: a, now: now),
+      ),
     );
     await tester.pumpAndSettle();
     await a.observeDrain('worker');
@@ -232,7 +235,11 @@ void main() {
       DrainPhase.unknown,
       reason: 'the host reported no phase, and nothing was inferred from it',
     );
-    expect(lost.pending, isFalse, reason: 'nothing was recorded, so nothing runs');
+    expect(
+      lost.pending,
+      isFalse,
+      reason: 'nothing was recorded, so nothing runs',
+    );
   });
 
   testWidgets('an unsent draft and a queue receipt read differently', (
@@ -335,7 +342,10 @@ class _CannedTransport implements Transport {
     );
     final queued = _routes['${request.method} ${request.path}'];
     if (queued == null || queued.isEmpty) {
-      throw BridgeFailure(404, 'no canned answer for ${request.method} ${request.path}');
+      throw BridgeFailure(
+        404,
+        'no canned answer for ${request.method} ${request.path}',
+      );
     }
     final answer = queued.length == 1 ? queued.single : queued.removeAt(0);
     if (answer.status == 0) {

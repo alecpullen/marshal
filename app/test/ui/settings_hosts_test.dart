@@ -6,7 +6,8 @@ import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart' as contract;
 import 'package:marshal_app/src/client/host.dart' show HostKind, HostReach;
 import 'package:marshal_app/src/client/transport.dart';
-import 'package:marshal_app/src/model/fleet_store.dart' show HostTunnel, HostView;
+import 'package:marshal_app/src/model/fleet_store.dart'
+    show HostTunnel, HostView;
 import 'package:marshal_app/src/model/hosts_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -49,11 +50,7 @@ void main() {
     await tester.pumpWidget(
       EmberApp(
         brightness: Brightness.light,
-        home: HostsSection(
-          model: model,
-          now: now,
-          onOpenWork: onOpenWork,
-        ),
+        home: HostsSection(model: model, now: now, onOpenWork: onOpenWork),
       ),
     );
     await tester.pumpAndSettle();
@@ -222,64 +219,87 @@ void main() {
 
   // ——— The daemon update (plan 6, task 2) ———
 
-  testWidgets('a staged build is summarized on the row and offered on the host',
-      (tester) async {
-    final box = _Bridge(_document(drain: _staged('1.2.2', '1.2.3')));
-    final model = _model({'box': box});
-    await model.observeDrain('box');
+  testWidgets(
+    'a staged build is summarized on the row and offered on the host',
+    (tester) async {
+      final box = _Bridge(_document(drain: _staged('1.2.2', '1.2.3')));
+      final model = _model({'box': box});
+      await model.observeDrain('box');
 
-    await pump(tester, model);
-    expect(
-      find.textContaining('1.2.3 staged'),
-      findsOneWidget,
-      reason: 'the row says a build is waiting to be activated',
-    );
+      await pump(tester, model);
+      expect(
+        find.textContaining('1.2.3 staged'),
+        findsOneWidget,
+        reason: 'the row says a build is waiting to be activated',
+      );
 
-    await open(tester, 'box');
-    expect(find.text('Daemon update'), findsOneWidget);
-    expect(find.text('1.2.2'), findsOneWidget, reason: 'the build running now');
-    expect(find.text('1.2.3'), findsOneWidget, reason: 'the build staged for it');
-    expect(find.text('Restart when work finishes'), findsOneWidget);
-    expect(find.text('Withdraw restart'), findsNothing);
-  });
+      await open(tester, 'box');
+      expect(find.text('Daemon update'), findsOneWidget);
+      expect(
+        find.text('1.2.2'),
+        findsOneWidget,
+        reason: 'the build running now',
+      );
+      expect(
+        find.text('1.2.3'),
+        findsOneWidget,
+        reason: 'the build staged for it',
+      );
+      expect(find.text('Restart when work finishes'), findsOneWidget);
+      expect(find.text('Withdraw restart'), findsNothing);
+    },
+  );
 
-  testWidgets('two named project runs hold the restart, though the fleet is idle',
-      (tester) async {
-    // The motivating host: ten idle fleet agents and two active project runs.
-    // The daemon's blocker list is what says so, and it names both.
-    final box = _Bridge(
-      _document(
-        drain: _drain(
-          phase: 'draining',
-          blockers: [
-            _blocker(owner: 'proj-a', name: 'api', waiting: 2, work: 'sess-a'),
-            _blocker(owner: 'proj-b', name: 'web', waiting: 1, work: 'sess-b'),
-          ],
+  testWidgets(
+    'two named project runs hold the restart, though the fleet is idle',
+    (tester) async {
+      // The motivating host: ten idle fleet agents and two active project runs.
+      // The daemon's blocker list is what says so, and it names both.
+      final box = _Bridge(
+        _document(
+          drain: _drain(
+            phase: 'draining',
+            blockers: [
+              _blocker(
+                owner: 'proj-a',
+                name: 'api',
+                waiting: 2,
+                work: 'sess-a',
+              ),
+              _blocker(
+                owner: 'proj-b',
+                name: 'web',
+                waiting: 1,
+                work: 'sess-b',
+              ),
+            ],
+          ),
         ),
-      ),
-    );
-    final model = _model({'box': box});
-    await model.observeDrain('box');
+      );
+      final model = _model({'box': box});
+      await model.observeDrain('box');
 
-    await pump(tester, model);
-    expect(find.textContaining('Draining'), findsOneWidget);
+      await pump(tester, model);
+      expect(find.textContaining('Draining'), findsOneWidget);
 
-    await open(tester, 'box');
-    expect(find.text('Waiting for work to finish'), findsOneWidget);
-    expect(find.text('api'), findsOneWidget);
-    expect(find.text('web'), findsOneWidget);
-    expect(
-      find.textContaining('0 running · 2 waiting'),
-      findsOneWidget,
-      reason: 'zero running agents is written as zero, and the waiting is not',
-    );
-    expect(find.text('Withdraw restart'), findsOneWidget);
-    expect(
-      find.text('Restart when work finishes'),
-      findsNothing,
-      reason: 'a drain already holds the host',
-    );
-  });
+      await open(tester, 'box');
+      expect(find.text('Waiting for work to finish'), findsOneWidget);
+      expect(find.text('api'), findsOneWidget);
+      expect(find.text('web'), findsOneWidget);
+      expect(
+        find.textContaining('0 running · 2 waiting'),
+        findsOneWidget,
+        reason:
+            'zero running agents is written as zero, and the waiting is not',
+      );
+      expect(find.text('Withdraw restart'), findsOneWidget);
+      expect(
+        find.text('Restart when work finishes'),
+        findsNothing,
+        reason: 'a drain already holds the host',
+      );
+    },
+  );
 
   testWidgets('installing gates read as preparing to drain', (tester) async {
     final box = _Bridge(
@@ -324,35 +344,49 @@ void main() {
     );
   });
 
-  testWidgets('a restart is asked of the host whose detail is open, and no other',
-      (tester) async {
-    final box = _Bridge(_document(instance: 'daemon-box', drain: _staged('1.2.2', '1.2.3', instance: 'daemon-box')));
-    final lab = _Bridge(_document(instance: 'daemon-lab', drain: _staged('2.0.0', '2.1.0', instance: 'daemon-lab')));
-    final model = _model({'box': box, 'lab': lab});
-    await model.observeDrain('box');
-    await model.observeDrain('lab');
+  testWidgets(
+    'a restart is asked of the host whose detail is open, and no other',
+    (tester) async {
+      final box = _Bridge(
+        _document(
+          instance: 'daemon-box',
+          drain: _staged('1.2.2', '1.2.3', instance: 'daemon-box'),
+        ),
+      );
+      final lab = _Bridge(
+        _document(
+          instance: 'daemon-lab',
+          drain: _staged('2.0.0', '2.1.0', instance: 'daemon-lab'),
+        ),
+      );
+      final model = _model({'box': box, 'lab': lab});
+      await model.observeDrain('box');
+      await model.observeDrain('lab');
 
-    await pump(tester, model);
-    await open(tester, 'box');
-    // The detail's action opens the confirmation; the sheet's own primary asks
-    // for the restart it names.
-    await press(tester, 'Restart when work finishes');
-    await press(tester, 'Restart when work finishes');
+      await pump(tester, model);
+      await open(tester, 'box');
+      // The detail's action opens the confirmation; the sheet's own primary asks
+      // for the restart it names.
+      await press(tester, 'Restart when work finishes');
+      await press(tester, 'Restart when work finishes');
 
-    expect(box.posts, contains('/api/daemon/update/start'));
-    expect(
-      lab.posts,
-      isEmpty,
-      reason: 'the pair the other host staged is not this host’s to restart',
-    );
-    expect(box.starts.single['targetId'], 'pair-1');
-  });
+      expect(box.posts, contains('/api/daemon/update/start'));
+      expect(
+        lab.posts,
+        isEmpty,
+        reason: 'the pair the other host staged is not this host’s to restart',
+      );
+      expect(box.starts.single['targetId'], 'pair-1');
+    },
+  );
 
   testWidgets('withdrawing names the drain the shown host recorded', (
     tester,
   ) async {
     final box = _Bridge(
-      _document(drain: _drain(phase: 'draining', operation: 'op-box')),
+      _document(
+        drain: _drain(phase: 'draining', operation: 'op-box'),
+      ),
     );
     final lab = _Bridge(
       _document(
@@ -412,8 +446,9 @@ void main() {
     expect(opened!.id, 'sess-a');
   });
 
-  testWidgets('the shell hands the section a way to open what a blocker names',
-      (tester) async {
+  testWidgets('the shell hands the section a way to open what a blocker names', (
+    tester,
+  ) async {
     // The composition root builds Settings' sections, not the screen that
     // opens places, so the shell offers its own way out through the builder it
     // invokes (main.dart, `settingsFor`). A section wired without one draws the
@@ -466,11 +501,9 @@ void main() {
     await tester.tap(blocker);
     await tester.pumpAndSettle();
 
-    expect(
-      opened,
-      [const Place(PlaceKind.thread, host: 'box', id: 'sess-a')],
-      reason: 'the blocker’s work opens on the host that owns it',
-    );
+    expect(opened, [
+      const Place(PlaceKind.thread, host: 'box', id: 'sess-a'),
+    ], reason: 'the blocker’s work opens on the host that owns it');
   });
 
   testWidgets('an older daemon’s restart keeps its own waiting reason', (
@@ -537,7 +570,9 @@ void main() {
     await open(tester, 'box');
 
     expect(
-      tester.widgetList<StateMessage>(find.byType(StateMessage)).map((m) => m.kind),
+      tester
+          .widgetList<StateMessage>(find.byType(StateMessage))
+          .map((m) => m.kind),
       contains(StateKind.stale),
       reason: 'old facts are marked with their age, never drawn as current',
     );
@@ -580,25 +615,31 @@ void main() {
     expect(find.text('Withdraw restart'), findsNothing);
   });
 
-  testWidgets('an active update is the durable outcome, with nothing to press', (
-    tester,
-  ) async {
-    final box = _Bridge(
-      _document(
-        drain: _drain(phase: 'active', operation: 'op-1', running: '1.2.3', staged: null),
-      ),
-    );
-    final model = _model({'box': box});
-    await model.observeDrain('box');
+  testWidgets(
+    'an active update is the durable outcome, with nothing to press',
+    (tester) async {
+      final box = _Bridge(
+        _document(
+          drain: _drain(
+            phase: 'active',
+            operation: 'op-1',
+            running: '1.2.3',
+            staged: null,
+          ),
+        ),
+      );
+      final model = _model({'box': box});
+      await model.observeDrain('box');
 
-    await pump(tester, model);
-    await open(tester, 'box');
+      await pump(tester, model);
+      await open(tester, 'box');
 
-    expect(find.text('Active'), findsOneWidget);
-    expect(find.text('1.2.3'), findsOneWidget);
-    expect(find.text('Restart when work finishes'), findsNothing);
-    expect(find.text('Withdraw restart'), findsNothing);
-  });
+      expect(find.text('Active'), findsOneWidget);
+      expect(find.text('1.2.3'), findsOneWidget);
+      expect(find.text('Restart when work finishes'), findsNothing);
+      expect(find.text('Withdraw restart'), findsNothing);
+    },
+  );
 
   testWidgets('a pair staged after a finished update can be asked for', (
     tester,
@@ -658,7 +699,9 @@ void main() {
     // answer, so the panel must not keep saying it is asking, and must not
     // refuse the next action for ever.
     final box = _Bridge(
-      _document(drain: _drain(phase: 'draining', operation: 'op-1')),
+      _document(
+        drain: _drain(phase: 'draining', operation: 'op-1'),
+      ),
     );
     final model = _model({'box': box});
     await model.observeDrain('box');
@@ -684,28 +727,29 @@ void main() {
     );
   });
 
-  testWidgets('a row says a phase was last reported, never that it is current', (
-    tester,
-  ) async {
-    final box = _Bridge(_document(drain: _drain(phase: 'draining')));
-    final model = _model({'box': box});
-    await model.observeDrain('box');
-    box.offline = const _Offline();
-    await model.observeDrain('box');
+  testWidgets(
+    'a row says a phase was last reported, never that it is current',
+    (tester) async {
+      final box = _Bridge(_document(drain: _drain(phase: 'draining')));
+      final model = _model({'box': box});
+      await model.observeDrain('box');
+      box.offline = const _Offline();
+      await model.observeDrain('box');
 
-    await pump(tester, model);
+      await pump(tester, model);
 
-    expect(
-      find.textContaining('Draining, as last reported'),
-      findsOneWidget,
-      reason: 'a host that stopped answering is not still draining',
-    );
-    expect(
-      find.textContaining('Draining,'),
-      findsOneWidget,
-      reason: 'the phase is qualified as last reported, never stated plainly',
-    );
-  });
+      expect(
+        find.textContaining('Draining, as last reported'),
+        findsOneWidget,
+        reason: 'a host that stopped answering is not still draining',
+      );
+      expect(
+        find.textContaining('Draining,'),
+        findsOneWidget,
+        reason: 'the phase is qualified as last reported, never stated plainly',
+      );
+    },
+  );
 
   // ——— The states of §7 the update has of its own ———
 
@@ -720,7 +764,9 @@ void main() {
     await tester.pump();
 
     expect(
-      tester.widgetList<StateMessage>(find.byType(StateMessage)).map((m) => m.kind),
+      tester
+          .widgetList<StateMessage>(find.byType(StateMessage))
+          .map((m) => m.kind),
       contains(StateKind.loading),
     );
     box.hold!.complete();
@@ -738,7 +784,9 @@ void main() {
     await open(tester, 'box');
 
     expect(
-      tester.widgetList<StateMessage>(find.byType(StateMessage)).map((m) => m.kind),
+      tester
+          .widgetList<StateMessage>(find.byType(StateMessage))
+          .map((m) => m.kind),
       contains(StateKind.empty),
     );
     expect(find.textContaining('No update is staged on box'), findsOneWidget);
@@ -755,7 +803,9 @@ void main() {
     await open(tester, 'box');
 
     expect(
-      tester.widgetList<StateMessage>(find.byType(StateMessage)).map((m) => m.kind),
+      tester
+          .widgetList<StateMessage>(find.byType(StateMessage))
+          .map((m) => m.kind),
       contains(StateKind.error),
     );
     expect(find.textContaining('the host did not answer'), findsOneWidget);
@@ -771,7 +821,9 @@ void main() {
     await open(tester, 'box');
 
     expect(
-      tester.widgetList<StateMessage>(find.byType(StateMessage)).map((m) => m.kind),
+      tester
+          .widgetList<StateMessage>(find.byType(StateMessage))
+          .map((m) => m.kind),
       contains(StateKind.unavailable),
     );
     expect(find.text('Read the update again'), findsOneWidget);
@@ -787,7 +839,10 @@ void main() {
     await pump(tester, model);
     await open(tester, 'box');
 
-    expect(find.text('This host does not report a daemon update.'), findsOneWidget);
+    expect(
+      find.text('This host does not report a daemon update.'),
+      findsOneWidget,
+    );
     expect(find.text('Restart when work finishes'), findsNothing);
   });
 
@@ -963,14 +1018,17 @@ Map<String, dynamic> _drain({
 
 /// A verified build waiting to be activated, with no operation recorded for it
 /// yet: a deployment published the pair and asked for nothing.
-Map<String, dynamic> _staged(String running, String staged, {String? instance}) =>
-    _drain(
-      instance: instance ?? 'daemon-box',
-      operation: null,
-      phase: '',
-      running: running,
-      staged: staged,
-    );
+Map<String, dynamic> _staged(
+  String running,
+  String staged, {
+  String? instance,
+}) => _drain(
+  instance: instance ?? 'daemon-box',
+  operation: null,
+  phase: '',
+  running: running,
+  staged: staged,
+);
 
 /// One owner holding activation (contract.DrainBlocker), optionally with the
 /// work a screen can open.
@@ -1003,10 +1061,7 @@ HostsModel _model(
   Map<String, _Bridge> bridges, {
   HostReach reach = HostReach.unreachable,
 }) => HostsModel.fixture(
-  [
-    for (final name in bridges.keys)
-      host(name, reach: reach, lastContact: now),
-  ],
+  [for (final name in bridges.keys) host(name, reach: reach, lastContact: now)],
   drainClient: (name) => bridges[name]!.client,
   drainTimer: (_, _) => _IdleTimer(),
 );

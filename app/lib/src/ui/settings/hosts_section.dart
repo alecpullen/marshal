@@ -56,7 +56,9 @@ class HostsSection extends StatelessWidget {
         final update = _updateWords(model.drainFor(host.name), clock);
         return RowItem(
           name: host.name,
-          description: update == null ? _kind(host) : '${_kind(host)} · $update',
+          description: update == null
+              ? _kind(host)
+              : '${_kind(host)} · $update',
           value: host.reachWords(clock),
           onTap: onTap,
         );
@@ -670,10 +672,7 @@ class _DaemonUpdate extends StatelessWidget {
     final next = status.action?.trim() ?? '';
     final observed = drain.confirmedAt;
     return [
-      if (rows.isNotEmpty) ...[
-        Rows(rows),
-        const SizedBox(height: Space.s12),
-      ],
+      if (rows.isNotEmpty) ...[Rows(rows), const SizedBox(height: Space.s12)],
       _Fact('Phase', _phaseWords(status)),
       if (observed != null)
         _Fact(
@@ -918,11 +917,9 @@ class _DaemonUpdate extends StatelessWidget {
     final Place? place = open == null || id.isEmpty
         ? null
         : switch (work!.kind.wire) {
-            'session' || 'agent' || 'task' => Place(
-              PlaceKind.thread,
-              host: host.name,
-              id: id,
-            ),
+            'session' ||
+            'agent' ||
+            'task' => Place(PlaceKind.thread, host: host.name, id: id),
             _ => null,
           };
     VoidCallback? onTap;

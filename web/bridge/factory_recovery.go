@@ -114,6 +114,25 @@ func factorySeedDidNotRun(item FactoryItem, o FactoryObservation) bool {
 	return o.Error == "" && !o.Dirty && item.BaseSHA != "" && o.HeadSHA == item.BaseSHA
 }
 
+// factoryRestackDidNotRun reports a restack that provably never rewrote the
+// branch. Restack refuses before it touches anything when the checkout is not
+// clean on the item's own branch, and a restack that ran leaves HEAD rebased
+// onto the new base — a head of its own that nothing has published yet, so it
+// is not the head the item's pull request records. A clean checkout still
+// standing at that recorded head is therefore the refusal and nothing else.
+//
+// Without this, a restack that refused on its own precondition is journalled
+// uncertain like an effect whose outcome nobody can read: no proof can settle
+// it, an operator's attestation is refused while the worker's runtime is live,
+// and both retry and accept refuse while an effect is uncertain. The item then
+// waits forever on a rebase that never started.
+func factoryRestackDidNotRun(item FactoryItem, o FactoryObservation) bool {
+	if o.Error != "" || o.Dirty || o.HeadSHA == "" || len(item.PRs) == 0 {
+		return false
+	}
+	return o.HeadSHA == item.PRs[len(item.PRs)-1].HeadSHA
+}
+
 // executing reports whether an execution of the effect id is in flight in this
 // controller.
 // factoryPublishDidNotLand reports whether an unconfirmed publish is known to
@@ -499,6 +518,26 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 				if err == nil {
 					return c.internalUpdate(item, "seed_not_run", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
 				}
+			}
+			if e.Kind == "restack" && !c.executing(e.ID) && factoryRestackDidNotRun(item, obs) {
+				// The checkout is clean and still stands where the journal left
+				// it, so the restack refused on its own precondition and never
+				// rewrote the branch. Record that as the definite failure it is:
+				// an uncertain effect refuses every retry, and this one has no
+				// outcome to wait for. Nothing is re-run from here — a restack
+				// failing for any other reason would otherwise re-run on every
+				// recovery pass — so the person's retry is what continues the
+				// item, on a checkout that now satisfies the precondition.
+				return c.internalUpdate(item, "restack_not_run", func(dst *FactoryItem) error {
+					last := &dst.Effects[len(dst.Effects)-1]
+					const msg = "the restack did not run: the checkout was not clean on the item's own branch, and it still stands where the journal left it"
+					last.Status = "completed"
+					last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: msg, Confirmed: true}
+					dst.Stage = e.Kind
+					dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "restack_not_run", EffectID: e.ID, Message: msg})
+					factoryDecision(dst, "worker_failed", msg, c.now())
+					return nil
+				})
 			}
 			if e.Kind == "publish" && !c.executing(e.ID) && factoryPublishDidNotLand(item, obs) {
 				// The remote still holds the head the item published, so the

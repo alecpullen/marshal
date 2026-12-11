@@ -19,6 +19,7 @@ class FloorQueue extends StatelessWidget {
     this.staleAge,
     this.onRetry,
     this.onMove,
+    this.moveFailure,
     this.onOpenOrder,
     this.onShowBays,
   });
@@ -40,6 +41,11 @@ class FloorQueue extends StatelessWidget {
 
   /// Moves an order beside [before] or [after] — the `rank` command.
   final void Function(String itemID, {String? before, String? after})? onMove;
+
+  /// Why the last move was refused, in the bridge's words. The rows stay where
+  /// the scheduler has them, so without it a refused drag looks like one that
+  /// was never made.
+  final String? moveFailure;
 
   /// Opens one order, by the host it belongs to and its id.
   final void Function(String host, String itemID)? onOpenOrder;
@@ -100,6 +106,13 @@ class FloorQueue extends StatelessWidget {
               detail: stateDetail,
             ),
           ),
+        if (moveFailure case final why?) ...[
+          Box(
+            tone: BoxTone.failing,
+            child: Text('The order was not moved: $why', style: e.body),
+          ),
+          const SizedBox(height: Space.s12),
+        ],
         if (nodes.isNotEmpty) ...[
           LayoutBuilder(
             builder: (context, box) => DagCanvas(

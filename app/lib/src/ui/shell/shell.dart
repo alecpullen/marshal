@@ -73,6 +73,7 @@ import '../overview/overview.dart' show Overview;
 import '../project/project_page.dart';
 import '../pulls/fix_control.dart';
 import '../pulls/merge_control.dart';
+import '../pulls/send_back_control.dart';
 import '../pulls/pulls_place.dart';
 import '../sections/unsaved_guard.dart';
 import '../new_work/project_composer.dart';
@@ -1203,45 +1204,51 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     final factory = widget.factory;
     final queue = _queueFor(host);
     if (factory == null || queue == null) return;
-    final items = factory.items(host: host);
-    final titles = <String, String>{
-      for (final item in items) item.id: _itemTitle(item.id, item.title),
-    };
+    // The drafts as the store holds them now: the sheet asks again whenever
+    // the factory changes, so what it lists is not what was there when it
+    // opened.
     String titleOf(String id) {
-      final name = titles[id]?.trim() ?? '';
-      return name.isEmpty ? id : name;
+      for (final item in factory.items(host: host)) {
+        if (item.id == id) return _itemTitle(item.id, item.title);
+      }
+      return id;
     }
 
-    final drafts = [
-      for (final item in items)
-        if (item.state == 'draft')
-          ApproveDraft(
-            id: item.id,
-            title: titleOf(item.id),
-            needs: [
-              for (final id in item.needs ?? const <String>[]) titleOf(id),
-            ],
-            notAlongside: [
-              for (final id in item.notAlongside ?? const <String>[])
-                titleOf(id),
-            ],
-            // The submission is read field by field: the wire type belongs to
-            // `client/`, which `ui/` never imports (`boundary_test.dart`).
-            submission: item.submission == null
-                ? null
-                : ApproveSubmission(
-                    id: item.submission!.id,
-                    title: item.submission!.title,
-                    position: item.submission!.position,
-                    size: item.submission!.size,
-                  ),
-          ),
-    ];
-    if (drafts.isEmpty) return;
+    List<ApproveDraft> draftsNow() {
+      final items = factory.items(host: host);
+      return [
+        for (final item in items)
+          if (item.state == 'draft')
+            ApproveDraft(
+              id: item.id,
+              title: titleOf(item.id),
+              needs: [
+                for (final id in item.needs ?? const <String>[]) titleOf(id),
+              ],
+              notAlongside: [
+                for (final id in item.notAlongside ?? const <String>[])
+                  titleOf(id),
+              ],
+              // The submission is read field by field: the wire type belongs
+              // to `client/`, which `ui/` never imports (`boundary_test.dart`).
+              submission: item.submission == null
+                  ? null
+                  : ApproveSubmission(
+                      id: item.submission!.id,
+                      title: item.submission!.title,
+                      position: item.submission!.position,
+                      size: item.submission!.size,
+                    ),
+            ),
+      ];
+    }
+
+    if (draftsNow().isEmpty) return;
     await showApproveTogetherSheet(
       context,
-      ApproveTogetherSheet(
-        drafts: drafts,
+      listenable: factory,
+      build: () => ApproveTogetherSheet(
+        drafts: draftsNow(),
         approve: queue.approveTogether,
         initialSubmission: submissionID,
         // The edges sheet answers ids; a row shows the titles, so the draft
@@ -1249,7 +1256,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         onEditEdges: (id) async {
           final saved = await _editEdges(host, id);
           if (saved == null) return null;
-          for (final draft in drafts) {
+          for (final draft in draftsNow()) {
             if (draft.id != id) continue;
             return ApproveDraft(
               id: draft.id,
@@ -2740,6 +2747,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             ? null
             : (itemID, {before, after}) =>
                   unawaited(queue.move(itemID, before: before, after: after)),
+        queueMoveFailure: queue?.moveFailure,
         onRetryQueue: queue == null ? null : () => unawaited(queue.refresh()),
         onApproveTogether: queue == null || widget.factory == null
             ? null
@@ -2877,27 +2885,39 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     String? subtitle,
     model.ThreadStatus? status,
   }) async {
-    final resolved = _resolveFloorThread(
-      host,
-      id,
-      title: title,
-      subtitle: subtitle,
-      status: status,
-    );
-    final modalTitle =
-        title ?? (resolved.title.isNotEmpty ? resolved.title : id);
+    // What the modal shows is read again each time the fleet or the factory
+    // changes: it is a route, outside this screen's subtree, so a status read
+    // once would still say "running" — and the composer would still offer
+    // Stop — after the worker had finished (design-system.md §9).
+    final openedAs = _resolveFloorThread(host, id).status;
+    model.ThreadRef resolve() {
+      // The status the caller named — the floor's node — is what the person
+      // clicked, so it holds until the thread's own status moves on from the
+      // one it had when the modal opened.
+      final moved = _resolveFloorThread(host, id).status != openedAs;
+      return _resolveFloorThread(
+        host,
+        id,
+        title: title,
+        subtitle: subtitle,
+        status: moved ? null : status,
+      );
+    }
+
+    final opened = resolve();
+    final modalTitle = title ?? (opened.title.isNotEmpty ? opened.title : id);
     final modalSubtitle =
         subtitle ??
-        (resolved.headline.isNotEmpty
-            ? '$host · ${resolved.headline}'
-            : '$host · ${resolved.id}');
+        (opened.headline.isNotEmpty
+            ? '$host · ${opened.headline}'
+            : '$host · ${opened.id}');
     final attach = tuiAttachFor(
       agentId: id,
       host: host,
       hostIsProfile: _hostIsProfile(host),
     );
-    final liveBody = _TranscriptModalBody(
-      thread: resolved,
+    Widget liveBody(model.ThreadRef thread) => _TranscriptModalBody(
+      thread: thread,
       now: widget.store.now,
       density: widget.density,
       threadStore: widget.threadStore,
@@ -2915,36 +2935,41 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         (worker.state == WorkerState.parked ||
             worker.state == WorkerState.finished ||
             worker.state == WorkerState.failed);
-    await Sheet.show<void>(
+    final factory = widget.factory;
+    await Sheet.showLive<void>(
       context,
-      buildTranscriptModalSheet(
-        title: modalTitle,
-        subtitle: modalSubtitle,
-        status: _modalStatus(status ?? resolved.status),
-        attach: attach,
-        onCopyTui: () => _copyTuiCommand(attach.command),
-        onOpenFullPage: () {
-          Navigator.of(context).maybePop();
-          navigation.go(Place(PlaceKind.thread, host: host, id: id));
-        },
-        onClose: () => Navigator.of(context).maybePop(),
-        transcript: !stored
-            ? liveBody
-            : parkedFor == null
-            ? Center(
-                child: StateMessage.unreadable(
-                  what: 'The saved transcript',
-                  reason: 'This Studio cannot read a parked worker.',
+      listenable: Listenable.merge([widget.store, ?factory]),
+      build: (sheetContext) {
+        final thread = resolve();
+        return buildTranscriptModalSheet(
+          title: modalTitle,
+          subtitle: modalSubtitle,
+          status: _modalStatus(thread.status),
+          attach: attach,
+          onCopyTui: () => _copyTuiCommand(attach.command),
+          onOpenFullPage: () {
+            Navigator.of(context).maybePop();
+            navigation.go(Place(PlaceKind.thread, host: host, id: id));
+          },
+          onClose: () => Navigator.of(context).maybePop(),
+          transcript: !stored
+              ? liveBody(thread)
+              : parkedFor == null
+              ? Center(
+                  child: StateMessage.unreadable(
+                    what: 'The saved transcript',
+                    reason: 'This Studio cannot read a parked worker.',
+                  ),
+                )
+              : _ParkedModalTranscript(
+                  build: () => parkedFor(host, worker.agentID),
+                  density: widget.density,
+                  now: widget.store.now,
+                  host: host,
+                  live: () => liveBody(resolve()),
                 ),
-              )
-            : _ParkedModalTranscript(
-                build: () => parkedFor(host, worker.agentID),
-                density: widget.density,
-                now: widget.store.now,
-                host: host,
-                live: () => liveBody,
-              ),
-      ),
+        );
+      },
     );
   }
 
@@ -3718,45 +3743,11 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
   }
 
   /// Sends the pull request back to this thread's own agent (decision 13).
-  /// The person's words reach a turn in flight as steering, and an idle agent
-  /// as the next thing it is asked to do.
-  Future<void> _sendBack(BuildContext context) async {
+  Future<void> _sendBack(BuildContext context) {
+    final pull = _pull;
     final pulls = widget.pulls;
-    if (pulls == null) return;
-    final e = Ember.of(context);
-    final controller = TextEditingController();
-    final words = await Sheet.show<String>(
-      context,
-      Sheet(
-        title: 'Send back to the agent',
-        actions: [
-          Btn.primary(
-            'Send it',
-            onTap: () => Navigator.maybePop(context, controller.text.trim()),
-          ),
-        ],
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Field(
-              label: 'What should change?',
-              controller: controller,
-              hint: 'Pin the clock in the fixture rather than widening it',
-            ),
-            const SizedBox(height: Space.s8),
-            Text(
-              'The agent that shipped this pull request reads it in this '
-              'thread.',
-              style: e.small.tint(e.muted),
-            ),
-          ],
-        ),
-      ),
-    );
-    final text = words?.trim() ?? '';
-    controller.dispose();
-    if (text.isEmpty) return;
-    await pulls.sendBack(_pull!, text: text);
+    if (pull == null || pulls == null) return Future.value();
+    return sendBackToAgent(context, pull: pull, model: pulls);
   }
 }
 

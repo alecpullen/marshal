@@ -54,6 +54,16 @@ abstract class SectionModel<T> extends ChangeNotifier
   /// The rows, in the order the bridge sent them.
   List<T> get items => _items;
 
+  /// Whether the open detail is the row it was opened on, kept up to date: a
+  /// section whose rows are facts that change on their own (a host's reach, a
+  /// tunnel) says so, and a detail with nothing being edited then draws the
+  /// row as the list holds it now, not as it was when the person opened it.
+  ///
+  /// A detail being edited, and one being created, are the person's and are
+  /// never replaced.
+  @protected
+  bool get followsRows => false;
+
   /// The first read is in flight. A reload keeps the rows it has.
   bool get loading => _loading;
 
@@ -87,6 +97,7 @@ abstract class SectionModel<T> extends ChangeNotifier
     notifyListeners();
     try {
       _items = List.unmodifiable(await fetch());
+      _followHeld();
     } on BridgeFailure catch (failure) {
       _error = describeFailure(failure);
     } catch (error) {
@@ -219,6 +230,23 @@ abstract class SectionModel<T> extends ChangeNotifier
   @protected
   void replaceItems(List<T> next) {
     _items = List.unmodifiable(next);
+    _followHeld();
     notifyListeners();
+  }
+
+  /// Points a clean detail at the row the list now holds under its key, when
+  /// the section [followsRows]. A row that left the list leaves the detail as
+  /// it was: its screen says the row is gone.
+  void _followHeld() {
+    final current = _editing;
+    if (!followsRows || current == null) return;
+    if (_saveState != SaveState.clean) return;
+    final key = keyOf(current);
+    for (final held in _items) {
+      if (keyOf(held) == key) {
+        _editing = held;
+        return;
+      }
+    }
   }
 }

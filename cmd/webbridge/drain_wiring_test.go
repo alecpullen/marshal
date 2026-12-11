@@ -257,3 +257,63 @@ func TestARestoredDrainSealsTheOwnerSetThisStartFound(t *testing.T) {
 		t.Fatalf("the daemon reports target %+v, want pair-retained", info.Drain.Target)
 	}
 }
+
+// TestARestoredWithdrawalSettlesAtStartup: a withdrawal the process before this
+// one committed but could not settle is finished by the next start, so admission
+// reopens instead of a withdrawn deployment going on refusing work.
+//
+// The defect this holds shut is the unfinished thaw. A withdrawal settles once
+// every owner has thawed, and the process that committed it can stop before the
+// last acknowledgement arrives; nothing in the next start asked those owners to
+// open their gates, so the record stayed at `withdrawing` and every submission
+// kept answering daemon_draining until somebody restarted the daemon again
+// (docs/daemon/durable-restart-drain.md, "Durability and failed activation").
+func TestARestoredWithdrawalSettlesAtStartup(t *testing.T) {
+	const instance = "0123456789abcdef0123456789abcdef"
+	const operation = "drain-withdrawing"
+	daemon := startDrainDaemon(t, true, func(stateDir string) {
+		if err := os.MkdirAll(stateDir, 0o700); err != nil {
+			t.Fatalf("make the state directory: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(stateDir, "instance-id"), []byte(instance+"\n"), 0o600); err != nil {
+			t.Fatalf("write the instance identity: %v", err)
+		}
+		store := drainstate.New(stateDir, instance)
+		if err := store.CompareAndSave(0, drainstate.Record{
+			RequestID:        operation,
+			Phase:            drainstate.PhaseWithdrawing,
+			SourceBootID:     "the-process-before-this-one",
+			Target:           drainstate.Pair{ID: "pair-withdrawn", Version: "9.9.9"},
+			SuppressedTarget: "pair-withdrawn",
+		}); err != nil {
+			t.Fatalf("record the retained withdrawal: %v", err)
+		}
+	})
+
+	// The withdrawal settles rather than waiting for an acknowledgement from a
+	// process this start no longer has.
+	info := daemon.awaitPhase(t, drainstate.PhaseWithdrawn)
+	if info.Drain.OperationID != operation {
+		t.Fatalf("the daemon reports operation %q, want the retained %q", info.Drain.OperationID, operation)
+	}
+
+	// And the daemon admits work again: a settled withdrawal is not a drain.
+	pair := stageDrainPair(t, daemon.stateDir)
+	body := fmt.Sprintf(`{"instanceId":%q,"targetId":%q}`, info.InstanceID, pair.ID)
+	req, err := http.NewRequest(http.MethodPost, "http://daemon/api/daemon/drain/start", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("build the drain start request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("If-Match", fmt.Sprint(info.Drain.Revision))
+	resp, err := daemon.client.Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/daemon/drain/start: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("a drain request after the withdrawal settled = %d %s, want the operation it started:\n%s",
+			resp.StatusCode, raw, daemon.logs.String())
+	}
+}

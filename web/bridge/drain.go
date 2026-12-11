@@ -680,7 +680,12 @@ func (c *drainCoordinator) blockersLocked() []contract.DrainBlocker {
 	out := make([]contract.DrainBlocker, 0, len(c.owners)+len(c.reservations))
 	for _, o := range c.owners {
 		switch o.gate {
-		case drainGateSealed, drainGateExited:
+		case drainGateSealed, drainGateExited, drainGateThawed:
+			// Sealed and exited account for the owner's work; thawed says its
+			// gate is open again, which is what a withdrawal is waiting for. A
+			// thawed owner is therefore not something an operator has to
+			// resolve, and listing it would keep a settled withdrawal looking
+			// blocked.
 			continue
 		}
 		out = append(out, contract.DrainBlocker{
@@ -831,6 +836,27 @@ func (c *drainCoordinator) Withdraw(instanceID, drainID string) (contract.DrainS
 	// transition thaw the owners, whether the journal confirmed the write or the
 	// record was reconciled to it.
 	if err := c.commitLocked(c.rec.Revision, next, c.applyWithdrawingLocked); err != nil {
+		return c.statusLocked(), err
+	}
+	if err := c.settleWithdrawalLocked(); err != nil {
+		return c.statusLocked(), err
+	}
+	return c.statusLocked(), nil
+}
+
+// SettleWithdrawal commits `withdrawn` when nothing is left to thaw, and is a
+// no-op otherwise.
+//
+// It is the second half of a withdrawal, for the callers that finish one
+// without an acknowledgement to ride on: a start that restored a withdrawal an
+// earlier process committed and could not settle, and a withdrawal whose owners
+// were all reachable but none of which owed an answer. The settlement itself is
+// the coordinator's — the same transition, with the same release of queued work
+// — so a caller cannot settle an operation the record does not have.
+func (c *drainCoordinator) SettleWithdrawal(instanceID string) (contract.DrainStatus, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkInstance(instanceID); err != nil {
 		return c.statusLocked(), err
 	}
 	if err := c.settleWithdrawalLocked(); err != nil {

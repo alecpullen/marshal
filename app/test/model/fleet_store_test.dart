@@ -200,6 +200,126 @@ void main() {
     expect(fixture.store.agents().single.model, 'gpt-x');
   });
 
+  test('a subagents delta replaces the agent’s children whole', () async {
+    final fixture = await fixtureWith();
+    await fixture.refresh();
+    expect(fixture.store.agents().single.subagents, isNull);
+
+    fixture.delta('local', {
+      'kind': 'subagents',
+      'sessionId': 'a-1',
+      'subagents': [
+        {
+          'id': 3,
+          'label': 'scout',
+          'status': 'running',
+          'model': 'm',
+          'provider': 'ollama-cloud',
+          'headline': 'Reading the config.',
+          'drillable': true,
+          'mode': 'worktree',
+          'integration': 'ready',
+        },
+        {'id': 4, 'label': 'reviewer', 'status': 'done'},
+      ],
+    });
+    await eventually(() => fixture.store.agents().single.subagents != null);
+
+    var agent = fixture.store.agents().single;
+    expect([for (final c in agent.subagents!) c.id], [3, 4]);
+    expect(agent.subagents!.first.label, 'scout');
+    expect(agent.subagents!.first.status, 'running');
+    expect(agent.subagents!.first.headline, 'Reading the config.');
+    expect(agent.subagents!.first.drillable, isTrue);
+    expect(agent.subagents!.first.mode, 'worktree');
+    expect(agent.subagents!.first.integration, 'ready');
+
+    // The whole list travels, so a child the new report does not name is gone.
+    fixture.delta('local', {
+      'kind': 'subagents',
+      'sessionId': 'a-1',
+      'subagents': [
+        {
+          'id': 3,
+          'label': 'scout',
+          'status': 'running',
+          'headline': 'Running the tests.',
+        },
+      ],
+    });
+    await eventually(
+      () =>
+          fixture.store.agents().single.subagents?.first.headline ==
+          'Running the tests.',
+    );
+    agent = fixture.store.agents().single;
+    expect([for (final c in agent.subagents!) c.id], [3]);
+
+    // A "subagents" delta with no list is the session reporting none: the row
+    // drops the children it showed rather than keeping a stale card.
+    fixture.delta('local', {'kind': 'subagents', 'sessionId': 'a-1'});
+    await eventually(
+      () => fixture.store.agents().single.subagents?.isEmpty ?? false,
+    );
+    expect(fixture.store.agents().single.subagents, isEmpty);
+  });
+
+  test('the child counts summarise the list by status', () {
+    WorkerSubagent child(String status, int id) =>
+        WorkerSubagent(id: id, status: status);
+
+    final counts = WorkerSubagentCounts.of([
+      child('running', 1),
+      child('running', 2),
+      child('done', 3),
+      child('failed', 4),
+    ]);
+    expect(counts.running, 2);
+    expect(counts.done, 1);
+    expect(counts.failed, 1);
+    expect(counts.other, 0);
+    expect(counts.total, 4);
+    expect(counts.busy, isTrue);
+
+    // A session that reported no children counts zero of everything.
+    final none = WorkerSubagentCounts.of(const []);
+    expect(none.total, 0);
+    expect(none.busy, isFalse);
+    expect(WorkerSubagentCounts.of(null).total, 0);
+  });
+
+  test('an unknown child status is counted as other, never as done', () {
+    final counts = WorkerSubagentCounts.of([
+      WorkerSubagent(id: 1, status: 'running'),
+      // A newer agent may report a status this build has never seen. Counting
+      // it as done would hide work that is still going.
+      WorkerSubagent(id: 2, status: 'queued'),
+      WorkerSubagent(id: 3, status: 'waiting-for-slot'),
+    ]);
+    expect(counts.done, 0);
+    expect(counts.other, 2);
+    expect(counts.running, 1);
+    expect(counts.total, 3);
+  });
+
+  test('an agent’s child counts come from its own list', () {
+    final withChildren = AgentStatus.fromJson({
+      'id': 'a-1',
+      'project': '/home/u/alpha',
+      'status': 'running',
+      'updatedAt': '2026-11-17T04:00:00Z',
+      'subagents': [
+        {'id': 1, 'status': 'running'},
+        {'id': 2, 'status': 'done'},
+      ],
+    });
+    expect(withChildren.subagentCounts.running, 1);
+    expect(withChildren.subagentCounts.done, 1);
+
+    final without = agent(id: 'a-2', status: AgentState.agentRunning);
+    expect(without.subagentCounts.total, 0);
+  });
+
   test('a mode delta carries the committed access tuple', () async {
     final fixture = await fixtureWith();
     await fixture.refresh();

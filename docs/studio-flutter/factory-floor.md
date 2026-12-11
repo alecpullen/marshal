@@ -131,7 +131,10 @@ radius; `design_rules_test.dart` continues to fail on off-scale literals.
 - **Narrow (`< 760px`):** Slim `Rail` collapses to a top app bar with drawer
   toggle + Needs you count + `+ Work order`. `PipelineBay` stations stack
   vertically (1 column). Clicking a card or a filled lane opens the inspector
-  `Sheet`, as on medium. There is zero horizontal scrolling at any width
+  `Sheet`, as on medium. The worker rack below the stations is a list of
+  full-width rows on narrow, one per lane and worker, each saying its state in
+  a word and wrapping its title, summary and host rather than cutting them to
+  one line. There is zero horizontal scrolling at any width
   (`overflow_test.dart` must pass at `390px`, `800px`, `1440px`, and text
   scale `2.0`).
 

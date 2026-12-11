@@ -19,6 +19,22 @@ func subagentsDeltas(f *Fleet) []contract.FleetDelta {
 	return out
 }
 
+// subagentsLanded reports whether the fleet has taken the nth child report:
+// its deltas are on the fleet stream and the live list satisfies live.
+//
+// installClassifier applies a delta to the live state before it appends it to
+// the stream (fleet.go), so the live list alone is not evidence that the delta
+// was emitted: a test that polled only the list could read the stream before
+// its own report had reached it. This waits on both, and the caller still
+// asserts the exact delta count, so a bridge that emitted two deltas for one
+// report fails rather than slipping through a "at least" wait.
+func subagentsLanded(f *Fleet, n int, live func(agentLive) bool) bool {
+	if len(subagentsDeltas(f)) < n {
+		return false
+	}
+	return live(f.live.get("agent-a"))
+}
+
 // TestASubagentsUpdateSetsTheListAndEmitsOneDelta pins the path Task 1 chose:
 // the agent's "subagents" session/update is what tells the bridge about a
 // child, and one update produces exactly one delta and one live list.
@@ -38,8 +54,8 @@ func TestASubagentsUpdateSetsTheListAndEmitsOneDelta(t *testing.T) {
 		}},
 	})
 
-	eventually(t, "the child list to reach the live state", func() bool {
-		return len(f.live.get("agent-a").subagents) == 2
+	eventually(t, "the child list and its delta", func() bool {
+		return subagentsLanded(f, 1, func(a agentLive) bool { return len(a.subagents) == 2 })
 	})
 	live := f.live.get("agent-a").subagents
 	if live[0].ID != 3 || live[0].Label != "scout" || live[0].Status != "running" {
@@ -81,7 +97,9 @@ func TestASecondSubagentsUpdateReplacesTheList(t *testing.T) {
 			map[string]any{"id": 4, "status": "running"},
 		}},
 	})
-	eventually(t, "the first child list", func() bool { return len(f.live.get("agent-a").subagents) == 2 })
+	eventually(t, "the first child list and its delta", func() bool {
+		return subagentsLanded(f, 1, func(a agentLive) bool { return len(a.subagents) == 2 })
+	})
 
 	fa.notify("session/update", map[string]any{
 		"sessionId": "s-1",
@@ -89,9 +107,10 @@ func TestASecondSubagentsUpdateReplacesTheList(t *testing.T) {
 			map[string]any{"id": 3, "status": "running", "headline": "Running the tests."},
 		}},
 	})
-	eventually(t, "the changed list", func() bool {
-		list := f.live.get("agent-a").subagents
-		return len(list) == 1 && list[0].Headline == "Running the tests."
+	eventually(t, "the changed list and its delta", func() bool {
+		return subagentsLanded(f, 2, func(a agentLive) bool {
+			return len(a.subagents) == 1 && a.subagents[0].Headline == "Running the tests."
+		})
 	})
 
 	deltas := subagentsDeltas(f)

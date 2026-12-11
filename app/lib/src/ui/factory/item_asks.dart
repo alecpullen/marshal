@@ -6,6 +6,7 @@ import '../../model/merge_target.dart';
 import '../../model/work_item_model.dart';
 import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
+import 'adopt_head_sheet.dart';
 import 'convergence_card.dart';
 import 'recovery_form.dart';
 
@@ -42,6 +43,7 @@ class ItemAsks extends StatefulWidget {
     this.onDropNeed,
     this.onStop,
     this.onAccept,
+    this.onAdoptHead,
   });
 
   final WorkItemView item;
@@ -102,6 +104,12 @@ class ItemAsks extends StatefulWidget {
   /// record and not the sheet's.
   final Future<void> Function(String reason)? onAccept;
 
+  /// Adopts the head the item's pull request stands on now, with the reason the
+  /// person gives: how an ownership conflict a hand rebase left is answered
+  /// (`web/bridge/factory_adopt_head.go`). It names the decision the item is
+  /// blocked on itself, as the acceptance does.
+  final Future<void> Function(String reason)? onAdoptHead;
+
   @override
   State<ItemAsks> createState() => _ItemAsksState();
 }
@@ -133,6 +141,16 @@ class _ItemAsksState extends State<ItemAsks> {
   /// deciding again costs no retyping.
   String _acceptReason = '';
 
+  /// The bridge's refusal of the last adoption, in its own words. An adoption
+  /// is refused on the bridge's own rules — the decision moved on, the head is
+  /// not the item's, the pull request closed — so the card says what it said
+  /// rather than claiming the head was adopted.
+  String? _adoptError;
+
+  /// The reason the person typed for an adoption, kept after a refusal so
+  /// deciding again costs no retyping.
+  String _adoptReason = '';
+
   @override
   void initState() {
     super.initState();
@@ -159,7 +177,10 @@ class _ItemAsksState extends State<ItemAsks> {
     }
     // A new version has answered whatever was in flight, and with it any
     // refusal the card was explaining.
-    if (old.item.version != widget.item.version) _acceptError = null;
+    if (old.item.version != widget.item.version) {
+      _acceptError = null;
+      _adoptError = null;
+    }
     _draft.settle(widget.item.version);
   }
 
@@ -243,6 +264,19 @@ class _ItemAsksState extends State<ItemAsks> {
             retry: StateAction('Try again', onTap: () => _accept(context, ask)),
           ),
         ],
+        if (_offersAdopt(ask) && _adoptError != null) ...[
+          const SizedBox(height: Space.s8),
+          // The bridge's refusal of an adoption, in its own words: it re-read
+          // the pull request and would not take this head, so the person
+          // decides again on what it reported (§7).
+          StateMessage.error(
+            message: _adoptError!,
+            retry: StateAction(
+              'Try again',
+              onTap: () => _adoptHead(context, ask),
+            ),
+          ),
+        ],
         if (ask.kind == model.AskKind.decision) ...[
           const SizedBox(height: Space.s8),
           // At most one decision ask is built from asksOf (it is gated on the
@@ -294,6 +328,11 @@ class _ItemAsksState extends State<ItemAsks> {
   static bool _retries(model.Ask ask) =>
       ask.kind == model.AskKind.recovery &&
       ask.actions.any((action) => action.label == retryLabel);
+
+  /// Whether [ask] is the one that offers an adoption: the ownership conflict,
+  /// whose head a person may have rebased by hand (factory decision 7).
+  static bool _offersAdopt(model.Ask ask) =>
+      ask.actions.any((action) => action.label == adoptHeadLabel);
 
   /// Attests that the worker has stopped, once the person confirmed the loss.
   void _attest(model.Ask ask) {
@@ -359,10 +398,17 @@ class _ItemAsksState extends State<ItemAsks> {
   /// What a stop on known findings offers (design C5): accept and mark ready,
   /// the existing retry as more rounds, and stop — and nothing else.
   ///
-  /// Every other ask keeps the actions the model built for it.
+  /// Every other ask keeps the actions the model built for it, less the ones
+  /// this host cannot take.
   List<model.AskAction> _actions(model.Ask ask) {
+    // A host that cannot adopt draws no adoption: a control that would do
+    // nothing is worse than one fewer answer (§7), as with the acceptance.
+    final offered = [
+      for (final action in ask.actions)
+        if (action.label != adoptHeadLabel || widget.onAdoptHead != null) action,
+    ];
     final convergence = _convergenceOf(ask);
-    if (convergence == null) return ask.actions;
+    if (convergence == null) return offered;
     return [
       // A host that cannot accept draws no acceptance: a control that would
       // do nothing is worse than one fewer answer (§7).
@@ -370,7 +416,7 @@ class _ItemAsksState extends State<ItemAsks> {
         model.AskAction(acceptLabel, primary: convergence.canAccept),
       // The retry is the second answer here, so it is never the card's one
       // primary: accept is, or nothing is while the bridge would refuse it.
-      for (final action in ask.actions)
+      for (final action in offered)
         model.AskAction(action.label, kind: action.kind),
       const model.AskAction(stopLabel),
     ];
@@ -417,6 +463,36 @@ class _ItemAsksState extends State<ItemAsks> {
   /// The label the completion ask gives its merge.
   static const _mergeLabel = 'Merge and complete';
 
+  /// Asks the person why this head is theirs, and adopts it with that reason
+  /// (`web/bridge/factory_adopt_head.go`).
+  ///
+  /// A refusal is the bridge's own answer — it re-read the pull request from
+  /// the forge and would not take this head — so it is shown in its own words
+  /// beneath the card, and the reason the person typed is offered again when
+  /// they try once more.
+  Future<void> _adoptHead(BuildContext context, model.Ask ask) async {
+    final adopt = widget.onAdoptHead;
+    if (adopt == null) return;
+    if (_draft.isPending(ask.id)) return;
+    final reason = await Sheet.show<String>(
+      context,
+      Sheet(
+        title: adoptHeadSheetTitle,
+        child: AdoptHeadSheet(reason: _adoptReason),
+      ),
+    );
+    if (reason == null || !mounted) return;
+    _adoptReason = reason;
+    await _run(ask.id, () async {
+      setState(() => _adoptError = null);
+      try {
+        await adopt(reason);
+      } catch (error) {
+        if (mounted) setState(() => _adoptError = describeFailure(error));
+      }
+    });
+  }
+
   /// Why a decision's answer is drawn disabled: an answer with nothing in it is
   /// not worth a round trip.
   static const _emptyAnswerNote = 'Type your answer first';
@@ -462,6 +538,8 @@ class _ItemAsksState extends State<ItemAsks> {
         switch (action.label) {
           case acceptLabel:
             unawaited(_accept(context, ask));
+          case adoptHeadLabel:
+            unawaited(_adoptHead(context, ask));
           case retryLabel:
             _run(ask.id, () async {
               await widget.onRetryWork?.call(_choice);

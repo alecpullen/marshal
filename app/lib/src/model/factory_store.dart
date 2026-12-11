@@ -601,6 +601,33 @@ class FactoryStore extends ChangeNotifier {
     rethrowConflict: true,
   );
 
+  /// Adopts the head the item's pull request stands on now, as the person's own
+  /// work (web/bridge/factory_adopt_head.go): the ownership conflict a hand
+  /// rebase leaves, where the forge reports a head the journal did not record.
+  ///
+  /// It answers the conflict decision the item is stopped on, with the reason
+  /// the journal keeps beside the head it replaces. The bridge re-reads the
+  /// pull request from the forge and refuses the adoption unless the decision,
+  /// the pull request and the open head all still agree, so a refusal is its
+  /// answer to the person: it is thrown rather than recorded as
+  /// [conflictWords], because the sheet explains the bridge's rule and keeps
+  /// the reason to send again.
+  Future<FactoryItem> adoptHead(
+    String host,
+    String id,
+    String decisionId,
+    String reason,
+  ) => command(
+    host,
+    id,
+    _command({
+      'kind': 'adopt_head',
+      'decisionId': decisionId,
+      'reason': reason,
+    }),
+    rethrowConflict: true,
+  );
+
   /// Reconciles an item whose outcome is not known: the bridge reads what
   /// actually happened rather than trusting what was recorded.
   ///

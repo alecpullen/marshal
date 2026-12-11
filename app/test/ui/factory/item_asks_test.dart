@@ -3,11 +3,13 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart' hide CheckState;
+import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/merge_target.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
 import 'package:marshal_app/src/model/revision_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
+import 'package:marshal_app/src/ui/factory/adopt_head_sheet.dart';
 import 'package:marshal_app/src/ui/factory/item_asks.dart';
 import 'package:marshal_app/src/ui/factory/pulls_tab.dart';
 import 'package:marshal_app/src/ui/factory/recovery_form.dart';
@@ -669,6 +671,190 @@ void main() {
     await tester.tap(find.text('Approve and start'));
     await tester.pump();
     expect(approved, 1, reason: 'the action is still there to take');
+  });
+
+  /// A decision the bridge raises when the pull request's head moved outside
+  /// the factory's journal: the ownership conflict a hand rebase leaves
+  /// (web/bridge/factory_adopt_head.go).
+  FactoryDecision ownershipConflict() => FactoryDecision.fromJson({
+    'id': 'decision-9',
+    'kind': 'conflict',
+    'question': '',
+    'reason':
+        'PR identity, branch, base, or remote head changed outside factory '
+        'ownership',
+    'effectId': 'effect-1',
+    'createdAt': '2026-11-17T11:00:00Z',
+  });
+
+  /// The adoption the card offers, not the one its sheet draws.
+  Finder cardAdopt() => find.descendant(
+    of: find.byType(AskCard),
+    matching: find.widgetWithText(Btn, adoptHeadLabel),
+  );
+
+  /// The adoption the open sheet draws.
+  Finder sheetAdopt() => find.descendant(
+    of: find.byType(Sheet),
+    matching: find.widgetWithText(Btn, adoptHeadLabel),
+  );
+
+  /// The reason field the open sheet draws: the card behind it has the retry's
+  /// fields too, so the sheet's is found by scope.
+  Finder sheetReason() => find.descendant(
+    of: find.byType(Sheet),
+    matching: find.byType(EditableText),
+  );
+
+  /// The item stopped on an ownership conflict, its pull request recorded.
+  FactoryItem conflicted() => item(
+    state: 'needs_input',
+    pending: ownershipConflict(),
+    prs: [factoryPR()],
+  );
+
+  test('an adoption answers the conflict with the reason and the version', () async {
+    final subject = conflicted();
+    final started = await start(subject);
+
+    await started.store.adoptHead(
+      'local',
+      subject.id,
+      'decision-9',
+      'I rebased the branch by hand',
+    );
+
+    final body = lastCommand(started.fixture);
+    expect(body['kind'], 'adopt_head');
+    expect(
+      body['decisionId'],
+      'decision-9',
+      reason: 'the adoption answers the conflict the item is stopped on',
+    );
+    expect(body['reason'], 'I rebased the branch by hand');
+    expect(
+      body['expectedVersion'],
+      subject.version,
+      reason: 'the command names the version the person decided against',
+    );
+  });
+
+  testWidgets('an ownership conflict offers adopting the head beside retrying, '
+      'and no other decision does', (tester) async {
+    Future<void> show(FactoryDecision pending) => pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of(
+          'local',
+          item(state: 'needs_input', pending: pending, prs: [factoryPR()]),
+        ),
+        now: now,
+        onAdoptHead: (_) async {},
+        onRetryWork: (_) async {},
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    await show(ownershipConflict());
+    expect(find.text(adoptHeadLabel), findsOneWidget);
+    expect(find.text(retryLabel), findsOneWidget);
+    expect(
+      tester.widget<Btn>(cardAdopt()).primary,
+      isFalse,
+      reason: 'the retry stays the card\u2019s one primary answer',
+    );
+
+    await show(failure());
+    expect(
+      find.text(adoptHeadLabel),
+      findsNothing,
+      reason: 'an adoption answers an ownership conflict, not a failure',
+    );
+  });
+
+  testWidgets('an adoption cannot be sent with no reason', (tester) async {
+    final reasons = <String>[];
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of('local', conflicted()),
+        now: now,
+        onAdoptHead: (reason) async => reasons.add(reason),
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    await tester.tap(cardAdopt());
+    await tester.pumpAndSettle();
+    expect(find.text(adoptHeadSheetTitle), findsOneWidget);
+    expect(
+      find.text(adoptHeadExplains),
+      findsOneWidget,
+      reason: 'the sheet says what the adoption does with the head',
+    );
+
+    // Nothing typed: the adoption is drawn disabled, and says why (§7).
+    expect(tester.widget<Btn>(sheetAdopt()).onTap, isNull);
+    expect(hasTip(tester, sheetAdopt(), adoptHeadReasonRequired), isTrue);
+
+    // Whitespace is not a reason either.
+    await tester.enterText(sheetReason(), '   ');
+    await tester.pump();
+    expect(tester.widget<Btn>(sheetAdopt()).onTap, isNull);
+    await tester.tap(sheetAdopt(), warnIfMissed: false);
+    await tester.pump();
+    expect(reasons, isEmpty);
+
+    await tester.enterText(sheetReason(), 'I rebased it by hand');
+    await tester.pump();
+    await tester.tap(sheetAdopt());
+    await tester.pumpAndSettle();
+    expect(reasons, ['I rebased it by hand']);
+  });
+
+  testWidgets('a refused adoption says why and keeps the reason typed', (
+    tester,
+  ) async {
+    const refusal =
+        'pull request #412 is closed, so it has no head to adopt';
+    final reasons = <String>[];
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of('local', conflicted()),
+        now: now,
+        onAdoptHead: (reason) async {
+          reasons.add(reason);
+          throw BridgeFailure(
+            409,
+            jsonEncode({'error': refusal, 'code': 'conflict'}),
+          );
+        },
+      ),
+      width: 900,
+      height: 1800,
+    );
+
+    await tester.tap(cardAdopt());
+    await tester.pumpAndSettle();
+    await tester.enterText(sheetReason(), 'I rebased it by hand');
+    await tester.pump();
+    await tester.tap(sheetAdopt());
+    await tester.pumpAndSettle();
+
+    // The bridge's own words, in the one way an error is shown (§7).
+    expect(find.text(refusal), findsOneWidget);
+    expect(reasons, ['I rebased it by hand']);
+
+    // Deciding again costs no retyping: the reason typed is offered back.
+    await tester.tap(cardAdopt());
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<EditableText>(sheetReason()).controller.text,
+      'I rebased it by hand',
+    );
   });
 
   /// The thread of [subject] — the fixture item unless one is named — with

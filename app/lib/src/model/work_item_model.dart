@@ -454,6 +454,11 @@ const failedAskTitle = 'The work stopped';
 const recoveryAskTitle = 'What happened is not known';
 const deliveryAskTitle = 'A change waits for a delivery choice';
 
+/// The answer an ownership conflict offers beside its retry: the head the pull
+/// request stands on now is the item's own work, rebased by hand
+/// (web/bridge/factory_adopt_head.go).
+const adoptHeadLabel = 'Adopt the pull request’s head';
+
 /// What the Studio can say about a delivery choice: it cannot answer one, and
 /// the ask says so rather than offering a control that would be refused.
 const cannotAnswerYet = 'The Studio cannot answer this yet.';
@@ -574,6 +579,17 @@ List<Ask> asksOf(String host, FactoryItem item, {bool held = false}) {
           ],
           // No command the bridge accepts answers a delivery choice yet.
           'delivery_decision' => const <AskAction>[],
+          // An ownership conflict — the pull request's head is not the one the
+          // journal recorded, because it was rebased by hand — is retried, or
+          // answered by adopting the head the forge reports as the item's own
+          // work. The adoption is never the card's one primary: the bridge
+          // refuses it unless the decision, the pull request and the head all
+          // still agree, which the person reads before deciding
+          // (web/bridge/factory_adopt_head.go).
+          'conflict' => [
+            const AskAction(retryLabel, primary: true),
+            if (item.pRs.isNotEmpty) const AskAction(adoptHeadLabel),
+          ],
           _ => const [AskAction(retryLabel, primary: true)],
         },
         since: DateTime.tryParse(decision.createdAt) ?? since,

@@ -22,8 +22,40 @@ daemon, unit or binaries.
 | --- | --- |
 | `sh scripts/dev-daemon-drain_test.sh legacy-adoption` | A busy daemon that lacks `durableRestartDrain` is refused by `scripts/dev-daemon.sh` **before** it builds, stages, drains or restarts anything: the two binaries, the Studio and the unit file stay byte-identical. A legacy passive `selfRestart` that is already pending stays the daemon's own pending restart — the helper neither turns it into a drain nor sends a second restart. A staged candidate is then adopted explicitly, and the adopted unit runs the stable launcher with the installed service arguments carried verbatim. A later busy update stages and drains normally, and the launcher serves the drained pair. |
 | `sh scripts/dev-daemon-drain_test.sh` | Every case of the update helper, including the ones above; a named run must not be the only green run. |
-| `scripts/test.sh full ./internal/daemon -run 'DrainLauncher\|Generation'` | The launcher's own behaviour against a real subprocess: one consumed launch attempt, a failed exec recorded rather than retried, repeated service-manager invocations that exec nothing, the offline status a failed activation leaves, and the explicit recovery that selects a verified pair. Both unit renderers are read back with their platform's own escaping. |
+| the launcher and unit gate, below | The launcher's own behaviour against a real subprocess: one consumed launch attempt, a failed exec recorded rather than retried, repeated service-manager invocations that exec nothing, the offline status a failed activation leaves, and the explicit recovery that selects a verified pair. Both unit renderers are read back with their platform's own escaping. |
 | `CGO_ENABLED=1 go build ./cmd/marshal ./cmd/webbridge` | The subcommands quoted below exist in the build you are about to install. |
+
+The gate, copy-pasteable as it is written here:
+
+```bash
+scripts/test.sh full ./internal/daemon -run 'DrainLauncher|Generation|Unit|Plist'
+```
+
+Its pattern is an RE2 alternation, so the alternatives are separated by a plain
+`|`. Escaping them — `DrainLauncher\|Generation` — matches nothing, and Go exits
+0 having run no test at all, which is why the pattern is quoted as a single
+argument rather than spelled inside a table cell. `Unit` is what picks up the
+renderer tests in `internal/daemon/units_test.go`, and `Plist` the launchd one,
+because neither test is named after the launcher. What a passing run looks like,
+from this fixture:
+
+```text
+--- PASS: TestDrainLauncher (0.03s)
+--- PASS: TestDrainLauncherFailureRecovery (0.01s)
+--- PASS: TestDrainLauncherAdoptionLayouts (0.00s)
+--- PASS: TestThePlistNamesEverything (0.00s)
+--- PASS: TestTheSystemdUnitNamesEverything (0.00s)
+--- PASS: TestTheUnitOfAManagedSpecStartsTheStableLauncher (0.00s)
+--- PASS: TestTheUnitTurnsEgressOn (0.00s)
+--- PASS: TestTheRenderedUnitReadsBack (0.00s)
+--- PASS: TestInstanceFromUnitFile (0.00s)
+--- PASS: TestTheManagerRefusesAUnitForAnotherInstance (0.00s)
+--- PASS: TestStartingRefusesAnInstalledUnitThatNowCollides (0.00s)
+ok  	marshal/internal/daemon	0.050s
+```
+
+A run that prints `no tests to run` passed nothing: check that line before
+trusting the gate.
 
 The shell fixture runs on Linux with fake `go`, `marshal`, `systemctl`,
 `flutter`, `uname` and container-runtime binaries, and an isolated
@@ -123,21 +155,33 @@ is the private record, and it is what `daemon recover` acts on:
 }
 ```
 
-The human form of the two ends of that state, as `daemon status` prints them:
+The human form of that state, as `daemon status` prints it from the instance's
+private state — the path it takes while the socket is down, which is the state
+a failed activation leaves and what `daemon recover` acts on. The lines below
+were captured from the accepted binary against the document above; `<daemon
+dir>` stands for the instance's own directory, which on a real host is an
+absolute path. The service, linger and socket lines around them are unchanged
+by any of this.
+
+A drain recorded and not yet activated:
 
 ```text
-launcher: /home/me/.local/share/marshal/daemon/launcher/marshal
-generation: pair-staged (dev+built-2)
-drain: draining drain-1 (target pair-staged dev+built-2)
-  running pair-adopted dev+pair-running, staged pair-staged dev+built-2
-  observed 2026-12-10T12:00:00Z
+launcher: <daemon dir>/launcher/marshal
+generation: pair-staged (dev+built-1)
+drain: draining drain-1
 ```
 
+While the daemon answers, the same operation is printed from its own answer
+instead, which also names the target and the builds: `drain: draining drain-1
+(target pair-staged dev+built-1)`, then the running and staged pairs.
+
+The failed activation:
+
 ```text
-launcher: /home/me/.local/share/marshal/daemon/launcher/marshal
+launcher: <daemon dir>/launcher/marshal
 generation: pair-unready (dev+built-2)
 drain: activating drain-6 (launch attempt consumed)
-  failure: the candidate for pair pair-unready exited before it reported readiness; ...
+  failure: the candidate for pair pair-unready exited before it reported readiness; the launch attempt is consumed and the service log is <daemon dir>/webbridge.log
   recovery: marshal daemon recover --drain drain-6 --target PAIR_ID
 ```
 

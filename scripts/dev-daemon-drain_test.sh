@@ -245,7 +245,11 @@ run_fixture() {
 }
 
 run_helper() {
-	run_fixture sh scripts/dev-daemon.sh "$@"
+	# dev-daemon.sh declares bash (`#!/usr/bin/env bash`) and uses arrays, so the
+	# fixture must run it with bash. Running it with `sh` works on a host whose
+	# /bin/sh is bash and fails on one whose /bin/sh is dash, which is exactly the
+	# difference a CI runner has.
+	run_fixture bash scripts/dev-daemon.sh "$@"
 }
 
 # run_marshal runs the checkout's marshal directly, which is how the operator's

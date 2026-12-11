@@ -603,7 +603,7 @@ Widget _overview({StateKind? state}) => Overview(
       host: 'local',
       name: 'the gate',
       agent: 'Agent a-1',
-      action: 'Reroutes implementer to local',
+      action: 'Reroutes default to local/deepseek',
       age: '4m',
     ),
     TrippedWatch(
@@ -688,7 +688,10 @@ WatchesModel _watchesFixture() => WatchesModel.fixture(
       onTrip: const OnTrip(
         notify: true,
         resume: false,
-        reroute: RerouteRule(role: 'implementer', preset: 'local'),
+        reroute: RerouteRule(
+          slot: 'default',
+          model: 'local/deepseek-v4.1-flash',
+        ),
       ),
       notify: true,
       resume: false,

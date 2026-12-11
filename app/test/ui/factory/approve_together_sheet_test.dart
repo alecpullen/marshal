@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/ui/factory/approve_together_sheet.dart';
@@ -255,5 +256,90 @@ void main() {
     expect(edited, ['wo-1']);
     // The row follows what the edges sheet kept.
     expect(find.text('Needs Second plan'), findsOneWidget);
+  });
+
+  // The sheet is a route: the screen that opened it does not rebuild it, so
+  // it is given the store the drafts come from and reads them again.
+  group('opened as a route over a store', () {
+    Future<ValueNotifier<List<ApproveDraft>>> open(
+      WidgetTester tester,
+      List<ApproveDraft> first, {
+      required Stream<ProgrammeStep> Function(List<String>) approve,
+    }) async {
+      final drafts = ValueNotifier(first);
+      addTearDown(drafts.dispose);
+      await pumpKit(
+        tester,
+        Builder(
+          builder: (context) => Btn(
+            'Open',
+            onTap: () => showApproveTogetherSheet(
+              context,
+              listenable: drafts,
+              build: () =>
+                  ApproveTogetherSheet(drafts: drafts.value, approve: approve),
+            ),
+          ),
+        ),
+        height: 900,
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pump();
+      return drafts;
+    }
+
+    testWidgets('a draft that left the store leaves the list', (tester) async {
+      final asked = <List<String>>[];
+      final drafts = await open(tester, [
+        draft('wo-1'),
+        draft('wo-2'),
+      ], approve: (ids) => allApproved(ids, asked));
+      expect(find.text('Plan wo-2'), findsOneWidget);
+
+      // Somebody approved wo-2 elsewhere while the sheet was open.
+      drafts.value = [draft('wo-1')];
+      await tester.pump();
+
+      expect(find.text('Plan wo-2'), findsNothing);
+      expect(find.text('Plan wo-1'), findsOneWidget);
+      await tester.tap(find.widgetWithText(Btn, 'Select').first);
+      await tester.pump();
+      await tester.tap(find.text('Approve the 1 selected'));
+      await tester.pumpAndSettle();
+      expect(asked.single, ['wo-1'], reason: 'only what is still a draft');
+    });
+
+    testWidgets('a draft that arrived is listed', (tester) async {
+      final drafts = await open(tester, [
+        draft('wo-1'),
+      ], approve: (ids) => allApproved(ids, []));
+
+      drafts.value = [draft('wo-1'), draft('wo-3')];
+      await tester.pump();
+
+      expect(find.text('Plan wo-3'), findsOneWidget);
+    });
+
+    testWidgets('an order the programme approved keeps its row and its step', (
+      tester,
+    ) async {
+      final drafts = await open(tester, [
+        draft('wo-1'),
+        draft('wo-2'),
+      ], approve: (ids) => allApproved(ids, []));
+      await tester.tap(find.widgetWithText(Btn, 'Select').first);
+      await tester.pump();
+      await tester.tap(find.text('Approve the 1 selected'));
+      await tester.pumpAndSettle();
+      expect(find.text('Approved'), findsOneWidget);
+
+      // Approving it took it out of the drafts, as the store reports it.
+      drafts.value = [draft('wo-2')];
+      await tester.pump();
+
+      expect(find.text('Plan wo-1'), findsOneWidget);
+      expect(find.text('Approved'), findsOneWidget);
+      expect(find.text('Plan wo-2'), findsOneWidget);
+    });
   });
 }

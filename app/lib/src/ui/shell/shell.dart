@@ -1204,45 +1204,51 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     final factory = widget.factory;
     final queue = _queueFor(host);
     if (factory == null || queue == null) return;
-    final items = factory.items(host: host);
-    final titles = <String, String>{
-      for (final item in items) item.id: _itemTitle(item.id, item.title),
-    };
+    // The drafts as the store holds them now: the sheet asks again whenever
+    // the factory changes, so what it lists is not what was there when it
+    // opened.
     String titleOf(String id) {
-      final name = titles[id]?.trim() ?? '';
-      return name.isEmpty ? id : name;
+      for (final item in factory.items(host: host)) {
+        if (item.id == id) return _itemTitle(item.id, item.title);
+      }
+      return id;
     }
 
-    final drafts = [
-      for (final item in items)
-        if (item.state == 'draft')
-          ApproveDraft(
-            id: item.id,
-            title: titleOf(item.id),
-            needs: [
-              for (final id in item.needs ?? const <String>[]) titleOf(id),
-            ],
-            notAlongside: [
-              for (final id in item.notAlongside ?? const <String>[])
-                titleOf(id),
-            ],
-            // The submission is read field by field: the wire type belongs to
-            // `client/`, which `ui/` never imports (`boundary_test.dart`).
-            submission: item.submission == null
-                ? null
-                : ApproveSubmission(
-                    id: item.submission!.id,
-                    title: item.submission!.title,
-                    position: item.submission!.position,
-                    size: item.submission!.size,
-                  ),
-          ),
-    ];
-    if (drafts.isEmpty) return;
+    List<ApproveDraft> draftsNow() {
+      final items = factory.items(host: host);
+      return [
+        for (final item in items)
+          if (item.state == 'draft')
+            ApproveDraft(
+              id: item.id,
+              title: titleOf(item.id),
+              needs: [
+                for (final id in item.needs ?? const <String>[]) titleOf(id),
+              ],
+              notAlongside: [
+                for (final id in item.notAlongside ?? const <String>[])
+                  titleOf(id),
+              ],
+              // The submission is read field by field: the wire type belongs
+              // to `client/`, which `ui/` never imports (`boundary_test.dart`).
+              submission: item.submission == null
+                  ? null
+                  : ApproveSubmission(
+                      id: item.submission!.id,
+                      title: item.submission!.title,
+                      position: item.submission!.position,
+                      size: item.submission!.size,
+                    ),
+            ),
+      ];
+    }
+
+    if (draftsNow().isEmpty) return;
     await showApproveTogetherSheet(
       context,
-      ApproveTogetherSheet(
-        drafts: drafts,
+      listenable: factory,
+      build: () => ApproveTogetherSheet(
+        drafts: draftsNow(),
         approve: queue.approveTogether,
         initialSubmission: submissionID,
         // The edges sheet answers ids; a row shows the titles, so the draft
@@ -1250,7 +1256,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         onEditEdges: (id) async {
           final saved = await _editEdges(host, id);
           if (saved == null) return null;
-          for (final draft in drafts) {
+          for (final draft in draftsNow()) {
             if (draft.id != id) continue;
             return ApproveDraft(
               id: draft.id,

@@ -13,7 +13,7 @@ import '../../support/kit.dart';
 void main() {
   final now = DateTime.utc(2026, 11, 17, 12);
 
-  FloorModel sampleFloor() {
+  FloorModel sampleFloor({List<HealthRow> health = const []}) {
     final planItem = factoryItem(
       id: 'wo-plan',
       title: 'Draft intake workflow',
@@ -99,6 +99,7 @@ void main() {
         blocked: false,
       ),
       selectedItemId: 'wo-impl',
+      health: health,
     );
   }
 
@@ -787,5 +788,59 @@ void main() {
 
     // The ask opens the sheet on its own group, not on every draft.
     expect(asked, ['sub-9']);
+  });
+
+  // Legibility spec D8: the Floor says when the factory itself is unwell, and
+  // says nothing at all when it is not.
+  testWidgets('a healthy floor shows no factory health', (tester) async {
+    await pumpKit(
+      tester,
+      FloorScreen(model: sampleFloor(), now: now),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(find.text('FACTORY HEALTH'), findsNothing);
+  });
+
+  testWidgets('an unwell factory shows its rows above the assembly line', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: sampleFloor(
+          health: const [
+            HealthRow(
+              'Scheduler',
+              'The factory has stopped on studio-box. '
+                  'Nothing moves until the daemon restarts.',
+            ),
+            HealthRow(
+              'Daemon',
+              'A new build is waiting to load. '
+                  'Run `marshal daemon restart` on studio-box to load it now.',
+            ),
+          ],
+        ),
+        now: now,
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(find.text('FACTORY HEALTH'), findsOneWidget);
+    expect(
+      find.text(
+        'The factory has stopped on studio-box. '
+        'Nothing moves until the daemon restarts.',
+      ),
+      findsOneWidget,
+    );
+    // The block sits above the line it is about: its label is above the first
+    // stage column, not beside or below it.
+    final healthTop = tester.getTopLeft(find.text('FACTORY HEALTH')).dy;
+    final firstStageTop = tester.getTopLeft(find.text('PLAN')).dy;
+    expect(healthTop, lessThan(firstStageTop));
   });
 }

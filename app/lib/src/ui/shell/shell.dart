@@ -1156,6 +1156,35 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     return hosts.isEmpty ? null : hosts.first.name;
   }
 
+  /// The hosts whose factory health this Floor shows (legibility spec D8): the
+  /// ones holding an item it draws, in the store's host order, or the queue's
+  /// host when none does.
+  ///
+  /// It follows the items on screen and not the whole fleet, so a host filter
+  /// narrows the health block with the lanes it sits above. A host that holds an
+  /// item but is no longer listed still counts: the item is on screen, so its
+  /// daemon's troubles are too.
+  ///
+  /// It takes the hosts and not the items because `ui/` never names a
+  /// `client/` type: the caller's item list is the contract's, and this only
+  /// needs the names out of it.
+  List<String> _floorHealthHosts(
+    FleetStore store,
+    Iterable<String> holding,
+    String? queueHost,
+  ) {
+    final held = holding.toSet();
+    final hosts = <String>[
+      for (final host in store.hosts)
+        if (held.contains(host.name)) host.name,
+    ];
+    for (final name in held) {
+      if (!hosts.contains(name)) hosts.add(name);
+    }
+    if (hosts.isEmpty && queueHost != null) hosts.add(queueHost);
+    return hosts;
+  }
+
   /// [host]'s queue, or null when this build wires none. The first read is
   /// kicked once per host.
   QueueModel? _queueFor(String host) {
@@ -2707,6 +2736,29 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     final queueHost = _floorQueueHost(store);
     final queue = queueHost == null ? null : _queueFor(queueHost);
 
+    // The factory's own troubles, above the assembly line (legibility spec D8).
+    // They belong to the hosts this Floor is showing, in the store's host
+    // order; when more than one is shown each row says which host it is about,
+    // because "Scheduler" alone would not.
+    final healthHosts = _floorHealthHosts(store, [
+      for (final entry in items) entry.host,
+    ], queueHost);
+    final health = <HealthRow>[
+      for (final name in healthHosts)
+        for (final row in factoryHealthRows(
+          name,
+          widget.factory?.healthOf(name),
+          store.now,
+        ))
+          healthHosts.length > 1
+              ? HealthRow(
+                  '$name · ${row.name}',
+                  row.description,
+                  value: row.value,
+                )
+              : row,
+    ];
+
     // The model and the screen are rebuilt whenever the queue answers: its
     // rows, its lanes and how much it holds are the scheduler's, so a read, a
     // move or an approval changes what the view draws.
@@ -2727,6 +2779,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         lanes: queue?.lanes ?? 0,
         held: queue?.held ?? 0,
         queueHost: queueHost,
+        health: health,
       );
       final state = _state(store);
       return FloorScreen(

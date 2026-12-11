@@ -142,6 +142,10 @@ class _FloorScreenState extends State<FloorScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   bar,
+                  _healthSection(
+                    model,
+                    maxHeight: constraints.maxHeight * 0.25,
+                  ),
                   Expanded(child: _centeredState(emptyMessage)),
                   // The rack grows with its workers' lines and the text size,
                   // so it scrolls inside a share of the screen rather than
@@ -181,6 +185,10 @@ class _FloorScreenState extends State<FloorScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
+                                  if (model.health.isNotEmpty) ...[
+                                    _healthSection(model),
+                                    const SizedBox(height: Space.s12),
+                                  ],
                                   _bayHeader(model),
                                   const SizedBox(height: Space.s12),
                                   emptyBayLayout,
@@ -214,10 +222,19 @@ class _FloorScreenState extends State<FloorScreen> {
             expandCanvas: isWide,
           );
           final rack = _workerRack(model);
-          // What the floor says above its two views: a submission of drafts
-          // waiting for one person's approval, then the assembly line and the
-          // queue.
+          // What the floor says above its two views: the factory's own
+          // troubles, then any submission of drafts waiting for one person's
+          // approval, then the assembly line and the queue.
+          //
+          // Health is page content and scrolls with the rest: as a fixed
+          // sibling of the line it would steal height from a rack that cannot
+          // shrink, and at a doubled text scale that overflows instead of
+          // scrolling (legibility spec D8).
           final header = <Widget>[
+            if (model.health.isNotEmpty) ...[
+              _healthSection(model),
+              const SizedBox(height: Space.s16),
+            ],
             for (final ask in _submissionAsks(model)) ...[
               ask,
               const SizedBox(height: Space.s12),
@@ -455,6 +472,44 @@ class _FloorScreenState extends State<FloorScreen> {
     return model.allOrders
         .where((o) => o.status == ThreadStatus.running)
         .length;
+  }
+
+  /// The factory's own troubles, drawn under the telemetry bar (legibility spec
+  /// D8): nothing at all when there are no rows, because a healthy factory has
+  /// nothing to say and a bridge that does not report health is not shown as
+  /// either health or trouble.
+  ///
+  /// [maxHeight] caps it and makes it scroll inside that cap, for the one place
+  /// it is not already inside a scroll view. Everywhere else it is page content
+  /// and scrolls with the page, which is what keeps a tall block at a doubled
+  /// text scale from pushing the line out of the layout.
+  Widget _healthSection(FloorModel model, {double? maxHeight}) {
+    if (model.health.isEmpty) return const SizedBox.shrink();
+    final content = Padding(
+      padding: const EdgeInsets.fromLTRB(Space.s16, 0, Space.s16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(height: Space.s12),
+          const Label('Factory health'),
+          const SizedBox(height: Space.s4),
+          Rows([
+            for (final row in model.health)
+              RowItem(
+                name: row.name,
+                description: row.description,
+                value: row.value,
+              ),
+          ]),
+        ],
+      ),
+    );
+    if (maxHeight == null) return content;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      child: SingleChildScrollView(child: content),
+    );
   }
 
   TelemetryBar _telemetryBar(

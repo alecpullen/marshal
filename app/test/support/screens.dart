@@ -2076,6 +2076,15 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _floorQueue(state: kind),
     },
   ),
+  // The factory itself unwell (legibility plan 4): a stopped scheduler and a
+  // new build waiting to load, above the assembly line.
+  ScreenCase(
+    name: 'floor · factory unwell',
+    ready: () => _floorUnwell(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorUnwell(state: kind),
+    },
+  ),
   ScreenCase(
     name: 'edges sheet',
     ready: () => _edgesSheet(),
@@ -4335,7 +4344,7 @@ Widget _projectScreen({int tab = 0, StateKind? state}) => ProjectPage(
   initialTab: tab,
 );
 
-FloorModel _floorModel() {
+FloorModel _floorModel({List<HealthRow> health = const []}) {
   final planItem = factoryItem(
     id: 'wo-15',
     title: 'Prioritize intake queue labels',
@@ -4640,6 +4649,7 @@ FloorModel _floorModel() {
       blocked: false,
     ),
     selectedItemId: multiPrItem.id,
+    health: health,
   );
   assert(floor.rack.length == 4);
   return floor;
@@ -4703,6 +4713,36 @@ Widget _floorQueue({StateKind? state}) => FloorScreen(
   onAttachTui: (_) {},
   onOpenTranscript: (_, _) {},
   onMoveQueueRow: (_, {before, after}) {},
+);
+
+/// The Floor with the factory itself unwell (legibility plan 4): a stopped
+/// scheduler and a new build waiting to load, above the assembly line.
+Widget _floorUnwell({StateKind? state}) => FloorScreen(
+  model: _floorModel(
+    health: const [
+      HealthRow(
+        'Scheduler',
+        'The factory has stopped on studio-box. '
+            'Nothing moves until the daemon restarts.',
+      ),
+      HealthRow(
+        'Daemon',
+        'A new build is waiting to load (waiting for: a running turn). '
+            'Run `marshal daemon restart` on studio-box to load it now.',
+      ),
+    ],
+  ),
+  now: shellNow,
+  state: state,
+  staleAge: state == StateKind.stale ? '4m' : null,
+  onRetry: () {},
+  onNewWorkOrder: () {},
+  onSelectOrder: (_, _) {},
+  onSelectNode: (_) {},
+  onSelectProject: (_) {},
+  onSelectHost: (_) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: (_, _) {},
 );
 
 /// The parked-worker transcript in [status]. A held transcript is the thread

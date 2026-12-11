@@ -478,16 +478,30 @@ func factoryChildTerminal(status string) bool {
 //
 // A child whose id is not a positive number, or one a second entry claims, is an
 // ambiguous identity: the projection then cannot say which child is which, so it
-// names none of them.
+// names none of them. A malformed workspace object is the same: the answer
+// cannot be read, so the whole projection is unknown rather than partly read.
 func factoryChildProjection(raw json.RawMessage) ([]FactoryChild, bool) {
+	// The workspace is the agent's SubagentWorkspace. web/ is
+	// standard-library-only and cannot import it, so its field names are
+	// mirrored here; a field this forgets is empty, never wrong.
+	type workspace struct {
+		TaskKey      string `json:"taskKey"`
+		Mode         string `json:"mode"`
+		Branch       string `json:"branch"`
+		CandidateSHA string `json:"candidateSha"`
+		TargetBranch string `json:"targetBranch"`
+		Integration  string `json:"integration"`
+		Reason       string `json:"reason"`
+	}
 	var status struct {
 		SubagentControls *struct {
 			Observe bool `json:"observe"`
 		} `json:"subagentControls"`
 		Subagents []struct {
-			ID     int64  `json:"id"`
-			Label  string `json:"label"`
-			Status string `json:"status"`
+			ID        int64      `json:"id"`
+			Label     string     `json:"label"`
+			Status    string     `json:"status"`
+			Workspace *workspace `json:"workspace"`
 		} `json:"subagents"`
 	}
 	if json.Unmarshal(raw, &status) != nil || status.SubagentControls == nil || !status.SubagentControls.Observe {
@@ -500,7 +514,15 @@ func factoryChildProjection(raw json.RawMessage) ([]FactoryChild, bool) {
 			return nil, false
 		}
 		seen[s.ID] = true
-		out = append(out, FactoryChild{ID: s.ID, Label: s.Label, Status: s.Status, Terminal: factoryChildTerminal(s.Status)})
+		child := FactoryChild{ID: s.ID, Label: s.Label, Status: s.Status, Terminal: factoryChildTerminal(s.Status)}
+		// A child without a workspace object keeps empty workspace fields: it
+		// owns no isolated worktree, or its agent never recorded one.
+		if w := s.Workspace; w != nil {
+			child.TaskKey, child.Mode, child.Branch = w.TaskKey, w.Mode, w.Branch
+			child.Candidate, child.TargetBranch = w.CandidateSHA, w.TargetBranch
+			child.Integration, child.Reason = w.Integration, w.Reason
+		}
+		out = append(out, child)
 	}
 	return out, true
 }

@@ -279,7 +279,13 @@ func factoryRetargetPlan(view factoryItemView, i FactoryItem) (factoryRetarget, 
 	if i.Stack.State != factoryStackStacked && i.Stack.State != factoryStackRestacking {
 		return factoryRetarget{}, false
 	}
-	if i.Stack.Kind == factoryStackTarget || !factoryOwnsState(i.State) || i.Decision != nil || factoryEffectInFlight(i) {
+	// A stack onto the target branch normally has no base to move, but a need
+	// that goes back into progress takes that base with it: the plan names the
+	// need's branch again and the pull request has to move back onto it, so the
+	// item rebuilds on the need rather than standing on a main without it
+	// (spec §4.3). The branch comparison below decides both directions, so an
+	// unchanged plan moves nothing.
+	if !factoryOwnsState(i.State) || i.Decision != nil || factoryEffectInFlight(i) {
 		return factoryRetarget{}, false
 	}
 	pr := i.PRs[len(i.PRs)-1]

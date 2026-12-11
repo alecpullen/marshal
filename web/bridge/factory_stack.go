@@ -2,12 +2,20 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
 	"marshal/web/bridge/contract"
 )
+
+// errFactoryNeedPending marks a plan that cannot name a base yet because one of
+// the item's needs has not reached ready. A dependent waits for such a need and
+// builds on it once it is ready; it is never the person's question, so a caller
+// that meets one derives a wait where it would otherwise raise a decision
+// (spec §4.1, §4.3).
+var errFactoryNeedPending = errors.New("bridge: a need is not ready yet")
 
 // FactoryStack and FactoryStackNeed are contract.FactoryStack and
 // contract.FactoryStackNeed: the base a stacked item starts on is a wire type,
@@ -125,7 +133,11 @@ func factoryStackPlan(view factoryItemView, i FactoryItem) (FactoryStack, []stri
 			return FactoryStack{}, nil, fmt.Errorf("%w: need %s is not in this factory", ErrFactoryConflict, id)
 		}
 		if factoryNeedStateOf(need, ok) != factoryNeedMet {
-			return FactoryStack{}, nil, fmt.Errorf("%w: need %s is not met", ErrFactoryConflict, id)
+			// A need that has not reached ready is a wait, not a conflict: the
+			// dependent builds on it once it is ready again (spec §4.3). The
+			// conflict stays in the chain, because a plan this build cannot
+			// make is still one every caller refuses.
+			return FactoryStack{}, nil, fmt.Errorf("%w: need %s is not met yet (%w)", ErrFactoryConflict, id, errFactoryNeedPending)
 		}
 		needs = append(needs, need)
 	}
@@ -229,12 +241,21 @@ func factoryRestackNeeded(view factoryItemView, i FactoryItem, observedBase stri
 		return false
 	}
 	for _, need := range i.Stack.Needs {
+		current, ok := factoryEdgeTarget(view, need.ItemID)
 		if need.Merged {
 			// A need that was already on the target branch when the base was
-			// made contributes nothing of its own; it cannot have moved.
+			// made contributes nothing of its own — unless it has left that
+			// merge since (spec §4.3). Its work is then not on the base the
+			// item stands on any more, and the dependent waits for it and
+			// rebuilds on it exactly as it does for a need that moved.
+			if !ok || view == nil {
+				continue
+			}
+			if factoryNeedStateOf(current, ok) != factoryNeedMet {
+				return true
+			}
 			continue
 		}
-		current, ok := factoryEdgeTarget(view, need.ItemID)
 		if !ok {
 			// A deleted need is the needs gate's question, never a restack.
 			continue

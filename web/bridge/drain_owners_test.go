@@ -33,6 +33,9 @@ type drainGateFake struct {
 	// time the fleet asked it to enter an operation. A process started after an
 	// operation settled must never see one.
 	installs int
+	// thaws counts the withdrawals this process was asked for: how a daemon
+	// opens a gate the daemon it replaced installed.
+	thaws int
 	// serves is false for an owner whose process predates the drain protocol: it
 	// answers "no such method", as an older agent does.
 	serves bool
@@ -66,6 +69,9 @@ func (g *drainGateFake) answer(method string, params json.RawMessage) (any, *rpc
 	defer g.mu.Unlock()
 	if method == drainInstallMethod {
 		g.installs++
+	}
+	if method == drainThawMethod {
+		g.thaws++
 	}
 	if !g.serves {
 		return nil, &rpcError{Code: -32601, Message: "method not found: " + method}, true

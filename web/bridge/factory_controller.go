@@ -423,23 +423,39 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 	restack := factoryRestackDue(view, i, observed)
 	if restack && i.Stack.State != factoryStackRestacking {
 		plan, _, err := factoryStackPlan(view, i)
-		if err != nil {
+		switch {
+		case errors.Is(err, errFactoryNeedPending):
+			// A need left the merge the item moved onto and has not reached
+			// ready again: the item waits for it, and the restack that rebuilds
+			// on it is derived once it is (spec §4.3). Nothing is raised, because
+			// there is nothing for a person to answer; the ready pull request
+			// steps back to draft below, as it does for a need that left ready.
+			restack = false
+		case err != nil:
 			// The needs no longer share a base: that is the person's question,
 			// raised the way the first stack raises it.
 			factoryDecision(&i, "need_conflict", "the needs no longer share a base: "+err.Error(), now)
 			return i, nil, nil
-		}
-		if plan.BaseBranch != i.Stack.BaseBranch {
+		case plan.BaseBranch != i.Stack.BaseBranch:
 			// The pull request still merges into the branch this item was built
 			// on, and the base it has to stand on is another branch now: the
 			// controller retargets it first, and the restack onto that base
 			// follows the retarget (spec §4.5). Nothing is derived until then,
 			// because a restack onto a base the pull request does not record
 			// would publish under a merge nobody can read.
+			if i.State == "ready" {
+				// A ready pull request is never rewritten under its reviewer or
+				// its checks: it returns to draft first, and the retarget and
+				// the restack follow the completed draft.
+				e := factoryNext(&i, "set_draft", "", 0, now)
+				i.State = "checking"
+				return i, e, nil
+			}
 			return i, nil, nil
+		default:
+			plan.State = factoryStackRestacking
+			i.Stack = &plan
 		}
-		plan.State = factoryStackRestacking
-		i.Stack = &plan
 	} else if restack {
 		i.Stack.State = factoryStackRestacking
 	}

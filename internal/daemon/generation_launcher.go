@@ -348,7 +348,14 @@ func generationPair(stateDir string, catalog drainstate.Catalog, rec drainstate.
 	switch rec.Phase {
 	case drainstate.PhaseInstalling, drainstate.PhaseDraining, drainstate.PhaseTargetChanged,
 		drainstate.PhaseWithdrawing, drainstate.PhaseWithdrawn:
+		// The generation that is running is the one the catalog records as
+		// active; the pair the operation names as the one it replaces is the
+		// same fact, written when the request was taken. Only a catalog that
+		// predates either falls back to the order pairs were staged in.
 		running := catalog.Active
+		if running.ID == "" {
+			running = rec.Previous
+		}
 		if running.ID == "" {
 			running = catalog.Previous.Pair
 		}
@@ -550,6 +557,11 @@ func RecoverGeneration(entry LaunchEntry, drainID, targetID string) (RecoveredAc
 	if err := store.CompareAndSave(rec.Revision, next); err != nil {
 		return RecoveredActivation{}, fmt.Errorf("marshal daemon recover: %w", err)
 	}
+	// The pair the operator selected is the one the instance now serves, so the
+	// catalog says so too: a launch with no activation under way starts it.
+	if err := drainstate.SetActive(entry.StateDir, pair.Pair); err != nil {
+		return RecoveredActivation{}, fmt.Errorf("marshal daemon recover: the record selects pair %s, but the catalog could not be told: %w", pair.ID, err)
+	}
 	return RecoveredActivation{Pair: pair.Pair, Failed: rec.Target, Revision: rec.Revision + 1}, nil
 }
 
@@ -602,6 +614,12 @@ func AdoptGeneration(paths Paths, legacy UnitSpec, find StudioFinder) (AdoptResu
 	}
 	if err := seedActivePair(paths, candidate.Pair); err != nil {
 		return AdoptResult{}, fmt.Errorf("marshal daemon install --adopt-generation: %w", err)
+	}
+	// The seeded pair is the generation the instance runs from now on, so the
+	// catalog names it as active: it is what retention keeps and what a launch
+	// with no drain under way starts.
+	if err := drainstate.SetActive(paths.StateDir, candidate.Pair); err != nil {
+		return AdoptResult{}, fmt.Errorf("marshal daemon install --adopt-generation: record the adopted pair as active: %w", err)
 	}
 	inst := paths.Instance
 	if inst == "" {

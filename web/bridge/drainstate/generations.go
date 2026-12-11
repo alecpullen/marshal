@@ -231,6 +231,14 @@ func StagePair(dir, source string) (Target, error) {
 		Previous: current.Selected,
 		Active:   current.Active,
 	}
+	if current.Selected.ID == target.ID {
+		// Staging the pair that is already selected changes nothing about what
+		// is selected, so it must not change what came before it. Without this,
+		// a second `daemon stage` of identical bytes made the pair its own
+		// predecessor, and the generation the running daemon was launched from
+		// stopped being named by the catalog at all.
+		next.Previous = current.Previous
+	}
 	previous := uint64(0)
 	if !errors.Is(err, ErrNoCatalog) {
 		previous = current.Revision
@@ -249,10 +257,11 @@ func StagePair(dir, source string) (Target, error) {
 		return Target{}, fmt.Errorf("%w: catalog selects %q after staging %q", ErrRevisionConflict, committed.Selected.ID, target.ID)
 	}
 
-	// Retention: the selection and the pair it replaced stay, because one of
-	// them is running or is the way back. Anything older is not a target any
-	// more.
-	retainGenerations(gens, committed)
+	// Nothing is removed here. A staging cannot know which generation the
+	// running daemon was launched from, or which one a failed activation has to
+	// recover to, and a generation deleted under a process leaves it running a
+	// binary no restart can launch again. Superseded generations are pruned by
+	// PruneGenerations, once a new generation has reported readiness.
 	return target, nil
 }
 
@@ -267,20 +276,35 @@ func LoadCatalog(dir string) (Catalog, error) {
 	return loadCatalogAt(root)
 }
 
-// VerifySource checks that source still holds the pair's two artifacts, byte for
-// byte, and reports ErrTargetChanged naming the artifact that changed.
+// VerifySource checks that source, the build directory the pair was staged
+// from, does not now hold a different build, and reports ErrTargetChanged naming
+// the artifact that differs.
 //
 // This is the check a waiting drain makes before it commits an activation: a
 // second build appearing at the installed path puts the request on hold for an
 // explicit retarget or withdrawal. It is not permission to launch the new
 // build; it only refuses the old one.
+//
+// Only a build that exists with other bytes is a change. A directory or an
+// artifact that is simply gone is not a different build: nothing was launched
+// from it, the private copies are what a launch runs and are verified by digest
+// on their own, and a deploy helper that builds into a scratch directory and
+// removes it on exit has not appeared as anything. A source that cannot be read
+// for any other reason is still refused, because what it holds is then unknown.
 func (t Target) VerifySource(source string) error {
 	src, err := buildSourceDir(source)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		return err
 	}
 	for _, artifact := range []Artifact{t.Marshal, t.Bridge} {
-		if err := VerifyInstalled(filepath.Join(src, artifact.Name), artifact.Digest); err != nil {
+		path := filepath.Join(src, artifact.Name)
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err := VerifyInstalled(path, artifact.Digest); err != nil {
 			return err
 		}
 	}
@@ -568,31 +592,139 @@ func publish(scratch, dest string) error {
 	return nil
 }
 
-// retainGenerations removes the pair directories the catalog no longer names,
-// and leaves the selection and the pair it replaced in place: one of them is the
-// generation a launch uses, the other is the way back from it.
-func retainGenerations(gens string, cat Catalog) {
-	keep := map[string]bool{}
-	for _, id := range []string{cat.Selected.ID, cat.Previous.ID, cat.Active.ID} {
+// PruneGenerations removes the pair directories nothing needs any more, and
+// reports what it could not remove. Run it only after a new generation has
+// reported readiness: before that, the generation the daemon is running and the
+// one a failed activation recovers to are both still in use.
+//
+// What stays is the catalog's selection, the pair it replaced and the pair it
+// records as active, plus every pair ID in keep. The caller names the rest of
+// what is in use: the drain record's target and previous pair, and the
+// generation its own executable was launched from. A scratch directory belongs
+// to a staging that is still running, in this process or a peer, and is never
+// touched.
+func PruneGenerations(dir string, keep ...string) error {
+	root, err := privateStateDir(dir)
+	if err != nil {
+		return err
+	}
+	// Under the same lock a staging publishes and selects under, so a pair that
+	// is published but not yet selected cannot be removed between the two.
+	release, err := New(root, catalogLockInstance).acquire()
+	if err != nil {
+		return err
+	}
+	defer release()
+	cat, err := loadCatalogAt(root)
+	if err != nil {
+		if errors.Is(err, ErrNoCatalog) {
+			return nil
+		}
+		return err
+	}
+	retain := map[string]bool{}
+	for _, id := range append([]string{cat.Selected.ID, cat.Previous.ID, cat.Active.ID}, keep...) {
 		if id != "" {
-			keep[id] = true
+			retain[id] = true
 		}
 	}
+	gens := filepath.Join(root, generationDirName)
 	entries, err := os.ReadDir(gens)
-	if err != nil {
-		return
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
+	if err != nil {
+		return fmt.Errorf("drainstate: read the generations directory: %w", err)
+	}
+	var failed []error
 	for _, entry := range entries {
-		// A scratch directory belongs to a staging that is still running, in
-		// this process or a peer: it is not an unselected generation, and
-		// removing it would delete a pair out from under the attempt.
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), stagePrefix) || keep[entry.Name()] {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), stagePrefix) || retain[entry.Name()] {
 			continue
 		}
-		// Nothing is reported here on purpose: retention is storage hygiene,
-		// and a directory that cannot be removed yet is swept next time.
-		_ = os.RemoveAll(filepath.Join(gens, entry.Name()))
+		if err := os.RemoveAll(filepath.Join(gens, entry.Name())); err != nil {
+			failed = append(failed, err)
+		}
 	}
+	return errors.Join(failed...)
+}
+
+// SetActive records pair as the generation this instance is running: the one a
+// launch with no activation under way starts, and the one retention keeps.
+//
+// It is written at the two moments a generation is known to be running — a first
+// adoption that seeds one, and the readiness report of an activation — so the
+// catalog's Active is a fact the daemon recorded rather than something a reader
+// infers from the order pairs were staged in. A catalog with no selection yet
+// has nothing to record it beside, and is left alone.
+func SetActive(dir string, pair Pair) error {
+	if pair.ID == "" {
+		return errors.New("drainstate: the active pair needs an identity")
+	}
+	root, err := privateStateDir(dir)
+	if err != nil {
+		return err
+	}
+	release, err := New(root, catalogLockInstance).acquire()
+	if err != nil {
+		return err
+	}
+	defer release()
+	cat, err := loadCatalogAt(root)
+	if err != nil {
+		if errors.Is(err, ErrNoCatalog) {
+			return nil
+		}
+		return err
+	}
+	if cat.Active == pair {
+		return nil
+	}
+	revision := cat.Revision
+	cat.Active = pair
+	return saveCatalog(root, revision, cat)
+}
+
+// PairOfExecutable names the generation an executable was launched from: the
+// pair under <dir>/gen/<id> that holds it. It reports false for an executable
+// anywhere else — an installed path, a build directory — and for a directory
+// whose two copies do not hash to the identity it is named by, because a
+// generation that cannot be shown to be the pair it claims to be is not one a
+// caller may protect or record.
+func PairOfExecutable(dir, exe string) (Pair, bool) {
+	root, err := privateStateDir(dir)
+	if err != nil || exe == "" {
+		return Pair{}, false
+	}
+	resolved, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		return Pair{}, false
+	}
+	genDir := filepath.Dir(resolved)
+	if filepath.Dir(genDir) != filepath.Join(root, generationDirName) {
+		return Pair{}, false
+	}
+	host, err := digestFile(filepath.Join(genDir, ArtifactMarshal))
+	if err != nil {
+		return Pair{}, false
+	}
+	bridge, err := digestFile(filepath.Join(genDir, ArtifactWebbridge))
+	if err != nil {
+		return Pair{}, false
+	}
+	id := pairID(host, bridge)
+	if id != filepath.Base(genDir) {
+		return Pair{}, false
+	}
+	pair := Pair{ID: id, Digest: bridge, HostDigest: host}
+	// The catalog knows the version the copies reported when they were staged.
+	if cat, err := loadCatalogAt(root); err == nil {
+		for _, t := range []Target{cat.Selected, cat.Previous} {
+			if t.ID == id {
+				pair.Version = t.Version
+			}
+		}
+	}
+	return pair, true
 }
 
 // ---------------------------------------------------------------------------

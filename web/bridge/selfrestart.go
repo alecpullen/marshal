@@ -104,7 +104,7 @@ func (f *Fleet) restartBarrier(ctx context.Context, passive bool, version string
 		case err == nil:
 			return restartDecision{Committed: true, DrainID: after.OperationID, Target: st.Target.ID}
 		case errors.Is(err, ErrDrainNotReady):
-			return restartDecision{Waiting: drainWaitingLines(after)}
+			return restartDecision{Waiting: drainNotReadyWaiting(after, err)}
 		case errors.Is(err, ErrDrainWithdrawing):
 			return restartDecision{Waiting: []string{"the drain is being withdrawn"}}
 		case errors.Is(err, ErrDrainActivating):
@@ -156,6 +156,24 @@ func drainWaitingLines(st contract.DrainStatus) []string {
 	return lines
 }
 
+// drainNotReadyWaiting is what a refused activation reports as holding it: the
+// blockers the owners listed, or, when none is listed, the coordinator's own
+// reason. "Not ready" over an empty list tells an operator nothing to answer
+// (an owner set nobody sealed, a reservation no owner shows).
+func drainNotReadyWaiting(after contract.DrainStatus, err error) []string {
+	if len(after.Blockers) == 0 {
+		return []string{drainNotReadyLine(err)}
+	}
+	return drainWaitingLines(after)
+}
+
+// drainNotReadyLine is the coordinator's reason an activation was refused as
+// not ready, without the sentinel's own prefix.
+func drainNotReadyLine(err error) string {
+	line := headerLine(err.Error())
+	return strings.TrimPrefix(line, ErrDrainNotReady.Error()+": ")
+}
+
 // override commits `overridden` for the operation an explicit force restart
 // walks over, so the durable outcome says a person chose the restart rather than
 // reading as a drain that ran to completion. It is a no-op when no operation is
@@ -197,8 +215,25 @@ func (f *Fleet) SetOwnBinary(path string) error {
 	f.sweepMu.Lock()
 	defer f.sweepMu.Unlock()
 	f.ownPath, f.ownInfo = path, info
+	f.ownExe.Store(&path)
 	f.selfRestart = make(chan SelfRestart, 1)
 	return nil
+}
+
+// runningPair is the generation this daemon is running, which is what an
+// operation records as the pair it replaces and an operator recovers to.
+//
+// What the daemon runs from is the ground truth: when its own executable is a
+// staged generation, that generation is the answer, whatever order the catalog
+// saw pairs staged in. A daemon on an installed binary, which no generation
+// holds, falls back to the pair the catalog records as active.
+func (f *Fleet) runningPair(catalog drainstate.Catalog) drainstate.Pair {
+	if own := f.ownExe.Load(); own != nil {
+		if pair, ok := drainstate.PairOfExecutable(f.stateDir, *own); ok {
+			return pair
+		}
+	}
+	return catalog.Active
 }
 
 // SelfRestarts delivers at most one SelfRestart.
@@ -258,6 +293,12 @@ func (f *Fleet) sweepOwnRestart(ctx context.Context, now time.Time) {
 	default:
 	}
 	if f.ownPath == "" || f.selfFired {
+		return
+	}
+	// A recorded drain decides the daemon's own restart through the same
+	// barrier whatever the file at ownPath does, and a managed update never
+	// changes it.
+	if f.driveDrain(ctx) {
 		return
 	}
 	info, err := os.Stat(f.ownPath)
@@ -368,8 +409,17 @@ func (f *Fleet) fireSelfRestart(ctx context.Context, reason string, recheck, for
 	}
 
 	cctx, cancel := context.WithTimeout(ctx, buildCheckTimeout)
-	version, err := f.checkNewBuild(cctx, f.ownPath)
+	version, managed, err := f.checkRestartBuild(cctx, forced)
 	cancel()
+	if err != nil && managed {
+		// The refusal is about the staged pair's own copy, not about the file
+		// this daemon runs from, so nothing is remembered against that file: a
+		// later attempt checks the pair again.
+		line := headerLine(err.Error())
+		f.setOwnRestart(&DaemonRestart{Reasons: []string{reason}, Refused: line})
+		slog.Default().Warn("webbridge: the staged build could not start", "err", line)
+		return DaemonRestartProgress{Error: "the staged build could not start (" + line + ")"}
+	}
 	if err != nil {
 		line := headerLine(err.Error())
 		// The file on disk is what failed, so the refusal is recorded against
@@ -453,6 +503,89 @@ func (f *Fleet) fireSelfRestart(ctx context.Context, reason string, recheck, for
 	}
 	slog.Default().Info("webbridge: restarting the daemon", "version", version, "reason", reason)
 	return DaemonRestartProgress{Restarting: true, Version: version}
+}
+
+// checkRestartBuild is the bounded check of the build a restart is about to
+// hand over to, and answers its version. managed says the build checked is a
+// staged pair rather than the file this daemon runs from.
+//
+// A restart a recorded drain governs hands over to the managed launcher, which
+// runs the staged pair's private copies: the file this daemon was started from
+// is the build being retired, and says nothing about the one that will run. For
+// that restart the pair is what is checked — its two copies against the digests
+// the operation recorded, then the bridge copy's own --version. A pair that no
+// longer verifies is not refused here: the final barrier re-reads the same pair
+// under its own lock and records the hold, which is the one place that decides
+// it (TryActivate).
+//
+// Every other restart — a legacy request, an unmanaged daemon, a force request
+// that walks over a drain — checks the file the daemon runs from, as it always
+// has.
+func (f *Fleet) checkRestartBuild(ctx context.Context, forced bool) (version string, managed bool, err error) {
+	if !forced {
+		if d := f.drainOwners(); d != nil {
+			if target, ok := d.c.waitingTarget(); ok {
+				if catalog, lerr := drainstate.LoadCatalog(f.stateDir); lerr == nil {
+					if verifyStagedTarget(f.stateDir, target) != nil {
+						return target.Version, true, nil
+					}
+					version, err = f.checkNewBuild(ctx, catalog.Selected.Bridge.Path)
+					return version, true, err
+				}
+			}
+		}
+	}
+	version, err = f.checkNewBuild(ctx, f.ownPath)
+	return version, false, err
+}
+
+// BeginDrainDiscovery marks the start of finding the work owners a restored
+// drain is decided over, and EndDrainDiscovery its end. A recorded drain is not
+// driven to activation between them: an owner set still being found is not a
+// complete one, however quiet it looks.
+func (f *Fleet) BeginDrainDiscovery() { f.drainDiscovering.Store(true) }
+
+// EndDrainDiscovery is the other half of BeginDrainDiscovery.
+func (f *Fleet) EndDrainDiscovery() { f.drainDiscovering.Store(false) }
+
+// driveDrain is what takes a recorded drain the rest of the way: it runs the
+// restart barrier for an operation that is installing or draining, and fires the
+// restart when the barrier commits. It reports whether a drain is in flight, in
+// which case it has decided everything this sweep has to say about the daemon's
+// own restart.
+//
+// A durable drain belongs to the daemon, not to the client that asked for it
+// ("Closing SSH after acceptance has no effect"). The request that waits on a
+// connection is one way to reach the barrier, and a replaced binary at the
+// daemon's own path is another, but a managed deployment stages a new pair and
+// never touches that path, so without this nothing re-evaluated a drain whose
+// requester had gone. The barrier is the same one those paths take, so this
+// adds no second way to decide, only a reason to ask. The caller holds sweepMu.
+func (f *Fleet) driveDrain(ctx context.Context) bool {
+	d := f.drainOwners()
+	if d == nil {
+		return false
+	}
+	if _, ok := d.c.waitingTarget(); !ok {
+		return false
+	}
+	if f.drainDiscovering.Load() {
+		// Still finding owners: asking the barrier now would seal a set that
+		// is not complete yet.
+		return true
+	}
+	// The same holds a requested restart waits on, so a daemon with work the
+	// coordinator cannot see yet still says what it is waiting for.
+	holds := f.daemonHolds(ctx, time.Now(), false)
+	if len(holds) > 0 {
+		f.setOwnRestart(&DaemonRestart{
+			Reasons:    []string{selfRestartRequested},
+			WaitingFor: strings.Join(holds, ", "),
+		})
+		return true
+	}
+	f.fireSelfRestart(ctx, selfRestartRequested, true, false)
+	return true
 }
 
 // announceRestartAll is announceRestart for every tracked relay: every viewer
@@ -684,7 +817,7 @@ func (s *Server) startDrain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	st, err := d.c.Start(req.InstanceID, catalog.Selected.Pair, catalog.Active, observed)
+	st, err := d.c.Start(req.InstanceID, catalog.Selected.Pair, s.fleet.runningPair(catalog), observed)
 	if err != nil {
 		s.writeDrainRefusal(w, d, st, err)
 		return

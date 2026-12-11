@@ -795,6 +795,35 @@ case_replaced_target() {
 	finish_case
 }
 
+# case_scratch_removed pins what the helper's own cleanup means for a drain it
+# leaves running. The build is staged out of a scratch directory that is deleted
+# when the helper exits; the drain is requested for the pair, and the pair's
+# private copies are what stay, so nothing the daemon later verifies or launches
+# lives in the directory that is gone.
+case_scratch_removed() {
+	begin scratch-removed
+	install_unit
+	write_status true true true '["durableRestartDrain"]'
+	live_before
+	run_helper
+	expect_rc_zero
+	expect_log "$work/log/marshal.log" 'drain target=pair-staged'
+	from=$(sed -n 's/^stage from=\(.*\)$/\1/p' "$work/log/marshal.log" | head -n 1)
+	case $from in
+	"$work/tmp"/dev-daemon-stage.*) ;;
+	*) fail "the pair was staged from '$from', not a scratch directory under TMPDIR" ;;
+	esac
+	if [ -e "$from" ]; then
+		fail "the scratch directory $from outlived the helper"
+	fi
+	for file in marshal webbridge; do
+		if [ ! -x "$daemon_dir/state/gen/pair-staged/$file" ]; then
+			fail "the staged pair lost its private copy of $file with the scratch directory"
+		fi
+	done
+	finish_case
+}
+
 case_no_build() {
 	begin no-build
 	install_unit
@@ -1074,7 +1103,7 @@ case_legacy_adoption() {
 # all_cases lists every case in the order a bare run uses. A case named on the
 # command line runs alone, plus any supporting case it names in needs_<case>.
 all_cases='offline-installed offline-install-options unsupported failed-build
-replaced-target no-build no-restart install-live dev-image studio-only
+replaced-target scratch-removed no-build no-restart install-live dev-image studio-only
 studio-only-offline busy bootstrap named-instance legacy-adoption'
 
 # needs_of prints the cases a scenario builds on: `legacy-adoption` needs

@@ -60,16 +60,21 @@ func init() {
 func TestDrainActivationCrashPoints(t *testing.T) {
 	t.Run("old process dies during draining", func(t *testing.T) {
 		inst := newActivationInstance(t, testBinary(t))
+		// The generation the update replaces is the one that is running; the
+		// staged pair is only what the drain is waiting to install.
+		old := inst.pair
+		inst.adopt(old)
+		inst.pair = inst.stageVariant(testBinary(t), "a newer marshal")
 		inst.saveRecord(drainstate.PhaseDraining, false)
 
 		// The generation the update replaces serves, and then dies mid-drain.
-		inst.start(inst.pair.Bridge.Path, inst.serviceArgs(inst.pair.Marshal.Path), nil)
+		inst.start(old.Bridge.Path, inst.serviceArgs(old.Marshal.Path), nil)
 		inst.awaitServing()
 		inst.die()
 
-		// A start that is already on the requested bytes, with no activating
-		// record, cannot declare the activation successful: the drain is
-		// exactly where the process left it, and no attempt was consumed.
+		// A start on a different build than the requested one cannot declare
+		// the drain settled: it is exactly where the process left it, and no
+		// attempt was consumed.
 		rec := inst.record()
 		if rec.Phase != drainstate.PhaseDraining {
 			t.Fatalf("phase after a death while draining = %q, want %q", rec.Phase, drainstate.PhaseDraining)
@@ -82,15 +87,84 @@ func TestDrainActivationCrashPoints(t *testing.T) {
 		}
 
 		// The next service start still has its launch: the launcher selects the
-		// generation that was running and consumes nothing.
+		// generation that was running, not the one the drain is waiting to
+		// install, and consumes nothing.
 		decision, started := inst.launch(nil)
 		if decision.Recovery || !started {
 			t.Fatalf("the start after a death while draining ran no candidate: %+v", decision)
 		}
-		if decision.Pair.ID != inst.pair.ID {
-			t.Fatalf("the launcher selected pair %q, want %q", decision.Pair.ID, inst.pair.ID)
+		if decision.Pair.ID != old.ID {
+			t.Fatalf("the launcher selected pair %q, want the running %q (the staged %q is only a target)",
+				decision.Pair.ID, old.ID, inst.pair.ID)
 		}
 		inst.awaitServing()
+		if rec := inst.record(); rec.Phase != drainstate.PhaseDraining || rec.ReachedBy != "" {
+			t.Fatalf("a start on the old build settled the drain: %+v", rec)
+		}
+		inst.stop()
+	})
+
+	t.Run("a restart that lands on the requested build settles the drain", func(t *testing.T) {
+		// Somebody else restarted the service — systemctl restart, an operator's
+		// own command — and the process that came up is running exactly the pair
+		// a drain was waiting to install. There is nothing left to wait for.
+		inst := newActivationInstance(t, testBinary(t))
+		inst.saveRecord(drainstate.PhaseDraining, false)
+
+		inst.start(inst.pair.Bridge.Path, inst.serviceArgs(inst.pair.Marshal.Path), nil)
+		inst.awaitServing()
+		active := inst.awaitPhase(drainstate.PhaseActive)
+		if active.Target.ID != inst.pair.ID {
+			t.Fatalf("the settled pair = %q, want %q", active.Target.ID, inst.pair.ID)
+		}
+		if active.ReachedBy != drainstate.ReachedByExternalRestart {
+			t.Fatalf("the settled record says it was reached by %q, want %q: it was not a drain activation",
+				active.ReachedBy, drainstate.ReachedByExternalRestart)
+		}
+		if active.LaunchAttempt {
+			t.Fatalf("a restart no drain launched consumed a launch attempt: %+v", active)
+		}
+		// Admission is open: the daemon reports the operation settled, and its
+		// coordinator no longer holds new work back.
+		// The coordinator adopts the record just after it is written, so the
+		// status is read until it says so.
+		var body string
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			if body = inst.get("/api/daemon"); strings.Contains(body, `"phase":"active"`) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("GET /api/daemon does not report the settled operation: %s", body)
+			}
+		}
+		catalog, err := drainstate.LoadCatalog(inst.stateDir)
+		if err != nil {
+			t.Fatalf("read the catalog: %v", err)
+		}
+		if catalog.Active.ID != inst.pair.ID {
+			t.Fatalf("the catalog's active pair = %q, want the running %q", catalog.Active.ID, inst.pair.ID)
+		}
+		inst.stop()
+	})
+
+	t.Run("a restart on a different build leaves the drain waiting", func(t *testing.T) {
+		inst := newActivationInstance(t, testBinary(t))
+		inst.saveRecord(drainstate.PhaseDraining, false)
+		// The record asks for a pair whose bytes are not the ones this process
+		// runs: the same executables, a different request.
+		rec := inst.record()
+		rec.Target.Digest = "sha256:" + strings.Repeat("0", 64)
+		rec.Target.ID = "sha256:" + strings.Repeat("1", 64)
+		if err := inst.store.CompareAndSave(rec.Revision, rec); err != nil {
+			t.Fatalf("rewrite the requested pair: %v", err)
+		}
+
+		inst.start(inst.pair.Bridge.Path, inst.serviceArgs(inst.pair.Marshal.Path), nil)
+		inst.awaitServing()
+		time.Sleep(300 * time.Millisecond)
+		if got := inst.record(); got.Phase != drainstate.PhaseDraining || got.ReachedBy != "" {
+			t.Fatalf("a start on another build than the requested one changed the record: %+v", got)
+		}
 		inst.stop()
 	})
 
@@ -125,6 +199,65 @@ func TestDrainActivationCrashPoints(t *testing.T) {
 		// is the origin the retiring daemon pinned into its arguments.
 		if body := inst.get("/"); !strings.Contains(body, studioIndexBody) {
 			t.Fatalf("GET / on the activated pair = %q, want the pinned Studio", body)
+		}
+		inst.stop()
+	})
+
+	t.Run("readiness prunes what nothing needs and keeps both generations", func(t *testing.T) {
+		inst := newActivationInstance(t, testBinary(t))
+		unused := inst.pair
+		// The generation the retiring daemon ran, a pair staged after it and
+		// never run, and the pair the drain installs.
+		replaced := inst.stageVariant(testBinary(t), "the replaced generation")
+		staged := inst.stageVariant(testBinary(t), "staged and never run")
+		inst.pair = inst.stageVariant(testBinary(t), "the target")
+		inst.saveRecord(drainstate.PhaseActivating, false)
+		rec := inst.record()
+		rec.Previous = replaced.Pair
+		if err := inst.store.CompareAndSave(rec.Revision, rec); err != nil {
+			t.Fatalf("record the pair the operation replaces: %v", err)
+		}
+		// Staging removes nothing: every generation is still there when the
+		// activation begins.
+		for _, g := range []drainstate.Target{unused, replaced, staged, inst.pair} {
+			if _, err := os.Stat(g.Dir); err != nil {
+				t.Fatalf("staging removed generation %s before anything reported readiness: %v", g.ID, err)
+			}
+		}
+
+		decision, started := inst.launch(nil)
+		if decision.Recovery || !started {
+			t.Fatalf("the approved activation ran no candidate: %+v", decision)
+		}
+		inst.awaitServing()
+		inst.awaitPhase(drainstate.PhaseActive)
+
+		// Pruning follows the readiness report; it is not part of it.
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			if _, err := os.Stat(unused.Dir); errors.Is(err, os.ErrNotExist) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the generation nothing names, %s, was still there after readiness", unused.ID)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		for name, g := range map[string]drainstate.Target{
+			"the activated pair":               inst.pair,
+			"the pair the operation replaced":  replaced,
+			"the catalog's previous selection": staged,
+		} {
+			if _, err := os.Stat(g.Dir); err != nil {
+				t.Errorf("readiness pruned %s (%s): %v", name, g.ID, err)
+			}
+		}
+		catalog, err := drainstate.LoadCatalog(inst.stateDir)
+		if err != nil {
+			t.Fatalf("read the catalog: %v", err)
+		}
+		if catalog.Active.ID != inst.pair.ID {
+			t.Fatalf("the catalog's active pair = %q, want the one that reported readiness %q", catalog.Active.ID, inst.pair.ID)
 		}
 		inst.stop()
 	})
@@ -411,10 +544,27 @@ func newActivationInstance(t *testing.T, candidate string) *activationInstance {
 	return inst
 }
 
+// adopt records pair as the generation the instance runs, the way a first
+// adoption and every readiness report do.
+func (inst *activationInstance) adopt(pair drainstate.Target) {
+	inst.t.Helper()
+	if err := drainstate.SetActive(inst.stateDir, pair.Pair); err != nil {
+		inst.t.Fatalf("record the running generation: %v", err)
+	}
+}
+
 // stage publishes a verified pair the way `marshal daemon stage` does: both
 // artifacts are copied into the instance's private state, probed with a bounded
 // --version and selected in the catalog.
 func (inst *activationInstance) stage(candidate string) drainstate.Target {
+	inst.t.Helper()
+	return inst.stageVariant(candidate, "test-pair")
+}
+
+// stageVariant is stage for a pair whose host marshal says marshalVersion: the
+// webbridge half is the candidate's bytes, so the variant is what makes two
+// staged pairs two different pairs.
+func (inst *activationInstance) stageVariant(candidate, marshalVersion string) drainstate.Target {
 	t := inst.t
 	t.Helper()
 	build := filepath.Join(inst.dir, "build")
@@ -422,7 +572,7 @@ func (inst *activationInstance) stage(candidate string) drainstate.Target {
 		t.Fatalf("create the build directory: %v", err)
 	}
 	copyExecutable(t, candidate, filepath.Join(build, drainstate.ArtifactWebbridge))
-	writeScript(t, filepath.Join(build, drainstate.ArtifactMarshal), "#!/bin/sh\necho marshal test-pair\n")
+	writeScript(t, filepath.Join(build, drainstate.ArtifactMarshal), "#!/bin/sh\necho marshal "+strings.ReplaceAll(marshalVersion, " ", "-")+"\n")
 	// The staging's probe runs the bridge copy with --version, so a copy of
 	// this test binary has to be the daemon for that run rather than a test.
 	t.Setenv(testAsBinaryEnv, "1")

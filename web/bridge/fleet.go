@@ -363,6 +363,15 @@ type Fleet struct {
 	// coordinator, because a second install adopts the same account rather than
 	// replacing it (InstallDrainCoordinator).
 	drainWatchOnce sync.Once
+	// drainDiscovering is true from the moment a start begins finding the work
+	// owners it inherited until it has found them all. A recorded drain is not
+	// driven to activation meanwhile: an owner set that is still being found is
+	// not a complete one, however quiet it looks (BeginDrainDiscovery).
+	drainDiscovering atomic.Bool
+	// ownExe is ownPath for readers that must not wait for a sweep: a drain
+	// request names the generation this daemon runs from while a sweep may hold
+	// sweepMu through a build check.
+	ownExe atomic.Pointer[string]
 
 	// intakeMu guards intakeStore, the journal of work the drain gate deferred
 	// (plan 3 task 2). It is a pointer rather than a value so a fleet that never

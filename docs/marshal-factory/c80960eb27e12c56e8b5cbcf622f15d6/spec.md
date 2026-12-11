@@ -1,0 +1,5 @@
+The spec is the design document docs/studio-fleet-factory/factory-subagents-design.md on branch docs/factory-subagents (draft PR #254), the same text submitted as plan 1's spec. It is not in this checkout: fetch it with `git fetch origin docs/factory-subagents && git show FETCH_HEAD:docs/studio-fleet-factory/factory-subagents-design.md`. This plan implements decision D5. Before changing anything under app/lib/src/ui/, read docs/studio-flutter/design-system.md; it is normative.
+
+This item is stacked on plan 2's work (it needs plan 2), so WorkerSubagent on AgentStatus and the fleet store's subagents are in its base. The Floor pull request (branch fix/floor-lanes-parked-workers) must also be on main; if the worker card it adds (live summary, progress rows, model line) is not there, stop and return needs_input saying so. Re-read every anchor before editing.
+
+Commit once per task, titled `factory-subagents-3: task <n> — <title>`.

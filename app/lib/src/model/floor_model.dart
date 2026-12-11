@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
+import 'age.dart';
 import 'dag_model.dart';
 import 'nav_model.dart' show projectName;
 import 'overview_model.dart' show HostCapacity, SpendSummary;
@@ -149,6 +150,112 @@ class FloorQueueEdge {
   final bool notAlongside;
 }
 
+/// One line of the Floor's Factory health block (legibility spec D8): a part of
+/// the factory that is not working, in a name, a sentence and a short trailing
+/// value.
+@immutable
+class HealthRow {
+  const HealthRow(this.name, this.description, {this.value});
+
+  /// Which part of the factory the row is about: "Scheduler", "GitHub" or
+  /// "Daemon".
+  final String name;
+
+  /// What is wrong, in one sentence.
+  final String description;
+
+  /// A short trailing value — an age or "paused" — or null when the sentence
+  /// says it all.
+  final String? value;
+}
+
+/// The factory's own troubles as rows, in the order the Floor draws them
+/// (legibility spec D8): nothing at all on a healthy factory, and nothing at
+/// all when the bridge does not say.
+///
+/// A null [health] is a bridge that does not serve the route — an older daemon —
+/// and it adds no row exactly as a healthy factory does: an absent answer is
+/// never drawn as health, and never as trouble either. A "waiting" scheduler
+/// adds no row for the same reason: start-up recovery is short and is already
+/// shown elsewhere.
+///
+/// [now] is the clock the rows are aged against, so a caller that pins it pins
+/// the relative ages with it.
+List<HealthRow> factoryHealthRows(
+  String host,
+  FactoryHealth? health,
+  DateTime now,
+) {
+  if (health == null) return const [];
+  final rows = <HealthRow>[];
+
+  if (health.scheduler == 'stopped') {
+    rows.add(
+      HealthRow(
+        'Scheduler',
+        'The factory has stopped on $host. '
+            'Nothing moves until the daemon restarts.',
+      ),
+    );
+  }
+
+  if (health.failures > 0) {
+    final at = DateTime.tryParse(health.lastErrorAt);
+    // The bridge's own sentence about the failed pass, not an exception this
+    // client caught: it is the daemon's report of what went wrong, so it is
+    // shown as the bridge worded it rather than run through describeFailure.
+    final reported = (health.lastError ?? '').trim();
+    rows.add(
+      HealthRow(
+        'Scheduler',
+        'The last ${health.failures} passes failed: $reported',
+        value: at == null ? null : relativeAge(at, now),
+      ),
+    );
+  }
+
+  final pausedAt = DateTime.tryParse(health.forgePausedTil);
+  if (pausedAt != null && pausedAt.isAfter(now)) {
+    rows.add(
+      HealthRow(
+        'GitHub',
+        'GitHub asked the factory to slow down. '
+            'Pull requests are read again at ${exactTimeLabel(pausedAt)}',
+        value: 'paused',
+      ),
+    );
+  }
+
+  if (health.failingItems > 0) {
+    final n = health.failingItems;
+    rows.add(
+      HealthRow(
+        'GitHub',
+        '$n work ${n == 1 ? 'item' : 'items'} can\'t be read from GitHub. '
+            'The factory keeps trying',
+      ),
+    );
+  }
+
+  final restart = health.restart;
+  if (restart != null) {
+    final refused = (restart.refused ?? '').trim();
+    final String description;
+    if (refused.isNotEmpty) {
+      description = 'The new build failed to start: $refused';
+    } else {
+      final waitingFor = (restart.waitingFor ?? '').trim();
+      description =
+          'A new build is waiting to load'
+          '${waitingFor.isEmpty ? '' : ' (waiting for: $waitingFor)'}. '
+          'Run `marshal daemon restart` on $host to load it now.';
+    }
+    rows.add(HealthRow('Daemon', description));
+  }
+
+  return List.unmodifiable(rows);
+}
+
 /// Complete immutable projection for the Factory Floor screen.
 @immutable
 class FloorModel {
@@ -169,6 +276,7 @@ class FloorModel {
     required this.projectFilter,
     required this.needsYouCount,
     required this.readyPullCount,
+    this.health = const [],
     this.spend,
   });
 
@@ -201,6 +309,13 @@ class FloorModel {
   final String? projectFilter;
   final int needsYouCount;
   final int readyPullCount;
+
+  /// The factory's own troubles, in the order they are drawn above the
+  /// assembly line (legibility spec D8). It is empty on a healthy factory and
+  /// when no bridge answered health, which is why the block is drawn only when
+  /// there is a row: nothing to report draws nothing.
+  final List<HealthRow> health;
+
   final SpendSummary? spend;
 }
 
@@ -231,6 +346,7 @@ FloorModel buildFloorModel({
   String? selectedNodeId,
   List<ThreadRef> workerAgents = const [],
   Map<(String, String), PlanTaskProgress> planProgress = const {},
+  List<HealthRow> health = const [],
 }) {
   final activeItems = [
     for (final entry in items)
@@ -302,6 +418,7 @@ FloorModel buildFloorModel({
     projectFilter: activeFilter,
     needsYouCount: needsYouCount,
     readyPullCount: readyPullCount,
+    health: List<HealthRow>.unmodifiable(health),
     spend: spend,
   );
 }

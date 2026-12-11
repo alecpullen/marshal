@@ -422,4 +422,114 @@ void main() {
       }
     });
   });
+
+  // Legibility spec D8: the Floor says when the factory itself is unwell, and
+  // says nothing when it is not.
+  group('factory health rows', () {
+    final now = DateTime.utc(2026, 11, 17, 10);
+
+    FactoryHealth health({
+      String scheduler = 'running',
+      int failures = 0,
+      String lastError = '',
+      String lastErrorAt = '2026-11-17T09:56:00Z',
+      String forgePausedTil = '',
+      int failingItems = 0,
+      String waitingFor = '',
+      String refused = '',
+    }) => FactoryHealth(
+      scheduler: scheduler,
+      lastPassAt: '2026-11-17T09:55:00Z',
+      failures: failures,
+      lastError: lastError,
+      lastErrorAt: lastErrorAt,
+      forgePausedTil: forgePausedTil,
+      failingItems: failingItems,
+      restart: waitingFor.isEmpty && refused.isEmpty
+          ? null
+          : DaemonRestart(
+              reasons: const ['new build'],
+              waitingFor: waitingFor,
+              refused: refused,
+            ),
+    );
+
+    test('a healthy factory has no health rows', () {
+      expect(factoryHealthRows('local', health(), now), isEmpty);
+      // An older bridge that does not serve the route says nothing at all: that
+      // is not a healthy factory, and it is not trouble either.
+      expect(factoryHealthRows('local', null, now), isEmpty);
+    });
+
+    test('a stopped scheduler says nothing moves', () {
+      final rows = factoryHealthRows(
+        'studio',
+        health(scheduler: 'stopped'),
+        now,
+      );
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'Scheduler');
+      expect(rows.single.description, contains('has stopped on studio'));
+      expect(rows.single.description, contains('Nothing moves'));
+      expect(rows.single.value, isNull);
+    });
+
+    test('a forge pause names the time', () {
+      final rows = factoryHealthRows(
+        'local',
+        health(forgePausedTil: '2026-11-17T10:15:00Z'),
+        now,
+      );
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'GitHub');
+      expect(rows.single.value, 'paused');
+      expect(
+        rows.single.description,
+        contains(exactTimeLabel(DateTime.utc(2026, 11, 17, 10, 15))),
+      );
+    });
+
+    test('a pending restart names the command and what it waits for', () {
+      final rows = factoryHealthRows(
+        'studio',
+        health(waitingFor: 'a running turn'),
+        now,
+      );
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'Daemon');
+      expect(rows.single.description, contains('waiting for: a running turn'));
+      expect(
+        rows.single.description,
+        contains('`marshal daemon restart` on studio'),
+      );
+    });
+
+    test('a refused build says it failed', () {
+      final rows = factoryHealthRows(
+        'studio',
+        health(refused: 'exit status 1'),
+        now,
+      );
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'Daemon');
+      expect(
+        rows.single.description,
+        'The new build failed to start: exit status 1',
+      );
+    });
+
+    test('a failing scheduler carries the age of its last error', () {
+      final rows = factoryHealthRows(
+        'local',
+        health(failures: 3, lastError: 'tick: item item-1 failed'),
+        now,
+      );
+      expect(rows, hasLength(1));
+      expect(rows.single.name, 'Scheduler');
+      expect(rows.single.description, contains('The last 3 passes failed'));
+      expect(rows.single.description, contains('tick: item item-1 failed'));
+      // 09:56 to 10:00 is four minutes.
+      expect(rows.single.value, '4m');
+    });
+  });
 }

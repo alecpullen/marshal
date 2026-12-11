@@ -26,6 +26,7 @@ import (
 	"marshal/internal/app/session"
 	"marshal/internal/commands"
 	"marshal/internal/credentials"
+	"marshal/internal/llm/pricing"
 	"marshal/internal/llm/provider"
 	"marshal/internal/llm/provider/modelcache"
 	"marshal/internal/llm/routing"
@@ -1956,5 +1957,118 @@ func TestSettingsCallBudget(t *testing.T) {
 		pipeMedian, serviceMedian, pipeMedian-serviceMedian, runs)
 	if diff := pipeMedian - serviceMedian; diff >= time.Millisecond {
 		t.Fatalf("save_user_value pipe overhead = %v, budget 1ms (R10): do not loosen it", diff)
+	}
+}
+
+// userConfigPathFor prepares a home whose user config is Deps.UserConfigPath
+// and returns the path plus a session state over a separate working dir.
+func userConfigPathFor(t *testing.T) (home, dir, path string, state *session.State) {
+	t.Helper()
+	t.Setenv("MARSHAL_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	home = t.TempDir()
+	dir = t.TempDir()
+	path = config.UserConfigPath(home)
+	state = newConfigState(t, "s1", config.Default(), dir)
+	return home, dir, path, state
+}
+
+// TestSaveUserModelOverridesRoundTrip pins config/save_model_overrides over
+// both arms: the sparse table lands on disk, a zero-value entry is pruned, and
+// a Pricing survives the crossing typed as *pricing.ModelPricing rather than
+// decaying to a map[string]any.
+func TestSaveUserModelOverridesRoundTrip(t *testing.T) {
+	prices := &pricing.ModelPricing{InputPerMTokCents: 250, OutputPerMTokCents: 1000}
+	for _, arm := range hostArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			home, dir, path, state := userConfigPathFor(t)
+			if err := config.SaveUserConfigModelOverrides(path, map[string]routing.ModelOverride{
+				"alpha/priced": {ContextWindow: 128000, Pricing: prices},
+			}); err != nil {
+				t.Fatalf("seed overrides: %v", err)
+			}
+			host, _ := arm.open(t, service.Deps{State: state, HomeDir: home, UserConfigPath: path})
+			ctx := context.Background()
+
+			// The write carries what a client that read the config would send
+			// back: the pricing included, retyped on the far side.
+			write := map[string]routing.ModelOverride{
+				"alpha/priced": {ContextWindow: 128000, Thinking: "high", Pricing: prices},
+				"alpha/plain":  {ContextWindow: 32000},
+			}
+			baseline := map[string]routing.ModelOverride{
+				"alpha/priced": {ContextWindow: 128000, Pricing: prices},
+			}
+			if err := host.SaveUserModelOverrides(ctx, write, baseline); err != nil {
+				t.Fatalf("SaveUserModelOverrides: %v", err)
+			}
+			got := loadUserConfig(t, home, dir).Models.Overrides
+			if ov := got["alpha/plain"]; ov.ContextWindow != 32000 {
+				t.Errorf("alpha/plain = %+v, want the written context window", ov)
+			}
+			if ov := got["alpha/priced"]; ov.Thinking != "high" {
+				t.Errorf("alpha/priced = %+v, want the written thinking", ov)
+			} else if p, ok := ov.Pricing.(*pricing.ModelPricing); !ok {
+				t.Errorf("alpha/priced Pricing = %T, want the *pricing.ModelPricing preserved", ov.Pricing)
+			} else if p.InputPerMTokCents != 250 {
+				t.Errorf("alpha/priced Pricing = %+v, want the sent rates", p)
+			}
+
+			// A zero entry is pruned, so resetting leaves no key behind.
+			if err := host.SaveUserModelOverrides(ctx, map[string]routing.ModelOverride{
+				"alpha/plain": {},
+			}, map[string]routing.ModelOverride{"alpha/plain": {ContextWindow: 32000}}); err != nil {
+				t.Fatalf("SaveUserModelOverrides zero entry: %v", err)
+			}
+			if _, ok := loadUserConfig(t, home, dir).Models.Overrides["alpha/plain"]; ok {
+				t.Error("alpha/plain survived a zero-value write, want it pruned")
+			}
+		})
+	}
+}
+
+// TestSaveUserModelsRoundTrip pins config/save_models over both arms: the flat
+// slots, the embedding model and the sparse override table land in one write.
+func TestSaveUserModelsRoundTrip(t *testing.T) {
+	for _, arm := range hostArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			home, dir, path, state := userConfigPathFor(t)
+			host, _ := arm.open(t, service.Deps{State: state, HomeDir: home, UserConfigPath: path})
+			ctx := context.Background()
+
+			models := config.ModelsConfig{
+				Default:  "alpha/big",
+				Fast:     "alpha/small",
+				Reviewer: "",
+				Overrides: map[string]routing.ModelOverride{
+					"alpha/big": {Thinking: "high"},
+				},
+			}
+			if err := host.SaveUserModels(ctx, models, "alpha/embed", nil); err != nil {
+				t.Fatalf("SaveUserModels: %v", err)
+			}
+			got := loadUserConfig(t, home, dir)
+			if got.Models.Default != "alpha/big" || got.Models.Fast != "alpha/small" || got.Models.Reviewer != "" {
+				t.Errorf("slots = %+v, want the written default and fast", got.Models)
+			}
+			if got.Indexing.EmbeddingModel != "alpha/embed" {
+				t.Errorf("embedding model = %q, want %q", got.Indexing.EmbeddingModel, "alpha/embed")
+			}
+			if ov := got.Models.Overrides["alpha/big"]; ov.Thinking != "high" {
+				t.Errorf("override = %+v, want the written thinking", ov)
+			}
+
+			// A later write clears the optional slots.
+			if err := host.SaveUserModels(ctx, config.ModelsConfig{Default: "alpha/big"}, "", nil); err != nil {
+				t.Fatalf("SaveUserModels clearing: %v", err)
+			}
+			got = loadUserConfig(t, home, dir)
+			if got.Models.Fast != "" || got.Indexing.EmbeddingModel != "" {
+				t.Errorf("fast = %q embedding = %q, want both cleared", got.Models.Fast, got.Indexing.EmbeddingModel)
+			}
+			if got.Models.Default != "alpha/big" {
+				t.Errorf("default = %q, want %q kept", got.Models.Default, "alpha/big")
+			}
+		})
 	}
 }

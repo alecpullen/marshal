@@ -348,6 +348,61 @@ func (h *Host) SaveUserPresets(ctx context.Context, presets, baseline map[string
 	return h.conn.Call(ctx, acpwire.MethodSavePresets, params, nil)
 }
 
+// SaveUserModelOverrides writes the user config's sparse [models.overrides]
+// table, merged against baseline as SaveUserPresets is.
+func (h *Host) SaveUserModelOverrides(ctx context.Context, overrides, baseline map[string]routing.ModelOverride) error {
+	sessionID, err := h.currentID()
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(overrides)
+	if err != nil {
+		return err
+	}
+	// A missing baseline sends nothing, which the agent reads as the nil map
+	// that keeps every entry on disk.
+	var baselineRaw json.RawMessage
+	if baseline != nil {
+		if baselineRaw, err = json.Marshal(baseline); err != nil {
+			return err
+		}
+	}
+	params := acpwire.SaveModelOverridesParams{SessionID: sessionID, Overrides: raw, Baseline: baselineRaw}
+	return h.conn.Call(ctx, acpwire.MethodSaveModelOverrides, params, nil)
+}
+
+// SaveUserModels writes the user config's flat chat slots, its embedding
+// model and its sparse override table.
+func (h *Host) SaveUserModels(ctx context.Context, models config.ModelsConfig, embeddingModel string, baseline map[string]routing.ModelOverride) error {
+	sessionID, err := h.currentID()
+	if err != nil {
+		return err
+	}
+	// A nil override map sends nothing, which the agent reads as the nil map
+	// that keeps every entry on disk.
+	var overridesRaw, baselineRaw json.RawMessage
+	if models.Overrides != nil {
+		if overridesRaw, err = json.Marshal(models.Overrides); err != nil {
+			return err
+		}
+	}
+	if baseline != nil {
+		if baselineRaw, err = json.Marshal(baseline); err != nil {
+			return err
+		}
+	}
+	params := acpwire.SaveModelsParams{
+		SessionID:      sessionID,
+		Default:        models.Default,
+		Fast:           models.Fast,
+		Reviewer:       models.Reviewer,
+		EmbeddingModel: embeddingModel,
+		Overrides:      overridesRaw,
+		Baseline:       baselineRaw,
+	}
+	return h.conn.Call(ctx, acpwire.MethodSaveModels, params, nil)
+}
+
 // SaveProviderKey stores key as the literal API key of the provider called
 // name.
 func (h *Host) SaveProviderKey(ctx context.Context, name, key string) error {

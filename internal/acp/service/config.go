@@ -171,6 +171,39 @@ func (h *Host) SaveUserPresets(ctx context.Context, presets, baseline map[string
 	return nil
 }
 
+// SaveUserModelOverrides writes the user config's sparse [models.overrides]
+// table, merged against baseline, then refreshes the session's layers. Zero
+// entries are pruned on the way out, so a reset removes the key.
+func (h *Host) SaveUserModelOverrides(ctx context.Context, overrides, baseline map[string]routing.ModelOverride) error {
+	path, err := userConfigPath(h.clientDeps())
+	if err != nil {
+		return err
+	}
+	if err := config.SaveUserConfigModelOverrides(path, overrides, baseline); err != nil {
+		return err
+	}
+	h.reportConfigWrite(path)
+	refreshLayers(h.currentState(), h.currentReloadLayers())
+	return nil
+}
+
+// SaveUserModels writes the user config's flat chat slots, its embedding
+// model and its sparse override table in one call, then refreshes the
+// session's layers. This is what a /models or /connect surface reaches: no
+// preset has to be materialized first.
+func (h *Host) SaveUserModels(ctx context.Context, models config.ModelsConfig, embeddingModel string, baseline map[string]routing.ModelOverride) error {
+	path, err := userConfigPath(h.clientDeps())
+	if err != nil {
+		return err
+	}
+	if err := config.SaveUserConfigModels(path, models, embeddingModel, baseline); err != nil {
+		return err
+	}
+	h.reportConfigWrite(path)
+	refreshLayers(h.currentState(), h.currentReloadLayers())
+	return nil
+}
+
 // SaveProviderKey stores key as the literal API key of the provider called
 // name, keeping the entry's other fields, then refreshes the session's layers.
 // A mask is rejected: written to disk it would become the stored key every

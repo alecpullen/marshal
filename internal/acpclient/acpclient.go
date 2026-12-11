@@ -190,6 +190,20 @@ type Host interface {
 	// ACP: config/save_presets (exists).
 	SaveUserPresets(ctx context.Context, presets, baseline map[string]routing.ModelPreset) error
 
+	// SaveUserModelOverrides writes the user config's sparse
+	// [models.overrides] table, merged against baseline as SaveUserProviders
+	// is. Zero-value entries are pruned, so a reset removes the key.
+	//
+	// ACP: config/save_model_overrides (exists).
+	SaveUserModelOverrides(ctx context.Context, overrides, baseline map[string]routing.ModelOverride) error
+
+	// SaveUserModels writes the user config's flat chat slots (default, fast,
+	// reviewer), its embedding model and its sparse override table in one
+	// call. No preset has to be materialized first.
+	//
+	// ACP: config/save_models (exists).
+	SaveUserModels(ctx context.Context, models config.ModelsConfig, embeddingModel string, baseline map[string]routing.ModelOverride) error
+
 	// SaveProviderKey stores key as the literal API key of the provider called
 	// name in the user config, keeping the entry's other fields.
 	//

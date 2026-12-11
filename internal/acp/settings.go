@@ -422,6 +422,73 @@ func (m *SettingsManager) SavePresets(ctx context.Context, params json.RawMessag
 	return struct{}{}, nil
 }
 
+// SaveModelOverrides handles config/save_model_overrides: it writes the user
+// config's sparse [models.overrides] table, merged against baseline.
+func (m *SettingsManager) SaveModelOverrides(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.SaveModelOverridesParams
+	if err := decodeParams(params, &p, acpwire.MethodSaveModelOverrides); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	host, err := m.host(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if len(p.Overrides) == 0 {
+		return nil, invalidParamsError("%s: overrides is required", acpwire.MethodSaveModelOverrides)
+	}
+	overrides := map[string]routing.ModelOverride{}
+	if err := config.UnmarshalModelOverridesJSON(p.Overrides, &overrides); err != nil {
+		return nil, invalidParamsError("%s: malformed overrides", acpwire.MethodSaveModelOverrides)
+	}
+	var baseline map[string]routing.ModelOverride
+	if len(p.Baseline) > 0 {
+		baseline = map[string]routing.ModelOverride{}
+		if err := config.UnmarshalModelOverridesJSON(p.Baseline, &baseline); err != nil {
+			return nil, invalidParamsError("%s: malformed baseline", acpwire.MethodSaveModelOverrides)
+		}
+	}
+	if err := host.SaveUserModelOverrides(ctx, overrides, baseline); err != nil {
+		return nil, err
+	}
+	return struct{}{}, nil
+}
+
+// SaveModels handles config/save_models: the flat chat slots, the embedding
+// model and the sparse override table, written in one call.
+func (m *SettingsManager) SaveModels(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.SaveModelsParams
+	if err := decodeParams(params, &p, acpwire.MethodSaveModels); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	host, err := m.host(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	models := config.ModelsConfig{
+		Default:  p.Default,
+		Fast:     p.Fast,
+		Reviewer: p.Reviewer,
+	}
+	if len(p.Overrides) > 0 {
+		overrides := map[string]routing.ModelOverride{}
+		if err := config.UnmarshalModelOverridesJSON(p.Overrides, &overrides); err != nil {
+			return nil, invalidParamsError("%s: malformed overrides", acpwire.MethodSaveModels)
+		}
+		models.Overrides = overrides
+	}
+	var baseline map[string]routing.ModelOverride
+	if len(p.Baseline) > 0 {
+		baseline = map[string]routing.ModelOverride{}
+		if err := config.UnmarshalModelOverridesJSON(p.Baseline, &baseline); err != nil {
+			return nil, invalidParamsError("%s: malformed baseline", acpwire.MethodSaveModels)
+		}
+	}
+	if err := host.SaveUserModels(ctx, models, p.EmbeddingModel, baseline); err != nil {
+		return nil, err
+	}
+	return struct{}{}, nil
+}
+
 // PreparePresets handles config/prepare_presets: it proposes presets for the
 // models a connected provider reported, and returns the provenance the client
 // hands back to config/save_provenance.
@@ -932,6 +999,8 @@ func registerSettings(srv *Server, settings *SettingsManager, others map[string]
 	srv.Handle(acpwire.MethodSetValue, settingsFailureOf(settings.SetValue))
 	srv.Handle(acpwire.MethodSaveProviders, settingsFailureOf(settings.SaveProviders))
 	srv.Handle(acpwire.MethodSavePresets, settings.SavePresets)
+	srv.Handle(acpwire.MethodSaveModelOverrides, settings.SaveModelOverrides)
+	srv.Handle(acpwire.MethodSaveModels, settings.SaveModels)
 	srv.Handle(acpwire.MethodPreparePresets, settings.PreparePresets)
 	srv.Handle(acpwire.MethodSaveProvenance, settings.SaveProvenance)
 	srv.Handle(acpwire.MethodTrustPrompt,

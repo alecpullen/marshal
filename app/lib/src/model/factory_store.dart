@@ -10,6 +10,7 @@ import 'expected_checks.dart';
 import 'factory_change.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'merge_target.dart';
+import 'model_choices.dart';
 import 'plan_progress.dart';
 
 /// Every factory work item the app knows, per host (F6 decision 14).
@@ -550,8 +551,8 @@ class FactoryStore extends ChangeNotifier {
   );
 
   /// Retries the failure the item is blocked on: the decision that recorded
-  /// it, more rounds allowed, and optionally another profile for the
-  /// implementer alone.
+  /// it, more rounds allowed, and optionally another `{model, thinking}` for
+  /// the implementer alone.
   ///
   /// A retry answers a known failure, so it names the item's decision and the
   /// bridge continues from it. An item with no decision has no failure to
@@ -562,13 +563,13 @@ class FactoryStore extends ChangeNotifier {
     String id, {
     required String reason,
     required int rounds,
-    String? profile,
+    RouteSpec? implementerRoute,
   }) {
     final decision = byId(host, id)?.decision;
     if (decision == null) {
       throw StateError('the item holds no decision to retry');
     }
-    final name = profile?.trim() ?? '';
+    final route = implementerRoute ?? const RouteSpec();
     return command(
       host,
       id,
@@ -577,7 +578,7 @@ class FactoryStore extends ChangeNotifier {
         'decisionId': decision.id,
         'reason': reason,
         'additionalRounds': rounds,
-        if (name.isNotEmpty) 'implementerRouting': {'profile': name},
+        if (!route.isEmpty) 'implementerRouting': route.toJson(),
       }),
     );
   }

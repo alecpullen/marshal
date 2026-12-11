@@ -8,6 +8,7 @@ import 'package:marshal_app/src/model/merge_target.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
 import 'package:marshal_app/src/model/revision_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
+import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/ui/factory/item_asks.dart';
 import 'package:marshal_app/src/ui/factory/pulls_tab.dart';
 import 'package:marshal_app/src/ui/factory/recovery_form.dart';
@@ -202,11 +203,11 @@ void main() {
       subject.id,
       reason: 'Continue',
       rounds: 1,
-      profile: 'deep',
+      implementerRoute: const RouteSpec(model: 'local/deep'),
     );
 
     final body = lastCommand(started.fixture);
-    expect(body['implementerRouting'], {'profile': 'deep'});
+    expect(body['implementerRouting'], {'model': 'local/deep'});
     expect(
       body.containsKey('reviewerRouting'),
       isFalse,
@@ -440,7 +441,10 @@ void main() {
           item(state: 'needs_input', pending: failure()),
         ),
         now: now,
-        profiles: const ['deep', 'fast'],
+        models: [
+          ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
+          ModelChoice(ref: 'local/fast', provider: 'local', model: 'fast'),
+        ],
         onRetryWork: (choice) async => chosen = choice,
       ),
       width: 900,
@@ -448,9 +452,9 @@ void main() {
     );
 
     // The profile is chosen from what the host serves.
-    await tester.tap(find.text(keepProfileLabel));
+    await tester.tap(find.text(keepModelLabel));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('deep').last);
+    await tester.tap(find.text('local/deep').last);
     await tester.pumpAndSettle();
 
     // The rounds and the note are the person's own.
@@ -465,7 +469,7 @@ void main() {
     await tester.pump();
 
     expect(chosen, isNotNull);
-    expect(chosen!.profile, 'deep');
+    expect(chosen!.route.model, 'local/deep');
     expect(chosen!.rounds, 2);
     expect(chosen!.note, 'Try the smaller fix');
   });

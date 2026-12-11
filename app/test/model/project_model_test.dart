@@ -7,6 +7,7 @@ import 'package:marshal_app/src/model/expected_checks.dart';
 import 'package:marshal_app/src/model/handoff_model.dart' show FieldSource;
 import 'package:marshal_app/src/model/project_model.dart';
 import 'package:marshal_app/src/model/section_model.dart' show SaveState;
+import 'package:marshal_app/src/model/model_choices.dart';
 
 /// The settings the fixture bridge holds: an agent profile, a mode, an intake
 /// and a factory default block, with no role override of its own. Expected
@@ -98,7 +99,7 @@ void main() {
 
     expect(model.settings, isNotNull);
     expect(model.etag, 'v1');
-    expect(model.draft!.agentProfile, 'balanced');
+    expect(model.draft!.agentRoute, const RouteSpec(model: 'kept'));
     expect(model.dirty, isFalse);
 
     model.setRounds('5');
@@ -161,36 +162,48 @@ void main() {
     expect(model.stale, isFalse);
   });
 
-  test('role overrides follow the agent default and reset', () async {
+  test('pass overrides follow the agent route and reset', () async {
     final model = Scripted().model();
     addTearDown(model.dispose);
     await model.load();
 
-    // With no profile of its own, the implementer follows the agent default.
+    // With no route of its own, the implementer follows the agent default.
     expect(
-      model.sourceOf(ProjectField.implementerProfile),
+      model.sourceOf(ProjectField.implementerRoute),
       FieldSource.inherited,
     );
-    expect(model.draft!.effectiveImplementer, 'balanced');
+    expect(
+      model.draft!.effectiveImplementer,
+      const RouteSpec(model: 'kept'),
+    );
 
     // An override is marked as one and takes effect at once.
-    model.setRoleProfile('implementer', 'deep');
+    model.setImplementerRoute(const RouteSpec(model: 'local/deep'));
     expect(
-      model.sourceOf(ProjectField.implementerProfile),
+      model.sourceOf(ProjectField.implementerRoute),
       FieldSource.overridden,
     );
-    expect(model.draft!.effectiveImplementer, 'deep');
-    expect(model.draft!.effectiveReviewer, 'balanced');
+    expect(
+      model.draft!.effectiveImplementer,
+      const RouteSpec(model: 'local/deep'),
+    );
+    expect(model.draft!.effectiveReviewer, const RouteSpec(model: 'kept'));
 
     // Reset puts it back on the agent default, which follows a later change.
-    model.resetRole('implementer');
+    model.resetImplementerRoute();
     expect(
-      model.sourceOf(ProjectField.implementerProfile),
+      model.sourceOf(ProjectField.implementerRoute),
       FieldSource.inherited,
     );
-    model.setAgentProfile('fast');
-    expect(model.draft!.effectiveImplementer, 'fast');
-    expect(model.draft!.effectiveReviewer, 'fast');
+    model.setAgentRoute(const RouteSpec(model: 'local/fast'));
+    expect(
+      model.draft!.effectiveImplementer,
+      const RouteSpec(model: 'local/fast'),
+    );
+    expect(
+      model.draft!.effectiveReviewer,
+      const RouteSpec(model: 'local/fast'),
+    );
   });
 
   test('an unstated field is absent, not a fallback', () async {
@@ -218,19 +231,19 @@ void main() {
     expect((written['routing'] as Map<String, dynamic>)['model'], 'kept');
   });
 
-  test('a profile override keeps the route members it did not set', () async {
+  test('a pass override keeps the route members it did not set', () async {
     final fixture = Scripted();
     final model = fixture.model();
     addTearDown(model.dispose);
     await model.load();
 
-    model.setRoleProfile('implementer', 'deep');
+    model.setImplementerRoute(const RouteSpec(model: 'local/deep'));
     await model.save();
 
     final factory =
         fixture.writes.single.settings.toJson()['factoryDefaults']
             as Map<String, dynamic>;
-    expect(factory['implementerRouting'], {'profile': 'deep'});
+    expect(factory['implementerRouting'], {'model': 'local/deep'});
 
     // The agent's own route keeps its unknown member.
     final routing =

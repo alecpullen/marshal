@@ -5,6 +5,7 @@ import 'package:marshal_app/src/model/drafts_model.dart';
 import 'package:marshal_app/src/model/expected_checks.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
+import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/model/plan_snapshot.dart';
 
 /// The factory item a route answers with, built from the draft it was handed.
@@ -83,8 +84,13 @@ const _choices = HandoffChoices(
       credential: RepositoryCredential.ready,
     ),
   ],
-  profiles: ['single', 'reviewer'],
-  defaultProfile: 'single',
+  models: [
+    ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+    ModelChoice(ref: 'local/reviewer', provider: 'local', model: 'reviewer'),
+  ],
+  defaultModel: 'local/single',
+  reviewerModel: 'local/single',
+  configuredProviders: {'local'},
 );
 
 /// A handoff on [_choices] for a project whose defaults name no repository:
@@ -150,8 +156,8 @@ void main() {
       defaults: const ProjectDefaults(
         repoID: 'repo-1',
         targetBranch: 'main',
-        implementerRouting: {'profile': 'single'},
-        reviewerRouting: {'profile': 'reviewer'},
+        implementerRouting: {'model': 'local/single'},
+        reviewerRouting: {'model': 'local/reviewer'},
         expectedChecks: [
           ExpectedCheck(kind: 'check_run', name: 'build', appID: 42),
           ExpectedCheck(kind: 'commit_status', name: 'unit'),
@@ -164,8 +170,8 @@ void main() {
     expect(model.sourceOf(HandoffField.repository), FieldSource.inherited);
     expect(model.words(HandoffField.repository), 'repo-1');
     expect(model.words(HandoffField.branch), 'main');
-    expect(model.words(HandoffField.implementer), 'single');
-    expect(model.words(HandoffField.reviewer), 'reviewer');
+    expect(model.words(HandoffField.implementer), 'local/single');
+    expect(model.words(HandoffField.reviewer), 'local/reviewer');
     expect(model.words(HandoffField.checks), 'build (App 42), unit');
     expect(model.words(HandoffField.rounds), '4');
     expect(model.words(HandoffField.environment), 'On this host');
@@ -264,7 +270,7 @@ void main() {
     final defaults = ProjectDefaults.fromSettings(
       ProjectSettings.fromJson({
         'workspace': 'agent-ws',
-        'routing': {'profile': 'project-profile'},
+        'routing': {'model': 'local/project-profile'},
         'intake': {'repoId': 'repo-1'},
         'factoryDefaults': {
           'targetBranch': 'main',
@@ -272,8 +278,8 @@ void main() {
           'maxRounds': 5,
           'ciPollSeconds': 45,
           'ciWaitSeconds': 1200,
-          'implementerRouting': {'profile': 'single', 'model': 'big'},
-          'reviewerRouting': {'profile': 'reviewer'},
+          'implementerRouting': {'model': 'local/single', 'thinking': 'high'},
+          'reviewerRouting': {'model': 'local/reviewer'},
           'expectedChecks': [
             {'appId': 42, 'kind': 'check_run', 'name': 'build'},
             {'appId': 0, 'kind': 'commit_status', 'name': 'unit'},
@@ -289,16 +295,16 @@ void main() {
       const ExpectedCheck(kind: 'commit_status', name: 'unit'),
     ]);
     expect(defaults.maxRounds, 5);
-    expect(defaults.agentProfile, 'project-profile');
+    expect(defaults.agentRoute, const RouteSpec(model: 'local/project-profile'));
     expect(defaults.factoryWorkspace, 'factory-ws');
     expect(defaults.agentWorkspace, 'agent-ws');
     expect(defaults.ciPollSeconds, 45);
     expect(defaults.ciWaitSeconds, 1200);
     expect(defaults.implementerRouting, {
-      'profile': 'single',
-      'model': 'big',
+      'model': 'local/single',
+      'thinking': 'high',
     }, reason: 'the project stores a route, overrides included');
-    expect(defaults.reviewerRouting, {'profile': 'reviewer'});
+    expect(defaults.reviewerRouting, {'model': 'local/reviewer'});
 
     final model = _handoff(defaults: defaults);
     addTearDown(model.dispose);
@@ -602,8 +608,12 @@ void main() {
             credential: RepositoryCredential.ready,
           ),
         ],
-        profiles: ['single'],
-        defaultProfile: 'single',
+        models: [
+          ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+        ],
+        defaultModel: 'local/single',
+        reviewerModel: 'local/single',
+        configuredProviders: {'local'},
       ),
     );
     addTearDown(model.dispose);
@@ -675,27 +685,32 @@ void main() {
     final model = _handoff(
       defaults: const ProjectDefaults(
         repoID: 'repo-1',
-        implementerRouting: {'profile': 'single', 'model': 'big'},
-        reviewerRouting: {'profile': 'reviewer', 'temperature': 0.2},
+        implementerRouting: {'model': 'local/single', 'thinking': 'high'},
+        reviewerRouting: {'model': 'local/reviewer', 'temperature': 0.2},
         expectedChecks: _build,
       ),
     );
     addTearDown(model.dispose);
 
     expect(model.draft.config.implementerRouting, {
-      'profile': 'single',
-      'model': 'big',
+      'model': 'local/single',
+      'thinking': 'high',
     });
     expect(model.draft.config.reviewerRouting, {
-      'profile': 'reviewer',
+      'model': 'local/reviewer',
       'temperature': 0.2,
     });
 
-    model.set(HandoffField.implementer, 'reviewer');
-    expect(model.draft.config.implementerRouting, {'profile': 'reviewer'});
+    model.set(HandoffField.implementer, 'local/reviewer');
+    // The model is the person's now; the thinking it had is still inherited,
+    // so the route the sheet shows keeps both.
+    expect(model.draft.config.implementerRouting, {
+      'model': 'local/reviewer',
+      'thinking': 'high',
+    });
     // The reviewer was not touched, so its route is still the stored one.
     expect(model.draft.config.reviewerRouting, {
-      'profile': 'reviewer',
+      'model': 'local/reviewer',
       'temperature': 0.2,
     });
   });
@@ -704,9 +719,9 @@ void main() {
     final model = _handoff(defaults: _approvable());
     addTearDown(model.dispose);
 
-    expect(model.words(HandoffField.implementer), 'single');
-    expect(model.draft.config.implementerRouting, {'profile': 'single'});
-    expect(model.draft.config.reviewerRouting, {'profile': 'single'});
+    expect(model.words(HandoffField.implementer), 'local/single');
+    expect(model.draft.config.implementerRouting, {'model': 'local/single'});
+    expect(model.draft.config.reviewerRouting, {'model': 'local/single'});
   });
 
   test(
@@ -715,14 +730,14 @@ void main() {
       final model = _handoff(
         defaults: const ProjectDefaults(
           repoID: 'repo-1',
-          agentProfile: 'reviewer',
+          agentRoute: RouteSpec(model: 'local/reviewer'),
           expectedChecks: _build,
         ),
       );
       addTearDown(model.dispose);
 
-      expect(model.words(HandoffField.implementer), 'reviewer');
-      expect(model.draft.config.implementerRouting, {'profile': 'reviewer'});
+      expect(model.words(HandoffField.implementer), 'local/reviewer');
+      expect(model.draft.config.implementerRouting, {'model': 'local/reviewer'});
     },
   );
 
@@ -817,8 +832,12 @@ void main() {
             credential: RepositoryCredential.pushOnly,
           ),
         ],
-        profiles: ['single'],
-        defaultProfile: 'single',
+        models: [
+          ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+        ],
+        defaultModel: 'local/single',
+        reviewerModel: 'local/single',
+        configuredProviders: {'local'},
       ),
     );
     addTearDown(model.dispose);
@@ -848,8 +867,12 @@ void main() {
             credential: RepositoryCredential.ready,
           ),
         ],
-        profiles: ['single'],
-        defaultProfile: 'single',
+        models: [
+          ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+        ],
+        defaultModel: 'local/single',
+        reviewerModel: 'local/single',
+        configuredProviders: {'local'},
       ),
     );
     addTearDown(model.dispose);
@@ -878,7 +901,8 @@ void main() {
             credential: RepositoryCredential.ready,
           ),
         ],
-        profiles: [],
+        models: [],
+        configuredProviders: {'local'},
       ),
     );
     addTearDown(model.dispose);
@@ -887,8 +911,8 @@ void main() {
     expect(
       model.blockers,
       containsAll([
-        'Choose a profile for the implementer.',
-        'Choose a profile for the reviewer.',
+        'Choose a model for the implementer.',
+        'Choose a model for the reviewer.',
       ]),
     );
   });
@@ -897,16 +921,16 @@ void main() {
     final model = _handoff(
       defaults: const ProjectDefaults(
         repoID: 'repo-1',
-        implementerRouting: {'profile': 'gone'},
+        implementerRouting: {'model': 'remote/gone'},
         expectedChecks: _build,
       ),
     );
     addTearDown(model.dispose);
 
     expect(model.canApprove, isFalse);
-    expect(model.blockers, contains('The host has no profile named gone.'));
+    expect(model.blockers, contains('The host configures no provider for remote/gone.'));
 
-    model.set(HandoffField.implementer, 'single');
+    model.set(HandoffField.implementer, 'local/single');
     expect(model.canApprove, isTrue);
   });
 
@@ -1178,13 +1202,13 @@ void main() {
       final model = _handoff(
         defaults: const ProjectDefaults(
           repoID: 'repo-1',
-          implementerRouting: {'profile': 'single'},
+          implementerRouting: {'model': 'local/single'},
           expectedChecks: _build,
         ),
       );
       addTearDown(model.dispose);
 
-      expect(model.valueOf(HandoffField.implementer), 'single');
+      expect(model.valueOf(HandoffField.implementer), 'local/single');
       expect(model.draftContent.implementerOverride, '');
     });
 
@@ -1192,13 +1216,13 @@ void main() {
       final model = _handoff(
         defaults: const ProjectDefaults(
           repoID: 'repo-1',
-          agentProfile: 'reviewer',
+          agentRoute: RouteSpec(model: 'local/reviewer'),
           expectedChecks: _build,
         ),
       );
       addTearDown(model.dispose);
 
-      expect(model.valueOf(HandoffField.implementer), 'reviewer');
+      expect(model.valueOf(HandoffField.implementer), 'local/reviewer');
       expect(model.draftContent.implementerOverride, '');
     });
 
@@ -1208,9 +1232,9 @@ void main() {
         final model = _handoff(defaults: _approvable());
         addTearDown(model.dispose);
 
-        expect(model.valueOf(HandoffField.implementer), 'single');
-        expect(model.draftContent.implementerOverride, 'single');
-        expect(model.draftContent.reviewerOverride, 'single');
+        expect(model.valueOf(HandoffField.implementer), 'local/single');
+        expect(model.draftContent.implementerOverride, 'local/single');
+        expect(model.draftContent.reviewerOverride, 'local/single');
       },
     );
 
@@ -1284,8 +1308,8 @@ void main() {
     // the stored object again rather than a profile name with the overrides
     // stripped off it.
     const routing = {
-      'profile': 'single',
-      'implementer': {'preset': 'local/one'},
+      'model': 'local/single',
+      'thinking': 'high',
     };
     final model = _handoff(
       defaults: const ProjectDefaults(

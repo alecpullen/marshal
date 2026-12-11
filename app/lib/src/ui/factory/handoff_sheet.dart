@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../model/drafts_model.dart';
 import '../../model/expected_checks.dart';
 import '../../model/handoff_model.dart';
+import '../../model/model_choices.dart';
 import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
 import 'draft_conflict.dart';
@@ -521,13 +522,22 @@ class _HandoffFormState extends State<HandoffForm> {
 
   /// The fields the sheet states itself: the scope is drawn above, and each of
   /// the rest is a control the person can change — the repository and both
-  /// profiles from what the host offers, the branch and the allowance typed.
+  /// passes' models and thinking levels from what the host offers, the branch
+  /// and the allowance typed.
   Map<String, Widget> _fields(BuildContext context) => {
     HandoffField.repository: _repositories(),
     HandoffField.branch: _field(HandoffField.branch, hint: 'main'),
     HandoffField.environment: _environment(),
-    HandoffField.implementer: _profiles(HandoffField.implementer),
-    HandoffField.reviewer: _profiles(HandoffField.reviewer),
+    HandoffField.implementer: _modelField(HandoffField.implementer),
+    HandoffField.implementerThinking: _thinkingField(
+      HandoffField.implementer,
+      HandoffField.implementerThinking,
+    ),
+    HandoffField.reviewer: _modelField(HandoffField.reviewer),
+    HandoffField.reviewerThinking: _thinkingField(
+      HandoffField.reviewer,
+      HandoffField.reviewerThinking,
+    ),
     HandoffField.checks: _checksField(context),
     HandoffField.rounds: _field(HandoffField.rounds, hint: '3'),
   };
@@ -584,9 +594,49 @@ class _HandoffFormState extends State<HandoffForm> {
     );
   }
 
-  /// A role's profile, chosen from the profiles the host serves.
-  Widget _profiles(String field) =>
-      _menu(field, _options(field, widget.model.choices.profiles));
+  /// A pass's model, chosen from what the host serves. A host that reported no
+  /// model says so in the field's own words rather than drawing a menu that
+  /// offers nothing.
+  Widget _modelField(String field) {
+    final models = widget.model.choices.models;
+    if (models.isEmpty) {
+      return _field(
+        field,
+        hint: 'provider/model, as Settings names it',
+      );
+    }
+    return _menu(field, [
+      for (final choice in models)
+        MenuChoice(
+          choice.ref,
+          choice.contextWindow > 0
+              ? '${choice.contextWindow} tokens of context'
+              : 'The host reports no limits for it',
+          onSelect: () => widget.model.set(field, choice.ref),
+        ),
+    ]);
+  }
+
+  /// A pass's thinking level: the levels its model advertises, with the model's
+  /// own default first, because sending nothing is the answer that changes
+  /// least.
+  Widget _thinkingField(String modelField, String thinkingField) {
+    final modelRef = (widget.model.valueOf(modelField) as String? ?? '').trim();
+    final levels = thinkingLevelsFor(widget.model.choices.models, modelRef);
+    return _menu(thinkingField, [
+      MenuChoice(
+        'The model’s default',
+        'Send no effort and let the model decide',
+        onSelect: () => widget.model.set(thinkingField, ''),
+      ),
+      for (final level in levels)
+        MenuChoice(
+          level,
+          'Ask for $level effort',
+          onSelect: () => widget.model.set(thinkingField, level),
+        ),
+    ]);
+  }
 
   /// The menu's choices for a field whose values are plain words.
   List<MenuChoice> _options(String field, List<String> options) {

@@ -800,7 +800,7 @@ void main() {
     // All four sections open.
     for (final (label, mark) in const [
       ('Automations', 'No forge automation is configured for this project.'),
-      ('Defaults', 'Model profile'),
+      ('Defaults', 'Default model'),
       ('Health', 'Run discovery'),
       ('Work', 'No agent is running in this project.'),
     ]) {

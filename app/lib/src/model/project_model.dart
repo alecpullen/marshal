@@ -6,8 +6,8 @@ import '../client/transport.dart' show BridgeFailure;
 import 'expected_checks.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'handoff_model.dart' show FieldSource;
-import 'section_model.dart' show SaveState, UnsavedEditsSource;
-import 'thread_ref.dart' show ThreadStatus;
+import 'model_choices.dart';
+import 'section_model.dart' show SaveState, UnsavedEditsSource;import 'thread_ref.dart' show ThreadStatus;
 
 // The schedule and watch types the Automations tab lists reach their screens
 // through the model, so `ui/` reads `model/` and never `client/`
@@ -48,9 +48,9 @@ class _Unset {
 /// A field is named rather than positional so the tab and a test cannot
 /// disagree about which value a row shows.
 enum ProjectField {
-  agentProfile,
-  implementerProfile,
-  reviewerProfile,
+  agentModel,
+  implementerRoute,
+  reviewerRoute,
   mode,
   agent,
   auto,
@@ -74,9 +74,9 @@ enum ProjectField {
 @immutable
 class ProjectDraft {
   const ProjectDraft({
-    this.agentProfile = '',
-    this.implementerProfile = '',
-    this.reviewerProfile = '',
+    this.agentRoute = const RouteSpec(),
+    this.implementerRoute = const RouteSpec(),
+    this.reviewerRoute = const RouteSpec(),
     this.mode = '',
     this.agent = '',
     this.auto = AutoChoice.inherit,
@@ -103,9 +103,9 @@ class ProjectDraft {
         ExpectedCheck.of(check),
     ];
     return ProjectDraft(
-      agentProfile: profileOf(settings.routing),
-      implementerProfile: profileOf(factory?.implementerRouting),
-      reviewerProfile: profileOf(factory?.reviewerRouting),
+      agentRoute: RouteSpec.of(settings.routing),
+      implementerRoute: RouteSpec.of(factory?.implementerRouting),
+      reviewerRoute: RouteSpec.of(factory?.reviewerRouting),
       mode: settings.mode ?? '',
       agent: settings.agent ?? '',
       auto: switch (settings.auto) {
@@ -134,14 +134,14 @@ class ProjectDraft {
     );
   }
 
-  /// The model profile new agents of the project run as.
-  final String agentProfile;
+  /// The `{model, thinking}` new agents of the project run as.
+  final RouteSpec agentRoute;
 
-  /// The implementer's own profile, or "" when it follows [agentProfile].
-  final String implementerProfile;
+  /// The implementer pass's own route, or empty when it follows [agentRoute].
+  final RouteSpec implementerRoute;
 
-  /// The reviewer's own profile, or "" when it follows [agentProfile].
-  final String reviewerProfile;
+  /// The reviewer pass's own route, or empty when it follows [agentRoute].
+  final RouteSpec reviewerRoute;
 
   final String mode;
 
@@ -188,9 +188,9 @@ class ProjectDraft {
   /// The checks members take a sentinel rather than `??`, so an empty list,
   /// an empty text and [ExpectedChecksChoice.inherit] can be set on purpose.
   ProjectDraft copyWith({
-    String? agentProfile,
-    String? implementerProfile,
-    String? reviewerProfile,
+    RouteSpec? agentRoute,
+    RouteSpec? implementerRoute,
+    RouteSpec? reviewerRoute,
     String? mode,
     String? agent,
     AutoChoice? auto,
@@ -207,9 +207,9 @@ class ProjectDraft {
     bool? plannerDelegation,
     String? designatedClient,
   }) => ProjectDraft(
-    agentProfile: agentProfile ?? this.agentProfile,
-    implementerProfile: implementerProfile ?? this.implementerProfile,
-    reviewerProfile: reviewerProfile ?? this.reviewerProfile,
+    agentRoute: agentRoute ?? this.agentRoute,
+    implementerRoute: implementerRoute ?? this.implementerRoute,
+    reviewerRoute: reviewerRoute ?? this.reviewerRoute,
     mode: mode ?? this.mode,
     agent: agent ?? this.agent,
     auto: auto ?? this.auto,
@@ -233,21 +233,21 @@ class ProjectDraft {
     designatedClient: designatedClient ?? this.designatedClient,
   );
 
-  /// What the implementer runs as right now: its own profile, or the agent
-  /// default it follows (F6 decision 12).
-  String get effectiveImplementer =>
-      implementerProfile.trim().isEmpty ? agentProfile : implementerProfile;
+  /// What the implementer pass runs on right now: its own route, or the
+  /// project's agent default when it states none (F6 decision 12).
+  RouteSpec get effectiveImplementer =>
+      implementerRoute.isEmpty ? agentRoute : implementerRoute;
 
-  /// What the reviewer runs as right now, the same way.
-  String get effectiveReviewer =>
-      reviewerProfile.trim().isEmpty ? agentProfile : reviewerProfile;
+  /// What the reviewer pass runs on right now, the same way.
+  RouteSpec get effectiveReviewer =>
+      reviewerRoute.isEmpty ? agentRoute : reviewerRoute;
 
   /// The document the bridge stores: every member it already holds, with the
   /// fields this draft edits replaced. A field the person did not state is
   /// absent, never a fallback.
   Map<String, dynamic> toJson(ProjectSettings stored) {
     final json = stored.toJson();
-    _putProfile(json, 'routing', stored.routing, agentProfile);
+    _putRoute(json, 'routing', stored.routing, agentRoute);
     _putOrRemove(json, 'mode', mode.trim());
     _putOrRemove(json, 'agent', agent.trim());
     switch (auto) {
@@ -269,17 +269,17 @@ class ProjectDraft {
     _putOrRemove(json, 'shipTarget', shipTarget);
 
     final factory = <String, dynamic>{...?stored.factoryDefaults?.toJson()};
-    _putProfile(
+    _putRoute(
       factory,
       'implementerRouting',
       stored.factoryDefaults?.implementerRouting,
-      implementerProfile,
+      implementerRoute,
     );
-    _putProfile(
+    _putRoute(
       factory,
       'reviewerRouting',
       stored.factoryDefaults?.reviewerRouting,
-      reviewerProfile,
+      reviewerRoute,
     );
     _putOrRemove(factory, 'targetBranch', targetBranch.trim());
     _putCount(factory, 'maxRounds', rounds);
@@ -312,32 +312,22 @@ class ProjectDraft {
     return json;
   }
 
-  /// The profile one routing object names, or "" when it names none.
-  static String profileOf(Object? routing) {
-    if (routing is Map<String, dynamic>) {
-      final profile = routing['profile'];
-      if (profile is String) return profile;
-    }
-    return '';
-  }
-
-  /// Sets or removes `profile` on [target]'s routing object, keeping every
-  /// other member the bridge sent.
-  static void _putProfile(
+  /// Writes [spec] onto [target]'s routing object, keeping every member the
+  /// bridge sent that this build does not edit. An empty spec removes the
+  /// keys it owns, so an inherited pass stores nothing.
+  static void _putRoute(
     Map<String, dynamic> target,
     String key,
     Object? routing,
-    String profile,
+    RouteSpec spec,
   ) {
     final route = <String, dynamic>{
       if (routing is Map<String, dynamic>) ...routing,
     };
-    final wanted = profile.trim();
-    if (wanted.isEmpty) {
-      route.remove('profile');
-    } else {
-      route['profile'] = wanted;
-    }
+    route
+      ..remove('model')
+      ..remove('thinking');
+    route.addAll(spec.toJson());
     if (route.isEmpty) {
       target.remove(key);
     } else {
@@ -703,6 +693,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     Future<List<Schedule>> Function()? readSchedules,
     Future<List<WatchInfo>> Function()? readWatches,
     Future<ExternalAgents> Function()? readAgents,
+    Future<List<ModelChoice>> Function()? readModels,
     String? Function(String agentID)? projectOfAgent,
     DateTime Function()? now,
   }) : _read = read,
@@ -713,6 +704,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
        _readSchedules = readSchedules,
        _readWatches = readWatches,
        _readAgents = readAgents,
+       _readModels = readModels,
        _projectOfAgent = projectOfAgent,
        _now = now ?? DateTime.now;
 
@@ -750,6 +742,11 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// leaves the row offering Marshal alone.
   final Future<ExternalAgents> Function()? _readAgents;
 
+  /// The models the host serves, read for the Defaults tab's model pickers.
+  /// Null leaves each picker offering the ref it already holds, which is what
+  /// the sheet's own text field is for.
+  final Future<List<ModelChoice>> Function()? _readModels;
+
   final DateTime Function() _now;
 
   ProjectSettings? _stored;
@@ -780,6 +777,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// Agent row offers them. Empty until a read answers, and after one that
   /// fails: the row then offers Marshal alone.
   List<ProjectAgent> _agents = const [];
+  List<ModelChoice> _models = const [];
 
   /// The document the bridge last answered with, or null before the first
   /// read.
@@ -847,6 +845,11 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// configure is not in this list; the row shows that name as it is.
   List<ProjectAgent> get configuredAgents => _agents;
 
+  /// The models the host serves, for the Defaults tab's model pickers: its
+  /// discovery cache unioned with the refs its config names. Empty until a read
+  /// answers, and after one that fails.
+  List<ModelChoice> get modelChoices => _models;
+
   /// The labels an intake issue must carry to be picked up, and none when the
   /// project watches every issue of its repository.
   List<String> get intakeLabels => _stored?.intake.labels ?? const [];
@@ -870,9 +873,9 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     if (draft == null || stored == null) return FieldSource.inherited;
     final base = ProjectDraft.of(stored);
     final overridden = switch (field) {
-      ProjectField.agentProfile => draft.agentProfile != base.agentProfile,
-      ProjectField.implementerProfile => draft.implementerProfile.isNotEmpty,
-      ProjectField.reviewerProfile => draft.reviewerProfile.isNotEmpty,
+      ProjectField.agentModel => draft.agentRoute != base.agentRoute,
+      ProjectField.implementerRoute => !draft.implementerRoute.isEmpty,
+      ProjectField.reviewerRoute => !draft.reviewerRoute.isEmpty,
       ProjectField.mode => draft.mode != base.mode,
       ProjectField.agent => draft.agent != base.agent,
       ProjectField.auto => draft.auto != base.auto,
@@ -924,6 +927,21 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     // own state already says the read failed.
     await _readAutomations();
     await _readConfiguredAgents();
+    await _readModelChoices();
+  }
+
+  /// Reads the models the host serves, for the Defaults tab's pickers. A list
+  /// the bridge will not answer is empty: the picker's own text field still
+  /// names a ref, so the row stays usable.
+  Future<void> _readModelChoices() async {
+    final read = _readModels;
+    if (read == null) return;
+    try {
+      _models = List.unmodifiable(await read());
+      notifyListeners();
+    } catch (_) {
+      _models = const [];
+    }
   }
 
   /// Reads the host's configured external agents, by the title each is shown
@@ -1046,16 +1064,17 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     }
   }
 
-  /// Sets the model profile new agents of the project run as.
-  void setAgentProfile(String profile) =>
-      _edit((draft) => draft.copyWith(agentProfile: profile));
+  /// Sets the `{model, thinking}` new agents of the project run as.
+  void setAgentRoute(RouteSpec route) =>
+      _edit((draft) => draft.copyWith(agentRoute: route));
 
-  /// Sets one factory role's own profile, which marks it overridden.
-  void setRoleProfile(String role, String profile) => _edit(
-    (draft) => role == 'implementer'
-        ? draft.copyWith(implementerProfile: profile)
-        : draft.copyWith(reviewerProfile: profile),
-  );
+  /// Sets the implementer pass's own route, which marks it overridden.
+  void setImplementerRoute(RouteSpec route) =>
+      _edit((draft) => draft.copyWith(implementerRoute: route));
+
+  /// Sets the reviewer pass's own route, which marks it overridden.
+  void setReviewerRoute(RouteSpec route) =>
+      _edit((draft) => draft.copyWith(reviewerRoute: route));
 
   void setMode(String mode) => _edit((draft) => draft.copyWith(mode: mode));
 
@@ -1115,9 +1134,13 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   void setDesignatedClient(String client) =>
       _edit((draft) => draft.copyWith(designatedClient: client));
 
-  /// Puts one role back on the agent default: its own profile is removed, so
-  /// it follows the project again.
-  void resetRole(String role) => setRoleProfile(role, '');
+  /// Puts one pass back on the project's agent default: its own route is
+  /// removed, so it follows the project again.
+  void resetImplementerRoute() =>
+      setImplementerRoute(const RouteSpec());
+
+  /// Puts the reviewer pass back on the project's agent default.
+  void resetReviewerRoute() => setReviewerRoute(const RouteSpec());
 
   /// Puts [field] back the way the bridge holds it.
   void reset(ProjectField field) {
@@ -1126,13 +1149,13 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     final base = ProjectDraft.of(stored);
     _edit(
       (draft) => switch (field) {
-        ProjectField.agentProfile => draft.copyWith(
-          agentProfile: base.agentProfile,
+        ProjectField.agentModel => draft.copyWith(agentRoute: base.agentRoute),
+        ProjectField.implementerRoute => draft.copyWith(
+          implementerRoute: const RouteSpec(),
         ),
-        ProjectField.implementerProfile => draft.copyWith(
-          implementerProfile: '',
+        ProjectField.reviewerRoute => draft.copyWith(
+          reviewerRoute: const RouteSpec(),
         ),
-        ProjectField.reviewerProfile => draft.copyWith(reviewerProfile: ''),
         ProjectField.mode => draft.copyWith(mode: base.mode),
         ProjectField.agent => draft.copyWith(agent: base.agent),
         ProjectField.auto => draft.copyWith(auto: base.auto),

@@ -5,8 +5,8 @@ import 'drafts_model.dart';
 import 'expected_checks.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'handoff_choices.dart';
+import 'model_choices.dart';
 import 'plan_snapshot.dart';
-import 'project_model.dart' show ProjectDraft;
 
 // The create route and the defaults are passed in, so their fields stay
 // private: Dart has no private named parameter.
@@ -41,11 +41,17 @@ abstract final class HandoffField {
   /// Where it runs: on this host, or in a workspace.
   static const environment = 'Environment';
 
-  /// The profile the implementer runs as.
-  static const implementer = 'Implementer profile';
+  /// The model the implementer pass runs on.
+  static const implementer = 'Implementer model';
 
-  /// The profile the reviewer runs as.
-  static const reviewer = 'Reviewer profile';
+  /// The thinking level the implementer pass runs at.
+  static const implementerThinking = 'Implementer thinking';
+
+  /// The model the reviewer pass runs on.
+  static const reviewer = 'Reviewer model';
+
+  /// The thinking level the reviewer pass runs at.
+  static const reviewerThinking = 'Reviewer thinking';
 
   /// What must pass before the work is ready.
   static const checks = 'Expected checks';
@@ -60,7 +66,9 @@ abstract final class HandoffField {
     branch,
     environment,
     implementer,
+    implementerThinking,
     reviewer,
+    reviewerThinking,
     checks,
     rounds,
   ];
@@ -80,7 +88,7 @@ class ProjectDefaults {
     this.targetBranch = '',
     this.implementerRouting,
     this.reviewerRouting,
-    this.agentProfile = '',
+    this.agentRoute = const RouteSpec(),
     this.factoryWorkspace = '',
     this.agentWorkspace = '',
     this.expectedChecks = const [],
@@ -103,9 +111,9 @@ class ProjectDefaults {
   /// The reviewer's route, as the project stores it.
   final Object? reviewerRouting;
 
-  /// The project's own routing profile: what an unstated role route falls back
-  /// to before the host's default.
-  final String agentProfile;
+  /// The project's own routing: what an unstated pass route falls back to
+  /// before the host's default slot.
+  final RouteSpec agentRoute;
 
   /// The workspace the project runs its factory work in, when it names one.
   final String factoryWorkspace;
@@ -142,7 +150,7 @@ class ProjectDefaults {
       targetBranch: (factory?.targetBranch ?? '').trim(),
       implementerRouting: factory?.implementerRouting,
       reviewerRouting: factory?.reviewerRouting,
-      agentProfile: ProjectDraft.profileOf(settings.routing).trim(),
+      agentRoute: RouteSpec.of(settings.routing),
       factoryWorkspace: (factory?.workspace ?? '').trim(),
       agentWorkspace: (settings.workspace ?? '').trim(),
       expectedChecks: [
@@ -400,8 +408,22 @@ class HandoffModel extends ChangeNotifier {
       HandoffField.repository => defaults.repoID,
       HandoffField.branch => _defaultBranch,
       HandoffField.environment => environmentOptions.first,
-      HandoffField.implementer => _defaultProfile(defaults.implementerRouting),
-      HandoffField.reviewer => _defaultProfile(defaults.reviewerRouting),
+      HandoffField.implementer => _defaultRoute(
+        defaults.implementerRouting,
+        choices.defaultModel,
+      ).model,
+      HandoffField.implementerThinking => _defaultRoute(
+        defaults.implementerRouting,
+        choices.defaultModel,
+      ).thinking,
+      HandoffField.reviewer => _defaultRoute(
+        defaults.reviewerRouting,
+        choices.reviewerModel,
+      ).model,
+      HandoffField.reviewerThinking => _defaultRoute(
+        defaults.reviewerRouting,
+        choices.reviewerModel,
+      ).thinking,
       HandoffField.checks => defaults.expectedChecks,
       HandoffField.rounds => defaults.maxRounds,
       _ => null,
@@ -418,14 +440,14 @@ class HandoffModel extends ChangeNotifier {
     return _repository?.branch ?? '';
   }
 
-  /// The profile a role starts on: the one the project's route names, else the
-  /// project's own routing profile, else the host's default.
-  String _defaultProfile(Object? routing) {
-    final routed = ProjectDraft.profileOf(routing).trim();
-    if (routed.isNotEmpty) return routed;
-    final own = defaults.agentProfile.trim();
-    if (own.isNotEmpty) return own;
-    return choices.defaultProfile;
+  /// The route a pass starts on: the one the project states for it, else the
+  /// project's own agent route, else the host's slot — the implementer on
+  /// `[models] default`, the reviewer on the reviewer slot.
+  RouteSpec _defaultRoute(Object? routing, String fallbackModel) {
+    final routed = RouteSpec.of(routing);
+    if (!routed.isEmpty) return routed;
+    if (!defaults.agentRoute.isEmpty) return defaults.agentRoute;
+    return RouteSpec(model: fallbackModel);
   }
 
   /// The chosen repository, when the host has one under that id.
@@ -564,16 +586,20 @@ class HandoffModel extends ChangeNotifier {
     repoID: _storedRepo,
     targetBranchOverride: _storedBranch,
     workspaceOverride: _workspace,
-    implementerOverride: _storedProfile(
+    implementerOverride: _storedRoute(
       HandoffField.implementer,
       defaults.implementerRouting,
       _implementer,
     ),
-    reviewerOverride: _storedProfile(
+    implementerThinkingOverride: _storedThinking(
+      HandoffField.implementerThinking,
+    ),
+    reviewerOverride: _storedRoute(
       HandoffField.reviewer,
       defaults.reviewerRouting,
       _reviewer,
     ),
+    reviewerThinkingOverride: _storedThinking(HandoffField.reviewerThinking),
     reviewerInstructions: '',
     maxRoundsOverride: isOverridden(HandoffField.rounds) ? '$_rounds' : '',
     ciPollOverride: '',
@@ -614,15 +640,26 @@ class HandoffModel extends ChangeNotifier {
     return defaults.targetBranch.trim().isEmpty ? _branch : '';
   }
 
-  /// The profile a role stores: the person's own when they chose one, else the
-  /// profile the sheet falls back to only if neither the project's route nor
-  /// the project's own profile supplies it. The host's default is the only
-  /// value left, and a blank would inherit nothing.
-  String _storedProfile(String field, Object? stored, String shown) {
+  /// The model a pass stores: the person's own when they chose one, else the
+  /// ref the sheet falls back to only if neither the project's route nor the
+  /// project's own agent route supplies it. The host's slot is the only value
+  /// left, and a blank would inherit nothing.
+  String _storedRoute(String field, Object? stored, String shown) {
     if (isOverridden(field)) return shown;
-    final routed = ProjectDraft.profileOf(stored).trim();
-    if (routed.isNotEmpty || defaults.agentProfile.trim().isNotEmpty) return '';
+    if (!RouteSpec.of(stored).isEmpty || !defaults.agentRoute.isEmpty) {
+      return '';
+    }
     return shown;
+  }
+
+  /// The thinking level a pass stores, or null when it inherits one: only the
+  /// person's own choice is written, because a level the project or the model
+  /// supplies is already inherited. Null rather than empty keeps a draft that
+  /// states no level byte-identical to one written before the field existed.
+  String? _storedThinking(String field) {
+    if (!isOverridden(field)) return null;
+    final level = (valueOf(field) as String).trim();
+    return level.isEmpty ? null : level;
   }
 
   /// Whether the checks field is overridden by an empty set, which is the
@@ -738,8 +775,19 @@ class HandoffModel extends ChangeNotifier {
     choose(HandoffField.branch, branch.isEmpty ? null : branch);
     final implementer = content.implementerOverride.trim();
     choose(HandoffField.implementer, implementer.isEmpty ? null : implementer);
+    final implementerThinking = (content.implementerThinkingOverride ?? '')
+        .trim();
+    choose(
+      HandoffField.implementerThinking,
+      implementerThinking.isEmpty ? null : implementerThinking,
+    );
     final reviewer = content.reviewerOverride.trim();
     choose(HandoffField.reviewer, reviewer.isEmpty ? null : reviewer);
+    final reviewerThinking = (content.reviewerThinkingOverride ?? '').trim();
+    choose(
+      HandoffField.reviewerThinking,
+      reviewerThinking.isEmpty ? null : reviewerThinking,
+    );
     final rounds = int.tryParse(content.maxRoundsOverride.trim());
     choose(HandoffField.rounds, rounds);
     // The environment the draft ran in: a native run is the host, a workspace
@@ -798,12 +846,12 @@ class HandoffModel extends ChangeNotifier {
     ?_repository?.problem,
     ?draftConflictBlocker,
     if (_branch.isEmpty) 'Name the branch the pull request lands on.',
-    if (_implementer.isEmpty) 'Choose a profile for the implementer.',
-    if (_reviewer.isEmpty) 'Choose a profile for the reviewer.',
-    if (_implementer.isNotEmpty && !choices.hasProfile(_implementer))
-      'The host has no profile named $_implementer.',
-    if (_reviewer.isNotEmpty && !choices.hasProfile(_reviewer))
-      'The host has no profile named $_reviewer.',
+    if (_implementer.isEmpty) 'Choose a model for the implementer.',
+    if (_reviewer.isEmpty) 'Choose a model for the reviewer.',
+    if (_implementer.isNotEmpty && !choices.hasProviderFor(_implementer))
+      'The host configures no provider for $_implementer.',
+    if (_reviewer.isNotEmpty && !choices.hasProviderFor(_reviewer))
+      'The host configures no provider for $_reviewer.',
     if (_checks.isEmpty && !_noRequiredCIAcknowledged)
       'State the checks that must pass, or acknowledge that none is required.',
   ]);
@@ -901,12 +949,14 @@ class HandoffModel extends ChangeNotifier {
       targetBranch: _branch,
       workspace: _workspace,
       native: _native,
-      implementerRouting: _routing(
+      implementerRouting: _route(
         HandoffField.implementer,
+        HandoffField.implementerThinking,
         defaults.implementerRouting,
       ),
-      reviewerRouting: _routing(
+      reviewerRouting: _route(
         HandoffField.reviewer,
+        HandoffField.reviewerThinking,
         defaults.reviewerRouting,
       ),
       reviewerInstructions: '',
@@ -1133,20 +1183,25 @@ class HandoffModel extends ChangeNotifier {
     super.dispose();
   }
 
-  /// A role's route for the draft: the project's stored object while the field
-  /// is inherited, and the profile the sheet shows once it is the person's own.
+  /// A pass's routing for the draft: the project's stored object while both
+  /// fields are inherited, and the `{model, thinking}` the sheet shows once
+  /// either is the person's own.
   ///
   /// The stored object is what the project means, overrides included, so it
-  /// travels verbatim — but only while it names the profile the sheet displays.
-  /// A stored object that names none is not that route: the sheet shows the
-  /// profile it fell back to, and the draft then sends that one.
-  Object? _routing(String field, Object? stored) {
-    final profile = (valueOf(field) as String).trim();
-    if (!isOverridden(field) && stored != null) {
-      if (profile.isEmpty || ProjectDraft.profileOf(stored).trim() == profile) {
-        return stored;
-      }
+  /// travels verbatim — but only while it says what the sheet displays. A
+  /// stored object that names no model is not that route: the sheet shows the
+  /// route it fell back to, and the draft then sends that one.
+  Object? _route(String modelField, String thinkingField, Object? stored) {
+    final spec = RouteSpec(
+      model: (valueOf(modelField) as String).trim(),
+      thinking: (valueOf(thinkingField) as String).trim(),
+    );
+    if (!isOverridden(modelField) &&
+        !isOverridden(thinkingField) &&
+        stored != null) {
+      if (spec.isEmpty || RouteSpec.of(stored) == spec) return stored;
     }
-    return profile.isEmpty ? null : {'profile': profile};
+    final json = spec.toJson();
+    return json.isEmpty ? null : json;
   }
 }

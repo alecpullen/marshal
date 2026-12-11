@@ -6,6 +6,7 @@ import 'package:marshal_app/src/model/expected_checks.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
 import 'package:marshal_app/src/model/plan_snapshot.dart';
+import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/ui/factory/handoff_sheet.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -97,8 +98,12 @@ const _choices = HandoffChoices(
       credential: RepositoryCredential.ready,
     ),
   ],
-  profiles: ['single'],
-  defaultProfile: 'single',
+  models: [
+    ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+  ],
+  defaultModel: 'local/single',
+  reviewerModel: 'local/single',
+  configuredProviders: const {'local'},
 );
 
 /// The one check the sheet's approvable reviews state: the bridge needs a
@@ -378,8 +383,12 @@ void main() {
             credential: RepositoryCredential.none,
           ),
         ],
-        profiles: ['single'],
-        defaultProfile: 'single',
+        models: [
+          ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+        ],
+        defaultModel: 'local/single',
+        reviewerModel: 'local/single',
+        configuredProviders: const {'local'},
       ),
     );
     addTearDown(model.dispose);
@@ -402,8 +411,12 @@ void main() {
   ) async {
     final model = _handoff(
       choices: const HandoffChoices(
-        profiles: ['single'],
-        defaultProfile: 'single',
+        models: [
+          ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+        ],
+        defaultModel: 'local/single',
+        reviewerModel: 'local/single',
+        configuredProviders: const {'local'},
       ),
     );
     addTearDown(model.dispose);
@@ -438,8 +451,13 @@ void main() {
             credential: RepositoryCredential.ready,
           ),
         ],
-        profiles: ['single', 'strict'],
-        defaultProfile: 'single',
+        models: [
+          ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+          ModelChoice(ref: 'local/strict', provider: 'local', model: 'strict'),
+        ],
+        defaultModel: 'local/single',
+        reviewerModel: 'local/single',
+        configuredProviders: const {'local'},
       ),
     );
     addTearDown(model.dispose);
@@ -451,17 +469,17 @@ void main() {
     expect(menu, isNotNull);
     expect(
       [for (final choice in menu!.choices) choice.name],
-      ['single', 'strict'],
+      ['local/single', 'local/strict'],
     );
-    expect(model.draft.config.implementerRouting, {'profile': 'single'});
+    expect(model.draft.config.implementerRouting, {'model': 'local/single'});
 
-    await _choose(tester, HandoffField.implementer, 'strict');
+    await _choose(tester, HandoffField.implementer, 'local/strict');
 
     // The profile the sheet shows is the profile the draft sends, and the
     // reviewer is still the one the host's default names.
-    expect(model.valueOf(HandoffField.implementer), 'strict');
-    expect(model.draft.config.implementerRouting, {'profile': 'strict'});
-    expect(model.draft.config.reviewerRouting, {'profile': 'single'});
+    expect(model.valueOf(HandoffField.implementer), 'local/strict');
+    expect(model.draft.config.implementerRouting, {'model': 'local/strict'});
+    expect(model.draft.config.reviewerRouting, {'model': 'local/single'});
   });
 
   testWidgets('an unreadable host opens the sheet and blocks it', (

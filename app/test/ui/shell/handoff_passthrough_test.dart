@@ -5,6 +5,7 @@ import 'package:marshal_app/src/model/handoff_model.dart';
 import 'package:marshal_app/src/model/plan_handoff_model.dart';
 import 'package:marshal_app/src/model/plan_snapshot.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
+import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 
 /// A planning thread's plan: the sheet collects it from the thread's answer,
@@ -108,8 +109,12 @@ void main() {
               credential: RepositoryCredential.ready,
             ),
           ],
-          profiles: ['single'],
-          defaultProfile: 'single',
+          models: [
+            ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+          ],
+          defaultModel: 'local/single',
+          reviewerModel: 'local/single',
+          configuredProviders: const {'local'},
         ),
         reviewedSnapshot: snapshot,
         agentID: agentID,

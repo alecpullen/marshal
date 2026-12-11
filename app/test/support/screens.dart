@@ -179,6 +179,7 @@ import 'package:marshal_app/src/model/handoff_model.dart';
 import 'package:marshal_app/src/model/new_work_model.dart';
 import 'package:marshal_app/src/model/plan_handoff_model.dart';
 import 'package:marshal_app/src/model/project_model.dart';
+import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/ui/new_work/project_composer.dart';
 
 import '../model/support.dart'
@@ -3350,7 +3351,10 @@ Widget _workItemScreen({StateKind? state, String decisionKind = 'question'}) =>
       now: shellNow,
       // The profiles a retry may route the implementer to, as its host serves
       // them (factory decision 7).
-      profiles: const ['single', 'deep'],
+      models: [
+        ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+        ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
+      ],
     );
 
 /// One finding a review recorded (design C5): the severity the bridge kept, the
@@ -3667,7 +3671,10 @@ Widget _stoppedScreen({
   item: wmodel.WorkItemView.of('local', item ?? _notConvergingItem()),
   state: state,
   now: shellNow,
-  profiles: const ['single', 'deep'],
+  models: [
+    ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+    ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
+  ],
   onAccept: onAccept ?? (_) async {},
   onRetryWork: (_) async {},
   onStop: () async {},
@@ -3917,8 +3924,12 @@ const _handoffChoices = HandoffChoices(
       credential: RepositoryCredential.ready,
     ),
   ],
-  profiles: ['single'],
-  defaultProfile: 'single',
+  models: [
+    ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+  ],
+  defaultModel: 'local/single',
+  reviewerModel: 'local/single',
+  configuredProviders: const {'local'},
 );
 
 /// A review whose files were changed against a commit the target branch has

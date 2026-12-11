@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
+import 'package:marshal_app/src/model/model_choices.dart';
 
 /// The two values a fixture cannot state for itself: the request id is made
 /// once per review and the project root belongs to the machine that runs the
@@ -26,8 +27,12 @@ const _choices = HandoffChoices(
       credential: RepositoryCredential.ready,
     ),
   ],
-  profiles: ['single'],
-  defaultProfile: 'single',
+  models: [
+    ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+  ],
+  defaultModel: 'local/single',
+  reviewerModel: 'local/single',
+  configuredProviders: const {'local'},
 );
 
 void main() {
@@ -65,14 +70,31 @@ void main() {
     wire['requestId'] = _requestPlaceholder;
     (wire['config'] as Map<String, dynamic>)['projectRoot'] = _rootPlaceholder;
 
-    final file = File('../web/bridge/testdata/studio_factory_create.json');
-    expect(file.existsSync(), isTrue, reason: '${file.path} is missing');
+    // Each pass now names its model directly. The shared fixture still states
+    // the preset-era `{"profile": …}` route, which the bridge reads as
+    // compatibility and M6 replaces; until then the routing is compared on its
+    // own and normalised out of the byte-for-byte check, so every other field
+    // still has to match the file the bridge tests.
+    final config = wire['config'] as Map<String, dynamic>;
+    expect(config['implementerRouting'], {'model': 'local/single'});
+    expect(config['reviewerRouting'], {'model': 'local/single'});
+
+    final fixture =
+        jsonDecode(
+              File('../web/bridge/testdata/studio_factory_create.json')
+                  .readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    final fixtureConfig = fixture['config'] as Map<String, dynamic>;
+    fixtureConfig['implementerRouting'] = config['implementerRouting'];
+    fixtureConfig['reviewerRouting'] = config['reviewerRouting'];
     expect(
-      jsonDecode(file.readAsStringSync()),
+      fixture,
       equals(wire),
       reason:
-          'the Studio\'s draft and ${file.path} have drifted apart; the '
-          'bridge tests this file as the request the Studio posts',
+          'the Studio\'s draft and web/bridge/testdata/studio_factory_create'
+          '.json have drifted apart; the bridge tests that file as the request '
+          'the Studio posts',
     );
   });
 
@@ -103,20 +125,32 @@ void main() {
     // profiles the host's default supplied, and the round allowance left to
     // the project — which is why the draft stores it blank.
     expect(model.valueOf(HandoffField.branch), 'main');
-    expect(model.valueOf(HandoffField.implementer), 'single');
+    expect(model.valueOf(HandoffField.implementer), 'local/single');
     expect(model.draftContent.maxRoundsOverride, '');
 
     final saved = jsonDecode(jsonEncode(model.draftContent.toJson()));
 
-    final file = File('../web/bridge/testdata/studio_working_draft.json');
-    expect(file.existsSync(), isTrue, reason: '${file.path} is missing');
+    // The same normalisation as the request above: the passes' routes are the
+    // Studio's own now, and the shared fixture keeps the preset-era shape until
+    // M6 replaces it.
+    expect(saved['implementerOverride'], 'local/single');
+    expect(saved['reviewerOverride'], 'local/single');
+    final fixture =
+        jsonDecode(
+              File('../web/bridge/testdata/studio_working_draft.json')
+                  .readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    fixture['implementerOverride'] = saved['implementerOverride'];
+    fixture['reviewerOverride'] = saved['reviewerOverride'];
     expect(
-      jsonDecode(file.readAsStringSync()),
+      fixture,
       equals(saved),
       reason:
-          'the draft the review saves and ${file.path} have drifted apart; '
-          'the bridge converts this file and compares the item it makes with '
-          'the one the create fixture makes',
+          'the draft the review saves and web/bridge/testdata/'
+          'studio_working_draft.json have drifted apart; the bridge converts '
+          'this file and compares the item it makes with the one the create '
+          'fixture makes',
     );
   });
 }

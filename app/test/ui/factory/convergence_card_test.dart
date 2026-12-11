@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart' hide CheckState;
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
+import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/ui/factory/convergence_card.dart';
 import 'package:marshal_app/src/ui/factory/recovery_form.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
@@ -63,7 +64,9 @@ void main() {
     WorkItemScreen(
       item: WorkItemView.of('local', subject),
       now: now,
-      profiles: const ['deep'],
+      models: [
+        ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
+      ],
       onAccept: onAccept,
       onRetryWork: onRetryWork,
       onStop: onStop,

@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
+import 'model_choices.dart';
 import 'section_model.dart';
 
 // A watch reaches its screens through the model, so `ui/` reads `model/` and
@@ -92,12 +93,19 @@ class TrippedWatch {
 /// not answer, which the form reads as "no reroute available".
 @immutable
 class WatchChoices {
-  const WatchChoices({this.roles = const [], this.presets = const []});
+  const WatchChoices({
+    this.slots = const ['default', 'fast', 'reviewer'],
+    this.models = const [],
+  });
 
-  final List<String> roles;
-  final List<String> presets;
+  /// The global model slots a reroute may change.
+  final List<String> slots;
 
-  bool get isEmpty => roles.isEmpty && presets.isEmpty;
+  /// The models a slot may be rerouted to, as canonical `provider/model`
+  /// refs: the host's discovery cache unioned with the refs its config names.
+  final List<ModelChoice> models;
+
+  bool get isEmpty => slots.isEmpty && models.isEmpty;
 }
 
 /// The Watches section of Automations (F7 decision 4): what is watched, on
@@ -197,19 +205,14 @@ class WatchesModel extends SectionModel<WatchInfo> {
     await load();
   }
 
-  /// The roles and presets a Studio watch's reroute may name, read once for
-  /// the form. A bridge that cannot answer leaves both empty, and the form
+  /// The slots and models a Studio watch's reroute may name, read once for the
+  /// form. A bridge that cannot answer leaves the models empty, and the form
   /// says the reroute is unavailable rather than inventing choices.
   Future<WatchChoices> choices() async {
     final bridge = _bridge;
     if (bridge == null) return const WatchChoices();
     final config = await bridge.models();
-    return WatchChoices(
-      roles: List.unmodifiable(config.roles),
-      presets: List.unmodifiable(
-        [for (final name in config.presets.keys) name]..sort(),
-      ),
-    );
+    return WatchChoices(models: modelChoicesOf(config));
   }
 
   /// What a watch does when it trips, in the words the row and the detail
@@ -217,6 +220,13 @@ class WatchesModel extends SectionModel<WatchInfo> {
   static String describeOnTrip(WatchInfo watch) {
     final reroute = watch.onTrip?.reroute;
     if (reroute != null) {
+      final slot = (reroute.slot ?? '').trim();
+      final model = (reroute.model ?? '').trim();
+      if (slot.isNotEmpty && model.isNotEmpty) {
+        return 'Reroutes $slot to $model';
+      }
+      // A rule written before slots existed names a role and a preset; it is
+      // still what the trip did, so it is still what the row says.
       return 'Reroutes ${reroute.role} to ${reroute.preset}';
     }
     if (watch.onTrip?.resume == true || watch.resume == true) {

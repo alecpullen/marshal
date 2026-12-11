@@ -25,25 +25,30 @@ Credential _credential({
   bool set = true,
 }) => Credential(id: id, kind: kind, set: set);
 
+/// One provider, as GET /api/models reports it.
+const _provider = ProviderView(
+  type: 'ollama',
+  baseURL: 'http://127.0.0.1:11434',
+  toolCalling: true,
+  hasKey: false,
+  keySource: 'none',
+);
+
 /// The host's models, as GET /api/models answers them.
 ModelsConfig _models({
-  Map<String, Map<String, Binding>> profiles = const {},
-  String defaultProfile = '',
-  String activePreset = '',
-  Set<String> presets = const {},
+  Map<String, ProviderView> providers = const {'local': _provider},
+  ModelSlots slots = const ModelSlots(),
+  Map<String, List<DiscoveredModel>> discovered = const {},
 }) => ModelsConfig(
-  providers: const {},
-  models: const ModelSlots(),
+  providers: providers,
+  models: slots,
   overrides: const {},
-  discovered: const {},
-  presets: {
-    for (final name in presets)
-      name: const Preset(provider: 'local', model: 'fast'),
-  },
-  profiles: profiles,
+  discovered: discovered,
+  presets: const {},
+  profiles: const {},
   customAgents: const [],
-  defaultProfile: defaultProfile,
-  activePreset: activePreset,
+  defaultProfile: '',
+  activePreset: '',
   roles: const [],
   budgets: const Budgets(
     dailyUSD: 0,
@@ -173,110 +178,78 @@ void main() {
     );
   });
 
-  test('the default profile is listed first, the rest sorted', () {
+  test('the default slot names what a pass that states nothing runs', () {
+    final choices = HandoffChoices.of(
+      repos: const [],
+      credentials: const [],
+      models: _models(slots: const ModelSlots(default_: 'local/qwen3-coder')),
+    );
+
+    expect(choices.defaultModel, 'local/qwen3-coder');
+    expect(
+      [for (final model in choices.models) model.ref],
+      ['local/qwen3-coder'],
+    );
+  });
+
+  test('a review pass starts on the reviewer slot', () {
     final choices = HandoffChoices.of(
       repos: const [],
       credentials: const [],
       models: _models(
-        profiles: const {
-          'reviewer': {'build': Binding(preset: 'local')},
-          'single': {'build': Binding(preset: 'local')},
-          'planner': {'build': Binding(preset: 'local')},
+        slots: const ModelSlots(
+          default_: 'local/qwen3-coder',
+          reviewer: 'local/reviewer',
+        ),
+      ),
+    );
+
+    expect(choices.reviewerModel, 'local/reviewer');
+    expect(choices.defaultModel, 'local/qwen3-coder');
+  });
+
+  test('with no reviewer slot the reviewer follows the default', () {
+    final choices = HandoffChoices.of(
+      repos: const [],
+      credentials: const [],
+      models: _models(slots: const ModelSlots(default_: 'local/qwen3-coder')),
+    );
+
+    expect(choices.reviewerModel, 'local/qwen3-coder');
+  });
+
+  test('a model ref is offered when its provider is configured', () {
+    final choices = HandoffChoices.of(
+      repos: const [],
+      credentials: const [],
+      models: _models(
+        slots: const ModelSlots(default_: 'local/qwen3-coder'),
+        discovered: {
+          'local': [const DiscoveredModel(id: 'qwen3-coder')],
         },
-        defaultProfile: 'single',
       ),
     );
 
-    expect(choices.profiles, ['single', 'planner', 'reviewer']);
-    expect(choices.defaultProfile, 'single');
-    expect(choices.hasProfile('planner'), isTrue);
-    expect(choices.hasProfile('gone'), isFalse);
+    expect(choices.configuredProviders, {'local'});
+    expect(choices.hasProviderFor('local/qwen3-coder'), isTrue);
+    // The provider the ref names is what decides: a host that configures no
+    // `remote` could never resolve a ref that names it.
+    expect(choices.hasProviderFor('remote/strong'), isFalse);
+    // A bare name is not a ref at all.
+    expect(choices.hasProviderFor('local'), isFalse);
+    expect(choices.hasProviderFor(''), isFalse);
   });
 
-  test('an implicit default is listed when an active preset implies it', () {
-    // A host may name a profile it does not store: the preset in force is what
-    // the bridge resolves that name through, so the sheet may offer it.
+  test('a host with no models offers nothing', () {
     final choices = HandoffChoices.of(
       repos: const [],
       credentials: const [],
-      models: _models(defaultProfile: 'single', activePreset: 'work'),
+      models: _models(providers: const {}),
     );
 
-    expect(choices.profiles, ['single']);
-    expect(choices.defaultProfile, 'single');
-  });
-
-  test('an implicit default is listed when exactly one preset implies it', () {
-    final choices = HandoffChoices.of(
-      repos: const [],
-      credentials: const [],
-      models: _models(defaultProfile: 'single', presets: const {'local'}),
-    );
-
-    expect(choices.profiles, ['single']);
-  });
-
-  test('an implicit default is left out when nothing implies it', () {
-    // No preset is in force and the host states several, so nothing resolves
-    // the name: offering it would hand over a route the bridge refuses.
-    final choices = HandoffChoices.of(
-      repos: const [],
-      credentials: const [],
-      models: _models(
-        defaultProfile: 'single',
-        presets: const {'local', 'work'},
-      ),
-    );
-
-    expect(choices.profiles, isEmpty);
-    expect(choices.defaultProfile, '');
-  });
-
-  test('a host with stored profiles is listed without an implicit default', () {
-    // The stated default is not stored and nothing implies it, so the stored
-    // profiles are what the sheet offers, and its first one is the default.
-    final choices = HandoffChoices.of(
-      repos: const [],
-      credentials: const [],
-      models: _models(
-        profiles: const {
-          'reviewer': {'build': Binding(preset: 'local')},
-          'single': {'build': Binding(preset: 'local')},
-        },
-        defaultProfile: 'gone',
-      ),
-    );
-
-    expect(choices.profiles, ['reviewer', 'single']);
-    expect(choices.defaultProfile, 'reviewer');
-  });
-
-  test('a stored default is listed first even without a preset', () {
-    final choices = HandoffChoices.of(
-      repos: const [],
-      credentials: const [],
-      models: _models(
-        profiles: const {
-          'alpha': {'build': Binding(preset: 'local')},
-          'zeta': {'build': Binding(preset: 'local')},
-        },
-        defaultProfile: 'zeta',
-      ),
-    );
-
-    expect(choices.profiles, ['zeta', 'alpha']);
-    expect(choices.defaultProfile, 'zeta');
-  });
-
-  test('a host with no models offers no profile', () {
-    final choices = HandoffChoices.of(
-      repos: const [],
-      credentials: const [],
-      models: _models(),
-    );
-
-    expect(choices.profiles, isEmpty);
-    expect(choices.defaultProfile, '');
+    expect(choices.models, isEmpty);
+    expect(choices.defaultModel, '');
+    expect(choices.reviewerModel, '');
     expect(choices.repositories, isEmpty);
   });
 

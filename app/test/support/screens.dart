@@ -179,6 +179,7 @@ import 'package:marshal_app/src/model/handoff_model.dart';
 import 'package:marshal_app/src/model/new_work_model.dart';
 import 'package:marshal_app/src/model/plan_handoff_model.dart';
 import 'package:marshal_app/src/model/project_model.dart';
+import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/ui/new_work/project_composer.dart';
 
 import '../model/support.dart'
@@ -602,7 +603,7 @@ Widget _overview({StateKind? state}) => Overview(
       host: 'local',
       name: 'the gate',
       agent: 'Agent a-1',
-      action: 'Reroutes implementer to local',
+      action: 'Reroutes default to local/deepseek',
       age: '4m',
     ),
     TrippedWatch(
@@ -687,7 +688,10 @@ WatchesModel _watchesFixture() => WatchesModel.fixture(
       onTrip: const OnTrip(
         notify: true,
         resume: false,
-        reroute: RerouteRule(role: 'implementer', preset: 'local'),
+        reroute: RerouteRule(
+          slot: 'default',
+          model: 'local/deepseek-v4.1-flash',
+        ),
       ),
       notify: true,
       resume: false,
@@ -2114,6 +2118,15 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _floorQueue(state: kind),
     },
   ),
+  // The factory itself unwell (legibility plan 4): a stopped scheduler and a
+  // new build waiting to load, above the assembly line.
+  ScreenCase(
+    name: 'floor · factory unwell',
+    ready: () => _floorUnwell(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorUnwell(state: kind),
+    },
+  ),
   ScreenCase(
     name: 'edges sheet',
     ready: () => _edgesSheet(),
@@ -3350,7 +3363,10 @@ Widget _workItemScreen({StateKind? state, String decisionKind = 'question'}) =>
       now: shellNow,
       // The profiles a retry may route the implementer to, as its host serves
       // them (factory decision 7).
-      profiles: const ['single', 'deep'],
+      models: [
+        ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+        ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
+      ],
     );
 
 /// One finding a review recorded (design C5): the severity the bridge kept, the
@@ -3667,7 +3683,10 @@ Widget _stoppedScreen({
   item: wmodel.WorkItemView.of('local', item ?? _notConvergingItem()),
   state: state,
   now: shellNow,
-  profiles: const ['single', 'deep'],
+  models: [
+    ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+    ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
+  ],
   onAccept: onAccept ?? (_) async {},
   onRetryWork: (_) async {},
   onStop: () async {},
@@ -3917,8 +3936,12 @@ const _handoffChoices = HandoffChoices(
       credential: RepositoryCredential.ready,
     ),
   ],
-  profiles: ['single'],
-  defaultProfile: 'single',
+  models: [
+    ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+  ],
+  defaultModel: 'local/single',
+  reviewerModel: 'local/single',
+  configuredProviders: {'local'},
 );
 
 /// A review whose files were changed against a commit the target branch has
@@ -4376,6 +4399,7 @@ Widget _projectScreen({int tab = 0, StateKind? state}) => ProjectPage(
 FloorModel _floorModel({
   List<contract.WorkerSubagent>? subagents,
   bool waiting = false,
+  List<HealthRow> health = const [],
 }) {
   final planItem = factoryItem(
     id: 'wo-15',
@@ -4709,6 +4733,7 @@ FloorModel _floorModel({
       blocked: false,
     ),
     selectedItemId: multiPrItem.id,
+    health: health,
   );
   assert(floor.rack.length == 4);
   return floor;
@@ -4845,6 +4870,35 @@ Widget _floorQueue({StateKind? state}) => FloorScreen(
   onAttachTui: (_) {},
   onOpenTranscript: (_, _) {},
   onMoveQueueRow: (_, {before, after}) {},
+);
+
+/// The Floor with the factory itself unwell (legibility plan 4): a stopped
+/// scheduler and a new build waiting to load, above the assembly line.
+Widget _floorUnwell({StateKind? state}) => FloorScreen(
+  model: _floorModel(
+    health: const [
+      HealthRow(
+        'Scheduler',
+        'The factory has stopped on studio-box. '
+            'Nothing moves until the daemon restarts.',
+      ),
+      HealthRow(
+        'Daemon',
+        'A new build is waiting to load (waiting for: a running turn). '
+            'Run `marshal daemon restart` on studio-box to load it now.',
+      ),
+    ],
+  ),
+  now: shellNow,
+  state: state,
+  staleAge: state == StateKind.stale ? '4m' : null,
+  onRetry: () {},
+  onNewWorkOrder: () {},
+  onSelectOrder: (_, _) {},
+  onSelectProject: (_) {},
+  onSelectHost: (_) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: (_, _) {},
 );
 
 /// The parked-worker transcript in [status]. A held transcript is the thread

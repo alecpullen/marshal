@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../../model/age.dart';
 import '../../model/expected_checks.dart';
+import '../../model/model_choices.dart';
 import '../../model/project_model.dart';
 import '../../model/section_model.dart' show SaveState;
 import '../kit/kit.dart';
@@ -96,17 +97,31 @@ class DefaultsTab extends StatelessWidget {
             onTap: () => _agent(context, draft.agent),
           ),
           RowItem(
-            name: 'Model profile',
-            description: 'The profile new agents of this project run as',
-            value: _words(draft.agentProfile),
-            onTap: () => _text(
+            name: 'Default model',
+            description: 'What new agents of this project run on',
+            value: _routeWords(draft.agentRoute),
+            onTap: () => _route(
               context,
-              title: 'Model profile',
-              label: 'Profile',
-              value: draft.agentProfile,
-              hint: 'A profile from your model settings',
-              onSaved: model.setAgentProfile,
-              onReset: () => model.reset(ProjectField.agentProfile),
+              title: 'Default model',
+              own: draft.agentRoute,
+              models: model.modelChoices,
+              onSaved: model.setAgentRoute,
+              onReset: () => model.reset(ProjectField.agentModel),
+            ),
+          ),
+          RowItem(
+            name: 'Default thinking',
+            description: 'The effort new agents of this project start at',
+            value: _thinkingWords(draft.agentRoute.thinking),
+            onTap: () => _thinking(
+              context,
+              title: 'Default thinking',
+              own: draft.agentRoute.thinking,
+              modelRef: draft.agentRoute.model,
+              models: model.modelChoices,
+              onSaved: (level) => model.setAgentRoute(
+                draft.agentRoute.copyWith(thinking: level),
+              ),
             ),
           ),
           RowItem(
@@ -187,21 +202,25 @@ class DefaultsTab extends StatelessWidget {
         Label('Factory defaults'),
         const SizedBox(height: Space.s8),
         Rows([
-          _roleRow(
+          _routeRow(
             context,
-            name: 'Implementer profile',
-            role: 'implementer',
-            own: draft.implementerProfile,
+            name: 'Implementer pass',
+            own: draft.implementerRoute,
             effective: draft.effectiveImplementer,
-            agentDefault: draft.agentProfile,
+            agentDefault: draft.agentRoute,
+            models: model.modelChoices,
+            onSaved: model.setImplementerRoute,
+            onReset: () => model.reset(ProjectField.implementerRoute),
           ),
-          _roleRow(
+          _routeRow(
             context,
-            name: 'Reviewer profile',
-            role: 'reviewer',
-            own: draft.reviewerProfile,
+            name: 'Reviewer pass',
+            own: draft.reviewerRoute,
             effective: draft.effectiveReviewer,
-            agentDefault: draft.agentProfile,
+            agentDefault: draft.agentRoute,
+            models: model.modelChoices,
+            onSaved: model.setReviewerRoute,
+            onReset: () => model.reset(ProjectField.reviewerRoute),
           ),
           RowItem(
             name: 'Target branch',
@@ -318,33 +337,229 @@ class DefaultsTab extends StatelessWidget {
 
   DateTime get _now => now ?? DateTime.now();
 
-  /// One factory role, with what it resolves to and where that came from.
-  RowItem _roleRow(
+  /// One factory pass, with what it resolves to and where that came from.
+  RowItem _routeRow(
     BuildContext context, {
     required String name,
-    required String role,
-    required String own,
-    required String effective,
-    required String agentDefault,
+    required RouteSpec own,
+    required RouteSpec effective,
+    required RouteSpec agentDefault,
+    required List<ModelChoice> models,
+    required ValueChanged<RouteSpec> onSaved,
+    required VoidCallback onReset,
   }) {
-    final follows = own.trim().isEmpty;
+    final follows = own.isEmpty;
     return RowItem(
       name: name,
       description: follows
           ? 'Following the agent default'
-                '${agentDefault.isEmpty ? ' (not set)' : ': $agentDefault'}'
+                '${agentDefault.isEmpty ? ' (not set)' : ': ${agentDefault.label}'}'
           : 'Its own choice',
-      value: effective.isEmpty ? 'Not set' : effective,
-      onTap: () => _text(
+      value: _routeWords(effective),
+      onTap: () => _route(
         context,
         title: name,
-        label: 'Profile',
-        value: own,
-        hint: 'Leave empty to follow the agent default',
-        onSaved: (value) => model.setRoleProfile(role, value),
-        onReset: () => model.resetRole(role),
+        own: own,
+        effective: effective,
+        models: models,
+        onSaved: onSaved,
+        onReset: follows ? null : onReset,
       ),
     );
+  }
+
+  /// A route as a row says it: the model, and the thinking level when it names
+  /// one.
+  static String _routeWords(RouteSpec route) =>
+      route.isEmpty ? 'Not set' : route.label;
+
+  /// A thinking level as a row says it.
+  static String _thinkingWords(String level) =>
+      level.isEmpty ? 'Model default' : level;
+
+  /// A route edit in the kit's sheet: the models the host serves, with a field
+  /// that filters them or names one outright, and the thinking levels under
+  /// them. One sheet, so a person chooses the model and its effort together
+  /// and nothing appears over anything else.
+  ///
+  /// [own] is what the project itself states; [effective] is what the route
+  /// resolves to after inheritance. The sheet opens on the effective route, so
+  /// a person sees what is in force, but an untouched Save saves nothing: it
+  /// would otherwise pin an inherited pass as its own choice.
+  Future<void> _route(
+    BuildContext context, {
+    required String title,
+    required RouteSpec own,
+    RouteSpec? effective,
+    required List<ModelChoice> models,
+    required ValueChanged<RouteSpec> onSaved,
+    VoidCallback? onReset,
+  }) async {
+    final filter = TextEditingController();
+    final initial = own.isEmpty ? (effective ?? own) : own;
+    var chosen = initial;
+    final answer = await Sheet.show<Object>(
+      context,
+      Sheet(
+        title: title,
+        actions: [
+          Btn.primary('Save', onTap: () => Navigator.maybePop(context, chosen)),
+          if (onReset != null)
+            Btn('Reset', onTap: () => Navigator.maybePop(context, reset)),
+        ],
+        child: StatefulBuilder(
+          builder: (context, setSheet) {
+            final e = Ember.of(context);
+            final typed = filter.text.trim();
+            final needle = typed.toLowerCase();
+            final visible = [
+              for (final choice in models)
+                if (needle.isEmpty || choice.ref.toLowerCase().contains(needle))
+                  choice,
+            ];
+            // A ref the person typed that the list does not hold, so a host
+            // whose cache is empty (or stale) still lets them name a model.
+            final (typedProvider, typedModel) = ModelChoice.split(typed);
+            final useTyped =
+                typedProvider.isNotEmpty &&
+                    typedModel.isNotEmpty &&
+                    !visible.any((choice) => choice.ref == typed)
+                ? typed
+                : null;
+            final levels = thinkingLevelsFor(models, chosen.model);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Field(
+                  label: 'Model',
+                  hint: 'provider/model',
+                  controller: filter,
+                  onChanged: (_) => setSheet(() {}),
+                ),
+                const SizedBox(height: Space.s12),
+                if (visible.isEmpty && useTyped == null)
+                  Text(
+                    'No model matches. The list is what the host last '
+                    'reported; type one as provider/model above, or pick one '
+                    'from Settings, under Models.',
+                    style: e.small.tint(e.muted),
+                  )
+                else
+                  Rows([
+                    if (useTyped != null)
+                      RowItem(
+                        name: useTyped,
+                        description: 'Use this model as typed',
+                        value: useTyped == chosen.model ? 'Current' : null,
+                        mono: true,
+                        selected: useTyped == chosen.model,
+                        onTap: () => setSheet(
+                          () => chosen = chosen.copyWith(model: useTyped),
+                        ),
+                      ),
+                    for (final choice in visible)
+                      RowItem(
+                        name: choice.ref,
+                        description: choice.thinkingLevels.isEmpty
+                            ? 'No thinking levels reported'
+                            : 'thinking ${choice.thinkingLevels.join(', ')}',
+                        value: choice.ref == chosen.model ? 'Current' : null,
+                        mono: true,
+                        selected: choice.ref == chosen.model,
+                        onTap: () => setSheet(
+                          () => chosen = chosen.copyWith(model: choice.ref),
+                        ),
+                      ),
+                  ]),
+                const SizedBox(height: Space.s20),
+                Label('Thinking'),
+                const SizedBox(height: Space.s8),
+                Rows([
+                  RowItem(
+                    name: 'Model default',
+                    description: 'Send no effort and let the model decide',
+                    value: chosen.thinking.isEmpty ? 'Current' : null,
+                    selected: chosen.thinking.isEmpty,
+                    onTap: () =>
+                        setSheet(() => chosen = chosen.copyWith(thinking: '')),
+                  ),
+                  for (final level in levels)
+                    RowItem(
+                      name: level,
+                      description: level == chosen.thinking
+                          ? 'In force now'
+                          : 'Ask for $level effort',
+                      value: level == chosen.thinking ? 'Current' : null,
+                      selected: level == chosen.thinking,
+                      onTap: () => setSheet(
+                        () => chosen = chosen.copyWith(thinking: level),
+                      ),
+                    ),
+                ]),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+    filter.dispose();
+    if (answer == reset) {
+      onReset?.call();
+    } else if (answer is RouteSpec) {
+      // An inherited pass opens on its effective route; saving that value
+      // unchanged would pin the inheritance as the pass's own choice.
+      if (answer != initial || !own.isEmpty) onSaved(answer);
+    }
+  }
+
+  /// A thinking-only edit: the levels the model advertises, with the model's
+  /// own default first.
+  Future<void> _thinking(
+    BuildContext context, {
+    required String title,
+    required String own,
+    required String modelRef,
+    required List<ModelChoice> models,
+    required ValueChanged<String> onSaved,
+  }) async {
+    final levels = thinkingLevelsFor(models, modelRef);
+    final answer = await Sheet.show<Object>(
+      context,
+      Sheet(
+        title: title,
+        actions: [
+          Btn(
+            'Save',
+            onTap: () => Navigator.maybePop(context, _ThinkingAnswer(own)),
+          ),
+        ],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Rows([
+              RowItem(
+                name: 'Model default',
+                description: 'Send no effort and let the model decide',
+                value: own.isEmpty ? 'Current' : null,
+                selected: own.isEmpty,
+                onTap: () =>
+                    Navigator.maybePop(context, const _ThinkingAnswer('')),
+              ),
+              for (final level in levels)
+                RowItem(
+                  name: level,
+                  description: level == own ? 'In force now' : 'Ask for $level',
+                  value: level == own ? 'Current' : null,
+                  selected: level == own,
+                  onTap: () =>
+                      Navigator.maybePop(context, _ThinkingAnswer(level)),
+                ),
+            ]),
+          ],
+        ),
+      ),
+    );
+    if (answer is _ThinkingAnswer) onSaved(answer.level);
   }
 
   /// A text edit in the kit's sheet, with Reset as its second action.
@@ -938,4 +1153,12 @@ class _ChecksSheetState extends State<_ChecksSheet> {
     if (!checks.contains(check)) checks.add(check);
     widget.model.setExpectedChecks(checks);
   }
+}
+
+/// What the thinking sheet answers: the level chosen.
+@immutable
+class _ThinkingAnswer {
+  const _ThinkingAnswer(this.level);
+
+  final String level;
 }

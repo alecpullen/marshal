@@ -1,4 +1,5 @@
 import '../../model/age.dart';
+import '../../model/model_choices.dart';
 import '../../model/pulls_model.dart';
 import '../../model/thread_ref.dart';
 import '../../model/work_item_model.dart';
@@ -44,7 +45,7 @@ class WorkItemScreen extends StatefulWidget {
     this.onAnswer,
     this.onRetryWork,
     this.onReconcile,
-    this.profiles = const [],
+    this.models = const [],
     this.onComplete,
     this.onMergeAndComplete,
     this.onReopen,
@@ -100,10 +101,10 @@ class WorkItemScreen extends StatefulWidget {
   /// stopped when [stopped] (factory decision 7).
   final Future<void> Function({bool stopped})? onReconcile;
 
-  /// The profiles the host serves, for the retry's menu: read once when the
+  /// The models the host serves, for the retry's picker: read once when the
   /// screen opens, and empty when the list could not be read, which leaves
   /// the current profile the only choice.
-  final List<String> profiles;
+  final List<ModelChoice> models;
 
   /// Says the work counts as done.
   final Future<void> Function()? onComplete;
@@ -255,7 +256,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             onAnswer: widget.onAnswer,
             onRetryWork: widget.onRetryWork,
             onReconcile: widget.onReconcile,
-            profiles: widget.profiles,
+            models: widget.models,
             onComplete: widget.onComplete,
             onMergeAndComplete: widget.onMergeAndComplete,
             onReopen: widget.onReopen,

@@ -4,12 +4,12 @@
 
 ## 1. Goal & Scope
 
-Resolve all verified P0, P1, and P2 stability, security, data-integrity, concurrency, resource-leak, and state-machine bugs discovered in the alpha-to-beta audits across the core agent (`B1`–`B5`), TUI & client seam (`B6`–`B7`), and daemon service (`B8`–`B11`) so Marshal is reliable enough for beta release.
+Resolve all verified P0, P1, and P2 stability, security, data-integrity, concurrency, resource-leak, and state-machine bugs discovered across the full-repository alpha-to-beta audits: core agent (`B1`–`B5`), TUI & client seam (`B6`–`B7`), daemon service (`B8`–`B11`), ACP/external agents (`B12`), trust/plugins/hooks/redaction/DB/CLI (`B13`), repo/LSP/diagnostics/retrieval/SDD plans (`B14`), and Flutter Studio & Tray app (`B15`).
 
 ### Non-goals
 - Do **not** change user-facing configuration schemas or remove model presets/profiles (handled separately by `docs/direct-models/`, which lands ahead of B6 — so B6 intentionally excludes `presetflow/` and `ActivePreset`/`AgentProfiles` panel paths).
-- Do **not** alter Flutter Studio UI (`app/`) or `web/bridge/contract/` wire schemas.
-- Do **not** import anything outside the Go standard library under `web/` (`TestWebIsStdlibOnly` must stay green).
+- Do **not** alter `web/bridge/contract/` wire schemas or `app/lib/src/client/contract.g.dart`.
+- Do **not** import anything outside the Go standard library under `web/` (`TestWebIsStdlibOnly` must stay green), and keep Flutter Studio design-system & boundary tests green (`app/test/boundary_test.dart`, `design_rules_test.dart`).
 - Do **not** add new features beyond fixing the verified stability, safety, and correctness bugs below.
 
 ---
@@ -169,3 +169,37 @@ Resolve all verified P0, P1, and P2 stability, security, data-integrity, concurr
    - `AdvanceFactory` checks `last.Outcome.Error != ""` in `case "implement"` and `case "review"` instead of jumping to `publish`/parking; in-flight worker attestation parks the worker and records a `"park"` effect with `ResumeTo`; `seed_not_run` guards with `!c.executing(e.ID)`; stacked `create_pr` recovery compares against `factoryPRBase(item)`; started dependent items raise `need_failed` when a need stops/closes without merging.
 3. **Worker slot cleanup & Coordinator stopping/delivery (`factory_ownership.go`, `fleet.go`, `coordinator_supervise.go`, `coordinator_assignments.go`)**:
    - `ResumeFactoryWorkerFresh` and `Fleet.spawn` release slots/runtimes on every post-`startRuntime` error; `coordinatorSuperviseStoppingTask` resumes unsettled local and remote assignments; `coordinatorRetryAssignment` holds `lockAssignment`; `deliverInstruction` only marks `Prompted = true` once prompt delivery succeeds.
+
+### Domain B12 — ACP Server & External Agents Hardening
+1. **External agent workspace containment & lifecycle (`internal/extagent/`)**:
+   - `locationTarget` resolves relative paths against `root` with symlink-aware containment (preventing `../../...` from bypassing the outside-workspace `System` gate); `process.Close()` closes `stderrR` on grace timeout; `Engine.ensure` passes `e.closedCtx` to `Dial`.
+2. **ACP `State.Config` race safety & path resolution (`internal/acp/`, `internal/acp/service/`)**:
+   - All unlocked `State.Config` reads use `ConfigSnapshot()`; `answers.go` clones `Permissions.Rules` before appending and resolves `alwaysRule` via `userConfigPath` / `MARSHAL_CONFIG_DIR`; `sharedSkillsDir()` uses `s.pluginHome()`.
+3. **ACP managers, `agentregistry` & `viewmodel`**:
+   - `SkillsManager` checks `rt.Trusted` for `project` scope and honors `MARSHAL_CONFIG_DIR`; staging tokens use random/non-colliding IDs with `ValidName` checks; `FilesManager.resolve` checks `.git` post-`SafeResolve`; `perCwdLister` refcounts cached DB handles across TTL expiry; `agentregistry` rejects `"."` commands and closes idle per-call transports; `viewmodel.StepDiffs` guards nil nodes.
+
+### Domain B13 — Trust, Plugins, Hooks, Redaction, SQLite DB & CLI Hardening
+1. **Trust & plugin integrity (`internal/trust/`, `internal/plugins/`, `internal/app/`, `internal/hooks/`, `cmd/marshal/plugin.go`)**:
+   - `trust.ConfigHashFor` covers `.marshal/plugins-lock.json` and `.marshal/plugins/` (keeping backward-compatible single-file hashing when no workspace/plugin files exist); `trust.Store.Save` and `Lockfile.Write` write atomically; `SetTrust` refuses to wipe corrupted `trust.json`.
+   - `plugins.HashDir` rejects symlinks; `ScanPlugin` checks non-symlink regular files; `LoadStore`/`runPluginRemove`/`updateOne` enforce `plugins.ValidName`; `ValidateCloneSource` rejects plain local paths; `runPluginUpdate` iterates a cloned slice.
+   - `reloadAgentRuntime` preserves `HookRunner` before `CopyFrom`, `enterTrustedConfig` loads project plugins, and `pre_tool_use` `rewrite` hooks still run subsequent blocking hooks.
+2. **Redaction, export & skills (`internal/redact/`, `internal/export/`, `internal/skills/`)**:
+   - `redact.Secrets` scans assignments iteratively in $O(N)$ without discarding trailing secrets after non-secret keys, handles JSON-quoted keys and opaque Bearer tokens; `export` redacts `Title`, uses `0600` for unredacted output, and adds a non-script CSP; `installBundleDir` validates `ValidName`; `skills/fetch` matches `http`/`https` case-insensitively.
+3. **SQLite concurrency & CLI fixes (`internal/db/`, `cmd/marshal/`)**:
+   - `db.Migrate`/`runMigrations` and `SaveMemoryWith` use `BEGIN IMMEDIATE` transactions; `PruneSnapshotsOlderThan` batches deletes; `DeleteSession` clears `scratchpad_entries`; `marshal studio` passes exact instance socket to `studioListenerWarning`; `marshal daemon --instance spawn` forwards `inst`; `daemon install` checks collisions before writing `config.toml`; read-only `history`/`calibrate-tokens` stat DB before opening and anchor at `repo.Root`.
+
+### Domain B14 — Repo Intelligence, LSP, Diagnostics, Retrieval & SDD Plans
+1. **LSP framing, containment & protocol safety (`internal/lsp/`)**:
+   - `readMessage` rejects negative/oversized `Content-Length` with case-insensitive header parsing; `SymbolQuery.resolve` enforces symlink-aware workspace containment; `readLoop` propagates JSON-RPC `"error"` responses and dispatches server requests asynchronously; `Client.Request` cleans `pending` on error; `Workspace.DidWrite` & `DocumentSymbols` serialize/coordinate per-URI notifications; `WaitReady`/`settle` honor `ctx.Done()`.
+2. **Diagnostics, SDD plans, retrieval & repo (`internal/diagnostics/`, `internal/sddplans/`, `internal/retrieval/`, `internal/repo/`)**:
+   - `Checker.Check` treats empty commands as disabled and preserves spaces in `{package}`; `sddplans.DraftPath` caps slug length, returns non-`ENOENT` stat errors, and bounds retries; `Scaffold` calls `assertPlansInsideRepo`; `Discover` skips symlinked `.md`; `completedCount` surfaces errors; `SemanticSource.vectors` queries `ChunkGeneration` inside `s.mu.Lock()`; `cosine` returns `0` on `NaN`/`Inf`; `Scanner.walk` handles symlinked roots and resets `s.skipped`; `headerSignature` checks bounds; `gitinfo` resolves relative `gitdir:` against `filepath.Dir(gitPath)`.
+3. **Commands, contextpack, capture & history (`internal/commands/`, `internal/contextpack/`, `internal/capture/`, `internal/history/`)**:
+   - `/rename` truncates on rune boundaries; `/export` handles `/` and missing nested dirs cleanly; `contextpack` structurally sorts `!IsVolatile` ahead of `IsVolatile` and preserves `SessionSummaries` order in `MergeMemories`; `capture/darwin.go` uses a `0700` `MkdirTemp`; `history.ListGenerations` handles turn-count errors.
+
+### Domain B15 — Flutter Studio & Tray App Hardening
+1. **Transport, SSE & Tray process safety (`app/lib/src/client/`, `app/lib/src/daemon/`, `app/lib/src/menu/`)**:
+   - `EventStream` cancels underlying web/IO line streams on `stop()`, checks `_runGeneration` across all `_run` branches, and clears `_data`/`_eventId` on reconnect; `BridgeClient.recordsSends()` clears transient failures and wraps `FormatException`; host discovery catches `TypeError`; `DaemonCli._spawn` enforces a subprocess timeout killing stalled children, `logPath` checks `isNotEmpty`, and `TrayApp._refresh()` guards against overlapping polls while catching `open()` errors.
+2. **Model lifecycle & async race safety (`app/lib/src/model/`)**:
+   - `NewProjectModel` supports empty `clients` (`String? _host`); `StackStore.reopen()` restarts stopped streams; `ChangeNotifier` models (`TerminalSession`, `AgentRegistryModel`, `FilesModel`, `PreviewModel`, `ComposerModel`, `SectionModel` + subclasses, `ProjectModel`, `EnvironmentModel`, `RunModel`, `HandoffModel`, `ConnectRepoModel`, `FactorySettingsModel`, `SignalsStore`) guard `_disposed` and clean up timers/PTYs; `MarshalModel`, `InspectModel`, and `ChangesModel` add async epoch guards.
+3. **UI & composition root stability (`app/lib/main.dart`, `app/lib/src/ui/`)**:
+   - `main.dart` replaces all 15 unguarded `firstWhere` host lookups with a safe helper and manages `EnvironmentModel` disposal cleanly; `_ThreadPlaceState._sendBack` re-checks `mounted` and `_pull != null` and catches errors; `_MarshalDraftComposerState` updates listeners in `didUpdateWidget`; `_MarshalRegionState` stops calling `store.start()` inside `build()`; `_StudioState` guards host-scope report epochs and prunes forgotten hosts; UI actions catch async failures; `SelectionLayer` wires `onPointerCancel`.

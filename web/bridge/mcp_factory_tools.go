@@ -2028,7 +2028,43 @@ type factoryToolDetail struct {
 	Decision     *factoryToolDecisionView `json:"decision,omitempty"`
 	Outcome      *factoryToolOutcomeView  `json:"outcome,omitempty"`
 	History      []FactoryEvent           `json:"history"`
-	Link         string                   `json:"link"`
+	// Completion is what the item's delivery pull request and its merge batch
+	// say, so a client sees a merge that failed and a pull request that
+	// conflicts without reading the journal. Conflict is present while the
+	// delivery pull request conflicts with its base and the factory has not
+	// finished answering it: "repairing" when the factory is resolving it on
+	// its own, "needs_you" when a person has to act.
+	Completion *factoryToolCompletionView `json:"completion,omitempty"`
+	Conflict   *factoryToolConflictView   `json:"conflict,omitempty"`
+	Link       string                     `json:"link"`
+}
+
+// factoryToolCompletionView is the part of an item's completion a client acts
+// on: the forge's last word on merging the delivery pull request and the merge
+// batch the person authorized.
+type factoryToolCompletionView struct {
+	Status    string                `json:"status,omitempty"`
+	Mergeable string                `json:"mergeable,omitempty"`
+	Batch     *factoryToolBatchView `json:"batch,omitempty"`
+}
+
+// factoryToolBatchView is one merge batch: its state and each step's result,
+// which is where a merge the forge refused says why.
+type factoryToolBatchView struct {
+	State string                `json:"state"`
+	Steps []factoryToolStepView `json:"steps"`
+}
+
+type factoryToolStepView struct {
+	Number int    `json:"number"`
+	State  string `json:"state"`
+	Result string `json:"result,omitempty"`
+}
+
+// factoryToolConflictView names a conflict with the base and who has it.
+type factoryToolConflictView struct {
+	State  string `json:"state"`
+	Reason string `json:"reason"`
 }
 
 // factoryToolNeedView is one need as a client reads it: the item it names and
@@ -2115,7 +2151,35 @@ func (s *Server) factoryToolDetail(projectID string, item FactoryItem) factoryTo
 		History:      factoryToolHistory(item.History),
 		Link:         s.factoryToolLink(item.ID),
 	}
+	view.Completion = factoryToolCompletion(item)
+	if state, reason := factoryConflictStatus(item); state != "" {
+		view.Conflict = &factoryToolConflictView{State: state, Reason: factoryToolClip(reason, factoryToolTextLimit)}
+	}
 	return view
+}
+
+// factoryToolCompletion renders the completion facts of one item, or nothing
+// when it has none.
+func factoryToolCompletion(item FactoryItem) *factoryToolCompletionView {
+	if item.Completion == nil {
+		return nil
+	}
+	out := &factoryToolCompletionView{Status: factoryCompletionStatus(item)}
+	if len(item.PRs) > 0 {
+		for _, l := range item.Completion.Links {
+			if l.PR.Number == item.PRs[len(item.PRs)-1].Number {
+				out.Mergeable = l.PR.Mergeable
+			}
+		}
+	}
+	if b := item.Completion.Batch; b != nil {
+		batch := &factoryToolBatchView{State: b.State, Steps: make([]factoryToolStepView, 0, len(b.Steps))}
+		for _, st := range b.Steps {
+			batch.Steps = append(batch.Steps, factoryToolStepView{Number: st.Number, State: st.State, Result: factoryToolClip(st.Result, factoryToolTextLimit)})
+		}
+		out.Batch = batch
+	}
+	return out
 }
 
 // factoryToolNeeds answers one item's needs with the state each derives from

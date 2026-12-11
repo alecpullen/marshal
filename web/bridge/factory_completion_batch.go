@@ -142,6 +142,11 @@ func factoryMergeSteps(i FactoryItem, completion FactoryCompletion, cmd *Factory
 		if link.Number != pr.Number || link.HeadSHA != pr.HeadSHA || link.BaseRef != pr.BaseRef {
 			return nil, fmt.Errorf("%w: pull request #%d changed since it was reviewed; refresh the review", ErrFactoryConflict, pr.Number)
 		}
+		if link.Mergeable == "conflicting" {
+			// The forge said so the last time it was asked: a merge sent now
+			// would be refused, so the batch is not authorized at all.
+			return nil, fmt.Errorf("%w: pull request #%d conflicts with %s; it has to be repaired before it can merge", ErrFactoryConflict, pr.Number, link.BaseRef)
+		}
 		steps = append(steps, FactoryMergeStep{
 			RepoID:   pr.RepoID,
 			Number:   pr.Number,
@@ -574,6 +579,13 @@ func (c *FactoryController) runCompletionStep(ctx context.Context, item FactoryI
 		return c.confirmCompletionStep(item.ID, n, after, "merged")
 	}
 	if errors.Is(mergeErr, ErrFactoryMergeRejected) {
+		if factoryMergeRefusedForConflict(mergeErr) {
+			// The forge refused because the pull request conflicts with its base:
+			// the batch stops with that said, and the conflict is journalled as a
+			// detection, so the item is repaired instead of left looking ready.
+			reason := fmt.Sprintf("pull request #%d conflicts with %s, so the forge refused the merge (%s); the factory is sending the implementer to resolve the conflict, and the merge can be tried again once the item is ready", step.Number, step.BaseRef, mergeErr.Error())
+			return c.stopCompletionStepConflict(item.ID, n, "failed", reason)
+		}
 		return c.stopCompletionStep(item.ID, n, "failed", mergeErr.Error())
 	}
 	reason := fmt.Sprintf("the merge of #%d is not proven", step.Number)
@@ -671,6 +683,18 @@ func (c *FactoryController) confirmCompletionStep(itemID string, n int, pr Facto
 // Every later entry stays unattempted: a stopped batch needs a new explicit
 // user decision and fresh evidence, and nothing resumes it on its own.
 func (c *FactoryController) stopCompletionStep(itemID string, n int, state, reason string) error {
+	return c.stopCompletionStepWith(itemID, n, state, reason, false)
+}
+
+// stopCompletionStepConflict is stopCompletionStep for a merge the forge refused
+// because the pull request conflicts with its base. Beside the stopped batch it
+// journals the conflict as a detection, and the link the person reviewed stops
+// saying the pull request is clean.
+func (c *FactoryController) stopCompletionStepConflict(itemID string, n int, state, reason string) error {
+	return c.stopCompletionStepWith(itemID, n, state, reason, true)
+}
+
+func (c *FactoryController) stopCompletionStepWith(itemID string, n int, state, reason string, conflict bool) error {
 	current, err := c.store.Get(itemID)
 	if err != nil {
 		return nil
@@ -690,6 +714,15 @@ func (c *FactoryController) stopCompletionStep(itemID string, n int, state, reas
 		completion.Batch = batch
 		dst.Completion = &completion
 		dst.History = append(dst.History, FactoryEvent{At: now, Kind: "completion_batch_stopped", Message: fmt.Sprintf("#%d %s: %s", step.Number, state, reason)})
+		if conflict {
+			if idx, ok := factoryLinkIndex(completion.Links, step.RepoID, step.NodeID); ok {
+				completion.Links[idx].PR.Mergeable = "conflicting"
+				completion.Links[idx].ObservedAt = now
+				completion.Links[idx].Fresh = true
+				dst.Completion = &completion
+			}
+			dst.History = append(dst.History, FactoryEvent{At: now, Kind: factoryEventMergeConflict, Message: fmt.Sprintf("pull request #%d conflicts with %s: the forge refused its merge", step.Number, step.BaseRef)})
+		}
 		return nil
 	})
 	if errors.Is(err, ErrFactoryConflict) {

@@ -79,9 +79,15 @@ func TestCopyFromTransfersVerificationGate(t *testing.T) {
 type blockingTitleManager struct {
 	entered chan struct{}
 	release chan struct{}
+	// onEnter runs once the title call is issued and before it blocks, so a
+	// test can inspect state as of that instant.
+	onEnter func()
 }
 
 func (m *blockingTitleManager) OnUserTurn(ctx context.Context, _ string) {
+	if m.onEnter != nil {
+		m.onEnter()
+	}
 	close(m.entered)
 	select {
 	case <-m.release:
@@ -89,13 +95,23 @@ func (m *blockingTitleManager) OnUserTurn(ctx context.Context, _ string) {
 	}
 }
 
+func (m *blockingTitleManager) TitleTimeout() time.Duration { return 20 * time.Millisecond }
+
+// TestRunnerPublishesUserMessageBeforeTitleGeneration proves the prompt is
+// published before the turn's title call is issued. Titling is off-path now
+// (async-title item 1): it is armed at turn start without I/O and issued on
+// the main request's first stream event, so what must hold is that the user
+// message is already in the transcript when the title call starts — never that
+// titling blocks the turn.
 func TestRunnerPublishesUserMessageBeforeTitleGeneration(t *testing.T) {
 	state := newTestState(t)
 	p := &agenttest.ScriptedProvider{
 		Responses: scriptRepeats(1, `{"rationale":"done","action":{"type":"final","content":"ok"}}`),
 	}
 	r := NewRunner(p, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	var atIssue []session.Message
 	mgr := &blockingTitleManager{entered: make(chan struct{}), release: make(chan struct{})}
+	mgr.onEnter = func() { atIssue = state.Messages() }
 	r.TitleManager = mgr
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -113,15 +129,15 @@ func TestRunnerPublishesUserMessageBeforeTitleGeneration(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("title generation never started")
 	}
-	messages := state.Messages()
-	if len(messages) != 1 || messages[0].Role != session.RoleUser || messages[0].Content != "show me immediately" {
-		t.Fatalf("user message must be visible while title generation is blocked; got %+v", messages)
+	if len(atIssue) == 0 || atIssue[0].Role != session.RoleUser || atIssue[0].Content != "show me immediately" {
+		t.Fatalf("user message must be published before the title call is issued; got %+v", atIssue)
 	}
 }
 
 type fakeTitleManager struct{}
 
 func (fakeTitleManager) OnUserTurn(context.Context, string) {}
+func (fakeTitleManager) TitleTimeout() time.Duration        { return time.Second }
 
 // seqCounter hands out monotonically increasing sequence numbers so a test
 // can assert that one event happened before another without relying on
@@ -156,6 +172,8 @@ func (m *recordingTitleManager) OnUserTurn(_ context.Context, goal string) {
 	m.orders = append(m.orders, order)
 }
 
+func (m *recordingTitleManager) TitleTimeout() time.Duration { return time.Second }
+
 func (m *recordingTitleManager) snapshot() ([]string, []int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -163,14 +181,16 @@ func (m *recordingTitleManager) snapshot() ([]string, []int) {
 }
 
 // seqProvider wraps a scripted provider and records the sequence number of
-// every Chat call, so a test can prove the title manager ran before the
-// turn's first provider request.
+// every Chat call and of the moment each request's first stream event was
+// delivered to the runner, so a test can prove the off-path title was issued
+// only once the main request was provably in flight.
 type seqProvider struct {
 	*agenttest.ScriptedProvider
 	seq *seqCounter
 
-	mu     sync.Mutex
-	orders []int
+	mu          sync.Mutex
+	orders      []int
+	firstEvents []int
 }
 
 func (p *seqProvider) Chat(ctx context.Context, req schema.ChatRequest) (<-chan schema.ChatEvent, error) {
@@ -178,14 +198,43 @@ func (p *seqProvider) Chat(ctx context.Context, req schema.ChatRequest) (<-chan 
 	p.mu.Lock()
 	p.orders = append(p.orders, order)
 	p.mu.Unlock()
-	return p.ScriptedProvider.Chat(ctx, req)
+	inner, err := p.ScriptedProvider.Chat(ctx, req)
+	if err != nil {
+		return inner, err
+	}
+	// Forward through an unbuffered channel so the recorded sequence number
+	// happens-before the runner consumes the event: the send cannot complete
+	// until the consumer receives it, and dispatch happens after that.
+	out := make(chan schema.ChatEvent)
+	go func() {
+		defer close(out)
+		first := true
+		for event := range inner {
+			if first {
+				first = false
+				n := p.seq.next()
+				p.mu.Lock()
+				p.firstEvents = append(p.firstEvents, n)
+				p.mu.Unlock()
+			}
+			out <- event
+		}
+	}()
+	return out, nil
+}
+
+// firstEventOrders returns the recorded first-event sequence numbers.
+func (p *seqProvider) firstEventOrders() []int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]int(nil), p.firstEvents...)
 }
 
 // TestRunnerInvokesTitleManagerOnTurnStart proves the runner drives the
-// turn-start titler on a real RunTask turn: the manager is invoked with the
-// user's goal before the turn's first provider Chat, and again on a second
-// turn (the manager itself decides when to call the title model; the runner
-// just calls it at every turn start).
+// off-path titler on a real RunTask turn: the manager is invoked with the
+// user's goal, but only after that turn's main request is in flight — the
+// first stream event has been delivered — never at turn start. It is invoked
+// once per turn, including on a second turn.
 func TestRunnerInvokesTitleManagerOnTurnStart(t *testing.T) {
 	state := newTestState(t)
 	seq := &seqCounter{}
@@ -209,26 +258,31 @@ func TestRunnerInvokesTitleManagerOnTurnStart(t *testing.T) {
 	if goals[0] != "first goal" {
 		t.Fatalf("title manager goal = %q, want %q", goals[0], "first goal")
 	}
-	if len(p.orders) == 0 {
-		t.Fatal("main provider Chat was never called")
+	firstEvents := p.firstEventOrders()
+	if len(firstEvents) == 0 {
+		t.Fatal("main provider's first stream event was never delivered")
 	}
-	if orders[0] > p.orders[0] {
-		t.Fatalf("title manager ran after the turn's first provider Chat (manager seq %d, chat seq %d)", orders[0], p.orders[0])
+	if orders[0] < firstEvents[0] {
+		t.Fatalf("title manager ran before the turn's first provider stream event (manager seq %d, first event seq %d)", orders[0], firstEvents[0])
 	}
 
-	// Second turn: invoked again, still before that turn's first Chat.
+	// Second turn: invoked again, still only after that turn's first event.
 	if _, err := r.RunTask(context.Background(), "second goal"); err != nil {
 		t.Fatalf("second RunTask err = %v", err)
 	}
 	goals, orders = mgr.snapshot()
+	firstEvents = p.firstEventOrders()
 	if len(goals) != 2 {
 		t.Fatalf("title manager invoked %d times after second turn, want 2", len(goals))
 	}
 	if goals[1] != "second goal" {
 		t.Fatalf("second title manager goal = %q, want %q", goals[1], "second goal")
 	}
-	if orders[1] > p.orders[1] {
-		t.Fatalf("title manager ran after the second turn's provider Chat (manager seq %d, chat seq %d)", orders[1], p.orders[1])
+	if len(firstEvents) < 2 {
+		t.Fatalf("second turn's first stream event was never delivered (got %d)", len(firstEvents))
+	}
+	if orders[1] < firstEvents[1] {
+		t.Fatalf("title manager ran before the second turn's first stream event (manager seq %d, first event seq %d)", orders[1], firstEvents[1])
 	}
 }
 

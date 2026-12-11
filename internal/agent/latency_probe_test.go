@@ -56,6 +56,17 @@ type latencyProbeRow struct {
 }
 
 func probeMS(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
+
+// probePhaseMs returns the recorded duration of the named preflight phase, or
+// -1 when the phase was not recorded at all.
+func probePhaseMs(phases []TurnPhase, name string) int64 {
+	for _, p := range phases {
+		if p.Name == name {
+			return p.DurationMs
+		}
+	}
+	return -1
+}
 func probeLog(t *testing.T, row latencyProbeRow) {
 	t.Helper()
 	b, err := json.Marshal(row)
@@ -354,6 +365,22 @@ func TestLatencyProbe(t *testing.T) {
 			}
 			if first.IsZero() {
 				t.Fatal("no provider request")
+			}
+			if tc.title > 0 {
+				// async-title item 1: the title call is armed at turn start and
+				// issued on the first provider stream event, so its cost can
+				// only appear at the turn's join — never in prompt_ready_ms.
+				// The title phase is arm-only and reports <1ms.
+				if got := probePhaseMs(metrics.Phases, "title"); got != 0 {
+					t.Fatalf("case %s: title phase = %dms, want <1ms (arm only)", tc.name, got)
+				}
+				if metrics.PromptReadyMs >= tc.title.Milliseconds() {
+					t.Fatalf("case %s: prompt_ready_ms = %d includes the injected title time (%s)", tc.name, metrics.PromptReadyMs, tc.title)
+				}
+				if got := st.Title(); got == "" {
+					t.Fatalf("case %s: no title produced; the off-path call must still land", tc.name)
+				}
+				probeLog(t, latencyProbeRow{Kind: "turn", Case: tc.name + "_prompt_ready_ms", MetricsMS: metrics.PromptReadyMs})
 			}
 			offsets := make([]float64, len(requestStarts))
 			for i, at := range requestStarts {

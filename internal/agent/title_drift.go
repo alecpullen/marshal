@@ -15,30 +15,46 @@ import (
 // asks for a fresh session title.
 const newTaskPrefix = "new task"
 
-// TitleManager runs at most one small LLM call at the start of a user turn,
-// before the main request: turn 1 generates the initial title; later turns
-// re-title only when the user explicitly starts a new task (see
-// newTaskPrefix). Ordinary turns make no call at all, so titling never adds
-// turn-start latency. The call is synchronous (safe on single-model backends)
-// and never fails the turn: errors and timeouts keep the current title.
+// TitleManager runs at most one small LLM call per user turn: turn 1 generates
+// the initial title; later turns re-title only when the user explicitly starts
+// a new task (see newTaskPrefix). Ordinary turns make no call at all, so
+// titling never adds turn-start latency.
+//
+// The call is armed at turn start, issued once the turn's main request is
+// provably in flight, and bounded by the turn at the join — not by a deadline
+// of its own, which would expire while the request queued behind a
+// single-backend main request. It never fails the turn: errors and timeouts
+// keep the current title.
 type TitleManager interface {
+	// OnUserTurn runs one turn's titling. The caller bounds it: an off-path
+	// title carries no deadline of its own, because a single-backend provider
+	// queues it behind the running main request.
 	OnUserTurn(ctx context.Context, goal string)
+	// TitleTimeout is the time the turn gives this call after its answer
+	// completes, before cancelling it.
+	TitleTimeout() time.Duration
 }
 
 type titleManager struct {
-	state *session.State
-	gen   *titleGenerator
+	state   *session.State
+	gen     *titleGenerator
+	timeout time.Duration
 }
 
+// TitleTimeout reports the join grace the turn gives the title call.
+func (m *titleManager) TitleTimeout() time.Duration { return m.timeout }
+
 // NewTitleManager wires the turn-start titler. timeout caps the title call;
-// values <= 0 fall back to the title-call default.
+// values <= 0 fall back to the title-call default. The value is carried by the
+// manager (TitleTimeout) because the turn enforces it at the join.
 func NewTitleManager(p provider.Provider, model string, state *session.State, timeout time.Duration) TitleManager {
 	if timeout <= 0 {
 		timeout = titleCallTimeout
 	}
 	return &titleManager{
-		state: state,
-		gen:   &titleGenerator{provider: p, model: model, state: state, timeout: timeout},
+		state:   state,
+		gen:     &titleGenerator{provider: p, model: model, state: state},
+		timeout: timeout,
 	}
 }
 

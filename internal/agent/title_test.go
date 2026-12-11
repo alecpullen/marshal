@@ -56,7 +56,6 @@ func TestGenerateTitleStoresNonEmptyTitle(t *testing.T) {
 		provider: p,
 		model:    "tiny",
 		state:    state,
-		timeout:  2 * time.Second,
 	}
 	tg.generate(context.Background(), "where is the parser?")
 
@@ -71,7 +70,7 @@ func TestGenerateTitleRequestOrdering(t *testing.T) {
 	var got schema.ChatRequest
 	p := &requestCaptureProvider{recordingProvider: recordingProvider{responses: []string{"Fix parser bug"}}, capture: &got}
 	state := newTestState(t)
-	tg := &titleGenerator{provider: p, model: "tiny", state: state, timeout: time.Second}
+	tg := &titleGenerator{provider: p, model: "tiny", state: state}
 
 	tg.generate(context.Background(), "where is the parser?")
 
@@ -90,7 +89,7 @@ func TestGenerateTitleSkipsWhenTitleAlreadySetManually(t *testing.T) {
 	p := &recordingProvider{responses: []string{"auto"}}
 	state := newTestState(t)
 	state.SetTitleManual("my manual title")
-	tg := &titleGenerator{provider: p, model: "tiny", state: state, timeout: time.Second}
+	tg := &titleGenerator{provider: p, model: "tiny", state: state}
 	tg.generate(context.Background(), "anything")
 	if got := state.Title(); got != "my manual title" {
 		t.Fatalf("manual title overwritten: %q", got)
@@ -104,7 +103,7 @@ func TestGenerateTitleTruncatesOverlong(t *testing.T) {
 	long := strings.Repeat("a", 120)
 	p := &recordingProvider{responses: []string{long}}
 	state := newTestState(t)
-	tg := &titleGenerator{provider: p, model: "tiny", state: state, timeout: time.Second}
+	tg := &titleGenerator{provider: p, model: "tiny", state: state}
 	tg.generate(context.Background(), "q")
 	if got := state.Title(); len(got) > 50 {
 		t.Fatalf("title not truncated: %d chars", len(got))
@@ -120,7 +119,6 @@ func TestGenerateTitleDoesNotOverwriteConcurrentRename(t *testing.T) {
 		provider: p,
 		model:    "tiny",
 		state:    state,
-		timeout:  2 * time.Second,
 	}
 
 	// generate() runs synchronously in the test goroutine. The provider
@@ -178,7 +176,7 @@ func TestGenerateTitleFailureLeavesFallback(t *testing.T) {
 	p := &failProvider{}
 	state := newTestState(t)
 	state.SetTitle("fallback") // simulate an existing fallback name
-	tg := &titleGenerator{provider: p, model: "tiny", state: state, timeout: time.Second}
+	tg := &titleGenerator{provider: p, model: "tiny", state: state}
 	tg.generate(context.Background(), "q")
 	if got := state.Title(); got != "fallback" {
 		t.Fatalf("title changed on failure: %q", got)
@@ -202,7 +200,7 @@ var (
 func TestGenerateTitleTruncatesRuneSafely(t *testing.T) {
 	p := &recordingProvider{responses: []string{strings.Repeat("界", 60)}}
 	state := newTestState(t)
-	tg := &titleGenerator{provider: p, model: "tiny", state: state, timeout: 2 * time.Second}
+	tg := &titleGenerator{provider: p, model: "tiny", state: state}
 	tg.generate(context.Background(), "anything")
 
 	got := state.Title()

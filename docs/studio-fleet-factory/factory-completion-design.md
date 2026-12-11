@@ -129,3 +129,52 @@ confirmation; completion with open PRs; planner unavailable/stale; reopen with
 no agent started; legacy journal replay and existing factory ownership. Check
 phone and desktop interaction, accessible confirmation and failure recovery.
 Record untested live-forge and planner scenarios as untested.
+
+## Amendment: a ready item's pull request that later conflicts, a merge that fails, and waits the factory keeps
+
+Found live (item "Factory subagents 1", PR #271): the item reached `ready` with
+a clean link, other pull requests merged into the target, the forge began
+reporting the pull request as conflicting, and the item stayed `ready` with a
+link that still said `clean`. "Merge and complete" was refused by the forge with
+405 "Pull Request has merge conflicts", the batch stopped, and the Studio showed
+nothing. The same family of bug — the factory not reading the forge again, or
+reading it and not acting — produced two more cases (restack conflicts retried
+every ten seconds, and `ci_wait` decisions left standing after the checks
+finished).
+
+- **Detect.** A ready item is read on its poll interval, and the delivery link
+  now follows the read: `mergeable` is part of what makes two reads agree, so a
+  link that was `clean` says `unknown` or `conflicting` as soon as the forge does.
+  `unknown` (GitHub computes mergeability lazily) is never read as clean and
+  never as a conflict; the next read asks again. A merge the forge refuses for
+  conflicts (405/409/422 naming a conflict) is a detection too: it journals
+  `completion_merge_conflict` and marks the reviewed link conflicting, which
+  holds even while the forge's own read still says otherwise.
+- **Repair.** The ready item returns to draft (`ready_conflicting`, a step of
+  the repair and not a revocation), resumes its implementer on the target head,
+  and runs a round that merges the target in — the same `pr_conflicting` resume
+  and `implement` round a pull request that conflicts while it waits for checks
+  already gets, with its prompt, base and round accounting. The round after a
+  reviewed round never short-circuits to `set_ready`. The repair spends a round
+  of the allowance: with none left the item holds an `exhausted` decision whose
+  reason says the pull request conflicts and a round is needed. Stacked items
+  keep the restack path. A batch is not authorized for a link already known to
+  conflict.
+- **Restack conflicts.** The forge's word that a stacked pull request conflicts
+  restacks it only while the base it would restack onto is news: after a rebase
+  git could not apply, the implementer's turn follows (not the same rebase), a
+  stack onto the target head the item already stands on is not rebased onto it
+  again, and a conflict that outlives the implementer's turn is a `restack_conflict`
+  decision for the person.
+- **Surface.** `factory_get` carries `completion` (the delivery link's
+  `mergeable`, the batch's state and each step's result) and `conflict`
+  (`repairing` while the factory resolves it, `needs_you` with the decision's
+  reason otherwise). The Studio's completion ask becomes "The merge did not go
+  through" with the bridge's reason, the Floor card says `Merge failed` or
+  `Resolving a conflict with the base branch`, and an item being repaired reads
+  as running.
+- **Waits.** A wait for checks is the factory's. It is counted from the head
+  just pushed (a publish, or a restack that published), a long one is journalled
+  once as `ci_wait` and does not raise a decision, and a `ci_wait` decision an
+  older journal holds is resumed by the scheduler's next successful read. The
+  Studio never draws it as needing the person.

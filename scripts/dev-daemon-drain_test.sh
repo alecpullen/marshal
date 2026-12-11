@@ -142,6 +142,25 @@ WantedBy=default.target
 UNIT
 }
 
+# install_named_unit writes the unit `marshal daemon install --instance NAME`
+# leaves behind: a unit of its own beside the default one, naming this
+# checkout's binaries. The fixture installs no default unit in that case, so
+# the host reads as uninstalled unless the helper looks for this one.
+install_named_unit() {
+	mkdir -p "${unit_file%/*}"
+	cat >"${unit_file%/*}/marshal-daemon-$1.service" <<UNIT
+[Unit]
+Description=Marshal daemon ($1)
+
+[Service]
+ExecStart="$work/repo/webbridge" "--socket" "$daemon_dir/marshal.sock" "--state-dir" "$daemon_dir/state" "--marshal-bin" "$work/repo/marshal"
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+UNIT
+}
+
 # write_legacy_status is a daemon from before managed generations: it answers,
 # it serves no durable restart, and its passive selfRestart is already pending
 # because the binaries on disk moved underneath it. That pending restart is the
@@ -908,6 +927,28 @@ case_bootstrap() {
 	finish_case
 }
 
+# case_named_instance is a host whose daemon is a named instance: its unit is
+# marshal-daemon-work.service beside the default path, and the default unit does
+# not exist. The helper drives the default instance only, so without a check
+# this host would read as uninstalled and the run would build over ./marshal and
+# ./webbridge — the executables that unit names.
+case_named_instance() {
+	begin named-instance
+	install_named_unit work
+	live_before
+	run_helper
+	expect_rc_nonzero
+	expect_empty "$work/log/go.log"
+	expect_no_log "$work/log/marshal.log" 'install'
+	expect_no_log "$work/log/marshal.log" 'stage from='
+	expect_no_log "$work/log/marshal.log" 'drain target='
+	expect_no_service_mutation
+	expect_live_untouched
+	expect_err 'marshal-daemon-work.service'
+	expect_err 'named instance'
+	finish_case
+}
+
 # case_legacy_adoption is the first-adoption procedure of
 # docs/daemon/durable-restart-first-adoption.md, run against the fixture's own
 # service layout: a unit a release before managed generations installed, a busy
@@ -1016,7 +1057,7 @@ case_legacy_adoption() {
 # command line runs alone, plus any supporting case it names in needs_<case>.
 all_cases='offline-installed offline-install-options unsupported failed-build
 replaced-target no-build no-restart install-live dev-image studio-only
-studio-only-offline busy bootstrap legacy-adoption'
+studio-only-offline busy bootstrap named-instance legacy-adoption'
 
 # needs_of prints the cases a scenario builds on: `legacy-adoption` needs
 # nothing, and the variable exists so a scenario that does can say so.

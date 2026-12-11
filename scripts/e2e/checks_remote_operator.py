@@ -25,7 +25,7 @@ import json
 import os
 import threading
 
-from harness import Ctx, Skip, Suite, wait_until
+from harness import Ctx, Failure, Skip, Suite, wait_until
 
 # The scripted agent gives every park a tool-call id of its own: the id is the
 # key the bridge's permission broker resolves on, so one reused id would make a
@@ -34,6 +34,15 @@ from harness import Ctx, Skip, Suite, wait_until
 
 # How long a parked approval may take to appear, or a settled one to clear.
 _WAIT = 30.0
+
+# The checks whose skip is a fact about what this environment cannot prove at
+# all, rather than about state the run declared it would have. Every other
+# check here is required: with `--require-fixtures` a skip in it means the
+# fixture was there but the state the journey needed was not, which is a defect
+# (the plan's "CI must count an unavailable required fixture as a failure").
+_OPTIONAL_CHECKS = frozenset({
+    "a workspace agent's preview link is not proved here",
+})
 
 
 def _fixture(c: Ctx):
@@ -508,8 +517,11 @@ def register(s: Suite) -> None:
         """B, with no local state, finds the work the daemon owns."""
         fixture = _fixture(c)
         agent_id = c.get("worker_agent")
-        if not agent_id:
-            raise Skip("no worker session was created")
+        s.expect(
+            bool(agent_id),
+            "the parked-approval check recorded no worker session, so there is no durable "
+            "work for a fresh context to find: its own assertion did not get that far",
+        )
         b = fixture.contexts["B"]
         agents = s.expect_ok(
             b.get("/api/hosts/worker/api/agents"),
@@ -581,8 +593,11 @@ def register(s: Suite) -> None:
         fixture = _fixture(c)
         a = fixture.contexts["A"]
         agent_id = c.get("worker_agent")
-        if not agent_id:
-            raise Skip("no worker session was created")
+        s.expect(
+            bool(agent_id),
+            "the parked-approval check recorded no worker session, so there is no agent "
+            "whose undeclared preview port could be refused",
+        )
         marks = fixture.markers_of("worker")
         s.expect(
             wait_until(lambda: bool(_lines(marks["previewPort"])), timeout=_WAIT, what="the agent's preview port"),
@@ -692,8 +707,11 @@ def register(s: Suite) -> None:
         a, b = fixture.contexts["A"], fixture.contexts["B"]
         pair = c.get("drain_pair")
         instance = c.get("drain_instance")
-        if not pair:
-            raise Skip("no staged pair was reported by the forwarded host")
+        s.expect(
+            bool(pair),
+            "the forwarded host's staged pair was not recorded by the earlier check, so "
+            "there is nothing to drain",
+        )
 
         # Real work, parked on an ask, before the drain is requested: a drain
         # over an idle fleet proves nothing about waiting for what is running.
@@ -840,8 +858,10 @@ def register(s: Suite) -> None:
         fixture = _fixture(c)
         a = fixture.contexts["A"]
         session = c.get("drain_session")
-        if not session:
-            raise Skip("no session was parked for the drain")
+        s.expect(
+            bool(session),
+            "the drain journey recorded no parked session, so there is no blocker to name",
+        )
         drain = _drain_status(a, "worker")
         blockers = drain.get("blockers") or []
         s.expect(
@@ -880,8 +900,11 @@ def register(s: Suite) -> None:
         fixture = _fixture(c)
         a = fixture.contexts["A"]
         agent_id = c.get("refused_agent")
-        if not agent_id:
-            raise Skip("the drain journey recorded no session to offer a refused send")
+        s.expect(
+            bool(agent_id),
+            "the drain journey recorded no session to offer a refused send, so the "
+            "composer's retryable-refusal path is unproved",
+        )
         # A send names its request ID — the Studio's durable send path, whose
         # admission is decided before dispatch. A prompt with no ID is the older
         # path that starts a turn without asking the gate at all, so it could
@@ -917,9 +940,7 @@ def register(s: Suite) -> None:
         """The held request fires only once the ask is answered, and reports the new build."""
         fixture = _fixture(c)
         a, b = fixture.contexts["A"], fixture.contexts["B"]
-        restarted = getattr(fixture, "request_restart", None)
-        if restarted is None:
-            raise Skip("the fixture cannot drive a restart in this run")
+        restarted = fixture.request_restart
         before = s.expect_ok(
             a.get("/api/hosts/worker/api/daemon"), request="GET /api/hosts/worker/api/daemon"
         )
@@ -946,7 +967,10 @@ def register(s: Suite) -> None:
         tool_call = c.get("drain_tool_call")
         if not tool_call:
             handle.stop()
-            raise Skip("the drain's park recorded no tool call to answer")
+            raise Failure(
+                "the drain's park recorded no tool call to answer, so the ask holding the "
+                "drain cannot be settled and activation is unproved"
+            )
         resolved = a.post(
             f"/api/hosts/worker/api/permissions/{tool_call}", {"approved": True}
         )
@@ -1071,9 +1095,7 @@ def register(s: Suite) -> None:
     def a_destination_with_its_opt_in_off_refuses_both_actions(c: Ctx) -> None:
         """The destination's own setting decides, not the caller's headers."""
         fixture = _fixture(c)
-        restart = getattr(fixture, "restart_worker", None)
-        if restart is None:
-            raise Skip("the fixture cannot restart the worker in this run")
+        restart = fixture.restart_worker
         restart(studio_drain_control=False)
         try:
             a = fixture.contexts["A"]
@@ -1125,9 +1147,7 @@ def register(s: Suite) -> None:
     def worker_restart_keeps_its_identity(c: Ctx) -> None:
         """A restarted worker comes back on the same identity and tunnel."""
         fixture = _fixture(c)
-        restarted = getattr(fixture, "restart_worker", None)
-        if restarted is None:
-            raise Skip("the fixture cannot restart the worker in this run")
+        restarted = fixture.restart_worker
         worker_id = fixture.summary["hosts"]["worker"]["instanceId"]
         restarted()
         a = fixture.contexts["A"]
@@ -1173,7 +1193,7 @@ def register(s: Suite) -> None:
         ("a destination with its Studio opt-in off refuses both actions", a_destination_with_its_opt_in_off_refuses_both_actions),
         ("a restarted worker keeps its identity through the tunnel", worker_restart_keeps_its_identity),
     ]:
-        s.check(name, fn)
+        s.check(name, fn, required=name not in _OPTIONAL_CHECKS)
 
 
 def _wait_for_worker_live(context, timeout: float = _WAIT):

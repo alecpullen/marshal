@@ -78,11 +78,13 @@
 # ./marshal, and names the origins another machine can reach the web listener
 # on.
 #
-# A restart ends running turns. A session screen reconnects for up to a minute
-# and keeps its draft, and project children are stopped with the daemon and
-# respawned on the next attach, so a stale child cannot outlive the restart.
-# Nothing here watches the tree — an automatic trigger would restart the daemon
-# mid-turn — so run it between turns.
+# Nothing here restarts the service, and that is structural rather than a
+# promise: every host that has a unit takes the staged route, and one whose
+# daemon is installed but silent stops the run, so the first install is the
+# only service transition this script can perform. The daemon activates a
+# staged pair itself when the work depending on the old build has finished,
+# which is why an update no longer ends running turns. Nothing here watches the
+# tree — an automatic trigger would land mid-turn — so run it between turns.
 #
 # `go build ./cmd/marshal ./cmd/webbridge` without -o only type-checks the two
 # mains and writes nothing; `-o .` is what puts both binaries in the repo root,
@@ -204,6 +206,7 @@ Darwin)
 	exit 1
 	;;
 esac
+unit_dir=${unit_path%/*}
 
 # The daemon's directory mirrors config.DataDir: MARSHAL_DATA_DIR outright,
 # else XDG_DATA_HOME/marshal, else ~/.local/share/marshal.
@@ -251,19 +254,17 @@ check_location_env() {
 	fi
 }
 
-# restart_service restarts the unit the path above names.
-restart_service() {
-	if [ "$(uname -s)" = "Darwin" ]; then
-		launchctl kickstart -k "gui/$(id -u)/dev.marshal.daemon"
-		return
-	fi
-	systemctl --user restart marshal-daemon.service
-}
+# There is deliberately no restart here, and that is structural rather than a
+# promise: probe_and_decide sends every host that has a unit down the staged
+# route, and stops a run whose daemon is installed but silent, so the first
+# install is the only service transition left that this script can perform.
+# Restarting a live unit is `marshal daemon restart --drain`, or the operator's
+# first-adoption procedure.
 
 # wait_ready polls until the daemon answers on its socket. `daemon status`
-# exits non-zero exactly when the socket is silent, so it is the probe; a
-# restart stops the old process before starting the new one, so an answer
-# here is always the new binary's.
+# exits non-zero exactly when the socket is silent, so it is the probe; it only
+# runs after a first install, which starts the service itself, so an answer
+# here is always the binary that install just wrote.
 wait_ready() {
 	local deadline
 	deadline=$(($(date +%s) + timeout))
@@ -326,6 +327,37 @@ probe_daemon() {
 			print line
 			exit
 		}')
+}
+
+# named_instance_units lists the units this host has for daemon instances other
+# than the default one: `marshal daemon install --instance NAME` writes
+# marshal-daemon-NAME.service, or dev.marshal.daemon.NAME.plist on macOS, and
+# that unit names the binaries of whichever checkout installed it.
+named_instance_units() {
+	local unit
+	[ -d "$unit_dir" ] || return 0
+	for unit in "$unit_dir"/marshal-daemon-*.service "$unit_dir"/dev.marshal.daemon.*.plist; do
+		[ -e "$unit" ] || continue
+		printf '%s\n' "$unit"
+	done
+}
+
+# refuse_named_instance stops a run on a host whose daemon is a named instance.
+# This helper drives the default instance only: it probes the default socket
+# (`daemon status --json` asks for no instance) and rewrites the default unit,
+# so such a host reads as one with no daemon installed and the run would
+# bootstrap in place over ./marshal and ./webbridge — the executables that unit
+# names. Nothing is built or written, and the instance's own commands are named.
+refuse_named_instance() {
+	printf 'dev-daemon.sh: this host runs a daemon instance this helper does not drive:\n' >&2
+	printf '%s\n' "$1" | while IFS= read -r unit; do
+		printf 'dev-daemon.sh:   %s\n' "$unit" >&2
+	done
+	printf 'dev-daemon.sh: it is a named instance, and this script drives the default one only, so the run\n' >&2
+	printf 'dev-daemon.sh: would read as an uninstalled host and build over what that unit executes.\n' >&2
+	printf 'dev-daemon.sh: Nothing was built, staged or restarted. Drive that instance with its own commands\n' >&2
+	printf 'dev-daemon.sh: (`marshal daemon stage --instance NAME`, `marshal daemon restart --drain --instance NAME`).\n' >&2
+	exit 1
 }
 
 # refuse_unreachable stops an update of a service that is installed but does
@@ -399,7 +431,6 @@ probe_and_decide() {
 	if [ -e "$unit_path" ]; then
 		daemon_installed=1
 	fi
-
 	if [ "$daemon_answering" -eq 1 ]; then
 		if [ "$install" -eq 1 ]; then
 			refuse_install_live
@@ -412,6 +443,16 @@ probe_and_decide() {
 	fi
 	if [ "$daemon_installed" -eq 1 ]; then
 		refuse_unreachable
+	fi
+	# Nothing is installed at the default instance's path, but a unit for
+	# another instance is still an installation: a named instance's unit names
+	# this checkout's binaries when it was installed from here, and bootstrapping
+	# would build over them. The probe cannot see that — it asks the default
+	# daemon and reads the default unit — so this run refuses rather than guess.
+	# Staging above is unaffected: it writes only the instance's private state.
+	other_instance_units=$(named_instance_units)
+	if [ -n "$other_instance_units" ]; then
+		refuse_named_instance "$other_instance_units"
 	fi
 	mode=bootstrap
 	return 0
@@ -751,31 +792,30 @@ if [ "$restart" -eq 1 ] || [ "$install" -eq 1 ]; then
 	fi
 fi
 
-# ------------------------------------------------------- install / restart --
+# ------------------------------------------------------- install -----------
 
-restarted=0
+# The first install is the only service transition left here, and that is
+# structural: a run that reaches this point has no unit on disk, because
+# probe_and_decide sends an answering daemon down the staged route (which
+# exited above) and stops one that is installed but silent. So there is
+# nothing to restart — `daemon install` starts the service it just wrote.
+installed=0
 if [ "$install" -eq 1 ]; then
 	check_location_env
 	echo "rewriting the unit at $unit_path"
 	./marshal daemon install
-	restarted=1
+	installed=1
 elif [ "$restart" -eq 1 ]; then
-	if [ -e "$unit_path" ]; then
-		echo "restarting the daemon"
-		restart_service
-		restarted=1
-	else
-		# Nothing to restart, and the unit has to name this checkout's
-		# binaries anyway, so the first run installs.
-		check_location_env
-		echo "unit not installed; installing it for this checkout"
-		./marshal daemon install
-		restarted=1
-	fi
+	# The unit has to name this checkout's binaries anyway, so the first run
+	# installs rather than restarting anything.
+	check_location_env
+	echo "unit not installed; installing it for this checkout"
+	./marshal daemon install
+	installed=1
 fi
 
-if [ "$restarted" -eq 1 ] && ! wait_ready; then
-	echo "dev-daemon.sh: the daemon did not answer within ${timeout}s of the restart" >&2
+if [ "$installed" -eq 1 ] && ! wait_ready; then
+	echo "dev-daemon.sh: the daemon did not answer within ${timeout}s of the install" >&2
 	echo "dev-daemon.sh: last lines of $daemon_log" >&2
 	tail -n 20 "$daemon_log" >&2 || true
 	echo "dev-daemon.sh: systemctl --user status marshal-daemon.service says why" >&2

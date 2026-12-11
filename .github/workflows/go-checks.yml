@@ -29,6 +29,43 @@ jobs:
             -skip '^Test(NoticeCallBudget|ControlCallBudget|AnswerCallBudget|ResponseBarrierBudget|SettingsCallBudget|NoteCallBudget|BrowserCallBudget|EndCallBudget|StackBusyFlipBudget|StackPatchApplyBudget|StackRoundTripBudget|AKeyPressOverThePipeBudget)$'
       - name: Go vet
         run: CGO_ENABLED=1 go vet ./...
+      # The operator procedure pins this pattern as a gate to run before any
+      # host change, and Go's -run is RE2: escaped alternatives match nothing
+      # and `go test` still exits 0, so a gate that proved nothing reads exactly
+      # like one that passed. This fails when the pinned selection stops naming
+      # the launcher and the renderer tests it is supposed to cover.
+      - name: The pinned launcher and unit gate selects its tests
+        run: |
+          out="$(CGO_ENABLED=1 go test ./internal/daemon -count=1 \
+            -run 'DrainLauncher|Generation|Unit|Plist' -v 2>&1)"
+          printf '%s\n' "$out"
+          if printf '%s\n' "$out" | grep -q 'no tests to run'; then
+            echo "the pinned -run pattern selected no test: its alternatives are separated by a literal pipe, not an escaped one" >&2
+            exit 1
+          fi
+          for want in TestDrainLauncher TestDrainLauncherFailureRecovery \
+            TestThePlistNamesEverything TestTheSystemdUnitNamesEverything \
+            TestTheUnitOfAManagedSpecStartsTheStableLauncher; do
+            if ! printf '%s\n' "$out" | grep -q -- "--- PASS: $want "; then
+              echo "the pinned gate did not run $want" >&2
+              exit 1
+            fi
+          done
+
+  # The update helper's own acceptance fixture (docs/daemon/
+  # durable-restart-first-adoption.md). It runs scripts/dev-daemon.sh against
+  # fake go, marshal, systemctl/launchctl, uname, flutter and container-runtime
+  # binaries in a throwaway checkout with its own HOME, so it needs no service,
+  # no network and no C toolchain. It is the shell half of the first-adoption
+  # gate, and it runs here so those commands cannot rot unexecuted.
+  drain-fixture:
+    name: The update helper's fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every case of the helper's update path
+        run: sh scripts/dev-daemon-drain_test.sh
 
   usability:
     name: Scripted usability

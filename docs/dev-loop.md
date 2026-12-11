@@ -66,6 +66,7 @@ It refuses before touching any watched artifact, including when `--install`,
 | answering, `durableRestartDrain` present | the staged update above |
 | answering, no `durableRestartDrain` | stops: that build cannot drain, and a plain restart would end its work. Names the first-adoption procedure |
 | a unit installed, nothing answering | stops: an installed-but-down service is not an uninstalled one, and replacing the binaries it would re-exec is the unattended restart the drain exists to avoid |
+| a unit installed for another instance, nothing at the default path | stops: this script drives the default instance only, so a named instance's host reads as uninstalled — but bootstrapping would build over the executables that unit runs. Names the unit it found and that instance's own commands |
 | no unit, nothing answering | builds in place and installs, as the first run always has |
 
 `--install` on a daemon that is answering is refused for the same reason:
@@ -96,6 +97,13 @@ unit, binaries, Studio or images.
 ```bash
 sh scripts/dev-daemon-drain_test.sh                    # every case
 sh scripts/dev-daemon-drain_test.sh legacy-adoption    # the first-adoption journey alone
+
+# The launcher's own behaviour and both unit renderers, against a real
+# subprocess. The pattern is an RE2 alternation: escaped alternatives
+# (DrainLauncher\|Generation) select nothing and go test still exits 0, so the
+# checks workflow runs this pattern as its own step and fails if it selects
+# nothing.
+scripts/test.sh full ./internal/daemon -run 'DrainLauncher|Generation|Unit|Plist'
 ```
 
 `legacy-adoption` is the

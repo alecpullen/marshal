@@ -733,4 +733,79 @@ void main() {
       expect(ChecksProgress.of(item).words, '1 of 1 check passed');
     });
   });
+
+  group('stop copy', () {
+    test('a rejected report names the worker and keeps the work', () {
+      final copy = stopCopyOf(
+        'worker_failed',
+        'report_rejected',
+        role: 'implementer',
+      );
+      expect(copy.title, "The worker's report couldn't be read");
+      expect(copy.explanation.toLowerCase(), contains('the implementer'));
+      expect(copy.explanation, contains('kept in the checkout'));
+    });
+
+    test('a forge stop says GitHub', () {
+      final copy = stopCopyOf('ci_unavailable', 'forge_unreachable');
+      expect(copy.title, "GitHub can't be reached");
+      expect(copy.explanation, contains('pull request'));
+    });
+
+    test('a retrying forge stop says it carries on by itself', () {
+      final copy = stopCopyOf('ci_unavailable', 'forge_retrying');
+      expect(
+        copy.title,
+        'GitHub has been unreachable for a while',
+        reason: 'a stop that clears itself is not the same stop as a dead forge',
+      );
+      expect(copy.explanation, contains('carries on by itself'));
+    });
+
+    test('a failed step names the step', () {
+      final copy = stopCopyOf('worker_failed', 'step_failed', step: 'publish');
+      expect(copy.title, 'Publishing the work failed');
+      expect(copy.explanation, 'The factory could not finish publishing the '
+          'work.');
+    });
+
+    test('checks blocked and forge unreachable differ', () {
+      final blocked = stopCopyOf('ci_unavailable', 'checks_blocked');
+      final unreachable = stopCopyOf('ci_unavailable', 'forge_unreachable');
+      expect(blocked.title, "The checks can't pass as they are");
+      expect(unreachable.title, "GitHub can't be reached");
+      expect(blocked.explanation, isNot(unreachable.explanation));
+    });
+
+    test('recovery names the agent', () {
+      final named = stopCopyOf('recovery', 'recovery', agent: 'agent-2');
+      expect(named.title, 'The factory lost track of the worker');
+      expect(named.explanation, contains('agent-2'));
+      expect(
+        stopCopyOf('recovery', 'recovery').explanation,
+        contains('the worker'),
+        reason: 'an item that names no agent still says who may be running',
+      );
+    });
+
+    test('an unknown kind falls back to the work stopped', () {
+      final copy = stopCopyOf('a_kind_from_a_newer_bridge', '');
+      expect(copy.title, failedAskTitle);
+      expect(copy.explanation, isEmpty);
+    });
+
+    test('next step notes', () {
+      expect(
+        nextStepNote('publish', 0),
+        'Pushes the kept work, then waits for checks',
+      );
+      expect(nextStepNote('implement', 3), 'Starts implementation round 3');
+      expect(
+        nextStepNote('implement', 0),
+        'Starts another implementation round',
+        reason: 'a bridge that names no round still says what happens',
+      );
+      expect(nextStepNote('', 0), isNull);
+    });
+  });
 }

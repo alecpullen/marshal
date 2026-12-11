@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import 'attention.dart';
@@ -453,6 +455,149 @@ const workerStoppedLabel = 'The worker has stopped';
 const failedAskTitle = 'The work stopped';
 const recoveryAskTitle = 'What happened is not known';
 const deliveryAskTitle = 'A change waits for a delivery choice';
+const keepWaitingLabel = 'Keep waiting';
+const changeRetryLabel = 'Change rounds or profile';
+
+/// What a retry the Studio sends with no form says it is: the bridge records
+/// it as the reason the work goes on (factory-legibility D4).
+const retryNote = 'Retry from the Studio';
+
+/// What a stop card says: its title and the one sentence that explains it.
+@immutable
+class StopCopy {
+  const StopCopy(this.title, this.explanation);
+  final String title;
+  final String explanation;
+}
+
+/// A step kind's words inside a sentence (factory-legibility D3): "publishing
+/// the work" reads after "The factory could not finish", and "the review"
+/// after "The".
+String stepWords(String kind) => switch (kind) {
+  'publish' => 'publishing the work',
+  'implement' => 'the implementation',
+  'resume' => 'reopening the implementer',
+  'spawn' => 'starting a worker',
+  'seed' => 'preparing the checkout',
+  'create_pr' => 'opening the pull request',
+  'park' => 'parking the worker',
+  'review' => 'the review',
+  'set_ready' => 'marking the pull request ready',
+  'set_draft' => 'returning the pull request to draft',
+  'restack' => 'moving the work onto its new base',
+  'stack' => 'making the base',
+  _ => kind,
+};
+
+/// The words for a stop, from its decision kind and the bridge's cause
+/// (factory-legibility D2, D3).
+///
+/// The cause refines the kind where one kind covers more than one situation: a
+/// worker that failed may have been attested stopped, had its report rejected,
+/// or failed a step. Everything the table does not name is a stop this build
+/// cannot explain, and keeps [failedAskTitle].
+StopCopy stopCopyOf(
+  String kind,
+  String cause, {
+  String role = '',
+  String step = '',
+  String agent = '',
+}) {
+  final who = role.trim().isEmpty
+      ? 'the worker'
+      : roleWords(role.trim()).toLowerCase();
+  switch (cause) {
+    case 'report_rejected':
+      return StopCopy(
+        "The worker's report couldn't be read",
+        '${_capitalise(who)} finished its turn, but its final report was '
+            'rejected. Its work is kept in the checkout.',
+      );
+    case 'worker_stopped':
+      return const StopCopy(
+        'Ready to start again',
+        'You said the previous worker stopped. Retry starts a fresh session on '
+            'the same checkout.',
+      );
+    case 'step_failed':
+      final words = stepWords(step);
+      return StopCopy(
+        '${_capitalise(words)} failed',
+        'The factory could not finish $words.',
+      );
+    case 'forge_retrying':
+      return const StopCopy(
+        'GitHub has been unreachable for a while',
+        'The factory keeps trying and carries on by itself when GitHub '
+            'answers.',
+      );
+    case 'forge_unreachable':
+      return const StopCopy(
+        "GitHub can't be reached",
+        "The factory couldn't read the pull request or its checks.",
+      );
+    case 'checks_blocked':
+      return const StopCopy(
+        "The checks can't pass as they are",
+        'A required check was cancelled, skipped or timed out, or needs '
+            'approval on GitHub.',
+      );
+  }
+  switch (kind) {
+    case 'ci_wait':
+      return const StopCopy(
+        'The checks are taking a long time',
+        'Required checks are still pending.',
+      );
+    case 'conflict':
+      return const StopCopy(
+        'The pull request changed outside the factory',
+        'Its branch, base or head moved without the factory.',
+      );
+    case 'exhausted':
+      return const StopCopy(
+        'The repair rounds are used up',
+        'Every allowed round finished without a clean review.',
+      );
+    case 'no_progress':
+      return const StopCopy(
+        'The last repair changed nothing',
+        'The repair left the code exactly as the review saw it.',
+      );
+    case 'recovery':
+      return StopCopy(
+        'The factory lost track of the worker',
+        "It can't tell whether ${agent.trim().isEmpty ? 'the worker' : agent.trim()} "
+            "is still running. Say it has stopped only if you know it isn't "
+            'running.',
+      );
+  }
+  return const StopCopy(failedAskTitle, '');
+}
+
+/// What a retry continues into, as a button's note, or null when the bridge
+/// named no step (factory-legibility D3).
+String? nextStepNote(String next, int nextRound) => switch (next) {
+  'publish' => 'Pushes the kept work, then waits for checks',
+  'implement' => nextRound > 0
+      ? 'Starts implementation round $nextRound'
+      : 'Starts another implementation round',
+  'resume' => "Reopens the implementer's session",
+  'spawn' => 'Starts a new worker',
+  'seed' => 'Prepares the checkout',
+  'create_pr' => 'Opens the pull request',
+  'park' => 'Waits for checks',
+  'review' => 'Starts the review',
+  'set_ready' => 'Marks the pull request ready',
+  'set_draft' => 'Returns the pull request to draft',
+  'restack' => 'Moves the work onto its new base',
+  _ => null,
+};
+
+/// [words] with its first letter capitalised, for the start of a sentence.
+String _capitalise(String words) => words.isEmpty
+    ? words
+    : '${words[0].toUpperCase()}${words.substring(1)}';
 
 /// What the Studio can say about a delivery choice: it cannot answer one, and
 /// the ask says so rather than offering a control that would be refused.

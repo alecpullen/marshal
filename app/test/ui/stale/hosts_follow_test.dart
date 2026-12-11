@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/fleet_profiles.dart';
 import 'package:marshal_app/src/client/host.dart' show HostKind, HostReach;
@@ -6,8 +5,6 @@ import 'package:marshal_app/src/model/fleet_store.dart' show HostView;
 import 'package:marshal_app/src/model/hosts_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/settings/hosts_section.dart';
-
-import '../../support/kit.dart';
 
 /// Settings › Hosts after what a person does and what the fleet reports: the
 /// list and a detail open on a host follow the fleet store, an added host is

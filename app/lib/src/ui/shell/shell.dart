@@ -73,6 +73,7 @@ import '../overview/overview.dart' show Overview;
 import '../project/project_page.dart';
 import '../pulls/fix_control.dart';
 import '../pulls/merge_control.dart';
+import '../pulls/send_back_control.dart';
 import '../pulls/pulls_place.dart';
 import '../sections/unsaved_guard.dart';
 import '../new_work/project_composer.dart';
@@ -3735,45 +3736,11 @@ class _ThreadPlaceState extends State<_ThreadPlace> {
   }
 
   /// Sends the pull request back to this thread's own agent (decision 13).
-  /// The person's words reach a turn in flight as steering, and an idle agent
-  /// as the next thing it is asked to do.
-  Future<void> _sendBack(BuildContext context) async {
+  Future<void> _sendBack(BuildContext context) {
+    final pull = _pull;
     final pulls = widget.pulls;
-    if (pulls == null) return;
-    final e = Ember.of(context);
-    final controller = TextEditingController();
-    final words = await Sheet.show<String>(
-      context,
-      Sheet(
-        title: 'Send back to the agent',
-        actions: [
-          Btn.primary(
-            'Send it',
-            onTap: () => Navigator.maybePop(context, controller.text.trim()),
-          ),
-        ],
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Field(
-              label: 'What should change?',
-              controller: controller,
-              hint: 'Pin the clock in the fixture rather than widening it',
-            ),
-            const SizedBox(height: Space.s8),
-            Text(
-              'The agent that shipped this pull request reads it in this '
-              'thread.',
-              style: e.small.tint(e.muted),
-            ),
-          ],
-        ),
-      ),
-    );
-    final text = words?.trim() ?? '';
-    controller.dispose();
-    if (text.isEmpty) return;
-    await pulls.sendBack(_pull!, text: text);
+    if (pull == null || pulls == null) return Future.value();
+    return sendBackToAgent(context, pull: pull, model: pulls);
   }
 }
 

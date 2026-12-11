@@ -18,11 +18,14 @@ func customAgentsFrame(s *state) *frame {
 		func() []string { return sortedKeys(s.cfg.CustomAgents) },
 		func(k string) string {
 			ca := s.cfg.CustomAgents[k]
-			preset := ca.Preset
-			if preset == "" {
-				preset = "(no preset)"
+			model := ca.Model
+			if model == "" {
+				model = ca.Preset
 			}
-			return fmt.Sprintf("%s  (%s)", k, preset)
+			if model == "" {
+				model = "(no model)"
+			}
+			return fmt.Sprintf("%s  (%s)", k, model)
 		},
 		func(k string) error {
 			if k == "" {
@@ -35,8 +38,8 @@ func customAgentsFrame(s *state) *frame {
 				s.cfg.CustomAgents = map[string]routing.CustomAgent{}
 			}
 			s.cfg.CustomAgents[k] = routing.CustomAgent{
-				Name:   k,
-				Preset: "",
+				Name:  k,
+				Model: "",
 			}
 			return nil
 		},
@@ -85,24 +88,26 @@ func CustomAgentFields(s *State, name string) []*Field {
 	cfg := s.cfg
 	ca := cfg.CustomAgents[name]
 
-	// Preset picker.
-	presetField := NewField("custom_agents."+name+".preset", "Preset", KindPicker)
-	SetFieldDesc(presetField, "model preset for this custom agent")
-	SetFieldGetStr(presetField, func() string { return ca.Preset })
-	SetFieldPickOptions(presetField, func() []picker.Item {
-		names := sortedKeys(cfg.Models.Presets)
-		items := make([]picker.Item, 0, len(names))
-		for _, n := range names {
-			pr := cfg.Models.Presets[n]
-			items = append(items, picker.Item{Label: n, Detail: pr.Provider + "/" + pr.Model, Value: n})
+	// Model picker: a canonical "<provider>/<model>" reference.
+	modelField := NewField("custom_agents."+name+".model", "Model", KindPicker)
+	SetFieldDesc(modelField, "model for this custom agent · <provider>/<model>")
+	SetFieldGetStr(modelField, func() string {
+		cur := cfg.CustomAgents[name]
+		if cur.Model != "" {
+			return cur.Model
 		}
-		return items
+		return cur.Preset
 	})
-	SetFieldPickOnPick(presetField, func(v string) error {
+	SetFieldPickOptions(modelField, func() []picker.Item { return modelPickerItems(s, true) })
+	SetFieldPickAllowCustom(modelField, true)
+	SetFieldPickOnPick(modelField, func(v string) error {
 		ca2 := cfg.CustomAgents[name]
-		ca2.Preset = v
-		cfg.CustomAgents[name] = ca2
-		return nil
+		return applyModelPick(s, func(ref string) {
+			ca2.Model = ref
+			// A legacy preset reference would fight the new model.
+			ca2.Preset = ""
+			cfg.CustomAgents[name] = ca2
+		}, v)
 	})
 
 	// System prompt.
@@ -248,7 +253,7 @@ func CustomAgentFields(s *State, name string) []*Field {
 	})
 
 	return []*Field{
-		presetField,
+		modelField,
 		promptField,
 		denylistField,
 		modeField,

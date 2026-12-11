@@ -12,7 +12,7 @@ func sectionList() []sectionSpec {
 	return []sectionSpec{
 		{ID: "agent", Title: "Agent", Root: agentFrame},
 		{ID: "providers", Title: "Providers", Root: providersFrame},
-		{ID: "profiles", Title: "Profiles", Root: profilesFrame},
+		{ID: "models", Title: "Models", Root: modelsFrame},
 		{ID: "custom_agents", Title: "Custom Agents", Root: customAgentsFrame},
 		{ID: "privacy", Title: "Privacy", Root: privacyFrame},
 		{ID: "shell", Title: "Shell", Root: shellFrame},

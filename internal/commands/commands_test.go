@@ -132,15 +132,9 @@ func TestRegisterAll(t *testing.T) {
 	if !optCmd.TUIOnly {
 		t.Error("/options should be TUIOnly")
 	}
-	profCmd, ok := cmdReg.Lookup("profiles")
-	if !ok {
-		t.Fatal("/profiles not registered")
-	}
-	if profCmd.Group != "Models & providers" {
-		t.Errorf("/profiles group = %q, want Models & providers", profCmd.Group)
-	}
-	if !profCmd.TUIOnly {
-		t.Error("/profiles should be TUIOnly")
+	// /profiles is gone: the preset concept it managed no longer exists.
+	if _, ok := cmdReg.Lookup("profiles"); ok {
+		t.Error("/profiles must not be registered")
 	}
 }
 
@@ -460,8 +454,8 @@ func TestModelsCommandRegistered(t *testing.T) {
 	if !cmd.TUIOnly {
 		t.Error("models should be TUIOnly")
 	}
-	if cmd.Args != "[preset-or-model]" {
-		t.Errorf("models Args = %q, want %q", cmd.Args, "[preset-or-model]")
+	if cmd.Args != "[provider/model]" {
+		t.Errorf("models Args = %q, want %q", cmd.Args, "[provider/model]")
 	}
 	if _, ok := cmdReg.Lookup("model"); ok {
 		t.Error("/model was consolidated into /models and must not be registered")

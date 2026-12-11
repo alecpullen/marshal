@@ -22,13 +22,10 @@ import (
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
 	"marshal/internal/app/tui/picker"
-	"marshal/internal/app/tui/presetflow"
 	"marshal/internal/app/tui/probe"
 	"marshal/internal/app/tui/theme"
 	"marshal/internal/credentials"
 	"marshal/internal/llm/provider"
-	"marshal/internal/llm/routing"
-	"marshal/internal/llm/schema"
 	"marshal/internal/oauth"
 )
 
@@ -285,73 +282,6 @@ func TestBrowserCollectionRowShowsSectionTitle(t *testing.T) {
 	}
 }
 
-func TestBrowserPasteRoutesToConfirmLimitInput(t *testing.T) {
-	cfg := config.Default()
-	cfg.Providers = map[string]config.ProviderConfig{
-		"openai": {Type: "openai_compatible", BaseURL: "https://api.openai.com/v1"},
-	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"coding": {Name: "coding", Roles: map[routing.AgentRole]routing.RoleBinding{}},
-	}
-	b := NewBrowser(cfg, "",
-		WithUserConfigPath(filepath.Join(t.TempDir(), "user-config.toml")))
-	b.confirm = presetflow.NewConfirmState(presetflow.Limits{ContextSource: presetflow.SourceUnknown})
-	b.confirmTarget = &pendingMaterialization{
-		Profile: "coding", Role: routing.RoleImplementer,
-		ProviderName: "openai", ModelID: "unknown-model",
-	}
-
-	b.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
-	b.Update(tea.PasteMsg{Content: "65536"})
-	b.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	b.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-
-	preset, ok := b.reg.Config().Models.Presets["openai/unknown-model"]
-	if !ok {
-		t.Fatal("confirming the overlay should materialize the selected model")
-	}
-	if preset.ContextWindow != 65536 {
-		t.Fatalf("pasted context window = %d, want 65536", preset.ContextWindow)
-	}
-}
-
-func TestBrowserEscCancelsCapabilityProbeAndRejectsLateResult(t *testing.T) {
-	cfg := config.Default()
-	cfg.Providers = map[string]config.ProviderConfig{
-		"ollama": {Type: "ollama", BaseURL: "http://localhost:11434"},
-	}
-	b := NewBrowser(cfg, "", WithHost(testHost(t, nil)))
-	b.reg.st.discovered["ollama"] = []schema.ModelInfo{{ID: "qwen3"}}
-	target := pendingMaterialization{
-		Profile: "coding", Role: routing.RoleImplementer,
-		ProviderName: "ollama", ModelID: "qwen3",
-	}
-	check := b.startConfirm(target)
-	if check == nil || b.detectingCaps {
-		t.Fatal("Ollama confirm should check probeability off the Update goroutine")
-	}
-	if cmd := b.Update(check()); cmd == nil || !b.detectingCaps {
-		t.Fatal("Ollama confirm should start capability detection")
-	}
-	oldRequestID := b.capProbeID
-	b.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if b.confirm != nil || b.detectingCaps {
-		t.Fatal("Esc should cancel the active capability probe")
-	}
-
-	check = b.startConfirm(target)
-	if check == nil || b.detectingCaps {
-		t.Fatal("restarting confirm should check probeability again")
-	}
-	if cmd := b.Update(check()); cmd == nil || !b.detectingCaps {
-		t.Fatal("restarting confirm should start a new capability probe")
-	}
-	b.Update(presetflow.CapabilityProbedMsg{Provider: "ollama", Model: "qwen3", RequestID: oldRequestID})
-	if !b.detectingCaps {
-		t.Fatal("late result from the canceled request must not clear new detection")
-	}
-}
-
 // canProbeGateHost answers CanProbeModel only once release is closed, and
 // records the goroutine the call ran on. Every other Host method is unused by
 // these tests, so the embedded interface stays nil.
@@ -407,85 +337,6 @@ func awaitSignal(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
-// TestTheProbeCheckRunsOffTheUpdateGoroutine pins startConfirm's CanProbeModel
-// check to its own command: opening the confirm screen must not wait on the
-// host, "detecting…" must appear only once a yes answer arrives, and an answer
-// for a screen Esc abandoned in the meantime is dropped.
-func TestTheProbeCheckRunsOffTheUpdateGoroutine(t *testing.T) {
-	cfg := config.Default()
-	cfg.Providers = map[string]config.ProviderConfig{
-		"ollama": {Type: "ollama", BaseURL: "http://localhost:11434"},
-	}
-	host := newCanProbeGateHost(true)
-	b := NewBrowser(cfg, "", WithHost(host))
-	b.reg.st.discovered["ollama"] = []schema.ModelInfo{{ID: "qwen3"}}
-	target := pendingMaterialization{
-		Profile: "coding", Role: routing.RoleImplementer,
-		ProviderName: "ollama", ModelID: "qwen3",
-	}
-
-	updateGID := currentGoroutineID()
-	startConfirmCmd := make(chan tea.Cmd, 1)
-	go func() { startConfirmCmd <- b.startConfirm(target) }()
-	var check tea.Cmd
-	select {
-	case check = <-startConfirmCmd:
-	case <-time.After(2 * time.Second):
-		t.Fatal("startConfirm blocked: the can-probe check must not run inline")
-	}
-	if check == nil {
-		t.Fatal("a browser with a host should ask it whether the model can be probed")
-	}
-	if b.detectingCaps {
-		t.Fatal(`"detecting…" must not appear before the host answers`)
-	}
-	if view := stripANSI(b.View(80, 24)); strings.Contains(view, "detecting") {
-		t.Fatalf(`confirm screen should still render its limits form, got:\n%s`, view)
-	}
-	select {
-	case <-host.started:
-		t.Fatal("startConfirm called CanProbeModel on the Update goroutine")
-	default:
-	}
-
-	answer := make(chan tea.Msg, 1)
-	go func() { answer <- check() }()
-	awaitSignal(t, host.started, "the can-probe check to run")
-	if gid := host.canProbeGoroutine(); gid == updateGID {
-		t.Fatalf("CanProbeModel ran on the Update goroutine (%d)", gid)
-	}
-
-	// Esc abandons the screen while the host is still thinking.
-	b.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if b.confirm != nil || b.detectingCaps {
-		t.Fatal("Esc should close the confirm screen")
-	}
-	close(host.release)
-	select {
-	case stale := <-answer:
-		if next := b.Update(stale); next != nil || b.detectingCaps {
-			t.Fatal("a can-probe answer for an abandoned confirm must not start a probe")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for the can-probe answer")
-	}
-
-	// A confirm that is still open sees the yes answer, and only then detects.
-	openHost := newCanProbeGateHost(true)
-	close(openHost.release)
-	b.reg.st.host = openHost
-	check = b.startConfirm(target)
-	if check == nil || b.detectingCaps {
-		t.Fatal("reopened confirm should check probeability off the Update goroutine")
-	}
-	if cmd := b.Update(check()); cmd == nil || !b.detectingCaps {
-		t.Fatal("a yes answer should start capability detection")
-	}
-	if view := stripANSI(b.View(80, 24)); !strings.Contains(view, "detecting") {
-		t.Fatalf(`"detecting…" should appear once the host answered yes, got:\n%s`, view)
-	}
-}
-
 // probeConfigHost records the provider config ProbeModel was called with.
 type probeConfigHost struct {
 	acpclient.Host
@@ -512,44 +363,6 @@ func (h *probeConfigHost) probed() config.ProviderConfig {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.pc
-}
-
-// TestTheCapabilityProbeUsesTheConfigTheCheckSaw pins the provider entry the
-// confirm screen captured to the probe that follows: the entry can be edited in
-// the same panel between the can-probe check and its answer, and the probe must
-// still run against what the picker saw rather than re-reading the config.
-func TestTheCapabilityProbeUsesTheConfigTheCheckSaw(t *testing.T) {
-	picked := config.ProviderConfig{Type: "ollama", BaseURL: "http://localhost:11434"}
-	cfg := config.Default()
-	cfg.Providers = map[string]config.ProviderConfig{"ollama": picked}
-	host := &probeConfigHost{done: make(chan struct{})}
-	b := NewBrowser(cfg, "", WithHost(host))
-	b.reg.st.discovered["ollama"] = []schema.ModelInfo{{ID: "qwen3"}}
-	target := pendingMaterialization{
-		Profile: "coding", Role: routing.RoleImplementer,
-		ProviderName: "ollama", ModelID: "qwen3",
-	}
-
-	check := b.startConfirm(target)
-	if check == nil {
-		t.Fatal("a browser with a host should ask whether the model can be probed")
-	}
-	answer := check()
-
-	// The user edits the provider entry while the check is out.
-	edited := picked
-	edited.BaseURL = "http://elsewhere:1234"
-	b.reg.st.cfg.Providers["ollama"] = edited
-
-	probeCmd := b.Update(answer)
-	if probeCmd == nil {
-		t.Fatal("a yes answer should start the capability probe")
-	}
-	go probeCmd()
-	awaitSignal(t, host.done, "the capability probe to run")
-	if got := host.probed(); got.BaseURL != picked.BaseURL {
-		t.Fatalf("the probe ran against %q, want the config the check saw (%q)", got.BaseURL, picked.BaseURL)
-	}
 }
 
 func TestBrowserViewHonorsMaxHeight(t *testing.T) {
@@ -965,7 +778,7 @@ func TestGlobalTargetSaveFailureDoesNotWriteProjectConfig(t *testing.T) {
 	}
 }
 
-func TestFlushChangesWritesProvidersAndPresetsGlobally(t *testing.T) {
+func TestFlushChangesWritesProvidersAndModelsGlobally(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	userPath := config.UserConfigPath(home)
@@ -979,9 +792,7 @@ func TestFlushChangesWritesProvidersAndPresetsGlobally(t *testing.T) {
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/qwen3": {Name: "ollama/qwen3", Provider: "ollama", Model: "qwen3"},
-	}
+	cfg.Models.Default = "ollama/qwen3"
 	b.reg.st.cfg = cfg
 
 	cmd := b.flushChanges(nil, true)
@@ -998,14 +809,14 @@ func TestFlushChangesWritesProvidersAndPresetsGlobally(t *testing.T) {
 		t.Fatalf("read user config: %v", err)
 	}
 	if !strings.Contains(string(userData), "localhost:11434") || !strings.Contains(string(userData), "qwen3") {
-		t.Fatalf("provider/preset missing from user config:\n%s", userData)
+		t.Fatalf("provider/models missing from user config:\n%s", userData)
 	}
 	projectData, err := os.ReadFile(projectPath)
 	if err != nil {
 		t.Fatalf("read project config: %v", err)
 	}
 	if strings.Contains(string(projectData), "localhost:11434") || strings.Contains(string(projectData), "qwen3") {
-		t.Fatalf("provider/preset leaked into project config:\n%s", projectData)
+		t.Fatalf("provider/models leaked into project config:\n%s", projectData)
 	}
 }
 
@@ -1189,22 +1000,6 @@ func TestDetailPaneShowsProvenance(t *testing.T) {
 	out := stripANSI(b.View(140, 20))
 	if !strings.Contains(out, "set by: user config") {
 		t.Fatalf("detail pane should show provenance:\n%s", out)
-	}
-}
-
-func TestUnfilteredBrowserHidesAdvancedSections(t *testing.T) {
-	b := NewBrowser(config.Default(), "")
-	out := stripANSI(b.View(100, 40))
-	if strings.Contains(out, "Profiles") {
-		t.Fatalf("advanced Profiles section should not be listed:\n%s", out)
-	}
-}
-
-func TestSearchReachesAdvancedSections(t *testing.T) {
-	b := NewBrowser(config.Default(), "profile")
-	out := stripANSI(b.View(100, 40))
-	if !strings.Contains(out, "Profiles") {
-		t.Fatalf("search should still reach the advanced Profiles section:\n%s", out)
 	}
 }
 

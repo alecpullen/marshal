@@ -21,7 +21,6 @@ import (
 	"marshal/internal/acp/service"
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
-	"marshal/internal/app/presetsetup"
 	"marshal/internal/app/session"
 	"marshal/internal/app/tui/activeworkpanel"
 	"marshal/internal/app/tui/agents"
@@ -4948,15 +4947,16 @@ func TestPickerRoutingOpenPickCancel(t *testing.T) {
 func modelTestState(t *testing.T) *session.State {
 	t.Helper()
 	cfg := config.Default()
-	if cfg.Models.Presets == nil {
-		cfg.Models.Presets = map[string]routing.ModelPreset{}
+	if cfg.Models.Overrides == nil {
+		cfg.Models.Overrides = map[string]routing.ModelOverride{}
 	}
 	cfg.Providers = map[string]config.ProviderConfig{
 		"ollama":    {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 		"anthropic": {Type: "openai_compatible", BaseURL: "https://api.anthropic.com/v1"},
 	}
-	cfg.Models.Presets["ollama/qwen2.5"] = routing.ModelPreset{Name: "ollama/qwen2.5", Provider: "ollama", Model: "qwen2.5", LocalOnly: true}
-	cfg.Models.Presets["anthropic/sonnet-5"] = routing.ModelPreset{Name: "anthropic/sonnet-5", Provider: "anthropic", Model: "sonnet-5"}
+	cfg.Models.Default = "ollama/qwen2.5"
+	cfg.Models.Fast = "anthropic/sonnet-5"
+	cfg.Models.Overrides["anthropic/sonnet-5"] = routing.ModelOverride{}
 	return session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{SessionID: unnamedSessionID})
 }
 
@@ -4966,13 +4966,13 @@ func TestModelsBareOpensConnectOverlay(t *testing.T) {
 	updated, _ := m.dispatchCommand("/models")
 	m = asModel(t, updated)
 	// No providers configured in the test state: /models falls through to
-	// the connect overlay, not a preset picker.
+	// the connect overlay, not a model picker.
 	if _, ok := m.dock.Panel().(connect.Panel); !ok {
 		t.Fatal("bare /models should open the connect overlay")
 	}
 }
 
-func TestModelsExactPresetArgSwitchesDirectly(t *testing.T) {
+func TestModelsExactRefSwitchesDirectly(t *testing.T) {
 	var reloaded *config.Config
 	m := testModelWith(t, service.Deps{State: modelTestState(t), Commands: setupCmdReg(t), ReloadConfig: func(c config.Config) error { reloaded = &c; return nil }})
 	m.resize(80, 24)
@@ -4981,21 +4981,18 @@ func TestModelsExactPresetArgSwitchesDirectly(t *testing.T) {
 	// The switch's reload runs from the call queue.
 	m = settleCalls(t, m)
 	if m.dock.IsOpen() {
-		t.Fatal("exact preset arg must switch directly, no overlay")
+		t.Fatal("exact model reference must switch directly, no overlay")
 	}
-	if reloaded == nil || reloaded.Profile.Default != singleModelProfileName {
-		t.Fatalf("direct switch should set default profile to single, got %+v", reloaded)
-	}
-	if _, ok := reloaded.Models.Presets["anthropic/sonnet-5"]; !ok {
-		t.Fatalf("direct switch should keep the anthropic/sonnet-5 preset, got %+v", reloaded.Models.Presets)
+	if reloaded == nil || reloaded.Models.Default != "anthropic/sonnet-5" {
+		t.Fatalf("direct switch should set models.default to anthropic/sonnet-5, got %+v", reloaded)
 	}
 }
 
-func TestModelsModelIDArgSwitchesPreset(t *testing.T) {
+func TestModelsBareModelIDArgSwitches(t *testing.T) {
 	var reloaded *config.Config
 	m := testModelWith(t, service.Deps{State: modelTestState(t), Commands: setupCmdReg(t), ReloadConfig: func(c config.Config) error { reloaded = &c; return nil }})
 	m.resize(80, 24)
-	// A bare model ID (not a preset name) resolves to the preset using it.
+	// A bare model ID (not a full reference) resolves to the model using it.
 	updated, _ := m.dispatchCommand("/models qwen2.5")
 	m = asModel(t, updated)
 	// The switch's reload runs from the call queue.
@@ -5003,11 +5000,8 @@ func TestModelsModelIDArgSwitchesPreset(t *testing.T) {
 	if m.dock.IsOpen() {
 		t.Fatal("model-ID arg must switch directly, no overlay")
 	}
-	if reloaded == nil || reloaded.Profile.Default != singleModelProfileName {
-		t.Fatalf("model-ID switch should set default profile to single, got %+v", reloaded)
-	}
-	if _, ok := reloaded.Models.Presets["ollama/qwen2.5"]; !ok {
-		t.Fatalf("model-ID switch should keep the ollama/qwen2.5 preset, got %+v", reloaded.Models.Presets)
+	if reloaded == nil || reloaded.Models.Default != "ollama/qwen2.5" {
+		t.Fatalf("model-ID switch should set models.default to ollama/qwen2.5, got %+v", reloaded)
 	}
 }
 
@@ -5033,11 +5027,8 @@ func TestModelPickAppliesSessionSwitch(t *testing.T) {
 	if m.dock.IsOpen() {
 		t.Fatal("pick should close the modal")
 	}
-	if reloaded == nil || reloaded.Profile.Default != singleModelProfileName {
-		t.Fatalf("pick should set default profile to single, got %+v", reloaded)
-	}
-	if _, ok := reloaded.Models.Presets["ollama/qwen2.5"]; !ok {
-		t.Fatalf("pick should keep the ollama/qwen2.5 preset, got %+v", reloaded.Models.Presets)
+	if reloaded == nil || reloaded.Models.Default != "ollama/qwen2.5" {
+		t.Fatalf("pick should set models.default to ollama/qwen2.5, got %+v", reloaded)
 	}
 }
 
@@ -5326,12 +5317,9 @@ func TestAltMCyclesModelForward(t *testing.T) {
 	if reloaded == nil {
 		t.Fatal("the runtime reload was not called")
 	}
-	if reloaded.Profile.Default != singleModelProfileName {
-		t.Fatalf("reloaded config default profile = %q, want single",
-			reloaded.Profile.Default)
-	}
-	if _, ok := reloaded.Models.Presets["anthropic/sonnet-5"]; !ok {
-		t.Fatalf("the reloaded config should keep the anthropic/sonnet-5 preset, got %+v", reloaded.Models.Presets)
+	if reloaded.Models.Default != "anthropic/sonnet-5" {
+		t.Fatalf("reloaded config models.default = %q, want anthropic/sonnet-5",
+			reloaded.Models.Default)
 	}
 	// A confirmation system message should appear
 	msgs := state.Messages()
@@ -5362,12 +5350,9 @@ func TestAltShiftMCyclesModelBackward(t *testing.T) {
 	if reloaded == nil {
 		t.Fatal("the runtime reload was not called")
 	}
-	if reloaded.Profile.Default != singleModelProfileName {
-		t.Fatalf("reloaded config default profile = %q, want single",
-			reloaded.Profile.Default)
-	}
-	if _, ok := reloaded.Models.Presets["ollama/qwen2.5"]; !ok {
-		t.Fatalf("the reloaded config should keep the ollama/qwen2.5 preset, got %+v", reloaded.Models.Presets)
+	if reloaded.Models.Default != "ollama/qwen2.5" {
+		t.Fatalf("reloaded config models.default = %q, want ollama/qwen2.5",
+			reloaded.Models.Default)
 	}
 }
 
@@ -5376,7 +5361,7 @@ func TestAltMNoPresetsShowsGuidance(t *testing.T) {
 	m := testModel(t, state)
 	m.resize(80, 24)
 
-	// No model presets configured; Alt+M should not panic and show guidance
+	// No models configured; Alt+M should not panic and show guidance
 	m = sendKey(m, tea.KeyPressMsg{Code: 'm', Mod: tea.ModAlt})
 
 	msgs := state.Messages()
@@ -5384,8 +5369,8 @@ func TestAltMNoPresetsShowsGuidance(t *testing.T) {
 		t.Fatal("expected a system message")
 	}
 	last := msgs[len(msgs)-1]
-	if !strings.Contains(last.Content, "No model presets configured") {
-		t.Fatalf("message = %q, want guidance about presets", last.Content)
+	if !strings.Contains(last.Content, "No models configured") {
+		t.Fatalf("message = %q, want guidance about models", last.Content)
 	}
 	if strings.Contains(last.Content, "Add one in /settings") {
 		t.Fatalf("message advertises removed manual preset creation: %q", last.Content)
@@ -6297,28 +6282,7 @@ func applyConnectDoneSettled(t *testing.T, m *Model, msg connect.DoneMsg) {
 	*m = settleCalls(t, *m)
 }
 
-func TestApplyConnectDoneMaterializeCollisionSurfacesError(t *testing.T) {
-	m, _, _ := newModelForConfigTest(t)
-	stateOf(m).Config.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/qwen3": {Name: "ollama/qwen3", Provider: "other", Model: "other"},
-	}
-
-	updated, connectCmd := m.Update(connect.DoneMsg{
-		Provider:    "ollama",
-		Model:       "qwen3",
-		ProviderCfg: config.ProviderConfig{Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
-	})
-	m = settleCalls(t, asModel(t, updated), connectCmd)
-	last := stateOf(m).Messages()[len(stateOf(m).Messages())-1]
-	if !strings.HasPrefix(last.Content, "✗") || !strings.Contains(last.Content, "already used") {
-		t.Fatalf("materialize collision should surface an error, got %q", last.Content)
-	}
-	if got := stateOf(m).Config.Models.Presets["ollama/qwen3"].Provider; got != "other" {
-		t.Fatalf("collision must not overwrite the occupant, got provider %q", got)
-	}
-}
-
-func TestApplyConnectDoneWritesAPresetAndPair(t *testing.T) {
+func TestApplyConnectDoneWritesProviderAndDefaultModel(t *testing.T) {
 	m, workDir, homeDir := newModelForConfigTest(t)
 	applyConnectDoneSettled(t, &m, connect.DoneMsg{
 		Provider:    "openai",
@@ -6327,25 +6291,17 @@ func TestApplyConnectDoneWritesAPresetAndPair(t *testing.T) {
 	})
 
 	cfg := stateOf(m).Config
-	if cfg.Profile.Default == "" {
-		t.Fatal("Profile.Default is empty")
-	}
-	presetName := "openai/gpt-4o"
-	preset, ok := cfg.Models.Presets[presetName]
-	if !ok {
-		t.Fatalf("preset %q missing", presetName)
-	}
-	if preset.Provider != "openai" || preset.Model != "gpt-4o" {
-		t.Errorf("preset = %s/%s, want openai/gpt-4o", preset.Provider, preset.Model)
+	if cfg.Models.Default != "openai/gpt-4o" {
+		t.Errorf("models.default = %q, want openai/gpt-4o", cfg.Models.Default)
 	}
 
-	// Providers and presets are user-global: both land in the user config.
+	// Providers and models are user-global: both land in the user config.
 	userData, err := os.ReadFile(config.UserConfigPath(homeDir))
 	if err != nil {
 		t.Fatalf("read user config: %v", err)
 	}
 	if !strings.Contains(string(userData), "gpt-4o") {
-		t.Errorf("preset not persisted to user config:\n%s", userData)
+		t.Errorf("default model not persisted to user config:\n%s", userData)
 	}
 	if !strings.Contains(string(userData), "api.openai.com") {
 		t.Errorf("provider not persisted to user config:\n%s", userData)
@@ -6354,8 +6310,8 @@ func TestApplyConnectDoneWritesAPresetAndPair(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read project config: %v", err)
 	}
-	if strings.Contains(string(projectData), "[providers]") || strings.Contains(string(projectData), "[models.presets]") {
-		t.Errorf("provider/preset sections must not be written to the project config:\n%s", projectData)
+	if strings.Contains(string(projectData), "[providers]") || strings.Contains(string(projectData), "[models]") {
+		t.Errorf("provider/models sections must not be written to the project config:\n%s", projectData)
 	}
 	// No agent_profiles section should be written for the simple case.
 	if strings.Contains(string(projectData), "[agent_profiles]") {
@@ -6381,10 +6337,10 @@ func TestApplyConnectDonePreservesForeignDiskEntries(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed foreign provider: %v", err)
 	}
-	if err := config.SaveUserConfigPresets(userPath, map[string]routing.ModelPreset{
-		"ollama/nomic-embed-text": {Provider: "ollama", Model: "nomic-embed-text", LocalOnly: true},
-	}); err != nil {
-		t.Fatalf("seed foreign preset: %v", err)
+	if err := config.SaveUserConfigModels(userPath, config.ModelsConfig{
+		Default: "ollama/nomic-embed-text",
+	}, ""); err != nil {
+		t.Fatalf("seed foreign model: %v", err)
 	}
 
 	applyConnectDoneSettled(t, &m, connect.DoneMsg{
@@ -6400,11 +6356,8 @@ func TestApplyConnectDonePreservesForeignDiskEntries(t *testing.T) {
 	if _, ok := loaded.Providers["ollama"]; !ok {
 		t.Fatalf("foreign provider 'ollama' erased by stale-snapshot connect save; providers = %v", loaded.Providers)
 	}
-	if _, ok := loaded.Models.Presets["ollama/nomic-embed-text"]; !ok {
-		t.Fatalf("foreign preset 'ollama/nomic-embed-text' erased by stale-snapshot connect save; presets = %v", loaded.Models.Presets)
-	}
-	if _, ok := loaded.Models.Presets["openai/gpt-4o"]; !ok {
-		t.Fatalf("the connect write itself must land; presets = %v", loaded.Models.Presets)
+	if loaded.Models.Default != "openai/gpt-4o" {
+		t.Fatalf("the connect write itself must land; models.default = %q", loaded.Models.Default)
 	}
 }
 
@@ -6522,81 +6475,6 @@ func TestApplyConnectDoneWithoutKeyWritesUserConfig(t *testing.T) {
 	}
 	if strings.Contains(string(projectData), "localhost:11434") {
 		t.Errorf("provider written to project config:\n%s", projectData)
-	}
-}
-
-func TestApplyConnectDoneWritesLimitsToThePreset(t *testing.T) {
-	m, _, homeDir := newModelForConfigTest(t)
-
-	applyConnectDoneSettled(t, &m, connect.DoneMsg{
-		Provider:      "openai",
-		Model:         "gpt-4o",
-		ProviderCfg:   config.ProviderConfig{Type: "openai_compatible", BaseURL: "https://api.openai.com/v1"},
-		ContextWindow: 128000,
-	})
-
-	cfg := stateOf(m).Config
-	preset := cfg.Models.Presets["openai/gpt-4o"]
-
-	if preset.ContextWindow != 128000 {
-		t.Errorf("ContextWindow = %d, want 128000", preset.ContextWindow)
-	}
-	// The capability probe reports no output ceiling, so a first-time preset
-	// is seeded with Marshal's documented remote default.
-	if preset.MaxOutputTokens != 128000 {
-		t.Errorf("MaxOutputTokens = %d, want the remote default 128000", preset.MaxOutputTokens)
-	}
-
-	data, err := os.ReadFile(config.UserConfigPath(homeDir))
-	if err != nil {
-		t.Fatalf("read user config: %v", err)
-	}
-	if !strings.Contains(string(data), "128000") {
-		t.Errorf("context window not persisted to user config:\n%s", data)
-	}
-}
-
-func TestApplyConnectDoneUnknownLimitsWriteZero(t *testing.T) {
-	m, _, _ := newModelForConfigTest(t)
-
-	applyConnectDoneSettled(t, &m, connect.DoneMsg{
-		Provider:    "local",
-		Model:       "mystery-model",
-		ProviderCfg: config.ProviderConfig{Type: "openai_compatible", BaseURL: "http://localhost:8080/v1"},
-		// limits left at zero — nothing knew them
-	})
-
-	cfg := stateOf(m).Config
-	profile := cfg.AgentProfiles[cfg.Profile.Default]
-	preset := cfg.Models.Presets[profile.Roles[routing.RoleImplementer].Preset]
-
-	if preset.ContextWindow != 0 || preset.MaxOutputTokens != 0 {
-		t.Errorf("got %d/%d, want zeroes — zero means unknown and the runner falls back",
-			preset.ContextWindow, preset.MaxOutputTokens)
-	}
-}
-
-func TestApplyConnectDoneZeroLimitsPreserveSavedPresetValues(t *testing.T) {
-	m, _, _ := newModelForConfigTest(t)
-	stateOf(m).Config.Models.Presets = map[string]routing.ModelPreset{
-		"openai/gpt-4o": {
-			Name: "openai/gpt-4o", Provider: "openai", Model: "gpt-4o",
-			ContextWindow: 200000, MaxOutputTokens: 8192,
-		},
-	}
-
-	// Re-picking the same model with unresolved (zero) limits must not
-	// erase the figures saved earlier.
-	applyConnectDoneSettled(t, &m, connect.DoneMsg{
-		Provider:    "openai",
-		Model:       "gpt-4o",
-		ProviderCfg: config.ProviderConfig{Type: "openai_compatible", BaseURL: "https://api.openai.com/v1"},
-	})
-
-	preset := stateOf(m).Config.Models.Presets["openai/gpt-4o"]
-	if preset.ContextWindow != 200000 || preset.MaxOutputTokens != 8192 {
-		t.Errorf("got %d/%d, want the previously saved 200000/8192",
-			preset.ContextWindow, preset.MaxOutputTokens)
 	}
 }
 
@@ -6993,27 +6871,12 @@ func TestModelsPickAppliesSwitch(t *testing.T) {
 	}
 
 	// Simulate selecting a discovered model from the scoped provider picker.
-	// The picker pick now lands on the models.dev consent step.
-	updated, _ = m.Update(picker.PickedMsg{Value: "qwen2.5-coder:7b"})
-	m = asModel(t, updated)
-
-	// Answer the consent prompt, then deliver the prepared result.
-	updated, _ = m.Update(tea.KeyPressMsg{Code: 110}) // n
-	m = asModel(t, updated)
-	updated, _ = m.Update(connect.PreparedMsg{
-		Provider: "ollama",
-		Presets: map[string]routing.ModelPreset{
-			"ollama/qwen2.5-coder:7b": {Name: "ollama/qwen2.5-coder:7b", Provider: "ollama", Model: "qwen2.5-coder:7b"},
-		},
-		Setup: acpwire.PresetSetup{Prepared: 1, Fallback: 1},
-	})
-	m = asModel(t, updated)
-
-	// Press Enter on the summary to emit DoneMsg.
-	updated, cmd := m.Update(tea.KeyPressMsg{Code: 13})
+	// /models treats the pick as the whole interaction, so it completes at
+	// once and the parent applies the resulting DoneMsg.
+	updated, cmd := m.Update(picker.PickedMsg{Value: "qwen2.5-coder:7b"})
 	m = asModel(t, updated)
 	if cmd == nil {
-		t.Fatal("Enter on summary should produce a connect.DoneMsg command")
+		t.Fatal("picking a model should produce a connect.DoneMsg command")
 	}
 	// Run the command to deliver the DoneMsg, just as Bubble Tea would.
 	updated, connectSettle := m.Update(cmd())
@@ -7022,39 +6885,12 @@ func TestModelsPickAppliesSwitch(t *testing.T) {
 	if m.dock.IsOpen() {
 		t.Fatal("selecting a model should close the overlay")
 	}
-	if stateOf(m).Config.Profile.Default != "single" {
-		t.Fatalf("profile default should be %q, got %q", "single", stateOf(m).Config.Profile.Default)
-	}
-	if _, ok := stateOf(m).Config.Models.Presets["ollama/qwen2.5-coder:7b"]; !ok {
-		t.Fatal("preset ollama/qwen2.5-coder:7b should exist")
+	if stateOf(m).Config.Models.Default != "ollama/qwen2.5-coder:7b" {
+		t.Fatalf("models.default = %q, want ollama/qwen2.5-coder:7b", stateOf(m).Config.Models.Default)
 	}
 	got := stateOf(m).Messages()[len(stateOf(m).Messages())-1].Content
 	if !strings.HasPrefix(got, "✓") || !strings.Contains(got, "Switched to model") {
 		t.Fatalf("success receipt = %q", got)
-	}
-}
-
-func TestModelsRoutesPreparedMsgToConnectPanel(t *testing.T) {
-	m := newTestModel(t)
-	stateOf(m).Config.Providers = map[string]config.ProviderConfig{
-		"ollama": {Type: "ollama", BaseURL: "http://localhost:11434"},
-	}
-	m.discovered["ollama"] = []schema.ModelInfo{{ID: "qwen3"}}
-
-	updated, _ := m.dispatchCommand("/models")
-	m = asModel(t, updated)
-	updated, _ = m.Update(picker.PickedMsg{Value: "qwen3"})
-	m = asModel(t, updated)
-	if m.connectModel == nil || !strings.Contains(stripANSI(m.connectModel.View(80, 24)), "models.dev enrichment") {
-		t.Fatal("Ollama model pick should ask for models.dev consent")
-	}
-
-	updated, _ = m.Update(tea.KeyPressMsg{Code: 110}) // n
-	m = asModel(t, updated)
-	updated, _ = m.Update(connect.PreparedMsg{Provider: "ollama", Setup: acpwire.PresetSetup{Prepared: 1, Fallback: 1}})
-	m = asModel(t, updated)
-	if m.connectModel == nil || !strings.Contains(stripANSI(m.connectModel.View(80, 24)), "Review provider") {
-		t.Fatal("outer model should route PreparedMsg to connect")
 	}
 }
 
@@ -7070,11 +6906,8 @@ func TestConnectDoneMsgPersistsAgentModel(t *testing.T) {
 	if !reloaded {
 		t.Fatal("DoneMsg should reload the runtime")
 	}
-	if stateOf(updated.(Model)).Config.Profile.Default != "single" {
-		t.Fatalf("profile default should be %q, got %q", "single", stateOf(updated.(Model)).Config.Profile.Default)
-	}
-	if _, ok := stateOf(updated.(Model)).Config.Models.Presets["ollama/qwen2.5-coder:7b"]; !ok {
-		t.Fatal("preset ollama/qwen2.5-coder:7b should exist")
+	if stateOf(updated.(Model)).Config.Models.Default != "ollama/qwen2.5-coder:7b" {
+		t.Fatalf("models.default = %q, want ollama/qwen2.5-coder:7b", stateOf(updated.(Model)).Config.Models.Default)
 	}
 	prov, ok := stateOf(updated.(Model)).Config.Providers["ollama"]
 	if !ok {
@@ -7092,173 +6925,6 @@ func TestConnectDoneMsgPersistsAgentModel(t *testing.T) {
 	}
 	if updated.(Model).setReg != nil {
 		t.Fatal("connect config update should invalidate the cached /set registry")
-	}
-}
-
-func TestApplyConnectDoneMergesPreparedPresets(t *testing.T) {
-	m := newTestModelDeps(t, func(d *service.Deps) {
-		d.ReloadConfig = func(cfg config.Config) error { d.State.Config = cfg; return nil }
-	})
-	m.settingsRegistry()
-
-	updated, connectCmd := m.Update(connect.DoneMsg{
-		Provider:    "ollama",
-		Model:       "qwen2.5-coder:7b",
-		ProviderCfg: config.ProviderConfig{Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
-		Presets: map[string]routing.ModelPreset{
-			"ollama/qwen2.5-coder:7b": {Name: "ollama/qwen2.5-coder:7b", Provider: "ollama", Model: "qwen2.5-coder:7b"},
-			"ollama/llama3.1:8b":      {Name: "ollama/llama3.1:8b", Provider: "ollama", Model: "llama3.1:8b"},
-		},
-	})
-	m = settleCalls(t, updated.(Model), connectCmd)
-
-	if _, ok := stateOf(m).Config.Models.Presets["ollama/llama3.1:8b"]; !ok {
-		t.Fatal("prepared preset ollama/llama3.1:8b should be merged")
-	}
-	if stateOf(m).Config.Profile.ActivePreset != "ollama/qwen2.5-coder:7b" {
-		t.Fatalf("active preset = %q, want the selected model", stateOf(m).Config.Profile.ActivePreset)
-	}
-}
-
-func TestApplyConnectDonePersistsConsent(t *testing.T) {
-	m := newTestModelDeps(t, func(d *service.Deps) {
-		d.ReloadConfig = func(cfg config.Config) error { d.State.Config = cfg; return nil }
-	})
-	m.settingsRegistry()
-
-	allow := true
-	updated, connectCmd := m.Update(connect.DoneMsg{
-		Provider:          "ollama",
-		Model:             "qwen2.5-coder:7b",
-		ProviderCfg:       config.ProviderConfig{Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
-		EnrichmentConsent: &allow,
-	})
-	m = settleCalls(t, updated.(Model), connectCmd)
-
-	home, err := m.userHome()
-	if err != nil {
-		t.Fatalf("userHome: %v", err)
-	}
-	data, err := os.ReadFile(config.UserConfigPath(home))
-	if err != nil {
-		t.Fatalf("read user config: %v", err)
-	}
-	if !strings.Contains(string(data), "models_dev_enrichment = true") {
-		t.Fatalf("user config missing models_dev_enrichment = true:\n%s", data)
-	}
-}
-
-func TestApplyConnectDoneRefreshesManagedPreset(t *testing.T) {
-	m := newTestModelDeps(t, func(d *service.Deps) {
-		d.ReloadConfig = func(cfg config.Config) error { d.State.Config = cfg; return nil }
-	})
-	m.settingsRegistry()
-
-	const name = "ollama/qwen2.5-coder:7b"
-	stateOf(m).Config.Models.Presets = map[string]routing.ModelPreset{
-		name: {Name: name, Provider: "ollama", Model: "qwen2.5-coder:7b", ContextWindow: 8192},
-	}
-
-	// The wizard carries the sidecar back as opaque JSON, with the preset
-	// names it manages alongside it.
-	prov := presetsetup.Provenance{
-		Version: presetsetup.ProvenanceVersion,
-		Presets: map[string]presetsetup.PresetProvenance{
-			name: {Fields: map[string]presetsetup.FieldState{
-				"context_window": {Source: "models.dev", Value: "32768"},
-			}},
-		},
-	}
-	raw, err := json.Marshal(prov)
-	if err != nil {
-		t.Fatalf("marshal provenance: %v", err)
-	}
-
-	updated, connectCmd := m.Update(connect.DoneMsg{
-		Provider:    "ollama",
-		Model:       "qwen2.5-coder:7b",
-		ProviderCfg: config.ProviderConfig{Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
-		Presets: map[string]routing.ModelPreset{
-			name: {Name: name, Provider: "ollama", Model: "qwen2.5-coder:7b", ContextWindow: 32768},
-		},
-		Setup: acpwire.PresetSetup{Provenance: raw, Managed: []string{name}},
-	})
-	m = settleCalls(t, updated.(Model), connectCmd)
-
-	// The prepared preset carries the refreshed catalog value, so it must win
-	// over the stale live entry; otherwise the saved provenance would describe
-	// a value the preset does not hold and the next reconnect would read the
-	// mismatch as a user edit.
-	if got := stateOf(m).Config.Models.Presets[name].ContextWindow; got != 32768 {
-		t.Fatalf("ContextWindow = %d, want the refreshed 32768", got)
-	}
-}
-
-func TestApplyConnectDonePersistsDenyConsent(t *testing.T) {
-	m := newTestModelDeps(t, func(d *service.Deps) {
-		d.ReloadConfig = func(cfg config.Config) error { d.State.Config = cfg; return nil }
-	})
-	m.settingsRegistry()
-
-	deny := false
-	updated, connectCmd := m.Update(connect.DoneMsg{
-		Provider:          "ollama",
-		Model:             "qwen2.5-coder:7b",
-		ProviderCfg:       config.ProviderConfig{Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
-		EnrichmentConsent: &deny,
-	})
-	m = settleCalls(t, updated.(Model), connectCmd)
-
-	home, err := m.userHome()
-	if err != nil {
-		t.Fatalf("userHome: %v", err)
-	}
-	data, err := os.ReadFile(config.UserConfigPath(home))
-	if err != nil {
-		t.Fatalf("read user config: %v", err)
-	}
-	if !strings.Contains(string(data), "models_dev_enrichment = false") {
-		t.Fatalf("user config missing models_dev_enrichment = false:\n%s", data)
-	}
-}
-
-func TestApplyConnectDoneWarnsOnProvenanceFailure(t *testing.T) {
-	// A regular file where the data dir should be makes MkdirAll fail.
-	blocking := filepath.Join(t.TempDir(), "not-a-dir")
-	if err := os.WriteFile(blocking, nil, 0o644); err != nil {
-		t.Fatalf("create blocking file: %v", err)
-	}
-	m := newTestModelDeps(t, func(d *service.Deps) {
-		d.ReloadConfig = func(cfg config.Config) error { d.State.Config = cfg; return nil }
-		d.ModelCacheDir = blocking
-	})
-	m.settingsRegistry()
-
-	raw, err := json.Marshal(presetsetup.Provenance{Version: presetsetup.ProvenanceVersion, Presets: map[string]presetsetup.PresetProvenance{}})
-	if err != nil {
-		t.Fatalf("marshal provenance: %v", err)
-	}
-
-	updated, connectCmd := m.Update(connect.DoneMsg{
-		Provider:    "ollama",
-		Model:       "qwen2.5-coder:7b",
-		ProviderCfg: config.ProviderConfig{Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
-		Setup:       acpwire.PresetSetup{Provenance: raw},
-	})
-	m = settleCalls(t, updated.(Model), connectCmd)
-
-	if _, ok := stateOf(m).Config.Models.Presets["ollama/qwen2.5-coder:7b"]; !ok {
-		t.Fatal("presets must still be saved when provenance fails")
-	}
-	found := false
-	for _, msg := range stateOf(m).Messages() {
-		if strings.Contains(msg.Content, "provenance was not") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatal("expected a provenance warning message")
 	}
 }
 
@@ -7283,8 +6949,8 @@ func TestConnectReloadCleanupFailureInvalidatesSetRegistry(t *testing.T) {
 	if m.setReg != nil {
 		t.Fatal("failed connect reload must invalidate the cached /set registry")
 	}
-	if _, ok := stateOf(m).Config.Models.Presets["ollama/qwen2.5-coder:7b"]; !ok {
-		t.Fatal("failed connect reload must create preset")
+	if stateOf(m).Config.Models.Default != "ollama/qwen2.5-coder:7b" {
+		t.Fatalf("failed connect reload must align models.default, got %q", stateOf(m).Config.Models.Default)
 	}
 	if prov, ok := stateOf(m).Config.Providers["ollama"]; !ok || prov.Type != "openai_compatible" {
 		t.Fatal("failed connect reload must align stateOf(m).Config.Providers")
@@ -7313,8 +6979,8 @@ func TestConnectSaveFailureKeepsSessionConfigAndPendingFlag(t *testing.T) {
 	if reloaded {
 		t.Fatal("save failure must not reload the runtime")
 	}
-	if _, ok := stateOf(m).Config.Models.Presets["ollama/qwen2.5-coder:7b"]; !ok {
-		t.Fatal("save failure must keep the preset in session config")
+	if stateOf(m).Config.Models.Default != "ollama/qwen2.5-coder:7b" {
+		t.Fatalf("save failure must keep models.default in session config, got %q", stateOf(m).Config.Models.Default)
 	}
 	if prov, ok := stateOf(m).Config.Providers["ollama"]; !ok || prov.Type != "openai_compatible" {
 		t.Fatal("save failure must keep the new provider in session config")
@@ -7381,7 +7047,7 @@ func TestSwitchModelPresetInvalidatesSetRegistry(t *testing.T) {
 	}
 	m.settingsRegistry()
 
-	m.switchModelPreset("ollama/qwen2.5-coder:7b")
+	m.switchModel("ollama/qwen2.5-coder:7b")
 	m = settleCalls(t, m)
 
 	if m.setReg != nil {
@@ -7406,17 +7072,14 @@ func TestModelPresetReloadCleanupFailureInvalidatesSetRegistry(t *testing.T) {
 	}
 	m.settingsRegistry()
 
-	m.switchModelPreset("ollama/qwen2.5-coder:7b")
+	m.switchModel("ollama/qwen2.5-coder:7b")
 	m = settleCalls(t, m)
 
 	if m.setReg != nil {
 		t.Fatal("failed model reload must invalidate the cached /set registry")
 	}
-	if stateOf(m).Config.Profile.Default != singleModelProfileName {
-		t.Fatalf("failed model reload must align stateOf(m).Config profile, got %q", stateOf(m).Config.Profile.Default)
-	}
-	if _, ok := stateOf(m).Config.Models.Presets["ollama/qwen2.5-coder:7b"]; !ok {
-		t.Fatal("failed model reload must keep the preset")
+	if stateOf(m).Config.Models.Default != "ollama/qwen2.5-coder:7b" {
+		t.Fatalf("failed model reload must align the session config, got %q", stateOf(m).Config.Models.Default)
 	}
 }
 
@@ -7438,17 +7101,14 @@ func TestSwitchModelPresetSaveFailureKeepsSessionConfigAndPendingFlag(t *testing
 	stateOf(m).WorkingDir = blockingPath
 	m.settingsRegistry()
 
-	m.switchModelPreset("ollama/qwen2.5-coder:7b")
+	m.switchModel("ollama/qwen2.5-coder:7b")
 	m = settleCalls(t, m)
 
 	if reloaded {
 		t.Fatal("save failure must not reload the runtime")
 	}
-	if stateOf(m).Config.Profile.Default != singleModelProfileName {
-		t.Fatalf("save failure must keep the switched profile in session, got %q", stateOf(m).Config.Profile.Default)
-	}
-	if _, ok := stateOf(m).Config.Models.Presets["ollama/qwen2.5-coder:7b"]; !ok {
-		t.Fatal("save failure must keep the preset in session config")
+	if stateOf(m).Config.Models.Default != "ollama/qwen2.5-coder:7b" {
+		t.Fatalf("save failure must keep the switch in session, got %q", stateOf(m).Config.Models.Default)
 	}
 	if !m.configSavePending {
 		t.Fatal("save failure must mark config save pending")
@@ -7457,12 +7117,12 @@ func TestSwitchModelPresetSaveFailureKeepsSessionConfigAndPendingFlag(t *testing
 		t.Fatal("save failure must invalidate the cached /set registry")
 	}
 	got := stateOf(m).Messages()[len(stateOf(m).Messages())-1].Content
-	if !strings.HasPrefix(got, "✗") || !strings.Contains(got, "Failed to save model preset") {
+	if !strings.HasPrefix(got, "✗") || !strings.Contains(got, "Failed to save model") {
 		t.Fatalf("save failure receipt = %q", got)
 	}
 }
 
-func TestSwitchModelPresetSuccessReceiptHasCheckGlyph(t *testing.T) {
+func TestSwitchModelSuccessReceiptHasCheckGlyph(t *testing.T) {
 	m := newTestModelDeps(t, func(d *service.Deps) {
 		d.ReloadConfig = func(config.Config) error { return nil }
 	})
@@ -7474,7 +7134,7 @@ func TestSwitchModelPresetSuccessReceiptHasCheckGlyph(t *testing.T) {
 	}
 	stateOf(m).WorkingDir = t.TempDir()
 
-	m.switchModelPreset("ollama/qwen2.5-coder:7b")
+	m.switchModel("ollama/qwen2.5-coder:7b")
 	m = settleCalls(t, m)
 
 	got := stateOf(m).Messages()[len(stateOf(m).Messages())-1].Content
@@ -7495,7 +7155,7 @@ func TestSwitchModelPresetReloadFailureReceiptHasCrossGlyph(t *testing.T) {
 	}
 	stateOf(m).WorkingDir = t.TempDir()
 
-	m.switchModelPreset("ollama/qwen2.5-coder:7b")
+	m.switchModel("ollama/qwen2.5-coder:7b")
 	m = settleCalls(t, m)
 
 	got := stateOf(m).Messages()[len(stateOf(m).Messages())-1].Content
@@ -7504,23 +7164,17 @@ func TestSwitchModelPresetReloadFailureReceiptHasCrossGlyph(t *testing.T) {
 	}
 }
 
-func TestSwitchModelPresetSetsDefaultProfile(t *testing.T) {
+func TestSwitchModelSetsModelsDefault(t *testing.T) {
 	m, _, _ := newModelForConfigTest(t)
 	stateOf(m).Config.Providers = map[string]config.ProviderConfig{
 		"openai": {Type: "openai_compatible", BaseURL: "https://api.openai.com/v1"},
 	}
-	stateOf(m).Config.Models.Presets = map[string]routing.ModelPreset{
-		"openai/gpt-4o": {Name: "openai/gpt-4o", Provider: "openai", Model: "gpt-4o"},
-	}
 
-	m.switchModelPreset("openai/gpt-4o")
+	m.switchModel("openai/gpt-4o")
 	m = settleCalls(t, m)
 
-	if stateOf(m).Config.Profile.Default != singleModelProfileName {
-		t.Fatalf("default profile = %q, want single", stateOf(m).Config.Profile.Default)
-	}
-	if _, ok := stateOf(m).Config.Models.Presets["openai/gpt-4o"]; !ok {
-		t.Fatal("preset openai/gpt-4o should exist")
+	if stateOf(m).Config.Models.Default != "openai/gpt-4o" {
+		t.Fatalf("models.default = %q, want openai/gpt-4o", stateOf(m).Config.Models.Default)
 	}
 }
 
@@ -7538,7 +7192,7 @@ func TestSwitchModelPresetPreservesOtherProfiles(t *testing.T) {
 		}},
 	}
 
-	m.switchModelPreset("openai/gpt-4o")
+	m.switchModel("openai/gpt-4o")
 	m = settleCalls(t, m)
 
 	if _, ok := stateOf(m).Config.AgentProfiles["handcrafted"]; !ok {
@@ -7546,14 +7200,10 @@ func TestSwitchModelPresetPreservesOtherProfiles(t *testing.T) {
 	}
 }
 
-// TestSwitchModelPresetUpdatesStaleSingleProfile verifies that switching
-// models via /models updates the "single" profile's role bindings even when
-// a stale "single" profile already exists in AgentProfiles. This happens
-// after MigrateLegacyAgentModel persists a "single" profile bound to the old
-// model. Without the fix, RoutingConfig skips synthesis (because the profile
-// already exists) and the stale bindings keep resolving to the old model,
-// so the status bar never updates.
-func TestSwitchModelPresetUpdatesStaleSingleProfile(t *testing.T) {
+// TestSwitchModelResolvesToTheNewModel pins that switching models through
+// /models makes the router resolve the new model: the switch writes
+// models.default, which is what the router prefers.
+func TestSwitchModelResolvesToTheNewModel(t *testing.T) {
 	m, _, _ := newModelForConfigTest(t, func(d *service.Deps) {
 		d.ReloadConfig = func(cfg config.Config) error {
 			d.State.Config = cfg
@@ -7563,38 +7213,14 @@ func TestSwitchModelPresetUpdatesStaleSingleProfile(t *testing.T) {
 	stateOf(m).Config.Providers = map[string]config.ProviderConfig{
 		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
-	stateOf(m).Config.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/old-model": {Name: "ollama/old-model", Provider: "ollama", Model: "old-model", LocalOnly: true},
-		"ollama/new-model": {Name: "ollama/new-model", Provider: "ollama", Model: "new-model", LocalOnly: true},
-	}
-	// Simulate a stale "single" profile left behind by MigrateLegacyAgentModel,
-	// bound to the old model.
-	stateOf(m).Config.AgentProfiles = map[string]routing.AgentProfile{
-		singleModelProfileName: routing.SingleModelProfile(singleModelProfileName, "ollama/old-model"),
-	}
-	stateOf(m).Config.Profile.Default = singleModelProfileName
-	stateOf(m).Config.Profile.ActivePreset = "ollama/old-model"
 	stateOf(m).WorkingDir = t.TempDir()
 
-	m.switchModelPreset("ollama/new-model")
+	m.switchModel("ollama/new-model")
 	m = settleCalls(t, m)
 
-	// RoutingConfig must (re)synthesize the "single" profile from
-	// ActivePreset, overwriting the stale bindings. The router must resolve
-	// to the new model, not the old one.
 	rc := stateOf(m).Config.RoutingConfig()
-	profile, ok := rc.Profiles[singleModelProfileName]
-	if !ok {
-		t.Fatal("single profile missing from RoutingConfig after switch")
-	}
-	for _, role := range routing.AllRoles {
-		binding, ok := profile.Roles[role]
-		if !ok {
-			t.Fatalf("role %s missing from single profile", role)
-		}
-		if binding.Preset != "ollama/new-model" {
-			t.Errorf("role %s preset = %q, want %q", role, binding.Preset, "ollama/new-model")
-		}
+	if rc.DefaultModel != "ollama/new-model" {
+		t.Fatalf("routing default model = %q, want ollama/new-model", rc.DefaultModel)
 	}
 	router := routing.NewStaticRouter(rc)
 	route, err := router.Resolve("edit")
@@ -7605,7 +7231,6 @@ func TestSwitchModelPresetUpdatesStaleSingleProfile(t *testing.T) {
 		t.Fatalf("resolved model = %q, want %q", route.Preset.Model, "new-model")
 	}
 }
-
 func TestConnectCancelledClosesOverlay(t *testing.T) {
 	m := newTestModel(t)
 	updated, _ := m.dispatchCommand("/connect")
@@ -12579,11 +12204,11 @@ func sendHost(t *testing.T, m *Model, msg tea.Msg) tea.Cmd {
 // an undershooting count fails loudly rather than passing quietly.
 func walkToCustomAgent(t *testing.T, m *Model, width, height int) {
 	t.Helper()
-	down := tea.KeyPressMsg{Code: tea.KeyDown}
 	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
-	for i := 0; i < 15; i++ {
-		sendHost(t, m, down)
-	}
+	// Walk to the custom agent by name: the roster's row layout above it has
+	// changed more than once, and a fixed row count silently overshoots into
+	// the run-budget drills when it does.
+	walkPanelTo(t, m, width, height, "scout")
 	sendHost(t, m, enter)
 	if view := dockPanelView(t, *m, width, height); !strings.Contains(view, "System prompt") {
 		t.Fatalf("the custom agent frame did not open after walking the roster:\n%s", view)
@@ -12735,18 +12360,18 @@ func TestManagementPanelPasteAndEscapeThroughModel(t *testing.T) {
 		}
 		m.dispatchCommand("/agents")
 		walkToCustomAgent(t, &m, 100, 30)
-		sendHost(t, &m, enter) // Enter on the Preset row opens its picker
+		sendHost(t, &m, enter) // Enter on the Model row opens its picker
 
 		view := dockPanelView(t, m, 100, 30)
-		if !strings.Contains(view, "Preset") {
-			t.Fatalf("the Preset picker did not open:\n%s", view)
+		if !strings.Contains(view, "Model") {
+			t.Fatalf("the Model picker did not open:\n%s", view)
 		}
 		sendHost(t, &m, tea.PasteMsg{Content: "?"})
 		view = dockPanelView(t, m, 100, 30)
 		if !strings.Contains(view, "?") {
 			t.Fatalf("the pasted ? did not reach the picker:\n%s", view)
 		}
-		if strings.Contains(view, "preset bound") {
+		if strings.Contains(view, "model slot") {
 			t.Fatalf("the legend rendered behind the picker:\n%s", view)
 		}
 
@@ -12759,14 +12384,14 @@ func TestManagementPanelPasteAndEscapeThroughModel(t *testing.T) {
 		// Back to the roster root, where the legend would render if it were on.
 		sendHost(t, &m, esc)
 		view = dockPanelView(t, m, 100, 30)
-		if strings.Contains(view, "preset bound") {
+		if strings.Contains(view, "model slot") {
 			t.Fatalf("? toggled the legend that no control was showing:\n%s", view)
 		}
 
 		// With nothing owning the key, "?" still toggles the roster legend.
 		sendHost(t, &m, tea.KeyPressMsg{Text: "?"})
 		view = dockPanelView(t, m, 100, 30)
-		if !strings.Contains(view, "preset bound") {
+		if !strings.Contains(view, "model slot") {
 			t.Fatalf("? no longer toggles the legend when no control owns it:\n%s", view)
 		}
 	})

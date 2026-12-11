@@ -44,10 +44,14 @@ void main() {
     'profile': 'local',
     'pid': 4711,
     'startedAt': now.subtract(const Duration(hours: 3)).millisecondsSinceEpoch,
+    // DaemonInfo requires it, and a document without one is an answer the
+    // Studio refuses to read — which would look exactly like an unreachable
+    // host and hide whatever the test meant to prove.
+    'socket': '/tmp/box.sock',
     'instanceId': 'daemon-box',
     'capabilities': capabilities,
-    'projects': <Object?>[],
-    'pinned': <Object?>[],
+    'projects': <String>[],
+    'pinned': <String>[],
     'children': <Object?>[],
     'hosts': <Object?>[],
     if (staged != null || operation != null)

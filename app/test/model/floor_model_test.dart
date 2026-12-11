@@ -92,6 +92,45 @@ void main() {
     expect(repairOrder.summaryLabel, 'Repair 2/3');
   });
 
+  test('currentStageNode picks the decision stage, then the last stage', () {
+    final decision = FactoryDecision(
+      id: 'dec-1',
+      kind: 'question',
+      question: 'Ship with warning?',
+      reason: 'One optional check skipped',
+      effectID: 'eff-1',
+      createdAt: '2026-11-17T09:40:00Z',
+    );
+    final asking = buildFloorModel(
+      items: [
+        (
+          host: 'local',
+          item: factoryItem(
+            id: 'item-ask',
+            state: 'implementing',
+            decision: decision,
+          ),
+        ),
+      ],
+      independentAgents: const [],
+      hosts: [_host('local')],
+      needsYouCount: 1,
+      readyPullCount: 0,
+    );
+    expect(currentStageNode(asking.allOrders.single)?.id, 'implement');
+
+    final ready = buildFloorModel(
+      items: [
+        (host: 'local', item: factoryItem(id: 'item-ready', state: 'ready')),
+      ],
+      independentAgents: const [],
+      hosts: [_host('local')],
+      needsYouCount: 0,
+      readyPullCount: 0,
+    );
+    expect(currentStageNode(ready.allOrders.single)?.id, 'ready');
+  });
+
   test('selection keeps matching item/node and falls back gracefully when absent', () {
     final decision = FactoryDecision(
       id: 'dec-1',

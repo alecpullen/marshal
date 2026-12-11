@@ -43,7 +43,7 @@ void main() {
     );
   }
 
-  testWidgets('renders header node badge/title and emits attach command', (
+  testWidgets('the header names the order and the attach command copies', (
     tester,
   ) async {
     final floor = makeFloor();
@@ -69,8 +69,9 @@ void main() {
       height: 800,
     );
 
-    expect(find.text('${order.code} · ${node.badge}'), findsOneWidget);
-    expect(find.text(node.title), findsOneWidget);
+    expect(find.text('${order.code} · ${order.projectName}'), findsOneWidget);
+    expect(find.text(order.item.title.trim()), findsOneWidget);
+    expect(find.text('${order.code} · ${node.badge}'), findsNothing);
     expect(find.text('studio-box'), findsOneWidget);
     expect(find.text('factory/wo-12ab'), findsOneWidget);
     expect(find.text('acme/marshal'), findsOneWidget);
@@ -78,6 +79,54 @@ void main() {
     await tester.tap(find.byType(TuiAttachBtn).first);
     await tester.pump();
     expect(emitted, 'marshal attach ag-42 --host studio-box');
+  });
+
+  testWidgets("a stage strip marks the order's stage", (tester) async {
+    final floor = makeFloor();
+    final order = floor.selectedOrder!;
+
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: Layout.inspectorFloor,
+        height: 700,
+        child: FloorInspector(
+          order: order,
+          node: floor.selectedNode!,
+          now: now,
+          itemView: WorkItemView.of(order.host, order.item),
+        ),
+      ),
+      width: 500,
+      height: 800,
+    );
+
+    final strip = tester.widget<StageStrip>(find.byType(StageStrip));
+    expect(strip.current, Stage.implement.index);
+  });
+
+  testWidgets('the stage card names its stage', (tester) async {
+    final floor = makeFloor();
+    final order = floor.selectedOrder!;
+    final node = floor.selectedNode!;
+
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: Layout.inspectorFloor,
+        height: 700,
+        child: FloorInspector(
+          order: order,
+          node: node,
+          now: now,
+          itemView: WorkItemView.of(order.host, order.item),
+        ),
+      ),
+      width: 500,
+      height: 800,
+    );
+
+    expect(find.text('Implement · Running'), findsOneWidget);
   });
 
   testWidgets('renders ItemAsks when itemView has a pending decision', (

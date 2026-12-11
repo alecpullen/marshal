@@ -102,35 +102,35 @@ void main() {
     );
   }
 
-  testWidgets(
-    'renders all 5 pipeline bays, DAG canvas, worker rack and inspector',
-    (tester) async {
-      final floor = sampleFloor();
-      await pumpKit(
-        tester,
-        FloorScreen(
-          model: floor,
-          now: now,
-          onNewWorkOrder: () {},
-          onSelectProject: (_) {},
-          onAttachTui: (_) {},
-        ),
-        width: 1440,
-        height: 900,
-      );
+  testWidgets('renders all 5 pipeline bays, worker rack and inspector', (
+    tester,
+  ) async {
+    final floor = sampleFloor();
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: floor,
+        now: now,
+        onNewWorkOrder: () {},
+        onSelectProject: (_) {},
+        onAttachTui: (_) {},
+      ),
+      width: 1440,
+      height: 900,
+    );
 
-      expect(find.text('Factory floor'), findsOneWidget);
-      expect(find.text('PLAN'), findsOneWidget);
-      expect(find.text('IMPLEMENT'), findsOneWidget);
-      expect(find.text('CHECKS'), findsOneWidget);
-      expect(find.text('REVIEW'), findsOneWidget);
-      expect(find.text('READY'), findsOneWidget);
+    expect(find.text('Factory floor'), findsOneWidget);
+    expect(find.text('PLAN'), findsOneWidget);
+    expect(find.text('IMPLEMENT'), findsOneWidget);
+    expect(find.text('CHECKS'), findsOneWidget);
+    expect(find.text('REVIEW'), findsOneWidget);
+    expect(find.text('READY'), findsOneWidget);
 
-      expect(find.byType(OrderCard), findsNWidgets(4));
-      expect(find.byType(DagCanvas), findsOneWidget);
-      expect(find.byType(WorkerRack), findsOneWidget);
-    },
-  );
+    expect(find.byType(OrderCard), findsNWidgets(4));
+    // The order graph is gone from the assembly line (factory-floor.md §7).
+    expect(find.byType(DagCanvas), findsNothing);
+    expect(find.byType(WorkerRack), findsOneWidget);
+  });
 
   testWidgets(
     'an order waiting on CI sits in the Checks station with its progress',
@@ -268,29 +268,149 @@ void main() {
     },
   );
 
-  testWidgets('tapping DAG node fires onSelectNode and opens Sheet at 800px', (
+  testWidgets(
+    'tapping an order card at 800px selects it and opens the inspector Sheet',
+    (tester) async {
+      final floor = sampleFloor();
+      (String, String)? selected;
+
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: floor,
+          now: now,
+          onSelectOrder: (host, id) => selected = (host, id),
+          onAttachTui: (_) {},
+        ),
+        width: 800,
+        height: 900,
+      );
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(OrderCard),
+          matching: find.text('Draft intake workflow'),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(selected, ('studio-box', 'wo-plan'));
+      expect(find.byType(Sheet), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'tapping an order card at 390px opens the inspector Sheet with its asks',
+    (tester) async {
+      final floor = sampleFloor();
+
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: floor,
+          now: now,
+          onSelectOrder: (_, _) {},
+          onAttachTui: (_) {},
+        ),
+        width: 390,
+        height: 844,
+      );
+
+      final card = find.descendant(
+        of: find.byType(OrderCard),
+        matching: find.text('Ship worker rack slots'),
+      );
+      await tester.scrollUntilVisible(card, 200);
+      await tester.tap(card);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byType(Sheet), findsOneWidget);
+      expect(find.byType(StageStrip), findsOneWidget);
+    },
+  );
+
+  testWidgets('tapping an order card at 1440px selects it without a Sheet', (
     tester,
   ) async {
     final floor = sampleFloor();
-    String? selectedNode;
+    (String, String)? selected;
 
     await pumpKit(
       tester,
       FloorScreen(
         model: floor,
         now: now,
-        onSelectNode: (id) => selectedNode = id,
+        onSelectOrder: (host, id) => selected = (host, id),
         onAttachTui: (_) {},
       ),
-      width: 800,
+      width: 1440,
       height: 900,
     );
 
-    await tester.tap(find.text('#101'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(OrderCard),
+        matching: find.text('Draft intake workflow'),
+      ),
+    );
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
 
-    expect(selectedNode, 'pr-101');
-    expect(find.byType(Sheet), findsOneWidget);
+    expect(selected, ('studio-box', 'wo-plan'));
+    expect(find.byType(Sheet), findsNothing);
+  });
+
+  testWidgets('the assembly line is not capped at half the floor at 1440x900', (
+    tester,
+  ) async {
+    final items = [
+      for (var i = 1; i <= 6; i++)
+        (
+          host: 'studio-box',
+          item: factoryItem(
+            id: 'wo-plan-$i',
+            title: 'Planned order $i',
+            state: 'queued',
+            project: '/home/u/marshal',
+          ),
+        ),
+    ];
+    final floor = buildFloorModel(
+      items: items,
+      independentAgents: const [],
+      hosts: const [],
+      needsYouCount: 0,
+      readyPullCount: 0,
+      lanes: 4,
+    );
+
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: floor,
+        now: now,
+        onSelectOrder: (_, _) {},
+        onAttachTui: (_) {},
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    // The assembly line's scroll area runs down to the rack: more than the
+    // half of the floor the order graph used to leave it.
+    final line = tester.getRect(
+      find
+          .ancestor(
+            of: find.byType(PipelineBay).first,
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    final rack = tester.getRect(find.byType(WorkerRack));
+    expect(line.height, greaterThan(900 / 2));
+    expect(line.bottom, closeTo(rack.top, 1));
   });
 
   for (final kind in const [

@@ -596,6 +596,22 @@ FloorOrderSummary? _resolveSelectedOrder(
   return orders.first;
 }
 
+/// The stage the inspector describes for [order]: the node whose id is
+/// `order.dag.defaultSelectedId` (a pending decision, else a failed stage, else
+/// a running one, else the last), else the first node, or null when the order
+/// has no nodes.
+FloorDagNode? currentStageNode(FloorOrderSummary order) {
+  final nodes = order.dag.nodes;
+  if (nodes.isEmpty) return null;
+  final defaultId = order.dag.defaultSelectedId;
+  if (defaultId != null) {
+    for (final node in nodes) {
+      if (node.id == defaultId) return node;
+    }
+  }
+  return nodes.first;
+}
+
 FloorDagNode? _resolveSelectedNode(
   FloorOrderSummary? order,
   String? selectedNodeId,

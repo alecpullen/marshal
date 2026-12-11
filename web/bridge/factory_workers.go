@@ -745,7 +745,7 @@ func BuildFactoryContinuationPrompt(item FactoryItem, effect FactoryEffect, dele
 // An empty result is a report that does not say which iteration it answers,
 // which is never evidence for a continuation.
 func factoryReportContinuationID(message string) string {
-	block, ok := lastJSONBlock(message)
+	block, ok := factoryReportBlock(message)
 	if !ok {
 		return ""
 	}
@@ -1094,6 +1094,9 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 		}
 		rt, err := w.fleet.runtimeForAgent(worker.AgentID)
 		if err != nil {
+			if errors.Is(err, ErrUnknownAgent) && a.Interrupted {
+				obs.AbsentWorkers = append(obs.AbsentWorkers, worker.AgentID)
+			}
 			continue
 		}
 		obs.RuntimeKnown = true
@@ -1199,6 +1202,9 @@ func (f *Fleet) ParkFactoryWorker(ctx context.Context, worker FactoryWorker) err
 		return fmt.Errorf("factory: worker ownership or saved session unconfirmed")
 	}
 	rt, err := f.runtimeForAgent(worker.AgentID)
+	if errors.Is(err, ErrUnknownAgent) && a.Interrupted {
+		return f.parkAbsentFactoryWorker(a)
+	}
 	if err != nil || rt.child == nil {
 		return fmt.Errorf("factory: runtime unavailable for parking: %v", err)
 	}
@@ -1252,6 +1258,41 @@ func (f *Fleet) ParkFactoryWorker(ctx context.Context, worker FactoryWorker) err
 		f.drainOwnerProcessGone(worker.AgentID)
 	}
 	f.slots.release()
+	return nil
+}
+
+// parkAbsentFactoryWorker parks a worker whose runtime a restart took: the agent
+// is interrupted and the fleet holds no runtime for it, so there is no turn to
+// confirm idle and no process of this daemon's to stop. Its checkout and saved
+// session are untouched, which is all a later resume needs. A containerized
+// worker whose container is still running, or one whose container cannot be
+// listed, is refused: that process is not accounted for, and parking over it
+// would hide it.
+func (f *Fleet) parkAbsentFactoryWorker(a Agent) error {
+	child, err := f.newRuntime(a)
+	if err != nil || child == nil {
+		return fmt.Errorf("factory: runtime for parking unconfirmed: %v", err)
+	}
+	if child.Containerized {
+		transport, ok := child.Transport.(*containerTransport)
+		if !ok {
+			return fmt.Errorf("factory: container exit unconfirmed")
+		}
+		names, err := transport.listAgentContainers()
+		if err != nil {
+			return fmt.Errorf("factory: container exit unconfirmed: %w", err)
+		}
+		for _, n := range names {
+			if n == transport.cfg.Name {
+				return fmt.Errorf("factory: container still running")
+			}
+		}
+	}
+	a.FactoryParked = true
+	if err := f.ws.PutAgent(a); err != nil {
+		return fmt.Errorf("factory: persist parked worker: %w", err)
+	}
+	f.closeTerminals(a.ID)
 	return nil
 }
 

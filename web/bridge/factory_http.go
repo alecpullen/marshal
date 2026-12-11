@@ -838,8 +838,34 @@ func factoryWriteError(w http.ResponseWriter, err error, id string, expected uin
 	if id != "" {
 		body["itemId"] = id
 	}
-	if status == 409 && expected != 0 {
-		body["currentVersion"] = expected
+	if status == 409 {
+		// Every refusal says why, beside the version the item is at now: a
+		// client that sent a stale version reads the item again and says what
+		// changed, and a client whose version was current has only this reason
+		// to give the person.
+		body["reason"] = factoryConflictReason(err)
+		if expected != 0 {
+			body["currentVersion"] = expected
+		}
 	}
 	writeJSON(w, status, body)
+}
+
+// factoryConflictReasonFallback is what a refusal says when the code that
+// raised it named no reason. Every command refusal names one; this is the net
+// under a new one that forgets.
+const factoryConflictReasonFallback = "the item no longer allows this command"
+
+// factoryConflictReason is the words a conflict carries after the sentinel's
+// own text: "factory conflict: the item is recovering" is "the item is
+// recovering".
+func factoryConflictReason(err error) string {
+	msg := err.Error()
+	if _, after, ok := strings.Cut(msg, ErrFactoryConflict.Error()+": "); ok && strings.TrimSpace(after) != "" {
+		return strings.TrimSpace(after)
+	}
+	if strings.TrimSpace(msg) == "" || msg == ErrFactoryConflict.Error() {
+		return factoryConflictReasonFallback
+	}
+	return msg
 }

@@ -428,7 +428,11 @@ An action the user took is acknowledged at once and shows as pending until
 the daemon confirms it. A sent message is not shown as done work. A refusal is
 said where the person took the action, in the bridge's own words, and the
 control is offered again: an action that fails with nothing on screen reads as
-one that was never made.
+one that was never made. A refused factory command also reads its item again
+at once, so no surface keeps the card the person pressed on: a conflict says
+what changed on the item (it was merged and closed, it moved to checks) when its
+version moved, and the bridge's own reason when it did not, never "this
+changed" for an item that did not.
 
 A route is not part of the screen that opened it. A `Sheet` or dialog is
 shown by `showGeneralDialog`, outside the opener's subtree, so what the opener

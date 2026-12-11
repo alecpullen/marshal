@@ -1,6 +1,8 @@
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/watches_model.dart';
+import '../../model/model_choices.dart';
 import '../kit/kit.dart';
+import '../shared/model_picker_sheet.dart';
 
 /// The New watch form (F7 decision 4): what to watch, how often, and what to
 /// do when it trips.
@@ -54,8 +56,8 @@ class _WatchFormState extends State<_WatchForm> {
   bool _notify = true;
   bool _resume = false;
   bool _reroute = false;
-  String _role = '';
-  String _preset = '';
+  String _slot = 'default';
+  String _model = '';
   String? _error;
   bool _starting = false;
 
@@ -82,7 +84,7 @@ class _WatchFormState extends State<_WatchForm> {
       _nameValue.isNotEmpty &&
       _detailValue.isNotEmpty &&
       _seconds >= _minInterval &&
-      (!_reroute || (!_isStudio) || (_role.isNotEmpty && _preset.isNotEmpty));
+      (!_reroute || (!_isStudio) || (_slot.isNotEmpty && _model.isNotEmpty));
 
   WatchCreate get _request => WatchCreate(
     agentID: _isStudio ? '' : _agent,
@@ -100,7 +102,7 @@ class _WatchFormState extends State<_WatchForm> {
     ),
     onTrip: _isStudio && _reroute
         ? OnTrip(
-            reroute: RerouteRule(role: _role, preset: _preset),
+            reroute: RerouteRule(slot: _slot, model: _model),
           )
         : null,
   );
@@ -206,43 +208,42 @@ class _WatchFormState extends State<_WatchForm> {
             _ => _resume,
           },
           unavailable: widget.choices.isEmpty
-              ? 'The bridge could not list the roles and presets, so a '
-                    'reroute is not offered.'
+              ? 'The bridge could not list the models, so a reroute is not '
+                    'offered.'
               : null,
         ),
         if (_isStudio && !widget.choices.isEmpty) ...[
           const SizedBox(height: Space.s16),
           _Choice(
-            label: 'Reroute a role when this trips',
+            label: 'Reroute a model slot when this trips',
             options: const ['Reroute'],
             selected: _reroute ? 'Reroute' : '',
             onSelected: (_) => setState(() {
               _reroute = !_reroute;
               if (!_reroute) {
-                _role = '';
-                _preset = '';
+                _slot = 'default';
+                _model = '';
               }
             }),
           ),
           if (_reroute) ...[
             const SizedBox(height: Space.s12),
             _Choice(
-              label: 'Role',
-              options: widget.choices.roles,
-              selected: _role,
-              onSelected: (role) => setState(() => _role = role),
+              label: 'Slot',
+              options: widget.choices.slots,
+              selected: _slot,
+              onSelected: (slot) => setState(() => _slot = slot),
             ),
             const SizedBox(height: Space.s16),
-            _Choice(
-              label: 'Preset',
-              options: widget.choices.presets,
-              selected: _preset,
-              onSelected: (preset) => setState(() => _preset = preset),
+            _ModelChoice(
+              models: widget.choices.models,
+              selected: _model,
+              onPicked: (model) => setState(() => _model = model),
             ),
             const SizedBox(height: Space.s8),
             Text(
-              'Changes the active profile. Applies to agents started after '
-              'it trips; the Overview offers Undo.',
+              'Changes the global model slot. Applies to agents started after '
+              'it fires; the Overview offers Undo.',
               style: e.small.tint(e.muted),
             ),
           ],
@@ -326,6 +327,50 @@ class _Choice extends StatelessWidget {
           const SizedBox(height: Space.s4),
           Text(unavailable!, style: e.small.tint(e.muted)),
         ],
+      ],
+    );
+  }
+}
+
+/// The model a reroute sends a slot to: one button, and the picker behind it.
+class _ModelChoice extends StatelessWidget {
+  const _ModelChoice({
+    required this.models,
+    required this.selected,
+    required this.onPicked,
+  });
+
+  final List<ModelChoice> models;
+  final String selected;
+  final ValueChanged<String> onPicked;
+
+  Future<void> _pick(BuildContext context) async {
+    final ref = await showModelPickerSheet(
+      context,
+      title: 'Reroute to which model',
+      current: selected,
+      choices: models,
+    );
+    if (ref == null || ref.isEmpty) return;
+    onPicked(ref);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Model', style: e.small.tint(e.muted)),
+        const SizedBox(height: Space.s6),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Btn(
+            selected.isEmpty ? 'Choose a model' : selected,
+            icon: Glyphs.chevron_down,
+            onTap: () => _pick(context),
+          ),
+        ),
       ],
     );
   }

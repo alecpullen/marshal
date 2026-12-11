@@ -1,6 +1,7 @@
 import '../../model/dag_model.dart';
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/floor_model.dart';
+import '../../model/model_choices.dart';
 import '../../model/thread_ref.dart';
 import '../../model/tui_command.dart';
 import '../../model/work_item_model.dart';
@@ -17,7 +18,7 @@ class FloorInspector extends StatefulWidget {
     required this.node,
     required this.now,
     this.itemView,
-    this.profiles = const [],
+    this.models = const [],
     this.conflict,
     this.onAttachTui,
     this.onOpenTranscript,
@@ -37,7 +38,7 @@ class FloorInspector extends StatefulWidget {
   final FloorDagNode node;
   final DateTime now;
   final WorkItemView? itemView;
-  final List<String> profiles;
+  final List<ModelChoice> models;
   final String? conflict;
   final void Function(String command)? onAttachTui;
   final VoidCallback? onOpenTranscript;
@@ -140,7 +141,7 @@ class _FloorInspectorState extends State<FloorInspector> {
                   item: itemView,
                   now: widget.now,
                   conflict: widget.conflict,
-                  profiles: widget.profiles,
+                  models: widget.models,
                   onApprove: widget.onApprove,
                   onAnswer: widget.onAnswer,
                   onAccept: widget.onAccept,

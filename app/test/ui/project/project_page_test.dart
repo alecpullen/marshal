@@ -11,8 +11,9 @@ import 'package:marshal_app/src/model/expected_checks.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart' show HandoffChoices;
 import 'package:marshal_app/src/model/handoff_model.dart'
-    show HandoffModel, ProjectDefaults;
+    show FieldSource, HandoffModel, ProjectDefaults;
 import 'package:marshal_app/src/model/inbox_model.dart';
+import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/project_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as threads;
@@ -39,6 +40,18 @@ import '../../support/fake_bridge.dart' show FakeReply;
 /// The moment the page's fixtures are measured against.
 final _now = DateTime.utc(2026, 11, 17, 4, 12);
 
+/// What the fixture host's `GET /api/models` answers: two refs, one of them
+/// advertising its thinking levels.
+List<ModelChoice> _choices() => const [
+  ModelChoice(
+    ref: 'local/deep',
+    provider: 'local',
+    model: 'deep',
+    thinkingLevels: ['low', 'high'],
+  ),
+  ModelChoice(ref: 'local/fast', provider: 'local', model: 'fast'),
+];
+
 /// A project's settings with a repository to discover and a factory default
 /// block, and health and runs beside them.
 ///
@@ -50,6 +63,7 @@ ProjectModel _model({
   Map<String, Object?>? factoryDefaults,
   String? agent,
   Map<String, String> agents = const {},
+  List<ModelChoice> models = const [],
   void Function(contract.ProjectSettings next)? onWrite,
   String trust = 'trusted',
 }) => ProjectModel(
@@ -82,6 +96,7 @@ ProjectModel _model({
           'projects': <Object?>[],
           'keyStore': 'keychain',
         }),
+  readModels: models.isEmpty ? null : () async => models,
   readHealth: () async => contract.ProjectHealth.fromJson({
     'gateRunnable': 'yes',
     'mirrorFresh': <Object?>[],
@@ -800,7 +815,7 @@ void main() {
     // All four sections open.
     for (final (label, mark) in const [
       ('Automations', 'No forge automation is configured for this project.'),
-      ('Defaults', 'Model profile'),
+      ('Defaults', 'Default model'),
       ('Health', 'Run discovery'),
       ('Work', 'No agent is running in this project.'),
     ]) {
@@ -838,6 +853,70 @@ void main() {
       findsOneWidget,
       reason: 'the trust row names the host, not the project',
     );
+  });
+
+  testWidgets('an untouched Save leaves an inherited pass inherited', (
+    tester,
+  ) async {
+    // The pass sheet opens on the route the pass resolves to, so a person
+    // sees what is in force. Saving that unchanged must not turn the
+    // inheritance into the pass's own choice, which would stop it following
+    // later changes to the agent default.
+    final model = _model(models: _choices());
+    await _pumpTall(
+      tester,
+      ProjectPage(model: model, initialTab: 3, now: _now),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('Implementer pass'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Following the agent default'), findsWidgets);
+
+    await tester.tap(find.widgetWithText(Btn, 'Save').last);
+    await tester.pumpAndSettle();
+
+    expect(model.draft!.implementerRoute.isEmpty, isTrue);
+    expect(
+      model.sourceOf(ProjectField.implementerRoute),
+      FieldSource.inherited,
+    );
+    expect(model.dirty, isFalse, reason: 'nothing was edited, so nothing is');
+  });
+
+  testWidgets('a pass chooses one of the models the host serves', (
+    tester,
+  ) async {
+    final written = <Map<String, dynamic>>[];
+    final model = _model(
+      models: _choices(),
+      onWrite: (next) => written.add(next.toJson()),
+    );
+    await _pumpTall(
+      tester,
+      ProjectPage(model: model, initialTab: 3, now: _now),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('Implementer pass'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('local/deep'));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(Btn, 'Save').last);
+    await tester.pumpAndSettle();
+
+    expect(model.draft!.implementerRoute.model, 'local/deep');
+    expect(
+      model.sourceOf(ProjectField.implementerRoute),
+      FieldSource.overridden,
+    );
+
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    final factory = written.single['factoryDefaults'] as Map<String, dynamic>;
+    expect(factory['implementerRouting'], {'model': 'local/deep'});
   });
 
   testWidgets('an unsaved edit survives switching sections', (tester) async {

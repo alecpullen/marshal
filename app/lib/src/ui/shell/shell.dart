@@ -12,6 +12,7 @@ import '../../model/factory_store.dart';
 import '../../model/floor_model.dart';
 import '../../model/handoff_model.dart';
 import '../../model/marshal_model.dart';
+import '../../model/model_choices.dart';
 import '../../model/new_project_model.dart';
 import '../../model/new_work_model.dart';
 import '../../model/fleet_store.dart';
@@ -49,7 +50,7 @@ import '../../model/work_item_model.dart'
         WorkItemWorker,
         WorkerState,
         isHistoricalItem,
-        retryProfiles,
+        retryModelChoices,
         roleWords,
         statusOfItem,
         steerWorker,
@@ -2042,9 +2043,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           // thread: the item's screen is where a person decides about it.
           onOpenItem: (id) =>
               navigation.go(Place(PlaceKind.thread, host: thread.host, id: id)),
-          // The profiles a retry may route to are the host's, read once when
+          // The models a retry may route to are the host's, read once when
           // the item's screen opens (factory decision 7).
-          readProfiles: () => retryProfiles(widget.inbox.client(thread.host)),
+          readModels: () => retryModelChoices(widget.inbox.client(thread.host)),
           // What the order needs, and what it may not run alongside (queue
           // spec §5.1): the edges are set in their own sheet.
           onSetEdges: widget.queueFor == null
@@ -2860,7 +2861,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           node: node,
           now: store.now,
           factory: widget.factory,
-          readProfiles: () => retryProfiles(widget.inbox.client(order.host)),
+          readModels: () => retryModelChoices(widget.inbox.client(order.host)),
           steerWorker: (sessionId, text) =>
               steerWorker(widget.inbox.client(order.host), sessionId, text),
           onAttachTui: _copyTuiCommand,
@@ -4153,7 +4154,7 @@ class _WorkItemPlace extends StatefulWidget {
     this.density = Density.comfortable,
     this.onRetry,
     this.onOpenItem,
-    this.readProfiles,
+    this.readModels,
     this.onSetEdges,
     this.backlog,
   });
@@ -4170,10 +4171,10 @@ class _WorkItemPlace extends StatefulWidget {
   /// finding as a fact, with no action that could only fail.
   final BacklogModel Function(String host, String root)? backlog;
 
-  /// Reads the profiles the item's host serves, once, when the screen opens:
+  /// Reads PLACEHOLDER, once, when the screen opens:
   /// what a retry may route the implementer to. Null leaves the current
   /// profile the retry's only choice (factory decision 7).
-  final Future<List<String>> Function()? readProfiles;
+  final Future<List<ModelChoice>> Function()? readModels;
 
   /// Opens the edges sheet for this order (queue spec §5.1). Null leaves the
   /// action off a build that reads no queue, rather than offering a sheet that
@@ -4206,10 +4207,10 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   /// item's activity is.
   WorkItemWorker? _worker;
 
-  /// The host's profiles, for a retry's menu. Read once when the item's screen
+  /// The host's models, for a retry's picker. Read once when the item's screen
   /// opens: the list is a property of the host, not of the item, so a poll
   /// never reads it again (factory decision 7).
-  List<String> _profiles = const [];
+  List<ModelChoice> _models = const [];
 
   /// The item's project's backlog, built when the screen first draws, and the
   /// root it was built for: an item never moves between projects, so it is
@@ -4234,11 +4235,11 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
   void initState() {
     super.initState();
     widget.factory.addListener(_changed);
-    final read = widget.readProfiles;
+    final read = widget.readModels;
     if (read != null) {
       unawaited(
-        read().then((profiles) {
-          if (mounted) setState(() => _profiles = profiles);
+        read().then((models) {
+          if (mounted) setState(() => _models = models);
         }),
       );
     }
@@ -4353,7 +4354,7 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
           item.id,
           reason: choice.note,
           rounds: choice.rounds,
-          profile: choice.profile.isEmpty ? null : choice.profile,
+          implementerRoute: choice.route.isEmpty ? null : choice.route,
         ),
       ),
       onReconcile: ({bool stopped = false}) => _command(
@@ -4363,7 +4364,7 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
           stoppedWorker: stopped ? view.workerID : null,
         ),
       ),
-      profiles: _profiles,
+      models: _models,
       onComplete: () => _command(() => store.complete(host, item.id)),
       onMergeAndComplete: () => _merge(host, item.id),
       onReopen: () => _command(() => store.reopen(host, item.id)),
@@ -4839,7 +4840,7 @@ class _FloorInspectorHost extends StatefulWidget {
     required this.node,
     required this.now,
     this.factory,
-    required this.readProfiles,
+    required this.readModels,
     required this.steerWorker,
     required this.onAttachTui,
     required this.onOpenTranscript,
@@ -4849,7 +4850,7 @@ class _FloorInspectorHost extends StatefulWidget {
   final FloorDagNode node;
   final DateTime now;
   final FactoryStore? factory;
-  final Future<List<String>> Function() readProfiles;
+  final Future<List<ModelChoice>> Function() readModels;
   final Future<void> Function(String sessionId, String text) steerWorker;
   final void Function(String command) onAttachTui;
   final VoidCallback onOpenTranscript;
@@ -4860,15 +4861,15 @@ class _FloorInspectorHost extends StatefulWidget {
 
 class _FloorInspectorHostState extends State<_FloorInspectorHost> {
   String? _error;
-  List<String> _profiles = const [];
+  List<ModelChoice> _models = const [];
 
   @override
   void initState() {
     super.initState();
     if (widget.factory != null) {
       unawaited(
-        widget.readProfiles().then((profiles) {
-          if (mounted) setState(() => _profiles = profiles);
+        widget.readModels().then((models) {
+          if (mounted) setState(() => _models = models);
         }),
       );
     }
@@ -4938,7 +4939,7 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
       node: widget.node,
       now: widget.now,
       itemView: view,
-      profiles: _profiles,
+      models: _models,
       conflict: _error ?? store?.conflictOf(host, item.id),
       onAttachTui: widget.onAttachTui,
       onOpenTranscript: widget.onOpenTranscript,
@@ -4968,7 +4969,7 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
                 item.id,
                 reason: choice.note,
                 rounds: choice.rounds,
-                profile: choice.profile.isEmpty ? null : choice.profile,
+                implementerRoute: choice.route.isEmpty ? null : choice.route,
               ),
             ),
       onReconcile: store == null

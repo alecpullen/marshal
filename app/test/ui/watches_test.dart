@@ -81,7 +81,7 @@ void main() {
             onTrip: {
               'notify': true,
               'resume': false,
-              'reroute': {'role': 'implementer', 'preset': 'local'},
+              'reroute': {'slot': 'default', 'model': 'local/deepseek'},
             },
           ),
         ]),
@@ -101,7 +101,7 @@ void main() {
 
     expect(find.text('It has tripped 2 times.'), findsOneWidget);
     expect(
-      find.text('When it trips it reroutes implementer to local.'),
+      find.text('When it trips it reroutes default to local/deepseek.'),
       findsOneWidget,
     );
     expect(find.text('4m ago'), findsOneWidget);
@@ -141,7 +141,7 @@ void main() {
             onTrip: {
               'notify': true,
               'resume': false,
-              'reroute': {'role': 'implementer', 'preset': 'local'},
+              'reroute': {'slot': 'default', 'model': 'local/deepseek'},
             },
             lastReroute: {
               'id': 'rr-1',
@@ -201,7 +201,7 @@ void main() {
             onTrip: {
               'notify': true,
               'resume': false,
-              'reroute': {'role': 'implementer', 'preset': 'local'},
+              'reroute': {'slot': 'default', 'model': 'local/deepseek'},
             },
           ),
         ]),
@@ -324,7 +324,7 @@ void main() {
                   host: 'local',
                   name: 'the gate',
                   agent: 'Agent a-1',
-                  action: 'Reroutes implementer to local',
+                  action: 'Reroutes default to local/deepseek',
                   age: '4m',
                 ),
               ]
@@ -334,7 +334,7 @@ void main() {
     expect(find.text('AUTOMATIONS'), findsOneWidget);
     expect(find.text('the gate'), findsOneWidget);
     expect(
-      find.text('Agent a-1 · Reroutes implementer to local'),
+      find.text('Agent a-1 · Reroutes default to local/deepseek'),
       findsOneWidget,
     );
   });

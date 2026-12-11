@@ -17,6 +17,7 @@ import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
+import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart' hide ThreadKind;
 import 'package:marshal_app/src/ui/shell/shell.dart' show reviewForPlan;
 import 'package:marshal_app/src/ui/thread/plan_handoff_sheet.dart';
@@ -169,8 +170,16 @@ void main() {
               credential: RepositoryCredential.ready,
             ),
           ],
-          profiles: ['single'],
-          defaultProfile: 'single',
+          models: [
+            ModelChoice(
+              ref: 'local/single',
+              provider: 'local',
+              model: 'single',
+            ),
+          ],
+          defaultModel: 'local/single',
+          reviewerModel: 'local/single',
+          configuredProviders: {'local'},
         ),
         reviewedSnapshot: snapshot,
         agentID: agentID,
@@ -249,7 +258,7 @@ void main() {
     expect(config['repoId'], 'repo-1');
     expect(config['hostId'], 'local');
     expect(config['targetBranch'], 'main');
-    expect(config['implementerRouting'], {'profile': 'single'});
+    expect(config['implementerRouting'], {'model': 'local/single'});
 
     // The item is the factory store's, and it opens as a work item's thread.
     final item = factory.byId('local', 'item-1');

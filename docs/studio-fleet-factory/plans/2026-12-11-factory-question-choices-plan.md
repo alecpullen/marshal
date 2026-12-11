@@ -11,9 +11,16 @@ has merged. That PR:
   `needs_input` report;
 - adds the answered-question section to the worker's next prompt.
 
-Tasks 2 and 3 edit the code that PR adds or changes. Re-read every anchor
-below on `main` before starting: line numbers will have moved, and the PR's
-names are not known while this is written.
+Tasks 2 and 3 edit the code that PR (#274) adds or changes:
+- `factoryQuestionDecision` in `factory_controller.go` raises the question
+  decision; Task 2 copies the choices there;
+- `factoryAnsweredQuestionSection` in `factory_prompts.go` writes the
+  answered-question section ("You asked: … The person answered: …"); Task 3
+  extends it;
+- the `answer` history event now carries the asking effect's `EffectID`.
+
+Re-read every anchor below on `main` before starting: line numbers will have
+moved.
 
 ## Goal
 

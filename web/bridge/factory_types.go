@@ -61,6 +61,9 @@ type (
 	FactoryWorkerStatus = contract.FactoryWorkerStatus
 	// FactoryStatuses is contract.FactoryStatuses.
 	FactoryStatuses = contract.FactoryStatuses
+	// FactoryHealth is contract.FactoryHealth: how the factory's own machinery
+	// is doing, served beside the journal routes.
+	FactoryHealth = contract.FactoryHealth
 	// FactoryProvenance is contract.FactoryProvenance.
 	FactoryProvenance = contract.FactoryProvenance
 	// FactoryEvent is contract.FactoryEvent.

@@ -57,3 +57,36 @@ type FactoryWorkerStatus struct {
 type FactoryStatuses struct {
 	Statuses map[string]FactoryItemStatus `json:"statuses"`
 }
+
+// FactoryHealth is GET /api/factory/health: how the factory's own machinery
+// is doing, as opposed to any one item.
+//
+// It is the scheduler's health and the daemon's, read from memory on request:
+// the route makes no forge call, so a Studio poll never spends GitHub quota.
+type FactoryHealth struct {
+	// Scheduler is "waiting" (start-up recovery has not admitted it),
+	// "running" or "stopped".
+	Scheduler string `json:"scheduler"`
+	// LastPassAt is when a pass last completed without failing, or zero when
+	// none has. It is the last good pass and not the last attempt, so an
+	// outage does not make a stale pass look current.
+	LastPassAt time.Time `json:"lastPassAt"`
+	// Failures is the run of consecutive passes that failed, or 0 when the
+	// last pass was good.
+	Failures int `json:"failures"`
+	// LastError is what the most recent failed pass reported, or empty when
+	// none has failed since the last good pass.
+	LastError string `json:"lastError,omitempty"`
+	// LastErrorAt is when that failure happened, or zero when none has.
+	LastErrorAt time.Time `json:"lastErrorAt"`
+	// ForgePausedTil is when a forge rate limit lifts, or zero when the forge
+	// is not paused. It is only ever in the future: a pause that has lifted is
+	// served as no pause at all.
+	ForgePausedTil time.Time `json:"forgePausedUntil"`
+	// FailingItems is how many items are in a run of consecutive failed
+	// observations: items the factory cannot read right now but keeps trying.
+	FailingItems int `json:"failingItems"`
+	// Restart is the daemon's own pending restart — a new build waiting to
+	// load — or nil when none waits.
+	Restart *DaemonRestart `json:"restart,omitempty"`
+}

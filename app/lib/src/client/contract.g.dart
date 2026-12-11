@@ -11364,6 +11364,83 @@ class FactoryStatuses {
   }
 }
 
+/// FactoryHealth is GET /api/factory/health: how the factory's own machinery
+/// is doing, as opposed to any one item.
+///
+/// It is the scheduler's health and the daemon's, read from memory on request:
+/// the route makes no forge call, so a Studio poll never spends GitHub quota.
+class FactoryHealth {
+  const FactoryHealth({
+    required this.scheduler,
+    required this.lastPassAt,
+    required this.failures,
+    this.lastError,
+    required this.lastErrorAt,
+    required this.forgePausedTil,
+    required this.failingItems,
+    this.restart,
+  });
+
+  /// Scheduler is "waiting" (start-up recovery has not admitted it),
+  /// "running" or "stopped".
+  final String scheduler;
+  /// LastPassAt is when a pass last completed without failing, or zero when
+  /// none has. It is the last good pass and not the last attempt, so an
+  /// outage does not make a stale pass look current.
+  final String lastPassAt;
+  /// Failures is the run of consecutive passes that failed, or 0 when the
+  /// last pass was good.
+  final int failures;
+  /// LastError is what the most recent failed pass reported, or empty when
+  /// none has failed since the last good pass.
+  final String? lastError;
+  /// LastErrorAt is when that failure happened, or zero when none has.
+  final String lastErrorAt;
+  /// ForgePausedTil is when a forge rate limit lifts, or zero when the forge
+  /// is not paused. It is only ever in the future: a pause that has lifted is
+  /// served as no pause at all.
+  final String forgePausedTil;
+  /// FailingItems is how many items are in a run of consecutive failed
+  /// observations: items the factory cannot read right now but keeps trying.
+  final int failingItems;
+  /// Restart is the daemon's own pending restart — a new build waiting to
+  /// load — or nil when none waits.
+  final DaemonRestart? restart;
+
+  factory FactoryHealth.fromJson(Map<String, dynamic> json) {
+    return FactoryHealth(
+      scheduler: json['scheduler'] as String,
+      lastPassAt: json['lastPassAt'] as String,
+      failures: (json['failures'] as num).toInt(),
+      lastError: json['lastError'] as String?,
+      lastErrorAt: json['lastErrorAt'] as String,
+      forgePausedTil: json['forgePausedUntil'] as String,
+      failingItems: (json['failingItems'] as num).toInt(),
+      restart: _objectOrNull(
+        json['restart'],
+        DaemonRestart.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['scheduler'] = scheduler;
+    json['lastPassAt'] = lastPassAt;
+    json['failures'] = failures;
+    if (lastError != null) {
+      json['lastError'] = lastError;
+    }
+    json['lastErrorAt'] = lastErrorAt;
+    json['forgePausedUntil'] = forgePausedTil;
+    json['failingItems'] = failingItems;
+    if (restart != null) {
+      json['restart'] = restart!.toJson();
+    }
+    return json;
+  }
+}
+
 /// FactoryWorkerTranscript is a factory worker's transcript read without a
 /// runtime, for a worker that is not running: parked, or its item finished.
 ///

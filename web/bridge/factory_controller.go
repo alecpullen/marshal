@@ -1494,6 +1494,11 @@ type FactoryController struct {
 	// observe items. See factory_forge_errors.go.
 	obsMu sync.Mutex
 	obs   factoryObserveState
+	// healthMu guards health, the Run loop's own record of its passes
+	// (factory_health.go). It is taken alone and before obsMu, never nested
+	// under it, so a health read cannot hold a lock the tick waits on.
+	healthMu sync.Mutex
+	health   factorySchedulerHealth
 	// tickObs holds the observations the running tick has already made, by item
 	// id, so one tick reads each item once. It is nil outside a tick.
 	tickObs map[string]factoryObservedResult
@@ -1769,11 +1774,25 @@ func (c *FactoryController) Run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	monitorDone := make(chan struct{})
 	go func() { defer close(monitorDone); c.monitorReady(runCtx) }()
-	defer func() { cancel(); <-monitorDone }()
+	c.healthMu.Lock()
+	c.health.running = true
+	c.healthMu.Unlock()
+	defer func() {
+		c.healthMu.Lock()
+		c.health.running = false
+		// Stopped is final for this controller: nothing restarts Run, so the
+		// factory does not move again until the daemon does.
+		c.health.stopped = true
+		c.healthMu.Unlock()
+		cancel()
+		<-monitorDone
+	}()
 	failures := 0
 	for {
 		failed := false
-		if c.isReady() {
+		var passErr error
+		readyPass := c.isReady()
+		if readyPass {
 			// Assessment intents are served before scheduling: a proposal is
 			// judged while the work it may amend keeps running under the
 			// revision it started under.
@@ -1786,6 +1805,7 @@ func (c *FactoryController) Run(ctx context.Context) error {
 					return runCtx.Err()
 				}
 				failed = true
+				passErr = err
 				c.logItemError("assessment pass", err)
 			}
 			if err := c.tick(runCtx); err != nil {
@@ -1793,17 +1813,22 @@ func (c *FactoryController) Run(ctx context.Context) error {
 					return runCtx.Err()
 				}
 				failed = true
+				passErr = err
 				c.logItemError("scheduler tick", err)
 			}
 		}
 		delay := c.pollDelay()
 		if failed {
 			failures++
+			c.recordFailedPass(failures, passErr)
 			if back := factoryTickErrorBackoff(failures); back > delay {
 				delay = back
 			}
 		} else {
 			failures = 0
+			if readyPass {
+				c.recordGoodPass()
+			}
 		}
 		select {
 		case <-runCtx.Done():

@@ -1054,6 +1054,5 @@ extension WorkerSubagentsOf on AgentStatus {
   /// children, or has not reported any, counts zero of everything: the two
   /// are the same to a count, and only a row that draws the children has to
   /// tell them apart.
-  WorkerSubagentCounts get subagentCounts =>
-      WorkerSubagentCounts.of(subagents);
+  WorkerSubagentCounts get subagentCounts => WorkerSubagentCounts.of(subagents);
 }

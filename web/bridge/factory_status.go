@@ -61,8 +61,11 @@ func factoryStopCause(i FactoryItem) string {
 		if factoryLastAttested(i) {
 			return factoryCauseWorkerStopped
 		}
-		if last := factoryLastEffect(i); last != nil && last.Outcome != nil &&
+		if last := factoryLastNonParkEffect(i); last != nil && last.Outcome != nil &&
 			strings.HasPrefix(last.Outcome.Error, ErrFactoryInvalidResult.Error()) {
+			return factoryCauseReportRejected
+		}
+		if strings.HasPrefix(i.Decision.Reason, ErrFactoryInvalidResult.Error()) {
 			return factoryCauseReportRejected
 		}
 		return factoryCauseStepFailed
@@ -84,6 +87,22 @@ func factoryStopCause(i FactoryItem) string {
 		}
 	}
 	return i.Decision.Kind
+}
+
+// factoryLastNonParkEffect returns the newest effect before any trailing park
+// effects that did not themselves fail. parkWaiting appends a completed park
+// effect (with an empty Outcome.Error) after a worker_failed decision so the
+// idle worker yields its lane while stopped; walking past those parks keeps
+// the failed step visible to stop-cause classification.
+func factoryLastNonParkEffect(i FactoryItem) *FactoryEffect {
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		e := &i.Effects[n]
+		if e.Kind == "park" && (e.Outcome == nil || e.Outcome.Error == "") {
+			continue
+		}
+		return e
+	}
+	return nil
 }
 
 // factoryLastRoundGrant is the newest grant that adds rounds to the item's

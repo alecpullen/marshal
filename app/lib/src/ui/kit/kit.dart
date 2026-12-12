@@ -75,6 +75,7 @@ export 'tabs.dart';
 export 'task_graph.dart';
 export 'telemetry_bar.dart';
 export 'thread_row.dart';
+export 'time_track.dart';
 export 'tip.dart';
 export 'tool_row.dart';
 export 'tui_attach_btn.dart';

@@ -4052,8 +4052,14 @@ class _MarshalRegionState extends State<_MarshalRegion> {
       final buildStore = widget.threadStore;
       final store = buildStore?.call(thread);
       if (store != null) {
-        store.start();
         _store = store;
+        // A build must not start a stream. Starting one here is a side effect
+        // during the frame, and a stream that answers before the frame ends
+        // notifies listeners of the widgets this build is replacing. The new
+        // store begins on the next frame, once that build is done.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && identical(_store, store)) store.start();
+        });
       }
       final composerFor = widget.composerFor;
       final view = _view;

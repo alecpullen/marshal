@@ -9,6 +9,7 @@ import 'src/client/host.dart';
 import 'src/client/host_discovery_stub.dart'
     if (dart.library.io) 'src/client/host_discovery_io.dart';
 import 'src/client/preference_store.dart';
+import 'src/client/transport.dart';
 import 'src/menu/desktop_stub.dart'
     if (dart.library.io) 'src/menu/desktop.dart';
 import 'src/model/access_model.dart';
@@ -142,7 +143,7 @@ Future<void> main() async {
   final inbox = InboxModel(
     store,
     client: (name) =>
-        hosts.hosts.firstWhere((host) => host.name == name).client,
+        _clientFor(hosts, name),
     factory: factory,
     onAnswered: (host) => signals.refresh(host),
   );
@@ -161,7 +162,7 @@ Future<void> main() async {
   final pulls = PullsModel(
     PullsStore(hosts, store),
     client: (name) =>
-        hosts.hosts.firstWhere((host) => host.name == name).client,
+        _clientFor(hosts, name),
   );
   // Automations, Library and Settings (F7): their sections read one bridge,
   // so each keeps one set of models per host, built when a person first opens
@@ -223,9 +224,7 @@ Future<void> main() async {
           // session the project no longer holds is closed and reopened rather
           // than read (P7 decision 5); an agent's is followed as it is.
           threadStore: (thread) {
-            final client = hosts.hosts
-                .firstWhere((host) => host.name == thread.host)
-                .client;
+            final client = _clientFor(hosts, thread.host);
             return StackStore(
               client,
               thread.id,
@@ -239,9 +238,7 @@ Future<void> main() async {
           // read, and never reopens or resumes the worker's session (the
           // bridge refuses to start a factory worker from a read anyway).
           subagentStore: (thread, subagentId) {
-            final client = hosts.hosts
-                .firstWhere((host) => host.name == thread.host)
-                .client;
+            final client = _clientFor(hosts, thread.host);
             return StackStore(client, thread.id, subagentId: subagentId);
           },
           // A factory worker with no running agent has no session to follow:
@@ -249,15 +246,13 @@ Future<void> main() async {
           // its item. Its stored transcript is read another way, and starts
           // nothing.
           parkedTranscriptFor: (host, agentId) {
-            final client = hosts.hosts
-                .firstWhere((candidate) => candidate.name == host)
-                .client;
+            final client = _clientFor(hosts, host);
             return ParkedTranscriptStore(
               () => client.factoryWorkerTranscript(agentId),
             );
           },
           composerFor: (thread, view) => ComposerModel.forSession(
-            hosts.hosts.firstWhere((host) => host.name == thread.host).client,
+            _clientFor(hosts, thread.host),
             thread.id,
             view: view,
             // The composer posts to this thread's own host, and a receipt a
@@ -276,7 +271,7 @@ Future<void> main() async {
               // thread's own host, which is what F6 built.
               return NewWorkModel.forProject(
                 _newWorkProject(store, host, project),
-                hosts.hosts.firstWhere((owner) => owner.name == host).client,
+                _clientFor(hosts, host),
                 host: host,
               );
             }
@@ -326,9 +321,7 @@ Future<void> main() async {
           // project this host does not list draws no band rather than a link
           // that could not resolve.
           sourceHandoffFor: (host, thread) {
-            final client = hosts.hosts
-                .firstWhere((owner) => owner.name == host)
-                .client;
+            final client = _clientFor(hosts, host);
             for (final project in store.projects(host: host)) {
               if (project.root != thread.project) continue;
               final projectID = project.mcpProjectID;
@@ -346,7 +339,7 @@ Future<void> main() async {
           // the client that reaches its host (F7 decision 7): a running
           // thread's id is its agent id, which the route takes.
           shareFor: (host, agentId) => ShareModel(
-            hosts.hosts.firstWhere((owner) => owner.name == host).client,
+            _clientFor(hosts, host),
             agentId: agentId,
           ),
           // A thread's inspector reads the five models its tabs draw on the
@@ -358,9 +351,7 @@ Future<void> main() async {
           // transcript does: the bridge answers a node only for a session it
           // tracks (P7 decision 5).
           inspectorFor: (host, thread) {
-            final client = hosts.hosts
-                .firstWhere((owner) => owner.name == host)
-                .client;
+            final client = _clientFor(hosts, host);
             final models = ThreadInspectorModels(
               client,
               agentId: thread.id,
@@ -404,9 +395,7 @@ Future<void> main() async {
                 snapshot,
                 draft,
               }) async {
-                final client = hosts.hosts
-                    .firstWhere((owner) => owner.name == host)
-                    .client;
+                final client = _clientFor(hosts, host);
                 var defaults = const ProjectDefaults();
                 try {
                   final settings = await client.projectSettings(project);
@@ -480,7 +469,7 @@ Future<void> main() async {
           // One project's working drafts, for the composer's Drafts menu: the
           // same store a review opened from that composer autosaves into.
           draftsFor: (host, project) => draftsOn(
-            hosts.hosts.firstWhere((owner) => owner.name == host).client,
+            _clientFor(hosts, host),
             project,
           ),
           // A planning thread's plan handoff (external agents plan 5, task 7):
@@ -490,9 +479,7 @@ Future<void> main() async {
           // files — its plan can still go, as documents alone — and a thread
           // that is not planning never builds a handoff at all.
           planHandoffFor: (host, thread, lastAnswer) {
-            final client = hosts.hosts
-                .firstWhere((owner) => owner.name == host)
-                .client;
+            final client = _clientFor(hosts, host);
             var isolated = false;
             for (final agent in store.agents(host: host)) {
               if (agent.id == thread.id) isolated = agent.isolated ?? false;
@@ -506,23 +493,19 @@ Future<void> main() async {
           },
           // Answers a plan run's question, for a run opened from a project
           // page's list (F6 decision 12).
-          answerRunFor: (host, agentID, answer) => hosts.hosts
-              .firstWhere((owner) => owner.name == host)
-              .client
+          answerRunFor: (host, agentID, answer) => _clientFor(hosts, host)
               .answerRun(agentID, answer),
           // A plan run's lanes name the roles they drew, read from the same
           // session's roster (F6 decision 11). The bridge resolves an agent id
           // to its session, so the run's thread id is what the route takes.
-          rosterFor: (host, agentID) => hosts.hosts
-              .firstWhere((owner) => owner.name == host)
-              .client
+          rosterFor: (host, agentID) => _clientFor(hosts, host)
               .sessionRoster(agentID),
           // A typed link (plan 3.1): a planner or a plan run, named by its id
           // alone, which no fleet list carries. The read and its four answers
           // live in the model, so the screen and the tests share one
           // implementation of "found, missing, refused, or no answer".
           ownerFor: (host, place) => readOwner(
-            hosts.hosts.firstWhere((owner) => owner.name == host).client,
+            _clientFor(hosts, host),
             place,
           ),
           // The project page (F6 decision 12): its settings are one document
@@ -531,9 +514,7 @@ Future<void> main() async {
           // the person has not seen. Its runs are the runs of this project, read
           // from the same client.
           projectFor: (host, root) {
-            final client = hosts.hosts
-                .firstWhere((owner) => owner.name == host)
-                .client;
+            final client = _clientFor(hosts, host);
             return ProjectModel(
               root: root,
               name: projectName(root),
@@ -568,7 +549,7 @@ Future<void> main() async {
           // A project's backlog (queue spec §8): the ranked work that is not a
           // plan yet, read and written through the same host's client.
           backlogFor: (host, root) => BacklogModel(
-            hosts.hosts.firstWhere((owner) => owner.name == host).client,
+            _clientFor(hosts, host),
             projectRoot: root,
           ),
         ),
@@ -598,15 +579,50 @@ StartPlace startPlaceFromPage(Uri page) {
   );
 }
 
-/// The client that reaches [name], or a failure the model above it swallows:
-/// a host can leave the fleet between a destination being written and read
-/// back, and every caller of this treats "no such host" as "nothing to say".
-BridgeClient _clientNamed(HostRegistry hosts, String name) {
+/// The client that reaches [name], or a client that answers every request with
+/// "no such host".
+///
+/// A screen can ask for a host discovery has not listed — a remembered thread
+/// on a host since removed from `fleet.toml`, a click that lands before the
+/// first discovery answers. The old lookup here threw `StateError`, which took
+/// the window down; a failing client keeps the screen drawn and shows the
+/// failure in the place that already reports a bridge failure.
+BridgeClient _clientFor(HostRegistry hosts, String name) =>
+    _maybeClientFor(hosts, name) ??
+    BridgeClient(_MissingHostTransport(name));
+
+/// The client that reaches [name], or null when no host by that name is known.
+BridgeClient? _maybeClientFor(HostRegistry hosts, String name) {
   for (final host in hosts.hosts) {
     if (host.name == name) return host.client;
   }
-  throw StateError('this Studio reaches no host named $name');
+  return null;
 }
+
+/// The transport of a host this app cannot reach: every request fails with the
+/// same sentence, which each caller already knows how to show.
+class _MissingHostTransport implements Transport {
+  _MissingHostTransport(this.name);
+
+  final String name;
+
+  BridgeFailure get _failure =>
+      BridgeFailure(404, 'Host "$name" is not available');
+
+  @override
+  Future<Response> send(Request request) async => throw _failure;
+
+  @override
+  Stream<String> lines(Request request) async* {
+    throw _failure;
+  }
+}
+
+/// The client that reaches [name], or a failure the model above it swallows:
+/// a host can leave the fleet between a destination being written and read
+/// back, and every caller of this treats "no such host" as "nothing to say".
+BridgeClient _clientNamed(HostRegistry hosts, String name) =>
+    _clientFor(hosts, name);
 
 /// The memory this window keeps of where a person was working: this device's
 /// own record of the project and thread it selected last (agent-first Studio,

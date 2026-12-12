@@ -105,12 +105,43 @@ class _UnixTransport implements Transport {
   }
 
   @override
-  Stream<String> lines(Request request) async* {
+  Stream<String> lines(Request request) {
+    // Owned rather than `async*`: when the consumer cancels, the connection is
+    // torn down underneath a read that is still in flight, and that failure has
+    // no reader left to reach. A generator would report it to the zone as an
+    // uncaught error; here it is what the cancel asked for, and dropped.
     final client = _client();
-    try {
-      yield* _readLines(await _open(client, request));
-    } finally {
-      client.close();
+    var cancelled = false;
+    late final StreamController<String> controller;
+
+    Future<void> pump() async {
+      try {
+        final response = await _open(client, request);
+        await _check(response);
+        await for (final line in response
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())) {
+          if (cancelled) return;
+          controller.add(line);
+        }
+      } catch (error, stack) {
+        if (cancelled || controller.isClosed) return;
+        controller.addError(error, stack);
+      } finally {
+        client.close(force: true);
+        if (!controller.isClosed) await controller.close();
+      }
     }
+
+    controller = StreamController<String>(
+      onListen: () => unawaited(pump()),
+      onCancel: () {
+        // Closing the client aborts a connection still in flight, so a stopped
+        // stream lets go at once rather than when the daemon next writes.
+        cancelled = true;
+        client.close(force: true);
+      },
+    );
+    return controller.stream;
   }
 }

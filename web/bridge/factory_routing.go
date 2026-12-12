@@ -240,36 +240,39 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 		if n == 1 {
 			role = "reviewer"
 		}
+		// The field is the request's own path, so a client can put the reason
+		// under the control it rendered.
+		field := "config." + role + "Routing"
 		var read factoryRouteRead
 		if len(route) == 0 || json.Unmarshal(route, &read) != nil {
-			return fmt.Errorf("%w: explicit %s model required", errFactoryConfig, role)
+			return factoryConfigRefusal(field, "explicit "+role+" model required", nil)
 		}
 		model := strings.TrimSpace(read.Model)
 		if model == "" {
 			if read.Profile == "" {
-				return fmt.Errorf("%w: explicit %s model required", errFactoryConfig, role)
+				return factoryConfigRefusal(field, "explicit "+role+" model required", nil)
 			}
 			// The preset-era route: the profile's model is the configuration's
 			// default, which is what the profile's preset resolves to.
 			model = modelConfig.Models.Default
 			if model == "" {
-				return fmt.Errorf("%w: explicit %s model required", errFactoryConfig, role)
+				return factoryConfigRefusal(field, "explicit "+role+" model required", nil)
 			}
 		}
 		provider, modelID, ok := parseBridgeModelRef(model)
 		if !ok {
-			return fmt.Errorf("%w: invalid %s model", errFactoryConfig, role)
+			return factoryConfigRefusal(field, "invalid "+role+" model", nil)
 		}
 		p, ok := modelConfig.Providers[provider]
 		if !ok || p.Type == "" {
-			return fmt.Errorf("%w: %s provider unavailable", errFactoryConfig, role)
+			return factoryConfigRefusal(field, role+" provider unavailable", nil)
 		}
 		if p.Type != "openai_codex" && (p.Type == "anthropic" || p.APIKeyEnv != "") && !p.HasKey {
-			return fmt.Errorf("%w: %s provider credential unavailable", errFactoryConfig, role)
+			return factoryConfigRefusal(field, role+" provider credential unavailable", nil)
 		}
 		thinking := strings.TrimSpace(read.Thinking)
 		if !factoryThinkingValid(thinking) {
-			return fmt.Errorf("%w: invalid %s thinking level", errFactoryConfig, role)
+			return factoryConfigRefusal(field, "invalid "+role+" thinking level", nil)
 		}
 		if thinking == "" {
 			continue
@@ -282,7 +285,7 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 				offered = offered || level == thinking
 			}
 			if !offered {
-				return fmt.Errorf("%w: invalid %s thinking level", errFactoryConfig, role)
+				return factoryConfigRefusal(field, "invalid "+role+" thinking level", nil)
 			}
 		}
 	}

@@ -107,6 +107,11 @@ var (
 // factoryToolFailure is the domain failure an MCP factory tool reports inside
 // its result. It is a value, not an error string, so a caller can branch on it.
 //
+// Field is the request's own JSON path the refusal is about, when the bridge
+// knows one: it is what lets a client put the reason under the control it
+// rendered. Every failure that names no field omits it, so those results
+// marshal exactly as they always did.
+//
 // Receipt and ReceiptExpiresAt are present only on a user_direction_required
 // failure: the opaque receipt this bridge minted for exactly the refused
 // operation, and when it lapses. Every other failure carries neither, so those
@@ -114,6 +119,7 @@ var (
 type factoryToolFailure struct {
 	Code             string `json:"code"`
 	Message          string `json:"message"`
+	Field            string `json:"field,omitempty"`
 	Receipt          string `json:"receipt,omitempty"`
 	ReceiptExpiresAt string `json:"receiptExpiresAt,omitempty"`
 }
@@ -122,6 +128,19 @@ type factoryToolFailure struct {
 // client sees. Unauthorised access and a nonexistent indirect id are the same
 // answer on purpose: no failure may be used to learn which ids exist.
 func factoryFailureOf(err error) factoryToolFailure {
+	// A refusal says why, in the bridge's own words, and names the field it is
+	// about. This is the whole point of the type: the reason travels, and the
+	// cause behind it does not.
+	if refusal, ok := factoryRefusalOf(err); ok {
+		code, message := factoryCodeInvalidInput, "invalid request"
+		if errors.Is(refusal.sentinel, errFactoryConfig) || errors.Is(refusal.sentinel, ErrFactoryForgeUnsupported) {
+			code, message = factoryCodeUnsupported, "configuration unsupported"
+		}
+		if refusal.Reason != "" {
+			message += ": " + refusal.Reason
+		}
+		return factoryToolFailure{Code: code, Message: message, Field: refusal.Field}
+	}
 	switch {
 	case errors.Is(err, errMarshalUserDirectionRequired):
 		failure := factoryToolFailure{
@@ -517,7 +536,11 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 		}
 		resolved, err := s.factory.PrepareDraft(req)
 		if err != nil {
-			writeFactoryToolFailure(w, id, factoryToolSubmitRefusal(key, err))
+			// One call carries many plans, so the field has to say which one,
+			// and whether the value came from the plan or from the call's
+			// defaults.
+			writeFactoryToolFailure(w, id, factoryToolSubmitRefusal(key,
+				factorySubmissionRefusalField(err, at, plan.Config, a.Defaults)))
 			return
 		}
 		plans = append(plans, factorySubmissionPlan{
@@ -755,6 +778,41 @@ func factoryToolSubmitRefusal(key string, err error) factoryToolFailure {
 		failure.Message = fmt.Sprintf("plan %q: %s", key, failure.Message)
 	}
 	return failure
+}
+
+// factorySubmissionRefusalField rewrites one plan's refusal so its field names
+// the value where the call wrote it: a plan's own value is plans[<at>].<field>,
+// and a configuration field the call's defaults supplied is defaults.<field>,
+// because that is the layer the caller has to change.
+//
+// An error that names no field, or is not a refusal, is returned untouched.
+func factorySubmissionRefusalField(err error, at int, planConfig, defaults json.RawMessage) error {
+	refusal, ok := factoryRefusalOf(err)
+	if !ok || refusal.Field == "" {
+		return err
+	}
+	name, isConfig := strings.CutPrefix(refusal.Field, "config.")
+	if isConfig && !factoryJSONNamesField(planConfig, name) && factoryJSONNamesField(defaults, name) {
+		return factoryRefusalFielded(err, "defaults."+name)
+	}
+	return factoryRefusalIn(err, fmt.Sprintf("plans[%d]", at))
+}
+
+// factoryJSONNamesField reports whether the JSON object in raw states field. A
+// submission's defaults and each plan's configuration are field maps, so the
+// tool can tell which layer a value came from without decoding either into a
+// configuration.
+func factoryJSONNamesField(raw json.RawMessage, field string) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &fields) != nil {
+		return false
+	}
+	_, ok := fields[field]
+	return ok
 }
 
 // factoryToolSubmitShapeFailure answers a submission the shape check refused.

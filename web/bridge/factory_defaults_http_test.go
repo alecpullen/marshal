@@ -473,10 +473,15 @@ func TestFactoryDefaultsConflictNamesBothSources(t *testing.T) {
 		t.Fatalf("default workspace with a native handoff: status %d, body %s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"conflict", "workspace", "native", "mutually exclusive", f.root, "handoff", `"code":"invalid_input"`} {
+	// Both sources are named, and the project's root — a filesystem path — is
+	// not: a refusal's reason carries the bridge's own words only.
+	for _, want := range []string{"conflict", "workspace", "native", "mutually exclusive", "handoff", `"code":"invalid_input"`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("conflict error does not name %q: %s", want, body)
 		}
+	}
+	if strings.Contains(body, f.root) {
+		t.Fatalf("the conflict reason names the project's path: %s", body)
 	}
 	if items := f.store.List(); len(items) != 0 {
 		t.Fatalf("conflicting handoff created %d work items", len(items))
@@ -516,10 +521,15 @@ func TestFactoryDefaultsRejectInvalidDefaultsAtResolveTime(t *testing.T) {
 			t.Fatalf("%s: status %d, body %s", label, rec.Code, rec.Body.String())
 		}
 		body := rec.Body.String()
-		for _, want := range []string{"project factory defaults", f.root, "maxRounds", `"code":"unsupported"`} {
+		// The default at fault is named in the bridge's own words; the project
+		// root is not, because a reason carries no filesystem path.
+		for _, want := range []string{"project factory defaults", "maxRounds", `"code":"unsupported"`} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("%s: error does not name %q: %s", label, want, body)
 			}
+		}
+		if strings.Contains(body, f.root) {
+			t.Fatalf("%s: error names the project's path: %s", label, body)
 		}
 	}
 	check(t, f.create(t, f.handoff("create-invalid", f.root)), "invalid defaults")
@@ -694,20 +704,23 @@ func TestFactoryBootstrapAcceptanceContractStillHolds(t *testing.T) {
 			}
 
 			// §4.8: the request id, title, plan and repository are still
-			// required, and no default can supply one of them.
+			// required, and no default can supply one of them. Each is refused
+			// on its own, and the answer names the field that is missing
+			// rather than every field that is required.
 			for _, tc := range []struct {
-				name string
-				drop func(*FactoryCreate)
+				name  string
+				field string
+				drop  func(*FactoryCreate)
 			}{
-				{"requestId", func(r *FactoryCreate) { r.RequestID = "" }},
-				{"title", func(r *FactoryCreate) { r.Title = "" }},
-				{"plan", func(r *FactoryCreate) { r.Plan = "" }},
-				{"repository", func(r *FactoryCreate) { r.Config.RepoID = "" }},
+				{"requestId", "requestId", func(r *FactoryCreate) { r.RequestID = "" }},
+				{"title", "title", func(r *FactoryCreate) { r.Title = "" }},
+				{"plan", "plan", func(r *FactoryCreate) { r.Plan = "" }},
+				{"repository", "config.repoId", func(r *FactoryCreate) { r.Config.RepoID = "" }},
 			} {
 				before := items()
 				req := base("identity-" + tc.name)
 				tc.drop(&req)
-				expectRejected(t, f.create(t, req), http.StatusBadRequest, "requestId, title, plan and repository required")
+				expectRejected(t, f.create(t, req), http.StatusBadRequest, tc.name+" required")
 				if got := items(); got != before {
 					t.Fatalf("a handoff missing %s created %d work items", tc.name, got-before)
 				}

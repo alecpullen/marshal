@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
@@ -136,66 +137,85 @@ func factoryCloneSnapshot(s *EditSnapshot) *EditSnapshot {
 // Every rule here is one the seed depends on: a base commit it can resolve, a
 // blob name that is a digest, a path that stays inside the repository, and an
 // operation whose hashes say what it must verify before writing.
+//
+// Each refusal is a factoryRefusal whose field is the selection's own JSON path
+// — editSnapshot.files[2].path — so a create or replace refused here answers
+// with a reason and the field the caller has to change, exactly as the rest of
+// the create path does.
 func factoryValidateSnapshot(s *EditSnapshot) error {
 	if s == nil {
 		return nil
 	}
 	if !plannerCommitPattern.MatchString(s.BaseCommit) {
-		return fmt.Errorf("%w: edit snapshot base commit is not a commit id", errFactoryInput)
+		return factoryInputRefusal("editSnapshot.baseCommit", "edit snapshot base commit is not a commit id")
 	}
 	if !factoryDigestPattern.MatchString(s.SHA256) {
-		return fmt.Errorf("%w: edit snapshot digest is not a SHA-256", errFactoryInput)
+		return factoryInputRefusal("editSnapshot.sha256", "edit snapshot digest is not a SHA-256")
 	}
 	// The recorded digest must describe this selection. A client that supplies
 	// its own EditSnapshot is not trusted to have hashed what it sent, and the
 	// approval digest binds this string, not the file list behind it.
 	if digest, err := plannerSnapshotDigest(*s); err != nil {
-		return fmt.Errorf("%w: edit snapshot digest: %v", errFactoryInput, err)
+		// The encoder's own text is not a sentence this bridge wrote, so the
+		// reason says only what failed and the cause goes to the log.
+		slog.Default().Warn("webbridge: factory edit snapshot digest unavailable", "err", err)
+		return factoryInputRefusal("editSnapshot.sha256", "edit snapshot digest unavailable")
 	} else if digest != s.SHA256 {
-		return fmt.Errorf("%w: edit snapshot does not match its recorded digest", errFactoryInput)
+		return factoryInputRefusal("editSnapshot.sha256", "edit snapshot does not match its recorded digest")
 	}
 	if len(s.Files) > factorySnapshotFileLimit {
-		return fmt.Errorf("%w: an edit snapshot holds at most %d files", errFactoryInput, factorySnapshotFileLimit)
+		return factoryInputRefusal("editSnapshot.files",
+			fmt.Sprintf("an edit snapshot holds at most %d files", factorySnapshotFileLimit))
 	}
 	seen := make(map[string]bool, len(s.Files))
-	for _, file := range s.Files {
+	// field names one value of the selection the caller sent, so a refusal
+	// points at the file it is about rather than at the selection as a whole.
+	field := func(at int, name string) string {
+		return fmt.Sprintf("editSnapshot.files[%d].%s", at, name)
+	}
+	for at, file := range s.Files {
 		if problem := factorySnapshotPathProblem(file.Path); problem != "" {
-			return fmt.Errorf("%w: selected path %q %s", errFactoryInput, file.Path, problem)
+			return factoryInputRefusal(field(at, "path"), fmt.Sprintf("selected path %q %s", file.Path, problem))
 		}
 		if seen[file.Path] {
-			return fmt.Errorf("%w: selected path %q appears twice", errFactoryInput, file.Path)
+			return factoryInputRefusal(field(at, "path"), fmt.Sprintf("selected path %q appears twice", file.Path))
 		}
 		seen[file.Path] = true
 		switch file.Operation {
 		case plannerFileCreate:
 			if file.BaseSHA256 != "" {
-				return fmt.Errorf("%w: create of %q carries a base hash", errFactoryInput, file.Path)
+				return factoryInputRefusal(field(at, "baseSha256"), fmt.Sprintf("create of %q carries a base hash", file.Path))
 			}
 			if !factoryDigestPattern.MatchString(file.ContentSHA256) {
-				return fmt.Errorf("%w: create of %q has no content hash", errFactoryInput, file.Path)
+				return factoryInputRefusal(field(at, "contentSha256"), fmt.Sprintf("create of %q has no content hash", file.Path))
 			}
 		case plannerFileModify:
-			if !factoryDigestPattern.MatchString(file.BaseSHA256) || !factoryDigestPattern.MatchString(file.ContentSHA256) {
-				return fmt.Errorf("%w: modify of %q needs both hashes", errFactoryInput, file.Path)
+			if !factoryDigestPattern.MatchString(file.BaseSHA256) {
+				return factoryInputRefusal(field(at, "baseSha256"), fmt.Sprintf("modify of %q needs both hashes", file.Path))
+			}
+			if !factoryDigestPattern.MatchString(file.ContentSHA256) {
+				return factoryInputRefusal(field(at, "contentSha256"), fmt.Sprintf("modify of %q needs both hashes", file.Path))
 			}
 		case plannerFileDelete:
 			if !factoryDigestPattern.MatchString(file.BaseSHA256) {
-				return fmt.Errorf("%w: delete of %q has no base hash", errFactoryInput, file.Path)
+				return factoryInputRefusal(field(at, "baseSha256"), fmt.Sprintf("delete of %q has no base hash", file.Path))
 			}
 			if file.ContentSHA256 != "" {
-				return fmt.Errorf("%w: delete of %q carries a content hash", errFactoryInput, file.Path)
+				return factoryInputRefusal(field(at, "contentSha256"), fmt.Sprintf("delete of %q carries a content hash", file.Path))
 			}
 		default:
-			return fmt.Errorf("%w: selected path %q has operation %q, not create, modify or delete", errFactoryInput, file.Path, file.Operation)
+			return factoryInputRefusal(field(at, "operation"),
+				fmt.Sprintf("selected path %q has operation %q, not create, modify or delete", file.Path, file.Operation))
 		}
 	}
 	// A selection that nests one path inside another cannot be applied in any
 	// order: the seed would write the parent as a file and then fail to make a
 	// directory of it, leaving a half-applied checkout.
-	for _, file := range s.Files {
+	for at, file := range s.Files {
 		for parent := path.Dir(file.Path); parent != "."; parent = path.Dir(parent) {
 			if seen[parent] {
-				return fmt.Errorf("%w: selected path %q is inside selected path %q", errFactoryInput, file.Path, parent)
+				return factoryInputRefusal(field(at, "path"),
+					fmt.Sprintf("selected path %q is inside selected path %q", file.Path, parent))
 			}
 		}
 	}
@@ -610,11 +630,21 @@ func factoryWriteFileAtomic(path string, raw []byte) error {
 }
 
 func factoryNormalize(r *FactoryCreate) error {
-	if strings.TrimSpace(r.RequestID) == "" || strings.TrimSpace(r.Title) == "" || strings.TrimSpace(r.Plan) == "" || strings.TrimSpace(r.Config.RepoID) == "" {
-		return fmt.Errorf("requestId, title, plan and repository required")
+	// The required fields are refused one at a time, in the order a reader
+	// expects them, so the answer names the field that is missing instead of
+	// listing every field that is not.
+	for _, required := range []struct{ value, field, reason string }{
+		{r.RequestID, "requestId", "requestId required"},
+		{r.Title, "title", "title required"},
+		{r.Plan, "plan", "plan required"},
+		{r.Config.RepoID, "config.repoId", "repository required"},
+	} {
+		if strings.TrimSpace(required.value) == "" {
+			return factoryInputRefusal(required.field, required.reason)
+		}
 	}
 	if len(r.Plan)+len(r.Spec) > factoryImportLimit {
-		return fmt.Errorf("plan/spec exceed 1 MiB")
+		return factoryInputRefusal("plan", "plan and spec together exceed 1 MiB")
 	}
 	// The snapshot is copied before it is checked, so the caller's value and
 	// the normalized one never share a selection even when nothing changes.
@@ -624,16 +654,27 @@ func factoryNormalize(r *FactoryCreate) error {
 	}
 	c := &r.Config
 	if c.Native && c.Workspace != "" {
-		return fmt.Errorf("native and workspace are mutually exclusive")
+		return factoryInputRefusal("config.workspace", "native and workspace are mutually exclusive")
 	}
 	if c.HostID == "" {
 		c.HostID = "local"
 	}
 	if c.HostID != "local" {
-		return fmt.Errorf("factory requires local host")
+		return factoryInputRefusal("config.hostId", "factory requires local host")
 	}
-	if c.MaxRounds < 0 || c.CIPollSeconds < 0 || c.CIWaitSeconds < 0 {
-		return fmt.Errorf("limits must be positive")
+	// The limits are refused one at a time, so the answer names the limit the
+	// request set below zero rather than a fixed first one of the three.
+	for _, limit := range []struct {
+		value int
+		field string
+	}{
+		{c.MaxRounds, "config.maxRounds"},
+		{c.CIPollSeconds, "config.ciPollSeconds"},
+		{c.CIWaitSeconds, "config.ciWaitSeconds"},
+	} {
+		if limit.value < 0 {
+			return factoryInputRefusal(limit.field, "limits must be positive")
+		}
 	}
 	if c.MaxRounds == 0 {
 		c.MaxRounds = 5
@@ -646,7 +687,7 @@ func factoryNormalize(r *FactoryCreate) error {
 	}
 	for _, k := range c.ExpectedChecks {
 		if k.Name == "" || (k.Kind != "check_run" && k.Kind != "commit_status") || (k.Kind == "check_run" && k.AppID <= 0) || (k.Kind == "commit_status" && k.AppID != 0) {
-			return fmt.Errorf("invalid check identity")
+			return factoryInputRefusal("config.expectedChecks", "invalid check identity")
 		}
 	}
 	// The edges are normalized here, where a draft is made, so a sorted and

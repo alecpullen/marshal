@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -65,7 +66,7 @@ func factoryFollowUpCandidate(c FactoryCreate) (FactoryCreate, error) {
 		normalized.RequestID = "follow-up"
 	}
 	if err := factoryNormalize(&normalized); err != nil {
-		return FactoryCreate{}, fmt.Errorf("%w: %v", errFactoryInput, err)
+		return FactoryCreate{}, factoryInputError(err)
 	}
 	normalized.RequestID = ""
 	return normalized, nil
@@ -158,9 +159,9 @@ func (a *factoryAPI) Create(req FactoryCreate) (FactoryItem, error) {
 		return FactoryItem{}, err
 	}
 	if err = factoryNormalize(&resolved); err != nil {
-		return FactoryItem{}, fmt.Errorf("%w: %v", errFactoryInput, err)
+		return FactoryItem{}, factoryInputError(err)
 	}
-	if err = a.preflight(context.Background(), resolved.Config, false); err != nil {
+	if err = a.preflight(context.Background(), resolved.Config, req.RequestID); err != nil {
 		return FactoryItem{}, err
 	}
 	return a.store.CreateResolved(req, resolved, time.Now().UTC())
@@ -373,9 +374,9 @@ func (a *factoryAPI) prepareDraft(req FactoryCreate) (FactoryCreate, error) {
 		return FactoryCreate{}, err
 	}
 	if err = factoryNormalize(&resolved); err != nil {
-		return FactoryCreate{}, fmt.Errorf("%w: %v", errFactoryInput, err)
+		return FactoryCreate{}, factoryInputError(err)
 	}
-	if err = a.preflight(context.Background(), resolved.Config, false); err != nil {
+	if err = a.preflight(context.Background(), resolved.Config, req.RequestID); err != nil {
 		return FactoryCreate{}, err
 	}
 	return resolved, nil
@@ -552,9 +553,9 @@ func (a *factoryAPI) CreateFrozen(req, resolved FactoryCreate) (FactoryItem, err
 		return a.store.Create(req, time.Now().UTC())
 	}
 	if err := factoryNormalize(&resolved); err != nil {
-		return FactoryItem{}, fmt.Errorf("%w: %v", errFactoryInput, err)
+		return FactoryItem{}, factoryInputError(err)
 	}
-	if err := a.preflight(context.Background(), resolved.Config, false); err != nil {
+	if err := a.preflight(context.Background(), resolved.Config, req.RequestID); err != nil {
 		return FactoryItem{}, err
 	}
 	return a.store.CreateResolved(req, resolved, time.Now().UTC())
@@ -608,7 +609,7 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		if len(item.Draft.Config.ExpectedChecks) == 0 && !item.Draft.Config.NoRequiredCIAcknowledged {
 			return FactoryItem{}, fmt.Errorf("%w: select expected CI checks or acknowledge none are required", errFactoryConfig)
 		}
-		if err := a.preflight(ctx, item.Draft.Config, true); err != nil {
+		if err := a.preflight(ctx, item.Draft.Config, cmd.RequestID); err != nil {
 			return FactoryItem{}, err
 		}
 		// The settings the approval freezes are resolved here, outside the
@@ -626,7 +627,7 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 			replacement := *cmd.Replacement
 			replacement.RequestID = cmd.RequestID
 			if err := factoryNormalize(&replacement); err != nil {
-				return FactoryItem{}, fmt.Errorf("%w: %v", errFactoryInput, err)
+				return FactoryItem{}, factoryInputError(err)
 			}
 			cmd.Replacement = &replacement
 		}
@@ -647,7 +648,7 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 			if named {
 				cmd.Replacement.Config = candidate
 			}
-			if err := a.preflight(ctx, cmd.Replacement.Config, true); err != nil {
+			if err := a.preflight(ctx, cmd.Replacement.Config, cmd.RequestID); err != nil {
 				return FactoryItem{}, err
 			}
 		case named:
@@ -678,7 +679,7 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		if err != nil {
 			return FactoryItem{}, err
 		}
-		if err := a.preflight(ctx, candidate.Config, true); err != nil {
+		if err := a.preflight(ctx, candidate.Config, cmd.RequestID); err != nil {
 			return FactoryItem{}, err
 		}
 	}
@@ -688,19 +689,29 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 	}
 	return withAssessmentFreshness(applied), nil
 }
-func (a *factoryAPI) preflight(ctx context.Context, c FactoryConfig, _ bool) error {
+func (a *factoryAPI) preflight(ctx context.Context, c FactoryConfig, requestID string) error {
 	if a.fleet == nil || a.fleet.ws == nil {
 		return fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
 	}
 	repo, ok := a.fleet.ws.Repo(c.RepoID)
 	if !ok {
-		return fmt.Errorf("%w: repository is not registered", errFactoryConfig)
+		return factoryConfigRefusal("config.repoId", "repository is not registered", nil)
 	}
-	if repo.Forge != "github" || repo.URL == "" || repo.Branch == "" && c.TargetBranch == "" {
-		return fmt.Errorf("%w: GitHub repository and target branch required", errFactoryConfig)
+	// Each condition names the value the caller has to change, so a refusal
+	// never points at a field the request already set. A repository that is not
+	// a GitHub one, or that has no URL, is the repository's own refusal; a
+	// target branch is asked for where the branch is what is missing.
+	if repo.Forge != "github" || repo.URL == "" {
+		return factoryConfigRefusal("config.repoId", "GitHub repository required", nil)
 	}
-	if c.ProjectRoot == "" || c.TargetBranch == "" {
-		return fmt.Errorf("%w: project root and target branch required", errFactoryConfig)
+	if repo.Branch == "" && c.TargetBranch == "" {
+		return factoryConfigRefusal("config.targetBranch", "target branch required", nil)
+	}
+	if c.ProjectRoot == "" {
+		return factoryConfigRefusal("config.projectRoot", "project root required", nil)
+	}
+	if c.TargetBranch == "" {
+		return factoryConfigRefusal("config.targetBranch", "target branch required", nil)
 	}
 	found := false
 	for _, root := range a.fleet.ws.Projects() {
@@ -710,7 +721,7 @@ func (a *factoryAPI) preflight(ctx context.Context, c FactoryConfig, _ bool) err
 		}
 	}
 	if !found {
-		return fmt.Errorf("%w: trusted registered project required", errFactoryConfig)
+		return factoryConfigRefusal("config.projectRoot", "trusted registered project required", nil)
 	}
 	// The trust the project's runtime will act on, asked of the engine (plan 6
 	// task 1). A trust that cannot be obtained is its own refusal: the
@@ -721,22 +732,29 @@ func (a *factoryAPI) preflight(ctx context.Context, c FactoryConfig, _ bool) err
 		return fmt.Errorf("%w: the project's trust could not be obtained: %v", ErrFactoryUnavailable, err)
 	}
 	if trust.HasConfig && !trust.Trusted {
-		return fmt.Errorf("%w: trusted registered project required", errFactoryConfig)
+		return factoryConfigRefusal("config.projectRoot", "trusted registered project required", nil)
 	}
 	if !c.Native && c.Workspace == "" {
-		return fmt.Errorf("%w: select native or a published workspace", errFactoryConfig)
+		return factoryConfigRefusal("config.workspace", "select native or a published workspace", nil)
 	}
 	if c.Workspace != "" {
 		ref, err := ParseWSRef(c.Workspace)
 		if err != nil {
-			return fmt.Errorf("%w: invalid workspace reference", errFactoryConfig)
+			return factoryConfigRefusal("config.workspace", "invalid workspace reference", nil)
 		}
 		resolved, err := a.fleet.ResolveWorkspace(ctx, ref, c.ProjectRoot)
 		if err != nil {
-			return fmt.Errorf("%w: workspace unavailable: %v", errFactoryConfig, err)
+			// The resolver's own error names checkout paths and template
+			// locations, so the reason says only what failed and the cause is
+			// logged against the request that asked.
+			slog.Default().Warn("webbridge: factory workspace unavailable",
+				"request", requestID, "workspace", c.Workspace, "repo", c.RepoID, "err", err)
+			return factoryConfigRefusal("config.workspace", "workspace unavailable", err)
 		}
 		if _, err = a.fleet.builtImage(resolved); err != nil {
-			return fmt.Errorf("%w: workspace image unavailable: %v", errFactoryConfig, err)
+			slog.Default().Warn("webbridge: factory workspace image unavailable",
+				"request", requestID, "workspace", c.Workspace, "repo", c.RepoID, "err", err)
+			return factoryConfigRefusal("config.workspace", "workspace image unavailable", err)
 		}
 	}
 	if err := a.factoryValidateRoutes(ctx, c); err != nil {
@@ -744,10 +762,10 @@ func (a *factoryAPI) preflight(ctx context.Context, c FactoryConfig, _ bool) err
 	}
 	forge, _, err := a.fleet.forgeFor(ctx, repo)
 	if err != nil {
-		return fmt.Errorf("%w: GitHub credential unavailable", errFactoryConfig)
+		return factoryConfigRefusal("config.repoId", "GitHub credential unavailable", nil)
 	}
 	if _, err := FactoryForgeFor(forge); err != nil {
-		return fmt.Errorf("%w: GitHub factory lifecycle unsupported", errFactoryConfig)
+		return factoryConfigRefusal("config.repoId", "GitHub factory lifecycle unsupported", nil)
 	}
 	return nil
 }
@@ -1055,6 +1073,20 @@ func factoryWriteError(w http.ResponseWriter, err error, id string, expected uin
 	body := map[string]any{"error": err.Error(), "code": code}
 	if id != "" {
 		body["itemId"] = id
+	}
+	// A refusal says why, and about which field. The reason is the bridge's own
+	// sentence and the error member is the refusal's text, so a cause that
+	// carries a path, a remote's output or a credential name never reaches the
+	// body — the 400 and 422 answers used to pass err.Error() through, which
+	// for a normalisation error was the inner error's words.
+	if refusal, ok := factoryRefusalOf(err); ok {
+		body["error"] = refusal.Error()
+		if status == http.StatusBadRequest || status == http.StatusUnprocessableEntity {
+			body["reason"] = refusal.Reason
+			if refusal.Field != "" {
+				body["field"] = refusal.Field
+			}
+		}
 	}
 	if status == 409 {
 		// Every refusal says why, beside the version the item is at now: a

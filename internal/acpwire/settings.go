@@ -49,6 +49,14 @@ type MarshalAccess struct {
 	AnswerQuestion    *bool   `json:"answerQuestion,omitempty"`
 	ApproveAndQueue   *bool   `json:"approveAndQueue,omitempty"`
 	ApprovalAuthority *string `json:"approvalAuthority,omitempty"` // none, user_directed, standing
+	// Operate is the run controls' capability — retry, stop, reconcile, drop a
+	// need, adopt a head, recover, discard — with an authority of its own,
+	// separate from approval's: a session allowed to approve work is not
+	// thereby allowed to restart or stop what is running (factory-manager
+	// design D4). Both are optional, so a layer written before them reads and
+	// writes exactly as it did.
+	Operate          *bool   `json:"operate,omitempty"`
+	OperateAuthority *string `json:"operateAuthority,omitempty"` // none, user_directed, standing
 }
 
 // MarshalAccessLayer is one level's stored access and the opaque version a

@@ -33,6 +33,13 @@ const (
 	// backlog entry belongs to a project and names no repository, so this is
 	// the one capability checked against the project alone (AuthorizeBacklog).
 	factoryCapabilityBacklog = "backlog"
+	// operate admits the run controls through factory_act: retry, stop,
+	// reconcile, drop a need, adopt a head, recover and discard
+	// (factory-manager design D4). It is deliberately not shared with
+	// approval: approving work and restarting work already running are
+	// different authorities, and a standing approval grant gives no standing
+	// run control.
+	factoryCapabilityOperate = "operate"
 )
 
 // factoryAuthorityRoutineRevision is the authority an assessment result is
@@ -350,7 +357,7 @@ func (a *factoryMCPAuthorizer) validCapability(capability string) error {
 	case factoryCapabilityRead, factoryCapabilityCreateDraft, factoryCapabilityEditDraft,
 		factoryCapabilityAnswerQuestion, factoryCapabilityDelegatedAnswer, factoryCapabilityApproveAndQueue,
 		factoryCapabilityAssessPlanChanges, factoryCapabilityApproveRoutineRevision,
-		factoryCapabilityBacklog:
+		factoryCapabilityBacklog, factoryCapabilityOperate:
 		return nil
 	}
 	return fmt.Errorf("%w: %q", errFactoryCapabilityUnsupported, capability)
@@ -382,6 +389,12 @@ func (a *factoryMCPAuthorizer) grantAllows(g MCPFactoryProjectGrant, capability 
 		return g.ApproveRoutineRevision
 	case factoryCapabilityBacklog:
 		return g.Backlog
+	case factoryCapabilityOperate:
+		// The run controls need their own configured authority, exactly as
+		// approval does: the operate flag alone admits nothing, and an
+		// authority this bridge does not know (a hand-edited file) fails
+		// closed rather than being trusted.
+		return g.Operate && (g.OperateAuthority == factoryAuthorityUserDirected || g.OperateAuthority == factoryAuthorityStanding)
 	}
 	return false
 }
@@ -625,6 +638,12 @@ func marshalAccessAllows(access MarshalFactoryAccess, capability string) bool {
 		return access.ApproveAndQueue != nil && *access.ApproveAndQueue &&
 			access.ApprovalAuthority != nil &&
 			(*access.ApprovalAuthority == factoryAuthorityUserDirected || *access.ApprovalAuthority == factoryAuthorityStanding)
+	case factoryCapabilityOperate:
+		// The run controls carry their own authority, and approval's never
+		// stands in for it (factory-manager design D4).
+		return access.Operate != nil && *access.Operate &&
+			access.OperateAuthority != nil &&
+			(*access.OperateAuthority == factoryAuthorityUserDirected || *access.OperateAuthority == factoryAuthorityStanding)
 	}
 	return false
 }
@@ -998,6 +1017,18 @@ func validateFactoryGrant(g MCPFactoryProjectGrant) error {
 	}
 	if g.ApproveAndQueue && g.ApprovalAuthority == factoryAuthorityNone {
 		return fmt.Errorf("%w: approveAndQueue requires user_directed or standing authority", errFactoryGrantInvalid)
+	}
+	// The run controls' authority is optional, so a grant written before it
+	// existed still validates; one that names a value must name a known one,
+	// and a grant that turns operate on without one grants nothing and is
+	// refused rather than stored looking like authority.
+	switch g.OperateAuthority {
+	case "", factoryAuthorityNone, factoryAuthorityUserDirected, factoryAuthorityStanding:
+	default:
+		return fmt.Errorf("%w: operateAuthority must be none, user_directed or standing", errFactoryGrantInvalid)
+	}
+	if g.Operate && (g.OperateAuthority == "" || g.OperateAuthority == factoryAuthorityNone) {
+		return fmt.Errorf("%w: operate requires user_directed or standing authority", errFactoryGrantInvalid)
 	}
 	return nil
 }

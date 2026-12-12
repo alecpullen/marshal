@@ -311,7 +311,7 @@ func (s *Server) factoryToolProjects(w http.ResponseWriter, c MCPClient, id json
 		for _, capability := range []string{
 			factoryCapabilityRead, factoryCapabilityCreateDraft, factoryCapabilityEditDraft,
 			factoryCapabilityAnswerQuestion, factoryCapabilityApproveAndQueue,
-			factoryCapabilityBacklog,
+			factoryCapabilityBacklog, factoryCapabilityOperate,
 		} {
 			if s.factoryAuth.grantAllows(grant, capability) {
 				capabilities = append(capabilities, capability)

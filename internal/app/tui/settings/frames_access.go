@@ -123,11 +123,13 @@ func studioAccessLayerFrame(s *state, scope string) *frame {
 		title = "Studio · this session"
 	}
 	return newFrame(title, func() []*field {
-		rows := make([]*field, 0, len(studioCapabilities)+2)
+		rows := make([]*field, 0, len(studioCapabilities)+len(studioAuthorities)+1)
 		for _, capability := range studioCapabilities {
 			rows = append(rows, studioCapabilityField(s, scope, capability))
 		}
-		rows = append(rows, studioAuthorityField(s, scope))
+		for _, authority := range studioAuthorities {
+			rows = append(rows, studioAuthorityField(s, scope, authority))
+		}
 		rows = append(rows, studioResetField(s, scope))
 		return rows
 	})
@@ -171,6 +173,41 @@ var studioCapabilities = []studioCapability{
 		id: "approve_and_queue", title: "Approve and queue", desc: "approve a draft and put it on the queue",
 		get: func(a acpwire.MarshalAccess) *bool { return a.ApproveAndQueue },
 		set: func(a *acpwire.MarshalAccess, v *bool) { a.ApproveAndQueue = v },
+	},
+	{
+		// The run controls are their own capability, beside approval rather
+		// than beneath it: approving work and restarting work already running
+		// are different authorities (factory-manager design D4).
+		id: "operate", title: "Run controls", desc: "retry, stop, reconcile, drop a need or adopt a head on an item that is running or stopped",
+		get: func(a acpwire.MarshalAccess) *bool { return a.Operate },
+		set: func(a *acpwire.MarshalAccess, v *bool) { a.Operate = v },
+	},
+}
+
+// studioAuthority is one authority row of an access layer: how to read it from
+// a layer and how to write it back. Approval and the run controls each carry
+// one, and neither stands in for the other.
+type studioAuthority struct {
+	id    string
+	title string
+	desc  string
+	get   func(acpwire.MarshalAccess) *string
+	set   func(*acpwire.MarshalAccess, *string)
+}
+
+// studioAuthorities is every authority an access layer carries.
+var studioAuthorities = []studioAuthority{
+	{
+		id: "approval_authority", title: "Approval authority",
+		desc: "none, user_directed (each approval named by a person) or standing (a policy set in advance)",
+		get:  func(a acpwire.MarshalAccess) *string { return a.ApprovalAuthority },
+		set:  func(a *acpwire.MarshalAccess, v *string) { a.ApprovalAuthority = v },
+	},
+	{
+		id: "operate_authority", title: "Run controls authority",
+		desc: "none, user_directed (each retry, stop, drop or discard confirmed by a person) or standing (a policy set in advance)",
+		get:  func(a acpwire.MarshalAccess) *string { return a.OperateAuthority },
+		set:  func(a *acpwire.MarshalAccess, v *string) { a.OperateAuthority = v },
 	},
 }
 
@@ -219,29 +256,29 @@ func studioCapabilityField(s *state, scope string, capability studioCapability) 
 	}
 }
 
-// studioAuthorityField is the approval authority row: the choice of who may
-// approve, which is what makes an approval row meaningful.
-func studioAuthorityField(s *state, scope string) *field {
-	id := "studio." + scope + ".approval_authority"
+// studioAuthorityField is one authority row at one level: the choice of who may
+// exercise a capability, which is what makes its toggle meaningful.
+func studioAuthorityField(s *state, scope string, authority studioAuthority) *field {
+	id := "studio." + scope + "." + authority.id
 	return &field{
 		ID:      id,
-		Title:   "Approval authority",
+		Title:   authority.title,
 		Kind:    kindEnum,
-		Desc:    "none, user_directed (each approval named by a person) or standing (a policy set in advance)",
+		Desc:    authority.desc,
 		Options: func() []string { return []string{studioInherit, "none", "user_directed", "standing"} },
 		GetStr: func() string {
-			if a := s.studioLayer(scope).ApprovalAuthority; a != nil {
+			if a := authority.get(s.studioLayer(scope)); a != nil {
 				return *a
 			}
 			return studioInherit
 		},
 		Display: func() (string, string) {
 			value := studioInherit
-			if a := s.studioLayer(scope).ApprovalAuthority; a != nil {
+			if a := authority.get(s.studioLayer(scope)); a != nil {
 				value = *a
 			}
 			effective := studioInherit
-			if a := s.access.Effective.ApprovalAuthority; a != nil {
+			if a := authority.get(s.access.Effective); a != nil {
 				effective = *a
 			}
 			return value, "→ " + effective
@@ -256,10 +293,10 @@ func studioAuthorityField(s *state, scope string) *field {
 			}
 			switch v {
 			case studioInherit:
-				next.ApprovalAuthority = nil
+				authority.set(&next, nil)
 			case "none", "user_directed", "standing":
-				authority := v
-				next.ApprovalAuthority = &authority
+				chosen := v
+				authority.set(&next, &chosen)
 			default:
 				return fmt.Errorf("unknown authority %q", v)
 			}

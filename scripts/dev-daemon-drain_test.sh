@@ -479,10 +479,6 @@ daemon)
 			exit 0
 		fi
 		now=$(cat "$state/staged_now" 2>/dev/null || cat "$state/stage_id" 2>/dev/null || echo "$target")
-		if [ "$now" != "$target" ]; then
-			printf 'marshal daemon restart --drain: the staged pair is %s, not %s: stage the build you mean, or drop --target\n' "$now" "$target" >&2
-			exit 1
-		fi
 		daemon_dir=${XDG_DATA_HOME:?}/marshal/daemon
 		mkdir -p "$daemon_dir/state"
 		if [ -n "$supersede" ]; then
@@ -490,6 +486,10 @@ daemon)
 			# commit, so the fixture records the retarget and the one activation
 			# that follows the drain settling — never a second request.
 			printf 'drain supersede=%s target=%s\n' "$supersede" "$target" >>"$log/marshal.log"
+			if [ "$now" != "$target" ]; then
+				printf 'marshal daemon restart --drain: the staged pair is %s, not %s: stage the build you mean, or drop --target\n' "$now" "$target" >&2
+				exit 1
+			fi
 			waiting=$(cat "$state/drain_waiting" 2>/dev/null || true)
 			if [ "$waiting" != "$supersede" ]; then
 				printf 'marshal daemon restart --supersede: the daemon records drain %s, not %s: --supersede retargets the operation it names\n' "${waiting:-none}" "$supersede" >&2
@@ -503,6 +503,10 @@ daemon)
 			exit 0
 		fi
 		printf 'drain target=%s\n' "$target" >>"$log/marshal.log"
+		if [ "$now" != "$target" ]; then
+			printf 'marshal daemon restart --drain: the staged pair is %s, not %s: stage the build you mean, or drop --target\n' "$now" "$target" >&2
+			exit 1
+		fi
 		printf '%s\n' "$target" >"$state/drain_request"
 		if [ -f "$state/busy_drain" ]; then
 			# A daemon with admitted work: the request waits, keeps an identity,

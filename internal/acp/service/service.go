@@ -496,6 +496,7 @@ func (s *Session) Status() acpwire.SessionStatus {
 
 	status := acpwire.SessionStatus{
 		WorkingDir:    st.WorkingDir,
+		Title:         st.Title(),
 		GenerationSeq: st.Generation().Seq,
 		LeafID:        st.LeafID(),
 		Branches:      st.Branches(),

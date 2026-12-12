@@ -10,6 +10,8 @@ import (
 
 	"marshal/internal/acp/service"
 	"marshal/internal/acpwire"
+	"marshal/internal/app/session"
+	"marshal/internal/pubsub"
 )
 
 // statusInterval is how often a forwarder compares the session's status
@@ -29,6 +31,10 @@ type StatusManagerConfig struct {
 	// (decision 1): a forwarder adds one when it subscribes to a session, so a
 	// wake on a viewers host knows a screen is there. Nil counts nothing.
 	Viewers *marshalViewers
+	// Events resolves a session's event broker. A forwarder subscribes to it
+	// so a title written mid-turn is sent at once instead of at the next tick.
+	// Nil means the forwarder relies on its tick alone.
+	Events func(sessionID string) *pubsub.Broker[session.Event]
 }
 
 // StatusManager serves session/status and the notice calls for one
@@ -39,6 +45,7 @@ type StatusManager struct {
 	notify  NotifyFunc
 	marshal func() bool
 	viewers *marshalViewers
+	events  func(sessionID string) *pubsub.Broker[session.Event]
 
 	mu         sync.Mutex
 	forwarders map[string]*statusForwarder
@@ -75,6 +82,7 @@ func NewStatusManager(cfg StatusManagerConfig) *StatusManager {
 		notify:     cfg.Notify,
 		marshal:    cfg.Marshal,
 		viewers:    cfg.Viewers,
+		events:     cfg.Events,
 		forwarders: map[string]*statusForwarder{},
 	}
 }
@@ -295,12 +303,38 @@ func (m *StatusManager) runForwarder(sessionID string, f *statusForwarder, ctx c
 		return true
 	}
 
+	// A title written mid-turn is the one status field a reader expects to
+	// change without a turn boundary, so its event wakes this forwarder
+	// instead of waiting for the next tick. The frame is unchanged: it is the
+	// whole status, which now carries the title, so a client that ignores the
+	// event still reads it on the next poll.
+	var titles <-chan pubsub.Event[session.Event]
+	if m.events != nil {
+		if broker := m.events(sessionID); broker != nil {
+			titles = broker.Subscribe(ctx)
+		}
+	}
+
 	ticker := time.NewTicker(statusInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case ev, ok := <-titles:
+			if !ok {
+				titles = nil
+				continue
+			}
+			// Only a title change is worth a frame: every other status field
+			// reaches the client on the tick, and this subscription exists to
+			// make the one mid-turn change immediate.
+			if ev.Type != session.EventTitleChanged {
+				continue
+			}
+			if !send() {
+				return
+			}
 		case <-ticker.C:
 			if !send() {
 				return

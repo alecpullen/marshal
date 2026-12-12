@@ -57,8 +57,10 @@ func embeddingsConfigured(cfg config.Config) bool {
 }
 
 func embeddingsCheck(cfg config.Config, database *db.DB, projectID int64) acpwire.IntelligenceCheck {
+	// The row reports the semantic state only: lexical search is always
+	// available, so no semantic state makes code search look broken.
 	if !embeddingsConfigured(cfg) {
-		return acpwire.IntelligenceCheck{Name: "Embeddings", Status: "off", Detail: "semantic search disabled — set indexing.embedding_model"}
+		return acpwire.IntelligenceCheck{Name: "Embeddings", Status: "off", Detail: "semantic off — code search uses lexical matching"}
 	}
 	n := 0
 	if database != nil {
@@ -69,9 +71,15 @@ func embeddingsCheck(cfg config.Config, database *db.DB, projectID int64) acpwir
 		model = "use_embeddings"
 	}
 	if n == 0 {
-		return acpwire.IntelligenceCheck{Name: "Embeddings", Status: "warn", Detail: "configured (" + model + ") but no embeddings written yet"}
+		return acpwire.IntelligenceCheck{Name: "Embeddings", Status: "warn", Detail: "semantic on but no embeddings written yet — code search uses lexical matching"}
 	}
-	return acpwire.IntelligenceCheck{Name: "Embeddings", Status: "ok", Detail: fmt.Sprintf("%d embedded chunks (%s)", n, model)}
+	detail := fmt.Sprintf("semantic on — %d embedded chunks (%s)", n, model)
+	if database != nil {
+		if chunks, _, err := database.ChunkGeneration(projectID); err == nil {
+			detail += fmt.Sprintf("; %d chunks indexed lexically", chunks)
+		}
+	}
+	return acpwire.IntelligenceCheck{Name: "Embeddings", Status: "ok", Detail: detail}
 }
 
 func lspCheck(cfg config.Config) acpwire.IntelligenceCheck {

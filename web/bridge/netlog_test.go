@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -33,6 +34,57 @@ func fleetHasDelta(f *Fleet, kind, agent string) bool {
 func rec(at time.Time, agent, ws, host, decision string, up, down int64, injected bool) EgressRecord {
 	return EgressRecord{At: at.UnixMilli(), AgentID: agent, Workspace: ws, Host: host, Port: 443,
 		Decision: decision, BytesUp: up, BytesDown: down, Injected: injected}
+}
+
+func TestNetLogConcurrentAppendAndReadNoRace(t *testing.T) {
+	n := NewNetLog(t.TempDir())
+	at := time.Now()
+	const writers, perWriter = 4, 25
+	var wg sync.WaitGroup
+	for i := 0; i < writers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < perWriter; j++ {
+				if err := n.Append([]EgressRecord{rec(at, "a1", "ws", "api.example.com", "allow", 1, 1, false)}); err != nil {
+					t.Errorf("Append: %v", err)
+				}
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for j := 0; j < 100; j++ {
+			n.Requests("", "")
+			n.Hosts("", "")
+			n.Agents("")
+		}
+	}()
+	wg.Wait()
+	// Every line the readers saw must be a whole record: a half-written
+	// line would be dropped by forEachRecord and the count would fall
+	// short.
+	if got := len(n.Requests("ws", "")); got != writers*perWriter {
+		t.Fatalf("requests = %d, want %d", got, writers*perWriter)
+	}
+}
+
+func TestNetLogPrunesAggregatesOutsideRetention(t *testing.T) {
+	n := NewNetLog(t.TempDir())
+	old := time.Now().AddDate(0, 0, -(netLogRebuildDays + 1))
+	// A record that is only ever aggregated, never re-read from a file of
+	// today's date: the prune is what bounds these maps, not rebuild.
+	n.aggregate(rec(old, "a-old", "ws-old", "example.com", "allow", 1, 1, false))
+	n.aggregate(rec(time.Now(), "a-new", "ws-new", "example.com", "allow", 1, 1, false))
+	if err := n.Append([]EgressRecord{rec(time.Now(), "a-new", "ws-new", "example.com", "allow", 1, 1, false)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range n.Hosts("", "") {
+		if a.Agent == "a-old" {
+			t.Fatalf("an aggregate older than the retention window survived the prune: %+v", a)
+		}
+	}
 }
 
 func TestNetLogAggregates(t *testing.T) {

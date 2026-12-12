@@ -280,6 +280,10 @@ func (p *Panel) viewRulesDetail(width, maxHeight int) string {
 	// resize and rules disappearing under the view. It only ever lowers the
 	// offset, so scrolling cannot drift past the last page.
 	p.rulesOffset = min(max(p.rulesOffset, 0), max(len(lines)-shown, 0))
+	// A window taller than the content must not slice past the last line:
+	// fewer wrapped rules than rows is the common case, not an edge one.
+	shown = min(shown, len(lines)-p.rulesOffset)
+	shown = max(shown, 1)
 	top = p.rulesOffset > 0
 	bottom = p.rulesOffset+shown < len(lines)
 	p.rulesRows = shown

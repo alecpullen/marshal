@@ -36,7 +36,7 @@ func (m *Model) handleMCPCommand(args []string) (tea.Model, tea.Cmd) {
 
 	m.dock.Open(panel)
 	m.refreshViewport()
-	return m, tea.Batch(mcpauth.Tick(), authorizeMCPCmd(ctx, m.sess, name, disp, m.openBrowser, cancel))
+	return m, tea.Batch(mcpauth.Tick(), authorizeMCPCmd(ctx, m.sess, name, disp, panel, m.openBrowser, cancel))
 }
 
 // reconnectMCPServer rebuilds the runtime so a server that failed to start
@@ -92,7 +92,7 @@ func (m *Model) reconnectMCPServer(name string) {
 //
 // The URL arrives through show: the TUI opens the browser and then records it
 // for the panel, the order the engine itself used.
-func authorizeMCPCmd(ctx context.Context, sess acpclient.Session, server string, disp *mcpauth.Display, open func(url string) error, cancel context.CancelFunc) tea.Cmd {
+func authorizeMCPCmd(ctx context.Context, sess acpclient.Session, server string, disp *mcpauth.Display, panel *mcpauth.Panel, open func(url string) error, cancel context.CancelFunc) tea.Cmd {
 	if open == nil {
 		open = mcpauth.OpenBrowser
 	}
@@ -102,14 +102,22 @@ func authorizeMCPCmd(ctx context.Context, sess acpclient.Session, server string,
 			_ = open(u)
 			disp.ShowURL(u)
 		})
-		return mcpauth.AuthDoneMsg{Err: err}
+		return mcpauth.AuthDoneMsg{Panel: panel, Err: err}
 	}
 }
 
 // handleMCPAuthDone closes the authorization panel and reports the outcome.
 // Cancellation (Esc or shutdown) is a clean abort with no keychain write.
+//
+// The dock is only closed when it still shows the panel that started the flow:
+// a late completion from an earlier attempt must not shut a panel opened since.
 func (m *Model) handleMCPAuthDone(msg mcpauth.AuthDoneMsg) (tea.Model, tea.Cmd) {
 	name := m.mcpAuthServer
+	if msg.Panel != nil && m.dock.Panel() != msg.Panel {
+		// Superseded attempt: report nothing, close nothing. Its own panel is
+		// long gone, and whatever holds the dock now belongs to another flow.
+		return m, nil
+	}
 	m.mcpAuthServer = ""
 	m.dock.CloseNow()
 	switch {

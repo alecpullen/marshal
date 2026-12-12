@@ -450,3 +450,90 @@ func TestSkillsRemoveUnknownSkillErrors(t *testing.T) {
 		t.Fatal("SkillsRemove of an absent skill: got nil error, want an error")
 	}
 }
+
+// TestSkillsManagerRejectsUntrustedProjectInstallAndRemove: a project-scope
+// install or removal writes into the working tree, which an untrusted project
+// may not do. The same calls succeed once the session is trusted, so the
+// refusal is the trust flag and not the scope.
+func TestSkillsManagerRejectsUntrustedProjectInstallAndRemove(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	source := writeTestSkillFile(t, t.TempDir(), "project-skill")
+	projectDir := filepath.Join(work, ".marshal", "skills")
+
+	trusted := false
+	mgr := NewSkillsManager(SkillsManagerConfig{
+		Lookup: func(sessionID string) (*SkillsRuntime, bool) {
+			return &SkillsRuntime{HomeDir: home, WorkingDir: work, Trusted: trusted}, true
+		},
+	})
+
+	previewRaw, _ := json.Marshal(SkillsInstallPreviewParams{SessionID: "sess_1", Source: source})
+	previewRes, err := mgr.SkillsInstallPreview(context.Background(), previewRaw)
+	if err != nil {
+		t.Fatalf("SkillsInstallPreview: %v", err)
+	}
+	token := previewRes.(SkillsInstallPreviewResult).StagingToken
+
+	confirmRaw, _ := json.Marshal(SkillsInstallConfirmParams{SessionID: "sess_1", StagingToken: token, Scope: "project"})
+	if _, err := mgr.SkillsInstallConfirm(context.Background(), confirmRaw); err == nil {
+		t.Fatal("SkillsInstallConfirm wrote a project skill on an untrusted session")
+	}
+	if _, err := os.Stat(projectDir); !os.IsNotExist(err) {
+		t.Errorf("the refused install created %s", projectDir)
+	}
+
+	// A project skill already on disk cannot be removed either.
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	onDisk := writeTestSkillFile(t, projectDir, "existing")
+	removeRaw, _ := json.Marshal(SkillsRemoveParams{SessionID: "sess_1", Name: "existing", Scope: "project"})
+	if _, err := mgr.SkillsRemove(context.Background(), removeRaw); err == nil {
+		t.Fatal("SkillsRemove deleted a project skill on an untrusted session")
+	}
+	if _, err := os.Stat(onDisk); err != nil {
+		t.Errorf("the refused removal deleted %s: %v", onDisk, err)
+	}
+
+	// The same removal is what a trusted session does.
+	trusted = true
+	if _, err := mgr.SkillsRemove(context.Background(), removeRaw); err != nil {
+		t.Fatalf("SkillsRemove on a trusted session: %v", err)
+	}
+	if _, err := os.Stat(onDisk); !os.IsNotExist(err) {
+		t.Errorf("the trusted removal left %s on disk", onDisk)
+	}
+}
+
+// TestSkillsManagerRespectsMarshalConfigDir: the global store is the skills
+// directory under the config directory Marshal reads, so MARSHAL_CONFIG_DIR
+// moves it. A listing that still looked in ~/.config/marshal would answer
+// nothing while the session installed into the moved directory.
+func TestSkillsManagerRespectsMarshalConfigDir(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	configDir := t.TempDir()
+	t.Setenv("MARSHAL_CONFIG_DIR", configDir)
+
+	skillsDir := filepath.Join(configDir, "skills")
+	if err := os.MkdirAll(skillsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestSkillFile(t, skillsDir, "moved-skill")
+
+	mgr := NewSkillsManager(SkillsManagerConfig{
+		Lookup: func(sessionID string) (*SkillsRuntime, bool) {
+			return &SkillsRuntime{HomeDir: home, WorkingDir: work}, true
+		},
+	})
+	raw, _ := json.Marshal(map[string]any{"sessionId": "sess_1"})
+	res, err := mgr.SkillsList(context.Background(), raw)
+	if err != nil {
+		t.Fatalf("SkillsList: %v", err)
+	}
+	got := res.(SkillsListResult).Skills
+	if len(got) != 1 || got[0].Name != "moved-skill" || got[0].Scope != "global" {
+		t.Fatalf("SkillsList = %+v, want the skill from %s", got, skillsDir)
+	}
+}

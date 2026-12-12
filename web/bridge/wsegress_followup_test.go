@@ -137,22 +137,22 @@ func TestPoolAdoptionRechecksTheProxyRequirement(t *testing.T) {
 	e.imgs.out["ps"] = "marshal-pool-svc-v1-0\n"
 
 	// Proxy down: a pooled container for an allowlist workspace is not
-	// adopted, it is killed.
+	// adopted, it is removed.
 	e.f.pools.adopt()
 	e.f.pools.wait()
 	if n := e.f.pools.idleCount("svc", 1); n != 0 {
 		t.Fatalf("idle = %d, want 0", n)
 	}
-	if e.imgs.count("kill", "marshal-pool-svc-v1-0") != 1 {
-		t.Fatalf("unwired container not killed: %v", e.imgs.cmds)
+	if e.imgs.count("rm", "-f", "marshal-pool-svc-v1-0") != 1 {
+		t.Fatalf("unwired container not removed: %v", e.imgs.cmds)
 	}
 
 	// Proxy up: a container that is not on the egress network (started
-	// before wiring existed) is killed too.
+	// before wiring existed) is removed too.
 	startWSEgress(t, e)
 	e.f.pools.adopt()
 	e.f.pools.wait()
-	if e.imgs.count("kill", "marshal-pool-svc-v1-0") != 2 {
+	if e.imgs.count("rm", "-f", "marshal-pool-svc-v1-0") != 2 {
 		t.Fatalf("container off the egress network was adopted: %v", e.imgs.cmds)
 	}
 }

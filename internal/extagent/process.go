@@ -217,6 +217,7 @@ func StartProcess(ctx context.Context, spec Spec, dir string) (rpc.Transport, fu
 		cmd:        cmd,
 		stdin:      stdinW,
 		stdout:     stdoutR,
+		stderr:     stderrR,
 		stream:     rpc.NewStream(stdoutR, stdinW, rpc.MaxFrameBytes),
 		stderrRing: &stderrRing{},
 		exited:     make(chan struct{}),
@@ -229,7 +230,7 @@ func StartProcess(ctx context.Context, spec Spec, dir string) (rpc.Transport, fu
 	go func() {
 		defer close(p.stderrEnd)
 		_, _ = io.Copy(p.stderrRing, stderrR)
-		_ = stderrR.Close()
+		p.closeStderr()
 	}()
 
 	// The context has no say in the program's life once it is started, but a
@@ -255,6 +256,10 @@ type process struct {
 	cmd    *exec.Cmd
 	stdin  *os.File
 	stdout *os.File
+	// stderr is the read end the stderr copy drains. Close keeps it so the copy
+	// can be unblocked when a descendant that inherited the write end outlives
+	// the program; the copy closes it as well, so both go through stderrClose.
+	stderr *os.File
 	stream rpc.Transport
 
 	stderrRing *stderrRing
@@ -262,7 +267,19 @@ type process struct {
 	exited    chan struct{} // closed when the program has exited
 	stderrEnd chan struct{} // closed when its stderr has been read
 
-	closeOnce sync.Once
+	closeOnce   sync.Once
+	stderrClose sync.Once
+}
+
+// closeStderr ends the read end of the program's standard error. Closing it
+// unblocks a copy still waiting on a write end a descendant holds, which is the
+// only way that copy ends when the program itself is already gone.
+func (p *process) closeStderr() {
+	p.stderrClose.Do(func() {
+		if p.stderr != nil {
+			_ = p.stderr.Close()
+		}
+	})
 }
 
 // Send writes one frame to the program's standard input.
@@ -293,6 +310,14 @@ func (p *process) Close() error {
 		select {
 		case <-p.stderrEnd:
 		case <-time.After(grace):
+			// A descendant that inherited the write end keeps the copy blocked
+			// after the program itself is gone. Closing the read end unblocks
+			// it, so neither the goroutine nor the descriptor outlives Close.
+			p.closeStderr()
+			select {
+			case <-p.stderrEnd:
+			case <-time.After(grace):
+			}
 		}
 	})
 	return nil

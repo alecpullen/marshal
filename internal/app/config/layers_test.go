@@ -123,6 +123,36 @@ func TestLookupPathHandlesMaps(t *testing.T) {
 	}
 }
 
+func TestSetPathValueDescendsIntoExistingMapEntry(t *testing.T) {
+	// Every `providers.<name>.<field>` row writes a three-segment path whose
+	// provider already exists in the table being descended into. Folding only
+	// worked for a table that was not there yet, so a saved provider field read
+	// back unchanged and never left the diff.
+	cfg := Default()
+	cfg.Providers = map[string]ProviderConfig{
+		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "sk-old"},
+	}
+	if err := SetPathValue(&cfg, "providers.ollama.api_key", "sk-new"); err != nil {
+		t.Fatalf("SetPathValue: %v", err)
+	}
+	if got := cfg.Providers["ollama"].APIKey; got != "sk-new" {
+		t.Fatalf("providers.ollama.api_key = %q, want sk-new", got)
+	}
+	// The fold edits one path, not the entry: the rest of the provider is the
+	// baseline's own, not something adopted along with the saved value.
+	if got := cfg.Providers["ollama"].BaseURL; got != "http://localhost:11434/v1" {
+		t.Fatalf("providers.ollama.base_url = %q, want it preserved", got)
+	}
+	// A provider the config does not have yet is still created by the same
+	// call, so both shapes of the row work.
+	if err := SetPathValue(&cfg, "providers.fresh.api_key_env", "FRESH_KEY"); err != nil {
+		t.Fatalf("SetPathValue for a new entry: %v", err)
+	}
+	if got := cfg.Providers["fresh"].APIKeyEnv; got != "FRESH_KEY" {
+		t.Fatalf("providers.fresh.api_key_env = %q, want FRESH_KEY", got)
+	}
+}
+
 func TestLookupPathFallsBackToFieldName(t *testing.T) {
 	// A struct with a field that has no toml tag should be found by lowercased name.
 	type noTag struct {

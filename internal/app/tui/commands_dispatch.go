@@ -494,32 +494,7 @@ func init() {
 				m.refreshViewport()
 				return m, nil
 			}
-			if m.busy {
-				m.refuseBusyCommand("/sdd", "a plan run")
-				return m, nil
-			}
-			// The session inspects the plan and resolves the verify gate the
-			// run would use, without writing anything — work that reads the
-			// plan, so it runs from the call queue (P3 R6). A plan it rejects
-			// is reported when the result arrives, before the preflight opens
-			// (decisions 3 and 9).
-			m.enqueueCall(func(mm *Model) callRun {
-				sess := mm.sess
-				return func(ctx context.Context) callOutcome {
-					pf, err := sess.PlanPreflight(ctx, acpwire.PlanPreflightParams{PlanPath: planPath, Strategy: parsed.Strategy})
-					return func(mm *Model) tea.Cmd {
-						if err != nil {
-							mm.note("Cannot start plan run: " + err.Error())
-							mm.refreshViewport()
-							return nil
-						}
-						mm.openRunPreflight("sdd", planPath, &pf)
-						mm.refreshViewport()
-						return nil
-					}
-				}
-			})
-			return m, nil
+			return m.startSDDPlan(planPath, parsed.Strategy)
 		},
 		"run": func(m *Model, _ []string) (tea.Model, tea.Cmd) {
 			st := m.sess.Status()

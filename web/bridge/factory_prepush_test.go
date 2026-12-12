@@ -1,0 +1,330 @@
+package bridge
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// writeExecutable writes body as an executable file name inside dir.
+func writeExecutable(t *testing.T, dir, name, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// prepushScript writes an executable check script into dir and answers the
+// configuration that names it, relative to the checkout as a project would.
+func prepushScript(t *testing.T, dir, name, body string) *FactoryPrePushCheck {
+	t.Helper()
+	writeExecutable(t, dir, name, body)
+	return &FactoryPrePushCheck{Command: []string{name}}
+}
+
+// prepushItem is an item whose latest round's publish effect is the one about to
+// complete, so a pre-push outcome has a round to be recorded on.
+func prepushItem(check *FactoryPrePushCheck) FactoryItem {
+	i := loopItem()
+	i.State = "checking"
+	i.Workers = []FactoryWorker{{AgentID: "worker", SessionID: "session", Role: "implementer", SpawnEffectID: "spawn"}}
+	i.PRs = []FactoryPR{{Number: 1, HeadRef: i.Branch, BaseRef: "main", HeadSHA: "old", State: "open", Draft: true}}
+	i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: "implement-1", BaseSHA: "base", HeadSHA: "head", StartedAt: time.Now().UTC()}}
+	i.Approvals[0].Config.PrePushCheck = check
+	i.Effects = []FactoryEffect{{ID: "publish-1", Kind: "publish", Status: "dispatched", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, ExpectedBase: "base"}}
+	return i
+}
+
+// TestPrePushCheckConfigValidates: a check a project could not run as stated is
+// refused where it is written, not discovered at publish time.
+func TestPrePushCheckConfigValidates(t *testing.T) {
+	cases := []struct {
+		name  string
+		check *FactoryPrePushCheck
+		field string
+	}{
+		{"an empty command list", &FactoryPrePushCheck{}, "config.prePushCheck.command"},
+		{"an empty program", &FactoryPrePushCheck{Command: []string{"  "}}, "config.prePushCheck.command"},
+		{"a timeout past the ceiling", &FactoryPrePushCheck{Command: []string{"check.sh"}, TimeoutSeconds: factoryPrePushMaxTimeout + 1}, "config.prePushCheck.timeoutSeconds"},
+		{"a negative timeout", &FactoryPrePushCheck{Command: []string{"check.sh"}, TimeoutSeconds: -1}, "config.prePushCheck.timeoutSeconds"},
+		{"a relative program that leaves the checkout", &FactoryPrePushCheck{Command: []string{"../deploy.sh"}}, "config.prePushCheck.command"},
+		{"a relative program two levels out", &FactoryPrePushCheck{Command: []string{"scripts/../../deploy.sh"}}, "config.prePushCheck.command"},
+		{"an environment entry carrying a value", &FactoryPrePushCheck{Command: []string{"check.sh"}, Env: []string{"TOKEN=secret"}}, "config.prePushCheck.env"},
+		{"an empty environment name", &FactoryPrePushCheck{Command: []string{"check.sh"}, Env: []string{" "}}, "config.prePushCheck.env"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := factoryReq()
+			req.Config.PrePushCheck = tc.check
+			err := factoryNormalize(&req)
+			if err == nil {
+				t.Fatalf("%s was accepted", tc.name)
+			}
+			refusal, ok := factoryRefusalOf(err)
+			if !ok || refusal.Field != tc.field {
+				t.Fatalf("refusal = %v, want field %s", err, tc.field)
+			}
+		})
+	}
+	// The forms that are valid are accepted, and an absent check stays absent.
+	for _, ok := range []*FactoryPrePushCheck{
+		nil,
+		{Command: []string{"scripts/ci/prepush.sh"}},
+		{Command: []string{"scripts/ci/prepush.sh"}, TimeoutSeconds: factoryPrePushMaxTimeout, Env: []string{"CI"}},
+		{Command: []string{"/usr/local/bin/check"}},
+	} {
+		req := factoryReq()
+		req.Config.PrePushCheck = ok
+		if err := factoryNormalize(&req); err != nil {
+			t.Fatalf("a valid check was refused: %v", err)
+		}
+	}
+}
+
+// TestNoPrePushCheckPublishesAsToday: an item whose project names no check runs
+// nothing before its push, and its round records no check.
+func TestNoPrePushCheckPublishesAsToday(t *testing.T) {
+	now := time.Now().UTC()
+	i := prepushItem(nil)
+	if got := factoryPrePushCheckConfig(i); got != nil {
+		t.Fatalf("an item with no configured check answered one: %+v", got)
+	}
+	// The runner answers nothing at all for a nil check, so the publish path has
+	// nothing to run and no outcome to record.
+	if res := factoryRunPrePushCheck(context.Background(), t.TempDir(), nil, "base"); res.Ran || res.Passed || res.Unrunnable {
+		t.Fatalf("a nil check ran: %+v", res)
+	}
+	out := FactoryOutcome{EffectID: "publish-1", HeadSHA: "head", TreeSHA: "tree", Confirmed: true}
+	next, err := CompleteFactoryEffect(i, "publish-1", out, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := next.Rounds[len(next.Rounds)-1]; r.PrePush != nil {
+		t.Fatalf("a round with no check recorded one: %+v", r.PrePush)
+	}
+	if next.State != "checking" {
+		t.Fatalf("state = %q, want the publish to wait on checks as it always did", next.State)
+	}
+}
+
+// TestPassingPrePushCheckPushes: a check that passes lets the publish go on and
+// the round records that it ran, what it cost, and that it passed.
+func TestPassingPrePushCheckPushes(t *testing.T) {
+	now := time.Now().UTC()
+	dir := t.TempDir()
+	check := prepushScript(t, dir, "check.sh", "#!/bin/sh\nexit 0\n")
+	i := prepushItem(check)
+	res := factoryRunPrePushCheck(context.Background(), dir, check, "base")
+	if !res.Ran || !res.Passed || res.Unrunnable {
+		t.Fatalf("a passing check answered %+v", res)
+	}
+	out := FactoryOutcome{
+		EffectID:  "publish-1",
+		HeadSHA:   "head",
+		TreeSHA:   "tree",
+		Confirmed: true,
+		PrePush:   &FactoryPrePush{Command: check.Command, DurationMillis: res.Duration.Milliseconds(), Passed: true},
+	}
+	next, err := CompleteFactoryEffect(i, "publish-1", out, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := next.Rounds[len(next.Rounds)-1]
+	if r.PrePush == nil || !r.PrePush.Passed {
+		t.Fatalf("the round did not record the passing check: %+v", r.PrePush)
+	}
+	if r.HeadSHA != "head" {
+		t.Fatalf("round head = %q, want the published head", r.HeadSHA)
+	}
+	if next.State != "checking" {
+		t.Fatalf("state = %q, want checking", next.State)
+	}
+}
+
+// TestFailingPrePushCheckPushesNothing: a check that fails ends the publish with
+// the documented stop, carries the output, and moves the round nowhere.
+func TestFailingPrePushCheckPushesNothing(t *testing.T) {
+	now := time.Now().UTC()
+	dir := t.TempDir()
+	check := prepushScript(t, dir, "check.sh", "#!/bin/sh\necho 'FAIL: TestThing'\nexit 1\n")
+	i := prepushItem(check)
+	res := factoryRunPrePushCheck(context.Background(), dir, check, "base")
+	if !res.Ran || res.Passed || res.Unrunnable {
+		t.Fatalf("a failing check answered %+v", res)
+	}
+	if !strings.Contains(res.Output, "FAIL: TestThing") {
+		t.Fatalf("the failure output was lost: %q", res.Output)
+	}
+	out := FactoryOutcome{EffectID: "publish-1", StopReason: factoryPrePushFailed, Output: res.Output, Confirmed: true, PrePush: &FactoryPrePush{Command: check.Command, Passed: false}}
+	next, err := CompleteFactoryEffect(i, "publish-1", out, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Nothing was pushed: the round keeps the head it had, and the item is back
+	// in the implementer's hands rather than waiting on checks.
+	r := next.Rounds[len(next.Rounds)-1]
+	if r.HeadSHA != "head" {
+		t.Fatalf("round head = %q, want the unpublished head unchanged", r.HeadSHA)
+	}
+	if r.TreeSHA != "" {
+		t.Fatalf("round tree = %q, want no tree recorded for a push that never happened", r.TreeSHA)
+	}
+	if r.PrePush == nil || r.PrePush.Passed || r.PrePush.Failures != 1 {
+		t.Fatalf("the round did not record the failed check: %+v", r.PrePush)
+	}
+	if next.State != "repairing" {
+		t.Fatalf("state = %q, want repairing", next.State)
+	}
+	if next.Decision != nil {
+		t.Fatalf("one failure raised a decision: %+v", next.Decision)
+	}
+}
+
+// TestPrePushCheckTimeoutIsAFailure: a check that runs past its bound is
+// reported as a failure and never as a pass.
+func TestPrePushCheckTimeoutIsAFailure(t *testing.T) {
+	dir := t.TempDir()
+	check := &FactoryPrePushCheck{Command: []string{"slow.sh"}, TimeoutSeconds: 1}
+	writeExecutable(t, dir, "slow.sh", "#!/bin/sh\nsleep 30\n")
+	res := factoryRunPrePushCheck(context.Background(), dir, check, "base")
+	if res.Passed {
+		t.Fatal("a timed-out check was reported as a pass")
+	}
+	if !res.Ran || res.Unrunnable {
+		t.Fatalf("a timed-out check answered %+v, want a run that failed", res)
+	}
+	if !strings.Contains(res.Output, "did not finish within its timeout") {
+		t.Fatalf("the timeout was not reported: %q", res.Output)
+	}
+}
+
+// TestPrePushCheckSeesTheBase: the command runs in the checkout with the base
+// the round stands on in MARSHAL_CHECK_BASE, which is what lets a project point
+// the check at a diff of its own.
+func TestPrePushCheckSeesTheBase(t *testing.T) {
+	dir := t.TempDir()
+	check := &FactoryPrePushCheck{Command: []string{"base.sh"}, Env: []string{"MARSHAL_PREPUSH_TEST_MARKER"}}
+	writeExecutable(t, dir, "base.sh", "#!/bin/sh\necho \"base=$MARSHAL_CHECK_BASE\"\necho \"marker=$MARSHAL_PREPUSH_TEST_MARKER\"\n")
+	t.Setenv("MARSHAL_PREPUSH_TEST_MARKER", "from-the-host")
+	res := factoryRunPrePushCheck(context.Background(), dir, check, "round-base-sha")
+	if !res.Ran || !res.Passed {
+		t.Fatalf("the check did not run: %+v", res)
+	}
+	if res.Output != "" {
+		// A passing check discards its output; read it back through a failing
+		// one, which is the same run path.
+		t.Fatalf("a passing check carried output: %q", res.Output)
+	}
+	writeExecutable(t, dir, "base.sh", "#!/bin/sh\necho \"base=$MARSHAL_CHECK_BASE\"\necho \"marker=$MARSHAL_PREPUSH_TEST_MARKER\"\nexit 1\n")
+	res = factoryRunPrePushCheck(context.Background(), dir, check, "round-base-sha")
+	if !strings.Contains(res.Output, "base=round-base-sha") {
+		t.Fatalf("MARSHAL_CHECK_BASE was %q", res.Output)
+	}
+	// A name the project states is read from the host's own environment.
+	if !strings.Contains(res.Output, "marker=from-the-host") {
+		t.Fatalf("a stated environment variable did not reach the check: %q", res.Output)
+	}
+}
+
+// TestPrePushFailureResumesTheImplementerInTheSameRound: the implementer answers
+// the check in the round it is already in, and no new round is opened.
+func TestPrePushFailureResumesTheImplementerInTheSameRound(t *testing.T) {
+	now := time.Now().UTC()
+	i := prepushItem(&FactoryPrePushCheck{Command: []string{"check.sh"}})
+	i.Effects[len(i.Effects)-1].Status = "completed"
+	i.Effects[len(i.Effects)-1].Outcome = &FactoryOutcome{EffectID: "publish-1", StopReason: factoryPrePushFailed, Output: "boom", Confirmed: true}
+	i.Rounds[0].PrePush = &FactoryPrePush{Command: []string{"check.sh"}, Passed: false, Failures: 1}
+	next, e, err := AdvanceFactory(i, FactoryObservation{RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, HeadSHA: "head", TreeSHA: "tree", BaseSHA: "base", ObservedAt: now}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "implement" {
+		t.Fatalf("a failed pre-push check derived %+v, want an implement", e)
+	}
+	if len(next.Rounds) != 1 {
+		t.Fatalf("rounds = %d, want the same round and no new one", len(next.Rounds))
+	}
+	if e.Round != 1 {
+		t.Fatalf("the repair stands on round %d, want round 1", e.Round)
+	}
+	if next.State != "repairing" {
+		t.Fatalf("state = %q, want repairing", next.State)
+	}
+}
+
+// TestThirdPrePushFailureRaisesADecision: three failures in a row on one round
+// stop the item for a person rather than spending another repair.
+func TestThirdPrePushFailureRaisesADecision(t *testing.T) {
+	now := time.Now().UTC()
+	i := prepushItem(&FactoryPrePushCheck{Command: []string{"check.sh"}})
+	i.Rounds[0].PrePush = &FactoryPrePush{Command: []string{"check.sh"}, Passed: false, Failures: 2}
+	out := FactoryOutcome{EffectID: "publish-1", StopReason: factoryPrePushFailed, Output: "boom", Confirmed: true, PrePush: &FactoryPrePush{Command: []string{"check.sh"}, Passed: false}}
+	next, err := CompleteFactoryEffect(i, "publish-1", out, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Decision == nil || next.Decision.Kind != "prepush_failed" {
+		t.Fatalf("decision = %+v, want prepush_failed", next.Decision)
+	}
+	if next.State != "needs_input" {
+		t.Fatalf("state = %q, want needs_input", next.State)
+	}
+	if got := next.Rounds[0].PrePush.Failures; got != 3 {
+		t.Fatalf("failures = %d, want 3", got)
+	}
+}
+
+// TestMissingPrePushCommandIsADecision: a check that cannot run at all is the
+// host's problem, so the implementer is not asked to fix it.
+func TestMissingPrePushCommandIsADecision(t *testing.T) {
+	now := time.Now().UTC()
+	dir := t.TempDir()
+	check := &FactoryPrePushCheck{Command: []string{"not-there.sh"}}
+	i := prepushItem(check)
+	res := factoryRunPrePushCheck(context.Background(), dir, check, "base")
+	if !res.Unrunnable {
+		t.Fatalf("a missing command answered %+v, want unrunnable", res)
+	}
+	out := FactoryOutcome{EffectID: "publish-1", StopReason: factoryPrePushUnavailable, Error: res.Reason, Confirmed: true}
+	next, err := CompleteFactoryEffect(i, "publish-1", out, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Decision == nil || next.Decision.Kind != "prepush_unavailable" {
+		t.Fatalf("decision = %+v, want prepush_unavailable", next.Decision)
+	}
+	if next.State != "needs_input" {
+		t.Fatalf("state = %q, want needs_input", next.State)
+	}
+}
+
+// TestPrePushFailureReachesTheImplementer: the repair turn's prompt names the
+// command and its output, in the same shape a CI failure has.
+func TestPrePushFailureReachesTheImplementer(t *testing.T) {
+	i := prepushItem(&FactoryPrePushCheck{Command: []string{"scripts/ci/prepush.sh"}})
+	i.Effects[len(i.Effects)-1].Status = "completed"
+	i.Effects[len(i.Effects)-1].Outcome = &FactoryOutcome{
+		EffectID:   "publish-1",
+		StopReason: factoryPrePushFailed,
+		Output:     "FAIL: TestThing",
+		Confirmed:  true,
+		PrePush:    &FactoryPrePush{Command: []string{"scripts/ci/prepush.sh"}, Passed: false},
+	}
+	i.Effects = append(i.Effects, FactoryEffect{ID: "implement-2", Kind: "implement", Status: "prepared", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1})
+	prompt, err := BuildFactoryPrompt(i, i.Effects[len(i.Effects)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "Pre-push check failure scripts/ci/prepush.sh") {
+		t.Fatalf("the prompt does not name the check:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "FAIL: TestThing") {
+		t.Fatalf("the prompt does not carry the output:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "nothing was pushed") {
+		t.Fatalf("the prompt does not say nothing was pushed:\n%s", prompt)
+	}
+}

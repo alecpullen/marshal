@@ -365,16 +365,23 @@ func factoryNextBased(i *FactoryItem, kind, role string, round int, base string,
 	i.Effects = append(i.Effects, e)
 	switch kind {
 	case "implement":
-		if round > 1 {
+		// A round that already exists is the round this turn answers: a
+		// pre-push check failure resumes the implementer inside its own round
+		// rather than opening a new one (design C4). It is a repair turn all the
+		// same, so the item says so.
+		sameRound := round <= len(i.Rounds)
+		if round > 1 || sameRound {
 			i.State = "repairing"
 		} else {
 			i.State = "implementing"
 		}
-		roundBase := base
-		if roundBase == "" {
-			roundBase = factoryRoundBase(*i)
+		if !sameRound {
+			roundBase := base
+			if roundBase == "" {
+				roundBase = factoryRoundBase(*i)
+			}
+			i.Rounds = append(i.Rounds, FactoryRound{Number: round, ApprovalRevision: e.ApprovalRevision, ImplementEffectID: e.ID, BaseSHA: roundBase, StartedAt: now})
 		}
-		i.Rounds = append(i.Rounds, FactoryRound{Number: round, ApprovalRevision: e.ApprovalRevision, ImplementEffectID: e.ID, BaseSHA: roundBase, StartedAt: now})
 	case "review":
 		i.State = "reviewing"
 	case "set_ready":
@@ -679,6 +686,10 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 	// on instead of the previous round's.
 	conflictRepair := ""
 	base := ""
+	// prePushRepair is set when the pass derives the implementer's answer to a
+	// failed pre-push check: that answer is the round the item already has, so
+	// no round is spent and the allowance is never consulted (design C4).
+	prePushRepair := false
 	// restack stays true while a restack is owed, so everything that reads the
 	// stack's news (the moved base above, the draft of a ready pull request)
 	// treats a deferred restack as the owed one it is. Only the derivation of
@@ -757,7 +768,16 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 				role = "implementer"
 			}
 		case "publish":
-			if last.Outcome != nil && last.Outcome.Error != "" {
+			if last.Outcome != nil && last.Outcome.StopReason == factoryPrePushFailed {
+				// The check the host can run failed, so nothing was pushed: the
+				// implementer answers it in the round it is already in, and no
+				// round is spent (design C4). Reaching the decision case, the
+				// item waits for a person instead.
+				kind = "implement"
+				role = "implementer"
+				prePushRepair = true
+				round = len(i.Rounds)
+			} else if last.Outcome != nil && last.Outcome.Error != "" {
 				// A publish that definitely did not land is published again,
 				// exactly as a failed seed is seeded again: moving on would
 				// park an item whose head never reached the remote.
@@ -1069,13 +1089,21 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 		}
 	}
 	if kind == "implement" {
-		if factoryRestackRepairPending(i) != nil {
-			// An attempt of the repair that failed before it published left a
-			// round that never ran; this turn is that round again.
-			factoryDropFailedRound(&i)
+		if prePushRepair {
+			// The check failed before anything was pushed, so this turn answers
+			// it in the round it is already in: the round is not spent, and the
+			// rules that govern a new round — readiness, progress, convergence,
+			// the allowance — are about rounds and do not apply (design C4).
+			round = len(i.Rounds)
+		} else {
+			if factoryRestackRepairPending(i) != nil {
+				// An attempt of the repair that failed before it published left a
+				// round that never ran; this turn is that round again.
+				factoryDropFailedRound(&i)
+			}
+			round = len(i.Rounds) + 1
 		}
-		round = len(i.Rounds) + 1
-		if len(i.Rounds) > 0 {
+		if len(i.Rounds) > 0 && !prePushRepair {
 			prev := i.Rounds[len(i.Rounds)-1]
 			// A conflict repair of a ready item follows a round that was reviewed
 			// and passed: that round is what conflicts now, so it is the reason
@@ -1655,6 +1683,48 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 	e.Outcome = &o
 	i.Stage = e.Kind
 	now = now.UTC()
+	// A pre-push check that could not run at all is a question for a person:
+	// the command is not there, or it is not executable, and the implementer is
+	// never asked to fix the host (design C5). It is answered before the generic
+	// failure below, which would otherwise call it the worker's failure.
+	if e.Kind == "publish" && outcome.StopReason == factoryPrePushUnavailable {
+		factoryDecision(&i, factoryPrePushUnavailable, outcome.Error, now)
+		return i, nil
+	}
+	// A pre-push check that ran and failed pushed nothing: the round keeps the
+	// work it has, records what the check cost, and the implementer answers it
+	// in the round it is already in. No round is spent, so the allowance is not
+	// consulted; after three in a row the factory asks a person instead of
+	// repairing again (design C4).
+	if e.Kind == "publish" && outcome.StopReason == factoryPrePushFailed {
+		if len(i.Rounds) == 0 {
+			return item, fmt.Errorf("factory: pre-push failure without a round")
+		}
+		r := &i.Rounds[len(i.Rounds)-1]
+		failures := 1
+		if r.PrePush != nil && !r.PrePush.Passed {
+			// Consecutive failures on this round: a passing check in between
+			// starts the count again, which is what makes it "in a row".
+			failures = r.PrePush.Failures + 1
+		}
+		rec := FactoryPrePush{}
+		if outcome.PrePush != nil {
+			rec = *outcome.PrePush
+		}
+		rec.Passed = false
+		rec.Failures = failures
+		r.PrePush = &rec
+		command := strings.Join(rec.Command, " ")
+		i.History = append(i.History, FactoryEvent{At: now, Kind: "prepush_failed", EffectID: effectID, Message: fmt.Sprintf("the pre-push check %s failed; nothing was pushed (%d in a row)", command, failures)})
+		if failures >= factoryPrePushMaxFailures {
+			i.State = "needs_input"
+			factoryDecision(&i, "prepush_failed", fmt.Sprintf("the pre-push check %s failed %d times in a row on round %d, so another repair is not the answer", command, failures, r.Number), now)
+			return i, nil
+		}
+		i.State = "repairing"
+		i.History = append(i.History, FactoryEvent{At: now, Kind: "effect_completed", EffectID: effectID, Message: e.Kind})
+		return i, nil
+	}
 	if outcome.Error != "" {
 		if e.Kind == "set_ready" && outcome.PR != nil && len(i.PRs) > 0 {
 			i.PRs[len(i.PRs)-1] = *outcome.PR
@@ -1723,6 +1793,15 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 			// it carried does not describe this one (design C4).
 			factoryRoundMovesTo(r, outcome.HeadSHA)
 			r.TreeSHA = outcome.TreeSHA
+			if outcome.PrePush != nil {
+				// The check ran and passed, so what it cost is part of the round
+				// (design C4). It replaces the record of an earlier failure on
+				// this round, and its failure count starts again at nothing.
+				rec := *outcome.PrePush
+				rec.Passed = true
+				rec.Failures = 0
+				r.PrePush = &rec
+			}
 		}
 		if e.Kind == "publish" && len(i.PRs) > 0 {
 			i.PRs[len(i.PRs)-1].HeadSHA = outcome.HeadSHA

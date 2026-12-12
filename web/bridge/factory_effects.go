@@ -399,13 +399,41 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		if e.Worker == nil {
 			return out, fmt.Errorf("%w: publish worker missing", ErrFactoryRefused)
 		}
+		var dir string
 		if len(item.Rounds) > 0 {
-			_, rt, err := f.git.checkout(item, *e.Worker)
+			a, rt, err := f.git.checkout(item, *e.Worker)
 			if err != nil {
 				return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 			}
+			dir = a.Project
 			if _, err = f.fleet.commitSession(ctx, rt, "Implement factory work for "+item.ID); err != nil {
 				return out, fmt.Errorf("%w: commit: %v", ErrFactoryUncertain, err)
+			}
+		}
+		// The project's own quick check runs here: after the round's commit and
+		// before anything is pushed, so a failure the host can find costs this
+		// round minutes instead of a CI round (design C4). It runs on the host,
+		// where the checkout is, whether the worker is containerized or not.
+		if check := factoryPrePushCheckConfig(item); check != nil && dir != "" {
+			base := factoryRoundBase(item)
+			res := factoryRunPrePushCheck(ctx, dir, check, base)
+			rec := &FactoryPrePush{Command: append([]string(nil), check.Command...), DurationMillis: res.Duration.Milliseconds(), Passed: res.Passed}
+			out.PrePush = rec
+			if res.Unrunnable {
+				// A check that cannot run is a question for a person: the
+				// implementer is not asked to fix the host (design C5).
+				out.StopReason = factoryPrePushUnavailable
+				out.Error = res.Reason
+				out.Confirmed = true
+				return out, nil
+			}
+			if !res.Passed {
+				// Nothing is pushed, and the output goes back to the
+				// implementer in the round it is already in.
+				out.StopReason = factoryPrePushFailed
+				out.Output = res.Output
+				out.Confirmed = true
+				return out, nil
 			}
 		}
 		head, tree, err := f.git.Publish(ctx, item, *e.Worker, factoryPublishExpected(item))

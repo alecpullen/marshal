@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+#
+# scripts/ci/prepush.sh — the quick check a factory runs before it pushes.
+#
+# A work item's project names this command, and the factory runs it in the
+# item's checkout after committing the round and before pushing it
+# (docs/ci-speed/design.md, C4). A failure here costs the round minutes: the
+# output goes straight back to the implementer and nothing is pushed, instead of
+# a twenty-minute CI round that fails at the end.
+#
+# It is not CI. It runs the Go packages the diff can affect, and the app's own
+# analyzer and tests when the diff touches app/. CI still runs everything on
+# every push and still decides whether a pull request is ready.
+#
+# The base to diff against comes from MARSHAL_CHECK_BASE, which the factory sets
+# to the target branch's head. Running it by hand:
+#
+#   MARSHAL_CHECK_BASE=origin/main scripts/ci/prepush.sh
+#
+# The repository root is the script's own, so the command runs correctly from
+# the checkout the factory hands it.
+
+set -uo pipefail
+
+repo_root=$(cd -P "$(dirname "$0")/../.." && pwd -P)
+cd "$repo_root"
+
+base=${MARSHAL_CHECK_BASE:-}
+if [ -z "$base" ]; then
+	printf 'prepush.sh: MARSHAL_CHECK_BASE is not set; it must name the base to diff against\n' >&2
+	exit 2
+fi
+
+ran=()
+failed=()
+
+say() { printf 'prepush.sh: %s\n' "$*" >&2; }
+
+# The files this checkout has touched against the base: committed, staged,
+# unstaged and untracked, the same set `scripts/test.sh changed` reads.
+changed_files() {
+	{
+		git diff --name-only "$base"...HEAD --
+		git diff --name-only --
+		git diff --cached --name-only --
+	} | sort -u
+}
+
+changed=$(changed_files)
+
+# The Go packages the diff can affect, and everything that imports them. The Go
+# mode refuses a base it cannot resolve, which is the behaviour we want here:
+# a base that resolves to nothing would report a green run that proved nothing.
+ran+=("scripts/test.sh changed --base $base")
+say "running scripts/test.sh changed --base $base"
+if ! scripts/test.sh changed --base "$base"; then
+	failed+=("scripts/test.sh changed")
+fi
+
+# The app's own checks, only when the diff touches app/ and flutter is
+# installed. A host without flutter cannot run them, and that is reported rather
+# than turned into a failure: the project asked for a quick check, not for a
+# toolchain it may not have.
+if printf '%s\n' "$changed" | grep -E '^app/' >/dev/null; then
+	if command -v flutter >/dev/null 2>&1; then
+		ran+=("flutter analyze")
+		say "running flutter analyze (app/ changed)"
+		if ! (cd app && flutter analyze); then
+			failed+=("flutter analyze")
+		fi
+		ran+=("flutter test")
+		say "running flutter test (app/ changed)"
+		if ! (cd app && flutter test); then
+			failed+=("flutter test")
+		fi
+	else
+		say "app/ changed but flutter is not on PATH; skipping flutter analyze and flutter test"
+		ran+=("(skipped: flutter not on PATH)")
+	fi
+fi
+
+if [ "${#ran[@]}" -gt 0 ]; then
+	say "ran: ${ran[*]}"
+fi
+if [ "${#failed[@]}" -gt 0 ]; then
+	say "failed: ${failed[*]}"
+	exit 1
+fi
+say "all checks passed"

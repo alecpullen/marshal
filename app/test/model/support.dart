@@ -117,6 +117,7 @@ FactoryItem factoryItem({
   List<FactoryApproval> approvals = const [],
   FactoryDecision? decision,
   FactoryCompletion? completion,
+  Map<String, dynamic>? prePushCheck,
   DateTime? updatedAt,
 }) => FactoryItem.fromJson({
   'id': id,
@@ -150,6 +151,7 @@ FactoryItem factoryItem({
       'maxRounds': 3,
       'ciPollSeconds': 30,
       'ciWaitSeconds': 900,
+      if (prePushCheck != null) 'prePushCheck': prePushCheck,
     },
   },
   'approvals': [for (final approval in approvals) approval.toJson()],

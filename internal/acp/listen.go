@@ -9,12 +9,28 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"marshal/internal/app"
 	"marshal/internal/app/config"
 	"marshal/internal/app/logging"
 	"marshal/internal/trust"
 )
+
+// ListenOptions is what a listening agent is told beyond its address: the
+// identity token a reattaching daemon challenges it with, and how long it may
+// sit with nothing to do before it ends itself (fast restart, R1).
+type ListenOptions struct {
+	// Token is the identity token this process answers agent/identity with.
+	// Empty means none: the agent still serves the method, and answers with
+	// the empty token no record matches.
+	Token string
+	// OrphanAfter ends the process once it has had no connection and no work
+	// for this long, so an agent whose record was lost does not run forever.
+	// Zero never ends it.
+	OrphanAfter time.Duration
+}
 
 // ListenAndServe binds addr and serves the ACP protocol over successive
 // connections, all sharing one agent host. A client may disconnect and
@@ -24,6 +40,12 @@ import (
 // network is "unix" or "tcp". For "unix", a stale socket file at addr is
 // removed first and the socket is unlinked on return.
 func ListenAndServe(ctx context.Context, network, addr string, stderr io.Writer) error {
+	return ListenAndServeWithOptions(ctx, network, addr, ListenOptions{}, stderr)
+}
+
+// ListenAndServeWithOptions is ListenAndServe with the options a socket-served
+// agent needs (fast restart, R1).
+func ListenAndServeWithOptions(ctx context.Context, network, addr string, opts ListenOptions, stderr io.Writer) error {
 	log := logging.New(stderr, acpLogLevel(), false)
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -52,9 +74,11 @@ func ListenAndServe(ctx context.Context, network, addr string, stderr io.Writer)
 			opts = append(opts, app.WithTrustResolver(trust.NewHeadlessResolver(trustStore, log)), app.WithHosts(hosts))
 			return app.StartRuntime(ctx, opts...)
 		},
-		lister:   newPerCwdLister(),
-		shutdown: connectionShutdownTimeout,
-		logger:   log,
+		lister:      newPerCwdLister(),
+		shutdown:    connectionShutdownTimeout,
+		logger:      log,
+		agentToken:  opts.Token,
+		orphanAfter: opts.OrphanAfter,
 	})
 	return errors.Join(err, closeHosts(hosts))
 }
@@ -99,6 +123,9 @@ func listenAndServeWithConfig(ctx context.Context, ln net.Listener, cfg runConfi
 	if err != nil {
 		return err
 	}
+	if cfg.onHost != nil {
+		cfg.onHost(host)
+	}
 
 	// A viewer socket beside this one is served by RunWithViewers' accept
 	// loop, on the same host (decision 5). Its context is the host's: the
@@ -113,6 +140,25 @@ func listenAndServeWithConfig(ctx context.Context, ln net.Listener, cfg runConfi
 		<-ctx.Done()
 		_ = ln.Close()
 	}()
+
+	// An agent nobody is driving ends itself rather than running forever
+	// (fast restart, R1 decision 8): the whole orphan window with no
+	// connection and with nothing the drain membership would count as work.
+	// Closing the listener unblocks Accept, so the loop below returns as a
+	// cancel does, and the shutdown path after it runs the same way.
+	//
+	// A zero window means no watcher: an agent the bridge started without an
+	// orphan bound is not reaped.
+	var connected atomic.Bool
+	if cfg.orphanAfter > 0 {
+		watchCtx, stopWatch := context.WithCancel(ctx)
+		defer stopWatch()
+		watchOrphan(watchCtx, cfg.orphanAfter, func() bool {
+			return !connected.Load() && host.orphanIdle()
+		}, func() {
+			_ = ln.Close()
+		})
+	}
 
 	var serveErr error
 	for {
@@ -140,7 +186,13 @@ func listenAndServeWithConfig(ctx context.Context, ln net.Listener, cfg runConfi
 		// A connection error ends that connection, never the host.
 		// Use the host's resolved logger (nil-guarded by newAgentHost)
 		// rather than the raw cfg.logger, which may be nil.
-		if err := host.serveConn(ctx, wrapped, wrapped); err != nil && ctx.Err() == nil {
+		//
+		// A served connection is not an orphan (decision 8): the window is
+		// cleared while it lasts and starts again when it ends.
+		connected.Store(true)
+		err = host.serveConn(ctx, wrapped, wrapped)
+		connected.Store(false)
+		if err != nil && ctx.Err() == nil {
 			host.log.Warn("acp connection ended with error", "err", err)
 		}
 		_ = conn.Close()
@@ -169,6 +221,12 @@ func listenAndServeWithConfig(ctx context.Context, ln net.Listener, cfg runConfi
 // every viewer on the allowlist (decisions 4 and 5). The viewer socket binds
 // first, so a viewer cannot arrive before the host that serves it.
 func ListenAndServeWithViewers(ctx context.Context, network, addr, viewers string, stderr io.Writer) error {
+	return ListenAndServeWithViewersOptions(ctx, network, addr, viewers, ListenOptions{}, stderr)
+}
+
+// ListenAndServeWithViewersOptions is ListenAndServeWithViewers with the
+// options a socket-served agent needs (fast restart, R1).
+func ListenAndServeWithViewersOptions(ctx context.Context, network, addr, viewers string, opts ListenOptions, stderr io.Writer) error {
 	log := logging.New(stderr, acpLogLevel(), false)
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -210,6 +268,8 @@ func ListenAndServeWithViewers(ctx context.Context, network, addr, viewers strin
 		logger:          log,
 		viewers:         viewerLn,
 		restrictViewers: true,
+		agentToken:      opts.Token,
+		orphanAfter:     opts.OrphanAfter,
 	})
 	return errors.Join(err, closeHosts(hosts))
 }

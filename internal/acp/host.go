@@ -123,6 +123,12 @@ type agentHost struct {
 	// projectRoot serves neither.
 	projectRoot string
 	dataDir     string
+
+	// token is the identity token this process was started with, empty for a
+	// process the bridge does not reattach to (fast restart, R1). It is what
+	// agent/identity answers with, and what a daemon compares with its record
+	// before it trusts a reattached connection.
+	token string
 }
 
 // newAgentHost constructs the session manager and turn manager in
@@ -165,6 +171,7 @@ func newAgentHost(cfg runConfig) (*agentHost, error) {
 		record:          cfg.record,
 		projectRoot:     cfg.projectRoot,
 		dataDir:         cfg.dataDir,
+		token:           cfg.agentToken,
 	}
 	if cfg.resumeDetached {
 		// A host that serves viewers has no connection bound to a session's
@@ -611,6 +618,10 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 	if !viewer {
 		h.registerDrainCapability(srv)
 		h.registerDrainControl(srv)
+		// The identity handshake is the supervising connection's too: it is
+		// the token a reattaching daemon compares with its record, and no
+		// viewer is told it (fast restart, R1).
+		srv.Handle(MethodAgentIdentity, h.agentIdentity)
 	}
 
 	// workspace/* are stateless and need no session, like the control

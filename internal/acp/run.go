@@ -81,6 +81,21 @@ type runConfig struct {
 	// no connection bound to a session's turns, so a wake with no screen on the
 	// session resumes it itself.
 	resumeDetached bool
+
+	// agentToken is the identity token this process answers agent/identity
+	// with, empty when it has none (fast restart, R1). Only a socket-served
+	// agent is given one.
+	agentToken string
+
+	// orphanAfter ends the process once it has had no connection and no work
+	// for this long, so an agent whose record was lost does not run forever
+	// (fast restart, R1 decision 8). Zero never ends it.
+	orphanAfter time.Duration
+
+	// onHost, when set, is handed the host the listener built, before it
+	// serves anything. It is a test seam: an accepted connection cannot reach
+	// the host an orphan test needs to hold work on.
+	onHost func(*agentHost)
 }
 
 // runWithConfig constructs the agentHost, serves a single connection, then

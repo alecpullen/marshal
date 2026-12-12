@@ -14,6 +14,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+	"time"
 
 	"marshal/internal/acp"
 	"marshal/internal/app/config"
@@ -122,7 +123,7 @@ func TestRunDispatchesACPSubcommand(t *testing.T) {
 func TestACPListenFlagRoutesToListener(t *testing.T) {
 	var gotNetwork, gotAddr string
 	orig := acpListener
-	acpListener = func(ctx context.Context, network, addr string, stderr io.Writer) error {
+	acpListener = func(ctx context.Context, network, addr string, opts acp.ListenOptions, stderr io.Writer) error {
 		gotNetwork, gotAddr = network, addr
 		return nil
 	}
@@ -189,6 +190,7 @@ type acpRouted struct {
 	viewerAt     string // the viewer socket either listener was given
 	standalone   int    // acpViewersRunner calls
 	standaloneAt string // the socket --viewers alone was given
+	opts         acp.ListenOptions
 }
 
 // recordACPRouting replaces every runner the acp branch can reach with a
@@ -201,14 +203,16 @@ func recordACPRouting(t *testing.T) *acpRouted {
 		r.stdio++
 		return nil
 	}
-	acpListener = func(ctx context.Context, network, addr string, stderr io.Writer) error {
+	acpListener = func(ctx context.Context, network, addr string, opts acp.ListenOptions, stderr io.Writer) error {
 		r.listen++
 		r.network, r.addr = network, addr
+		r.opts = opts
 		return nil
 	}
-	acpListenerWithViewers = func(ctx context.Context, network, addr, viewers string, stderr io.Writer) error {
+	acpListenerWithViewers = func(ctx context.Context, network, addr, viewers string, opts acp.ListenOptions, stderr io.Writer) error {
 		r.viewers++
 		r.network, r.addr, r.viewerAt = network, addr, viewers
+		r.opts = opts
 		return nil
 	}
 	acpViewersRunner = func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, path string) error {
@@ -313,6 +317,78 @@ func TestTheViewersFlagBeatsTheVariable(t *testing.T) {
 	}
 	if r.viewerAt != "/flag/v.sock" {
 		t.Errorf("viewer socket = %q, want the flag's /flag/v.sock", r.viewerAt)
+	}
+}
+
+// TestTokenVariableIsNotInheritedByTools pins R1's second half: the identity
+// token arrives in the environment, is read once, and is removed from this
+// process before any runner starts, so no tool an agent runs inherits the
+// secret a reattach is checked against.
+func TestTokenVariableIsNotInheritedByTools(t *testing.T) {
+	const token = "token-from-the-record"
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "stdio", args: []string{"acp"}},
+		{name: "listen", args: []string{"acp", "--listen", "unix:///y/a.sock"}},
+		{name: "viewers alone", args: []string{"acp", "--viewers", "unix:///x/v.sock"}},
+		{name: "listen with viewers", args: []string{"acp", "--listen", "unix:///y/a.sock", "--viewers", "unix:///x/v.sock"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(acp.AgentTokenEnv, token)
+			r := recordACPRouting(t)
+			if err := run(context.Background(), tc.args, strings.NewReader(""), io.Discard, io.Discard); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			if got := os.Getenv(acp.AgentTokenEnv); got != "" {
+				t.Fatalf("after %v, %s = %q, want it removed", tc.args, acp.AgentTokenEnv, got)
+			}
+			// A listening agent is told the token it must answer with; a
+			// process with no --listen has no record to match and is told
+			// none.
+			if r.listen+r.viewers > 0 && r.opts.Token != token {
+				t.Fatalf("after %v, the listener was told token %q, want %q", tc.args, r.opts.Token, token)
+			}
+			if r.listen+r.viewers == 0 && r.opts.Token != "" {
+				t.Fatalf("after %v, a non-listening mode carried token %q", tc.args, r.opts.Token)
+			}
+		})
+	}
+}
+
+// TestACPOrphanAfterFlagReachesTheListener pins R1's flag: both spellings
+// parse, and the duration reaches the listener that serves --listen.
+func TestACPOrphanAfterFlagReachesTheListener(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want time.Duration
+	}{
+		{args: []string{"acp", "--listen", "unix:///y/a.sock", "--orphan-after", "90s"}, want: 90 * time.Second},
+		{args: []string{"acp", "--listen", "unix:///y/a.sock", "--orphan-after=2m"}, want: 2 * time.Minute},
+		{args: []string{"acp", "--listen", "unix:///y/a.sock"}, want: 0},
+	} {
+		r := recordACPRouting(t)
+		if err := run(context.Background(), tc.args, strings.NewReader(""), io.Discard, io.Discard); err != nil {
+			t.Fatalf("%v: run: %v", tc.args, err)
+		}
+		if r.opts.OrphanAfter != tc.want {
+			t.Fatalf("%v: orphan window = %v, want %v", tc.args, r.opts.OrphanAfter, tc.want)
+		}
+	}
+
+	for _, args := range [][]string{
+		{"acp", "--listen", "unix:///y/a.sock", "--orphan-after"},
+		{"acp", "--listen", "unix:///y/a.sock", "--orphan-after", "soon"},
+		{"acp", "--listen", "unix:///y/a.sock", "--orphan-after=-1s"},
+	} {
+		r := recordACPRouting(t)
+		if err := run(context.Background(), args, strings.NewReader(""), io.Discard, io.Discard); err == nil {
+			t.Errorf("%v: run succeeded, want a refusal", args)
+		}
+		if r.listen != 0 {
+			t.Errorf("%v: the listener ran, want a refusal first", args)
+		}
 	}
 }
 

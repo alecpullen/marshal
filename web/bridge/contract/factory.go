@@ -794,6 +794,92 @@ type FactoryDryRunResult struct {
 	Items []FactoryDryRunItem `json:"items"`
 }
 
+// FactoryDefaultField is one inheritable factory field as the defaults view
+// reports it: the value a draft that states nothing would inherit, and the
+// layer that filled it.
+//
+// Source is the vocabulary a dry run reports, so a client reads one set of
+// words from both: `projectFactoryDefaults`, `projectAgentDefaults` or `unset`.
+// Value is absent when no layer states the field, which is exactly the case a
+// draft has to fill itself (FactoryRequiredField). A stored default that does
+// not validate is reported with Problem instead of a value: the sentence is the
+// one a create would be refused with, and nothing may be inherited from it.
+type FactoryDefaultField struct {
+	Value   json.RawMessage `json:"value,omitempty"`
+	Source  string          `json:"source"`
+	Problem string          `json:"problem,omitempty"`
+}
+
+// FactoryRequiredField is one field a draft must state because nothing fills
+// it, with the sentence a refusal would give, such as "explicit implementer
+// model required; name one in config.implementerRouting". Field is the JSON
+// path into the request, the same one the refusal names.
+type FactoryRequiredField struct {
+	Field  string `json:"field"`
+	Reason string `json:"reason"`
+}
+
+// FactoryDefaultsRepo is one repository a draft may target: the repository's
+// id, the forge that serves it, the default branch work starts from when the
+// draft names none, and whether it is the project's intake repository.
+type FactoryDefaultsRepo struct {
+	RepoID        string `json:"repoId"`
+	Forge         string `json:"forge"`
+	DefaultBranch string `json:"defaultBranch,omitempty"`
+	Intake        bool   `json:"intake,omitempty"`
+}
+
+// FactoryDefaultsModel is one model a route may name, written as the canonical
+// "<provider>/<model>" reference a route takes, with the thinking levels the
+// provider was discovered to offer.
+//
+// Note is set on the one entry that names no model: a provider the
+// configuration holds a key for and no discovered model of. Ref then carries
+// the provider with an empty model half, which is not a reference any route can
+// be refused for naming.
+type FactoryDefaultsModel struct {
+	Ref            string   `json:"ref"`
+	ThinkingLevels []string `json:"thinkingLevels,omitempty"`
+	Default        bool     `json:"default,omitempty"`
+	Note           string   `json:"note,omitempty"`
+}
+
+// FactoryDefaultsView is what a draft inherits in one project: each inheritable
+// field's effective value and source, the fields a draft must state itself, the
+// repositories and models it may name, and the settings version an approval is
+// checked against. It is answered by the factory_defaults tool and by
+// GET /api/factory/defaults, from one function, so a client and a person cannot
+// be told different things about the same project.
+type FactoryDefaultsView struct {
+	Fields       map[string]FactoryDefaultField `json:"fields"`
+	Required     []FactoryRequiredField         `json:"required"`
+	Repositories []FactoryDefaultsRepo          `json:"repositories"`
+	// Models is absent when the model configuration could not be read, which
+	// ModelsUnavailable says instead. It is not a refusal: a client can still
+	// read the fields and send its own routes.
+	Models            []FactoryDefaultsModel `json:"models,omitempty"`
+	ModelsUnavailable string                 `json:"modelsUnavailable,omitempty"`
+	SettingsVersion   string                 `json:"settingsVersion"`
+}
+
+// FactoryEffectiveRoute is one route in the canonical {model, thinking} shape,
+// resolved from whatever shape it was stored in. ResolvedFrom is "profile" when
+// the stored route was the preset era's profile and the model came from the
+// project's configuration rather than from the route itself.
+type FactoryEffectiveRoute struct {
+	Model        string `json:"model"`
+	Thinking     string `json:"thinking,omitempty"`
+	ResolvedFrom string `json:"resolvedFrom,omitempty"`
+}
+
+// FactoryEffectiveRouting is an item's two routes in the shape the tools take.
+// It is computed on read and never journalled, so the stored configuration
+// keeps its bytes and an approval or a replay is untouched.
+type FactoryEffectiveRouting struct {
+	Implementer *FactoryEffectiveRoute `json:"implementer,omitempty"`
+	Reviewer    *FactoryEffectiveRoute `json:"reviewer,omitempty"`
+}
+
 // FactorySettingsVersion is GET /api/factory/settings-version's answer: the
 // combined version a factory approval checks against, composed from the
 // project's settings and the control session's reported defaults. It is

@@ -102,6 +102,29 @@ type (
 	FactoryDryRunItem = contract.FactoryDryRunItem
 	// FactoryDryRunResult is contract.FactoryDryRunResult: a dry run's answer.
 	FactoryDryRunResult = contract.FactoryDryRunResult
+	// FactoryDefaultField is contract.FactoryDefaultField: one inheritable
+	// field's effective value, the layer that supplied it, and the sentence a
+	// stored default that does not validate is reported with.
+	FactoryDefaultField = contract.FactoryDefaultField
+	// FactoryRequiredField is contract.FactoryRequiredField: one field a draft
+	// must state because nothing fills it.
+	FactoryRequiredField = contract.FactoryRequiredField
+	// FactoryDefaultsRepo is contract.FactoryDefaultsRepo: one repository a
+	// draft may target.
+	FactoryDefaultsRepo = contract.FactoryDefaultsRepo
+	// FactoryDefaultsModel is contract.FactoryDefaultsModel: one model a route
+	// may name.
+	FactoryDefaultsModel = contract.FactoryDefaultsModel
+	// FactoryDefaultsView is contract.FactoryDefaultsView: what a draft
+	// inherits in one project, answered by the factory_defaults tool and
+	// GET /api/factory/defaults.
+	FactoryDefaultsView = contract.FactoryDefaultsView
+	// FactoryEffectiveRoute is contract.FactoryEffectiveRoute: one stored route
+	// in the canonical {model, thinking} shape.
+	FactoryEffectiveRoute = contract.FactoryEffectiveRoute
+	// FactoryEffectiveRouting is contract.FactoryEffectiveRouting: both of an
+	// item's routes in that shape, computed on read and never journalled.
+	FactoryEffectiveRouting = contract.FactoryEffectiveRouting
 )
 
 // factorySubagentFreeze is the resolved pair an approval revision records. It

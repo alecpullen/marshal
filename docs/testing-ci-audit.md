@@ -4,10 +4,11 @@
 
 Pull requests and pushes to `main` run three independent GitHub Actions jobs:
 
-- The Go suite, without the Go test result cache and with package execution
-  serialized, followed by `go vet`. CI excludes the 12 named wall-clock latency
-  budget tests listed below. It includes `test/daemon`, bridge and ACP
-  integration tests, architectural boundaries, and security-related behavior.
+- The Go suite, without the Go test result cache, with four packages tested at
+  a time and the serial group alone after them, followed by `go vet`. CI
+  excludes the 12 named wall-clock latency budget tests listed below. It
+  includes `test/daemon`, bridge and ACP integration tests, architectural
+  boundaries, and security-related behavior.
 - Scripted usability scenarios against a freshly built Marshal binary and a
   test-owned provider. A missing binary is an error; reports are uploaded even
   when a test fails.
@@ -74,9 +75,9 @@ run) and `--go-only` (CI mode, Go job and vet only).
 | --- | --- | ---: |
 | `changed` (default) | the packages the diff touches, plus every package that imports them, with `-count=1` | 2m22 for a test-only change in two packages |
 | `quick` | `go test -short ./...`, cache enabled | 2m09 for 123 packages with a warm cache |
-| `full` | `go test -count=1 ./...`, parallel | 2m50 warm, ~9m cold |
+| `full` | `go test -count=1`, in the same two phases as `ci` | 2m50 warm, ~9m cold |
 | `budgets` | only the 12 named latency budgets, `-p=1` | under a minute when the machine is idle |
-| `ci` | the CI jobs in workflow order | ~7m Go job, plus usability and the app/Studio job |
+| `ci` | the CI jobs in workflow order | Go job ~2m at `-p=4` on a 4-vCPU emulation (6m at `-p=1`), plus usability and the app/Studio job |
 
 `changed` is the default because most edits touch one or two packages. It maps
 each changed file to its nearest package ancestor (`testdata/` and `//go:embed`
@@ -129,9 +130,11 @@ exercises real Git delivery end to end; and in `internal/snapshot` the
 multi-process tiny-budget run, crash recovery at every durable boundary, the
 crash-in-one-workspace case, the closure walk larger than one batch, and the
 migration restart at every boundary. Every one of those still runs in `full` and
-in CI; `quick` trades them for wall-clock time, not for a category of test. The
-serialized CI command (`-p=1`) trades speed for reduced concurrency; do not copy
-it as the default local command without measuring on the laptop.
+in CI; `quick` trades them for wall-clock time, not for a category of test. CI no
+longer serializes packages: the Go job tests four at a time and then the serial
+group alone, and `scripts/test.sh ci --go-only` is that same run. "Parallel
+package measurement (2026-12-13)" below has the measurement and the six tests it
+found.
 
 The first GitHub run exposed a race in `TestASecondEmbeddingWaitsAndTakesOver`:
 its first runtime retried at the production 30-second interval after a probe
@@ -263,7 +266,7 @@ still a laptop measurement rather than a hosted result.
 
 ## Parallel package measurement (2026-12-13)
 
-The Go job runs `go test -p=1 ./...`, one package at a time. `-p=1` went in with
+The Go job ran `go test -p=1 ./...`, one package at a time. `-p=1` went in with
 PR 57 to keep package load off the laptop latency budgets, and CI now skips
 those budgets by name (`docs/ci-speed/design.md`, C2), so the serialization
 buys nothing it was added for. The plan asked for the measurement on GitHub
@@ -272,36 +275,56 @@ follows is the emulation, and the hosted confirmation is still owed.
 
 The emulation is the runner the job gets, not this machine's 32 cores: the
 whole suite under `taskset -c 0-3`, with `GOMAXPROCS=4` and `-p=4`, uncached,
-and with the 12 latency budgets skipped exactly as CI skips them:
+with the 12 latency budgets skipped exactly as CI skips them. The last batch
+ran the step CI now runs, `scripts/test.sh ci --go-only`, under the same pin:
 
 ```sh
-taskset -c 0-3 env CGO_ENABLED=1 GOMAXPROCS=4 go test -p=4 ./... -count=1 \
-  -timeout 20m -skip '^Test(NoticeCallBudget|ControlCallBudget|AnswerCallBudget|ResponseBarrierBudget|SettingsCallBudget|NoteCallBudget|BrowserCallBudget|EndCallBudget|StackBusyFlipBudget|StackPatchApplyBudget|StackRoundTripBudget|AKeyPressOverThePipeBudget)$'
+taskset -c 0-3 env GOMAXPROCS=4 scripts/test.sh ci --go-only
 ```
 
-Five runs before any fix, each with the Go build cached and the test cache off:
+The same suite serialized on the same four CPUs (`-p=1`) took **365 s**. At
+`-p=4` the runs below took **118–156 s**, so the Go job is about 2.5–3× faster
+on the runner it gets.
 
-| Run | Wall time | Outcome |
-| --- | ---: | --- |
-| 1 | 156s | 2 failures |
-| 2 | 131s | 1 failure |
-| 3 | 133s | 1 failure |
-| 4 | 122s | 2 failures |
-| 5 | 133s | pass |
+Twenty-five runs at `-p=4`, in three batches — five before any fix, ten with
+the step in place, ten with the tree as it now stands:
 
-Three tests failed, and each reproduces on demand with the same suite pinned to
-two CPUs (`taskset -c 0-1`, 100–200 repetitions), which is how the fixes below
-were verified:
+| Batch | Runs | Wall time | Failed |
+| --- | ---: | ---: | --- |
+| before fixes | 5 | 122–156 s | 4 of 5 |
+| with the step, mid-fix | 10 | 118–139 s | 3 of 10 |
+| final tree | 10 | 121–146 s | 1 of 10 |
 
-| Test | Failed | Cause |
+Eleven tests failed at least once. Nine were the test's own setup and are
+fixed, one commit each, each verified by repeating the test alone on two CPUs —
+which is how a failure that only appears under load is reproduced on demand.
+Two are not fixed, and the table says what is known about each:
+
+| Test | Seen | Cause, and what changed |
 | --- | --- | --- |
-| `internal/app/tui` `TestAcceptEndErrorDoesNotDeadlockActiveWorkModal` | 2 of 5 | Its refusal was a cancelled context. The call is on the wire before the caller notices the cancellation, so the test agent answers it anyway: the RPC's select picks whichever case is ready, and a loaded machine schedules the reply first. |
-| `web/bridge` `TestFactoryItemOnARestartRefusalRecoversOnACheck` (`parked=false`) | 3 of 5 | It asserted on "at least two effects ran, and the last two are resume then implement". The effects that precede those depend on the recovery path, and an effect's kind is recorded before it runs, so the sampler could read the run once the resume was in and the implement still being dispatched. |
-| `internal/app` `TestTheHelperReleasesWhenNoProviderIsLeft` | 1 of 5 | It waited on the second *built* worker. A config that changes while it is read is rebuilt and the build it replaced is dropped without anything running it, so the second build can be a worker no one starts — a window a loaded machine widens. |
+| `internal/app/tui` `TestAcceptEndErrorDoesNotDeadlockActiveWorkModal` | 2 of 5 | Its refusal was a cancelled context. The call is on the wire before the caller notices the cancellation, so the test agent answers it anyway: the RPC's select takes whichever case is ready, and a loaded machine schedules the reply first. The refusal is now a session stub hook. |
+| `web/bridge` `TestFactoryItemOnARestartRefusalRecoversOnACheck` (`parked=false`) | 3 of 5 | It sampled "at least two effects ran" and required the last two to be resume then implement. How many effects precede the implement depends on the recovery path, and an effect's kind is recorded before it runs. It now waits for the implement. |
+| `internal/app` `TestTheHelperReleasesWhenNoProviderIsLeft` | 1 of 5 | It waited on the second *built* worker. A config that changes while it is read is rebuilt and the build it replaced is dropped unrun, so the second build can be a worker no one starts. It now waits for a worker that started. |
+| `web/bridge` `TestCoordinatorLostReplyAfterRemoteAcceptReconcilesToOneWorker` | 2 of 10 | It required the assignment to read dispatching right after its answer was cut, but the observation that follows can already see the destination's worker. It now accepts dispatching or running and still refuses a failure. |
+| `web/bridge` `TestCoordinatorRemoteWithoutTheInterfaceIsUnavailableWhileSiblingsProceed` | 1 of 10 | It required one of the two messages that write the destination record; which probe lands last is scheduling. It now requires a record that explains the host, either message. |
+| `internal/agent` `TestParallelAgentRunDispatchesConcurrently` | 1 of 10 | It read the subagent report queue once, after `WaitSubagent`; the completion goroutine pushes the report afterwards. It now polls the queue. |
+| `web/bridge` `TestTheViewersHearTheDaemonRestart` | 1 of 10 | It swept for a self-restart after attaching a viewer, but the attach counts the viewer before it starts the relay goroutine, and the announcement reaches only tracked relays. It now waits for the relay. 3 of 20 failed alone on two CPUs, which is what proved it was not load. |
+| `internal/tools/native` `TestManagedCommandRejectedCapacityDoesNotExecute` | 1 of 10 | It read the runner's run count before the occupying command's goroutine reached the runner. It now waits for that run. |
+| `internal/app` `TestRuntimeCommandLifecycleSurvivesReloadAndSettlesOnce` | 1 of 10 | It read the running-job count before the completion path decremented it. It now waits for zero. |
+| `web/bridge` `TestDrainOwnerInventory` | 1 of 10 | **Not fixed.** It asserts the destination stopped being a blocker immediately after `d.finish`, and the controller's status still said `Installing`. A wait for the status to settle is the likely fix. |
+| `web/bridge` `TestConcurrentSpawnsSurviveConcurrentPrunes` | 1 of 10 | **Not fixed.** `git clone --mirror` exited 128 while four spawns ran against eight prunes. The failure carries no git stderr, so the cause is unconfirmed — resource pressure under load, or a gap in the leaf locking the test exists to check. |
 
-All three are the test's own setup, not the code under test: the suite's
-subject was unchanged in each fix. Nothing needed the serial group, which is
-what made `-p=4` the step rather than `-p=1` over a list of packages.
+The serial group therefore stays empty: nine of the eleven were the test's own
+setup, and neither of the two left is shown to be something `-p=1` would
+prevent. The drain test wants a wait for the status to settle, which is a fix
+to the test rather than a package to isolate. The spawn/prune failure has no
+confirmed cause: if it is resource pressure, serialising its package would help,
+and if it is a gap in the leaf locking the test exists to check, serialising
+would hide it. If either fails repeatedly, `web/bridge` is the package to add to
+`serial_packages` in `scripts/test.sh`, with that reason beside it — which is
+what the list is for. The residual rate is about one failure per ten runs of
+the whole suite at `-p=4` on four CPUs, against four in five before the fixes.
+
 
 ## Performance and security
 

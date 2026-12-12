@@ -396,3 +396,73 @@ func TestMarshalStudioAccessFrameReadOnlyRefusesWrites(t *testing.T) {
 		t.Fatalf("a read-only layer wrote %d times", len(sess.saves))
 	}
 }
+
+// TestAccessFrameShowsRunControls proves the section offers the run controls
+// beside approval, and its own authority beside approval's: the two are
+// separate grants, so the surface must be able to set either without the other
+// (factory-manager design D4, decision 7).
+func TestAccessFrameShowsRunControls(t *testing.T) {
+	s := loadedStudioState(acpwire.MarshalAccessView{
+		State:           acpwire.MarshalAccessConnected,
+		ProjectID:       "project-1",
+		SessionID:       "s1",
+		Default:         acpwire.MarshalAccessLayer{Access: acpwire.MarshalAccess{Read: allow(true)}, Version: "default-1"},
+		OverrideVersion: "session-1",
+		Effective:       acpwire.MarshalAccess{Read: allow(true), Operate: allow(true), OperateAuthority: authority("none")},
+	})
+	sess := &studioSession{view: s.access}
+	s.sess = sess
+
+	project := studioRows(t, studioAccessLayerFrame(s, acpwire.MarshalAccessScopeProject))
+	if got := project["studio.project.operate"].GetStr(); got != studioInherit {
+		t.Fatalf("the run controls row reads %q, want inheritance", got)
+	}
+	// The badge is the effective value, which resolution says is allowed and
+	// has no authority: the row says both without hiding either.
+	if value, badge := project["studio.project.operate"].Display(); value != studioInherit || badge != "→ allow" {
+		t.Fatalf("run controls = %q %q", value, badge)
+	}
+	if _, ok := project["studio.project.operate_authority"]; !ok {
+		t.Fatal("the run controls have no authority row")
+	}
+	if got := project["studio.project.operate_authority"].GetStr(); got != studioInherit {
+		t.Fatalf("the run controls authority reads %q", got)
+	}
+
+	// Granting the run controls and an authority writes both, and leaves
+	// approval's own authority exactly as the level had it.
+	if err := project["studio.project.operate"].SetStr("allow"); err != nil {
+		t.Fatalf("set operate: %v", err)
+	}
+	if cmd := s.takePendingCmd(); cmd == nil {
+		t.Fatal("granting the run controls queued no write")
+	} else {
+		cmd()
+	}
+	if len(sess.saves) != 1 {
+		t.Fatalf("saves = %d, want 1", len(sess.saves))
+	}
+	granted := sess.saves[0].Access
+	if granted.Operate == nil || !*granted.Operate {
+		t.Fatalf("the write did not carry the run controls: %+v", granted)
+	}
+	if granted.ApprovalAuthority != nil {
+		t.Fatalf("granting the run controls also changed approval's authority: %+v", granted)
+	}
+
+	project = studioRows(t, studioAccessLayerFrame(s, acpwire.MarshalAccessScopeProject))
+	if err := project["studio.project.operate_authority"].SetStr("user_directed"); err != nil {
+		t.Fatalf("set operate authority: %v", err)
+	}
+	if cmd := s.takePendingCmd(); cmd == nil {
+		t.Fatal("choosing the run controls authority queued no write")
+	} else {
+		cmd()
+	}
+	if len(sess.saves) != 2 {
+		t.Fatalf("saves = %d, want 2", len(sess.saves))
+	}
+	if chosen := sess.saves[1].Access.OperateAuthority; chosen == nil || *chosen != "user_directed" {
+		t.Fatalf("the write did not carry the run controls authority: %+v", sess.saves[1].Access)
+	}
+}

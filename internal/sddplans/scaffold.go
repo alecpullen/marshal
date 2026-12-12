@@ -62,6 +62,12 @@ Create a marker file without touching source code.
 // there. Its errors read "create <dir>: <err>" and "write <path>: <err>".
 func Scaffold(repoRoot, plansDir string) (path string, existed bool, err error) {
 	dir := filepath.Join(repoRoot, plansDir)
+	// Refuse a plans directory that resolves outside the repository before it
+	// is created or written: a symlinked plans_dir must not become a way to
+	// plant files elsewhere.
+	if err := assertPlansInsideRepo(repoRoot, dir); err != nil {
+		return "", false, err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", false, fmt.Errorf("create %s: %w", dir, err)
 	}

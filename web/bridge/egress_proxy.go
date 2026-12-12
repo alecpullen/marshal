@@ -5,14 +5,17 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -37,6 +40,13 @@ type EgressProxy struct {
 	// dial opens upstream connections; tests replace it.
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
 
+	// allowPrivateForTest and allowNon443InjectForTest relax the two guards
+	// below for a rig whose upstreams are on loopback and whose injected
+	// listener is on an ephemeral port. Both are unexported, atomic, and false
+	// everywhere but a test.
+	allowPrivateForTest      atomic.Bool
+	allowNon443InjectForTest atomic.Bool
+
 	dropped atomic.Int64
 
 	plainOnce sync.Once
@@ -48,9 +58,46 @@ type EgressProxy struct {
 func NewEgressProxy(leaf func(workspace, ca, host string) (*tls.Certificate, error), records chan<- EgressRecord, blocked func(agentID, host string), upstream *tls.Config) *EgressProxy {
 	p := &EgressProxy{leaf: leaf, records: records, blocked: blocked, upstream: upstream}
 	d := &net.Dialer{Timeout: egressDialTimeout}
+	// Every upstream connection is checked once, on the address the dial
+	// actually resolves to, so a hostname cannot steer an agent at the
+	// machine it runs on or at a cloud metadata endpoint.
+	d.Control = func(network, address string, c syscall.RawConn) error {
+		if p.allowPrivateForTest.Load() {
+			return nil
+		}
+		return egressDialControl(network, address, c)
+	}
 	p.dial = d.DialContext
 	p.policy.Store(&EgressPolicy{})
 	return p
+}
+
+// egressDialControl refuses a dial whose destination is an address an agent
+// must not reach. An allowlist names hosts, and a hostname resolves through
+// whatever DNS view the agent has, so the address the dial is about to open is
+// the only trustworthy statement of where the connection goes: loopback,
+// link-local (169.254.169.254 and fe80::/10 — cloud metadata), private
+// RFC1918/ULA ranges, multicast and the unspecified address are all refused,
+// and so is an address that cannot be read at all.
+func egressDialControl(_, address string, _ syscall.RawConn) error {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return fmt.Errorf("egress: cannot read the destination %q: %w", address, err)
+	}
+	addr := ap.Addr().Unmap()
+	switch {
+	case addr.IsLoopback():
+		return fmt.Errorf("egress: %s is a loopback address", addr)
+	case addr.IsPrivate():
+		return fmt.Errorf("egress: %s is a private address", addr)
+	case addr.IsLinkLocalUnicast(), addr.IsLinkLocalMulticast():
+		return fmt.Errorf("egress: %s is a link-local address", addr)
+	case addr.IsMulticast():
+		return fmt.Errorf("egress: %s is a multicast address", addr)
+	case addr.IsUnspecified():
+		return fmt.Errorf("egress: %s is the unspecified address", addr)
+	}
+	return nil
 }
 
 // SetPolicy swaps the policy; connections already open keep going but
@@ -156,6 +203,21 @@ func (p *EgressProxy) deny(w http.ResponseWriter, agentID string, pol EgressAgen
 	http.Error(w, "egress to "+host+" is not allowed for this agent", http.StatusForbidden)
 }
 
+// refuseInjection answers a request whose host has a credential configured but
+// whose hop that credential must not cross: a cleartext http:// request, or a
+// port other than 443. The secret stays where it is, the caller is told why, and
+// the refusal is recorded like any other block.
+func (p *EgressProxy) refuseInjection(w http.ResponseWriter, agentID string, pol EgressAgentPolicy, host string, port int, why string) {
+	p.emit(EgressRecord{
+		At: time.Now().UnixMilli(), AgentID: agentID, Workspace: pol.Workspace,
+		Host: host, Port: port, Decision: "block",
+	})
+	if p.blocked != nil {
+		p.blocked(agentID, host)
+	}
+	http.Error(w, "refusing to send the credential for "+host+": "+why, http.StatusForbidden)
+}
+
 // connect handles CONNECT: refuse, tunnel, or terminate TLS and inject.
 func (p *EgressProxy) connect(w http.ResponseWriter, r *http.Request, agentID string, pol EgressAgentPolicy, host string, port int) {
 	if !allowed(pol, host) {
@@ -163,9 +225,18 @@ func (p *EgressProxy) connect(w http.ResponseWriter, r *http.Request, agentID st
 		return
 	}
 	inj, injected := pol.injectionFor(host)
-	if injected && p.leaf != nil {
-		p.connectInjected(w, r, agentID, pol, host, port, inj)
-		return
+	if injected {
+		// A credential is for one host on one port. Nothing but 443 is a TLS
+		// hop this proxy can vouch for, so anything else needs the workspace's
+		// explicit allow_http opt-in.
+		if port != 443 && !inj.AllowHTTP && !p.allowNon443InjectForTest.Load() {
+			p.refuseInjection(w, agentID, pol, host, port, "that credential is configured for port 443 only")
+			return
+		}
+		if p.leaf != nil {
+			p.connectInjected(w, r, agentID, pol, host, port, inj)
+			return
+		}
 	}
 	start := time.Now()
 	target := net.JoinHostPort(host, strconv.Itoa(port))
@@ -281,6 +352,12 @@ func (p *EgressProxy) forward(w http.ResponseWriter, r *http.Request, agentID st
 	}
 	start := time.Now()
 	inj, injected := pol.injectionFor(host)
+	if injected && !inj.AllowHTTP {
+		// This request is already in the clear: putting the credential on it
+		// hands it to every hop between here and the host.
+		p.refuseInjection(w, agentID, pol, host, port, "a cleartext request cannot carry a credential configured for https")
+		return
+	}
 	var up int64
 	rp := &httputil.ReverseProxy{
 		Transport: p.plainTransport(),

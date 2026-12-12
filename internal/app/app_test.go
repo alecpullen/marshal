@@ -4006,7 +4006,7 @@ func TestPipelineRoleRunnerGetsRollover(t *testing.T) {
 		t.Helper()
 		cfg := config.Default()
 		cfg.Project.Name = "role-runner-rollover-test"
-			cfg.Privacy.RemoteProvidersAllowed = true
+		cfg.Privacy.RemoteProvidersAllowed = true
 		cfg.Providers = map[string]config.ProviderConfig{
 			"local": {Type: "openai_compatible", BaseURL: "http://local/v1", APIKey: "k"},
 		}

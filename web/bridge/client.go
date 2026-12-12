@@ -66,6 +66,15 @@ type MCPFactoryProjectGrant struct {
 	// it always did and round trips unchanged.
 	Backlog           bool   `json:"backlog,omitempty"`
 	ApprovalAuthority string `json:"approvalAuthority"` // none, user_directed, standing
+	// Operate admits the run controls: retry, stop, reconcile, drop a need,
+	// adopt a head, recover an item and discard a draft's run, through
+	// factory_act (factory-manager design D4). It is its own authority on
+	// purpose: a grant that may approve work may not thereby restart or stop
+	// what is already running, so approval's authority never implies this one.
+	// Zero values grant nothing, and omitempty keeps a grant written before
+	// both existed marshalling exactly as it always did.
+	Operate          bool   `json:"operate,omitempty"`
+	OperateAuthority string `json:"operateAuthority,omitempty"` // none, user_directed, standing
 }
 
 // FactoryGrantState is one client/project pair's stored grant and the
@@ -96,6 +105,14 @@ type MarshalFactoryAccess struct {
 	AnswerQuestion    *bool   `json:"answerQuestion,omitempty"`
 	ApproveAndQueue   *bool   `json:"approveAndQueue,omitempty"`
 	ApprovalAuthority *string `json:"approvalAuthority,omitempty"` // none, user_directed, standing
+	// Operate is the run controls' capability — retry, stop, reconcile, drop a
+	// need, adopt a head, recover, discard — and OperateAuthority is its own
+	// authority choice, separate from approval's on purpose: a session allowed
+	// to approve work is not thereby allowed to restart or stop what runs
+	// (factory-manager design D4, decision 4). Both are optional, so a stored
+	// access written before them resolves and round trips exactly as it did.
+	Operate          *bool   `json:"operate,omitempty"`
+	OperateAuthority *string `json:"operateAuthority,omitempty"` // none, user_directed, standing
 }
 
 // clone returns a copy that shares no storage with a. Every field is a
@@ -108,9 +125,14 @@ func (a MarshalFactoryAccess) clone() MarshalFactoryAccess {
 	out.EditDraft = copyBool(a.EditDraft)
 	out.AnswerQuestion = copyBool(a.AnswerQuestion)
 	out.ApproveAndQueue = copyBool(a.ApproveAndQueue)
+	out.Operate = copyBool(a.Operate)
 	if a.ApprovalAuthority != nil {
 		authority := *a.ApprovalAuthority
 		out.ApprovalAuthority = &authority
+	}
+	if a.OperateAuthority != nil {
+		authority := *a.OperateAuthority
+		out.OperateAuthority = &authority
 	}
 	return out
 }
@@ -171,6 +193,8 @@ func marshalFactoryAccessDefault() MarshalFactoryAccess {
 		AnswerQuestion:    boolPtr(false),
 		ApproveAndQueue:   boolPtr(false),
 		ApprovalAuthority: &none,
+		Operate:           boolPtr(false),
+		OperateAuthority:  &none,
 	}
 }
 
@@ -200,6 +224,13 @@ func resolveMarshalFactoryAccess(layers ...MarshalFactoryAccess) MarshalFactoryA
 		if layer.ApprovalAuthority != nil {
 			authority := *layer.ApprovalAuthority
 			effective.ApprovalAuthority = &authority
+		}
+		if layer.Operate != nil {
+			effective.Operate = copyBool(layer.Operate)
+		}
+		if layer.OperateAuthority != nil {
+			authority := *layer.OperateAuthority
+			effective.OperateAuthority = &authority
 		}
 	}
 	return effective

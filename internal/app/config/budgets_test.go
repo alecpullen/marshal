@@ -101,4 +101,3 @@ func TestBudgetsSaveRoundTrip(t *testing.T) {
 		t.Fatalf("budgets section kept after reset:\n%s", data)
 	}
 }
-

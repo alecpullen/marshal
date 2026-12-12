@@ -1,0 +1,290 @@
+package bridge
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+)
+
+// The admitted-actions fixtures. Each one is a journalled item in the state a
+// stop card is drawn for, and the case below asserts the list the status serves
+// for it: the command kinds the controller would accept now (factory-manager
+// design D4, decision 1).
+
+// actionStore opens a journal for the cases below and closes it with the test.
+func actionStore(t *testing.T) *FactoryStore {
+	t.Helper()
+	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	return store
+}
+
+// actionWorker is the parked implementer a stopped item names.
+func actionWorker(i FactoryItem) []FactoryWorker {
+	return []FactoryWorker{{AgentID: "worker-" + i.ID, Role: "implementer", Parked: true}}
+}
+
+// recoveryItem is an item whose outcome is not known: the person may re-read it
+// or attest that the worker stopped.
+func recoveryItem(t *testing.T, s *FactoryStore, request string) FactoryItem {
+	t.Helper()
+	return statusItem(t, s, request, func(dst *FactoryItem) error {
+		dst.State = "recovering"
+		dst.Decision = &FactoryDecision{ID: "decision-" + dst.ID, Kind: "recovery", Reason: "implement outcome or worker ownership unconfirmed"}
+		dst.Effects = []FactoryEffect{{
+			ID: "implement-1", Kind: "implement", Status: "uncertain", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+		}}
+		dst.Workers = actionWorker(*dst)
+		return nil
+	})
+}
+
+// conflictItem is an item whose pull request's head is not the one the journal
+// recorded: retry it, or adopt the head the forge reports as its own work.
+func conflictItem(t *testing.T, s *FactoryStore, request string) FactoryItem {
+	t.Helper()
+	saved := statusItem(t, s, request, func(dst *FactoryItem) error {
+		dst.State = "needs_input"
+		dst.Decision = &FactoryDecision{ID: "decision-" + dst.ID, Kind: "conflict", Reason: "the pull request's head is not the one the journal recorded"}
+		dst.Approvals = []FactoryApproval{{
+			Revision: 1, Plan: dst.Draft.Plan, Spec: dst.Draft.Spec,
+			PlanHash: factoryApprovalHash(dst.Draft.Plan, dst.Draft.Spec, dst.Draft.EditSnapshot), Config: dst.Draft.Config, ApprovedAt: time.Now().UTC(),
+		}}
+		dst.PRs = []FactoryPR{{Number: 7, NodeID: "node-7", HeadRef: dst.Branch, BaseRef: factoryPRBase(*dst), HeadSHA: "aaaa", State: "open"}}
+		return nil
+	})
+	return saved
+}
+
+// questionItem is an item waiting on a reviewer's question, with the report
+// that asked it.
+func questionItem(t *testing.T, s *FactoryStore, request string) FactoryItem {
+	t.Helper()
+	return statusItem(t, s, request, func(dst *FactoryItem) error {
+		dst.State = "needs_input"
+		dst.Decision = &FactoryDecision{
+			ID: "decision-" + dst.ID, Kind: "question", Question: "is the design in the spec?",
+			EffectID: "review-1",
+		}
+		dst.Effects = []FactoryEffect{{
+			ID: "review-1", Kind: "review", Status: "completed", WorkerRole: "reviewer", Round: 1, ApprovalRevision: 1,
+			Outcome: &FactoryOutcome{EffectID: "review-1", Report: &FactoryReport{Outcome: "needs_input", Question: dst.Decision.Question}},
+		}}
+		return nil
+	})
+}
+
+// draftItem is a draft nothing has approved: it may be approved or thrown away.
+func draftItem(t *testing.T, s *FactoryStore, request string) FactoryItem {
+	t.Helper()
+	return statusItem(t, s, request, nil)
+}
+
+// runningItem is an item with nothing stopped about it: the only run control
+// that makes sense is to stop it.
+func runningItem(t *testing.T, s *FactoryStore, request string) FactoryItem {
+	t.Helper()
+	return statusItem(t, s, request, func(dst *FactoryItem) error {
+		dst.State = "implementing"
+		dst.Effects = []FactoryEffect{{
+			ID: "implement-1", Kind: "implement", Status: "dispatched", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+		}}
+		return nil
+	})
+}
+
+// actionsOf is the list the status serves for one item, read through the
+// interface a client reads it through rather than from the helper directly, so
+// the test covers the route's own derivation.
+func actionsOf(t *testing.T, store *FactoryStore, itemID string) []string {
+	t.Helper()
+	api := &factoryAPI{store: store}
+	status, ok := api.Statuses(t.Context()).Statuses[itemID]
+	if !ok {
+		t.Fatalf("the status route serves no status for %s", itemID)
+	}
+	return status.Actions
+}
+
+func TestActionsForARecoveryDecision(t *testing.T) {
+	store := actionStore(t)
+	item := recoveryItem(t, store, "recovery")
+	// An unknown outcome is re-read, the worker's stop can be attested, and the
+	// item can be retried or stopped. It cannot be accepted (nothing is known
+	// to accept), answered (nothing asked) or discarded (it ran).
+	want := []string{"retry", "stop", "reconcile", "recover"}
+	if got := actionsOf(t, store, item.ID); !reflect.DeepEqual(got, want) {
+		t.Fatalf("actions = %v, want %v", got, want)
+	}
+}
+
+func TestActionsForAConflictWithAPullRequest(t *testing.T) {
+	store := actionStore(t)
+	item := conflictItem(t, store, "conflict")
+	want := []string{"retry", "stop", "reconcile", "adopt_head"}
+	if got := actionsOf(t, store, item.ID); !reflect.DeepEqual(got, want) {
+		t.Fatalf("actions = %v, want %v", got, want)
+	}
+	// A conflict with no pull request of the item's own has no head to adopt,
+	// which is the one difference the pull request makes.
+	other := statusItem(t, store, "conflict-no-pr", func(dst *FactoryItem) error {
+		dst.State = "needs_input"
+		dst.Decision = &FactoryDecision{ID: "decision-" + dst.ID, Kind: "conflict", Reason: "the head is not the one the journal recorded"}
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: dst.Draft.Plan, Spec: dst.Draft.Spec,
+			PlanHash: factoryApprovalHash(dst.Draft.Plan, dst.Draft.Spec, dst.Draft.EditSnapshot), Config: dst.Draft.Config}}
+		return nil
+	})
+	for _, action := range actionsOf(t, store, other.ID) {
+		if action == "adopt_head" {
+			t.Fatalf("a conflict with no pull request offered an adoption: %v", actionsOf(t, store, other.ID))
+		}
+	}
+}
+
+func TestActionsForAQuestion(t *testing.T) {
+	store := actionStore(t)
+	item := questionItem(t, store, "question")
+	want := []string{"retry", "stop", "reconcile", "answer"}
+	if got := actionsOf(t, store, item.ID); !reflect.DeepEqual(got, want) {
+		t.Fatalf("actions = %v, want %v", got, want)
+	}
+}
+
+func TestActionsForADraft(t *testing.T) {
+	store := actionStore(t)
+	item := draftItem(t, store, "draft")
+	want := []string{"discard", "approve"}
+	if got := actionsOf(t, store, item.ID); !reflect.DeepEqual(got, want) {
+		t.Fatalf("actions = %v, want %v", got, want)
+	}
+}
+
+func TestActionsForARunningItem(t *testing.T) {
+	store := actionStore(t)
+	item := runningItem(t, store, "running")
+	want := []string{"stop"}
+	if got := actionsOf(t, store, item.ID); !reflect.DeepEqual(got, want) {
+		t.Fatalf("actions = %v, want %v", got, want)
+	}
+}
+
+// TestActionsProbeDoesNotTouchTheStore proves deriving the list writes nothing:
+// a status read is a read, and the journal's bytes after it are the bytes
+// before it.
+func TestActionsProbeDoesNotTouchTheStore(t *testing.T) {
+	store := actionStore(t)
+	recoveryItem(t, store, "recovery")
+	conflictItem(t, store, "conflict")
+	questionItem(t, store, "question")
+	draftItem(t, store, "draft")
+	runningItem(t, store, "running")
+
+	path := filepath.Join(store.dir, "journal.jsonl")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := make(map[string]uint64)
+	for _, item := range store.List() {
+		versions[item.ID] = item.Version
+	}
+
+	api := &factoryAPI{store: store}
+	served := api.Statuses(t.Context()).Statuses
+	for id := range versions {
+		if len(served[id].Actions) == 0 {
+			t.Fatalf("item %s offered no action, so the fixture proves nothing", id)
+		}
+	}
+
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("deriving the admitted actions wrote to the journal")
+	}
+	for _, item := range store.List() {
+		if item.Version != versions[item.ID] {
+			t.Fatalf("item %s moved from version %d to %d while its actions were derived", item.ID, versions[item.ID], item.Version)
+		}
+	}
+}
+
+// TestEveryOfferedActionIsAccepted applies each offered action for real, with
+// the arguments a client sends rather than the ones the probe sends, and
+// requires that none is refused for the item's state. It is the promise the
+// served list makes: a client never draws a control the bridge then refuses.
+func TestEveryOfferedActionIsAccepted(t *testing.T) {
+	store := actionStore(t)
+	items := []FactoryItem{
+		recoveryItem(t, store, "recovery"),
+		conflictItem(t, store, "conflict"),
+		questionItem(t, store, "question"),
+		draftItem(t, store, "draft"),
+		runningItem(t, store, "running"),
+	}
+	now := time.Now().UTC()
+	all := func() []FactoryItem { return store.List() }
+	for _, item := range items {
+		offered := actionsOf(t, store, item.ID)
+		if len(offered) == 0 {
+			t.Fatalf("item %s in state %q offered no action", item.ID, item.State)
+		}
+		for _, action := range offered {
+			if err := applyOfferedAction(item, action, all, now); err != nil {
+				t.Fatalf("item %s in state %q offered %q, which was refused: %v", item.ID, item.State, action, err)
+			}
+		}
+	}
+}
+
+// applyOfferedAction runs one offered action the way its client sends it, and
+// reports the refusal if the item does not take it.
+//
+// The three kinds settled before the journal's apply are checked by their own
+// admission rule: reconcile and recover are handed to the controller's recovery
+// pass, and an adoption is answered from the forge, which no test reaches.
+func applyOfferedAction(item FactoryItem, action string, items factoryItems, now time.Time) error {
+	switch action {
+	case "reconcile", "recover", "adopt_head":
+		if action == "adopt_head" {
+			// The adoption is applied for real against evidence carrying a head
+			// the journal has not recorded, which is what the forge reports for
+			// a pull request rebased by hand.
+			probe := factoryCopy(item)
+			pr := probe.PRs[len(probe.PRs)-1]
+			pr.HeadSHA = "bbbb"
+			cmd := FactoryCommand{Kind: "adopt_head", DecisionID: probe.Decision.ID, Reason: "rebased by hand"}
+			return factoryApplyCommandFrom(&probe, cmd, nil, true, &factoryCompletionEvidence{RepoID: probe.RepoID, Link: pr}, nil, items, now)
+		}
+		if !factoryActionOutsideApply(action, item) {
+			return ErrFactoryConflict
+		}
+		return nil
+	}
+	cmd, ok := factoryActionProbe(action, item, now)
+	if !ok {
+		return ErrFactoryConflict
+	}
+	// A client sends the arguments it has, not the probe's placeholder: a retry
+	// grants a round even where none is needed, an answer carries the person's
+	// words, and a drop names the need the decision asked about.
+	switch action {
+	case "retry":
+		cmd.AdditionalRounds = 1
+		cmd.Reason = "continue"
+	case "answer":
+		cmd.Answer = "the design doc is in the spec"
+	case "accept":
+		cmd.Reason = "the findings are known and stand"
+	}
+	probe := factoryCopy(item)
+	return factoryApplyCommandFrom(&probe, cmd, nil, true, nil, nil, items, now)
+}

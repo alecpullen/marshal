@@ -1,0 +1,285 @@
+package bridge
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// What a factory item admits now (factory-manager design D4, decision 1).
+//
+// The Studio used to decide a stop card's buttons itself, from the served
+// cause, and the controller refused the commands it was not supposed to offer.
+// That put one rule in two places, and they could disagree. This moves it into
+// the bridge: an item's status carries the command kinds the controller would
+// accept for it now, the Studio reads them (plan 3), and factory_act refuses
+// anything the list does not name.
+//
+// Nothing here is stored and nothing here writes: the list is derived on
+// request, from the item the journal holds, for the same reason the rest of the
+// status is (legibility D1).
+
+// factoryRunControls are the command kinds factory_act runs: the run controls
+// a stop card offers (design D4). The three beside them — approve, answer and
+// accept — are the person's decisions, and each keeps its own tool and its own
+// capability.
+var factoryRunControls = []string{
+	"retry", "stop", "reconcile", "drop_need", "adopt_head", "recover", "discard",
+}
+
+// factoryActionKinds is every kind a status may offer, in the fixed order it
+// serves them: the run controls in factoryRunControls' order, then the three
+// kinds that keep a tool of their own. A client renders them in this order
+// rather than rediscovering one.
+var factoryActionKinds = []string{
+	"retry", "stop", "reconcile", "drop_need", "adopt_head", "recover", "discard",
+	"approve", "answer", "accept",
+}
+
+// The arguments a probe sends where the kind demands one. They are never
+// journalled: a probe runs on a copy of the item and the copy is thrown away.
+const (
+	factoryActionProbeText = "probe: does this item admit the action"
+)
+
+// factoryIsRunControl reports whether kind is one of the kinds factory_act
+// runs, as opposed to one that keeps its own tool.
+func factoryIsRunControl(kind string) bool {
+	for _, candidate := range factoryRunControls {
+		if candidate == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryActionToolOf names the tool that runs a kind which is not a run
+// control, so a refusal can point at it instead of only saying no.
+func factoryActionToolOf(kind string) string {
+	switch kind {
+	case "approve":
+		return factoryToolApproveAndQueue
+	case "answer":
+		return factoryToolAnswerQuestion
+	case "accept":
+		return factoryToolAccept
+	}
+	return ""
+}
+
+// factoryAdmittedActions is the list a status serves: the kinds among
+// factoryActionKinds whose command this item admits now, in that order.
+//
+// Each kind is probed by applying it to a deep copy of the item through the
+// function the controller refuses by, so the list and the refusal cannot drift
+// apart: a kind that comes back refused is not offered. view and items are the
+// journal's other items, which the discard and approve rules read, and now is
+// the instant the served `next` was derived at, so a retry is probed against
+// the same step the status describes.
+func factoryAdmittedActions(i FactoryItem, view factoryItemView, items factoryItems, now time.Time) []string {
+	out := make([]string, 0, len(factoryActionKinds))
+	for _, kind := range factoryActionKinds {
+		if factoryAdmitsAction(kind, i, view, items, now) {
+			out = append(out, kind)
+		}
+	}
+	return out
+}
+
+// factoryAdmitsAction reports whether one kind is admitted by this item now.
+func factoryAdmitsAction(kind string, i FactoryItem, view factoryItemView, items factoryItems, now time.Time) bool {
+	switch kind {
+	case "reconcile", "recover", "adopt_head":
+		// These three are settled before the journal's apply — the first two by
+		// the controller's recovery pass, the third from a head only the forge
+		// can report — so factoryApplyCommandFrom cannot probe them. Their
+		// admission is the rule the controller applies before it gets there.
+		return factoryActionOutsideApply(kind, i)
+	}
+	cmd, ok := factoryActionProbe(kind, i, now)
+	if !ok {
+		// The kind needs an argument this item does not supply: a drop names
+		// the need its decision is about, and an item that names none has none
+		// to offer.
+		return false
+	}
+	probe := factoryCopy(i)
+	return factoryApplyCommandFrom(&probe, cmd, nil, true, nil, view, items, now) == nil
+}
+
+// factoryActionProbe is the command one journal-applied kind is probed with:
+// the arguments the item itself supplies, and nothing a caller could vary.
+func factoryActionProbe(kind string, i FactoryItem, now time.Time) (FactoryCommand, bool) {
+	cmd := FactoryCommand{Kind: kind}
+	if i.Decision != nil {
+		cmd.DecisionID = i.Decision.ID
+	}
+	switch kind {
+	case "retry":
+		// The item supplies how many rounds a retry needs: one when the
+		// allowance is spent, and none when the step it continues into is
+		// already allowed (legibility D4, the same question RetryNeedsRounds
+		// answers). A retry that granted nothing where rounds are needed would
+		// be probed into a refusal and offered to nobody.
+		cmd.Reason = factoryActionProbeText
+		if factoryRetryNeedsRounds(i, factoryResumeTo(i, now)) {
+			cmd.AdditionalRounds = 1
+		}
+	case "drop_need":
+		need := factoryDecisionNeed(i)
+		if need == "" {
+			return FactoryCommand{}, false
+		}
+		cmd.Queue = &FactoryQueueCommand{ItemID: need}
+	case "answer", "accept":
+		// Both take the decision they answer and a text the item's own state
+		// does not supply: the answer is the person's words, and the acceptance
+		// is their reason. The probe only asks whether the item is in a state
+		// that takes one, so the placeholder never reaches a journal.
+		cmd.Answer = factoryActionProbeText
+		cmd.Reason = factoryActionProbeText
+	}
+	return cmd, true
+}
+
+// factoryActionOutsideApply admits the kinds the controller settles before the
+// journal's apply. Each rule here is the one that path applies, kept in one
+// place so a probed offer and a refused command still agree.
+func factoryActionOutsideApply(kind string, i FactoryItem) bool {
+	switch kind {
+	case "reconcile":
+		// Re-reading an item is what the factory does for a stopped one: there
+		// is nothing for the person to re-read on an item that is running, and
+		// the Studio never offered one (a running item's card offers stop).
+		return i.Decision != nil
+	case "recover":
+		// The attestation is a person's word that the item's last worker
+		// stopped, so it needs a decision to clear and a worker to name.
+		return i.Decision != nil && len(i.Workers) > 0
+	case "adopt_head":
+		// An adoption answers an ownership conflict with the head the forge
+		// reports, so it needs the conflict, the pull request the factory
+		// opened, and an approval the pull request was made under.
+		return factoryAdoptHeadAdmitted(i)
+	}
+	return false
+}
+
+// factoryAdoptHeadAdmitted reports whether the item's own record admits an
+// adoption: the same facts factoryApplyAdoptHead checks locally, before the
+// forge is asked for the head.
+//
+// The head itself is deliberately not read here. A status makes no forge call
+// (legibility D1), and an adoption of the head the journal already recorded is
+// the one case the apply refuses that this cannot see; the person's click reads
+// the forge's answer and says so then.
+func factoryAdoptHeadAdmitted(i FactoryItem) bool {
+	if i.Decision == nil || i.Decision.Kind != "conflict" || len(i.PRs) == 0 || len(i.Approvals) == 0 {
+		return false
+	}
+	saved := i.PRs[len(i.PRs)-1]
+	// A pull request the journal records as closed has no head to adopt. An
+	// unrecorded state is not read as closed: the forge is the authority on it,
+	// and the apply asks.
+	if saved.State != "" && saved.State != "open" {
+		return false
+	}
+	return saved.HeadRef == i.Branch && saved.BaseRef == factoryPRBase(i)
+}
+
+// factoryDecisionNeed is the need a decision asks the person to drop, or empty
+// when it names none. It is the argument a drop_need probe sends, and the item
+// supplies it: the structured field first, and the decision's own words as the
+// fallback a journal written before the field existed needs.
+func factoryDecisionNeed(i FactoryItem) string {
+	d := i.Decision
+	if d == nil || d.Kind != "need_failed" {
+		return ""
+	}
+	if need := strings.TrimSpace(d.NeedID); need != "" {
+		return need
+	}
+	for _, need := range i.Needs {
+		if factoryDecisionNamesNeed(d, need) {
+			return need
+		}
+	}
+	return ""
+}
+
+// factorySummaryArgs is what a confirmation's sentence needs of the call's own
+// arguments, beyond the action and the items.
+type factorySummaryArgs struct {
+	// Rounds is how many rounds a retry grants.
+	Rounds int
+	// Head is the head an adoption names, when the caller named one.
+	Head string
+}
+
+// factoryActSummary words one operation for the person who confirms it
+// (factory-manager design D5): the action, and the items it acts on by title,
+// because a title is what a person knows an item by and an id is not.
+//
+// The bridge words it, not the session: the session sees the tool's name and
+// its arguments as text, and "factory_act items=[{itemId: …}]" tells a person
+// nothing about what they are about to do. A sentence built from the operation
+// is the same sentence whichever client is showing it.
+func factoryActSummary(action string, items []FactoryItem, args factorySummaryArgs) string {
+	if len(items) == 0 {
+		return ""
+	}
+	verb, noun := factoryActionWords(action)
+	if len(items) > 1 {
+		names := make([]string, 0, len(items))
+		for _, item := range items {
+			names = append(names, "*"+item.Title+"*")
+		}
+		return fmt.Sprintf("%s %d %s: %s", verb, len(items), noun, strings.Join(names, ", "))
+	}
+	title := "*" + items[0].Title + "*"
+	switch action {
+	case "retry":
+		if args.Rounds > 0 {
+			rounds := "rounds"
+			if args.Rounds == 1 {
+				rounds = "round"
+			}
+			return fmt.Sprintf("Retry %s with %d more %s", title, args.Rounds, rounds)
+		}
+		return "Retry " + title
+	case "adopt_head":
+		if head := strings.TrimSpace(args.Head); head != "" {
+			return fmt.Sprintf("Adopt head %s for %s", factorySeedShortSHA(head), title)
+		}
+		return "Adopt the pull request's head for " + title
+	}
+	return verb + " " + title
+}
+
+// factoryActionWords is how one action is said: the verb a sentence starts
+// with, and the noun its items are counted by.
+func factoryActionWords(action string) (verb, noun string) {
+	switch action {
+	case "retry":
+		return "Retry", "work items"
+	case "stop":
+		return "Stop", "work items"
+	case "reconcile":
+		return "Check again on", "work items"
+	case "drop_need":
+		return "Drop a need from", "work items"
+	case "adopt_head":
+		return "Adopt the head for", "work items"
+	case "recover":
+		return "Record the worker stopped for", "work items"
+	case "discard":
+		return "Discard", "drafts"
+	case "approve":
+		return "Approve and queue", "drafts"
+	case "answer":
+		return "Answer the question on", "items"
+	case "accept":
+		return "Accept the known findings on", "items"
+	}
+	return "Act on", "items"
+}

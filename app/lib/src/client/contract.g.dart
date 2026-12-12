@@ -11946,6 +11946,7 @@ class FactoryItemStatus {
     this.held,
     this.waitingOn,
     required this.waitingSince,
+    this.actions,
   });
 
   /// ItemID is the item this status describes.
@@ -11991,6 +11992,14 @@ class FactoryItemStatus {
   /// WaitingSince is when the item began waiting on WaitingOn, or zero when
   /// it is not known.
   final String waitingSince;
+  /// Actions is the command kinds this item admits now, in a fixed order
+  /// (factory-manager design D4). It is derived by probing each kind against
+  /// the same rules the controller refuses by, so an action offered here is
+  /// never refused for the item's state, and an action absent here is one the
+  /// item does not take. The vocabulary is closed and shared with the
+  /// controller: retry, stop, reconcile, drop_need, adopt_head, recover,
+  /// discard, approve, answer, accept.
+  final List<String>? actions;
 
   factory FactoryItemStatus.fromJson(Map<String, dynamic> json) {
     return FactoryItemStatus(
@@ -12014,6 +12023,10 @@ class FactoryItemStatus {
       ),
       waitingOn: json['waitingOn'] as String?,
       waitingSince: json['waitingSince'] as String,
+      actions: _listOrNull(
+        json['actions'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -12049,6 +12062,9 @@ class FactoryItemStatus {
       json['waitingOn'] = waitingOn;
     }
     json['waitingSince'] = waitingSince;
+    if (actions != null) {
+      json['actions'] = actions!;
+    }
     return json;
   }
 }

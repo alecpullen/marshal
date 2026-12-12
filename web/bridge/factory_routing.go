@@ -40,6 +40,12 @@ type factoryRouteRead struct {
 	Thinking string `json:"thinking"`
 	// Deprecated: profile is the preset-era route, read only.
 	Profile string `json:"profile"`
+	// Deprecated: Overrides is the preset era's per-role model selection, keyed
+	// by worker role, read only. A route written before direct models named a
+	// profile and, beside it, the model each role ran on. Nothing writes it
+	// back; factoryEffectiveRoute reads it so an older item's routes can be
+	// answered in the shape the tools take now.
+	Overrides map[string]string `json:"overrides"`
 }
 
 // parseBridgeModelRef splits a canonical "<provider>/<model>" reference on the

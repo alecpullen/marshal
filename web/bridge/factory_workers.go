@@ -13,7 +13,13 @@ import (
 	"time"
 )
 
-type factoryWorkers struct{ fleet *Fleet }
+type factoryWorkers struct {
+	fleet *Fleet
+	// synthesize turns a finished turn into its canonical FactoryReport. Nil
+	// means the production call (host/synthesize_report on the control
+	// agent); a test states the answer instead of standing up a provider.
+	synthesize func(ctx context.Context, req factorySynthRequest) (factorySynthResponse, error)
+}
 
 func newFactoryWorkers(fleet *Fleet) *factoryWorkers { return &factoryWorkers{fleet: fleet} }
 
@@ -217,7 +223,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
-		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) {
+		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) && !isFactoryWorkerRestarted(err) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 			} else {
@@ -241,6 +247,12 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	}
 	rt, err := w.fleet.runtimeForAgent(worker.AgentID)
 	if err != nil {
+		if errors.Is(err, ErrUnknownAgent) && a.Interrupted && a.SessionID != "" && a.SessionID == worker.SessionID {
+			// A restart took this worker's process and nothing has sent it a
+			// turn: its agent is the item's own, interrupted, with the saved
+			// session the journal names. The controller parks and resumes it.
+			return result, &FactoryWorkerRestartedError{AgentID: worker.AgentID}
+		}
 		return result, err
 	}
 	if worker.SessionID == "" || worker.SessionID != w.fleet.sessionIDFor(rt) {
@@ -304,13 +316,12 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 		result.Delegated = delegated
 		return result, nil
 	}
-	final, message, hasMessage := factoryFinal(after)
-	if final == "" || final == oldFinal || !hasMessage || strings.TrimSpace(message) == "" {
-		return result, fmt.Errorf("%w: no new final report in turn", ErrFactoryInvalidResult)
-	}
-	report, err := ParseFactoryReport(message, effect.ID, worker.Role, effect.ExpectedBase, effect.ExpectedHead)
+	// The turn's report is synthesized from what the turn actually wrote, and
+	// only an older control agent — or a bridge with none — falls back to the
+	// JSON block workers used to serialize themselves.
+	report, err := w.resolveReport(ctx, item, effect, worker, after, oldFinal)
 	if err != nil {
-		return result, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
+		return result, err
 	}
 	result.Report = &report
 	result.Worker = &worker
@@ -761,8 +772,8 @@ func BuildFactoryContinuationPrompt(item FactoryItem, effect FactoryEffect, dele
 	} else {
 		b.WriteString("Stay inside the approved scope; do not push or merge.\n")
 	}
-	fmt.Fprintf(&b, "Emit a fresh report for the original operation %s and the same candidate. The report written before the children settled is not this result.\n", effect.ID)
-	b.WriteString(factoryReportFieldsPrompt(effect.Kind, effect.ID, delegated.ContinuationID))
+	fmt.Fprintf(&b, "Write a fresh plain-markdown report for the original operation %s and the same candidate, incorporating what the children established; no JSON block is required. The report written before the children settled is not this result.\n", effect.ID)
+	b.WriteString(factoryReportFieldsPrompt(effect.Kind))
 	return b.String(), nil
 }
 
@@ -822,9 +833,12 @@ func (f *factoryEffects) ContinuationEvidence(ctx context.Context, item FactoryI
 }
 
 // Continue is the worker-turn half of a continuation. Nothing is sent until the
-// continuation's children are proven settled again, and the report is accepted
-// only when it is a new final message that names this iteration, so the turn
-// that wrote the early report can never answer for the continuation.
+// continuation's children are proven settled again. The reply is bound to this
+// iteration by the prompt the bridge sent: the turn is synchronous, its final
+// message is newer than the pre-turn one, and the identity is stamped on the
+// result — so the turn that wrote the early report can never answer for the
+// continuation. Only the legacy JSON fallback — an older control agent — is
+// still read for the identity it names.
 func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect FactoryEffect) (result FactoryOutcome, err error) {
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
@@ -898,17 +912,21 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 		result.Delegated = delegated
 		return result, nil
 	}
-	final, message, hasMessage := factoryFinal(after)
-	if final == "" || final == oldFinal || !hasMessage || strings.TrimSpace(message) == "" {
-		return result, fmt.Errorf("%w: no new final report in the continuation turn", ErrFactoryInvalidResult)
-	}
-	if got := factoryReportContinuationID(message); got != d.ContinuationID {
-		return result, fmt.Errorf("%w: continuation report names %q, want %q", ErrFactoryInvalidResult, got, d.ContinuationID)
-	}
-	report, err := ParseFactoryReport(message, effect.ID, worker.Role, effect.ExpectedBase, effect.ExpectedHead)
+	// A synthesized report is this continuation's by construction: the turn was
+	// sent synchronously and its final message is newer than the pre-turn one,
+	// which is what proves it answers this iteration, and the continuation
+	// identity is stamped below. Only the legacy JSON fallback — an older
+	// control agent — is still read for the identity it names.
+	resolved, err := w.resolveTurnReport(ctx, item, effect, worker, after, oldFinal)
 	if err != nil {
-		return result, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
+		return result, err
 	}
+	if !resolved.Synthesized {
+		if got := factoryReportContinuationID(resolved.Turn.FinalMessage); got != d.ContinuationID {
+			return result, fmt.Errorf("%w: continuation report names %q, want %q", ErrFactoryInvalidResult, got, d.ContinuationID)
+		}
+	}
+	report := resolved.Report
 	result.Report = &report
 	result.Worker = &worker
 	result.Continuation = d.ContinuationID
@@ -990,7 +1008,9 @@ func (w *factoryWorkers) cancelChildren(ctx context.Context, item FactoryItem) e
 
 // continuationEvidence reads what the worker session's own transcript proves
 // about one delegated continuation: whether a turn after the delegated parent
-// turn exists at all, and the fresh final report that names this iteration.
+// turn exists at all, and the fresh final report of the turn this continuation's
+// own prompt opened — with the JSON continuationId kept as the answer for a turn
+// dispatched before the upgrade.
 //
 // A transcript the bridge cannot read proves nothing, and nothing is ever
 // inferred from its absence: the caller marks the turn uncertain instead of
@@ -1016,6 +1036,7 @@ func (w *factoryWorkers) continuationEvidence(ctx context.Context, item FactoryI
 			Parent  string `json:"parent"`
 			Message *struct {
 				Content string `json:"content"`
+				Role    string `json:"role"`
 			} `json:"message"`
 		} `json:"nodes"`
 	}
@@ -1030,19 +1051,44 @@ func (w *factoryWorkers) continuationEvidence(ctx context.Context, item FactoryI
 			ev.Dispatched = true
 		}
 	}
+	// The continuation turn is identified by the bridge's own line in its user
+	// message, not by anything the worker wrote (decision D9). The prompt still
+	// carries "Continuation ID: <id>", so the turn that answered it is a fact of
+	// the transcript even when the worker reported in plain markdown.
+	continuationTurns := make(map[string]bool)
+	marker := "Continuation ID: " + d.ContinuationID
 	for _, node := range tree.Nodes {
-		if node.Kind != "final" || node.Message == nil {
+		if node.Kind != "message" || node.Message == nil || node.Message.Role != "user" {
 			continue
 		}
-		if factoryReportContinuationID(node.Message.Content) != d.ContinuationID {
+		if !strings.Contains(node.Message.Content, marker) {
+			continue
+		}
+		if node.Parent == "" || node.Parent == d.ParentTurnID {
+			continue
+		}
+		continuationTurns[node.Parent] = true
+	}
+	if len(continuationTurns) > 0 {
+		ev.Dispatched = true
+	}
+	for _, node := range tree.Nodes {
+		if node.Kind != "final" || node.Message == nil || strings.TrimSpace(node.Message.Content) == "" {
+			continue
+		}
+		if node.Parent == "" || node.Parent == d.ParentTurnID {
+			continue
+		}
+		// Structural binding first: the final node belongs to a turn whose own
+		// prompt named this continuation. The JSON continuationId is kept as the
+		// backwards-compatible answer for a turn dispatched before the upgrade.
+		if !continuationTurns[node.Parent] && factoryReportContinuationID(node.Message.Content) != d.ContinuationID {
 			continue
 		}
 		ev.Dispatched = true
-		if node.Parent != "" && node.Parent != d.ParentTurnID {
-			ev.Accepted = true
-			ev.Report = node.Message.Content
-			ev.Turn = node.Parent
-		}
+		ev.Accepted = true
+		ev.Report = node.Message.Content
+		ev.Turn = node.Parent
 	}
 	return ev, nil
 }
@@ -1129,7 +1175,7 @@ func (w *factoryWorkers) Observe(ctx context.Context, item FactoryItem) (Factory
 		}
 		rt, err := w.fleet.runtimeForAgent(worker.AgentID)
 		if err != nil {
-			if errors.Is(err, ErrUnknownAgent) && a.Interrupted {
+			if errors.Is(err, ErrUnknownAgent) && a.Interrupted && a.SessionID != "" {
 				obs.AbsentWorkers = append(obs.AbsentWorkers, worker.AgentID)
 			}
 			continue

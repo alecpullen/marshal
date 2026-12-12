@@ -1,0 +1,1 @@
+See docs/studio-fleet-factory/studio-attach-resilience-design.md in the repository at the submission's base commit (committed as c0a1d6788). The plan's own header names the sections and decisions it implements.

@@ -143,6 +143,11 @@ const (
 	kindContinuation requestKind = "continuation"
 	// kindReview is the independent reviewer worker's turn.
 	kindReview requestKind = "review"
+	// kindSynthesis is the control agent's report synthesis: the host asks the
+	// model to transcribe a finished worker turn into the canonical report.
+	// The factory runs it after every implementer and reviewer turn, so it is
+	// part of the script rather than an unscripted request.
+	kindSynthesis requestKind = "synthesis"
 )
 
 // recordedRequest is one request the fixture served, kept so the test can
@@ -379,6 +384,9 @@ func classify(req chatRequest) (requestKind, bool) {
 	if len(req.Messages) == 0 {
 		return "", false
 	}
+	if strings.Contains(req.systemText(), synthesisPromptMarker) {
+		return kindSynthesis, true
+	}
 	if strings.Contains(req.systemText(), "ad-hoc subtask delegated") {
 		return kindChild, true
 	}
@@ -459,6 +467,94 @@ func reviewReport(prompt string) (string, error) {
 		return "", err
 	}
 	return "```json\n" + string(data) + "\n```", nil
+}
+
+// synthesisPromptMarker is wording both of the synthesizer's role prompts carry
+// ("you are transcribing what it did" for an implementer, "its verdict" for a
+// reviewer). It is what tells a report synthesis apart from a worker turn.
+const synthesisPromptMarker = "you are transcribing"
+
+var synthRolePattern = regexp.MustCompile(`(?m)^Role: (\S+)$`)
+
+// synthesizedReport is the fixture's synthesizer: it transcribes the report the
+// worker's final message already carries, and states nothing about identity,
+// because the bridge — never the model — stamps the operation, the range and
+// the iteration. Transcribing what a finished turn wrote is all the synthesizer
+// is asked to do, which is what makes this deterministic answer faithful.
+func synthesizedReport(prompt string) (string, error) {
+	role := synthRolePattern.FindStringSubmatch(prompt)
+	if role == nil {
+		return "", fmt.Errorf("synthesis prompt names no role")
+	}
+	final, err := finalMessageSection(prompt)
+	if err != nil {
+		return "", err
+	}
+	report := map[string]any{}
+	if err := json.Unmarshal([]byte(fencedJSON(final)), &report); err != nil {
+		return "", fmt.Errorf("the turn's final message is not a report to transcribe: %v", err)
+	}
+	out := map[string]any{}
+	for _, key := range []string{"outcome", "summary", "question", "reason"} {
+		if value, ok := report[key]; ok {
+			out[key] = value
+		}
+	}
+	switch role[1] {
+	case "implementer":
+		if narration, ok := report["narration"]; ok {
+			out["narration"] = narration
+		}
+	case "reviewer":
+		accessible, ok := report["inputsAccessible"]
+		if !ok {
+			return "", fmt.Errorf("the reviewer's final message states no inputsAccessible")
+		}
+		findings, ok := report["findings"]
+		if !ok {
+			findings = []any{}
+		}
+		out["inputsAccessible"], out["findings"] = accessible, findings
+	default:
+		return "", fmt.Errorf("synthesis prompt names role %q", role[1])
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+// finalMessageSection reads the "## The turn's final message" section of a
+// synthesis prompt: the worker's own words, up to the next section.
+func finalMessageSection(prompt string) (string, error) {
+	const header = "## The turn's final message"
+	start := strings.Index(prompt, header)
+	if start < 0 {
+		return "", fmt.Errorf("synthesis prompt carries no final message")
+	}
+	section := prompt[start+len(header):]
+	if end := strings.Index(section, "\n## "); end >= 0 {
+		section = section[:end]
+	}
+	if section = strings.TrimSpace(section); section == "" {
+		return "", fmt.Errorf("synthesis prompt carries an empty final message")
+	}
+	return section, nil
+}
+
+// fencedJSON is a message's ```json block, or the message itself when it was
+// written bare.
+func fencedJSON(text string) string {
+	start := strings.Index(text, "```json")
+	if start < 0 {
+		return strings.TrimSpace(text)
+	}
+	rest := text[start+len("```json"):]
+	if end := strings.Index(rest, "```"); end >= 0 {
+		rest = rest[:end]
+	}
+	return strings.TrimSpace(rest)
 }
 
 // completion takes the script's next step for this request.
@@ -551,6 +647,9 @@ func (p *provider) answer(kind requestKind, req chatRequest) (reply, error) {
 		return reply{text: text}, err
 	case kindReview:
 		text, err := reviewReport(req.factoryPrompt())
+		return reply{text: text}, err
+	case kindSynthesis:
+		text, err := synthesizedReport(req.lastUserText())
 		return reply{text: text}, err
 	}
 	return reply{}, fmt.Errorf("unsupported script kind %q", kind)

@@ -351,8 +351,8 @@ func TestFactoryConflictRepairPrompt(t *testing.T) {
 		"tests",
 		"commit",
 		"Do not push",
-		"narration",
-		"operationId",
+		"plain-markdown engineering report",
+		"no JSON block is required",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, prompt)

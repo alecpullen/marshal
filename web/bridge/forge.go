@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"marshal/web/bridge/contract"
 )
@@ -138,12 +139,25 @@ func checksAvailable(cred Credential) error {
 	return fmt.Errorf("%w: a %s credential cannot call the forge's API", ErrChecksUnavailable, kind)
 }
 
-// tailString keeps the last n bytes of s.
+// tailString keeps the last n bytes of s as valid UTF-8.
+//
+// Invalid bytes are replaced with U+FFFD first, and the cut is then moved
+// forward to a rune boundary, so a cut through a multi-byte character drops
+// that character rather than leaving stray continuation bytes. The result is
+// the text the store's JSON round trip would produce anyway (encoding/json
+// writes U+FFFD, three bytes, for each invalid byte), so a tail bounded to n
+// here is still within n bytes after the item is copied or journalled; cutting
+// by bytes alone let it grow past the bound and refused every later save.
 func tailString(s string, n int) string {
+	s = strings.ToValidUTF8(s, "\ufffd")
 	if len(s) <= n {
 		return s
 	}
-	return s[len(s)-n:]
+	cut := len(s) - n
+	for cut < len(s) && !utf8.RuneStart(s[cut]) {
+		cut++
+	}
+	return s[cut:]
 }
 
 // errNoForge signals the documented degradation path: the repo has no

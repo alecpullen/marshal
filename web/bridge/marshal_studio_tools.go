@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -535,7 +536,73 @@ func (s *Server) coordinatorEvidence(now time.Time) (map[string][]contract.Coord
 			Destination: "/pulls",
 		})
 	}
+	// A factory item stopped on a decision: its next move is the person's, so
+	// it is one of the things that need them (factory-manager design D1). The
+	// waiting party is asked through the rule the served status asks, so an
+	// item the Floor shows as waiting on a person is one the conversation
+	// reports and never the other way round.
+	if s.factory != nil {
+		for _, item := range s.factory.List() {
+			waiting, since := s.coordinatorFactoryWaiting(item, now)
+			if !waiting {
+				continue
+			}
+			if since.IsZero() {
+				// A decision journalled before its wait was dated is still
+				// waiting: the item's own update is the oldest evidence there
+				// is for when it began.
+				since = item.UpdatedAt
+			}
+			add(item.ProjectRoot, since, now, contract.CoordinatorAttentionEntry{
+				Source: contract.CoordinatorThreadRef{Kind: "item", ID: item.ID},
+				Kind:   contract.CoordinatorAttentionDecision,
+				Text:   coordinatorDecisionText(item),
+				// The work item page's existing path (factory-manager plan 7
+				// moves it to /floor?item=). The host is this daemon's, because
+				// the evidence read is local: a remote item is another host's
+				// decision and never contributes an entry here.
+				Destination: "/thread/" + url.PathEscape(occurrenceLocalHost) + "/" + url.PathEscape(item.ID),
+			})
+		}
+	}
 	return byRoot, observed
+}
+
+// coordinatorFactoryWaiting reports whether a factory item's next move is the
+// person's, and since when, through the rule the served status asks.
+//
+// It is deliberately not the whole status read: a status derives each item's
+// worker and checkout from local git, which an attention poll must not pay for.
+// factoryWaitingOn is the one function that decides this for the status route,
+// so asking it here answers the same question the Floor answers, at no cost.
+func (s *Server) coordinatorFactoryWaiting(item FactoryItem, now time.Time) (bool, time.Time) {
+	api, ok := s.factory.(*factoryAPI)
+	if !ok {
+		return false, time.Time{}
+	}
+	waiting, since := api.controller.factoryWaitingOn(item, now)
+	return waiting == contract.FactoryWaitingPerson, since
+}
+
+// coordinatorDecisionText is the display text for an item waiting on a person:
+// its title, a colon, and the decision's own words — the worker's question when
+// the decision is one, and the bridge's reason otherwise.
+//
+// It is bounded like every other string this surface reports: a worker writes
+// the question, and an attention read is what a local model spends context on.
+func coordinatorDecisionText(item FactoryItem) string {
+	words := ""
+	if d := item.Decision; d != nil {
+		words = d.Reason
+		if d.Kind == "question" && strings.TrimSpace(d.Question) != "" {
+			words = d.Question
+		}
+	}
+	words = factoryToolClip(strings.TrimSpace(words), factoryToolTextLimit)
+	if words == "" {
+		return item.Title
+	}
+	return item.Title + ": " + words
 }
 
 // pullUpdated is when a pull request record itself last changed.

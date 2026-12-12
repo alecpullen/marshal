@@ -76,7 +76,7 @@ func TestFactoryAnswerReachesTheNextImplement(t *testing.T) {
 			t.Fatalf("prompt lacks %q: %s", want, prompt)
 		}
 	}
-	if strings.Index(prompt, "The person answered:") > strings.Index(prompt, "Finish with a fenced JSON block") {
+	if strings.Index(prompt, "The person answered:") > strings.Index(prompt, reportFieldsAnchor("implement")) {
 		t.Fatalf("the answer comes after the report instructions: %s", prompt)
 	}
 	// A retry of the same effect is the same step: it is told again.
@@ -152,7 +152,7 @@ func TestFactoryReviewerPromptKeepsFindingsOutOfNeedsInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(implement, "If blocked, return needs_input with a question and reason.") {
+	if !strings.Contains(implement, "If you are blocked, say plainly that human input is needed, and state the specific question and why you need it answered.") {
 		t.Fatalf("the implementer's blocked rule changed: %s", implement)
 	}
 	if strings.Contains(implement, "Return needs_input only for") || strings.Contains(implement, "still unresolved") {

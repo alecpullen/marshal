@@ -505,6 +505,12 @@ func markCacheAnchor(messages []schema.ChatMessage) {
 // It updates r.contextPackMsgIndex to the message's final index. Callers that
 // rebuild messages from scratch must reset r.contextPackMsgIndex to -1 first.
 func (r *Runner) setContextPackMessage(messages []schema.ChatMessage, pack contextpack.Pack) []schema.ChatMessage {
+	// The rendered message is frozen once the turn has sent it: a steering pin
+	// arriving later must not rewrite bytes the provider already cached. The
+	// pin still applies to the pack, so the NEXT turn's prefix carries it.
+	if r.packFrozenForTurn && r.contextPackMsgIndex >= 0 && r.contextPackMsgIndex < len(messages) {
+		return messages
+	}
 	msg, ok := BuildContextPackMessage(pack)
 	if !ok {
 		// Empty pack: remove the tracked message if it still exists. An

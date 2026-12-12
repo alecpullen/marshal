@@ -63,6 +63,98 @@ func assertPrefixStable(t *testing.T, reqs []schema.ChatRequest) {
 	}
 }
 
+// TestMidTurnSteeringAtFileKeepsPromptPrefixStable pins the cache invariant for a
+// mid-turn @file pin. Pinning a file updates the context pack, and the pack
+// message sits at index 1 — inside the stable prefix the provider has already
+// cached. Re-rendering it mid-turn rewrites every byte after it, so the rendered
+// message is frozen for the turn and the pin applies to the next prefix instead.
+func TestMidTurnSteeringAtFileKeepsPromptPrefixStable(t *testing.T) {
+	state := newTestState(t)
+	state.UpdateContextPack(func(pack contextpack.Pack) contextpack.Pack {
+		pack.Sections = []contextpack.Section{{Kind: contextpack.SectionRepoCard, Title: "Repo Card", Content: "Project: marshal", EstimatedTokens: 4}}
+		pack.TokenUsage = contextpack.TokenUsage{MaxTokens: 12000}
+		return pack
+	})
+
+	const steerText = "please also apply the same fix to @internal/agent/runner.go"
+	p := &agenttest.ScriptedProvider{Responses: []string{
+		`{"rationale":"read","action":{"type":"tool_call","tool":"file.read","args":{"path":"a.go"}}}`,
+		`{"rationale":"done","action":{"type":"final","content":"Applied."}}`,
+	}}
+	p.OnChat = func(idx int, req schema.ChatRequest) {
+		if idx != 0 {
+			return
+		}
+		// The user's text lands while the first step is in flight, and its
+		// @file reference pins a file into the pack — exactly what
+		// extractPinnedFiles does for a real workspace index.
+		state.PushSteering(steerText)
+		state.UpdateContextPack(func(pack contextpack.Pack) contextpack.Pack {
+			return contextpack.PinFiles(pack, []contextpack.FileSnippet{
+				{Path: "internal/agent/runner.go", StartLine: 1, EndLine: 3, Content: "package agent\n\nfunc x() {}\n"},
+			})
+		})
+	}
+	reg := registry.New()
+	if err := reg.Register(registry.Tool{
+		Name: "file.read", Risk: registry.RiskReadOnly,
+		Handler: func(context.Context, registry.ToolCall) (registry.ToolResult, error) {
+			return registry.ToolResult{Summary: "read", Content: "ok"}, nil
+		},
+	}); err != nil {
+		t.Fatalf("register file.read: %v", err)
+	}
+	r := NewRunner(p, reg, policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	r.SetForceClass(string(ClassEdit))
+	r.MaxToolIterations = 5
+
+	if _, err := r.RunTask(context.Background(), "fix it"); err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+	if len(p.Requests) < 2 {
+		t.Fatalf("got %d requests, want at least 2 (the pin must be exercised mid-turn)", len(p.Requests))
+	}
+	assertPrefixStable(t, p.Requests)
+
+	// The context-pack message itself must be byte-identical across the turn.
+	first := p.Requests[0].Messages[1]
+	for i, req := range p.Requests[1:] {
+		if len(req.Messages) <= 1 {
+			t.Fatalf("request %d lost the context-pack message", i+1)
+		}
+		if !sameMessage(first, req.Messages[1]) {
+			t.Fatalf("request %d rewrote the context-pack message mid-turn:\nwas: %.200q\nnow: %.200q",
+				i+1, first.Content, req.Messages[1].Content)
+		}
+	}
+	// The user's text still reached the model, in this same turn.
+	delivered := 0
+	for _, m := range p.Requests[len(p.Requests)-1].Messages {
+		if strings.Contains(m.Content, steerText) {
+			delivered++
+		}
+	}
+	if delivered != 1 {
+		t.Fatalf("steering delivered %d times, want exactly 1", delivered)
+	}
+}
+
+// TestSteeredFileBlocksRendersPinnedContent covers the renderer that carries a
+// pin's content on the steering message, since the frozen pack message cannot
+// carry it during the turn.
+func TestSteeredFileBlocksRendersPinnedContent(t *testing.T) {
+	if got := steeredFileBlocks(nil); got != "" {
+		t.Fatalf("steeredFileBlocks(nil) = %q, want empty", got)
+	}
+	got := steeredFileBlocks([]contextpack.FileSnippet{{Path: "a.go", StartLine: 2, EndLine: 4, Content: "line\n"}})
+	if !strings.Contains(got, "[file a.go:2-4]") {
+		t.Fatalf("block = %q, want the ranged path label", got)
+	}
+	if !strings.Contains(got, "line") {
+		t.Fatalf("block = %q, want the pinned content", got)
+	}
+}
+
 // TestPromptPrefixStableAcrossSteps is the regression guard for the cache
 // prefix (docs/prompt-caching/design.md). Between steps it does what a real
 // turn does: the model rewrites its todo list and wall-clock time passes.

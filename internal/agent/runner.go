@@ -658,6 +658,15 @@ type Runner struct {
 	// message in the current turn's wire transcript. -1 means no context-pack
 	// message is currently tracked. Reset at the start of each RunTask.
 	contextPackMsgIndex int
+	// packFrozenForTurn records that this turn's context-pack message has
+	// already been rendered onto the wire. A steering message can pin a file
+	// mid-turn; the pin updates the pack (PinFiles) for the NEXT turn, but
+	// re-rendering the message now would rewrite bytes the provider has already
+	// cached and cost the whole prefix on every later step. While this is set
+	// the rendered message is left untouched and the pinned file's content rides
+	// the steering message itself (steeredFileBlocks). Cleared whenever the wire
+	// is legitimately rebuilt, because those paths reset contextPackMsgIndex.
+	packFrozenForTurn bool
 	// toolChoiceNoneOff records providers that cannot honour tool_choice
 	// "none": they rejected it, or the model called a tool anyway.
 	// Tools-disabled calls to them omit the tool definitions for the rest
@@ -1212,10 +1221,11 @@ func (r *Runner) steeringCheckpoint(ctx context.Context, messages []schema.ChatM
 		steeringArrived := false
 		var pins []contextpack.FileSnippet
 		for _, msg := range r.State.DrainSteering() {
-			pins = append(pins, extractPinnedFiles(msg, r, r.ProjectID)...)
+			msgPins := extractPinnedFiles(msg, r, r.ProjectID)
+			pins = append(pins, msgPins...)
 			enveloped := steeringEnvelope(msg)
 			r.State.AddMessage(session.RoleUser, enveloped, session.ContentTypeSteering)
-			messages = append(messages, schema.ChatMessage{Role: schema.RoleUser, Content: enveloped})
+			messages = append(messages, schema.ChatMessage{Role: schema.RoleUser, Content: enveloped + steeredFileBlocks(msgPins)})
 			steeringArrived = true
 		}
 		if len(pins) > 0 {
@@ -1244,9 +1254,12 @@ func (r *Runner) steeringCheckpoint(ctx context.Context, messages []schema.ChatM
 		// @file pins come from the RAW text, so the user's "@path" keeps
 		// working. The enveloped form is what the model reads AND what
 		// commitSteeringSubmission persists, so restart replay matches the wire
-		// byte-for-byte.
-		pins = append(pins, extractPinnedFiles(msg.Text, r, r.ProjectID)...)
-		messages = append(messages, schema.ChatMessage{Role: schema.RoleUser, Content: steeringEnvelope(msg.Text)})
+		// byte-for-byte. The pinned files' CONTENT rides this same message: the
+		// context-pack message is frozen for the turn (see packFrozenForTurn), so
+		// a pin that only updated the pack would never reach this turn's model.
+		msgPins := extractPinnedFiles(msg.Text, r, r.ProjectID)
+		pins = append(pins, msgPins...)
+		messages = append(messages, schema.ChatMessage{Role: schema.RoleUser, Content: steeringEnvelope(msg.Text) + steeredFileBlocks(msgPins)})
 		steeringArrived = true
 	}
 	if len(pins) > 0 {
@@ -1255,6 +1268,27 @@ func (r *Runner) steeringCheckpoint(ctx context.Context, messages []schema.ChatM
 		})
 	}
 	return messages, steeringArrived, nil
+}
+
+// steeredFileBlocks renders the files a steering message pinned (`@path`) so
+// their content can ride the steering message itself. Mid-turn the context-pack
+// message is frozen (see Runner.packFrozenForTurn): rewriting it to insert a pin
+// would change bytes the provider has already cached and cost the whole prefix
+// for every later step. The pin still updates the pack, so the NEXT turn's
+// prefix carries it; this keeps the current turn's model just as informed.
+func steeredFileBlocks(snippets []contextpack.FileSnippet) string {
+	if len(snippets) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, s := range snippets {
+		label := s.Path
+		if s.StartLine > 0 {
+			label = fmt.Sprintf("%s:%d-%d", s.Path, s.StartLine, s.EndLine)
+		}
+		fmt.Fprintf(&b, "\n\n[file %s]\n%s", label, strings.TrimRight(s.Content, "\n"))
+	}
+	return b.String()
 }
 
 // withToolOperation runs one tool dispatch batch — the native calls, one
@@ -1488,6 +1522,62 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	}()
 
 	priorTranscript := r.State.Messages()
+
+	// The turn's class and route are resolved BEFORE the prompt is published.
+	// An image-bearing goal that the resolved route may not take is refused at
+	// this point, so the refused user message — and its images — never enter the
+	// transcript where every later turn would replay them. Route resolution is
+	// configuration and capability work only (no model call), so nothing slow
+	// runs ahead of the prompt's publication.
+	//
+	// The register phase is closed here rather than after the stop-group
+	// registration below: the phase recorder measures one span at a time, and a
+	// span opened while another is open is a no-op — leaving classify and route
+	// unmeasured. The later end() is a no-op once a phase is already closed.
+	phases.end()
+	r.forceClassMu.Lock()
+	fc := r.ForceClass
+	r.forceClassMu.Unlock()
+	if fc != "" {
+		task.Class = TaskClass(fc)
+	} else {
+		phases.span("classify", func() {
+			task.Class = Classify(goal)
+			if task.Class == ClassQuestion && r.Classifier != nil {
+				// The classifier is optional old-intent work. Running it under a
+				// setup scope means an interruption cancels the classification
+				// rather than the turn; the local Classify result stands when it
+				// cannot answer, so initialization continues exactly once.
+				var class TaskClass
+				r.withSetupOperation(ctx, func(setupCtx context.Context) {
+					if c, err := r.Classifier(setupCtx, goal); err == nil {
+						class = c
+					}
+				})
+				switch class {
+				case ClassEdit, ClassCommand, ClassQuestion:
+					task.Class = class
+				}
+			}
+		})
+	}
+	phases.begin("route")
+	turnProvider, turnModel, route := r.resolveRoute(ctx, task)
+	phases.end()
+	// A turn with no provider at all cannot make a single call: report it here,
+	// explicitly, instead of dereferencing nil in the capability and name reads
+	// below (which panicked out of the run loop rather than failing the turn).
+	if turnProvider == nil {
+		return nil, r.fail(task, errors.New("no model provider is configured for this turn: connect a provider or select a model, then retry"))
+	}
+	// Images are refused here, where the route is known, not in the client:
+	// the client has no router, and the refusal must name the model.
+	if len(images) > 0 {
+		if refusal := r.visionRefusal(route); refusal != nil {
+			return nil, refusal
+		}
+	}
+
 	// Publish the prompt before any model-backed startup work so the TUI
 	// can show it while title generation is still running. Keep the history
 	// snapshot above this insertion to avoid replaying the goal twice.
@@ -1556,9 +1646,11 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	// earlier session is judged from now rather than from when it was written.
 	r.startTodoClock()
 
-	// Per-turn reset: there is no tracked context-pack message yet, and no
-	// skill body has been written to this turn's wire.
+	// Per-turn reset: there is no tracked context-pack message yet, no pack
+	// message has been sent (so nothing is frozen), and no skill body has been
+	// written to this turn's wire.
 	r.contextPackMsgIndex = -1
+	r.packFrozenForTurn = false
 	r.emittedSkills = nil
 	// Tick ages at turn start, before the first prompt build. A skill loaded
 	// mid-turn via skill.load is activated after the tick, so it emits at
@@ -1571,42 +1663,6 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	r.State.TickSkillBodyAges()
 	r.turnToolResultChars = 0
 
-	r.forceClassMu.Lock()
-	fc := r.ForceClass
-	r.forceClassMu.Unlock()
-	if fc != "" {
-		task.Class = TaskClass(fc)
-	} else {
-		phases.span("classify", func() {
-			task.Class = Classify(goal)
-			if task.Class == ClassQuestion && r.Classifier != nil {
-				// The classifier is optional old-intent work. Running it under a
-				// setup scope means an interruption cancels the classification
-				// rather than the turn; the local Classify result stands when it
-				// cannot answer, so initialization continues exactly once.
-				var class TaskClass
-				r.withSetupOperation(ctx, func(setupCtx context.Context) {
-					if c, err := r.Classifier(setupCtx, goal); err == nil {
-						class = c
-					}
-				})
-				switch class {
-				case ClassEdit, ClassCommand, ClassQuestion:
-					task.Class = class
-				}
-			}
-		})
-	}
-	phases.begin("route")
-	turnProvider, turnModel, route := r.resolveRoute(ctx, task)
-	phases.end()
-	// Images are refused here, where the route is known, not in the client:
-	// the client has no router, and the refusal must name the model.
-	if len(images) > 0 {
-		if refusal := r.visionRefusal(route); refusal != nil {
-			return nil, refusal
-		}
-	}
 	if route.MaxOutput > 0 {
 		r.turnRequestOptions.maxTokens = intPtr(route.MaxOutput)
 	} else {
@@ -1690,6 +1746,10 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	r.pinPromptAccess()
 	messages := []schema.ChatMessage{r.systemPromptMessage()}
 	messages = r.setContextPackMessage(messages, r.State.ContextPack())
+	// From here the pack message is part of the turn's stable prefix: it is
+	// sent with the first request and must stay byte-identical for the rest of
+	// the turn. Pins a steering message adds apply to the next turn's prefix.
+	r.packFrozenForTurn = true
 	messages = r.appendSkillBodies(messages)
 	phases.begin("history")
 	if r.role() == RoleGeneral {
@@ -1891,7 +1951,12 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	}
 	effortDeferredNotice := ""
 	turnEndContinued := false
-	runTurnEnd := func(messages []schema.ChatMessage, task *Task) ([]schema.ChatMessage, bool, error) {
+	// runTurnEnd runs the turn-end hook once. assistantText is the model's own
+	// last message when it is NOT already on the wire (native mode appends it
+	// only now); the continuation must follow it, or the model reads a user
+	// message answering something it never said. Envelope mode passes "" because
+	// its raw assistant turn is already on the wire.
+	runTurnEnd := func(messages []schema.ChatMessage, task *Task, assistantText string, reasoning *schema.Reasoning) ([]schema.ChatMessage, bool, error) {
 		if r.HookRunner == nil || turnEndContinued {
 			return messages, false, nil
 		}
@@ -1907,9 +1972,19 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 		if out.Continue && strings.TrimSpace(out.Message) != "" {
 			turnEndContinued = true
 			msg := strings.TrimSpace(out.Message)
+			if strings.TrimSpace(assistantText) != "" {
+				messages = append(messages, schema.ChatMessage{
+					Role:      schema.RoleAssistant,
+					Content:   finalizeAssistantContent(assistantText),
+					Reasoning: reasoning,
+				})
+			}
 			r.State.AddMessage(session.RoleUser, msg, session.ContentTypePlain)
 			messages = append(messages, schema.ChatMessage{Role: schema.RoleUser, Content: msg})
 			task.Status = TaskStatusExecuting
+			// The completion was withdrawn: a summary left on the task would
+			// describe an answer this turn no longer ends with.
+			task.Summary = ""
 			return messages, true, nil
 		}
 		return messages, false, nil
@@ -2279,7 +2354,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 				}
 				task.Summary = res.Text
 				task.Status = TaskStatusCompleted
-				if next, continued, err := runTurnEnd(messages, task); err != nil {
+				if next, continued, err := runTurnEnd(messages, task, res.Text, res.Reasoning); err != nil {
 					return task, r.failTurn(task, err)
 				} else if continued {
 					messages = next
@@ -2578,7 +2653,9 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 			}
 			task.Summary = action.Content
 			task.Status = TaskStatusCompleted
-			if next, continued, err := runTurnEnd(messages, task); err != nil {
+			// The raw envelope turn is already on the wire above, so the
+			// continuation needs no extra assistant message.
+			if next, continued, err := runTurnEnd(messages, task, "", nil); err != nil {
 				return task, r.failTurn(task, err)
 			} else if continued {
 				messages = next
@@ -2833,8 +2910,24 @@ func (r *Runner) maybeFinalizeOnStall(ctx context.Context, p provider.Provider, 
 			"I appear to be stuck: I have repeated %s with args %s without making progress. Reply with guidance on how to proceed, or send an empty reply to stop and get a summary of progress so far.",
 			name, args,
 		)
-		answer, waitErr := r.requestAnswer(ctx, question)
+		// The stall question is a tool operation like any other: scoping it
+		// means an interruption cancels the prompt rather than the whole turn,
+		// and the evidence lands on the same operation a receipt reports.
+		opCtx, finish := r.withToolOperationScope(ctx)
+		answer, waitErr := r.requestAnswer(opCtx, question)
+		finish()
 		if waitErr != nil && !errors.Is(waitErr, interaction.ErrQuestionsDisabled) {
+			if steeringStopped(ctx, waitErr) {
+				// The user interrupted the stall prompt. That is not the turn's
+				// ending and not a failure: it is the fresh start the prompt was
+				// offering. Reset the repeat counts and return "not finalized" so
+				// the caller goes back through its steering checkpoint and
+				// delivers the user's own text instead.
+				r.trackerMu.Lock()
+				r.tracker.resetCounts()
+				r.trackerMu.Unlock()
+				return false, task, nil, ""
+			}
 			return true, task, r.failTurn(task, waitErr), ""
 		}
 		if strings.TrimSpace(answer) != "" {

@@ -397,8 +397,27 @@ func (r *Runner) waitForConnectivity(ctx context.Context, p provider.Provider, m
 	}
 	var res chatResult
 	err := firstErr
+	// giveUp reports the cap and the reason it was reached.
+	giveUp := func() (chatResult, error) {
+		if r.State != nil {
+			r.State.Logger().Warn("provider connection did not recover; failing turn", "waited", r.Now().Sub(started).Round(time.Second), "error", err)
+		}
+		return *best, fmt.Errorf("no stream activity from %s for %s; reconnect budget of %s exhausted: %w",
+			model, r.effectiveIdleTimeout(), r.effectiveReconnectMaxWait(), err)
+	}
 	for attempt := 0; ; attempt++ {
+		// The budget is checked BEFORE the wait and the wait is capped to what
+		// remains. Sleeping a full backoff first lets the loop overshoot the cap
+		// by up to one delay — the same defect the attempt bound below fixed for
+		// the request itself, one level up.
+		remaining := r.effectiveReconnectMaxWait() - r.Now().Sub(started)
+		if remaining <= 0 {
+			return giveUp()
+		}
 		delay := reconnectBackoff(attempt)
+		if delay > remaining {
+			delay = remaining
+		}
 		if r.State != nil {
 			r.State.SetActivity(session.Activity{
 				Kind:      session.ActivityReconnecting,
@@ -416,18 +435,15 @@ func (r *Runner) waitForConnectivity(ctx context.Context, p provider.Provider, m
 			}
 			return *best, err
 		}
-		// Check the budget before spending an attempt, not after: a single
-		// attempt can consume the whole idle timeout, so a post-attempt check
-		// lets a 2-minute cap become five minutes (observed: waited=5m1s
-		// against max_wait=2m0s). Bounding the attempt by what remains makes
-		// the cap the real ceiling on the total wait.
-		remaining := r.effectiveReconnectMaxWait() - r.Now().Sub(started)
+		// Re-check: the capped wait may have consumed exactly the remainder.
+		// Checking before spending an attempt matters too — a single attempt can
+		// consume the whole idle timeout, so a post-attempt check lets a
+		// 2-minute cap become five minutes (observed: waited=5m1s against
+		// max_wait=2m0s). Bounding the attempt by what remains makes the cap the
+		// real ceiling on the total wait.
+		remaining = r.effectiveReconnectMaxWait() - r.Now().Sub(started)
 		if remaining <= 0 {
-			if r.State != nil {
-				r.State.Logger().Warn("provider connection did not recover; failing turn", "waited", r.Now().Sub(started).Round(time.Second), "error", err)
-			}
-			return *best, fmt.Errorf("no stream activity from %s for %s; reconnect budget of %s exhausted: %w",
-				model, r.effectiveIdleTimeout(), r.effectiveReconnectMaxWait(), err)
+			return giveUp()
 		}
 		attemptCtx, cancelAttempt := context.WithTimeout(ctx, remaining)
 		res, err = r.chatOnce(attemptCtx, p, model, messages, responseFormat, includeNativeTools)

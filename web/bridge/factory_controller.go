@@ -303,6 +303,49 @@ func factoryRepairBaseUnrecorded(i FactoryItem, recorded, observed FactoryPR) bo
 		observed.HeadSHA != "" && observed.HeadSHA == recorded.HeadSHA && observed.HeadSHA == r.HeadSHA
 }
 
+// factoryBaseAdvanceCandidate answers the base the journal recorded for an
+// unstacked item's delivery PR when the forge's report of that pull request
+// differs from the record in its base and nothing else: the same pull request
+// on the same branch and target, still open, and standing on exactly the head
+// the factory recorded, which is also the head the remote branch has. That is
+// what a forge reports after the target branch moved and the pull request was
+// synchronised again, by a publish of the factory's own head: the base it names
+// is the target's tip at that moment, not the commit the item was planned on.
+// Whether the reported base descends from the recorded one is a git question
+// the observation answers (FactoryObservation.BaseAdvance); this says only
+// that it is the one worth asking. A stacked item keeps its own rules
+// (factoryStackExplainsBase), and a pull request somebody else pushed to,
+// retargeted or closed never qualifies.
+func factoryBaseAdvanceCandidate(i FactoryItem, observed FactoryPR, remoteHead string) (string, bool) {
+	if i.Stack != nil || len(i.PRs) == 0 || !factoryPRMatches(i, observed) || observed.State != "open" {
+		return "", false
+	}
+	recorded := i.PRs[len(i.PRs)-1]
+	if recorded.BaseSHA == "" || observed.BaseSHA == "" || observed.BaseSHA == recorded.BaseSHA {
+		return "", false
+	}
+	if observed.HeadSHA == "" || observed.HeadSHA != recorded.HeadSHA || remoteHead != observed.HeadSHA {
+		return "", false
+	}
+	return recorded.BaseSHA, true
+}
+
+// factoryPRBaseAdvanced reports whether the base the forge reports for the
+// delivery PR is the target branch moved forward from the base the journal
+// recorded: the pull request is otherwise exactly as the factory left it
+// (factoryBaseAdvanceCandidate), and the bridge's git proved the recorded base
+// is an ancestor of the reported one. The new base is the target's own
+// history, so recording it changes nothing the item's round or review stand
+// on: the round keeps its base, and the pull request's base is what the ready
+// step reads (factoryRoundPRBase).
+func factoryPRBaseAdvanced(i FactoryItem, o FactoryObservation) bool {
+	if o.PR == nil || o.BaseAdvance == nil {
+		return false
+	}
+	from, ok := factoryBaseAdvanceCandidate(i, *o.PR, o.RemoteHead)
+	return ok && o.BaseAdvance.From == from && o.BaseAdvance.To == o.PR.BaseSHA
+}
+
 // factoryRoundPRBase is the base the forge reports for the pull request that
 // stands behind round r. Normally it is the round's own base. A conflict repair
 // moves the round onto the target branch's head, but a forge reports a pull
@@ -635,6 +678,18 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 		if factoryRepairBaseUnrecorded(i, p, *observed.PR) {
 			i.PRs[len(i.PRs)-1].BaseSHA = observed.PR.BaseSHA
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_base_recorded", Message: fmt.Sprintf("delivery PR #%d reports base %s, the target its conflict repair merged; recorded as the PR's base", p.Number, observed.PR.BaseSHA)})
+			p = i.PRs[len(i.PRs)-1]
+		}
+		// A forge reports a pull request's base as the target branch's tip
+		// when it last synchronised the pull request, so a publish after the
+		// target moved makes it report a new base for an unstacked item. When
+		// that is the only difference and the recorded base is an ancestor of
+		// the new one, the target advanced: the base is recorded and the item
+		// carries on. A retarget, a foreign push, a closed pull request or a
+		// base that is not a descendant still falls to the check below.
+		if factoryPRBaseAdvanced(i, observed) {
+			i.PRs[len(i.PRs)-1].BaseSHA = observed.PR.BaseSHA
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_base_advanced", Message: fmt.Sprintf("delivery PR #%d reports base %s, which descends from the recorded base %s: the target branch moved forward; recorded as the PR's base", p.Number, factorySeedShortSHA(observed.PR.BaseSHA), factorySeedShortSHA(p.BaseSHA))})
 			p = i.PRs[len(i.PRs)-1]
 		}
 		// A stacked item's base is a branch its needs move, and the forge never

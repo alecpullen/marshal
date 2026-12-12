@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // idPattern bounds ids to something safe in URLs, audit lines and the
@@ -160,6 +161,37 @@ func (s *Server) listRepos(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.fleet.ws.Repos())
 }
 
+// validateRepoURL rejects a repository URL git would read as one of its own
+// options, or that could smuggle one in. Repo.URL arrives over the Studio's own
+// API and from a clone request, so it is untrusted: a leading "-" makes git
+// parse the value as a flag (--upload-pack=... and friends execute a command),
+// and whitespace or a control character splits it into more arguments than the
+// caller wrote. Local bare-repo paths stay allowed — a self-hosted mirror on
+// this machine is a supported source — as does every remote transport git
+// itself understands.
+func validateRepoURL(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return errors.New("url is required")
+	}
+	if strings.HasPrefix(raw, "-") {
+		return errors.New(`url must not start with "-"`)
+	}
+	for _, r := range raw {
+		switch {
+		case r < 0x20 || r == 0x7f:
+			return errors.New("url must not contain control characters")
+		case unicode.IsSpace(r):
+			return errors.New("url must not contain whitespace")
+		}
+	}
+	// git's "ext::" transport runs a command named by the URL itself.
+	if len(raw) >= 5 && strings.EqualFold(raw[:5], "ext::") {
+		return errors.New(`url must not use the ext:: transport, which runs a local command`)
+	}
+	return nil
+}
+
 func (s *Server) registerRepo(w http.ResponseWriter, r *http.Request) {
 	if !s.requireFleet(w) {
 		return
@@ -191,6 +223,10 @@ func (s *Server) registerRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(body.URL) == "" {
 		bad("url is required")
+		return
+	}
+	if err := validateRepoURL(strings.TrimSpace(body.URL)); err != nil {
+		bad(err.Error())
 		return
 	}
 	repo := Repo{

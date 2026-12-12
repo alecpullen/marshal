@@ -1043,6 +1043,14 @@ func (f *Fleet) submit(ctx context.Context, req SpawnRequest, key intakeKey) (Su
 	if req.Prompt == "" && req.Plan == "" {
 		return SubmitResult{}, fmt.Errorf("bridge: a submission requires a prompt or a plan")
 	}
+	if req.Ref != "" {
+		// The ref is checked here, where the client sends it, rather than at
+		// the clone that uses it: a value git would read as a flag must fail
+		// the submission, not surface as a spawn error later.
+		if err := validateGitRef(req.Ref); err != nil {
+			return SubmitResult{}, fmt.Errorf("bridge: %w", err)
+		}
+	}
 
 	// A non-UI origin may only target a registered repo: the registry is
 	// the allowlist that stops a compromised client aiming an agent at

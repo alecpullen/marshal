@@ -197,6 +197,24 @@ type Child struct {
 	stderr   bytes.Buffer // bounded tail of the child's stderr
 }
 
+// socketServed reports whether this child's agent serves its control channel on
+// a socket of its own, so it can outlive the bridge (fast restart, R1). A
+// container's agent also can, but by a different route: its Detach leaves the
+// container running.
+func (c *Child) socketServed() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	tr := c.transport
+	c.mu.Unlock()
+	if tr == nil {
+		return c.Socket != nil && peerPIDSupported
+	}
+	_, ok := tr.(*socketTransport)
+	return ok
+}
+
 // keepaliveInterval is how often the bridge pings a quiet child so the
 // agent's idle deadline (internal/acp idleDeadlineConn, 10 min) never
 // fires on a healthy connection. A ping is an unknown-method

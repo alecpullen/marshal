@@ -146,15 +146,22 @@ func (f *Fleet) reattachFactoryWorker(ctx context.Context, item FactoryItem, w F
 		return ErrFactoryUncertain
 	}
 	if !child.Containerized {
-		if !factoryHostWorkerRestorable(item) {
-			return ErrFactoryUncertain
+		// A host worker whose socket-served agent is still running kept its
+		// turn: the daemon reattaches to that process exactly as it reattaches
+		// to a container, instead of restoring the saved session on a fresh
+		// runtime (fast restart, R1). Anything else keeps today's rule, where a
+		// host worker's process died with the daemon.
+		if !f.hostWorkerReattachable(child) {
+			if !factoryHostWorkerRestorable(item) {
+				return ErrFactoryUncertain
+			}
+			err := f.restoreHostFactoryWorker(ctx, item, a)
+			if err != nil {
+				slog.Default().Warn("webbridge: factory host worker not restored after restart; its item keeps the recovery decision",
+					"agent", a.ID, "item", itemID, "err", err)
+			}
+			return err
 		}
-		err := f.restoreHostFactoryWorker(ctx, item, a)
-		if err != nil {
-			slog.Default().Warn("webbridge: factory host worker not restored after restart; its item keeps the recovery decision",
-				"agent", a.ID, "item", itemID, "err", err)
-		}
-		return err
 	}
 	transport, ok := child.Transport.(*containerTransport)
 	if !ok {
@@ -191,6 +198,23 @@ func (f *Fleet) reattachFactoryWorker(ctx context.Context, item FactoryItem, w F
 		return err
 	}
 	return nil
+}
+
+// hostWorkerReattachable reports whether a host worker's agent is still running
+// on its own control socket, so reattachFactoryWorker can reconnect to it rather
+// than restore its saved session on a new process (fast restart, R1).
+//
+// The record is what makes it possible: it names the process, and a process that
+// is gone answers false. A worker on pipes has no record at all.
+func (f *Fleet) hostWorkerReattachable(child *Child) bool {
+	if child == nil || !f.socketServed() || child.Socket == nil {
+		return false
+	}
+	rec, err := readAgentRecord(agentRecordPath(child.Socket.StateDir, child.Socket.Key))
+	if err != nil {
+		return false
+	}
+	return processAlive(rec.PID)
 }
 
 // factoryHostWorkerRestorable reports whether an item's unparked host worker can

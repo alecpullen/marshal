@@ -106,6 +106,21 @@ func serveHelperSocketConn(conn net.Conn, token string) {
 			})
 			continue
 		}
+		if req.Method == "initialize" {
+			// A well-formed handshake, so a fleet-level test can bring a project
+			// child up against the fake agent.
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"protocolVersion":     1,
+					"agentInfo":           map[string]any{"name": "marshal", "title": "Marshal", "version": "test"},
+					"agentCapabilities":   map[string]any{},
+					"sessionCapabilities": map[string]any{},
+				},
+			})
+			continue
+		}
 		_ = enc.Encode(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      req.ID,

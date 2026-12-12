@@ -654,8 +654,11 @@ func (f *Fleet) rearmLinger(pc *projectChild) {
 	f.armProjectLinger(pc)
 }
 
-// stopProjectChildren stops every project child; Close calls it.
-func (f *Fleet) stopProjectChildren() {
+// stopProjectChildren ends every project child; Close calls it. A detaching
+// close leaves the socket-served ones running instead, so the next daemon image
+// reattaches to them (fast restart, R1 decision 6); a pipe-served child cannot
+// outlive the daemon and is stopped either way, as Detach itself does.
+func (f *Fleet) stopProjectChildren(detach bool) {
 	f.projMu.Lock()
 	children := make([]*projectChild, 0, len(f.projects))
 	for _, pc := range f.projects {
@@ -669,8 +672,28 @@ func (f *Fleet) stopProjectChildren() {
 		wg.Add(1)
 		go func(pc *projectChild) {
 			defer wg.Done()
+			if detach {
+				pc.detach()
+				return
+			}
 			pc.stop()
 		}(pc)
 	}
 	wg.Wait()
+}
+
+// detach leaves a project child's agent running for the next daemon image to
+// reattach to, instead of stopping it (fast restart, R1 decision 6). A child on
+// pipes is ended by its own Detach, which is the only thing it can do: a bare
+// process has no name to reattach by.
+func (pc *projectChild) detach() {
+	pc.cancelLinger()
+	pc.mu.Lock()
+	child := pc.child
+	pc.child, pc.ready = nil, false
+	pc.mu.Unlock()
+	if child == nil {
+		return
+	}
+	child.Detach()
 }

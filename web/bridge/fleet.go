@@ -160,6 +160,11 @@ type Fleet struct {
 	// It is set before the first child is built and read only from there.
 	agentTransport string
 
+	// closeDetaches marks this fleet's close as a re-exec or an activation
+	// rather than a stop: agents and project children that can outlive this
+	// process are detached instead of ended (fast restart, R1 decision 6).
+	closeDetaches atomic.Bool
+
 	// runner executes container-runtime commands for derived-image builds.
 	// Nil means the real runner (exec.Command); tests inject a fake so the
 	// derive path is exercisable without a daemon.
@@ -4646,6 +4651,10 @@ func (d *fleetDrain) thaw(ctx context.Context, owner string, child *Child) {
 }
 
 func (f *Fleet) Close() {
+	// A re-exec or an activation leaves the agents running for the next image
+	// to reattach to; any other exit ends them, as it always has (fast
+	// restart, R1 decision 6).
+	detach := f.closeDetaches.Load()
 	f.closeOnce.Do(func() { close(f.done) })
 	// Start-up recovery is stopped first, and waited for a bounded time: an
 	// attempt in flight may still be starting a runtime, and it must not be
@@ -4654,7 +4663,7 @@ func (f *Fleet) Close() {
 	f.stopRecovery()
 	f.closeAllTerminals()
 	f.stopControl()
-	f.stopProjectChildren()
+	f.stopProjectChildren(detach)
 	f.stopEgress()
 	f.mu.Lock()
 	rts := make([]*agentRuntime, 0, len(f.runtimes))
@@ -4678,12 +4687,16 @@ func (f *Fleet) Close() {
 		_ = backlog.Close()
 	}
 
-	// The bridge is going away; the agents are not. Detaching leaves
-	// each container running under its name, so Open reattaches to it
-	// on the next start instead of spawning a duplicate.
+	// The bridge is going away. On a re-exec or an activation the agents are
+	// not: detaching leaves each container running under its name and each
+	// socket-served agent serving its own socket, so Open reattaches to it on
+	// the next start instead of spawning a duplicate. On a plain stop a
+	// socket-served agent is stopped rather than detached — a daemon that is
+	// stopping must not leave agents behind — while a container keeps the
+	// behaviour it always had (fast restart, R1 decision 6).
 	//
 	// An agent on a project's child is skipped: stopProjectChildren has
-	// already stopped that child, and it holds no work of the agent's to
+	// already dealt with that child, and it holds no work of the agent's to
 	// reattach to (P4 D10).
 	var wg sync.WaitGroup
 	for _, rt := range rts {
@@ -4691,7 +4704,24 @@ func (f *Fleet) Close() {
 			continue
 		}
 		wg.Add(1)
-		go func(rt *agentRuntime) { defer wg.Done(); rt.child.Detach() }(rt)
+		go func(rt *agentRuntime) {
+			defer wg.Done()
+			if !detach && rt.child.socketServed() {
+				rt.child.Stop()
+				return
+			}
+			rt.child.Detach()
+		}(rt)
 	}
 	wg.Wait()
 }
+
+// SetCloseDetaches marks this fleet's close as a re-exec or an activation: the
+// agents and project children that can outlive this process are detached
+// instead of stopped, so the next daemon image reattaches to them (fast restart,
+// R1 decision 6).
+//
+// It is set by the daemon when it decides to replace its process image, and
+// nowhere else: a signal, a plain stop and a failed listener all take the
+// stop path, which is what makes a stop still end the agents.
+func (f *Fleet) SetCloseDetaches(detach bool) { f.closeDetaches.Store(detach) }

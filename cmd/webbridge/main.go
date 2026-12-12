@@ -1542,6 +1542,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		// re-execute the daemon in this process's place. stop() comes first
 		// so a shutdown that drags on is still interruptible.
 		slog.Default().Info("webbridge: restarting on " + sr.Version + ": " + sr.Reason)
+		// This close is a re-exec or an activation, not a stop: the agents and
+		// project children that can outlive this image are detached, so the next
+		// image reattaches to them (fast restart, R1 decision 6).
+		fleet.SetCloseDetaches(true)
 		stop()
 		shutdown()
 		// The decision names the operation and the pair the coordinator

@@ -357,8 +357,13 @@ func (s *socketTransport) reapRecord(rec *agentRecord) {
 }
 
 // Signal delivers sig to the agent's whole process group, so a stop reaches
-// anything the agent itself started, then drops the control connection. A
-// signal to an already exited generation is not an error.
+// anything the agent itself started, then drops the control connection and
+// removes the record.
+//
+// Every caller of Signal is ending this generation — Stop, a confirmed stop, a
+// Recycle — so the record must not outlive it: a record naming a process nothing
+// meant to keep is exactly what a later Open would chase. Detach is the one
+// release that keeps it (fast restart, R1 decision 5).
 func (s *socketTransport) Signal(sig os.Signal) error {
 	s.mu.Lock()
 	rec, conn := s.record, s.conn
@@ -369,7 +374,9 @@ func (s *socketTransport) Signal(sig os.Signal) error {
 	if rec == nil {
 		return nil
 	}
-	return signalProcessGroup(rec.PID, sig)
+	err := signalProcessGroup(rec.PID, sig)
+	s.removeRecord(*rec)
+	return err
 }
 
 // Kill force-terminates the agent's process group and removes the record and

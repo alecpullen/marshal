@@ -14,6 +14,16 @@ import (
 	"time"
 )
 
+// FactoryCapabilities reports every operation the factory can ask for. GitHub
+// performs them all, so the report is the whole list with no reasons attached.
+func (g *githubForge) FactoryCapabilities(context.Context, Repo, Credential) ([]FactoryForgeCapability, error) {
+	report := make([]FactoryForgeCapability, 0, len(FactoryForgeOperations))
+	for _, op := range FactoryForgeOperations {
+		report = append(report, FactoryForgeCapability{Operation: op, Supported: true})
+	}
+	return report, nil
+}
+
 // factoryPage follows only same-origin pagination, so credentials cannot leak via Link.
 func (g *githubForge) factoryPage(ctx context.Context, repo Repo, path string, cred Credential, out any) (string, error) {
 	req, err := g.newRequest(repo, "GET", path, nil, cred)

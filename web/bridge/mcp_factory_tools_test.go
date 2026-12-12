@@ -2253,7 +2253,8 @@ func enrollBuiltin(t *testing.T, fx *marshalUserDirectionFixture) {
 	t.Helper()
 	fx.srv.SetDaemonInfo(testMarshalInstance(testMarshalPID, testMarshalStarted))
 	fx.binding.Generation = marshalGeneration(testMarshalPID, testMarshalStarted)
-	fx.srv.marshalEnroll.put(marshalEnrollmentClientID(fx.binding), fx.binding, time.Now().Add(time.Hour))
+	now := time.Now().UTC()
+	fx.srv.marshalEnroll.put(marshalEnrollmentClientID(fx.binding), fx.binding, now.Add(time.Hour), now)
 }
 
 // TestMCPFactorySubmitPlansBuiltinApprovesOnlyUnderStanding: a built-in session

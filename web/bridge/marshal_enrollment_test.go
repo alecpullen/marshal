@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // marshalEnrollFixture is one daemon-shaped bridge: a daemon identity, two
@@ -396,4 +397,130 @@ func TestMarshalEnrollmentRestartInvalidates(t *testing.T) {
 	if principal.Binding.Generation != second.Generation {
 		t.Fatalf("principal generation = %q", principal.Binding.Generation)
 	}
+}
+
+// testEnrollmentBinding is one binding for the record-level tests, which need
+// no server: the times are a property of the record, not of a request.
+func testEnrollmentBinding() MarshalSessionBinding {
+	return MarshalSessionBinding{
+		InstanceID: "instance-1",
+		ProjectID:  "project-1",
+		SessionID:  "session-1",
+		Generation: "gen-1",
+	}
+}
+
+// TestMarshalEnrollmentRecordsIssueTime proves a record carries the clock it
+// was minted with, and reports no presentation until a request presents it.
+func TestMarshalEnrollmentRecordsIssueTime(t *testing.T) {
+	enrollments := newMarshalEnrollments()
+	issued := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	enrollments.put("client-1", testEnrollmentBinding(), issued.Add(time.Hour), issued)
+
+	gotIssued, presented, ok := enrollments.times("client-1", "gen-1", issued)
+	if !ok {
+		t.Fatal("a recorded enrollment reported no times")
+	}
+	if !gotIssued.Equal(issued) {
+		t.Fatalf("issuedAt = %v, want the clock put was given, %v", gotIssued, issued)
+	}
+	if presented != nil {
+		t.Fatalf("a credential nothing has presented reports presentedAt = %v", presented)
+	}
+	if _, _, ok := enrollments.times("client-2", "gen-1", issued); ok {
+		t.Fatal("an unknown client reported times")
+	}
+}
+
+// TestMarkPresentedIsFirstWriteWins proves the record answers "when did this
+// session attach" and not "when did it last call": a later presentation leaves
+// the first one in place.
+func TestMarkPresentedIsFirstWriteWins(t *testing.T) {
+	enrollments := newMarshalEnrollments()
+	issued := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	enrollments.put("client-1", testEnrollmentBinding(), issued.Add(time.Hour), issued)
+
+	first, second := issued.Add(time.Minute), issued.Add(2*time.Minute)
+	if !enrollments.markPresented("client-1", first) {
+		t.Fatal("the first presentation was not recorded")
+	}
+	if enrollments.markPresented("client-1", second) {
+		t.Fatal("a later presentation reported itself as the first")
+	}
+	_, presented, ok := enrollments.times("client-1", "gen-1", second)
+	if !ok || presented == nil || !presented.Equal(first) {
+		t.Fatalf("presentedAt = %v, want the first presentation %v", presented, first)
+	}
+}
+
+// TestMarkPresentedUnknownClientRecordsNothing proves a presentation for a
+// client the record does not hold mints no record of its own.
+func TestMarkPresentedUnknownClientRecordsNothing(t *testing.T) {
+	enrollments := newMarshalEnrollments()
+	if enrollments.markPresented("ghost", time.Now().UTC()) {
+		t.Fatal("an unknown client reported a recorded presentation")
+	}
+	if _, _, ok := enrollments.times("ghost", "gen-1", time.Now().UTC()); ok {
+		t.Fatal("marking an unknown client created a record")
+	}
+	if n := enrollments.len(); n != 0 {
+		t.Fatalf("an unknown presentation left %d records", n)
+	}
+}
+
+// TestMarkPresentedAfterRevokeDoesNotResurrect proves a revoked enrollment
+// stays revoked: a presentation that arrives afterwards is not authority
+// anybody revalidated, so it is not recorded.
+func TestMarkPresentedAfterRevokeDoesNotResurrect(t *testing.T) {
+	enrollments := newMarshalEnrollments()
+	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	enrollments.put("client-1", testEnrollmentBinding(), now.Add(time.Hour), now)
+	if !enrollments.revoke("client-1") {
+		t.Fatal("revoke reported no record")
+	}
+
+	if enrollments.markPresented("client-1", now.Add(time.Minute)) {
+		t.Fatal("a revoked enrollment recorded a presentation")
+	}
+	if _, _, ok := enrollments.times("client-1", "gen-1", now.Add(time.Minute)); ok {
+		t.Fatal("a revoked enrollment reported times")
+	}
+	if n := enrollments.len(); n != 0 {
+		t.Fatalf("a presentation resurrected a revoked enrollment: %d records", n)
+	}
+}
+
+// TestTimesDropsExpiredAndStaleRecords proves the read applies live's liveness
+// test instead of reporting whatever the map holds. Nothing else prunes an idle
+// record — live runs when a credential is presented, which a session that never
+// attached does not do — so a report that skipped the test would keep describing
+// a credential that authorizes nothing.
+func TestTimesDropsExpiredAndStaleRecords(t *testing.T) {
+	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+
+	t.Run("expired", func(t *testing.T) {
+		enrollments := newMarshalEnrollments()
+		enrollments.put("client-1", testEnrollmentBinding(), now.Add(time.Hour), now)
+		if !enrollments.markPresented("client-1", now.Add(time.Minute)) {
+			t.Fatal("the presentation was not recorded")
+		}
+		// An hour later the credential lapses, and nobody presents it again.
+		if _, _, ok := enrollments.times("client-1", "gen-1", now.Add(time.Hour)); ok {
+			t.Fatal("an expired enrollment reported times")
+		}
+		if n := enrollments.len(); n != 0 {
+			t.Fatalf("the expired record outlived the read: %d records", n)
+		}
+	})
+
+	t.Run("stale generation", func(t *testing.T) {
+		enrollments := newMarshalEnrollments()
+		enrollments.put("client-1", testEnrollmentBinding(), now.Add(time.Hour), now)
+		if _, _, ok := enrollments.times("client-1", "gen-2", now); ok {
+			t.Fatal("a record from another generation reported times")
+		}
+		if n := enrollments.len(); n != 0 {
+			t.Fatalf("the stale record outlived the read: %d records", n)
+		}
+	})
 }

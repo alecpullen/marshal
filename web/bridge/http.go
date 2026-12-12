@@ -2368,6 +2368,12 @@ type MarshalAccessView struct {
 	// Editable says the surface may write both layers. It follows the policy
 	// the server will actually store, not the connection state.
 	Editable bool `json:"editable"`
+	// CredentialIssuedAt and CredentialPresentedAt are the enrollment's
+	// timestamps, RFC 3339. Present is the distinction the state cannot draw:
+	// a connected session with no CredentialPresentedAt has enrolled, and its
+	// runtime has not presented the credential — no built-in tools.
+	CredentialIssuedAt    string `json:"credentialIssuedAt,omitempty"`
+	CredentialPresentedAt string `json:"credentialPresentedAt,omitempty"`
 }
 
 // price recomputes the effective access from the layers the view carries, in
@@ -2624,6 +2630,28 @@ func (s *Server) marshalAccessView(projectID, sessionID, workerID string) (Marsh
 		return view, nil
 	}
 	view.ProjectID = resolved
+	// The enrollment's timestamps describe the credential this view's session
+	// holds, so they are read by the client id the binding derives rather than
+	// stored on the view. Generation is not part of that hash, so it is passed
+	// in: times applies live's liveness test, and a record that has expired or
+	// belongs to a previous generation is dropped rather than reported. A
+	// missing record is the answer "this generation holds no live enrollment".
+	if s.marshalEnroll != nil {
+		binding := MarshalSessionBinding{
+			InstanceID: instanceID,
+			ProjectID:  view.ProjectID,
+			SessionID:  sessionID,
+			WorkerID:   workerID,
+			Generation: generation,
+		}
+		now := time.Now()
+		if issued, presented, ok := s.marshalEnroll.times(marshalEnrollmentClientID(binding), generation, now); ok {
+			view.CredentialIssuedAt = issued.UTC().Format(time.RFC3339)
+			if presented != nil {
+				view.CredentialPresentedAt = presented.UTC().Format(time.RFC3339)
+			}
+		}
+	}
 	s.fillMarshalAccessLayers(&view, resolved)
 	return view, nil
 }

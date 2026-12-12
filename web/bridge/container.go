@@ -373,6 +373,10 @@ func (c *containerTransport) start() (io.WriteCloser, io.ReadCloser, io.ReadClos
 	c.mu.Lock()
 	c.conn = conn
 	c.lost = make(chan struct{})
+	// This generation has not been retired: the stop that ended the
+	// previous one no longer applies, so Wait must treat a later hangup
+	// as a generation boundary rather than parking in `wait`.
+	c.stopping = false
 	lost := c.lost
 	c.mu.Unlock()
 
@@ -576,6 +580,9 @@ func (c *containerTransport) Reattach() (io.WriteCloser, io.ReadCloser, io.ReadC
 			c.mu.Lock()
 			c.conn = conn
 			c.lost = make(chan struct{})
+			// Set beside lost, for the same reason as in start(): the
+			// flag describes one generation, and this is a new one.
+			c.stopping = false
 			lost := c.lost
 			c.mu.Unlock()
 			return writeHalf{conn}, &readHalf{c: conn, lost: lost}, io.NopCloser(emptyReader{}), nil
@@ -588,20 +595,35 @@ func (c *containerTransport) Reattach() (io.WriteCloser, io.ReadCloser, io.ReadC
 }
 
 // clearLeftover force-removes a container sitting under this transport's
-// name in any state other than running: exited, created, or dead. Docker
-// refuses `run --name` while such a container exists, so a crashed or
-// timed-out generation would otherwise make every later start fail with a
-// name conflict. A running container is not touched — Open reattaches to
-// it instead, and Kill owns the force-remove.
+// name that is no longer running: exited, created, or dead. Docker refuses
+// `run --name` while such a container exists, so a crashed or timed-out
+// generation would otherwise make every later start fail with a name
+// conflict.
+//
+// The container's state is read, and anything still live — running,
+// paused, restarting — is left alone: a live container is what Open
+// reattaches to, and Kill owns the force-remove. Reading the state matters
+// on the path where listAgentContainers fails and start() is reached with
+// a live container under the name: the start must fail on the name
+// conflict, as it did before this cleanup existed, rather than destroy an
+// agent's in-flight work.
 func (c *containerTransport) clearLeftover() {
 	out, err := c.exec("ps", "-a",
 		"--filter", "name=^"+c.cfg.Name+"$",
-		"--format", "{{.Names}}")
+		"--format", "{{.Names}} {{.State}}")
 	if err != nil {
 		return
 	}
 	for _, line := range strings.Split(string(out), "\n") {
-		if strings.TrimSpace(line) == c.cfg.Name {
+		fields := strings.Fields(line)
+		// A line without a state cannot be classified, so it is left
+		// alone: an unclassified container costs a failed start, and
+		// removing a live one costs the agent's work.
+		if len(fields) < 2 || fields[0] != c.cfg.Name {
+			continue
+		}
+		switch fields[1] {
+		case "exited", "created", "dead", "unknown":
 			_, _ = c.exec("rm", "-f", c.cfg.Name)
 			return
 		}

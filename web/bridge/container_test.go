@@ -363,6 +363,70 @@ func TestContainerKillsPartialStartOnDialFailure(t *testing.T) {
 	}
 }
 
+// A start must never force-remove a live container that happens to sit
+// under the agent's name. The only reason it can be reached with one is
+// that listing the running containers failed: the name conflict that
+// follows fails the start, and the agent keeps its in-flight work.
+func TestContainerStartKeepsLiveLeftoverWhenListingFails(t *testing.T) {
+	tr := newContainerTransport(ContainerConfig{
+		Runtime: "/usr/bin/docker", RuntimeName: "docker", Image: "img", Name: "marshal-agent-live",
+		WorkspaceDir: "/w", SocketDir: t.TempDir(), StateDir: t.TempDir(),
+	})
+	var ran, removed bool
+	tr.run = func(name string, args ...string) ([]byte, error) {
+		if len(args) == 0 {
+			return nil, nil
+		}
+		switch args[0] {
+		case "ps":
+			// The running-container listing fails; the follow-up query
+			// for this name answers.
+			if len(args) == 1 || args[1] != "-a" {
+				return nil, errors.New("runtime busy")
+			}
+			return []byte("marshal-agent-live running\n"), nil
+		case "rm":
+			removed = true
+		case "run":
+			ran = true
+			return []byte("name is already in use"), errors.New("exit status 125")
+		}
+		return nil, nil
+	}
+
+	if _, _, _, err := tr.Open(); err == nil {
+		t.Fatal("Open started a container over a live one, want the name conflict")
+	}
+	if removed {
+		t.Fatal("a live container was force-removed; the start must fail on the conflict instead")
+	}
+	if !ran {
+		t.Fatal("start never reached `run`, so the conflict path was not exercised")
+	}
+}
+
+func TestContainerClearLeftoverRemovesExitedContainer(t *testing.T) {
+	for _, state := range []string{"exited", "created", "dead"} {
+		t.Run(state, func(t *testing.T) {
+			var removed bool
+			tr := newContainerTransport(ContainerConfig{Runtime: "docker", Name: "marshal-agent-a1"})
+			tr.run = func(name string, args ...string) ([]byte, error) {
+				if len(args) > 0 && args[0] == "ps" {
+					return []byte("marshal-agent-a1 " + state + "\n"), nil
+				}
+				if len(args) > 1 && args[0] == "rm" && args[1] == "-f" && args[2] == "marshal-agent-a1" {
+					removed = true
+				}
+				return nil, nil
+			}
+			tr.clearLeftover()
+			if !removed {
+				t.Fatalf("a %s container under the agent's name was not cleared; every later start would fail on the conflict", state)
+			}
+		})
+	}
+}
+
 func TestContainerDetachExecsNothing(t *testing.T) {
 	var calls [][]string
 	c := newContainerTransport(ContainerConfig{Runtime: "docker", Name: "agent-a1"})

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -329,5 +331,243 @@ func TestQueueLeavesOutDiscardedItems(t *testing.T) {
 	}
 	if len(c.Queue().Items) != 1 || c.Queue().Items[0].ItemID != kept.ID {
 		t.Fatalf("the queue holds %v, want only %s", c.Queue().Items, kept.ID)
+	}
+}
+
+// discardRequest names a set of items in one request, each at its stored
+// version, which is what a caller that read them all sends.
+func discardRequest(t *testing.T, s *FactoryStore, requestID string, ids ...string) FactoryDiscardRequest {
+	t.Helper()
+	req := FactoryDiscardRequest{RequestID: requestID}
+	for _, id := range ids {
+		item, err := s.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Items = append(req.Items, FactoryDiscardItem{ID: id, ExpectedVersion: item.Version})
+	}
+	return req
+}
+
+// TestDiscardManyIsAllOrNothing proves one request ends every draft it names,
+// and that a request with one blocked item writes nothing for any of them: the
+// refusal names the item that blocked it, so a caller knows which one to drop
+// or include.
+func TestDiscardManyIsAllOrNothing(t *testing.T) {
+	s, c, now := discardFixture(t)
+	first := queueDraft(t, s, "first", now)
+	second := queueDraft(t, s, "second", now)
+	needed := queueDraft(t, s, "needed", now)
+	dependent := queueDraft(t, s, "dependent", now)
+	if _, err := factoryEdgesOf(t, c, s, dependent.ID, "dependent-needs", []string{needed.ID}, nil); err != nil {
+		t.Fatalf("set the need: %v", err)
+	}
+
+	// The set includes a draft a live item outside it still names, so the whole
+	// request is refused and neither of the other two is written.
+	_, err := s.Discard(discardRequest(t, s, "discard-blocked", first.ID, needed.ID, second.ID), nil, now)
+	if !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("a request with a needed draft answered %v", err)
+	}
+	if !strings.Contains(err.Error(), dependent.Title) {
+		t.Fatalf("the refusal %q does not name the dependent", err)
+	}
+	for _, item := range []FactoryItem{first, second, needed} {
+		after, getErr := s.Get(item.ID)
+		if getErr != nil {
+			t.Fatal(getErr)
+		}
+		if after.State != "draft" {
+			t.Fatalf("%q is %q after a refused request, not a draft", after.Title, after.State)
+		}
+	}
+
+	// Dropping the blocked draft leaves a request that writes both of its own.
+	items, err := s.Discard(discardRequest(t, s, "discard-clean", first.ID, second.ID), nil, now)
+	if err != nil {
+		t.Fatalf("discard two: %v", err)
+	}
+	if len(items) != 2 || items[0].ID != first.ID || items[1].ID != second.ID {
+		t.Fatalf("the request answered %v, not its own two items in order", items)
+	}
+	for _, item := range items {
+		if item.State != "discarded" {
+			t.Fatalf("%q is %q, not discarded", item.Title, item.State)
+		}
+	}
+}
+
+// TestDiscardManyTakesAChainTogether proves edges inside one request block
+// nothing: a feature's plans that need each other go in one call.
+func TestDiscardManyTakesAChainTogether(t *testing.T) {
+	s, c, now := discardFixture(t)
+	alpha := queueDraft(t, s, "alpha", now)
+	beta := queueDraft(t, s, "beta", now)
+	gamma := queueDraft(t, s, "gamma", now)
+	if _, err := factoryEdgesOf(t, c, s, beta.ID, "beta-needs-alpha", []string{alpha.ID}, nil); err != nil {
+		t.Fatalf("beta needs alpha: %v", err)
+	}
+	if _, err := factoryEdgesOf(t, c, s, gamma.ID, "gamma-needs-beta", []string{beta.ID}, nil); err != nil {
+		t.Fatalf("gamma needs beta: %v", err)
+	}
+
+	// One item alone is refused: the chain blocks it.
+	if _, err := s.Discard(discardRequest(t, s, "discard-alpha-alone", alpha.ID), nil, now); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("a draft in a chain was discarded alone: %v", err)
+	}
+
+	items, err := s.Discard(discardRequest(t, s, "discard-chain", alpha.ID, beta.ID, gamma.ID), nil, now)
+	if err != nil {
+		t.Fatalf("discard the chain: %v", err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("the request answered %d items for a chain of 3", len(items))
+	}
+	for _, item := range items {
+		if item.State != "discarded" {
+			t.Fatalf("%q is %q, not discarded", item.Title, item.State)
+		}
+	}
+}
+
+// TestDiscardManyReplays proves a repeat of one request answers the same items
+// and writes nothing: the request id is the identity of the whole call.
+func TestDiscardManyReplays(t *testing.T) {
+	s, _, now := discardFixture(t)
+	first := queueDraft(t, s, "first", now)
+	second := queueDraft(t, s, "second", now)
+	req := discardRequest(t, s, "discard-replay", first.ID, second.ID)
+
+	written, err := s.Discard(req, nil, now)
+	if err != nil {
+		t.Fatalf("discard: %v", err)
+	}
+	again, err := s.Discard(req, nil, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("the repeat was refused: %v", err)
+	}
+	if len(again) != len(written) {
+		t.Fatalf("the repeat answered %d items, want %d", len(again), len(written))
+	}
+	for at := range written {
+		if again[at].ID != written[at].ID || again[at].Version != written[at].Version {
+			t.Fatalf("the repeat rewrote item %d: %s v%d, was %s v%d", at, again[at].ID, again[at].Version, written[at].ID, written[at].Version)
+		}
+	}
+
+	// A different call under the same request id is refused, and the items it
+	// names stay as they were.
+	third := queueDraft(t, s, "third", now)
+	different := FactoryDiscardRequest{
+		RequestID: req.RequestID,
+		Items:     []FactoryDiscardItem{{ID: third.ID, ExpectedVersion: third.Version}},
+	}
+	if _, err := s.Discard(different, nil, now); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("a different call under one request id answered %v", err)
+	}
+	if after, err := s.Get(third.ID); err != nil || after.State != "draft" {
+		t.Fatalf("the refused call discarded %q: %v", third.State, err)
+	}
+}
+
+// TestDiscardManyFinishesAPartialWrite proves the per-item request identity:
+// an append that fails part way leaves the items before it discarded, and the
+// same request again finishes the rest instead of discarding anything twice.
+func TestDiscardManyFinishesAPartialWrite(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 12, 11, 0, 0, 0, time.UTC)
+	first := queueDraft(t, s, "first", now)
+	second := queueDraft(t, s, "second", now)
+	req := discardRequest(t, s, "discard-partial", first.ID, second.ID)
+
+	appends := 0
+	write := s.write
+	s.write = func(b []byte) (int, error) {
+		appends++
+		if appends >= 2 {
+			return 0, os.ErrPermission
+		}
+		return write(b)
+	}
+	if _, err := s.Discard(req, nil, now); !errors.Is(err, ErrFactoryUnavailable) {
+		t.Fatalf("an interrupted discard answered %v", err)
+	}
+	if all := s.List(); len(all) != 2 {
+		t.Fatalf("the interrupted discard left %d items, not 2", len(all))
+	}
+	writtenFirst, err := s.Get(first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if writtenFirst.State != "discarded" {
+		t.Fatalf("the first append did not discard its item: %q", writtenFirst.State)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The same request again, on the journal the failure left.
+	if s, err = OpenFactoryStore(dir); err != nil {
+		t.Fatalf("reopen factory store: %v", err)
+	}
+	defer s.Close()
+	items, err := s.Discard(req, nil, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("a repeat of an interrupted discard was refused: %v", err)
+	}
+	if len(items) != 2 || items[0].ID != first.ID || items[1].ID != second.ID {
+		t.Fatalf("the repeat answered %v, not the request's own two items", items)
+	}
+	if items[0].Version != writtenFirst.Version {
+		t.Fatalf("the repeat rewrote the first item: v%d, was v%d", items[0].Version, writtenFirst.Version)
+	}
+	if items[1].State != "discarded" {
+		t.Fatalf("the repeat did not finish the second item: %q", items[1].State)
+	}
+}
+
+// TestDiscardManyRefusesAStaleVersion proves the version a caller read is part
+// of the request: an item that moved on refuses the whole call, and the items
+// beside it stay as they were.
+func TestDiscardManyRefusesAStaleVersion(t *testing.T) {
+	s, _, now := discardFixture(t)
+	first := queueDraft(t, s, "first", now)
+	second := queueDraft(t, s, "second", now)
+
+	// The caller reads the set, then someone edits the second draft.
+	req := discardRequest(t, s, "discard-stale", first.ID, second.ID)
+	if _, err := s.Update(second.ID, "edit-second", second.Version, jsonCommand(t, "edit"), func(dst *FactoryItem) error {
+		dst.Draft.Plan = "a different plan"
+		return nil
+	}, now); err != nil {
+		t.Fatalf("edit the second draft: %v", err)
+	}
+	if _, err := s.Discard(req, nil, now); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("a stale request answered %v", err)
+	}
+	if after, err := s.Get(first.ID); err != nil || after.State != "draft" {
+		t.Fatalf("the stale request discarded the item beside it: %v", err)
+	}
+	if after, err := s.Get(second.ID); err != nil || after.State != "draft" {
+		t.Fatalf("the stale request discarded its own item: %v", err)
+	}
+}
+
+// TestDiscardManyRefusesMoreThan32 proves one request names at most the
+// submission limit, so a discard and a submission are bounded the same way.
+func TestDiscardManyRefusesMoreThan32(t *testing.T) {
+	s, _, now := discardFixture(t)
+	req := FactoryDiscardRequest{RequestID: "discard-many"}
+	for n := 0; n <= factorySubmissionMaxPlans; n++ {
+		req.Items = append(req.Items, FactoryDiscardItem{ID: fmt.Sprintf("item-%d", n), ExpectedVersion: 1})
+	}
+	if _, err := s.Discard(req, nil, now); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("a request naming %d items answered %v", len(req.Items), err)
+	} else if !strings.Contains(err.Error(), "at most") {
+		t.Fatalf("the refusal is %q, which does not say the limit", err)
 	}
 }

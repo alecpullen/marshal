@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -126,4 +127,144 @@ func factoryApplyDiscardState(i *FactoryItem, reason string, p *factoryPrincipal
 	// The event is journalled whether or not there is a principal: the reason is
 	// the person's note, and a Studio command has no attribution to lose.
 	i.History = append(i.History, p.event("discarded", message, "", now))
+}
+
+// Discard ends every draft one request names, or none of them.
+//
+// The usual case is a whole set of plans that went wrong together, so the whole
+// set is checked under this store's lock before the first append: an item that
+// is not here, has moved on, is no longer a draft, was ever approved, or is
+// still named by a live item outside the set refuses the whole request naming
+// the item that blocked it, and nothing is written.
+//
+// The call's request id is the replay identity of the whole request, hashed as
+// sent, the way a submission's request is (factorySubmission.go): a repeat of
+// the same call answers the same items, and a different call under one request
+// id is refused as a conflict. Each item's record carries a request id derived
+// from the call's, so a repeat after a partial write finishes the rest instead
+// of discarding anything twice.
+//
+// Edges between two items of the same request do not block either of them: a
+// chain of drafts that need each other goes in one call, which is what lets a
+// person throw away a feature's whole plan set.
+func (s *FactoryStore) Discard(req FactoryDiscardRequest, p *factoryPrincipal, now time.Time) ([]FactoryItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refused() {
+		return nil, ErrFactoryUnavailable
+	}
+	if strings.TrimSpace(req.RequestID) == "" {
+		return nil, fmt.Errorf("%w: requestId required", errFactoryInput)
+	}
+	if len(req.Items) == 0 {
+		return nil, fmt.Errorf("%w: a discard names no items", ErrFactoryConflict)
+	}
+	if len(req.Items) > factorySubmissionMaxPlans {
+		return nil, fmt.Errorf("%w: a discard names %d items, and at most %d may be discarded in one request", ErrFactoryConflict, len(req.Items), factorySubmissionMaxPlans)
+	}
+	reason, err := factoryDiscardReason(req.Reason)
+	if err != nil {
+		return nil, err
+	}
+	// The set the call ends, by id: an item named twice is one item, and the
+	// duplicate is refused rather than silently written twice.
+	discarding := make(map[string]bool, len(req.Items))
+	for _, entry := range req.Items {
+		if strings.TrimSpace(entry.ID) == "" {
+			return nil, fmt.Errorf("%w: a discard names an item with no id", errFactoryInput)
+		}
+		if entry.ExpectedVersion == 0 {
+			return nil, fmt.Errorf("%w: item %s names no expected version", errFactoryInput, entry.ID)
+		}
+		if discarding[entry.ID] {
+			return nil, fmt.Errorf("%w: item %s is named twice in one discard", ErrFactoryConflict, entry.ID)
+		}
+		discarding[entry.ID] = true
+	}
+
+	// The whole request, hashed as sent, is what a repeat is recognised by: the
+	// reason and every expected version are part of it, so a call that differs
+	// in any of them is a different call rather than a repeat.
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	canonical, err := factoryCanonical(raw)
+	if err != nil {
+		return nil, err
+	}
+	hash := factoryDigest(append([]byte("discard:"), canonical...))
+	// A record this request id already wrote tells a repeat from a different
+	// call under one id, before any item is read.
+	prefix := req.RequestID + ":"
+	for request, payload := range s.requests {
+		if !strings.HasPrefix(request, prefix) {
+			continue
+		}
+		if payload.CommandHash != hash {
+			return nil, fmt.Errorf("%w: the request id was already used for a different discard", ErrFactoryConflict)
+		}
+		break
+	}
+
+	// Every item the journal holds, so a refusal names the live dependents of
+	// the set rather than only the ones read so far.
+	all := make([]FactoryItem, 0, len(s.items))
+	for _, stored := range s.items {
+		all = append(all, factoryCopy(stored))
+	}
+	itemsFunc := func() []FactoryItem { return all }
+
+	// The call's answer, in the call's order, and the appends this call will
+	// write once every item has been checked.
+	out := make([]FactoryItem, len(req.Items))
+	type discardAppend struct {
+		at      int
+		request string
+		item    FactoryItem
+	}
+	var appends []discardAppend
+	for at, entry := range req.Items {
+		request := prefix + entry.ID
+		if written, ok, replayErr := s.replayRequest(request, entry.ID, hash); ok {
+			if replayErr != nil {
+				return nil, replayErr
+			}
+			// A repeat of this call: this item was already discarded, and its
+			// stored record is the answer.
+			out[at] = written
+			continue
+		}
+		old, ok := s.items[entry.ID]
+		if !ok {
+			return nil, fmt.Errorf("%w: item %s", ErrFactoryNotFound, entry.ID)
+		}
+		if old.Version != entry.ExpectedVersion {
+			return nil, &factoryStaleError{current: old.Version, expected: entry.ExpectedVersion}
+		}
+		next := factoryCopy(old)
+		if err := factoryDiscardRefusal(next, discarding, itemsFunc); err != nil {
+			return nil, err
+		}
+		factoryApplyDiscardState(&next, reason, p, now)
+		next.Version++
+		next.UpdatedAt = now.UTC()
+		if err := validateFactoryItem(next); err != nil {
+			return nil, err
+		}
+		out[at] = next
+		appends = append(appends, discardAppend{at: at, request: request, item: next})
+	}
+
+	// Every item was checked, so the writes go in the request's order. An append
+	// that fails part way leaves the items before it discarded, and a repeat of
+	// the call finishes the rest.
+	for _, next := range appends {
+		stored, err := s.append(next.request, hash, next.item)
+		if err != nil {
+			return nil, err
+		}
+		out[next.at] = stored
+	}
+	return out, nil
 }

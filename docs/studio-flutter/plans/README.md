@@ -57,5 +57,10 @@ F0 was executed directly from its spec and has no plan.
 | 25 | [FF-4 Factory Floor screen & inspector](2026-12-03-ff-4-floor-screen-plan.md) | 23, 24 |
 | 26 | [FF-5 Slim Icon Rail & `/floor` cutover](2026-12-03-ff-5-shell-rail-cutover-plan.md) | 25 |
 | 27 | [The Floor without the order graph](2026-12-11-floor-without-order-graph-plan.md) | 25; spec [`../factory-floor.md`](../factory-floor.md) §7 |
+| 28 | [Floor attention 1: who an item waits on, and its timeline](2026-12-12-floor-attention-1-waiting-and-timeline-plan.md) | `main` (`a734260d`); spec [`../floor-attention.md`](../floor-attention.md); Go only |
+| 29 | [Floor attention 2: `TimeTrack` and tap tips](2026-12-12-floor-attention-2-timetrack-and-tap-tips-plan.md) | Nothing; may run beside 28 |
+| 30 | [Floor attention 3: the attention list](2026-12-12-floor-attention-3-attention-list-plan.md) | 28, 29, factory legibility 3 and 5 |
+| 31 | [Floor attention 4: item modal, pin, narrow sheet, `/floor?item=`](2026-12-12-floor-attention-4-item-modal-and-pin-plan.md) | 30 |
+| 32 | [Floor attention 5: the Timeline view](2026-12-12-floor-attention-5-timeline-view-plan.md) | 31 |
 
 The Svelte Studio is frozen, bug fixes only, from the start of plan 2.

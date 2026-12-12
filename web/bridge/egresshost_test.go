@@ -532,6 +532,12 @@ func TestEgressSidecarEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The upstream is an httptest TLS server on loopback, on an ephemeral
+	// port: the two production guards (no private dial targets, no injection
+	// off 443) would refuse it. This test is about the sidecar's policy
+	// stream, not about those guards, which have tests of their own.
+	sc.Proxy().allowPrivateForTest.Store(true)
+	sc.Proxy().allowNon443InjectForTest.Store(true)
 	upPool := x509.NewCertPool()
 	upPool.AddCert(up.Certificate())
 	sc.Proxy().upstream = &tls.Config{RootCAs: upPool}

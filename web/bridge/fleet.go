@@ -2003,10 +2003,20 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		}()
 		if run := wsRes.Doc.Setup.Run; run != "" {
 			rtPath, _, _ := f.runtimeInfo()
-			cfg, err := f.containerConfigFor(a, rtPath, rtName)
+			// The setup container reaches the network under the workspace's own
+			// policy, through the same proxy wiring the agent will get: a setup
+			// script that installs packages must not be the one unrestricted
+			// step in an otherwise restricted workspace.
+			setupWiring, setupCleanup, _, werr := f.egressSetupWiring(ctx, a)
+			if werr != nil {
+				cleanTree()
+				return "", werr
+			}
+			cfg, err := f.containerConfigWith(a, rtPath, rtName, setupWiring)
 			if err == nil {
 				err = f.runWorkspaceSetup(ctx, cfg, run)
 			}
+			setupCleanup()
 			if err != nil {
 				cleanTree()
 				return "", err

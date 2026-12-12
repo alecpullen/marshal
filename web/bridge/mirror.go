@@ -26,6 +26,9 @@ func mirrorDir(stateDir, url string) string {
 // if present, and returns its path. One mirror per URL is shared by every
 // agent working on that repo, so only the first clone pays full cost.
 func (g *gitRunner) EnsureMirror(stateDir, url string, cred Credential) (string, error) {
+	if err := validateRepoURL(url); err != nil {
+		return "", fmt.Errorf("mirror: %w", err)
+	}
 	dir := mirrorDir(stateDir, url)
 
 	// Serialise concurrent calls for the same URL so two agents spawning
@@ -47,7 +50,7 @@ func (g *gitRunner) EnsureMirror(stateDir, url string, cred Credential) (string,
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return "", fmt.Errorf("create mirror parent: %w", err)
 	}
-	if _, err := g.run("", cred, "clone", "--mirror", url, dir); err != nil {
+	if _, err := g.run("", cred, "clone", "--mirror", "--", url, dir); err != nil {
 		// A half-written mirror would be treated as valid next time.
 		_ = os.RemoveAll(dir)
 		return "", fmt.Errorf("create mirror: %w", err)
@@ -88,7 +91,7 @@ func (g *gitRunner) EnsureMirrorCapped(ctx context.Context, stateDir, url string
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := g.runCtx(cloneCtx, "", cred, "clone", "--mirror", url, dir)
+		_, err := g.runCtx(cloneCtx, "", cred, "clone", "--mirror", "--", url, dir)
 		done <- err
 	}()
 

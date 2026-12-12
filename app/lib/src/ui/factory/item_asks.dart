@@ -188,10 +188,13 @@ class _ItemAsksState extends State<ItemAsks> {
       _adopt(widget.draft);
     }
     // A new version has answered whatever was in flight, and with it any
-    // refusal the card was explaining.
+    // refusal the card was explaining. The form follows the status too: an
+    // item that moved on is drawn from its new status, not from a form the
+    // person opened for the one before (factory-legibility D4).
     if (old.item.version != widget.item.version) {
       _acceptError = null;
       _adoptError = null;
+      _changing = false;
     }
     _draft.settle(widget.item.version);
   }
@@ -422,7 +425,11 @@ class _ItemAsksState extends State<ItemAsks> {
   }
 
   /// What a stop on known findings offers (design C5): accept and mark ready,
-  /// the existing retry as more rounds, and stop — and nothing else.
+  /// the retry, and stop — and nothing else. The retry is the model's own:
+  /// with rounds left it opens the form and sends what it holds, and with none
+  /// left it is one click that grants nothing, beside the action that opens
+  /// the form for a person who wants to change rounds or model
+  /// (factory-legibility D4).
   ///
   /// Every other ask keeps the actions the model built for it, less the ones
   /// this host cannot take.
@@ -431,7 +438,8 @@ class _ItemAsksState extends State<ItemAsks> {
     // nothing is worse than one fewer answer (§7), as with the acceptance.
     final offered = [
       for (final action in ask.actions)
-        if (action.label != adoptHeadLabel || widget.onAdoptHead != null) action,
+        if (action.label != adoptHeadLabel || widget.onAdoptHead != null)
+          action,
     ];
     final convergence = _convergenceOf(ask);
     final actions = convergence == null

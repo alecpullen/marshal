@@ -73,6 +73,11 @@ func Discover(repoRoot, plansDir string) []Candidate {
 		if entry.IsDir() {
 			return nil
 		}
+		// A symlinked .md could name a file outside the plans directory (and
+		// outside the repository). Discovery only lists real plans.
+		if entry.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
 		if strings.EqualFold(filepath.Ext(entry.Name()), ".md") {
 			matches = append(matches, path)
 		}
@@ -145,8 +150,8 @@ func completedCount(repoRoot, slug string) (int, error, bool) {
 				done, err := (pipeline.Ledger{Path: paths.Ledger()}).CompletedTasks()
 				return len(done), err, false
 			}
-			done, _ := (pipeline.Ledger{Path: paths.Ledger()}).CompletedTasks()
-			return len(done), nil, true // non-terminal
+			done, err := (pipeline.Ledger{Path: paths.Ledger()}).CompletedTasks()
+			return len(done), err, true // non-terminal
 		}
 	}
 	done, err := (pipeline.Ledger{Path: paths.Ledger()}).CompletedTasks()
@@ -176,6 +181,15 @@ func assertPlansInsideRepo(repoRoot, plansDir string) error {
 	return nil
 }
 
+// maxSlugRunes caps a draft slug. The slug is part of a file name, and long
+// goals used to produce names past the filesystem's limit, which then made the
+// "does this path exist?" probe fail with ENAMETOOLONG instead of ENOENT.
+const maxSlugRunes = 80
+
+// maxDraftCollisions bounds the -2, -3, … search so a directory that somehow
+// reports every candidate as taken cannot spin forever.
+const maxDraftCollisions = 10000
+
 // DraftPath resolves the path for a new plan candidate under the configured
 // plans directory (relative to repoRoot). It creates no files. The goal is
 // slugified to lowercase ASCII hyphenated text, prefixed with the date as
@@ -191,15 +205,29 @@ func DraftPath(repoRoot, plansDir, goal string, now time.Time) (string, error) {
 		return "", err
 	}
 	slug := strings.Trim(slugRe.ReplaceAllString(strings.ToLower(goal), "-"), "-")
+	// The slug is pure ASCII after slugRe, so a byte cap is a rune cap; trim
+	// any hyphen the cut leaves dangling.
+	if len(slug) > maxSlugRunes {
+		slug = strings.Trim(slug[:maxSlugRunes], "-")
+	}
 	if slug == "" {
 		slug = "plan"
 	}
 	base := fmt.Sprintf("%s-%s", now.Format("2006-01-02"), slug)
 	path := filepath.Join(dir, base+".md")
-	for n := 2; ; n++ {
-		if _, err := os.Stat(path); os.IsNotExist(err) {
+	for n := 2; n <= maxDraftCollisions; n++ {
+		_, err := os.Stat(path)
+		if err == nil {
+			path = filepath.Join(dir, fmt.Sprintf("%s-%d.md", base, n))
+			continue
+		}
+		if os.IsNotExist(err) {
 			return path, nil
 		}
-		path = filepath.Join(dir, fmt.Sprintf("%s-%d.md", base, n))
+		// Any other error (ENAMETOOLONG, EACCES, ENOTDIR) is not "free": the
+		// old loop treated every failure as free and kept probing, which on a
+		// too-long name spun forever appending -2, -3, -4…
+		return "", fmt.Errorf("sddplans: %s: %w", path, err)
 	}
+	return "", fmt.Errorf("sddplans: no free draft path for %q after %d attempts", base, maxDraftCollisions)
 }

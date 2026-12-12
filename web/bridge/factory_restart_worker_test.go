@@ -407,7 +407,17 @@ func TestFactoryItemOnARestartRefusalRecoversOnACheck(t *testing.T) {
 			if done.Decision != nil || len(done.Rounds) != 1 || done.Rounds[0].Number != 1 {
 				t.Fatalf("after the resume: decision %+v rounds %+v", done.Decision, done.Rounds)
 			}
-			if kinds := f.awaitKind(t, "implement"); kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
+			// The implement runs off the tick, so the wait is on the effect the
+			// assertion names: a worker still recorded live is parked first, and
+			// one the journal already parked resumes straight away. Waiting for
+			// the implement rather than a count of effects is what keeps this
+			// honest — Execute records a kind before it runs it, so a count can
+			// catch the resume while the implement is still being dispatched.
+			want := 2
+			if !parked {
+				want = 3
+			}
+			if kinds := f.awaitKind(t, "implement"); len(kinds) < want || kinds[len(kinds)-2] != "resume" {
 				t.Fatalf("ran %v, want the resume then the implement it was refused", kinds)
 			}
 		})

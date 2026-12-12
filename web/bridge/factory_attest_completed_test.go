@@ -212,3 +212,111 @@ func TestFactoryAttestationMustNameTheSettledWorker(t *testing.T) {
 		t.Fatalf("a rejected attestation changed the item: %+v", got)
 	}
 }
+
+// reviewInFlightItem journals a review that was dispatched to a reviewer whose
+// process the daemon lost, with no report and nothing else outstanding.
+func reviewInFlightItem(t *testing.T, s *FactoryStore, now time.Time) (FactoryItem, FactoryWorker) {
+	t.Helper()
+	req := factoryReq()
+	req.RequestID, req.Title = "attest-review", "attest review"
+	req.Config.TargetBranch = "main"
+	created, err := s.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewer := FactoryWorker{AgentID: "rev-1", SessionID: "s2", Role: "reviewer", SpawnEffectID: "spawn-reviewer"}
+	saved, err := s.Update(created.ID, "review-in-flight", created.Version, json.RawMessage(`{"review":true}`), func(dst *FactoryItem) error {
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: now}}
+		dst.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 5, At: now}}
+		dst.State = "reviewing"
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.BaseSHA = "base"
+		dst.Workers = []FactoryWorker{reviewer}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: "impl-1", BaseSHA: "base", HeadSHA: "head"}}
+		dst.Effects = []FactoryEffect{
+			{ID: "impl-1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+				Outcome: &FactoryOutcome{EffectID: "impl-1", Confirmed: true, HeadSHA: "head", TreeSHA: "tree", Report: &FactoryReport{OperationID: "impl-1", Outcome: "complete"}}},
+			{ID: "rev-1", Kind: "review", Status: "dispatched", WorkerRole: "reviewer", Round: 1, ApprovalRevision: 1,
+				Worker: &reviewer, ExpectedHead: "head", ExpectedBase: "base"},
+		}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saved, reviewer
+}
+
+// TestAttestInFlightReviewParksReviewerAndRetryResumesReview covers an operator
+// attesting that the worker behind an interrupted review stopped.
+//
+// The attestation is journalled as the park it stands for: the reviewer is
+// parked, so the reconcile pass stops asking after a runtime the person has
+// accounted for, and the interrupted review is the step the retry resumes.
+func TestAttestInFlightReviewParksReviewerAndRetryResumesReview(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	req := factoryReq()
+	req.RequestID = "attest-review-create"
+	item, reviewer := reviewInFlightItem(t, s, now)
+	_ = req
+	f := &loopEffects{store: s, observation: FactoryObservation{
+		BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, ObservedAt: now,
+	}}
+	c := NewFactoryController(s, f, func() time.Time { return now })
+	c.admitAfterRecovery()
+
+	reason := "worker " + reviewer.AgentID + " stopped: the operator stopped it"
+	attested, err := c.reconcile(context.Background(), item, true, reason)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := attested.Effects[len(attested.Effects)-1]
+	if last.Status != "completed" || last.ResumeTo != "review" {
+		t.Fatalf("the attestation left %s (resumeTo %q), want the interrupted review resumed", last.Status, last.ResumeTo)
+	}
+	if last.Worker == nil || last.Worker.AgentID != reviewer.AgentID || last.Worker.Role != "reviewer" {
+		t.Fatalf("the attestation named %+v, want the reviewer", last.Worker)
+	}
+	if len(attested.Workers) != 1 || !attested.Workers[0].Parked {
+		t.Fatalf("the attested reviewer was left live: %+v", attested.Workers)
+	}
+	// The pass that follows asks nothing new of the parked reviewer.
+	settled, err := c.reconcile(context.Background(), attested, true, reason)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settled.Decision == nil || settled.Decision.Kind != "worker_failed" {
+		t.Fatalf("the decision after the attestation: %+v", settled.Decision)
+	}
+	if settled.Version != attested.Version {
+		t.Fatalf("the parked reviewer was asked after again: version %d→%d", attested.Version, settled.Version)
+	}
+
+	retried, err := c.Command(context.Background(), item.ID, FactoryCommand{
+		RequestID: "retry-1", ExpectedVersion: settled.Version, Kind: "retry",
+		DecisionID: settled.Decision.ID, Reason: "the reviewer is gone; resume it", AdditionalRounds: 1,
+	})
+	if err != nil {
+		t.Fatalf("retry of the attested review: %v", err)
+	}
+	resume := retried.Effects[len(retried.Effects)-1]
+	if resume.Kind != "resume" || resume.WorkerRole != "reviewer" {
+		t.Fatalf("the retry journalled %s/%s, want a resume of the reviewer", resume.Kind, resume.WorkerRole)
+	}
+	if resume.Worker == nil || resume.Worker.AgentID != reviewer.AgentID {
+		t.Fatalf("the retry resumes %+v, want the attested reviewer", resume.Worker)
+	}
+	// Ticking: the resume runs on the kept session, and the step it hands on to
+	// is the review the attestation interrupted.
+	c.tick(context.Background())
+	done := tickUntil(t, c, s, item.ID, func(i FactoryItem) bool { return len(i.Effects) > 2 })
+	derived := done.Effects[len(done.Effects)-1]
+	if derived.Kind != "review" || derived.WorkerRole != "reviewer" {
+		t.Fatalf("the resumed reviewer continues into %s/%s, want the review", derived.Kind, derived.WorkerRole)
+	}
+}

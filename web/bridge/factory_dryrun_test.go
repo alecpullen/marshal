@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -371,5 +372,230 @@ func TestHTTPDryRunCreateAnswersWithoutWriting(t *testing.T) {
 	}
 	if body.Digests.SpecBytes != specBytes || body.Digests.SpecSha256 != specSha {
 		t.Fatalf("answer spec digest = %+v, want %d bytes and %s", body.Digests, specBytes, specSha)
+	}
+}
+
+// dryRunItems answers every item a submission's dry run reported, by plan key.
+func dryRunItems(t *testing.T, value map[string]any) map[string]map[string]any {
+	t.Helper()
+	raw, ok := value["items"].([]any)
+	if !ok {
+		t.Fatalf("a dry run answered no items: %v", value)
+	}
+	out := make(map[string]map[string]any, len(raw))
+	for _, entry := range raw {
+		item, ok := entry.(map[string]any)
+		if !ok {
+			t.Fatalf("a dry run's item is not an object: %v", entry)
+		}
+		key, _ := item["key"].(string)
+		out[key] = item
+	}
+	return out
+}
+
+// TestDryRunSubmissionNamesEveryBadPlan pins decision 4: one dry run of a
+// submission resolves every plan independently, so a caller learns everything to
+// fix at once instead of one refusal per call — and it writes nothing.
+func TestDryRunSubmissionNamesEveryBadPlan(t *testing.T) {
+	fx := newMCPFactoryToolFixture(t, fullGrant())
+	before := fx.journalBytes(t)
+
+	noBranch := fx.submitConfig()
+	delete(noBranch, "targetBranch")
+	badRoute := fx.submitConfig()
+	badRoute["implementerRouting"] = json.RawMessage(`{"model":"unknown/model"}`)
+
+	args := fx.submitArgs("dry-feature",
+		fx.submittedPlan("one", map[string]any{"config": fx.submitConfig()}),
+		fx.submittedPlan("two", map[string]any{"config": noBranch}),
+		fx.submittedPlan("three", map[string]any{
+			"config": fx.submitConfig(),
+			"needs":  []string{"item-that-does-not-exist"},
+		}),
+		fx.submittedPlan("four", map[string]any{"config": badRoute}),
+		fx.submittedPlan("five", map[string]any{
+			"config":       fx.submitConfig(),
+			"notAlongside": []string{"key:one"},
+		}),
+	)
+	args["dryRun"] = true
+	value := factoryToolOK(t, fx.srv, fx.token, factoryToolSubmitPlans, args)
+	items := dryRunItems(t, value)
+	if len(items) != 5 {
+		t.Fatalf("the dry run answered %d plans, want 5: %v", len(items), items)
+	}
+	// The two good plans are answers, not refusals, and one of them keeps its
+	// key edge as the key: nothing written can turn it into an item id.
+	for _, key := range []string{"one", "five"} {
+		if _, refused := items[key]["refusal"]; refused {
+			t.Fatalf("plan %q was refused: %v", key, items[key])
+		}
+	}
+	if alongside, _ := items["five"]["notAlongside"].([]any); len(alongside) != 1 || alongside[0] != "key:one" {
+		t.Fatalf("plan five's not-alongside = %v, want key:one", items["five"]["notAlongside"])
+	}
+	// The three bad plans are each refused, with the code and the reason the
+	// real call would answer.
+	for _, key := range []string{"two", "three", "four"} {
+		refusal, ok := items[key]["refusal"].(map[string]any)
+		if !ok {
+			t.Fatalf("plan %q was not refused: %v", key, items[key])
+		}
+		if refusal["code"] == "" || refusal["reason"] == "" {
+			t.Fatalf("plan %q's refusal is %v, want a code and a reason", key, refusal)
+		}
+		if reason, _ := refusal["reason"].(string); strings.Contains(reason, fx.root) {
+			t.Fatalf("plan %q's reason carries the project path: %q", key, reason)
+		}
+	}
+	if field := items["two"]["refusal"].(map[string]any)["field"]; field != "plans[1].config.targetBranch" {
+		t.Fatalf("plan two's refusal named field %v, want plans[1].config.targetBranch", field)
+	}
+	if after := fx.journalBytes(t); !bytes.Equal(before, after) {
+		t.Fatal("a dry run of a submission appended to the journal")
+	}
+	if len(fx.store.List()) != 0 {
+		t.Fatalf("a dry run of a submission stored %d items", len(fx.store.List()))
+	}
+}
+
+// TestDryRunSubmissionShapeErrorIsAnsweredAlone pins spec 2 D3's exception: a
+// shape error that makes the plan list unreadable is answered on its own, not
+// as per-plan refusals.
+func TestDryRunSubmissionShapeErrorIsAnsweredAlone(t *testing.T) {
+	fx := newMCPFactoryToolFixture(t, fullGrant())
+	before := fx.journalBytes(t)
+	args := fx.submitArgs("dry-shape",
+		fx.submittedPlan("same", map[string]any{"config": fx.submitConfig()}),
+		fx.submittedPlan("same", map[string]any{"config": fx.submitConfig()}),
+	)
+	args["dryRun"] = true
+	reply, value := runFactoryTool(t, fx.srv, fx.token, factoryToolSubmitPlans, args)
+	if !reply.IsError {
+		t.Fatalf("a dry run of a shape-broken submission succeeded: %v", value)
+	}
+	if _, ok := value["items"]; ok {
+		t.Fatalf("a shape refusal answered items: %v", value)
+	}
+	if value["code"] != factoryCodeInvalidInput {
+		t.Fatalf("the shape refusal code is %v, want %q", value["code"], factoryCodeInvalidInput)
+	}
+	if message, _ := value["message"].(string); !strings.Contains(message, "used by more than one plan") {
+		t.Fatalf("the shape refusal is %q, want the shape check's own sentence", message)
+	}
+	if after := fx.journalBytes(t); !bytes.Equal(before, after) {
+		t.Fatal("a refused dry run appended to the journal")
+	}
+}
+
+// TestExpectedPlansMismatchWritesNothing pins decision 6: a submission that
+// states a plan count and holds another number is refused before anything else
+// happens, naming the field.
+func TestExpectedPlansMismatchWritesNothing(t *testing.T) {
+	fx := newMCPFactoryToolFixture(t, fullGrant())
+	before := fx.journalBytes(t)
+	args := fx.submitArgs("expected-mismatch",
+		fx.submittedPlan("one", map[string]any{"config": fx.submitConfig()}),
+		fx.submittedPlan("two", map[string]any{"config": fx.submitConfig()}),
+	)
+	args["expectedPlans"] = 3
+	reply, value := runFactoryTool(t, fx.srv, fx.token, factoryToolSubmitPlans, args)
+	if !reply.IsError {
+		t.Fatalf("a submission with the wrong plan count succeeded: %v", value)
+	}
+	if value["code"] != factoryCodeInvalidInput || value["field"] != "plans" {
+		t.Fatalf("the refusal is %v, want invalid input on plans", value)
+	}
+	if value["message"] != "invalid request: the submission names 2 plans and expected 3" {
+		t.Fatalf("the refusal reason is %q", value["message"])
+	}
+	if len(fx.store.List()) != 0 {
+		t.Fatalf("a refused submission stored %d items", len(fx.store.List()))
+	}
+	if after := fx.journalBytes(t); !bytes.Equal(before, after) {
+		t.Fatal("a refused submission appended to the journal")
+	}
+}
+
+// TestExpectedPlansMatchBehavesAsBefore pins the other half of decision 6: a
+// submission that states the count it holds behaves exactly as one that states
+// none.
+func TestExpectedPlansMatchBehavesAsBefore(t *testing.T) {
+	fx := newMCPFactoryToolFixture(t, fullGrant())
+	plan := func(key string) map[string]any {
+		return fx.submittedPlan(key, map[string]any{"config": fx.submitConfig()})
+	}
+	without := factoryToolOK(t, fx.srv, fx.token, factoryToolSubmitPlans,
+		fx.submitArgs("countless", plan("one"), plan("two")))
+	withArgs := fx.submitArgs("counted", plan("one"), plan("two"))
+	withArgs["expectedPlans"] = 2
+	with := factoryToolOK(t, fx.srv, fx.token, factoryToolSubmitPlans, withArgs)
+
+	for _, value := range []map[string]any{without, with} {
+		plans := submittedPlans(t, value)
+		if len(plans) != 2 {
+			t.Fatalf("the submission answered %d plans, want 2", len(plans))
+		}
+		for _, submitted := range plans {
+			if submitted["state"] != "draft" || submitted["itemId"] == "" {
+				t.Fatalf("a plan of the submission is %v, want a stored draft", submitted)
+			}
+		}
+	}
+}
+
+// TestRequestOptionsStayOutOfTheReplayIdentity pins decision 7: dryRun and
+// expectedPlans are request options, so a repeat of a real call with
+// expectedPlans added is the same call and replays instead of writing a second
+// set.
+func TestRequestOptionsStayOutOfTheReplayIdentity(t *testing.T) {
+	fx := newMCPFactoryToolFixture(t, fullGrant())
+	plan := func() map[string]any {
+		return fx.submittedPlan("one", map[string]any{"config": fx.submitConfig()})
+	}
+	first := factoryToolOK(t, fx.srv, fx.token, factoryToolSubmitPlans, fx.submitArgs("replay-set", plan()))
+	lines := fx.journalLines(t)
+
+	// The same call again, this time stating the count it holds: the hashed
+	// request is the plan, so this is the same submission.
+	again := fx.submitArgs("replay-set", plan())
+	again["expectedPlans"] = 1
+	second := factoryToolOK(t, fx.srv, fx.token, factoryToolSubmitPlans, again)
+
+	if fx.journalLines(t) != lines {
+		t.Fatalf("the repeat appended to the journal: %d records, want %d", fx.journalLines(t), lines)
+	}
+	firstID := submittedPlans(t, first)[0]["itemId"]
+	secondID := submittedPlans(t, second)[0]["itemId"]
+	if firstID != secondID {
+		t.Fatalf("the repeat wrote item %v, want the %v it already had", secondID, firstID)
+	}
+}
+
+// TestRealSubmissionAnswersDigestsPerPlan pins decision 5 for submissions: each
+// plan's answer carries the byte counts and digests of what it stored.
+func TestRealSubmissionAnswersDigestsPerPlan(t *testing.T) {
+	fx := newMCPFactoryToolFixture(t, fullGrant())
+	value := factoryToolOK(t, fx.srv, fx.token, factoryToolSubmitPlans, fx.submitArgs("digest-set",
+		fx.submittedPlan("one", map[string]any{"config": fx.submitConfig()}),
+		fx.submittedPlan("two", map[string]any{"config": fx.submitConfig()}),
+	))
+	plans := submittedPlans(t, value)
+	if len(plans) != 2 {
+		t.Fatalf("the submission answered %d plans, want 2", len(plans))
+	}
+	for _, plan := range plans {
+		stored, err := fx.store.Get(plan["itemId"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		planBytes, planSha, specBytes, specSha := digestOfTexts(stored.Draft.Plan, stored.Draft.Spec)
+		if int(plan["planBytes"].(float64)) != planBytes || plan["planSha256"] != planSha {
+			t.Fatalf("plan %v digest = %v/%v, want %d/%s", plan["key"], plan["planBytes"], plan["planSha256"], planBytes, planSha)
+		}
+		if int(plan["specBytes"].(float64)) != specBytes || plan["specSha256"] != specSha {
+			t.Fatalf("plan %v digest = %v/%v, want %d/%s", plan["key"], plan["specBytes"], plan["specSha256"], specBytes, specSha)
+		}
 	}
 }

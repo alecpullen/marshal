@@ -474,6 +474,15 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
 		return
 	}
+	// The count the caller states is checked first, before the shape check and
+	// before any plan is resolved: a submission whose plan list is not the one
+	// the caller meant is refused before anything else happens, and nothing is
+	// written (spec 2 D5).
+	if a.ExpectedPlans != nil && *a.ExpectedPlans != len(a.Plans) {
+		writeFactoryToolFailure(w, id, factoryFailureOf(factoryInputRefusal("plans",
+			fmt.Sprintf("the submission names %d plans and expected %d", len(a.Plans), *a.ExpectedPlans))))
+		return
+	}
 	authority := ""
 	if a.Approve != nil {
 		// The authority the call asks for is the one factory_approve_and_queue
@@ -490,71 +499,26 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
 	}
+	// A dry run answers every plan and writes nothing: the shape first, answered
+	// alone, then each plan's own refusal (spec 2 D3, D4).
+	if a.DryRun {
+		s.factoryToolDryRunSubmit(w, id, c, a, root, authority)
+		return
+	}
 	plans := make([]factorySubmissionPlan, 0, len(a.Plans))
 	// starts holds the backlog entry each plan starts, so the entries are
 	// checked before anything is written and started with the items the store
 	// answers.
 	starts := make([]BacklogEntry, len(a.Plans))
-	var store *BacklogStore
+	work := &factoryToolSubmissionWork{root: root}
 	for at, plan := range a.Plans {
-		key := strings.TrimSpace(plan.Key)
-		config, err := factoryToolSubmissionConfig(a.Defaults, plan.Config)
+		prepared, err := s.factoryToolSubmissionPlan(work, a, at, plan, s.factorySubmissionPrepare)
 		if err != nil {
-			writeFactoryToolFailure(w, id, factoryToolSubmitRefusal(key, err))
+			writeFactoryToolFailure(w, id, factoryToolSubmitRefusal(strings.TrimSpace(plan.Key), err))
 			return
 		}
-		// The plan's request identity is the call's and its key, so a repeat of
-		// the call names the drafts the first attempt wrote (plan 6, finding 2).
-		req, err := s.factoryToolProposal(a.ProjectID, factorySubmissionPlanRequest(a.RequestID, key),
-			plan.Title, plan.Plan, plan.Spec, config, plan.Needs, plan.NotAlongside)
-		if err != nil {
-			writeFactoryToolFailure(w, id, factoryToolSubmitRefusal(key, err))
-			return
-		}
-		// The edges that name items this journal already holds are answered
-		// here, so a plan naming an item it cannot see is invalid input rather
-		// than the store's conflict. A "key:" edge names a plan of the
-		// submission and is the shape check's and the store's to answer.
-		if err := s.factoryToolCheckEdges(FactoryItem{RepoID: req.Config.RepoID},
-			factorySubmissionItemEdges(plan.Needs), factorySubmissionItemEdges(plan.NotAlongside)); err != nil {
-			writeFactoryToolFailure(w, id, factoryToolSubmitRefusal(key, err))
-			return
-		}
-		if entryID := strings.TrimSpace(plan.BacklogEntryID); entryID != "" {
-			if store == nil {
-				if s.fleet == nil {
-					writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
-					return
-				}
-				if store = s.fleet.backlogStore(); store == nil {
-					writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
-					return
-				}
-			}
-			// The entry is checked before the draft is made, exactly as a
-			// create's is: a started, deleted or missing entry refuses the
-			// whole call and leaves nothing behind.
-			entry, err := s.factoryToolStartBacklog(store, root, entryID)
-			if err != nil {
-				writeFactoryToolFailure(w, id, factoryToolSubmitRefusal(key, err))
-				return
-			}
-			req.BacklogEntryID = entry.ID
-			starts[at] = entry
-		}
-		resolved, err := s.factory.PrepareDraft(req)
-		if err != nil {
-			// One call carries many plans, so the field has to say which one,
-			// and whether the value came from the plan or from the call's
-			// defaults.
-			writeFactoryToolFailure(w, id, factoryToolSubmitRefusal(key,
-				factorySubmissionRefusalField(err, at, plan.Config, a.Defaults)))
-			return
-		}
-		plans = append(plans, factorySubmissionPlan{
-			Key: key, Create: req, Resolved: resolved,
-			Needs: plan.Needs, NotAlongside: plan.NotAlongside,
-		})
+		plans = append(plans, prepared.Plan)
+		starts[at] = prepared.Start
 	}
 	sub := factorySubmission{RequestID: a.RequestID, Title: a.Title, Plans: plans}
 	// The shape is checked before any store is touched, so a call that names a
@@ -599,7 +563,7 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 		// A start rides the submission the plan was written in, so a repeat of
 		// the call replays it by the same derived request identity.
 		request := backlogItemStartRequestID(factorySubmissionPlanRequest(a.RequestID, plans[at].Key))
-		if _, err := store.Start(entry.ID, request, entry.Version, BacklogStart{ItemID: items[at].ID}); err != nil {
+		if _, err := work.store.Start(entry.ID, request, entry.Version, BacklogStart{ItemID: items[at].ID}); err != nil {
 			writeFactoryToolFailure(w, id, factoryFailureOf(err))
 			return
 		}
@@ -629,7 +593,8 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 		}
 		plan := factoryToolSubmittedPlan{
 			Key: plans[at].Key, ItemID: item.ID, Version: item.Version, State: state,
-			Link: s.factoryToolLink(item.ID),
+			Link:                 s.factoryToolLink(item.ID),
+			FactoryContentDigest: factoryDigestOf(item.Draft.Plan, item.Draft.Spec),
 		}
 		if authority != "" && !stopped && item.State == "draft" {
 			request := factorySubmissionPlanRequest(a.RequestID, plans[at].Key) + ":approve"
@@ -725,6 +690,178 @@ func (s *Server) factoryToolSubmissionApprove(r *http.Request, c MCPClient, proj
 			return s.factory.CommandAuthorized(r.Context(), item.ID, cmd,
 				factoryToolPrincipal(c.ID, projectID, factoryCapabilityApproveAndQueue, requestID, stored))
 		})
+}
+
+// factoryToolSubmissionWork is one call's shared read-only state while its plans
+// are prepared: the project the plans belong to, and the backlog store their
+// entries come from (opened once, by the first plan that names one).
+type factoryToolSubmissionWork struct {
+	root  string
+	store *BacklogStore
+}
+
+// factoryToolSubmissionPrepared is one plan as the shared read-only half leaves
+// it: the plan the store would write, the layer each configuration field came
+// from, and the backlog entry it starts, if any.
+type factoryToolSubmissionPrepared struct {
+	Plan    factorySubmissionPlan
+	Sources map[string]string
+	Start   BacklogEntry
+}
+
+// factorySubmissionPrepare is the real call's prepare: the service's own
+// PrepareDraft, which drops the source map only a dry run needs. A dry run
+// passes PrepareDraftWithSources instead, so both paths resolve through one
+// function.
+func (s *Server) factorySubmissionPrepare(req FactoryCreate) (FactoryCreate, map[string]string, error) {
+	resolved, err := s.factory.PrepareDraft(req)
+	return resolved, nil, err
+}
+
+// factoryToolSubmissionPlan prepares one plan of a submission: the configuration
+// the plan and the call's defaults state, the edges it names that refer to items
+// the journal already holds, the backlog entry it starts, and the resolved
+// candidate.
+//
+// It is the whole read-only half of one plan, shared by the real call and a dry
+// run so the two check the same things in the same order; only the answer
+// differs. A refusal is field-prefixed for the plan it belongs to — plans[at],
+// or defaults.<field> when the call's defaults supplied the value — because one
+// call carries many plans and the caller has to know which one to change.
+func (s *Server) factoryToolSubmissionPlan(work *factoryToolSubmissionWork, a factoryToolSubmitArgs, at int, plan factoryToolSubmitPlanArgs, prepare func(FactoryCreate) (FactoryCreate, map[string]string, error)) (factoryToolSubmissionPrepared, error) {
+	key := strings.TrimSpace(plan.Key)
+	config, err := factoryToolSubmissionConfig(a.Defaults, plan.Config)
+	if err != nil {
+		return factoryToolSubmissionPrepared{}, factorySubmissionRefusalField(err, at, plan.Config, a.Defaults)
+	}
+	// The plan's request identity is the call's and its key, so a repeat of the
+	// call names the drafts the first attempt wrote (plan 6, finding 2).
+	req, err := s.factoryToolProposal(a.ProjectID, factorySubmissionPlanRequest(a.RequestID, key),
+		plan.Title, plan.Plan, plan.Spec, config, plan.Needs, plan.NotAlongside)
+	if err != nil {
+		return factoryToolSubmissionPrepared{}, factorySubmissionRefusalField(err, at, plan.Config, a.Defaults)
+	}
+	// The edges that name items this journal already holds are answered here,
+	// so a plan naming an item it cannot see is invalid input rather than the
+	// store's conflict. A "key:" edge names a plan of the submission and is the
+	// shape check's and the store's to answer.
+	if err := s.factoryToolCheckEdges(FactoryItem{RepoID: req.Config.RepoID},
+		factorySubmissionItemEdges(plan.Needs), factorySubmissionItemEdges(plan.NotAlongside)); err != nil {
+		return factoryToolSubmissionPrepared{}, err
+	}
+	var start BacklogEntry
+	if entryID := strings.TrimSpace(plan.BacklogEntryID); entryID != "" {
+		if work.store == nil {
+			if s.fleet == nil {
+				return factoryToolSubmissionPrepared{}, ErrFactoryUnavailable
+			}
+			if work.store = s.fleet.backlogStore(); work.store == nil {
+				return factoryToolSubmissionPrepared{}, ErrFactoryUnavailable
+			}
+		}
+		// The entry is checked before the draft is made, exactly as a create's
+		// is: a started, deleted or missing entry refuses the whole call and
+		// leaves nothing behind.
+		entry, err := s.factoryToolStartBacklog(work.store, work.root, entryID)
+		if err != nil {
+			return factoryToolSubmissionPrepared{}, err
+		}
+		req.BacklogEntryID = entry.ID
+		start = entry
+	}
+	resolved, sources, err := prepare(req)
+	if err != nil {
+		return factoryToolSubmissionPrepared{}, factorySubmissionRefusalField(err, at, plan.Config, a.Defaults)
+	}
+	return factoryToolSubmissionPrepared{
+		Plan: factorySubmissionPlan{
+			Key: key, Create: req, Resolved: resolved,
+			Needs: plan.Needs, NotAlongside: plan.NotAlongside,
+		},
+		Sources: sources,
+		Start:   start,
+	}, nil
+}
+
+// factorySubmissionShapeOf is the submission the shape check reads: the call's
+// own content, before any plan is resolved, so a dry run answers a shape refusal
+// alone rather than after resolution it cannot use (spec 2 D3).
+func factorySubmissionShapeOf(a factoryToolSubmitArgs) factorySubmission {
+	sub := factorySubmission{RequestID: a.RequestID, Title: a.Title, Plans: make([]factorySubmissionPlan, len(a.Plans))}
+	for at, plan := range a.Plans {
+		sub.Plans[at] = factorySubmissionPlan{
+			Key:          strings.TrimSpace(plan.Key),
+			Create:       FactoryCreate{BacklogEntryID: plan.BacklogEntryID},
+			Needs:        plan.Needs,
+			NotAlongside: plan.NotAlongside,
+		}
+	}
+	return sub
+}
+
+// factoryDryRunItemOfArgs answers one plan a dry run could not resolve: what the
+// call sent — its title, its digests and its edges — and why it was refused.
+// The configuration and the sources are left blank, because resolution did not
+// complete: a guessed layer would be worse than none.
+func factoryDryRunItemOfArgs(key string, plan factoryToolSubmitPlanArgs) FactoryDryRunItem {
+	return FactoryDryRunItem{
+		Key: key, Title: plan.Title,
+		Digest:       factoryDigestOf(plan.Plan, plan.Spec),
+		Sources:      map[string]string{},
+		Needs:        plan.Needs,
+		NotAlongside: plan.NotAlongside,
+	}
+}
+
+// factoryToolDryRunSubmit answers what a submission would store, without storing
+// anything.
+//
+// The shape is checked first and answered alone: a plan list the shape check
+// cannot read has no per-plan answers to give. Each plan is then resolved
+// independently, so a refusal is recorded on the plan it belongs to and one dry
+// run lists everything to fix. The capabilities the real call needs are checked
+// last, on the plans that resolved: a denial is the whole call's answer and
+// names no plan, exactly as it does on the real path.
+func (s *Server) factoryToolDryRunSubmit(w http.ResponseWriter, id json.RawMessage, c MCPClient, a factoryToolSubmitArgs, root, authority string) {
+	if err := factoryCheckSubmissionShape(factorySubmissionShapeOf(a)); err != nil {
+		writeFactoryToolFailure(w, id, factoryToolSubmitShapeFailure(err))
+		return
+	}
+	dry, ok := s.factory.(factoryDryRunAPI)
+	if !ok {
+		writeFactoryToolFailure(w, id, factoryFailureOf(ErrFactoryUnavailable))
+		return
+	}
+	work := &factoryToolSubmissionWork{root: root}
+	result := FactoryDryRunResult{Items: make([]FactoryDryRunItem, 0, len(a.Plans))}
+	resolved := make([]factorySubmissionPlan, 0, len(a.Plans))
+	for at, plan := range a.Plans {
+		prepared, err := s.factoryToolSubmissionPlan(work, a, at, plan, dry.PrepareDraftWithSources)
+		if err != nil {
+			item := factoryDryRunItemOfArgs(strings.TrimSpace(plan.Key), plan)
+			item.Refusal = factoryRefusalViewOf(err)
+			result.Items = append(result.Items, item)
+			continue
+		}
+		resolved = append(resolved, prepared.Plan)
+		// The plan's edges are answered as sent: a "key:" edge names a plan of
+		// this submission, and nothing has been written that could give it an
+		// id (spec 2 D4).
+		result.Items = append(result.Items, factoryDryRunItem(prepared.Plan.Key, prepared.Plan.Resolved, prepared.Sources))
+	}
+	if len(resolved) > 0 {
+		if _, err := s.factoryToolSubmissionPrincipal(c, a.ProjectID, resolved); err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return
+		}
+	}
+	if authority != "" {
+		if err := s.factoryToolSubmissionApproval(c, a.ProjectID, resolved, authority); err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return
+		}
+	}
+	writeFactoryToolResult(w, id, result)
 }
 
 // factoryToolSubmissionConfig answers one plan's configuration: the call's
@@ -2932,6 +3069,15 @@ type factoryToolSubmitArgs struct {
 	Defaults  json.RawMessage             `json:"defaults"`
 	Plans     []factoryToolSubmitPlanArgs `json:"plans"`
 	Approve   *factoryToolSubmitApprove   `json:"approve,omitempty"`
+	// ExpectedPlans is how many plans the caller believes it is sending. It is
+	// a pointer because "not stated" and "stated as zero" are different
+	// requests: a call that states a count is refused when the count is wrong,
+	// before anything else happens (factory-authoring 2 D5).
+	ExpectedPlans *int `json:"expectedPlans,omitempty"`
+	// DryRun asks what this submission would store without storing it. It is a
+	// request option, never part of a plan, so it does not reach the replay
+	// identity (factory-authoring 2 D5).
+	DryRun bool `json:"dryRun"`
 }
 
 // factoryToolSubmitPlanArgs is one plan of a submission. Its configuration is
@@ -2974,6 +3120,10 @@ type factoryToolSubmittedPlan struct {
 	State   string `json:"state"`
 	Refused string `json:"refused,omitempty"`
 	Link    string `json:"link"`
+	// The four digest members are flattened beside the plan, not nested under
+	// it: the answer says what was stored about the text without repeating it,
+	// so a client checks the plan and spec it meant to send (spec 2 D4).
+	FactoryContentDigest
 }
 
 // factoryToolDiscardResult is one discard call's answer: the items it ended, in
@@ -3299,7 +3449,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolSubmitPlans,
-			"description": "Submit a feature's plans in one call: list them in the order they should run, and each becomes a draft, in that order. Write a need on another plan of the submission as key:<key>; a need on an item that already exists uses its id from factory_list. Requires createDraft on every repository the plans name, and nothing is written unless every plan is accepted. approve is only for a client allowed to approve.",
+			"description": "Submit a feature's plans in one call: list them in the order they should run, and each becomes a draft, in that order. Write a need on another plan of the submission as key:<key>; a need on an item that already exists uses its id from factory_list. Requires createDraft on every repository the plans name, and nothing is written unless every plan is accepted. State expectedPlans — the number of plans you mean to send — and a plan list that is not that length is refused before anything happens; a plan count is the cheapest guard against a truncated submission. Returns each plan with the plan and spec byte counts and digests. approve is only for a client allowed to approve. With dryRun, checks the whole submission and answers what it would store, each plan's refusal included, without writing anything.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -3307,6 +3457,12 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"title":    map[string]any{"type": "string", "description": "The feature the plans belong to"},
 					"defaults": defaultsConfig,
 					"plans":    map[string]any{"type": "array", "items": submitPlanConfig, "description": "The plans, in the order they run"},
+					"expectedPlans": map[string]any{
+						"type":        "integer",
+						"minimum":     0,
+						"description": "How many plans this call means to send; a different number is refused before anything is written",
+					},
+					"dryRun": dryRunArg,
 					"approve": map[string]any{
 						"type":                 "object",
 						"description":          "Only for a client allowed to approve",

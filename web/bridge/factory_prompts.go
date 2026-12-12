@@ -905,12 +905,57 @@ func factoryAnsweredQuestionSection(item FactoryItem, effect FactoryEffect) stri
 		}
 		for h := len(item.History) - 1; h >= 0; h-- {
 			if ev := item.History[h]; ev.Kind == "answer" && ev.EffectID == asker.ID {
-				return fmt.Sprintf("You asked: %s\nThe person answered: %s\nFollow the answer and do not ask the same question again.\n", asker.Outcome.Report.Question, ev.Message)
+				// The choices come from the report that asked, never from the
+				// item's decision: the answer command clears i.Decision, so by
+				// the time this section is built the decision is already gone
+				// (design C5).
+				return factoryAnsweredQuestionText(asker.Outcome.Report, ev.Message)
 			}
 		}
 		return ""
 	}
 	return ""
+}
+
+// factoryAnsweredQuestionText renders the answer section: the question, the
+// choices the worker offered one per line with the worker's own pick marked,
+// and the person's reply. A reply that is one of the offered labels is reported
+// as the choice, named by the stored label rather than the person's typed
+// casing, because that is the label the report and the record carry; anything
+// else is the person's own words, reported as an answer (design C5). A report
+// with no choices, or a free answer, renders exactly the text the section
+// always had.
+func factoryAnsweredQuestionText(report *FactoryReport, answer string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "You asked: %s\n", report.Question)
+	for _, choice := range report.Choices {
+		if choice.Recommended {
+			fmt.Fprintf(&b, "- %s (recommended)\n", choice.Label)
+			continue
+		}
+		fmt.Fprintf(&b, "- %s\n", choice.Label)
+	}
+	if label, ok := factoryChosenChoice(report.Choices, answer); ok {
+		fmt.Fprintf(&b, "The person chose: %s\n", label)
+	} else {
+		fmt.Fprintf(&b, "The person answered: %s\n", answer)
+	}
+	b.WriteString("Follow the answer and do not ask the same question again.\n")
+	return b.String()
+}
+
+// factoryChosenChoice reports whether the person's answer is one of the choices
+// the worker offered, and which stored label it is. The comparison ignores case
+// and surrounding space, so a person retyping a label differently is still
+// understood as having chosen it.
+func factoryChosenChoice(choices []FactoryChoice, answer string) (string, bool) {
+	answer = strings.TrimSpace(answer)
+	for _, choice := range choices {
+		if strings.EqualFold(strings.TrimSpace(choice.Label), answer) {
+			return choice.Label, true
+		}
+	}
+	return "", false
 }
 
 // factoryRepairFindingsSection renders the previous review's findings for a
@@ -945,10 +990,18 @@ func factoryRepairFindingsSection(review *FactoryReport) string {
 // carries are the bridge's to stamp, so neither role is asked for one.
 func factoryReportFieldsPrompt(kind string) string {
 	if kind == "review" {
-		return "Finish with that review as plain markdown; no JSON block is required, because the factory structures the report from what you write. Keep every finding and its severity in your review, and say explicitly when there are none.\n"
+		return "Finish with that review as plain markdown; no JSON block is required, because the factory structures the report from what you write. Keep every finding and its severity in your review, and say explicitly when there are none.\n" + factoryChoicesPrompt
 	}
-	return "Finish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\n"
+	return "Finish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\n" + factoryChoicesPrompt
 }
+
+// factoryChoicesPrompt is the one sentence both roles' fields list closes with:
+// a worker that knows the ways forward may offer them as choices, so a person
+// answering the question can pick one instead of typing it out. It follows the
+// fields list rather than entering it, because the choices are an addition to
+// the question the worker asked, never something a report is refused for
+// (design C5, C2).
+const factoryChoicesPrompt = "A needs_input report may also carry `choices`: two to four objects with a `label`, an optional one-sentence `detail` and an optional `recommended: true` on your own pick, so offer them when the ways forward are known.\n"
 
 // factoryConflictRepairTarget reports whether the implement effect is a
 // conflict repair's round, and the target branch commit it merges. Such a round

@@ -1064,28 +1064,38 @@ func (m *Manager) restoreSnapshotToWorkTree(ctx context.Context, loc *SnapshotLo
 		if err != nil {
 			return m.undoRestore(root, err, undo)
 		}
+		// Recorded BEFORE the write. restoreTreeEntry opens the destination with
+		// O_TRUNC and then streams the blob into it, so a failure inside it — a
+		// cancelled cat-file, a git fault, ENOSPC on close — leaves this very
+		// file truncated or partly written. Appending only on success dropped
+		// the record for exactly the file most likely to be damaged, and the
+		// undo then reported a clean rollback over a half-restored workspace.
+		undo = append(undo, rec)
 		if err := restoreTreeEntry(ctx, m, loc, root, e); err != nil {
 			return m.undoRestore(root, err, undo)
 		}
-		undo = append(undo, rec)
 	}
 	return nil
 }
 
 // maxRestoreUndoBytes bounds how much previous content a restore keeps so a
-// mid-restore failure can be undone. Snapshots are source trees, so this is far
-// above any realistic total; an entry that does not fit is reported by the undo
+// mid-restore failure can be undone. The budget is cumulative across one
+// restore, not per file: snapshots are source trees, so it is far above any
+// realistic total, and an entry that does not fit is reported by the undo
 // rather than silently dropped.
 const maxRestoreUndoBytes = 64 << 20
 
 // restoreUndo is one destination's previous state, captured immediately before
-// the restore overwrites it. saved distinguishes "nothing to put back" from
-// "the previous bytes were too large to keep", so an undo can say which files
-// it could not restore instead of pretending it restored all of them.
+// the restore overwrites it. saved means the previous state is known and can be
+// put back — including "there was nothing here", which the undo restores by
+// removing whatever the restore left. A destination that existed but could not
+// be kept carries the reason, so the undo names the real cause instead of
+// pretending it restored every file.
 type restoreUndo struct {
 	name    string
 	saved   bool
 	existed bool
+	reason  string // why an existing destination's contents could not be kept
 	link    string // previous symlink target, when the destination was a link
 	content []byte
 	mode    os.FileMode
@@ -1094,10 +1104,11 @@ type restoreUndo struct {
 // validateRestoreEntries performs every check a restore can make without
 // touching the workspace: a restorable mode per entry, a contained path, a
 // destination that is not a symlink, and every object the tree names still
-// present in the repository. Objects are checked in one batched `cat-file
-// --batch-check` call, so this costs one git invocation, not one per file.
+// present in the repository. Objects are checked with batched `cat-file
+// --batch-check` calls, so this costs one git invocation per batch, not one per
+// file.
 func (m *Manager) validateRestoreEntries(ctx context.Context, loc *SnapshotLocation, root *os.Root, entries []indexEntry) error {
-	var hashes []byte
+	var hashes []string
 	seen := make(map[string]bool, len(entries))
 	for _, e := range entries {
 		if err := ctx.Err(); err != nil {
@@ -1124,20 +1135,58 @@ func (m *Manager) validateRestoreEntries(ctx context.Context, loc *SnapshotLocat
 		}
 		if e.hash != "" && !seen[e.hash] {
 			seen[e.hash] = true
-			hashes = append(hashes, e.hash...)
-			hashes = append(hashes, '\n')
+			hashes = append(hashes, e.hash)
 		}
 	}
 	if len(hashes) == 0 {
 		return nil
 	}
-	out, truncated, err := m.gitOutputStdin(ctx, loc.GitDir, hashes, "cat-file", "--batch-check")
+	// The batch is sized from the reply bound, not from the tree: one call for a
+	// snapshot naming more objects than that bound can carry used to be refused
+	// outright, which took restore away from exactly the large workspaces it
+	// matters for. A batch costs one git invocation, so this stays cheap.
+	batch := normalizeMaxOutput(m.maxOutputBytes) / restoreVerifyReplyBytes
+	if batch < 1 {
+		batch = 1
+	}
+	for start := 0; start < len(hashes); start += batch {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		end := min(start+batch, len(hashes))
+		if err := m.verifyRestoreObjects(ctx, loc, hashes[start:end]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// restoreVerifyReplyBytes bounds how much of a `cat-file --batch-check` reply one
+// call is sized to produce. A reply line is "<oid> <type> <size>", about 55 bytes
+// for a SHA-1 object; 128 leaves room for a SHA-256 id and a twenty-digit size.
+const restoreVerifyReplyBytes = 128
+
+// verifyRestoreObjects checks one batch of object ids for presence. A reply that
+// still hits the command-output bound is split rather than refused, so the reply
+// size stays a performance choice and never a reason a restore cannot run; only
+// a single object whose description alone overflows the bound is an error.
+func (m *Manager) verifyRestoreObjects(ctx context.Context, loc *SnapshotLocation, hashes []string) error {
+	stdin := []byte(strings.Join(hashes, "\n") + "\n")
+	out, truncated, err := m.gitOutputStdin(ctx, loc.GitDir, stdin, "cat-file", "--batch-check")
 	if err != nil {
 		return fmt.Errorf("verify the objects of snapshot %s: %w", loc.Hash, err)
 	}
 	if truncated {
-		return storeErrorf(ReasonUnreadableFile,
-			"snapshot %s names too many objects to verify before restoring", loc.Hash)
+		if len(hashes) == 1 {
+			return storeErrorf(ReasonUnreadableFile,
+				"snapshot %s: the description of object %s exceeds the %d byte command output bound",
+				loc.Hash, hashes[0], normalizeMaxOutput(m.maxOutputBytes))
+		}
+		mid := len(hashes) / 2
+		if err := m.verifyRestoreObjects(ctx, loc, hashes[:mid]); err != nil {
+			return err
+		}
+		return m.verifyRestoreObjects(ctx, loc, hashes[mid:])
 	}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		if line == "" {
@@ -1153,9 +1202,9 @@ func (m *Manager) validateRestoreEntries(ctx context.Context, loc *SnapshotLocat
 }
 
 // captureRestoreUndo records the destination's state before the restore writes
-// it. A destination that is absent is recorded as such (undo removes the file
-// the restore creates); one whose previous contents exceed the remaining budget
-// is recorded as unsaved, which the undo reports.
+// it. A destination that is absent is recorded as a state the undo can restore
+// — "nothing was here", put back by removing whatever the restore leaves. One
+// that exists but cannot be kept carries the reason, which the undo reports.
 func captureRestoreUndo(root *os.Root, e indexEntry, budget *int) (restoreUndo, error) {
 	name, err := containedWorkspacePath(e.path)
 	if err != nil {
@@ -1165,6 +1214,7 @@ func captureRestoreUndo(root *os.Root, e indexEntry, budget *int) (restoreUndo, 
 	info, err := root.Lstat(name)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
+			rec.saved = true
 			return rec, nil
 		}
 		return restoreUndo{}, fmt.Errorf("inspect workspace path %s before restoring: %w", e.path, err)
@@ -1181,11 +1231,14 @@ func captureRestoreUndo(root *os.Root, e indexEntry, budget *int) (restoreUndo, 
 		return rec, nil
 	}
 	if !info.Mode().IsRegular() {
-		// A directory or a device is left to the restore to replace; nothing
-		// here can put it back, and the restore's own error will say so.
+		// A directory or a device cannot be captured as bytes. The restore
+		// replaces it and the undo cannot put it back, so it is reported rather
+		// than silently claimed as restored.
+		rec.reason = "the workspace path was not a regular file, so its previous state could not be kept"
 		return rec, nil
 	}
 	if *budget+int(info.Size()) > maxRestoreUndoBytes {
+		rec.reason = fmt.Sprintf("its previous %d bytes exceed the %d-byte undo budget", info.Size(), maxRestoreUndoBytes)
 		return rec, nil
 	}
 	f, oerr := root.Open(name)
@@ -1228,10 +1281,10 @@ func (m *Manager) undoRestore(root *os.Root, cause error, undo []restoreUndo) er
 // it.
 func restoreUndoEntry(root *os.Root, rec restoreUndo) error {
 	if !rec.saved {
-		if rec.existed {
-			return fmt.Errorf("%s: its previous contents were too large to keep", rec.name)
-		}
-		return nil
+		// Only a destination that existed and could not be captured reaches
+		// here: an absent one is saved as "nothing was here", which the branch
+		// below puts back by removing what the restore left.
+		return fmt.Errorf("%s: %s", rec.name, rec.reason)
 	}
 	if !rec.existed {
 		if err := root.Remove(rec.name); err != nil && !errors.Is(err, fs.ErrNotExist) {

@@ -289,7 +289,7 @@ void main() {
         .any((paint) => paint.painter != null);
 
     expect(fillOf(TimeSpanKind.working), e.active);
-    expect(fillOf(TimeSpanKind.reviewing), e.accent);
+    expect(fillOf(TimeSpanKind.reviewing), e.fg);
     expect(fillOf(TimeSpanKind.checks), e.muted);
 
     // Needs you and lost: coloured, and hatched as well, so they differ by
@@ -304,6 +304,53 @@ void main() {
     expect(hasPattern(TimeSpanKind.queued), isTrue);
     expect(fillOf(TimeSpanKind.merged), isNull);
     expect(hasPattern(TimeSpanKind.merged), isTrue);
+  });
+
+  testWidgets('no kind’s fill erases the now line', (tester) async {
+    // The line is a hairline of `accent` drawn over the spans, so a span
+    // filled in `accent` would hide it wherever the two overlap. Every kind
+    // therefore paints something else (repair round 2).
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 400,
+        child: Column(
+          children: [
+            for (final kind in TimeSpanKind.values)
+              TimeTrack(
+                since: since,
+                until: until,
+                now: at(2),
+                spans: [span(kind, at(0), at(4), '$kind')],
+              ),
+          ],
+        ),
+      ),
+    );
+
+    final tracks = find.byType(TimeTrack);
+    for (final kind in TimeSpanKind.values) {
+      final track = tracks.at(kind.index);
+      final line = tester
+          .widget<ColoredBox>(
+            find.descendant(
+              of: track,
+              matching: find.byKey(const ValueKey('time-now')),
+            ),
+          )
+          .color;
+      expect(line, tokens().accent);
+      final box = find.descendant(
+        of: find.descendant(of: track, matching: painted(0)),
+        matching: find.byType(ColoredBox),
+      );
+      if (box.evaluate().isEmpty) continue;
+      expect(
+        tester.widget<ColoredBox>(box.first).color,
+        isNot(line),
+        reason: 'a $kind span would erase the now line',
+      );
+    }
   });
 
   testWidgets('the drawn bar keeps its height and a tap gets 44 on narrow', (

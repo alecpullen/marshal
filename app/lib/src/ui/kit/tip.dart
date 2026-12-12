@@ -26,12 +26,15 @@ class Tip extends StatelessWidget {
   /// Whether [child] already acts on a tap, so the tip must open on a long
   /// press instead and leave the tap to it.
   ///
-  /// True by default, and that is the safe way round: a tip that took a tap
-  /// a control underneath would have acted on is worse than a tip reached a
-  /// moment later, and most tips sit on or inside a control (`IconBtn`,
-  /// `PrCard`'s buttons, a `ThreadRow`'s icon). Pass false for a target that
-  /// does not act on a tap — plain text, a `TimeTrack` span without an
-  /// `onTap` — which then opens its tip on the tap itself.
+  /// True by default, and that is the safe way round: a pressable child wins
+  /// the tap against a tap-mode tooltip — the press reaches the button and the
+  /// bubble never draws — so a tap-mode default would leave every control with
+  /// no tip at all on a touch screen, and a tip inside a pressable row would
+  /// take the row's tap instead of opening it. Most tips sit on or inside a
+  /// control (`IconBtn`, `PrCard`'s buttons, a `ThreadRow`'s icon). Pass false
+  /// for a target that does not act on a tap — plain text, a `Dot`, a `Chart`
+  /// bar, a `TimeTrack` span without an `onTap` — which then opens its tip on
+  /// the tap itself (§9).
   final bool onTapOwned;
 
   @override

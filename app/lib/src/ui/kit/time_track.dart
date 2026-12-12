@@ -222,7 +222,11 @@ class TimeTrack extends StatelessWidget {
   Widget _paint(Ember e, _Slot slot) {
     final fill = switch (slot.span.kind) {
       TimeSpanKind.working => e.active,
-      TimeSpanKind.reviewing => e.accent,
+      // Not `accent`: that is the now line's own colour, so a reviewing span
+      // would erase the line drawn across it. `fg` is the palette's neutral
+      // data mark, as `Chart`'s emphasised bar uses it, and it leaves
+      // `accent` meaning what §2 says it means — what is current.
+      TimeSpanKind.reviewing => e.fg,
       TimeSpanKind.checks => e.muted,
       TimeSpanKind.person => e.warn,
       TimeSpanKind.lost => e.err,

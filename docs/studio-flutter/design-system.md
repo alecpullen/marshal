@@ -472,8 +472,13 @@ rebuilds never reaches it:
 
 - **Tooltips.** Every icon-only control, status dot, chip with an icon, bar
   and strip has one. On a touch screen, where there is no hover, a tip opens on
-  a tap, and on a long press where its target already acts on a tap — a button,
-  a link, a row — so the tip never takes the press that answers an ask. A tap
+  a tap when its target does not itself act on a tap — plain text, a dot, a bar
+  — and on a long press when it does: a button, a link, a row, so the tip never
+  takes the press that answers an ask. The kit's default is the second case,
+  `Tip(…, onTapOwned: true)`, because a pressable child wins the tap against a
+  tap-mode tooltip — the press reaches the button and the bubble never draws —
+  and a tip inside a pressable row would take the row's tap. A caller whose
+  target does not act opts into the tap with `onTapOwned: false`. A tap
   anywhere else closes it and the tip never draws a second bubble.
 - **Keyboard.** Everything reachable by mouse is reachable by keyboard, with
   one visible focus ring in `accent`. Shortcuts are listed in one place and
@@ -617,9 +622,12 @@ Timeline view (floor-attention D8). The spans come from the bridge's timeline
 route, so the Studio draws what the journal records and never infers a span
 from the gaps between timestamps.
 
-Its kinds and their tokens: `working` is `active`, `reviewing` `accent`,
+Its kinds and their tokens: `working` is `active`, `reviewing` `fg`,
 `checks` `muted`, `person` `warn` hatched, `lost` `err` hatched, `queued` a
 dashed `faint` line at mid-height, and `merged` a diamond in `ok` at its start.
+No kind is filled in `accent`, which is the now line's own colour: a span that
+shared it would erase the line drawn across it. `fg` is the palette's neutral
+data mark, as `Chart`'s emphasised bar uses it.
 The hatching is a painted stripe, in the track's own ground, so it needs no
 image and no second colour. The track's ground is `surface`, with a `border`
 hairline and `Radii.bar`. Its height is `Sizes.track` and a span is never

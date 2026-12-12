@@ -94,6 +94,45 @@ void main() {
     expect(find.text('Waiting on you, 04:42 to now, 8h 23m'), findsNothing);
   });
 
+  testWidgets('a default tip waits for a long press, not a tap', (
+    tester,
+  ) async {
+    // The default is the acting target's case (§9): a plain target opts into
+    // the tap with `onTapOwned: false`, which the test above does. A tap on a
+    // default tip does nothing, so it can never take a press a control wanted.
+    await pumpKit(
+      tester,
+      const Tip(message: 'Asked at 14:02', child: Text('12m')),
+    );
+
+    await tester.tap(find.text('12m'), kind: PointerDeviceKind.touch);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Asked at 14:02'), findsNothing);
+
+    await tester.longPress(find.text('12m'), kind: PointerDeviceKind.touch);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Asked at 14:02'), findsOneWidget);
+  });
+
+  testWidgets('a tip that opens on tap still opens on hover', (tester) async {
+    // A mouse user of a target that opted into the tap (a `TimeTrack` span, a
+    // relative time) still gets the 500 ms hover of §9.
+    await pumpKit(
+      tester,
+      const Tip(
+        message: 'Asked at 14:02',
+        onTapOwned: false,
+        child: Text('12m'),
+      ),
+    );
+
+    await hover(tester, find.text('12m'));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('Asked at 14:02'), findsOneWidget);
+  });
+
   testWidgets(
     'a tip over a button opens on long press and the tap still acts',
     (tester) async {

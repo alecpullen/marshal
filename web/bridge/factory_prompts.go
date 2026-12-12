@@ -25,18 +25,89 @@ const (
 	factoryNarrationMaxTotalRunes = 64_000
 )
 
-// factoryReportBlock is the last fenced JSON block of a worker's message with
-// the control characters inside its string literals escaped. A model writing a
-// report often puts a literal tab or newline inside a string, which encoding/json
-// refuses ("invalid character '\t' in string literal") and which cost a finished
-// item its report. Bytes outside string literals are never touched, so JSON that
-// is malformed in any other way is still refused.
+// factoryReportBlock extracts the final JSON report block from a worker's
+// message and escapes control characters inside its string literals. It
+// prefers the last explicit ```json fence, falls back to the last bare ```
+// fence whose trimmed body is a JSON object, and finally accepts a raw JSON
+// object when the trimmed message itself begins with '{' and ends with '}'.
+// A model writing a report often puts a literal tab or newline inside a string,
+// which encoding/json refuses ("invalid character '\t' in string literal") and
+// which cost a finished item its report. Bytes outside string literals are
+// never touched, so JSON that is malformed in any other way is still refused.
 func factoryReportBlock(text string) (string, bool) {
 	block, ok := lastJSONBlock(text)
+	if !ok {
+		block, ok = lastBareJSONBlock(text)
+	}
+	if !ok {
+		trimmed := strings.TrimSpace(text)
+		if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+			block = trimmed
+			ok = true
+		}
+	}
 	if !ok {
 		return "", false
 	}
 	return factoryEscapeControlsInStrings(block), true
+}
+
+// lastBareJSONBlock returns the trimmed body of the last bare ``` fenced block
+// in text whose body starts with '{' and ends with '}'. Tagged fences (such as
+// ```go or ```js) are tracked so their closing ``` is not mistaken for a bare
+// opening fence, but their bodies are ignored.
+func lastBareJSONBlock(text string) (string, bool) {
+	var last string
+	found := false
+	inFence := false
+	isBare := false
+	bodyStart := 0
+
+	for pos := 0; pos <= len(text); {
+		lineStart := pos
+		nl := strings.IndexByte(text[pos:], '\n')
+		var lineEnd int
+		if nl >= 0 {
+			lineEnd = pos + nl
+			pos = lineEnd + 1
+		} else {
+			lineEnd = len(text)
+			pos = len(text) + 1
+		}
+		line := strings.TrimRight(text[lineStart:lineEnd], "\r")
+		trimmedLeft := strings.TrimLeft(line, " \t")
+		if !strings.HasPrefix(trimmedLeft, "```") {
+			continue
+		}
+		rest := strings.Trim(trimmedLeft[3:], " \t")
+
+		if !inFence {
+			if rest == "" {
+				if nl >= 0 {
+					inFence = true
+					isBare = true
+					bodyStart = pos
+				}
+			} else if !strings.Contains(rest, "`") && nl >= 0 {
+				inFence = true
+				isBare = false
+			}
+			continue
+		}
+
+		if rest == "" {
+			if isBare {
+				body := strings.TrimSpace(text[bodyStart:lineStart])
+				if strings.HasPrefix(body, "{") && strings.HasSuffix(body, "}") {
+					last = body
+					found = true
+				}
+			}
+			inFence = false
+			isBare = false
+		}
+	}
+	return last, found
 }
 
 // factoryEscapeControlsInStrings escapes each raw control character (below

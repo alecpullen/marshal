@@ -171,3 +171,13 @@ func sampleDoc(name string) WSDoc {
 		Resources: WSResources{CPU: 2, Memory: "4g", Timeout: "2h"},
 	}
 }
+
+// openDoc is sampleDoc with an open network. A fixture whose subject is not
+// network policy uses it when it spawns on a bridge with no egress proxy, so the
+// fail-closed rule for a restricted workspace (network mode allowlist or off, or
+// an injected credential) never applies to a test that is about something else.
+func openDoc(name string) WSDoc {
+	doc := sampleDoc(name)
+	doc.Network.Mode = EgressModeOpen
+	return doc
+}

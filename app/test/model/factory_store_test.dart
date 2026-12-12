@@ -556,6 +556,39 @@ void main() {
         ),
         isTrue,
       );
+      final completed = FactoryCompletion.fromJson({
+        'status': 'complete',
+        'links': [],
+        'records': [],
+        'batch': {
+          'id': 'batch-1',
+          'requestId': 'r',
+          'state': 'complete',
+          'completeAfter': true,
+          'steps': [],
+        },
+      });
+      expect(
+        isActiveItem(
+          factoryItem(
+            state: 'ready',
+            completion: completed,
+            prs: [factoryPR()],
+          ),
+        ),
+        isTrue,
+        reason: 'a completed merge awaiting closure stays on the fast poll',
+      );
+      expect(
+        isActiveItem(
+          factoryItem(
+            state: 'closed',
+            completion: completed,
+            prs: [factoryPR(state: 'merged')],
+          ),
+        ),
+        isFalse,
+      );
       expect(isActiveItem(factoryItem(state: 'ready')), isFalse);
     });
   });

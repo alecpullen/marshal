@@ -758,6 +758,7 @@ func (s *Server) factoryToolProjectsBuiltin(w http.ResponseWriter, principal mcp
 		for _, capability := range []string{
 			factoryCapabilityRead, factoryCapabilityCreateDraft, factoryCapabilityEditDraft,
 			factoryCapabilityAnswerQuestion, factoryCapabilityApproveAndQueue,
+			factoryCapabilityOperate,
 		} {
 			if marshalAccessAllows(status.Access, capability) {
 				capabilities = append(capabilities, capability)
@@ -768,6 +769,11 @@ func (s *Server) factoryToolProjectsBuiltin(w http.ResponseWriter, principal mcp
 			// The authority an approval acts under, so a caller can see it
 			// without guessing. It is the stored policy, never the request's.
 			entry["approvalAuthority"] = *status.Access.ApprovalAuthority
+		}
+		if marshalAccessAllows(status.Access, factoryCapabilityOperate) && status.Access.OperateAuthority != nil {
+			// The run controls' authority, reported the same way: a client
+			// reads what it may do rather than inferring it from approval's.
+			entry["operateAuthority"] = *status.Access.OperateAuthority
 		}
 		projects = append(projects, entry)
 	}

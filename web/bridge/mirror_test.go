@@ -43,6 +43,20 @@ func TestMirrorDirIsStableAndDoesNotLeakTheURL(t *testing.T) {
 	}
 }
 
+// TestEnsureMirrorRejectsAFlagLikeURL: the mirror's clone passes the URL to git,
+// so a value git would read as a flag is refused before any process starts.
+func TestEnsureMirrorRejectsAFlagLikeURL(t *testing.T) {
+	g := testGitRunner(t)
+	for _, url := range []string{"--upload-pack=touch /tmp/pwned", "-c core.pager=sh", "ext::sh -c touch% /tmp/pwned", "https://a/b\n--x"} {
+		if _, err := g.EnsureMirror(t.TempDir(), url, Credential{Kind: "none"}); err == nil {
+			t.Errorf("EnsureMirror(%q) = nil error", url)
+		}
+		if _, err := g.EnsureMirrorCapped(context.Background(), t.TempDir(), url, Credential{Kind: "none"}, 0); err == nil {
+			t.Errorf("EnsureMirrorCapped(%q) = nil error", url)
+		}
+	}
+}
+
 func TestTwoAgentsShareOneMirror(t *testing.T) {
 	origin := newBareRepoFixture(t)
 	state := t.TempDir()

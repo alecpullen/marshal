@@ -258,7 +258,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           status: _status(item),
           endWord: item.endWord,
         ),
-        if (item.asks.isNotEmpty) ...[
+        if (item.asks.isNotEmpty ||
+            item.completionReceipt != null ||
+            (widget.conflict?.isNotEmpty ?? false) ||
+            (widget.outcome?.isNotEmpty ?? false)) ...[
           const SizedBox(height: Space.s16),
           ItemAsks(
             item: item,

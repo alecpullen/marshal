@@ -34,7 +34,12 @@ func ListGenerations(ctx context.Context, database *db.DB, sessionID string) ([]
 	}
 	out := make([]GenerationSummary, len(gens))
 	for i, g := range gens {
-		count, _ := database.GenerationTurnCount(g.ID)
+		// A turn-count failure must not be silently rendered as "0 turns":
+		// that reads as an empty generation rather than a failed read.
+		count, err := database.GenerationTurnCount(g.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list generations: turn count for %s: %w", g.ID, err)
+		}
 		out[i] = GenerationSummary{
 			ID:         g.ID,
 			Seq:        g.Seq,

@@ -24,9 +24,22 @@ func classifyShellOperation(op *ShellOperation) {
 	}
 	base := lastPathSegment(op.Executable.Value)
 	switch base {
-	case "pwd", "true", "false", "echo", "printf", "cat", "head", "tail",
-		"wc", "stat", "readlink", "realpath", "ls", "du", "date", "uname":
+	case "pwd", "cd", "true", "false", "echo", "printf", "cat", "head", "tail",
+		"wc", "stat", "readlink", "realpath", "ls", "du", "date", "uname",
+		"diff", "cmp", "cut", "tr", "basename", "dirname", "test", "[":
 		op.Effects |= ShellRead
+	case "sort":
+		classifySort(op)
+	case "uniq":
+		classifyUniq(op)
+	case "file":
+		classifyFile(op)
+	case "tree":
+		classifyTree(op)
+	case "gofmt":
+		classifyGofmt(op)
+	case "dart":
+		classifyDart(op)
 	case "command":
 		if hasFlag(op, "-v") || hasFlag(op, "-V") {
 			op.Effects |= ShellRead
@@ -93,9 +106,20 @@ func classifyShellOperation(op *ShellOperation) {
 
 func classifyGit(op *ShellOperation) {
 	switch gitSubcommand(op) {
-	case "status", "diff", "log", "show", "rev-parse", "branch", "remote",
-		"ls-files", "describe", "blame", "grep", "cat-file":
+	case "diff", "log", "show", "diff-tree":
+		classifyGitDiffFamily(op)
+	case "grep":
+		classifyGitGrep(op)
+	case "status", "rev-parse",
+		"ls-files", "ls-tree", "describe", "blame", "cat-file",
+		"merge-base", "rev-list", "shortlog",
+		"for-each-ref", "check-ignore", "show-ref", "name-rev",
+		"cherry", "patch-id":
 		op.Effects |= ShellRead
+	case "branch":
+		classifyGitBranch(op)
+	case "remote":
+		classifyGitRemote(op)
 	case "config":
 		classifyGitConfig(op)
 	case "commit", "add", "rm", "mv", "checkout", "switch", "merge", "rebase",
@@ -107,12 +131,223 @@ func classifyGit(op *ShellOperation) {
 	}
 }
 
+// classifyGitBranch classifies `git branch` by mode: listing and inspection
+// flags with no branch-creation operands are read-only; branch creation,
+// deletion, renaming, copying, forcing, or upstream changes are writes (and
+// deletions also carry ShellDestructive from classifyGitDestructive).
+func classifyGitBranch(op *ShellOperation) {
+	start := gitSubcommandArgStart(op, "branch")
+	if start < 0 {
+		op.Effects |= ShellUnknown
+		return
+	}
+	args := op.Argv[start:]
+	var listMode, readFlag, mutationFlag, unfamiliarFlag bool
+	var operands int
+	afterDoubleDash := false
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !arg.Known {
+			unfamiliarFlag = true
+			continue
+		}
+		v := arg.Value
+		if !afterDoubleDash && v == "--" {
+			afterDoubleDash = true
+			continue
+		}
+		if !afterDoubleDash && strings.HasPrefix(v, "-") && v != "-" {
+			name, _, hasEq := strings.Cut(v, "=")
+			switch {
+			case gitBranchMutationFlag(name):
+				mutationFlag = true
+			case name == "--list":
+				listMode = true
+				readFlag = true
+			case gitBranchReadFlag(name):
+				readFlag = true
+				if gitBranchListFilterFlag(name) {
+					listMode = true
+				}
+				if !hasEq && gitBranchFlagTakesValue(name) && i+1 < len(args) {
+					if !strings.HasPrefix(args[i+1].Value, "-") {
+						i++
+					}
+				}
+			case !strings.HasPrefix(name, "--"):
+				if !classifyGitBranchShortFlags(name[1:], &readFlag, &mutationFlag) {
+					unfamiliarFlag = true
+				}
+			default:
+				unfamiliarFlag = true
+			}
+			continue
+		}
+		operands++
+	}
+
+	switch {
+	case mutationFlag:
+		op.Effects |= ShellWrite
+	case unfamiliarFlag:
+		op.Effects |= ShellUnknown
+	case operands > 0 && !listMode:
+		// `git branch <name> [<start-point>]` creates a branch.
+		op.Effects |= ShellWrite
+	case readFlag || operands == 0:
+		op.Effects |= ShellRead
+	default:
+		op.Effects |= ShellUnknown
+	}
+}
+
+func gitBranchMutationFlag(name string) bool {
+	switch name {
+	case "-d", "-D", "--delete",
+		"-m", "-M", "--move",
+		"-c", "-C", "--copy",
+		"-f", "--force",
+		"-u", "--set-upstream-to", "--unset-upstream", "--set-upstream",
+		"--edit-description", "--create-reflog",
+		"-t", "--track", "--no-track":
+		return true
+	}
+	return false
+}
+
+func gitBranchReadFlag(name string) bool {
+	switch name {
+	case "--all", "--remotes", "--verbose", "--show-current",
+		"--abbrev", "--no-abbrev", "--color", "--no-color",
+		"--column", "--no-column", "--ignore-case", "--no-ignore-case",
+		"--omit-empty", "--quiet", "--sort", "--format",
+		"--contains", "--no-contains", "--merged", "--no-merged", "--points-at":
+		return true
+	}
+	return false
+}
+
+func gitBranchListFilterFlag(name string) bool {
+	switch name {
+	case "--contains", "--no-contains", "--merged", "--no-merged", "--points-at":
+		return true
+	}
+	return false
+}
+
+func gitBranchFlagTakesValue(name string) bool {
+	switch name {
+	case "--contains", "--no-contains", "--merged", "--no-merged",
+		"--points-at", "--sort", "--format", "--color", "--column", "--abbrev":
+		return true
+	}
+	return false
+}
+
+func classifyGitBranchShortFlags(flags string, readFlag, mutationFlag *bool) bool {
+	for i := 0; i < len(flags); i++ {
+		switch flags[i] {
+		case 'd', 'D', 'm', 'M', 'c', 'C', 'f', 'u', 't':
+			*mutationFlag = true
+		case 'a', 'r', 'v', 'l', 'i', 'q':
+			*readFlag = true
+		default:
+			return false
+		}
+	}
+	return len(flags) > 0
+}
+
+// classifyGitRemote classifies `git remote` by subcommand: bare listing,
+// `get-url`, and `show` with known read flags are read-only; mutating
+// subcommands are writes; unfamiliar subcommands or flags stay unknown.
+func classifyGitRemote(op *ShellOperation) {
+	start := gitSubcommandArgStart(op, "remote")
+	if start < 0 {
+		op.Effects |= ShellUnknown
+		return
+	}
+	args := op.Argv[start:]
+	var unfamiliarLeadingFlag bool
+	subcmd := ""
+	subcmdIdx := -1
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !arg.Known {
+			op.Effects |= ShellUnknown
+			return
+		}
+		v := arg.Value
+		if strings.HasPrefix(v, "-") && v != "-" {
+			if v != "-v" && v != "--verbose" {
+				unfamiliarLeadingFlag = true
+			}
+			continue
+		}
+		subcmd = v
+		subcmdIdx = i
+		break
+	}
+
+	switch subcmd {
+	case "":
+		if unfamiliarLeadingFlag {
+			op.Effects |= ShellUnknown
+			return
+		}
+		op.Effects |= ShellRead
+	case "get-url":
+		if unfamiliarLeadingFlag || !gitRemoteFlagsAllowed(args[subcmdIdx+1:], "--push", "--all") {
+			op.Effects |= ShellUnknown
+			return
+		}
+		op.Effects |= ShellRead
+	case "show":
+		if unfamiliarLeadingFlag || !gitRemoteFlagsAllowed(args[subcmdIdx+1:], "-n") {
+			op.Effects |= ShellUnknown
+			return
+		}
+		op.Effects |= ShellRead
+	case "add", "remove", "rm", "rename", "set-url", "set-head", "set-branches", "prune", "update":
+		op.Effects |= ShellWrite
+	default:
+		op.Effects |= ShellUnknown
+	}
+}
+
+func gitRemoteFlagsAllowed(args []ShellWord, allowed ...string) bool {
+	for _, arg := range args {
+		if !arg.Known {
+			return false
+		}
+		v := arg.Value
+		if v == "--" {
+			break
+		}
+		if !strings.HasPrefix(v, "-") || v == "-" {
+			continue
+		}
+		ok := false
+		for _, flag := range allowed {
+			if v == flag {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // classifyGitConfig classifies a `git config` invocation by mode (AUD-04). It
 // is read only when it is provably a read: local setters mutate .git/config,
 // global and system setters mutate state outside the workspace, and an
 // unfamiliar form is unknown rather than read.
 func classifyGitConfig(op *ShellOperation) {
-	start := gitConfigArgStart(op)
+	start := gitSubcommandArgStart(op, "config")
 	if start < 0 {
 		op.Effects |= ShellUnknown
 		return
@@ -197,27 +432,222 @@ func gitConfigModifierFlag(name string) bool {
 	return false
 }
 
-// gitConfigArgStart returns the index just past the `config` subcommand, or -1
-// when the operation is not a `git config` invocation. It mirrors
-// gitSubcommand's skipping of git's global flags and their values.
-func gitConfigArgStart(op *ShellOperation) int {
-	argv := op.Argv
-	for i := 1; i < len(argv); i++ {
-		v := argv[i].Value
-		if v == "-C" || v == "-c" || v == "--config" || v == "--git-dir" ||
-			v == "--work-tree" || v == "--exec-path" || v == "--namespace" {
-			i++
-			continue
-		}
-		if strings.HasPrefix(v, "-") {
-			continue
-		}
-		if v == "config" {
-			return i + 1
-		}
+// gitSubcommandArgStart returns the index just past subcmd in op.Argv, or -1
+// when the operation is not a `git <subcmd>` invocation.
+func gitSubcommandArgStart(op *ShellOperation, subcmd string) int {
+	got, next := gitSubcommandPos(op)
+	if got != subcmd {
 		return -1
 	}
-	return -1
+	return next
+}
+
+// classifyGitDiffFamily classifies the subcommands that take git's diff
+// options. They only read, except that `--output=<file>` (or `--output
+// <file>`) writes their output to any path, so that form is a write. An
+// argument the analyzer cannot resolve might expand to that option, so it
+// leaves the command unknown rather than proven read-only.
+func classifyGitDiffFamily(op *ShellOperation) {
+	if gitArgsUnresolved(op) {
+		op.Effects |= ShellUnknown
+		return
+	}
+	if hasLongFlagOrAbbrev(op, "--output") {
+		op.Effects |= ShellWrite
+		return
+	}
+	op.Effects |= ShellRead
+}
+
+// classifyGitGrep classifies `git grep`. It only reads, except that
+// `-O`/`--open-files-in-pager` runs a program on the matching files, which is
+// not a read the analyzer can prove, so that form is unknown, as is an
+// argument the analyzer cannot resolve.
+func classifyGitGrep(op *ShellOperation) {
+	if gitArgsUnresolved(op) {
+		op.Effects |= ShellUnknown
+		return
+	}
+	if hasLongFlagOrAbbrev(op, "--open-files-in-pager") || hasShortFlag(op, 'O') {
+		op.Effects |= ShellUnknown
+		return
+	}
+	op.Effects |= ShellRead
+}
+
+// hasLongFlagOrAbbrev reports whether op carries the long option full, or any
+// abbreviation of it: git accepts an unambiguous prefix of a long option
+// (`--open` for `--open-files-in-pager`), so an exact match alone would let
+// the short spelling through. A prefix git would reject as ambiguous is still
+// counted, which only errs toward refusing.
+func hasLongFlagOrAbbrev(op *ShellOperation, full string) bool {
+	for _, f := range op.Flags {
+		if len(f.Name) > 2 && strings.HasPrefix(f.Name, "--") && strings.HasPrefix(full, f.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+// gitArgsUnresolved reports whether any word after git's subcommand is one the
+// analyzer could not resolve, such as an unquoted variable.
+func gitArgsUnresolved(op *ShellOperation) bool {
+	_, next := gitSubcommandPos(op)
+	if next < 0 {
+		return true
+	}
+	for _, w := range op.Argv[next:] {
+		if !w.Known {
+			return true
+		}
+	}
+	return false
+}
+
+// classifySort marks `sort` read-only unless it writes an output file (-o /
+// --output) or invokes a helper (--compress-program).
+func classifySort(op *ShellOperation) {
+	if hasFlag(op, "-o") || hasLongFlagOrAbbrev(op, "--output") || hasShortFlag(op, 'o') {
+		op.Effects |= ShellWrite
+		return
+	}
+	if hasLongFlagOrAbbrev(op, "--compress-program") {
+		op.Effects |= ShellUnknown
+		return
+	}
+	op.Effects |= ShellRead
+}
+
+// classifyUniq marks `uniq` read-only when given at most one input operand; a
+// second positional operand is an output file path.
+func classifyUniq(op *ShellOperation) {
+	afterDoubleDash := false
+	operands := 0
+	unknownOperand := false
+	args := op.Argv[1:]
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !arg.Known {
+			unknownOperand = true
+			operands++
+			continue
+		}
+		v := arg.Value
+		if !afterDoubleDash && v == "--" {
+			afterDoubleDash = true
+			continue
+		}
+		if !afterDoubleDash && strings.HasPrefix(v, "-") && v != "-" {
+			switch v {
+			case "-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars":
+				if i+1 < len(args) {
+					i++
+				}
+			}
+			continue
+		}
+		operands++
+	}
+	if operands >= 2 {
+		op.Effects |= ShellWrite
+		return
+	}
+	if unknownOperand {
+		op.Effects |= ShellUnknown
+		return
+	}
+	op.Effects |= ShellRead
+}
+
+// classifyFile marks `file` read-only unless -C / --compile is passed (which
+// compiles a magic.mgc file on disk).
+func classifyFile(op *ShellOperation) {
+	if hasFlag(op, "-C") || hasLongFlagOrAbbrev(op, "--compile") || hasShortFlag(op, 'C') {
+		op.Effects |= ShellWrite
+		return
+	}
+	op.Effects |= ShellRead
+}
+
+// classifyTree marks `tree` read-only unless -o writes output to a file.
+func classifyTree(op *ShellOperation) {
+	if hasFlag(op, "-o") || hasShortFlag(op, 'o') {
+		op.Effects |= ShellWrite
+		return
+	}
+	op.Effects |= ShellRead
+}
+
+// classifyGofmt marks `gofmt` read-only only when -w/--write and -cpuprofile
+// are absent. Combined short flags such as -sw or -lw are treated as writes.
+func classifyGofmt(op *ShellOperation) {
+	if hasFlag(op, "-w") || hasFlag(op, "--write") || hasShortFlag(op, 'w') ||
+		hasFlag(op, "-cpuprofile") || hasFlag(op, "--cpuprofile") {
+		op.Effects |= ShellWrite
+		return
+	}
+	op.Effects |= ShellRead
+}
+
+// classifyDart marks `dart format` read-only only when --output=none / -o none
+// is passed without write flags; other `dart format` invocations write files,
+// and all other `dart` subcommands remain unknown.
+func classifyDart(op *ShellOperation) {
+	if firstOperand(op) != "format" {
+		op.Effects |= ShellUnknown
+		return
+	}
+	formatIdx := -1
+	for i := 1; i < len(op.Argv); i++ {
+		if !op.Argv[i].Known {
+			op.Effects |= ShellUnknown
+			return
+		}
+		if strings.HasPrefix(op.Argv[i].Value, "-") {
+			continue
+		}
+		if op.Argv[i].Value == "format" {
+			formatIdx = i
+			break
+		}
+		op.Effects |= ShellUnknown
+		return
+	}
+	if formatIdx < 0 {
+		op.Effects |= ShellUnknown
+		return
+	}
+	var outputNone, hasWriteFlag bool
+	args := op.Argv[formatIdx+1:]
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !arg.Known {
+			hasWriteFlag = true
+			continue
+		}
+		v := arg.Value
+		switch {
+		case v == "--output=none" || v == "-o=none" || v == "-onone":
+			outputNone = true
+		case v == "--output" || v == "-o":
+			if i+1 < len(args) && args[i+1].Known && args[i+1].Value == "none" {
+				outputNone = true
+			} else {
+				hasWriteFlag = true
+			}
+			i++
+		case strings.HasPrefix(v, "--output=") || strings.HasPrefix(v, "-o=") ||
+			(strings.HasPrefix(v, "-o") && len(v) > 2):
+			hasWriteFlag = true
+		case v == "--fix" || v == "-w" || v == "--write":
+			hasWriteFlag = true
+		}
+	}
+	if outputNone && !hasWriteFlag {
+		op.Effects |= ShellRead
+		return
+	}
+	op.Effects |= ShellWrite
 }
 
 func classifyGo(op *ShellOperation) {
@@ -343,11 +773,21 @@ func firstOperand(op *ShellOperation) string {
 	return op.Operands[0].Value
 }
 
-// gitSubcommand returns the actual subcommand, skipping global flags and their
-// values (-C, -c, --config, --git-dir, --work-tree, --exec-path, --namespace).
+// gitSubcommand returns the actual git subcommand.
 func gitSubcommand(op *ShellOperation) string {
+	subcmd, _ := gitSubcommandPos(op)
+	return subcmd
+}
+
+// gitSubcommandPos returns the git subcommand and the index of its first
+// following argument, skipping global flags and their values (-C, -c,
+// --config, --git-dir, --work-tree, --exec-path, --namespace).
+func gitSubcommandPos(op *ShellOperation) (string, int) {
 	argv := op.Argv
 	for i := 1; i < len(argv); i++ {
+		if !argv[i].Known {
+			return "", -1
+		}
 		v := argv[i].Value
 		if v == "-C" || v == "-c" || v == "--config" || v == "--git-dir" ||
 			v == "--work-tree" || v == "--exec-path" || v == "--namespace" {
@@ -357,9 +797,9 @@ func gitSubcommand(op *ShellOperation) string {
 		if strings.HasPrefix(v, "-") {
 			continue
 		}
-		return v
+		return v, i + 1
 	}
-	return ""
+	return "", -1
 }
 
 // hasShortFlag reports whether a combined short flag (such as -fdx) contains

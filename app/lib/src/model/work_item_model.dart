@@ -108,7 +108,9 @@ bool checksWaitIsLong(FactoryItem item) {
   if (found < 0 || item.state != 'checking') return false;
   for (final event in item.history.skip(found + 1)) {
     if (event.kind == 'effect_completed' &&
-        (event.message == 'publish' || event.message == 'restack')) {
+        (event.message == 'publish' ||
+            event.message == 'restack' ||
+            event.message == 'update')) {
       return false;
     }
   }
@@ -121,24 +123,46 @@ bool checksWaitIsLong(FactoryItem item) {
 /// running otherwise.
 ///
 /// An item the bridge reports as [held] by a daemon update has nothing running:
-/// it is idle, never running, however its state reads.
-ThreadStatus statusOfItem(FactoryItem item, {bool held = false}) {
+/// it is idle, never running, however its state reads. So is one the queue says
+/// is [waiting] on the scheduler (`lane`, `need` or `not_alongside`,
+/// [waitsOnScheduler]): its next step is derived and has not started, so no
+/// worker is running for it, even while its state still reads reviewing.
+ThreadStatus statusOfItem(
+  FactoryItem item, {
+  bool held = false,
+  String? waiting,
+}) {
   final stopped = item.state == 'stopped';
+  final paused = held || waitsOnScheduler(waiting);
   if (waitsForChecksItself(item)) {
-    return held ? ThreadStatus.idle : ThreadStatus.running;
+    return paused ? ThreadStatus.idle : ThreadStatus.running;
   }
   if (item.decision != null ||
       item.state == 'draft' ||
       item.state == 'needs_input') {
     return ThreadStatus.needsYou;
   }
-  if (item.state == 'ready') return ThreadStatus.ready;
+  if (item.state == 'ready') {
+    return activeMergeOf(item) != null
+        ? ThreadStatus.running
+        : ThreadStatus.ready;
+  }
   if (stopped && (item.completion?.stopState == 'failed')) {
     return ThreadStatus.failed;
   }
-  if (item.state == 'closed' || stopped || held) return ThreadStatus.idle;
+  if (item.state == 'closed' || stopped || paused) return ThreadStatus.idle;
   return ThreadStatus.running;
 }
+
+/// Whether a queue reason ([QueueRow.waiting], the bridge's
+/// `FactoryQueueEntry.waiting`) means the item's next step waits on the
+/// scheduler rather than on a worker: a lane, a need, or a not-alongside
+/// partner holding a lane. `ci` and `person` are not: checks run, and a
+/// decision is drawn as one.
+bool waitsOnScheduler(String? waiting) => switch ((waiting ?? '').trim()) {
+  'lane' || 'need' || 'not_alongside' => true,
+  _ => false,
+};
 
 /// Whether [item] belongs in [filter]. An unknown filter falls back to the
 /// current list rather than emptying it.
@@ -207,8 +231,12 @@ String _headline(FactoryItem item, bool held) {
   if (conflictOfItem(item)?.state == ConflictState.repairing) {
     return conflictRepairingWords;
   }
-  if (item.state == 'ready' && stoppedMergeOf(item) != null) {
-    return 'The merge did not go through';
+  if (item.state == 'ready') {
+    final active = activeMergeOf(item);
+    if (active != null) return active.words;
+    if (stoppedMergeOf(item) != null) return 'The merge did not go through';
+    final receipt = completionReceiptOf(item);
+    if (receipt != null) return receipt.title;
   }
   if (held && endStateWord(item, held: true) == heldForUpdateWords) {
     return heldForUpdateWords;
@@ -431,7 +459,8 @@ String _effectStatusWords(String status) => switch (status) {
 
 /// A worker's state in the words the Now block uses (D6).
 String _workerStateWords(String state) => switch (state) {
-  'live' => 'running',
+  // Live is the worker's runtime, not a turn: an idle reviewer is live too.
+  'live' => 'runtime up',
   'parked' => 'parked',
   'stopped' => 'not running',
   _ => state,
@@ -573,8 +602,128 @@ const conflictRepairingWords = 'Resolving a conflict with the base branch';
 /// The title of the ask a conflict the factory cannot resolve builds.
 const conflictAskTitle = 'A conflict needs you';
 
+/// The title of the completion ask while its merge batch is running.
+const mergeActiveAskTitle = 'Merging pull request';
+
+/// The note on disabled completion actions while a merge batch is running.
+const mergeActiveNote = 'A merge is already in progress';
+
 /// The title of the completion ask once its merge failed.
 const mergeFailedAskTitle = 'The merge did not go through';
+
+/// A merge batch currently being driven by the bridge: the pull requests it is
+/// merging, its strategy, and whether it will mark the item complete once
+/// merged.
+class ActiveMerge {
+  const ActiveMerge({
+    required this.numbers,
+    required this.strategy,
+    required this.completeAfter,
+  });
+
+  final List<int> numbers;
+  final String strategy;
+  final bool completeAfter;
+
+  /// One-line description of the active merge for the completion ask and Floor.
+  String get words {
+    final target = numbers.isEmpty
+        ? 'the pull request'
+        : numbers.map((n) => '#$n').join(', ');
+    final action = completeAfter
+        ? 'Merging $target and completing'
+        : 'Merging $target';
+    final trimmed = strategy.trim();
+    return trimmed.isEmpty ? '$action…' : '$action ($trimmed)…';
+  }
+}
+
+/// The active merge batch [item] is running, or null when none is active.
+ActiveMerge? activeMergeOf(FactoryItem item) {
+  final batch = item.completion?.batch;
+  if (batch == null || batch.state != 'active') return null;
+  return ActiveMerge(
+    numbers: List.unmodifiable([for (final step in batch.steps) step.number]),
+    strategy: batch.steps.isEmpty ? '' : batch.steps.first.strategy,
+    completeAfter: batch.completeAfter,
+  );
+}
+
+/// A finished completion or merge batch on an item: what landed, so the screen
+/// acknowledges the merge and completion once the ask card is gone.
+class CompletionReceipt {
+  const CompletionReceipt({
+    required this.title,
+    required this.detail,
+    required this.merged,
+    required this.complete,
+  });
+
+  final String title;
+  final String detail;
+  final bool merged;
+  final bool complete;
+}
+
+/// The completion or merge outcome [item] reached, or null while open with no
+/// completed merge batch.
+CompletionReceipt? completionReceiptOf(FactoryItem item) {
+  final completion = item.completion;
+  if (completion == null) return null;
+  final complete = completion.status == 'complete';
+  final batch = completion.batch;
+  final batchComplete = batch != null && batch.state == 'complete';
+  if (!complete && !batchComplete) return null;
+
+  final mergedNumbers = [
+    if (batchComplete)
+      for (final step in batch.steps)
+        if (step.state == 'confirmed') step.number,
+  ];
+  final merged =
+      batchComplete ||
+      item.pRs.any((pr) => pr.state == 'merged') ||
+      (completion.links ?? const []).any((link) => link.pr.state == 'merged');
+
+  final String title;
+  if (batchComplete && complete) {
+    final prs = mergedNumbers.isEmpty
+        ? 'pull request'
+        : mergedNumbers.map((n) => '#$n').join(', ');
+    title = 'Merged $prs and completed';
+  } else if (batchComplete) {
+    final prs = mergedNumbers.isEmpty
+        ? 'pull request'
+        : mergedNumbers.map((n) => '#$n').join(', ');
+    title = 'Merged $prs';
+  } else if (merged) {
+    title = 'Merged and completed';
+  } else {
+    title = 'Completed';
+  }
+
+  final String detail;
+  if (item.state == 'closed') {
+    detail = merged
+        ? 'The pull request merged and this work item is closed.'
+        : 'This work item is complete and closed.';
+  } else if (item.state == 'stopping') {
+    detail = merged
+        ? 'The pull request merged; finishing cleanup before closing.'
+        : 'Marked complete; finishing cleanup before closing.';
+  } else if (batchComplete) {
+    detail = 'The merge succeeded; closing the work item.';
+  } else {
+    detail = 'Marked complete.';
+  }
+
+  return CompletionReceipt(
+    title: title,
+    detail: detail,
+    merged: merged,
+    complete: complete,
+  );
+}
 
 /// A merge batch that stopped on a step that failed or whose outcome is not
 /// known: the pull request, how it ended and the bridge's own reason.
@@ -656,6 +805,7 @@ String stepWords(String kind) => switch (kind) {
   'set_ready' => 'marking the pull request ready',
   'set_draft' => 'returning the pull request to draft',
   'restack' => 'moving the work onto its new base',
+  'update' => 'bringing the work up to date with its target branch',
   'stack' => 'making the base',
   _ => kind,
 };
@@ -763,6 +913,7 @@ String? nextStepNote(String next, int nextRound) => switch (next) {
   'set_ready' => 'Marks the pull request ready',
   'set_draft' => 'Returns the pull request to draft',
   'restack' => 'Moves the work onto its new base',
+  'update' => 'Brings the work up to date with its target branch',
   _ => null,
 };
 
@@ -1001,13 +1152,16 @@ List<Ask> asksOf(
   final completion = item.completion;
   final open = (completion?.status ?? '') != 'complete';
   if (item.state == 'ready' && open) {
+    final activeMerge = activeMergeOf(item);
     asks.add(
       Ask(
         host: host,
         id: '${item.id}:completion',
         kind: AskKind.completion,
         thread: thread,
-        title: stoppedMergeOf(item) == null
+        title: activeMerge != null
+            ? mergeActiveAskTitle
+            : stoppedMergeOf(item) == null
             ? 'The work is ready to finish'
             : mergeFailedAskTitle,
         body: completionDetail(item),
@@ -1061,6 +1215,8 @@ String recoveryDetail(FactoryItem item) {
 
 /// The completion assessment in one line: what was judged, and against what.
 String completionDetail(FactoryItem item) {
+  final active = activeMergeOf(item);
+  if (active != null) return active.words;
   // A merge that did not go through comes first: it is what the person pressed,
   // and nothing else on the card says it did not land.
   final stopped = stoppedMergeOf(item);
@@ -1661,6 +1817,8 @@ class WorkItemView {
     required this.proposals,
     this.convergence,
     this.merge,
+    this.activeMerge,
+    this.completionReceipt,
     this.decisionNeedID = '',
     this.needs = const [],
     this.neededBy = const [],
@@ -1750,6 +1908,8 @@ class WorkItemView {
       asks: asksOf(host, item, held: held, status: status),
       convergence: convergenceOf(item),
       merge: mergeTargetOf(item),
+      activeMerge: activeMergeOf(item),
+      completionReceipt: completionReceiptOf(item),
       decisionNeedID: item.decision?.needID ?? '',
       needs: [
         for (final id in item.needs ?? const <String>[]) _needOf(id, byID[id]),
@@ -1866,6 +2026,14 @@ class WorkItemView {
   /// offered and refused (F6 decision 5).
   final MergeTarget? merge;
 
+  /// The merge batch currently running on the bridge, or null when none is
+  /// active.
+  final ActiveMerge? activeMerge;
+
+  /// The completed merge or completion outcome, or null while open with no
+  /// finished merge batch.
+  final CompletionReceipt? completionReceipt;
+
   /// The need a `need_failed` decision names, or "": what "Drop this need"
   /// takes, read from the decision's own field rather than its prose.
   final String decisionNeedID;
@@ -1937,6 +2105,10 @@ class WorkItemView {
     // checks it waits for after it.
     if (conflict?.state == ConflictState.repairing) {
       return '$words · Resolving a conflict';
+    }
+    if (activeMerge != null) return '$words · Merging';
+    if (completionReceipt != null) {
+      return '$words · ${completionReceipt!.merged ? 'Merged' : 'Complete'}';
     }
     return words;
   }

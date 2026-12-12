@@ -786,11 +786,28 @@ func (s *Server) terminalInput(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) terminalInputFor(w http.ResponseWriter, r *http.Request, owner string) {
 	var req contract.TerminalInput
+	body := r.Body
+	defer body.Close()
 	// base64 expands by a third; leave room for the JSON envelope.
-	r.Body = http.MaxBytesReader(w, r.Body, int64(maxTerminalInput)*4/3+1024)
+	r.Body = http.MaxBytesReader(w, body, int64(maxTerminalInput)*4/3+1024)
 	dec := json.NewDecoder(r.Body)
 	if err := dec.Decode(&req); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{
+				"error": "terminal input exceeds the bridge's limit",
+				"code":  "too_large",
+			})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	// One JSON value: a second one means the caller and this route disagree
+	// about the body, and reading only the first would silently drop it.
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "body must contain a single JSON value"})
 		return
 	}
 	data, err := base64.StdEncoding.DecodeString(req.Data)

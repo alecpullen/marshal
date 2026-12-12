@@ -701,6 +701,156 @@ func TestFactorySynthesizeReportCallSendsTheRequest(t *testing.T) {
 	}
 }
 
+// TestFactoryPlainMarkdownLifecycle drives one work item end to end through the
+// wired synthesizer with no worker emitting JSON: a plain-markdown implementer,
+// a plain-markdown reviewer that reports a should-fix, a plain-markdown repair,
+// and a plain-markdown clean review. Every report is synthesized from the prose
+// the worker wrote, and every worker prompt asks for an engineering report
+// rather than a JSON block — so Mode A holds across a whole approval, not just
+// one turn.
+func TestFactoryPlainMarkdownLifecycle(t *testing.T) {
+	fx := newSynthFixture(t, "s1", "s2")
+	base, head, _ := delegatedRepo(t, fx.dw)
+	fx.dw.asReviewer(t, 1)
+	fx.dw.item.BaseSHA = base
+	fx.dw.item.Approvals[0].Revision = 1
+	implementer, reviewer := fx.dw.workers[0], fx.dw.workers[1]
+
+	accessible := true
+	implementCalls, reviewCalls := 0, 0
+	fx.answer = func(req factorySynthRequest) (factorySynthResponse, error) {
+		switch req.Role {
+		case "reviewer":
+			reviewCalls++
+			res := factorySynthResponse{Outcome: "complete", Summary: "reviewed", InputsAccessible: &accessible, Findings: []factorySynthFinding{}}
+			if reviewCalls == 1 {
+				res.Findings = []factorySynthFinding{{
+					Severity: "should-fix", Title: "the plan's second step is missing",
+					Path: "web/bridge/x.go", Line: 4, Body: "the repair has to add it",
+				}}
+			}
+			return res, nil
+		default:
+			implementCalls++
+			return factorySynthResponse{
+				Outcome: "complete", Summary: "implemented",
+				Narration: &factorySynthNarration{Issue: "the issue", Approach: "the approach", Verification: "go test ./web/bridge/..."},
+			}, nil
+		}
+	}
+
+	// Every prompt this lifecycle sends asks for prose and never for a JSON
+	// block, whichever round and whichever role.
+	requirePlainPrompt := func(t *testing.T, session int) string {
+		t.Helper()
+		prompt := fx.dw.sentPrompt(t, session)
+		for _, unwanted := range []string{"fenced JSON", "```json", "operationId", "continuationId", "narration is a JSON"} {
+			if strings.Contains(prompt, unwanted) {
+				t.Fatalf("the worker was asked for %q:\n%s", unwanted, prompt)
+			}
+		}
+		if !strings.Contains(prompt, "no JSON block is required") {
+			t.Fatalf("the worker was not told the report is plain markdown:\n%s", prompt)
+		}
+		return prompt
+	}
+
+	// Round 1: a plain-markdown implementation.
+	fx.dw.script(t, 0,
+		synthTurnStack(t, "impl:1", "do the work", nil, ""),
+		synthTurnStack(t, "impl:1", "do the work", nil, "I implemented the approved scope and ran the tests; they pass."),
+		nil)
+	implement1 := FactoryEffect{ID: "impl-1", Kind: "implement", Round: 1, ApprovalRevision: 1, Worker: &implementer, ExpectedBase: base}
+	implOut, err := fx.workers.Execute(context.Background(), fx.dw.item, implement1)
+	if err != nil {
+		t.Fatalf("the plain-markdown implementation was refused: %v", err)
+	}
+	if implOut.Report == nil || !implOut.Confirmed || implOut.Report.Outcome != "complete" || implOut.Report.Narration == nil {
+		t.Fatalf("the implementation's report = %+v", implOut)
+	}
+	if implOut.Report.OperationID != "impl-1" {
+		t.Fatalf("operationId = %q, want the bridge's own", implOut.Report.OperationID)
+	}
+	requirePlainPrompt(t, 0)
+	fx.dw.item.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: base, HeadSHA: head, Implementation: implOut.Report}}
+
+	// Round 1 review: a plain-markdown should-fix.
+	fx.dw.script(t, 1,
+		synthTurnStack(t, "rev:1", "review it", nil, ""),
+		synthTurnStack(t, "rev:1", "review it", nil, "One should-fix: the plan's second step is missing from web/bridge/x.go line 4."),
+		nil)
+	review1 := FactoryEffect{ID: "review-1", Kind: "review", Round: 1, ApprovalRevision: 1, Worker: &reviewer, ExpectedBase: base, ExpectedHead: head}
+	review1Out, err := fx.workers.Execute(context.Background(), fx.dw.item, review1)
+	if err != nil {
+		t.Fatalf("the plain-markdown review was refused: %v", err)
+	}
+	if review1Out.Report == nil || review1Out.Report.Outcome != "complete" || len(review1Out.Report.Findings) != 1 {
+		t.Fatalf("the review's report = %+v", review1Out.Report)
+	}
+	if got := review1Out.Report.Findings[0]; got.Severity != "should-fix" || got.Title != "the plan's second step is missing" {
+		t.Fatalf("the finding was dropped or downgraded: %+v", got)
+	}
+	if review1Out.Report.BaseSHA != base || review1Out.Report.HeadSHA != head {
+		t.Fatalf("the review range was not stamped: %+v", review1Out.Report)
+	}
+	requirePlainPrompt(t, 1)
+	fx.dw.item.Rounds[0].Review = review1Out.Report
+
+	// Round 2: a plain-markdown repair answering that finding.
+	fx.dw.script(t, 0,
+		synthTurnStack(t, "impl:1", "do the work", nil, "I implemented the approved scope and ran the tests; they pass."),
+		synthTurnsStack(t,
+			synthTurnStack(t, "impl:1", "do the work", nil, "I implemented the approved scope and ran the tests; they pass."),
+			synthTurnStack(t, "impl:2", "repair it", nil, "I added the plan's second step and re-ran the tests.")),
+		nil)
+	implement2 := FactoryEffect{ID: "impl-2", Kind: "implement", Round: 2, ApprovalRevision: 1, Worker: &implementer, ExpectedBase: base}
+	repairOut, err := fx.workers.Execute(context.Background(), fx.dw.item, implement2)
+	if err != nil {
+		t.Fatalf("the plain-markdown repair was refused: %v", err)
+	}
+	if repairOut.Report == nil || repairOut.Report.Outcome != "complete" {
+		t.Fatalf("the repair's report = %+v", repairOut.Report)
+	}
+	if prompt := requirePlainPrompt(t, 0); !strings.Contains(prompt, "the plan's second step is missing") {
+		t.Fatalf("the repair was not told the earlier finding:\n%s", prompt)
+	}
+	fx.dw.item.Rounds = append(fx.dw.item.Rounds, FactoryRound{Number: 2, ApprovalRevision: 1, BaseSHA: base, HeadSHA: head, Implementation: repairOut.Report})
+
+	// Round 2 review: a plain-markdown clean review.
+	fx.dw.script(t, 1,
+		synthTurnStack(t, "rev:1", "review it", nil, "One should-fix: the plan's second step is missing from web/bridge/x.go line 4."),
+		synthTurnsStack(t,
+			synthTurnStack(t, "rev:1", "review it", nil, "One should-fix: the plan's second step is missing from web/bridge/x.go line 4."),
+			synthTurnStack(t, "rev:2", "review the repair", nil, "The repair answers the earlier finding. No findings.")),
+		nil)
+	review2 := FactoryEffect{ID: "review-2", Kind: "review", Round: 2, ApprovalRevision: 1, Worker: &reviewer, ExpectedBase: base, ExpectedHead: head}
+	review2Out, err := fx.workers.Execute(context.Background(), fx.dw.item, review2)
+	if err != nil {
+		t.Fatalf("the plain-markdown clean review was refused: %v", err)
+	}
+	if review2Out.Report == nil || review2Out.Report.Outcome != "complete" {
+		t.Fatalf("the clean review's report = %+v", review2Out.Report)
+	}
+	if len(review2Out.Report.Findings) != 0 {
+		t.Fatalf("a clean review carried findings: %+v", review2Out.Report.Findings)
+	}
+	requirePlainPrompt(t, 1)
+
+	// Every turn went through synthesis, in role order, so no worker's prose was
+	// read as a JSON report anywhere in the lifecycle.
+	if implementCalls != 2 || reviewCalls != 2 {
+		t.Fatalf("synthesis calls implementer=%d reviewer=%d, want 2 each", implementCalls, reviewCalls)
+	}
+	if len(fx.requests) != 4 {
+		t.Fatalf("the bridge sent %d synthesis requests, want one per turn", len(fx.requests))
+	}
+	for n, want := range []string{"implementer", "reviewer", "implementer", "reviewer"} {
+		if got := fx.requests[n].Role; got != want {
+			t.Fatalf("request %d role = %q, want %q", n, got, want)
+		}
+	}
+}
+
 // TestFactorySynthesizeNeverTrustsTheModelForIdentity pins decision D6: the
 // range and the operation are the bridge's own facts, stamped over whatever the
 // synthesizer answered, and the review is then checked against the checkout.

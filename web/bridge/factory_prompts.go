@@ -699,15 +699,15 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 	var b strings.Builder
 	fmt.Fprintf(&b, "Factory operation ID: %s\nTask: %s\nApproved plan:\n%s\nApproved spec:\n%s\n", effect.ID, item.Title, a.Plan, a.Spec)
 	if effect.Kind == "review" {
-		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Use ask mode; do not edit files. Report inputsAccessible, baseSha, headSha, and findings (possibly []).\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
+		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Use ask mode; do not edit files. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
 		b.WriteString(factoryReviewerDelegationSection(a.ReviewerSubagents))
 		b.WriteString(factoryReviewSeveritiesPrompt)
 		b.WriteString(factoryReviewerNeedsInputPrompt)
 		b.WriteString(factoryBuiltOnSection(builtOn))
 		b.WriteString(factoryRepairReviewSection(item, effect))
 	} else {
-		b.WriteString("Implement the approved scope, run relevant tests, and provide a concise engineering report. Do not push or merge. If blocked, return needs_input with a question and reason.\n")
-		b.WriteString("Narrate the change for the pull request description: the issue and the proposed solution, the approach, the existing behaviour it changes, the alternatives and trade-offs, the implementation choice, how you verified it, and its limitations — with optional code excerpts (path, lang, code). The narration goes in the final JSON report's narration object, described below; prose outside the JSON block is not read.\n")
+		b.WriteString("Implement the approved scope and run the relevant tests. Do not push or merge. If you are blocked, say plainly that human input is needed, and state the specific question and why you need it answered.\n")
+		b.WriteString("Write a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 		b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
 		if effect.Round > 1 {
 			var prev FactoryRound
@@ -745,7 +745,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 		}
 	}
 	b.WriteString(factoryAnsweredQuestionSection(item, effect))
-	b.WriteString(factoryReportFieldsPrompt(effect.Kind, effect.ID, ""))
+	b.WriteString(factoryReportFieldsPrompt(effect.Kind))
 	return b.String(), nil
 }
 
@@ -843,33 +843,17 @@ func factoryRepairFindingsSection(review *FactoryReport) string {
 	return b.String()
 }
 
-// factoryReportFieldsPrompt tells a worker which fields its final JSON block
-// carries. A reviewer reports its evidence and findings; an implementer
-// reports its outcome and narration, and is never asked for findings. The
-// operationID is the effect's own and is quoted for both roles. A non-empty
-// continuationID is named first, for a continuation turn.
-func factoryReportFieldsPrompt(kind, operationID, continuationID string) string {
-	var b strings.Builder
-	b.WriteString("Finish with a fenced JSON block containing ")
-	if continuationID != "" {
-		fmt.Fprintf(&b, "continuationId (%q), ", continuationID)
-	}
-	// The ID is quoted here, beside the field, because the header that first
-	// names it sits far above a long prompt. A worker resumed for a later
-	// round still has its earlier report in context and copies that report's
-	// ID, which ParseFactoryReport rightly rejects as another operation's.
-	fmt.Fprintf(&b, "operationId (%q: this operation's; never copy an operation ID from an earlier report), ", operationID)
-	b.WriteString("outcome (complete or needs_input), summary, question, reason")
+// factoryReportFieldsPrompt closes a worker's prompt with what finishing looks
+// like. Report synthesis (design D1) reads the worker's plain-markdown answer
+// and structures the report itself, so a worker is never asked to serialize
+// one: it is told, plainly, that no JSON block is required, and what a reviewer
+// or an implementer must make sure its prose covers. The identifiers a report
+// carries are the bridge's to stamp, so neither role is asked for one.
+func factoryReportFieldsPrompt(kind string) string {
 	if kind == "review" {
-		b.WriteString(", baseSha, headSha, inputsAccessible, and findings.\n")
-		b.WriteString("findings is an array with one object per finding, each with severity (blocking, should-fix or nit), title, and optionally path, line and body. Use [] when there are none. Never write a finding as a plain string.\n")
-		return b.String()
+		return "Finish with that review as plain markdown; no JSON block is required, because the factory structures the report from what you write. Keep every finding and its severity in your review, and say explicitly when there are none.\n"
 	}
-	b.WriteString(", and narration.\n")
-	b.WriteString("narration is a JSON object inside that block, never prose outside it, shaped like ")
-	b.WriteString(`"narration": {"issue": "...", "approach": "...", "existingBehaviour": "...", "alternatives": "...", "tradeoffs": "...", "choice": "...", "verification": "...", "limitations": "...", "excerpts": [{"path": "repo/relative/path", "lang": "go", "code": "..."}]}`)
-	b.WriteString(". Every value is a string except excerpts, which is an array (use [] when there are none). A complete report without the narration object is rejected, even when the same narration is written above the block. A needs_input report may leave narration out.\n")
-	return b.String()
+	return "Finish with that report as plain markdown; no JSON block is required, because the factory structures the report from what you write. Include the issue and the approach, what the change alters, how you verified it, and its limitations.\n"
 }
 
 // factoryConflictRepairTarget reports whether the implement effect is a

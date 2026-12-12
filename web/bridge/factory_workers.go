@@ -746,8 +746,8 @@ func BuildFactoryContinuationPrompt(item FactoryItem, effect FactoryEffect, dele
 	} else {
 		b.WriteString("Stay inside the approved scope; do not push or merge.\n")
 	}
-	fmt.Fprintf(&b, "Emit a fresh report for the original operation %s and the same candidate. The report written before the children settled is not this result.\n", effect.ID)
-	b.WriteString(factoryReportFieldsPrompt(effect.Kind, effect.ID, delegated.ContinuationID))
+	fmt.Fprintf(&b, "Write a fresh plain-markdown report for the original operation %s and the same candidate, incorporating what the children established; no JSON block is required. The report written before the children settled is not this result.\n", effect.ID)
+	b.WriteString(factoryReportFieldsPrompt(effect.Kind))
 	return b.String(), nil
 }
 

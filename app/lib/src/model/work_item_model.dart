@@ -349,11 +349,7 @@ const latestActivityCount = 5;
 /// the last effect is, the step the item continues into, the pull request it
 /// reached, the work the worker still holds, and the worker itself. [now] is
 /// what the relative ages are measured against.
-List<NowRow> nowOf(
-  FactoryItem item,
-  FactoryItemStatus? status,
-  DateTime now,
-) {
+List<NowRow> nowOf(FactoryItem item, FactoryItemStatus? status, DateTime now) {
   final rows = <NowRow>[];
 
   if (item.effects.isNotEmpty) {
@@ -437,7 +433,8 @@ String _effectStatusWords(String status) => switch (status) {
 String _workerStateWords(String state) => switch (state) {
   'live' => 'running',
   'parked' => 'parked',
-  _ => 'not running',
+  'stopped' => 'not running',
+  _ => state,
 };
 
 /// The checks of the item's latest round, or none when it has run no round.

@@ -25,10 +25,11 @@ import 'pulls_tab.dart';
 /// the store it projects from, the pull requests and the change tab are the
 /// host's.
 ///
-/// Its order is deliberate: the asks it is blocked on come first, then the
-/// tabs that read its plan, workers, checks, change and pull requests, and
-/// its history last. What needs a person, and what they might revise, are not
-/// buried under the timeline.
+/// Its order is deliberate: what it is doing, then what just happened, then the
+/// reference. The asks it is blocked on come first, Now and the latest activity
+/// follow them above the fold, and the pull request and the tabs that read its
+/// plan, workers, checks and change come after. What needs a person, and what
+/// they might revise, are not buried under the timeline.
 class WorkItemScreen extends StatefulWidget {
   const WorkItemScreen({
     super.key,
@@ -364,10 +365,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   }
 
   /// Opens the whole history: the list the page used to end with.
-  Future<void> _showAllActivity() => Sheet.show<void>(
-    context,
-    Sheet(title: 'Activity', child: _activity()),
-  );
+  Future<void> _showAllActivity() =>
+      Sheet.show<void>(context, Sheet(title: 'Activity', child: _activity()));
 
   /// One entry, with its age relative to now and the exact time behind it.
   /// A time this build cannot read says so rather than claiming an epoch.

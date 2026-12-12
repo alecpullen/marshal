@@ -218,8 +218,10 @@ void main() {
         'The worker was parked while the item waits',
       );
       expect(
-        entryOf('operator_attestation', 'previous worker agent-1 stopped: done')
-            .text,
+        entryOf(
+          'operator_attestation',
+          'previous worker agent-1 stopped: done',
+        ).text,
         'You said the worker had stopped',
       );
     });
@@ -665,7 +667,8 @@ void main() {
       expect(
         row.value,
         '1 of 2 checks passed',
-        reason: 'the CI evidence carries no expected count, so it is its checks',
+        reason:
+            'the CI evidence carries no expected count, so it is its checks',
       );
 
       // A forge that has not computed mergeability is not a conflict.
@@ -678,11 +681,7 @@ void main() {
 
     test('a draft pull request and an unpushed count of one read in words', () {
       final item = factoryItem(prs: [pull(draft: true)]);
-      final rows = nowOf(
-        item,
-        statusOf(unpushed: 1, unpushedKnown: true),
-        now,
-      );
+      final rows = nowOf(item, statusOf(unpushed: 1, unpushedKnown: true), now);
       expect(
         rows.singleWhere((each) => each.name == 'Pull request').description,
         '#412 · draft',

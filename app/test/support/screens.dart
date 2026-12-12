@@ -3533,7 +3533,8 @@ List<Object?> _legibilityHistory(String decisionKind) => <Object?>[
     'sequence': 5,
     'at': '2026-11-17T03:57:00Z',
     'kind': 'pr_conflicting',
-    'message': 'delivery PR #412 conflicts with main; resuming the implementer '
+    'message':
+        'delivery PR #412 conflicts with main; resuming the implementer '
         'to merge main',
     'effectId': 'effect-implementer',
   },

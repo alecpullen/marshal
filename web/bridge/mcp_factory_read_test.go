@@ -56,6 +56,9 @@ func stoppedReadItem(t *testing.T) func(*FactoryItem) error {
 			},
 		}}
 		dst.Workers = []FactoryWorker{{AgentID: "impl-" + dst.ID, Role: "implementer", Parked: true}}
+		// The allowance the approval carried, as a real journal has it: the
+		// round the refused report ended is retried as the same round again.
+		dst.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 5}}
 		return nil
 	}
 }

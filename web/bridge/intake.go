@@ -994,19 +994,43 @@ func (f *Fleet) QueueAssignment(d AssignmentDispatch) (PendingSpawn, error) {
 // The durable claim recorded the delivery before this is called, so a retry
 // never sends the same instruction twice; a delivery lost to a crash is
 // recovered from the assignment's thread, where a duplicate turn would be a
-// second instruction nobody gave.
+// second instruction nobody gave. A delivery that fails while this daemon is
+// still running is different from one lost to a crash: onDone hears about it
+// (deliverInstructionThen), and the caller takes its claim back so the next pass
+// sends the instruction instead of the worker sitting on a task it never got.
 func (f *Fleet) deliverInstruction(agentID, prompt string) {
+	f.deliverInstructionThen(agentID, prompt, nil)
+}
+
+// deliverInstructionThen is deliverInstruction with the caller's own record of
+// the outcome: onDone is called once with the delivery's error, or nil when the
+// prompt reached the worker. It is called from the delivery's own goroutine,
+// after the prompt returned, so it never runs under the fleet's locks.
+func (f *Fleet) deliverInstructionThen(agentID, prompt string, onDone func(error)) {
 	if strings.TrimSpace(agentID) == "" || strings.TrimSpace(prompt) == "" {
+		if onDone != nil {
+			onDone(fmt.Errorf("bridge: an instruction needs a worker and its text"))
+		}
 		return
 	}
 	go func() {
 		rt, err := f.RuntimeForSession(agentID)
 		if err != nil {
 			slog.Default().Warn("webbridge: assignment instruction not delivered", "agent", agentID, "err", err)
+			if onDone != nil {
+				onDone(err)
+			}
 			return
 		}
 		if err := rt.reg.Prompt(context.Background(), f.sessionIDFor(rt), prompt); err != nil {
 			slog.Default().Warn("webbridge: assignment instruction failed", "agent", agentID, "err", err)
+			if onDone != nil {
+				onDone(err)
+			}
+			return
+		}
+		if onDone != nil {
+			onDone(nil)
 		}
 	}()
 }

@@ -7,11 +7,28 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+// maxLSPMessageBytes bounds one framed message a language server may send.
+// A negative or absurd Content-Length is a protocol error, not an allocation
+// request: without the bound, make([]byte, length) panics or exhausts memory.
+const maxLSPMessageBytes = 64 << 20
+
+// maxServerRequestHandlers bounds the goroutines answering server-to-client
+// requests, so a server that floods requests cannot spawn unbounded work.
+const maxServerRequestHandlers = 8
+
+// response is one JSON-RPC response: a result, or the error payload the
+// server sent instead of it.
+type response struct {
+	result json.RawMessage
+	err    json.RawMessage
+}
 
 // Client is one JSON-RPC connection to one language server.
 type Client struct {
@@ -20,7 +37,10 @@ type Client struct {
 
 	mu      sync.Mutex
 	nextID  int
-	pending map[int]chan json.RawMessage
+	pending map[int]chan response
+
+	// reqSlots bounds concurrent server-request handlers.
+	reqSlots chan struct{}
 
 	writeMu sync.Mutex // serializes writes to c.w (server stdin)
 
@@ -36,12 +56,13 @@ type Client struct {
 
 func newClient(w io.Writer, r io.Reader) *Client {
 	c := &Client{
-		w:       w,
-		r:       bufio.NewReader(r),
-		pending: map[int]chan json.RawMessage{},
-		diags:   map[string][]Diagnostic{},
-		closed:  make(chan struct{}),
-		done:    make(chan struct{}),
+		w:        w,
+		r:        bufio.NewReader(r),
+		pending:  map[int]chan response{},
+		reqSlots: make(chan struct{}, maxServerRequestHandlers),
+		diags:    map[string][]Diagnostic{},
+		closed:   make(chan struct{}),
+		done:     make(chan struct{}),
 	}
 	go c.readLoop()
 	return c
@@ -98,7 +119,7 @@ func writeMessage(w io.Writer, body []byte) error {
 }
 
 func readMessage(r *bufio.Reader) ([]byte, error) {
-	var length int
+	length := -1
 	for {
 		line, err := r.ReadString('\n')
 		if err != nil {
@@ -107,9 +128,23 @@ func readMessage(r *bufio.Reader) ([]byte, error) {
 		if line == "\r\n" || line == "\n" {
 			break
 		}
-		if n, err := strconv.Atoi(trimHeader(line, "Content-Length:")); err == nil {
-			length = n
+		v, ok := headerField(line, "Content-Length:")
+		if !ok {
+			continue
 		}
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return nil, fmt.Errorf("lsp: malformed Content-Length %q", strings.TrimSpace(v))
+		}
+		length = n
+	}
+	// A missing, negative or oversized length is a protocol error: allocating
+	// make([]byte, length) on it panics or exhausts memory.
+	switch {
+	case length < 0:
+		return nil, errors.New("lsp: message header has no valid Content-Length")
+	case length > maxLSPMessageBytes:
+		return nil, fmt.Errorf("lsp: Content-Length %d exceeds the %d byte limit", length, maxLSPMessageBytes)
 	}
 	body := make([]byte, length)
 	if _, err := io.ReadFull(r, body); err != nil {
@@ -118,12 +153,19 @@ func readMessage(r *bufio.Reader) ([]byte, error) {
 	return body, nil
 }
 
-func trimHeader(line, key string) string {
-	if len(line) >= len(key) && line[:len(key)] == key {
-		v := line[len(key):]
-		return strings.TrimSpace(v)
+// headerField returns line's value for the header named by key (which includes
+// the colon) and whether the line names that header at all. Header names are
+// matched case-insensitively, as the base protocol requires.
+func headerField(line, key string) (string, bool) {
+	if len(line) < len(key) || !strings.EqualFold(line[:len(key)], key) {
+		return "", false
 	}
-	return ""
+	return line[len(key):], true
+}
+
+func trimHeader(line, key string) string {
+	v, _ := headerField(line, key)
+	return strings.TrimSpace(v)
 }
 
 func (c *Client) readLoop() {
@@ -137,6 +179,7 @@ func (c *Client) readLoop() {
 			ID     *int            `json:"id"`
 			Method string          `json:"method"`
 			Result json.RawMessage `json:"result"`
+			Error  json.RawMessage `json:"error"`
 			Params json.RawMessage `json:"params"`
 		}
 		if err := json.Unmarshal(body, &m); err != nil {
@@ -145,8 +188,11 @@ func (c *Client) readLoop() {
 		if m.ID != nil {
 			if m.Method != "" {
 				// Server-to-client request: must be answered, but must never be
-				// routed to a pending client response channel.
-				c.handleServerRequest(*m.ID, m.Method, m.Params)
+				// routed to a pending client response channel. Answering it
+				// writes to the server's stdin, which blocks when that pipe is
+				// full, so it runs off this loop: the loop must keep draining
+				// stdout or the two deadlock.
+				c.dispatchServerRequest(*m.ID, m.Method, m.Params)
 				continue
 			}
 			// Response to one of our requests.
@@ -155,7 +201,7 @@ func (c *Client) readLoop() {
 			delete(c.pending, *m.ID)
 			c.mu.Unlock()
 			if ch != nil {
-				ch <- m.Result
+				ch <- response{result: m.Result, err: m.Error}
 			}
 			continue
 		}
@@ -184,6 +230,22 @@ func (c *Client) respond(id int, result any) error {
 	return c.writeMessage(body)
 }
 
+// dispatchServerRequest answers a server-to-client request on its own
+// goroutine, bounded by reqSlots. Writing the response blocks while the
+// server's stdin pipe is full, so doing it on readLoop would let a server that
+// stops reading its own stdin wedge the loop that drains its stdout.
+func (c *Client) dispatchServerRequest(id int, method string, params json.RawMessage) {
+	select {
+	case c.reqSlots <- struct{}{}:
+	case <-c.closed:
+		return
+	}
+	go func() {
+		defer func() { <-c.reqSlots }()
+		c.handleServerRequest(id, method, params)
+	}()
+}
+
 // handleServerRequest answers server-to-client requests so the server does not
 // block waiting for a response. Unknown methods receive a null result.
 func (c *Client) handleServerRequest(id int, method string, params json.RawMessage) {
@@ -207,20 +269,41 @@ func (c *Client) handleServerRequest(id int, method string, params json.RawMessa
 	_ = c.respond(id, result)
 }
 
+// rpcError turns a JSON-RPC error payload into an error. Without it an error
+// response would look like an empty result, so a failed request would report
+// success with no data.
+func rpcError(raw json.RawMessage) error {
+	var e struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &e) == nil && e.Message != "" {
+		return fmt.Errorf("lsp: %s (code %d)", e.Message, e.Code)
+	}
+	return fmt.Errorf("lsp: error response: %s", string(raw))
+}
+
 // Request sends a request and waits for its response.
 func (c *Client) Request(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	c.mu.Lock()
 	c.nextID++
 	id := c.nextID
-	ch := make(chan json.RawMessage, 1)
-	c.pending[id] = ch
 	c.mu.Unlock()
 
+	// Marshal before taking a pending slot: a parameter that cannot be
+	// encoded must not leave an entry nobody will ever answer.
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 	if err != nil {
 		return nil, err
 	}
+	ch := make(chan response, 1)
+	c.mu.Lock()
+	c.pending[id] = ch
+	c.mu.Unlock()
 	if err := c.writeMessage(body); err != nil {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
 		return nil, err
 	}
 	select {
@@ -240,7 +323,10 @@ func (c *Client) Request(ctx context.Context, method string, params any) (json.R
 		c.mu.Unlock()
 		return nil, errors.New("lsp server exited")
 	case res := <-ch:
-		return res, nil
+		if len(res.err) > 0 {
+			return nil, rpcError(res.err)
+		}
+		return res.result, nil
 	}
 }
 
@@ -279,9 +365,11 @@ func (c *Client) Initialize(ctx context.Context, rootURI string) error {
 	return c.Notify("initialized", map[string]any{})
 }
 
-// Diagnostics returns the last-published diagnostics for a URI.
+// Diagnostics returns the last-published diagnostics for a URI. The slice is a
+// copy: callers must not observe later publishes through it, nor race the
+// reader updating it.
 func (c *Client) Diagnostics(uri string) []Diagnostic {
 	c.diagMu.Lock()
 	defer c.diagMu.Unlock()
-	return c.diags[uri]
+	return slices.Clone(c.diags[uri])
 }

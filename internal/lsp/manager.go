@@ -239,7 +239,13 @@ func (m *Manager) WaitReady(ctx context.Context, lang string, timeout time.Durat
 		case !ok, disabled, ctx.Err() != nil, !time.Now().Before(deadline):
 			return false
 		}
-		time.Sleep(50 * time.Millisecond)
+		timer := time.NewTimer(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
 	}
 }
 
@@ -289,7 +295,10 @@ func (m *Manager) startProcess(ctx context.Context, lang string, spec ServerSpec
 	defer cancel()
 	if err := client.Initialize(initCtx, toFileURI("", m.root)); err != nil {
 		m.log.Debug("lsp initialize", "lang", lang, "err", err)
-		// Reap the child process on init failure so it does not become a zombie.
+		// Reap the child process on init failure so it does not become a
+		// zombie, and close the client so its readLoop goroutine ends with the
+		// pipes rather than hanging on them.
+		client.Close()
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()

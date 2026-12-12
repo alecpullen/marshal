@@ -187,6 +187,11 @@ func (m *Model) OpenBrowserFn() func(url string) error { return m.openBrowser }
 // wiring test; production code reaches the host through the wizard's own calls.
 func (m *Model) HostForTest() acpclient.Host { return m.host }
 
+// OAuthGenForTest returns the attempt generation the wizard is waiting on. It
+// exists for the TUI's wiring test, which delivers a completion by hand and must
+// stamp it the way the login command does.
+func (m *Model) OAuthGenForTest() uint64 { return m.oauthGen }
+
 func (m *Model) Init() tea.Cmd { return nil }
 
 func (m *Model) SetSize(w, h int) { m.width, m.height = w, h }

@@ -3019,15 +3019,21 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 	if oldMCP != nil {
 		_ = oldMCP.Close()
 	}
-	if oldCommandService != nil && oldCommandService.manager != nil && oldCommandService != rt.CommandService {
-		sc, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = oldCommandService.manager.Shutdown(sc)
-	}
+	// Close the replaced conversation's watch manager BEFORE its command
+	// supervisor: watches may depend on jobs, so their goroutines must be
+	// joined first. This is the order Quiesce documents and uses. Each timeout
+	// context is cancelled as soon as its call returns rather than deferred, so
+	// a blocked close cannot leave a live timer behind for the rest of the
+	// function.
 	if oldWatchMgr != nil {
 		sc, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
 		_ = oldWatchMgr.Close(sc)
+		cancel()
+	}
+	if oldCommandService != nil && oldCommandService.manager != nil && oldCommandService != rt.CommandService {
+		sc, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = oldCommandService.manager.Shutdown(sc)
+		cancel()
 	}
 	if oldDesktopCloser != nil {
 		oldDesktopCloser()

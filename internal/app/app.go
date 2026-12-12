@@ -3130,38 +3130,14 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	// no live runner to mutate — adopt the rebuilt one wholesale (mirroring
 	// the startRuntime hook wiring) so the session can recover via /connect
 	// or /settings without a restart.
-	if rt.Runner == nil {
+	adopted := rt.Runner == nil
+	if adopted {
 		if rt.State.Trusted() && len(cfg.Hooks.Entries) > 0 {
 			newRunner.HookRunner = hooks.NewRunnerFromConfig(cfg.Hooks)
 		}
 		rt.Runner = newRunner
-	} else {
-		rt.Runner.CopyFrom(newRunner)
 	}
-	// The live runner keeps the runtime's snapshot-warning suppression state,
-	// whether it was mutated in place or adopted wholesale: a reload must not
-	// re-warn the user about a snapshot condition they have already been told
-	// about, and a capture that succeeds later must still clear the state that
-	// suppressed it.
-	if rt.SnapshotWarnings != nil {
-		rt.Runner.SetSnapshotWarningState(rt.SnapshotWarnings)
-	}
-	// The rebuilt policy engine was constructed from the effective mode, but
-	// CopyFrom may have carried over the pre-reload engine's state; re-assert
-	// the session's effective access pair so the runner and the session agree
-	// after the swap. This is presentation of already-decided state, not a new
-	// grant: it applies the mode the session already reports.
-	if rt.Runner != nil {
-		effective := rt.State.AccessState()
-		rt.Runner.SetForceClass(forceClassForMode(effective.Mode))
-	}
-	if rt.Runner != nil && rt.Runner.Policy != nil {
-		// Point the installed engine at the owner's live policy snapshot:
-		// config, session rules and the access revision come from one owner
-		// transaction, so a later grant or reload cannot leave the engine
-		// evaluating an old config under a new revision.
-		rt.Runner.Policy.SetConfigSource(rt.State.PolicySnapshot)
-	}
+	liveRunner := rt.Runner
 	if rt.SwarmRunner == nil {
 		rt.SwarmRunner = newSwarmRunner
 	} else if newSwarmRunner != nil {
@@ -3196,6 +3172,40 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	rt.CustomAgentFactory = newSubagentFactory
 	rt.mu.Unlock()
 
+	// Install the rebuilt configuration on the live runner OUTSIDE the pointer
+	// mutex. CopyFrom waits for an in-flight turn to finish (a turn holds the
+	// runner's reload lock for reading), so holding rt.mu across it would block
+	// every Runtime accessor — and the TUI's status reads — for the length of a
+	// turn. rt.reloadMu, held for this whole reload, is what keeps
+	// newSessionLocked from swapping rt.Runner underneath us while we do it.
+	if liveRunner != nil {
+		if !adopted {
+			liveRunner.CopyFrom(newRunner)
+		}
+		// The live runner keeps the runtime's snapshot-warning suppression
+		// state, whether it was mutated in place or adopted wholesale: a reload
+		// must not re-warn the user about a snapshot condition they have already
+		// been told about, and a capture that succeeds later must still clear the
+		// state that suppressed it.
+		if rt.SnapshotWarnings != nil {
+			liveRunner.SetSnapshotWarningState(rt.SnapshotWarnings)
+		}
+		// The rebuilt policy engine was constructed from the effective mode, but
+		// CopyFrom may have carried over the pre-reload engine's state; re-assert
+		// the session's effective access pair so the runner and the session agree
+		// after the swap. This is presentation of already-decided state, not a new
+		// grant: it applies the mode the session already reports.
+		effective := rt.State.AccessState()
+		liveRunner.SetForceClass(forceClassForMode(effective.Mode))
+		if liveRunner.Policy != nil {
+			// Point the installed engine at the owner's live policy snapshot:
+			// config, session rules and the access revision come from one owner
+			// transaction, so a later grant or reload cannot leave the engine
+			// evaluating an old config under a new revision.
+			liveRunner.Policy.SetConfigSource(rt.State.PolicySnapshot)
+		}
+	}
+
 	// Cleanup old resources outside the lock.
 	var cleanupErr error
 	// The Studio attach worker still holds the registry and manager this reload
@@ -3220,9 +3230,13 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	// runtime's own Close (after Quiesce) is the only place the service ends.
 	if oldWatchMgr != nil {
 		sc, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if err := oldWatchMgr.Close(sc); err != nil {
-			cleanupErr = errors.Join(cleanupErr, err)
+		closeErr := oldWatchMgr.Close(sc)
+		// Cancelled as soon as Close returns: the rest of this reload (LSP
+		// rebind, route resolution) does not need the timeout, and deferring it
+		// would keep the timer alive for the remainder of the function.
+		cancel()
+		if closeErr != nil {
+			cleanupErr = errors.Join(cleanupErr, closeErr)
 		}
 		// Reconcile the joined manager's terminal snapshot into durable history
 		// before its pointer is dropped, so no settled registration is lost.

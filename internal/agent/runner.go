@@ -525,6 +525,14 @@ type Runner struct {
 
 	forceClassMu   sync.Mutex
 	promptAccessMu sync.Mutex
+	// reloadMu guards the reloadable configuration copied by CopyFrom. A turn
+	// holds it for reading from RunTaskWithImages entry to its return, so a
+	// config reload (app.reloadAgentRuntime -> CopyFrom) writes those fields
+	// only between turns and never while a turn or its parallel tool goroutines
+	// are reading them. It is an RWMutex rather than a snapshot because the
+	// reads are spread across execute.go/chat.go/finalize.go, which the turn
+	// reaches through the same runner value.
+	reloadMu       sync.RWMutex
 	promptAccess   interaction.State
 	approvalMu     sync.Mutex
 	tracker        *progressTracker
@@ -723,6 +731,14 @@ func (r *Runner) CopyFrom(other *Runner) {
 	if other == nil {
 		return
 	}
+	// Serialise against an active turn. RunTaskWithImages holds this lock for
+	// reading for the whole turn, so every one of the fields below — read by the
+	// turn's own goroutine and by its parallel tool workers — is written only
+	// between turns. That is also the reload contract: a reload changes FUTURE
+	// turns, never the one in flight.
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
+
 	r.Provider = other.Provider
 	r.Registry = other.Registry
 	r.Policy = other.Policy
@@ -744,7 +760,11 @@ func (r *Runner) CopyFrom(other *Runner) {
 	r.NativeTools = other.NativeTools
 	r.MaxParallelActions = other.MaxParallelActions
 	r.MaxToolResultChars = other.MaxToolResultChars
+	// ForceClass is read under its own mutex by an in-flight turn, so it is
+	// written under that mutex too rather than as a plain assignment.
+	r.forceClassMu.Lock()
 	r.ForceClass = other.ForceClass
+	r.forceClassMu.Unlock()
 	r.SkillIndex = other.SkillIndex
 	r.ModelProbe = other.ModelProbe
 	r.Role = other.Role
@@ -763,6 +783,20 @@ func (r *Runner) CopyFrom(other *Runner) {
 	r.Pricing = other.Pricing
 	r.SystemPromptAddendum = other.SystemPromptAddendum
 	r.VerificationGate = other.VerificationGate
+
+	// Reload-owned state that a rebuild is expected to reconfigure, and that a
+	// turn reads: the rollover controller (so archival and the generation
+	// boundary follow the reloaded policy), the learned vision-capability
+	// record, the provider fingerprint it is keyed by, the image source the
+	// wire's refs resolve through, and the two route overrides.
+	r.Rollover = other.Rollover
+	r.VisionOverrides = other.VisionOverrides
+	r.SaveVisionOverrides = other.SaveVisionOverrides
+	r.ProviderConfigHash = other.ProviderConfigHash
+	r.ImageSource = other.ImageSource
+	r.SuppressParseRepairFeedback = other.SuppressParseRepairFeedback
+	r.TemperatureOverride = other.TemperatureOverride
+	r.ThinkingOverride = other.ThinkingOverride
 
 	// Refresh session-scoped hooks from the rebuilt runner so a config
 	// reload picks up routing/role changes. CopyFrom is the only path that
@@ -1140,6 +1174,15 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	if r.RunTaskFunc != nil {
 		return r.RunTaskFunc(ctx, goal)
 	}
+	// Hold the reload lock for reading for the whole turn. Every reloadable
+	// field this turn reads — here, in chat.go, in execute.go, in finalize.go
+	// and from the parallel tool goroutines — is written only by CopyFrom,
+	// which takes this lock for writing, so a config reload applies at the
+	// turn boundary instead of racing the turn in flight. The alternative (a
+	// turn-start snapshot read through every access site) cannot cover the
+	// execution path without rewriting those files.
+	r.reloadMu.RLock()
+	defer r.reloadMu.RUnlock()
 	// Start before any startup work or cancellation exit. Emission is the
 	// outermost defer so elapsed time includes this turn's cleanup as well.
 	startedAt := r.Now()

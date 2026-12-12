@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -931,8 +932,21 @@ func (r *Runner) chatOnceAttempt(ctx context.Context, p provider.Provider, model
 	var lastEvent atomic.Int64
 	lastEvent.Store(r.Now().UnixNano())
 	watchdogDone := make(chan struct{})
-	defer close(watchdogDone)
-	go r.watchIdle(ctx, cancelIdle, &lastEvent, watchdogDone)
+	var watchdog sync.WaitGroup
+	watchdog.Add(1)
+	// Joined before this attempt returns, not merely signalled. The watchdog
+	// samples the runner's reloadable timing fields (IdleTimeout), and a
+	// goroutine outliving the attempt would read them while a live config
+	// reload (Runner.CopyFrom) writes them — a data race on any reload that
+	// lands just after a request.
+	defer func() {
+		close(watchdogDone)
+		watchdog.Wait()
+	}()
+	go func() {
+		defer watchdog.Done()
+		r.watchIdle(ctx, cancelIdle, &lastEvent, watchdogDone)
+	}()
 	events, err := p.Chat(ctx, req)
 	if err != nil && !r.turnRequestOptions.visionForced && carriesImages(req.Messages) && isVisionRejection(err) {
 		// A provider that refuses image input is recoverable: the turn is

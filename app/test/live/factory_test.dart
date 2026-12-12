@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
-import 'package:marshal_app/src/client/transport.dart';
+import 'package:marshal_app/src/model/drafts_model.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
 import 'package:marshal_app/src/model/model_choices.dart';
@@ -185,97 +185,120 @@ void main() {
       expect(read.approvedAt, isNotNull);
     }, skip: skip);
 
+    // The drafts editor the composer runs, over the live bridge: every request
+    // is the one the app sends — its own request id, and the version the model
+    // holds — so an envelope a model got wrong fails here rather than in a
+    // person's sheet.
+    DraftsModel editor(LiveBridge live) {
+      final model = DraftsModel(
+        projectRoot: live.project,
+        create: live.client.createWorkingDraft,
+        save: live.client.saveWorkingDraft,
+        read: live.client.workingDraft,
+        list: live.client.workingDrafts,
+        remove: live.client.deleteWorkingDraft,
+        convert: live.client.convertWorkingDraft,
+      );
+      addTearDown(model.dispose);
+      return model;
+    }
+
+    // One draft the review's content made, stored by the editor itself.
+    Future<DraftsModel> storedDraft(LiveBridge live) async {
+      final model = editor(live);
+      model.scheduleSave(review(live.project).draftContent);
+      await model.saveNow();
+      expect(
+        model.draftID,
+        isNotNull,
+        reason: 'the drafts editor stored no draft',
+      );
+      return model;
+    }
+
+    test('working drafts create, list, read and save', () async {
+      final stored = await storedDraft(live!);
+      final created = stored.draft!;
+      expect(created.projectRoot, live.project);
+
+      await stored.load();
+      expect(
+        stored.drafts.map((d) => d.id),
+        contains(created.id),
+        reason:
+            'a created draft is not in ${live.project}\'s drafts — the '
+            'working-drafts list reads projectRoot, and a query key it got '
+            'wrong would answer an empty list',
+      );
+
+      final read = await stored.read(created.id);
+      expect(read.version, created.version);
+      expect(read.content.title, 'Add the alpha endpoint');
+
+      // The editor builds this save itself: the version it holds, and a fresh
+      // request id.
+      stored.scheduleSave(read.content);
+      await stored.saveNow();
+      expect(
+        stored.draft!.version,
+        greaterThan(read.version),
+        reason: 'the bridge did not store a second version of the draft',
+      );
+    }, skip: skip);
+
     test(
-      'working drafts create, list, read, save and refuse a stale save',
+      'a stale working-draft save is refused, and the winner is read',
       () async {
-        final model = review(live!.project);
-        final created = await live.client.createWorkingDraft(
-          WorkingDraftCreateRequest(
-            projectRoot: live.project,
-            requestID: 'live-draft-create',
-            content: model.draftContent,
-          ),
-        );
-        expect(created.projectRoot, live.project);
+        final stored = await storedDraft(live!);
+        final first = stored.draft!;
 
-        final listed = await live.client.workingDrafts(live.project);
+        stored.scheduleSave(first.content);
+        await stored.saveNow();
+        final second = stored.draft!;
+        expect(second.version, greaterThan(first.version));
+
+        // The version the first save left is stale now: the editor sends it,
+        // the bridge refuses it with 409, and the model reads the version that
+        // won rather than claiming the text was stored.
+        stored.adopt(first);
+        stored.scheduleSave(first.content);
+        await stored.saveNow();
+
         expect(
-          listed.map((d) => d.id),
-          contains(created.id),
-          reason:
-              'a created draft is not in ${live.project}\'s drafts — the '
-              'working-drafts list reads projectRoot, and a query key it got '
-              'wrong would answer an empty list',
-        );
-
-        final read = await live.client.workingDraft(created.id);
-        expect(read.version, created.version);
-        expect(read.content.title, 'Add the alpha endpoint');
-
-        final saved = await live.client.saveWorkingDraft(
-          created.id,
-          WorkingDraftSaveRequest(
-            requestID: 'live-draft-save',
-            expectedVersion: read.version,
-            content: read.content,
-          ),
-        );
-        expect(saved.version, greaterThan(read.version));
-
-        // The version the first read named is stale now: a second save against
-        // it is refused, and the draft keeps what the accepted save wrote.
-        await expectLater(
-          live.client.saveWorkingDraft(
-            created.id,
-            WorkingDraftSaveRequest(
-              requestID: 'live-draft-stale',
-              expectedVersion: read.version,
-              content: read.content,
-            ),
-          ),
-          throwsA(isA<BridgeFailure>().having((f) => f.status, 'status', 409)),
-        );
-
-        final converted = await live.client.convertWorkingDraft(
-          created.id,
-          WorkingDraftConvertRequest(
-            requestID: 'live-draft-convert',
-            expectedVersion: saved.version,
-            settingsVersion: await live.client.factorySettingsVersion(
-              live.project,
-            ),
-          ),
+          stored.conflict,
+          DraftConflict.changedElsewhere,
+          reason: 'a stale save was not refused as a conflict',
         );
         expect(
-          converted.item,
-          isNotNull,
-          reason: 'a conversion of the draft returned no item',
+          stored.theirs?.version,
+          second.version,
+          reason: 'the conflict does not name the version that won',
         );
-        expect(converted.item!.projectRoot, live.project);
       },
       skip: skip,
     );
 
-    test('deleteWorkingDraft tombstones a draft out of the list', () async {
-      final model = review(live!.project);
-      final doomed = await live.client.createWorkingDraft(
-        WorkingDraftCreateRequest(
-          projectRoot: live.project,
-          requestID: 'live-draft-doomed',
-          content: model.draftContent,
-        ),
+    test('a working draft converts to a work item', () async {
+      final stored = await storedDraft(live!);
+      final itemID = await stored.convert(
+        settingsVersion: await live.client.factorySettingsVersion(live.project),
       );
-      await live.client.deleteWorkingDraft(
-        doomed.id,
-        WorkingDraftDeleteRequest(
-          requestID: 'live-draft-delete',
-          expectedVersion: doomed.version,
-        ),
-      );
-      final listed = await live.client.workingDrafts(live.project);
+      expect(itemID, isNotNull, reason: 'a conversion returned no item');
+      expect(stored.conversion, DraftConversion.converted);
+
+      final item = await live.client.factoryItem(itemID!);
+      expect(item.projectRoot, live.project);
+    }, skip: skip);
+
+    test('a deleted working draft leaves the list', () async {
+      final stored = await storedDraft(live!);
+      final doomed = stored.draftID!;
+      await stored.delete();
+      expect(stored.draft, isNull);
+      await stored.load();
       expect(
-        listed.map((d) => d.id),
-        isNot(contains(doomed.id)),
+        stored.drafts.map((d) => d.id),
+        isNot(contains(doomed)),
         reason: 'a deleted draft is still listed',
       );
     }, skip: skip);

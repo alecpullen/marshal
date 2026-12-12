@@ -511,7 +511,6 @@ func seedStudioFactoryItem(t *testing.T, f *factoryDefaultsFixture) string {
 	return body.Item.ID
 }
 
-
 // studioAgentCalls reads what the scripted agent received, in arrival order.
 func studioAgentCalls(child *fakeAgent) []studioAgentCall {
 	out := []studioAgentCall{}

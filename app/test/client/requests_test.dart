@@ -126,7 +126,12 @@ void main() {
         broken.add('${claim.key}: test/${claim.value} does not exist');
         continue;
       }
-      if (!RegExp('\\.${claim.key}\\(').hasMatch(file.readAsStringSync())) {
+      // A method named in a call, or handed to the app's own model as the
+      // function it calls through (`create: live.client.createWorkingDraft`).
+      // Both make the request: routing a write through DraftsModel is how the
+      // app sends it, so a file that does that has not stopped covering it.
+      if (!RegExp('\\.${claim.key}\\s*[,(]')
+          .hasMatch(file.readAsStringSync())) {
         broken.add('${claim.key}: test/${claim.value} never calls it');
       }
     }

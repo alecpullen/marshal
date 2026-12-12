@@ -16,8 +16,9 @@ func TestRegisterAllRegistersExpectedTools(t *testing.T) {
 	root := t.TempDir()
 	reg := registry.New()
 
-	// codebase_search is registered only when an embedding route resolves,
-	// so the full-surface assertion needs one configured.
+	// codebase_search is registered unconditionally; the embedding route only
+	// decides which source it answers from, so the surface is the same either
+	// way.
 	if err := RegisterAll(reg, Options{WorkspaceRoot: root, CommandRunner: &fakeRunner{}, Config: embeddingConfig(), Symbols: &fakeQuerier{}}); err != nil {
 		t.Fatalf("RegisterAll returned error: %v", err)
 	}

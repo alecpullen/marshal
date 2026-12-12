@@ -507,11 +507,11 @@ func gitArgsUnresolved(op *ShellOperation) bool {
 // classifySort marks `sort` read-only unless it writes an output file (-o /
 // --output) or invokes a helper (--compress-program).
 func classifySort(op *ShellOperation) {
-	if hasFlag(op, "-o") || hasFlag(op, "--output") || hasShortFlag(op, 'o') {
+	if hasFlag(op, "-o") || hasLongFlagOrAbbrev(op, "--output") || hasShortFlag(op, 'o') {
 		op.Effects |= ShellWrite
 		return
 	}
-	if hasFlag(op, "--compress-program") {
+	if hasLongFlagOrAbbrev(op, "--compress-program") {
 		op.Effects |= ShellUnknown
 		return
 	}
@@ -562,7 +562,7 @@ func classifyUniq(op *ShellOperation) {
 // classifyFile marks `file` read-only unless -C / --compile is passed (which
 // compiles a magic.mgc file on disk).
 func classifyFile(op *ShellOperation) {
-	if hasFlag(op, "-C") || hasFlag(op, "--compile") || hasShortFlag(op, 'C') {
+	if hasFlag(op, "-C") || hasLongFlagOrAbbrev(op, "--compile") || hasShortFlag(op, 'C') {
 		op.Effects |= ShellWrite
 		return
 	}

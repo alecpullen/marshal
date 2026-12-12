@@ -532,3 +532,32 @@ func TestShellGitOutputAndPagerFormsAreNotReads(t *testing.T) {
 		}
 	}
 }
+
+// GNU sort and file read their long options with getopt_long, which accepts an
+// unambiguous prefix, so an abbreviated write option is still a write.
+func TestShellGetoptAbbreviatedWriteOptions(t *testing.T) {
+	pe, ask := newAskEngine(t)
+	for _, cmd := range []string{
+		"sort --outp=/tmp/x data.txt",
+		"sort --out /tmp/x data.txt",
+		"file --comp magic",
+	} {
+		a := analyze(t, cmd)
+		if len(a.Operations) == 0 || a.Operations[0].Effects&ShellWrite == 0 {
+			t.Fatalf("%q: want ShellWrite, got %+v", cmd, a.Operations)
+		}
+		if ev := evalShell(t, pe, ask, cmd); ev.Decision == DecisionAllow {
+			t.Fatalf("%q in Ask: decision = allow, want refused", cmd)
+		}
+	}
+	a := analyze(t, "sort --compress=gzip data.txt")
+	if len(a.Operations) == 0 || a.Operations[0].Effects&ShellUnknown == 0 {
+		t.Fatalf("sort --compress=gzip: want ShellUnknown, got %+v", a.Operations)
+	}
+	for _, cmd := range []string{"sort -n data.txt", "sort --reverse data.txt", "file README.md"} {
+		a := analyze(t, cmd)
+		if len(a.Operations) == 0 || a.Operations[0].Effects != ShellRead {
+			t.Fatalf("%q: want ShellRead only, got %+v", cmd, a.Operations)
+		}
+	}
+}

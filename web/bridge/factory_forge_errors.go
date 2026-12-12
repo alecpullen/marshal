@@ -229,6 +229,10 @@ type factoryObserveState struct {
 	pauseUntil time.Time
 	// logged throttles scheduler error logs per item.
 	logged map[string]factoryLoggedError
+	// laneWants is, per item, the lane it was last found waiting for
+	// (factory_lanes.go). It is memory, not journal, so it can never count as
+	// a held lane, and it expires unless the item renews it.
+	laneWants map[string]factoryLaneWant
 }
 
 type factoryObserveFailing struct {

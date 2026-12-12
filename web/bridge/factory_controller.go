@@ -482,6 +482,19 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 // item, a resume's next step) derives everything else and treats the stack's own
 // record as the only evidence of a moved need.
 func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time) (FactoryItem, *FactoryEffect, error) {
+	return advanceFactoryGated(view, item, observed, now, nil)
+}
+
+// advanceFactoryGated is advanceFactory with the scheduler's lane gate. When
+// the step it derives is a spawn or a resume, which need a lane, it asks the
+// gate before it journals the effect: a gate that answers false makes it return
+// the item as derived so far, with no effect appended. What the derivation
+// learned on the way (the round's CI evidence, a recorded base, history) is
+// still in the returned item, and nothing about the step is: the effect must
+// not be prepared, because a prepared lane effect holds a lane (see
+// factoryHoldsLane) and items waiting for one another's phantom lanes would
+// never start.
+func advanceFactoryGated(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time, laneGate func() bool) (FactoryItem, *FactoryEffect, error) {
 	i := factoryCopy(item)
 	now = now.UTC()
 	if i.State == "queued" && i.BaseSHA == "" {
@@ -1161,6 +1174,9 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 				kind, role, round = "resume", "reviewer", 0
 			}
 		}
+	}
+	if laneGate != nil && factoryLaneEffects[kind] && !laneGate() {
+		return i, nil, nil
 	}
 	e := factoryNextBased(&i, kind, role, round, base, now)
 	if conflictRepair != "" && kind == "resume" {
@@ -2403,22 +2419,6 @@ func (c *FactoryController) factoryLanesNow() int {
 	return c.effectiveLanes(lanes)
 }
 
-// factoryLaneFree reports whether the item may take a lane now: the lanes every
-// other item holds are fewer than the lanes this factory may run (spec §3.1).
-// The item asking is left out, because the spawn or resume it waits to dispatch
-// is what would be counted against itself.
-func (c *FactoryController) factoryLaneFree(itemID string) bool {
-	held := 0
-	if c != nil && c.store != nil {
-		for _, i := range c.store.List() {
-			if i.ID != itemID && factoryHoldsLane(i) {
-				held++
-			}
-		}
-	}
-	return held < c.factoryLanesNow()
-}
-
 // Queue is the host's factory queue as a client reads it (spec §7.1): how many
 // lanes it runs, how many an item holds now, and one entry per item the
 // controller owns, in the order the queue is read in. Each entry says whether
@@ -2484,7 +2484,11 @@ func (c *FactoryController) factoryQueueWaiting(i FactoryItem) (string, []string
 	}
 	// A item that holds a lane is running, so it is not waiting for CI even
 	// while it is checking: spec §3.1 has a waiting item hold no lane.
-	if i.State == "checking" && !factoryHoldsLane(i) {
+	//
+	// A checking item whose checks have finished and which waits for a lane to
+	// start its reviewer or its repair is waiting for the lane, not for CI: the
+	// scheduler's remembered want says so (factory_lanes.go).
+	if i.State == "checking" && !factoryHoldsLane(i) && !c.factoryLaneWanted(i) {
 		return "ci", nil
 	}
 	if c.factoryQueueLaneBlocked(i) {
@@ -2592,7 +2596,12 @@ func (c *FactoryController) factoryQueueNotAlongsideBlocked(i FactoryItem) []str
 // tick has run.
 func (c *FactoryController) factoryQueueLaneBlocked(i FactoryItem) bool {
 	if e := factoryLastEffect(i); e != nil {
-		return e.Status == "prepared" && factoryLaneEffects[e.Kind] && !c.factoryLaneFree(i.ID)
+		if e.Status == "prepared" && factoryLaneEffects[e.Kind] {
+			return !c.factoryLaneFree(i.ID)
+		}
+		// A started item whose derivation found no lane is known to be waiting
+		// for one although it has no effect prepared.
+		return c.factoryLaneWanted(i)
 	}
 	if i.State != "queued" {
 		return false
@@ -3267,20 +3276,50 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	}
 	// The scheduler holds the journal's view, and a restack is a rule that spans
 	// two items: it reads the needs the item is built on through it.
-	next, e, err := advanceFactory(c.factoryNeedView(), i, obs, c.now())
+	// A spawn or a resume needs a lane, and the lanes are rationed by priority
+	// (factory_lanes.go). The gate is asked only when the derivation reaches
+	// such a step, and it remembers why it refused.
+	var gated, countBlocked bool
+	laneGate := func() bool {
+		free := c.factoryLaneFree(i.ID)
+		if free && c.factoryNotAlongsideLaneHeld(i.ID) == "" {
+			return true
+		}
+		gated, countBlocked = true, !free
+		return false
+	}
+	next, e, err := advanceFactoryGated(c.factoryNeedView(), i, obs, c.now(), laneGate)
 	if err != nil {
 		return err
 	}
+	if gated {
+		// The step this pass derived has no lane to run on. The effect is not
+		// journalled: prepared, it would count as holding a lane, so two items
+		// waiting for a lane would each wait for the other's phantom one
+		// (spec §3.1). The item is revisited on the next tick.
+		//
+		// What the derivation learned is still the item's: a started item's
+		// fresh CI evidence, and the state that says it is waiting. It is
+		// journalled once, when it differs in substance, and never as a
+		// prepared effect. A queued item starting fresh keeps nothing, so its
+		// base is fixed when it actually starts and not while it waits.
+		if countBlocked {
+			c.noteLaneWant(i, next)
+		} else {
+			c.clearLaneWant(i.ID)
+		}
+		if !factoryLaneStarted(i) || factorySameInSubstance(next, i) {
+			return nil
+		}
+		_, err = c.internalUpdate(i, "advance_waiting_lane", func(dst *FactoryItem) error { *dst = next; dst.Version = i.Version; return nil })
+		return err
+	}
+	c.clearLaneWant(i.ID)
 	if e == nil && reflect.DeepEqual(next, i) {
 		return nil
 	}
-	if e != nil && factoryLaneEffects[e.Kind] && (!c.factoryLaneFree(i.ID) || c.factoryNotAlongsideLaneHeld(i.ID) != "") {
-		// The spawn or resume this pass would derive has no lane to run on: the
-		// item records nothing new and is revisited on the next tick, exactly
-		// as a prepared spawn that could not be dispatched is (spec §3.1).
-		// Journalling it prepared instead would make every item waiting for a
-		// lane count as holding one, so two of them would wait for each
-		// other's phantom lane and neither would ever start.
+	if e != nil && factoryLaneEffects[e.Kind] && c.factoryNotAlongsideLaneHeld(i.ID) != "" {
+		// A partner took a lane between the gate and here: the same rule.
 		return nil
 	}
 	next, err = c.internalUpdate(i, "advance", func(dst *FactoryItem) error { *dst = next; dst.Version = i.Version; return nil })

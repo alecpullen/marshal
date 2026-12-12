@@ -609,6 +609,14 @@ type Runner struct {
 	// Rollover manages context-window archival and cross-turn generation
 	// rollover. When nil, all rollover operations are no-ops.
 	Rollover *Rollover
+	// liveRollover mirrors Rollover for readers outside a turn that must not take
+	// reloadMu. GenerationIsInUse answers which generation the conversation
+	// archives into now, and a failing reload asks it while already holding the
+	// runtime gates a turn needs: taking the read side there would wait for the
+	// turn, and a turn can be blocked on the approval those gates are holding up.
+	// The pointer is published atomically instead; the controller behind it is
+	// internally synchronized, so Current and Progress stay consistent.
+	liveRollover atomic.Pointer[Rollover]
 
 	// CloseRolloverOnDone, when true, tells RunTask to close the rollover
 	// controller after the task finishes. Used for ephemeral child-session
@@ -850,12 +858,29 @@ func (r *Runner) GenerationIsInUse(genID string) bool {
 	if r == nil || genID == "" {
 		return false
 	}
-	if r.Rollover != nil && r.Rollover.Controller != nil {
-		if live, _, _ := r.Rollover.Controller.Current(); live == genID {
+	// The live controller through the atomic mirror, never the plain field: a
+	// turn boundary assigns Rollover under reloadMu, and this reader is called
+	// from a failing reload that cannot take that lock (it holds what a turn
+	// needs to finish). See liveRollover.
+	if roll := r.liveRollover.Load(); roll != nil && roll.Controller != nil {
+		if live, _, _ := roll.Controller.Current(); live == genID {
 			return true
 		}
 	}
 	return r.PendingReloadGeneration() == genID
+}
+
+// SetRollover publishes the generation store this runner archives into, and the
+// session state it reports to. Reload adoption and every build that installs a
+// controller go through it so GenerationIsInUse can read the live generation
+// without the reload lock; assigning Rollover directly would leave that view
+// stale.
+func (r *Runner) SetRollover(roll *Rollover) {
+	// Stored before the plain assignment: a reader outside the lock then always
+	// sees the controller the runner is adopting, never a window with neither
+	// pointer reachable.
+	r.liveRollover.Store(roll)
+	r.Rollover = roll
 }
 
 // applyPendingReload adopts a waiting install if no turn holds the runner for
@@ -880,13 +905,21 @@ func (r *Runner) applyPendingReloadLocked() {
 	r.reloadPendingMu.Lock()
 	adopt := r.reloadPending
 	landed := r.reloadLanded
-	r.reloadPending = nil
-	r.reloadPendingGen = ""
-	r.reloadLanded = nil
 	r.reloadPendingMu.Unlock()
 	if adopt != nil {
 		adopt()
 	}
+	// Cleared after the adoption, never before. Until the copy has assigned the
+	// new controller, the pending generation is the only record of the row this
+	// runner is about to archive into, and a failing reload's rollback asks
+	// GenerationIsInUse which rows nobody will use. InstallReload publishes under
+	// reloadApplyMu, which the caller holds here, so no new install can replace
+	// what is being cleared.
+	r.reloadPendingMu.Lock()
+	r.reloadPending = nil
+	r.reloadPendingGen = ""
+	r.reloadLanded = nil
+	r.reloadPendingMu.Unlock()
 	// Signalled after the adoption, never before: a caller retiring what the
 	// previous configuration owned waits on these channels, and the whole point
 	// is that no turn can still be reading the replaced fields when it closes
@@ -962,7 +995,7 @@ func (r *Runner) copyReloadable(other *Runner) {
 		prevTurns, prevNextSeq = r.Rollover.Controller.Progress()
 		carried = true
 	}
-	r.Rollover = other.Rollover
+	r.SetRollover(other.Rollover)
 	if carried && r.Rollover != nil && r.Rollover.Controller != nil && r.Rollover.State != nil {
 		if gen := r.Rollover.State.Generation(); gen.ID != "" {
 			r.Rollover.Controller.Resume(gen.ID, gen.Seq, gen.SeedDigest, prevTurns, prevNextSeq)

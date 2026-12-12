@@ -1657,10 +1657,10 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 		buildErr = rerr
 		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("new rollover controller: %w", rerr)
 	} else if rolloverCtrl != nil {
-		runner.Rollover = &agent.Rollover{
+		runner.SetRollover(&agent.Rollover{
 			Controller: rolloverCtrl,
 			State:      state,
-		}
+		})
 		// A State that already carries a generation is either a session being
 		// resumed or a live session whose runtime is being reloaded. In both
 		// cases the generation row exists (or existed) in SQLite and its
@@ -2126,7 +2126,7 @@ func (s roleRunnerSpec) newRunner(role agent.AgentRole, scope swarm.RegistryScop
 							l.Warn("pipeline rollover start failed; continuing without rollover", "role", role, "error", serr)
 						}
 					} else {
-						r.Rollover = &agent.Rollover{Controller: ctrl, State: runnerState}
+						r.SetRollover(&agent.Rollover{Controller: ctrl, State: runnerState})
 						r.CloseRolloverOnDone = true
 					}
 				}

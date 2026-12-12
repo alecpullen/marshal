@@ -231,7 +231,7 @@ func TestInstallReloadSignalsRetirementWhenTheInstallLands(t *testing.T) {
 	runner := NewRunner(nil, reg, policy.NewEngine(&config.Config{}, nil), state, "live-model")
 	liveCtrl := newTestController(true)
 	liveCtrl.Resume("gen-live", 2, "seed-live", 1, 4)
-	runner.Rollover = &Rollover{Controller: liveCtrl, State: state}
+	runner.SetRollover(&Rollover{Controller: liveCtrl, State: state})
 
 	// An idle install lands before InstallReload returns, so a reload with no
 	// turn in flight retires the replaced resources synchronously.
@@ -247,7 +247,7 @@ func TestInstallReloadSignalsRetirementWhenTheInstallLands(t *testing.T) {
 	rebuiltCtrl := newTestController(true)
 	rebuiltCtrl.Resume("gen-live", 2, "seed-live", 1, 4)
 	rebuilt := NewRunner(nil, reg, policy.NewEngine(&config.Config{}, nil), state, "second-model")
-	rebuilt.Rollover = &Rollover{Controller: rebuiltCtrl, State: state}
+	rebuilt.SetRollover(&Rollover{Controller: rebuiltCtrl, State: state})
 
 	runner.reloadMu.RLock()
 	landed := runner.InstallReload(rebuilt, nil)
@@ -333,7 +333,7 @@ func TestGenerationIsInUseSparesTheWaitingInstallsRow(t *testing.T) {
 	live := NewRunner(nil, reg, policy.NewEngine(&config.Config{}, nil), liveState, "live-model")
 	liveCtrl := newTestController(true)
 	liveCtrl.Resume("gen-live", 1, "seed-live", 0, 0)
-	live.Rollover = &Rollover{Controller: liveCtrl, State: liveState}
+	live.SetRollover(&Rollover{Controller: liveCtrl, State: liveState})
 
 	if !live.GenerationIsInUse("gen-live") {
 		t.Fatal("the live generation was reported as free")
@@ -358,7 +358,7 @@ func TestGenerationIsInUseSparesTheWaitingInstallsRow(t *testing.T) {
 	runner := NewRunner(nil, reg, policy.NewEngine(&config.Config{}, nil), state, "live-model")
 
 	waiting := NewRunner(nil, reg, policy.NewEngine(&config.Config{}, nil), state, "waiting-model")
-	waiting.Rollover = &Rollover{Controller: waitingCtrl, State: state}
+	waiting.SetRollover(&Rollover{Controller: waitingCtrl, State: state})
 
 	runner.reloadMu.RLock()
 	landed := runner.InstallReload(waiting, nil)
@@ -380,4 +380,62 @@ func TestGenerationIsInUseSparesTheWaitingInstallsRow(t *testing.T) {
 	if runner.GenerationIsInUse("gen-abandoned") {
 		t.Fatal("a generation nobody holds was reported as in use")
 	}
+}
+
+// TestGenerationIsInUseDoesNotRaceWithAdoption drives the reader a failing reload
+// makes against the adoption that assigns the rollover controller at a turn
+// boundary.
+//
+// GenerationIsInUse runs while the failing reload already holds the runtime gates
+// a turn needs, so it must not take the reload lock: waiting there is the
+// deadlock the install handoff exists to avoid. The live controller reaches it
+// through an atomically published pointer, and this loop is what -race checks
+// that with — reading the plain field reports a race against CopyFrom's copy.
+func TestGenerationIsInUseDoesNotRaceWithAdoption(t *testing.T) {
+	reg := registry.New()
+	state := newTestState(t)
+	state.RestoreGeneration("gen-live", 1, "seed-live", 0)
+	runner := NewRunner(nil, reg, policy.NewEngine(&config.Config{}, nil), state, "live-model")
+	liveCtrl := newTestController(true)
+	liveCtrl.Resume("gen-live", 1, "seed-live", 0, 0)
+	runner.SetRollover(&Rollover{Controller: liveCtrl, State: state})
+
+	// What a reload adopts: same conversation semantics, a different generation.
+	otherState := newTestState(t)
+	otherState.RestoreGeneration("gen-other", 2, "seed-other", 0)
+	otherCtrl := newTestController(true)
+	otherCtrl.Resume("gen-other", 2, "seed-other", 0, 0)
+	rebuilt := NewRunner(nil, reg, policy.NewEngine(&config.Config{}, nil), otherState, "rebuilt-model")
+	rebuilt.SetRollover(&Rollover{Controller: otherCtrl, State: otherState})
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			runner.CopyFrom(rebuilt)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			runner.GenerationIsInUse("gen-live")
+			runner.GenerationIsInUse("gen-other")
+			runner.PendingReloadGeneration()
+		}
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(stop)
+	wg.Wait()
 }

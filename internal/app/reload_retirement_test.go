@@ -1,10 +1,17 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"marshal/internal/agent"
+	"marshal/internal/agent/agenttest"
+	"marshal/internal/app/session"
+	"marshal/internal/llm/schema"
 )
 
 // TestCloseWhenLandedRetiresOnlyAfterTheInstall pins the ordering that keeps a
@@ -85,5 +92,132 @@ func TestChannelClosedDoesNotBlock(t *testing.T) {
 	close(closed)
 	if !channelClosed(closed) {
 		t.Fatal("a closed channel was reported open")
+	}
+}
+
+// recordingMCPCloser stands in for the MCP manager a reload replaces. Close is
+// what the pre-reload registry's tool handlers lose, so counting it is how this
+// test observes when the retirement actually happened.
+type recordingMCPCloser struct {
+	mu     sync.Mutex
+	closes int
+}
+
+func (c *recordingMCPCloser) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closes++
+	return nil
+}
+
+func (c *recordingMCPCloser) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closes
+}
+
+// TestReloadKeepsTheReplacedMCPManagerUntilTheTurnEnds is the wiring guard for
+// the retirement: it drives the real reloadAgentRuntime against a turn in
+// flight and checks the manager the reload captured is still open when the
+// reload returns.
+//
+// The unit tests cover closeWhenLanded and InstallReload separately, and a
+// reload that closed the manager directly would satisfy both while poisoning
+// every MCP call the running turn makes. Only this test fails then: the turn
+// holds the runner for reading (from RunTaskWithImages entry), the reload hands
+// its rebuild over instead of installing it, and the capture below fires on the
+// provider call that happens after that read lock is taken.
+func TestReloadKeepsTheReplacedMCPManagerUntilTheTurnEnds(t *testing.T) {
+	ctx := context.Background()
+	cfg := reloadableAgentConfig("prov")
+	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
+	runner, reg, swarmRunner, mcpMgr, _, jobMgr, _, _, _, _, _, _, err := buildAgentRunner(ctx, cfg, state, nil, 0, nil, "", nil, nil, nil, "")
+	if err != nil {
+		t.Fatalf("buildAgentRunner: %v", err)
+	}
+	if mcpMgr != nil {
+		defer mcpMgr.Close()
+	}
+
+	// The provider holds the turn open inside Chat, which the runner calls while
+	// it holds its reload read lock: close(entered) therefore means the read side
+	// is held, and the install cannot land until release closes.
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	scripted := &agenttest.ScriptedProvider{
+		Responses: []string{"done"},
+		OnChat: func(idx int, _ schema.ChatRequest) {
+			if idx != 0 {
+				return
+			}
+			close(entered)
+			<-release
+		},
+	}
+	route, _, err := runner.RouteResolver.Resolve("question")
+	if err != nil {
+		t.Fatalf("resolve route: %v", err)
+	}
+	route.Preset.Model = "test-model"
+	runner.Provider = scripted
+	runner.Model = "test-model"
+	runner.RouteResolver = &staticRouteResolver{route: route, provider: scripted}
+	runner.NativeTools = true
+	runner.SetForceClass(string(agent.ClassQuestion))
+	// The seams that reach the database and the workspace are not under test, and
+	// buildAgentRunner was given neither: with a nil *db.DB they panic on use, and
+	// a snapshot would make the turn touch the workspace before the provider.
+	runner.MemoryProvider = nil
+	runner.MetricsObserver = nil
+	runner.Snapshotter = nil
+	runner.SnapshotRecorder = nil
+
+	oldMCP := &recordingMCPCloser{}
+	rt := &Runtime{
+		Runner:       runner,
+		ToolRegistry: reg,
+		SwarmRunner:  swarmRunner,
+		MCPManager:   oldMCP,
+		JobManager:   jobMgr,
+		State:        state,
+		workCtx:      ctx,
+	}
+
+	turnDone := make(chan struct{})
+	go func() {
+		defer close(turnDone)
+		_, _ = runner.RunTask(ctx, "hello")
+	}()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the turn never reached the provider")
+	}
+
+	if err := reloadAgentRuntime(ctx, cfg, rt); err != nil {
+		t.Fatalf("reloadAgentRuntime: %v", err)
+	}
+	if n := oldMCP.count(); n != 0 {
+		t.Fatalf("the replaced MCP manager was closed %d times while a turn was still running, want 0: "+
+			"the turn still dials that manager through the registry it started with", n)
+	}
+
+	// The turn ends, the rebuild installs at that boundary, and the retirement
+	// follows the install rather than the reload.
+	close(release)
+	select {
+	case <-turnDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the turn did not finish after the provider was released")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for oldMCP.count() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the replaced MCP manager was never closed after the turn ended")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := oldMCP.count(); n != 1 {
+		t.Fatalf("retirements = %d, want exactly 1", n)
 	}
 }

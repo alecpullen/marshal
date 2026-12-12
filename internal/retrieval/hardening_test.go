@@ -35,15 +35,12 @@ func TestCosineNaNAndInfReturnZero(t *testing.T) {
 func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 	database := newTestDB(t)
 	pid := mustCreateProject(t, database, "/tmp/p")
-	chunk := func(file string, vec []float32) []db.ChunkWithVector {
-		return []db.ChunkWithVector{{
-			Chunk: db.Chunk{FilePath: file, FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: file, TokenCount: 1},
-			Model: "m", Dim: 2, Vector: vec,
-		}}
+	put := func(file string, vec []float32) {
+		putChunks(t, database, pid, file, "h", "m",
+			[]db.Chunk{{FilePath: file, FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: file, TokenCount: 1}},
+			[][]float32{vec})
 	}
-	if err := database.ReplaceFileChunks(pid, "a.go", "h", chunk("a.go", []float32{1, 0})); err != nil {
-		t.Fatalf("ReplaceFileChunks: %v", err)
-	}
+	put("a.go", []float32{1, 0})
 
 	src := NewSemanticSource(database, fakeEmbedder{}, pid)
 
@@ -63,9 +60,7 @@ func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 			}
 		}()
 	}
-	if err := database.ReplaceFileChunks(pid, "b.go", "h", chunk("b.go", []float32{0, 1})); err != nil {
-		t.Fatalf("ReplaceFileChunks b.go: %v", err)
-	}
+	put("b.go", []float32{0, 1})
 	wg.Wait()
 
 	rows, err := src.vectors()

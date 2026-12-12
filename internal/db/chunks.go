@@ -310,3 +310,26 @@ func (db *DB) ChunkGeneration(projectID int64) (int, int64, error) {
 	}
 	return count, maxID.Int64, nil
 }
+
+// VectorsGeneration returns (embedded chunk count, max embedded chunk id) for
+// a project: the generation of the rows a semantic reader can serve.
+//
+// It is deliberately narrower than ChunkGeneration, which counts every chunk.
+// ReplaceFileChunks writes a file's chunks and SetVectors writes their vectors,
+// in two transactions with the embedding calls in between, so a chunk exists
+// without its vector for as long as embedding takes. A reader that cached on
+// the chunk-only generation in that window would stamp a generation holding
+// rows it could not serve, and LoadVectorsSince would never load the vectors
+// written after it: they would stay missing for the life of the reader.
+func (db *DB) VectorsGeneration(projectID int64) (int, int64, error) {
+	var count int
+	var maxID sql.NullInt64
+	err := db.sqlDB.QueryRow(
+		`SELECT COUNT(*), MAX(c.id)
+		   FROM chunks c JOIN embeddings e ON e.chunk_id = c.id
+		  WHERE c.project_id = ?`, projectID).Scan(&count, &maxID)
+	if err != nil {
+		return 0, 0, fmt.Errorf("vectors generation: %w", err)
+	}
+	return count, maxID.Int64, nil
+}

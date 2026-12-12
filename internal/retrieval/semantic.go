@@ -58,7 +58,13 @@ func (s *SemanticSource) vectors() ([]db.VectorRow, error) {
 	// concurrent Retrieve calls must not stamp an older generation over rows a
 	// newer load already installed, which would make the fast path skip an
 	// incremental reload and serve stale chunks.
-	count, maxID, err := s.db.ChunkGeneration(s.projectID)
+	//
+	// It is the vectors generation, not the chunk generation: the indexer
+	// writes a file's chunks and their vectors in two steps, so caching on
+	// chunks alone can stamp a generation whose rows have no vector yet, and
+	// those vectors then never arrive (LoadVectorsSince only walks ids above
+	// the stamped one).
+	count, maxID, err := s.db.VectorsGeneration(s.projectID)
 	if err != nil {
 		return nil, err
 	}

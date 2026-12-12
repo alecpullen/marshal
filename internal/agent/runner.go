@@ -532,13 +532,13 @@ type Runner struct {
 	// are reading them. It is an RWMutex rather than a snapshot because the
 	// reads are spread across execute.go/chat.go/finalize.go, which the turn
 	// reaches through the same runner value.
-	reloadMu       sync.RWMutex
-	promptAccess   interaction.State
-	approvalMu     sync.Mutex
-	tracker        *progressTracker
-	trackerMu      sync.Mutex
-	stats          *turnStats
-	statsMu        sync.Mutex
+	reloadMu     sync.RWMutex
+	promptAccess interaction.State
+	approvalMu   sync.Mutex
+	tracker      *progressTracker
+	trackerMu    sync.Mutex
+	stats        *turnStats
+	statsMu      sync.Mutex
 
 	// steeringOutcomeMu guards steeringOutcomes, the per-operation ledger of
 	// what the user's steering actually settled while a tool batch ran. It is

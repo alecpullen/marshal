@@ -812,7 +812,8 @@ func TestController_ResumeAdoptsExistingGeneration(t *testing.T) {
 	}
 }
 
-func TestController_RequestRollover_SetsFlag(t *testing.T) {	c := &Controller{}
+func TestController_RequestRollover_SetsFlag(t *testing.T) {
+	c := &Controller{}
 	c.RequestRollover()
 	c.mu.Lock()
 	r := c.requested

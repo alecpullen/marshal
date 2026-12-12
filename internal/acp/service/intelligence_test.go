@@ -92,10 +92,17 @@ func TestIntelligenceChecksEmbeddings(t *testing.T) {
 	}
 
 	// One embedded chunk: ok.
-	if err := database.ReplaceFileChunks(projectID, "a.go", "h1", []db.ChunkWithVector{
-		{Chunk: db.Chunk{FilePath: "a.go", FileHash: "h1", Kind: "code", StartLine: 1, EndLine: 3, Content: "package x", TokenCount: 2}, Model: "test-embed", Dim: 4, Vector: []float32{1, 2, 3, 4}},
+	if err := database.ReplaceFileChunks(projectID, "a.go", "h1", []db.Chunk{
+		{FilePath: "a.go", FileHash: "h1", Kind: "code", StartLine: 1, EndLine: 3, Content: "package x", TokenCount: 2},
 	}); err != nil {
 		t.Fatalf("replace file chunks: %v", err)
+	}
+	chunkRows, err := database.FileChunkRows(projectID, "a.go")
+	if err != nil || len(chunkRows) != 1 {
+		t.Fatalf("FileChunkRows = %#v err=%v", chunkRows, err)
+	}
+	if err := database.SetVectors(projectID, "test-embed", []int64{chunkRows[0].ID}, [][]float32{{1, 2, 3, 4}}); err != nil {
+		t.Fatalf("set vectors: %v", err)
 	}
 	checks = intelligenceChecks(cfg, database, projectID)
 	if c := intelligenceCheckByName(t, checks, "Embeddings"); c.Status != "ok" {

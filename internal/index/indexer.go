@@ -50,7 +50,7 @@ func (ix *Indexer) Reindex(ctx context.Context, projectID int64, scanned []repo.
 	}
 	model := ix.embedder.Model()
 
-	state, err := ix.db.ChunkedFiles(projectID)
+	state, err := ix.db.ChunkFileStates(projectID)
 	if err != nil {
 		return st, err
 	}
@@ -167,11 +167,18 @@ func (ix *Indexer) Reindex(ctx context.Context, projectID int64, scanned []repo.
 // later batch failure does not discard earlier successful work. It returns the
 // number of chunks written.
 func (ix *Indexer) persist(projectID int64, model string, it *workItem) (int, error) {
-	cwv := make([]db.ChunkWithVector, len(it.chunks))
-	for i, c := range it.chunks {
-		cwv[i] = db.ChunkWithVector{Chunk: c, Model: model, Dim: len(it.vectors[i]), Vector: it.vectors[i]}
+	if err := ix.db.ReplaceFileChunks(projectID, it.path, it.hash, it.chunks); err != nil {
+		return 0, err
 	}
-	if err := ix.db.ReplaceFileChunks(projectID, it.path, it.hash, cwv); err != nil {
+	rows, err := ix.db.FileChunkRows(projectID, it.path)
+	if err != nil {
+		return 0, err
+	}
+	ids := make([]int64, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+	}
+	if err := ix.db.SetVectors(projectID, model, ids, it.vectors); err != nil {
 		return 0, err
 	}
 	if ix.onProgress != nil {

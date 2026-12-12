@@ -8,19 +8,16 @@ import (
 // each so the row goes through the same path production uses.
 func writeChunks(t *testing.T, database *DB, projectID int64, path, hash string, contents ...string) {
 	t.Helper()
-	cwv := make([]ChunkWithVector, len(contents))
+	chunks := make([]Chunk, len(contents))
+	vectors := make([][]float32, len(contents))
 	for i, content := range contents {
-		cwv[i] = ChunkWithVector{
-			Chunk: Chunk{
-				FilePath: path, FileHash: hash, Kind: "code",
-				StartLine: i + 1, EndLine: i + 1, Content: content, TokenCount: 1,
-			},
-			Model: "nomic", Dim: 2, Vector: []float32{1, 0},
+		chunks[i] = Chunk{
+			FilePath: path, FileHash: hash, Kind: "code",
+			StartLine: i + 1, EndLine: i + 1, Content: content, TokenCount: 1,
 		}
+		vectors[i] = []float32{1, 0}
 	}
-	if err := database.ReplaceFileChunks(projectID, path, hash, cwv); err != nil {
-		t.Fatalf("ReplaceFileChunks(%q): %v", path, err)
-	}
+	replaceChunksWithVectors(t, database, projectID, path, hash, "nomic", chunks, vectors)
 }
 
 func TestChunkWriteIsSearchable(t *testing.T) {

@@ -59,16 +59,19 @@ func TestCodebaseSearchReturnsHits(t *testing.T) {
 	ts.resolveEmbedder = func() (embedding.Embedder, error) { return &fakeEmbedder{model: "m"}, nil }
 
 	// Seed a chunk with a vector aligned to the fake embedder's query vector {1,0}.
-	err := ts.db.ReplaceFileChunks(ts.projectID, "src/main.go", "abc123", []db.ChunkWithVector{{
-		Chunk: db.Chunk{
-			FilePath: "src/main.go", FileHash: "abc123", Kind: "code",
-			StartLine: 1, EndLine: 10, Content: "package main\n\nfunc main() {}",
-			TokenCount: 5,
-		},
-		Model: "m", Dim: 2, Vector: []float32{1, 0},
-	}})
-	if err != nil {
+	if err := ts.db.ReplaceFileChunks(ts.projectID, "src/main.go", "abc123", []db.Chunk{{
+		FilePath: "src/main.go", FileHash: "abc123", Kind: "code",
+		StartLine: 1, EndLine: 10, Content: "package main\n\nfunc main() {}",
+		TokenCount: 5,
+	}}); err != nil {
 		t.Fatalf("ReplaceFileChunks: %v", err)
+	}
+	chunkRows, err := ts.db.FileChunkRows(ts.projectID, "src/main.go")
+	if err != nil || len(chunkRows) != 1 {
+		t.Fatalf("FileChunkRows = %#v err=%v", chunkRows, err)
+	}
+	if err := ts.db.SetVectors(ts.projectID, "m", []int64{chunkRows[0].ID}, [][]float32{{1, 0}}); err != nil {
+		t.Fatalf("SetVectors: %v", err)
 	}
 
 	res, err := ts.codebaseSearchTool().Handler(context.Background(),

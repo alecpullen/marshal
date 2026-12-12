@@ -188,9 +188,9 @@ func TestReindexPersistsEarlierBatchesOnLaterFailure(t *testing.T) {
 	}
 
 	// The first file must already be persisted despite the overall failure.
-	state, err := database.ChunkedFiles(pid)
+	state, err := database.ChunkFileStates(pid)
 	if err != nil {
-		t.Fatalf("ChunkedFiles: %v", err)
+		t.Fatalf("ChunkFileStates: %v", err)
 	}
 	if _, ok := state["a.go"]; !ok {
 		t.Fatal("a.go was not persisted before the later batch failed")
@@ -265,12 +265,12 @@ func TestReindexTransientReadErrorKeepsExistingChunks(t *testing.T) {
 	if st.FilesEmbedded != 1 {
 		t.Fatalf("initial FilesEmbedded = %d, want 1", st.FilesEmbedded)
 	}
-	before, err := database.ChunkedFiles(pid)
+	before, err := database.ChunkFileStates(pid)
 	if err != nil {
-		t.Fatalf("ChunkedFiles: %v", err)
+		t.Fatalf("ChunkFileStates: %v", err)
 	}
 	if _, ok := before["a.go"]; !ok {
-		t.Fatalf("a.go missing from ChunkedFiles after the initial index: %#v", before)
+		t.Fatalf("a.go missing from ChunkFileStates after the initial index: %#v", before)
 	}
 
 	// Same path, same hash, content now unreadable: a transient failure,
@@ -282,9 +282,9 @@ func TestReindexTransientReadErrorKeepsExistingChunks(t *testing.T) {
 	if st.FilesPurged != 0 {
 		t.Fatalf("FilesPurged = %d after a transient read error, want 0", st.FilesPurged)
 	}
-	after, err := database.ChunkedFiles(pid)
+	after, err := database.ChunkFileStates(pid)
 	if err != nil {
-		t.Fatalf("ChunkedFiles: %v", err)
+		t.Fatalf("ChunkFileStates: %v", err)
 	}
 	if _, ok := after["a.go"]; !ok {
 		t.Fatalf("a.go was purged by a transient read error: %#v", after)
@@ -305,9 +305,9 @@ func TestReindexContentOmittedKeepsExistingChunks(t *testing.T) {
 	if _, err := ix.Reindex(ctx, pid, first, syms("a.go")); err != nil {
 		t.Fatalf("initial Reindex: %v", err)
 	}
-	state, err := database.ChunkedFiles(pid)
+	state, err := database.ChunkFileStates(pid)
 	if err != nil {
-		t.Fatalf("ChunkedFiles: %v", err)
+		t.Fatalf("ChunkFileStates: %v", err)
 	}
 	before, ok := state["a.go"]
 	if !ok {
@@ -322,9 +322,9 @@ func TestReindexContentOmittedKeepsExistingChunks(t *testing.T) {
 	if stats.FilesPurged != 0 {
 		t.Errorf("purged %d files, want 0", stats.FilesPurged)
 	}
-	after, err := database.ChunkedFiles(pid)
+	after, err := database.ChunkFileStates(pid)
 	if err != nil {
-		t.Fatalf("ChunkedFiles: %v", err)
+		t.Fatalf("ChunkFileStates: %v", err)
 	}
 	got, ok := after["a.go"]
 	if !ok {
@@ -355,9 +355,9 @@ func TestReindexDeletedFileIsPurged(t *testing.T) {
 	if st.FilesPurged != 1 {
 		t.Fatalf("FilesPurged = %d for a deleted file, want 1", st.FilesPurged)
 	}
-	after, err := database.ChunkedFiles(pid)
+	after, err := database.ChunkFileStates(pid)
 	if err != nil {
-		t.Fatalf("ChunkedFiles: %v", err)
+		t.Fatalf("ChunkFileStates: %v", err)
 	}
 	if _, ok := after["a.go"]; ok {
 		t.Fatalf("a.go still indexed after it was deleted: %#v", after)
@@ -388,13 +388,13 @@ func TestReindexAfterTransientReadErrorRecoversFile(t *testing.T) {
 	if st.FilesEmbedded != 1 {
 		t.Fatalf("FilesEmbedded = %d after recovery, want 1", st.FilesEmbedded)
 	}
-	after, err := database.ChunkedFiles(pid)
+	after, err := database.ChunkFileStates(pid)
 	if err != nil {
-		t.Fatalf("ChunkedFiles: %v", err)
+		t.Fatalf("ChunkFileStates: %v", err)
 	}
 	state, ok := after["a.go"]
 	if !ok {
-		t.Fatalf("a.go missing from ChunkedFiles after recovery: %#v", after)
+		t.Fatalf("a.go missing from ChunkFileStates after recovery: %#v", after)
 	}
 	if state.FileHash != "h2" {
 		t.Fatalf("a.go file hash = %q, want h2 (the file was not re-embedded)", state.FileHash)

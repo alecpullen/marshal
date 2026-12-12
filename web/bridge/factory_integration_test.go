@@ -32,7 +32,14 @@ type deliveryHarness struct {
 	loseKind                                  string
 	cancelTurn, readyRace                     bool
 	forcePRHead, loseCompensation, loseCancel bool
-	cancelCalls                               int
+	// handBack makes the first implementer turn hand the plan back with two
+	// pieces named as remaining, so a scenario can drive a continuation. It
+	// writes part-one.txt and leaves part-two.txt for the finishing turn.
+	handBack bool
+	// noFindings makes every review complete with no finding, so a scenario
+	// that is not about a repair never derives one.
+	noFindings  bool
+	cancelCalls int
 	order                                     []string
 	prompts                                   []string
 	mu                                        sync.Mutex
@@ -277,10 +284,22 @@ func (h *deliveryHarness) spawn(e FactoryEffect) FactoryWorker {
 					return err
 				}
 				report = fmt.Sprintf(`{"operationId":%q,"outcome":"complete","summary":"implemented","narration":{"issue":"fixture issue","approach":"fixture approach","verification":"fixture verification"}}`, fx.ID)
+				if h.handBack && h.implements == 1 {
+					// The first turn hands the plan back: it finished one piece
+					// and named the two it did not.
+					if err := os.WriteFile(filepath.Join(work, "part-one.txt"), []byte("the first piece\n"), 0644); err != nil {
+						return err
+					}
+					report = fmt.Sprintf(`{"operationId":%q,"outcome":"partial","summary":"finished the first piece","remaining":["the second piece","the documentation"]}`, fx.ID)
+				} else if h.handBack {
+					if err := os.WriteFile(filepath.Join(work, "part-two.txt"), []byte("the rest\n"), 0644); err != nil {
+						return err
+					}
+				}
 			} else {
 				h.reviews++
 				findings := "[]"
-				if h.reviews == 1 {
+				if h.reviews == 1 && !h.noFindings {
 					findings = `[{"title":"repair feature","severity":"blocking"}]`
 				}
 				report = fmt.Sprintf(`{"operationId":%q,"outcome":"complete","summary":"reviewed","inputsAccessible":true,"baseSha":%q,"headSha":%q,"findings":%s}`, fx.ID, fx.ExpectedBase, fx.ExpectedHead, findings)
@@ -435,6 +454,104 @@ func TestFactoryEndToEnd(t *testing.T) {
 		t.Fatalf("journal lost delivery history: %+v %v", persisted, err)
 	}
 }
+// TestFactoryEndToEndPartialHandBack drives the delivery loop for a worker that
+// hands the plan back once, naming two pieces it did not finish, and then
+// finishes it in the same session. Exactly one publish follows the finished
+// turn, and the review of that head sees the whole change — both pieces —
+// because nothing was published in between.
+func TestFactoryEndToEndPartialHandBack(t *testing.T) {
+	h := newDeliveryHarness(t)
+	h.handBack = true
+	h.noFindings = true
+	var i FactoryItem
+	for n := 0; n < 80; n++ {
+		i = h.tick()
+		if i.Decision != nil || (len(i.Rounds) >= 2 && i.Rounds[1].Review != nil) {
+			break
+		}
+		if len(i.Effects) > 0 && i.Effects[len(i.Effects)-1].Status == "dispatched" {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if i.Decision != nil {
+		t.Fatalf("the hand-back stopped for a person: %+v last=%+v", i.Decision, factoryLastEffect(i))
+	}
+	if len(i.Rounds) != 2 || i.Rounds[1].Review == nil {
+		t.Fatalf("rounds = %+v, want the continuation reviewed", i.Rounds)
+	}
+	if h.implements != 2 || h.reviews != 1 {
+		t.Fatalf("implements = %d reviews = %d, want one hand-back, one finished turn and one review", h.implements, h.reviews)
+	}
+	// The hand-back's round finished nothing and is left open for its
+	// continuation; the continuation's round is the finished one.
+	if impl := i.Rounds[0].Implementation; impl == nil || impl.Outcome != "partial" || !i.Rounds[0].FinishedAt.IsZero() {
+		t.Fatalf("round 1 = %+v, want an open hand-back", i.Rounds[0])
+	}
+	if got, want := strings.Join(i.Rounds[0].Implementation.Remaining, "|"), "the second piece|the documentation"; got != want {
+		t.Fatalf("hand-back remaining = %q, want %q", got, want)
+	}
+	if impl := i.Rounds[1].Implementation; impl == nil || impl.Outcome != "complete" {
+		t.Fatalf("round 2 implementation = %+v, want the finished turn", i.Rounds[1].Implementation)
+	}
+	// The history says what happened, and the round it happened in.
+	if msg, ok := factoryEventMessage(i, "handed_back"); !ok || !strings.Contains(msg, "the documentation") {
+		t.Fatalf("handed_back event = %q/%v, want it to name what is left", msg, ok)
+	}
+	if msg, ok := factoryEventMessage(i, "continued"); !ok || msg != "round 2" {
+		t.Fatalf("continued event = %q/%v, want it to name round 2", msg, ok)
+	}
+
+	// Exactly one publish follows the hand-back: the seed publish and the
+	// finished turn's, and the delivery one comes after the last implement turn.
+	var publishes []int
+	lastImplement := -1
+	for n, kind := range h.order {
+		if kind == "publish" {
+			publishes = append(publishes, n)
+		}
+		if kind == "implement" {
+			lastImplement = n
+		}
+	}
+	if len(publishes) != 2 {
+		t.Fatalf("publishes = %v in %v, want the seed and exactly one delivery", publishes, h.order)
+	}
+	if publishes[1] < lastImplement {
+		t.Fatalf("a publish came before the finishing turn: %v", h.order)
+	}
+
+	// The review saw the whole change: both pieces exist at the head it read,
+	// and that head is the round's.
+	if got, want := i.Rounds[1].Review.HeadSHA, i.Rounds[1].HeadSHA; got != want || got == "" {
+		t.Fatalf("review head = %q, want the round's %q", got, want)
+	}
+	for name, want := range map[string]string{
+		"part-one.txt": "the first piece",
+		"part-two.txt": "the rest",
+	} {
+		if got := strings.TrimSpace(gitText(t, h.bare, "show", i.Rounds[1].Review.HeadSHA+":"+name)); got != want {
+			t.Fatalf("%s at the reviewed head = %q, want %q", name, got, want)
+		}
+	}
+
+	// The continuation was told what the hand-back left, in its own words, and
+	// was not prompted as a repair: nothing was rejected.
+	var continuation string
+	for _, prompt := range h.prompts {
+		if strings.HasPrefix(prompt, "implementer:") {
+			continuation = prompt
+		}
+	}
+	for _, want := range []string{"Continue the approved plan", "the second piece", "the documentation", "finished the first piece"} {
+		if !strings.Contains(continuation, want) {
+			t.Fatalf("the continuation prompt does not mention %q: %s", want, continuation)
+		}
+	}
+	if strings.Contains(continuation, "Repair round") {
+		t.Fatalf("the continuation was prompted as a repair: %s", continuation)
+	}
+}
+
 func TestFactoryEndToEndInterrupted(t *testing.T) {
 	if testing.Short() {
 		t.Skip("fifteen interruption scenarios against real Git")

@@ -1,0 +1,155 @@
+package acp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"marshal/internal/acpwire"
+	"marshal/internal/agent"
+	"marshal/internal/app/config"
+	"marshal/internal/llm/provider"
+	"marshal/internal/llm/routing"
+)
+
+// hostSynthesizeTimeout bounds one host/synthesize_report call, the engine's
+// single repair retry included. Synthesis is transcription of a turn that has
+// already finished, so a call that takes longer than a minute is a stuck
+// provider, not slow work; the caller's own, possibly shorter, deadline still
+// wins.
+const hostSynthesizeTimeout = 60 * time.Second
+
+// SynthesizeReporter serves host/synthesize_report: it resolves which Marsal
+// provider and model should answer, builds it from the user-global config, and
+// runs the agent-side synthesis engine.
+//
+// It is deliberately not a session service. The method is stateless — it reads
+// the user config, calls one model and answers — so a bridge can synthesize a
+// reviewer's report without waking a parked implementer, without touching a
+// worker's transcript or its cache-stable prompt prefix, and with the same path
+// for a native, a containerized and an external ACP worker.
+type SynthesizeReporter struct {
+	// home is the user's home directory: the config manager's, so this answers
+	// from exactly the config the host's other host-level methods answer from.
+	home string
+	// load reads the merged user-global config. It is the same load the host's
+	// ConfigManager uses, and it is injectable so a test never reads the
+	// developer's config.
+	load func() (config.Config, error)
+	// buildProvider constructs the provider the resolved route names. It
+	// defaults to provider.NewFromConfig — the same wiring config/probe_provider
+	// uses, credentials, OAuth refresh and the discovery cache included — and is
+	// injectable so a test never opens a keychain or reaches an endpoint.
+	buildProvider func(name string, pc config.ProviderConfig, dataDir string, margin int) (provider.Provider, error)
+}
+
+// NewSynthesizeReporter builds the reporter over a ConfigManager, sharing its
+// home directory and its config loader so both read one user config.
+func NewSynthesizeReporter(m *ConfigManager) *SynthesizeReporter {
+	r := &SynthesizeReporter{buildProvider: provider.NewFromConfig}
+	if m != nil {
+		r.home = m.home
+		r.load = m.load
+	}
+	return r
+}
+
+// SynthesizeReport serves host/synthesize_report.
+//
+// The answer is the synthesized report with its Model stamped; everything else
+// a FactoryReport carries — operationId, continuationId, baseSha, headSha — is
+// the caller's to stamp, so no model output can invent or resurrect one.
+func (r *SynthesizeReporter) SynthesizeReport(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.SynthesizeReportParams
+	if err := decodeParams(params, &p, acpwire.MethodHostSynthesizeReport); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	if err := validateSynthesizeParams(p); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	if r.load == nil {
+		return nil, serverErrorf("report synthesis: this host has no user config to resolve a provider from")
+	}
+	cfg, err := r.load()
+	if err != nil {
+		return nil, serverErrorf("report synthesis: read config: %v", err)
+	}
+	name, modelID, pc, err := resolveSynthesizeRoute(cfg, p.Routing)
+	if err != nil {
+		return nil, serverErrorf("report synthesis: %v", err)
+	}
+	build := r.buildProvider
+	if build == nil {
+		build = provider.NewFromConfig
+	}
+	prov, err := build(name, pc, config.DataDir(r.home), cfg.Agent.ThinkingBudgetMargin)
+	if err != nil {
+		return nil, serverErrorf("report synthesis: build provider %q: %v", name, err)
+	}
+
+	synthCtx, cancel := context.WithTimeout(ctx, hostSynthesizeTimeout)
+	defer cancel()
+	res, err := agent.SynthesizeFactoryReport(synthCtx, prov, modelID, p)
+	if err != nil {
+		return nil, serverErrorf("report synthesis: %v", err)
+	}
+	res.Model = name + "/" + modelID
+	return res, nil
+}
+
+// validateSynthesizeParams rejects a request the engine cannot answer at all,
+// as invalid params rather than as a provider failure: a caller that sent no
+// turn output has a bug upstream, not a model problem.
+func validateSynthesizeParams(p acpwire.SynthesizeReportParams) error {
+	switch strings.TrimSpace(p.Role) {
+	case acpwire.SynthesizeRoleImplementer, acpwire.SynthesizeRoleReviewer:
+	default:
+		return errors.New(`"role" must be "implementer" or "reviewer"`)
+	}
+	if strings.TrimSpace(p.FinalMessage) != "" {
+		return nil
+	}
+	for _, msg := range p.RecentAssistantMessages {
+		if strings.TrimSpace(msg) != "" {
+			return nil
+		}
+	}
+	return errors.New(`"finalMessage" is required, or at least one non-empty entry in "recentAssistantMessages"`)
+}
+
+// resolveSynthesizeRoute answers which configured Marshal provider and model
+// synthesize this report.
+//
+// The caller's preference wins when it names a provider this host actually has
+// configured. Otherwise — an empty routing, or a work item whose implementer is
+// an external ACP agent rather than a Marshal provider — the host's own
+// implementer slot answers, and then its default slot. Synthesis therefore
+// never fails merely because the work ran on someone else's agent.
+func resolveSynthesizeRoute(cfg config.Config, want *acpwire.SynthesizeRouting) (string, string, config.ProviderConfig, error) {
+	if want != nil {
+		if name, model, ok := routing.ParseModelRef(want.Model); ok {
+			if pc, found := cfg.Providers[name]; found {
+				return name, model, pc, nil
+			}
+		}
+	}
+	// The implementer role is the slot the design pins synthesis to (D2), and it
+	// already falls back to [models] default when the role is unbound.
+	router := routing.NewStaticRouter(cfg.RoutingConfig())
+	if route, err := router.ResolveRole(routing.RoleImplementer); err == nil {
+		if pc, found := cfg.Providers[route.Preset.Provider]; found && route.Preset.Model != "" {
+			return route.Preset.Provider, route.Preset.Model, pc, nil
+		}
+	}
+	// A config whose default names a provider the router refused (a blocked
+	// remote, a stale reference) still has a provider to answer with if one is
+	// configured under that name.
+	if name, model, ok := routing.ParseModelRef(cfg.Models.Default); ok {
+		if pc, found := cfg.Providers[name]; found {
+			return name, model, pc, nil
+		}
+	}
+	return "", "", config.ProviderConfig{}, errors.New("no configured Marshal provider available for report synthesis: add a model with /connect, or set [models] default")
+}

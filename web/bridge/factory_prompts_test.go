@@ -1234,3 +1234,111 @@ func TestParseFactoryReportTakesRawControlsInsideStrings(t *testing.T) {
 		}
 	}
 }
+
+func TestParseFactoryReportAcceptsRawAndBareFencedJSON(t *testing.T) {
+	t.Run("raw reviewer JSON with whitespace and control chars", func(t *testing.T) {
+		raw := "\n  {\n  \"operationId\": \"op-1\",\n  \"outcome\": \"complete\",\n  \"summary\": \"Looks good\twith detail\nline 2\",\n  \"baseSha\": \"base-sha\",\n  \"headSha\": \"head-sha\",\n  \"inputsAccessible\": true,\n  \"findings\": [\n    {\"severity\": \"nit\", \"title\": \"minor naming\", \"file\": \"a.go\", \"line\": 12}\n  ]\n}\n\n"
+		report, err := ParseFactoryReport(raw, "op-1", "reviewer", "base-sha", "head-sha")
+		if err != nil {
+			t.Fatalf("raw reviewer report rejected: %v", err)
+		}
+		if report.Summary != "Looks good\twith detail\nline 2" {
+			t.Fatalf("summary=%q", report.Summary)
+		}
+		if len(report.Findings) != 1 || report.Findings[0].Title != "minor naming" {
+			t.Fatalf("findings=%+v", report.Findings)
+		}
+	})
+
+	t.Run("bare fenced JSON with prose before and after", func(t *testing.T) {
+		text := "I finished reviewing the branch.\n\n``` \t\r\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"bare\tfence\nok\",\"baseSha\":\"base-sha\",\"headSha\":\"head-sha\",\"inputsAccessible\":true,\"findings\":[]}\r\n```\n\nLet me know if you need anything else."
+		report, err := ParseFactoryReport(text, "op-1", "reviewer", "base-sha", "head-sha")
+		if err != nil {
+			t.Fatalf("bare fenced report rejected: %v", err)
+		}
+		if report.Summary != "bare\tfence\nok" {
+			t.Fatalf("summary=%q", report.Summary)
+		}
+	})
+
+	t.Run("bare fence skips earlier tagged fence and trailing non-JSON bare fence", func(t *testing.T) {
+		text := "```go\nfunc helper() {}\n```\n\n```\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"from bare\",\"baseSha\":\"base-sha\",\"headSha\":\"head-sha\",\"inputsAccessible\":true,\"findings\":[]}\n```\n\n```\nPASS: all checks\n```"
+		report, err := ParseFactoryReport(text, "op-1", "reviewer", "base-sha", "head-sha")
+		if err != nil {
+			t.Fatalf("report rejected: %v", err)
+		}
+		if report.Summary != "from bare" {
+			t.Fatalf("summary=%q, want %q", report.Summary, "from bare")
+		}
+	})
+
+	t.Run("multiple bare JSON fences take the last one", func(t *testing.T) {
+		text := "```\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"first\",\"baseSha\":\"base-sha\",\"headSha\":\"head-sha\",\"inputsAccessible\":true,\"findings\":[]}\n```\n\n```\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"second\",\"baseSha\":\"base-sha\",\"headSha\":\"head-sha\",\"inputsAccessible\":true,\"findings\":[]}\n```"
+		report, err := ParseFactoryReport(text, "op-1", "reviewer", "base-sha", "head-sha")
+		if err != nil {
+			t.Fatalf("report rejected: %v", err)
+		}
+		if report.Summary != "second" {
+			t.Fatalf("summary=%q, want %q", report.Summary, "second")
+		}
+	})
+
+	t.Run("explicit json fence takes precedence over earlier and later bare fences", func(t *testing.T) {
+		earlierBare := "```\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"from bare\",\"baseSha\":\"base-sha\",\"headSha\":\"head-sha\",\"inputsAccessible\":true,\"findings\":[]}\n```\n```json\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"from json\",\"baseSha\":\"base-sha\",\"headSha\":\"head-sha\",\"inputsAccessible\":true,\"findings\":[]}\n```"
+		r1, err := ParseFactoryReport(earlierBare, "op-1", "reviewer", "base-sha", "head-sha")
+		if err != nil {
+			t.Fatalf("earlierBare rejected: %v", err)
+		}
+		if r1.Summary != "from json" {
+			t.Fatalf("earlierBare summary=%q, want %q", r1.Summary, "from json")
+		}
+
+		laterBare := "```json\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"from json\",\"baseSha\":\"base-sha\",\"headSha\":\"head-sha\",\"inputsAccessible\":true,\"findings\":[]}\n```\n```\n{\"operationId\":\"op-1\",\"outcome\":\"complete\",\"summary\":\"from bare\",\"baseSha\":\"base-sha\",\"headSha\":\"head-sha\",\"inputsAccessible\":true,\"findings\":[]}\n```"
+		r2, err := ParseFactoryReport(laterBare, "op-1", "reviewer", "base-sha", "head-sha")
+		if err != nil {
+			t.Fatalf("laterBare rejected: %v", err)
+		}
+		if r2.Summary != "from json" {
+			t.Fatalf("laterBare summary=%q, want %q", r2.Summary, "from json")
+		}
+	})
+
+	t.Run("non-JSON fences, prose, and unterminated bare fence return missing final JSON report", func(t *testing.T) {
+		cases := map[string]string{
+			"plain prose":           "no fences",
+			"review prose":          "I reviewed it and it looks good",
+			"js fence":              "```js\n{\"operationId\":\"op-1\"}\n```",
+			"go fence":              "```go\n{}\n```",
+			"unterminated bare":     "```\n{\"operationId\":\"op-1\",\"outcome\":\"complete\"}",
+			"prose between go tags": "```go\nx := 1\n```\n{not a block}\n```go\ny := 2\n```",
+			"bare array":            "```\n[1, 2, 3]\n```",
+			"raw array":             "[1, 2, 3]",
+		}
+		for name, text := range cases {
+			t.Run(name, func(t *testing.T) {
+				_, err := ParseFactoryReport(text, "op-1", "reviewer", "base-sha", "head-sha")
+				if err == nil || !strings.Contains(err.Error(), "missing final JSON report") {
+					t.Fatalf("%s: err=%v, want missing final JSON report", name, err)
+				}
+			})
+		}
+	})
+
+	t.Run("malformed raw JSON is rejected as malformed", func(t *testing.T) {
+		_, err := ParseFactoryReport("{not json}", "op-1", "reviewer", "base-sha", "head-sha")
+		if err == nil || !strings.Contains(err.Error(), "malformed report") {
+			t.Fatalf("err=%v, want malformed report", err)
+		}
+	})
+
+	t.Run("continuation ID is extracted from raw and bare fenced reports", func(t *testing.T) {
+		raw := `{"continuationId":"cont-raw","operationId":"op-1"}`
+		if got := factoryReportContinuationID(raw); got != "cont-raw" {
+			t.Fatalf("raw continuationId=%q, want %q", got, "cont-raw")
+		}
+		bare := "Done:\n```\n{\"continuationId\":\"cont-bare\",\"operationId\":\"op-1\"}\n```"
+		if got := factoryReportContinuationID(bare); got != "cont-bare" {
+			t.Fatalf("bare continuationId=%q, want %q", got, "cont-bare")
+		}
+	})
+}

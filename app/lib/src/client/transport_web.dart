@@ -49,17 +49,22 @@ class WebTransport implements Transport {
 
   @override
   Stream<String> lines(Request request) async* {
-    final response = await _fetch(request);
-    await _check(response);
-    final body = response.body;
-    if (body == null) return;
-
-    final reader = body.getReader() as web.ReadableStreamDefaultReader;
-    // The decoder spans chunks: a chunk boundary can fall inside a
-    // character's UTF-8 bytes, and decoding each chunk on its own would throw
-    // on the split character and kill the stream.
-    final decoder = LineDecoder();
+    // The controller exists so a reader that goes away takes the connection
+    // with it: a stopped stream must not leave a request open on the bridge
+    // until it notices nobody is reading (F1 decision 7).
+    final abort = web.AbortController();
+    web.ReadableStreamDefaultReader? reader;
     try {
+      final response = await _fetch(request, signal: abort.signal);
+      await _check(response);
+      final body = response.body;
+      if (body == null) return;
+
+      reader = body.getReader() as web.ReadableStreamDefaultReader;
+      // The decoder spans chunks: a chunk boundary can fall inside a
+      // character's UTF-8 bytes, and decoding each chunk on its own would throw
+      // on the split character and kill the stream.
+      final decoder = LineDecoder();
       while (true) {
         final result = await reader.read().toDart;
         if (result.done) break;
@@ -74,12 +79,22 @@ class WebTransport implements Transport {
         yield line;
       }
     } finally {
-      reader.releaseLock();
+      // Order matters: aborting the request is what makes a pending `read`
+      // fail, so the lock can then be released without a pending request.
+      abort.abort();
+      final current = reader;
+      if (current != null) {
+        current.cancel().toDart.ignore();
+        current.releaseLock();
+      }
     }
   }
 
   /// Sends the request and answers the response, before its body is read.
-  Future<web.Response> _fetch(Request request) async {
+  ///
+  /// [signal] is what makes the request abortable: a stream that is stopped
+  /// ends the request itself rather than waiting for the bridge to time it out.
+  Future<web.Response> _fetch(Request request, {web.AbortSignal? signal}) async {
     final headers = web.Headers();
     // The route's own headers: a conditional write names If-Match here.
     for (final MapEntry(:key, :value) in request.headers.entries) {
@@ -92,6 +107,7 @@ class WebTransport implements Transport {
       // Following it would fetch that page, on another origin, and read it as
       // the answer: a manual redirect stops here and reads as a sign-out.
       redirect: 'manual',
+      signal: signal,
     );
     if (request.body != null) {
       headers.set('Content-Type', 'application/json');

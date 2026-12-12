@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -17,9 +18,20 @@ const _enoent = 2;
 /// tray's other files are pure Dart, so the menu and the models are tested
 /// without a process, a socket or a display.
 class DaemonCli {
-  DaemonCli({this._binary});
+  DaemonCli({this._binary, this.environment, this.timeout = defaultTimeout});
 
   final String? _binary;
+
+  /// The environment [logPath] reads. The tray uses the process's own; a test
+  /// names one, because a test cannot change `Platform.environment`.
+  final Map<String, String>? environment;
+
+  /// How long one marshal subcommand may run before the child is killed. A
+  /// daemon command that hangs — a wedged service manager, a locked store —
+  /// must not leave the tray's poll stacked behind it for ever.
+  final Duration timeout;
+
+  static const defaultTimeout = Duration(seconds: 10);
 
   String get binary => _binary ?? _locate();
 
@@ -75,19 +87,53 @@ class DaemonCli {
   /// specifically: an absent `marshal` is [MarshalMissingException], §5's
   /// own menu state, while any other spawn failure keeps the raw error — a
   /// permission or an OS problem is not "marshal not found".
+  ///
+  /// The child is bounded by [timeout]: a command that hangs is killed and
+  /// reported as a [DaemonException], so one wedged call cannot hold the
+  /// tray's poll open for the life of the app.
   Future<ProcessResult> _spawn(List<String> args) async {
+    final Process process;
     try {
-      return await Process.run(binary, args);
+      process = await Process.start(binary, args);
     } on ProcessException catch (error) {
       if (error.errorCode == _enoent) throw const MarshalMissingException();
       rethrow;
     }
+    final out = process.stdout.transform(utf8.decoder).join();
+    final err = process.stderr.transform(utf8.decoder).join();
+    final int exitCode;
+    try {
+      exitCode = await process.exitCode.timeout(timeout);
+    } on TimeoutException {
+      process.kill();
+      // The pipes still have to be drained: a future nobody awaits reports its
+      // error to the zone, which is the tray's isolate.
+      unawaited(out.then((_) {}, onError: (Object _) {}));
+      unawaited(err.then((_) {}, onError: (Object _) {}));
+      throw DaemonException(
+        'marshal ${args.join(' ')} did not finish within '
+        '${timeout.inSeconds}s',
+      );
+    }
+    return ProcessResult(process.pid, exitCode, await out, await err);
   }
 
   /// open hands a path to the desktop: `open` on macOS, `xdg-open` on Linux.
+  /// A host with no opener is a [DaemonException], not a raw spawn error: the
+  /// menu reports it the way it reports any other failed action.
   Future<void> open(String target) async {
     final opener = Platform.isMacOS ? 'open' : 'xdg-open';
-    await Process.run(opener, [target]);
+    try {
+      final result = await Process.run(opener, [target]);
+      if (result.exitCode != 0) {
+        final err = (result.stderr as String).trim();
+        throw DaemonException(
+          err.isEmpty ? '$opener $target exited ${result.exitCode}' : err,
+        );
+      }
+    } on ProcessException catch (error) {
+      throw DaemonException('could not run $opener: ${error.message}');
+    }
   }
 
   /// executable is the running binary, which `launch_at_startup` needs to
@@ -97,14 +143,18 @@ class DaemonCli {
   /// logPath is the daemon's log — `daemon.Paths.Log` in Go: the data
   /// directory's `daemon/webbridge.log`. `$MARSHAL_DATA_DIR` overrides the
   /// data directory, then `$XDG_DATA_HOME/marshal`, then
-  /// `~/.local/share/marshal`, in the same order the daemon resolves it.
+  /// `~/.local/share/marshal`, in the same order the daemon resolves it. A
+  /// variable set to nothing is not a directory, so it is skipped rather than
+  /// naming `/marshal` or `/daemon/webbridge.log`.
   String get logPath {
-    final env = Platform.environment;
-    final data =
-        env['MARSHAL_DATA_DIR'] ??
-        (env['XDG_DATA_HOME'] != null
-            ? '${env['XDG_DATA_HOME']}/marshal'
-            : '${env['HOME'] ?? ''}/.local/share/marshal');
+    final env = environment ?? Platform.environment;
+    final dataDir = env['MARSHAL_DATA_DIR'] ?? '';
+    final xdg = env['XDG_DATA_HOME'] ?? '';
+    final data = dataDir.isNotEmpty
+        ? dataDir
+        : xdg.isNotEmpty
+        ? '$xdg/marshal'
+        : '${env['HOME'] ?? ''}/.local/share/marshal';
     return '$data/daemon/webbridge.log';
   }
 

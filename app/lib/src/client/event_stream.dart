@@ -128,6 +128,14 @@ class EventStream {
   /// not mistake that for its run being superseded.
   int _runGeneration = 0;
 
+  /// The connection a run is reading, and the completer that ends it.
+  ///
+  /// [stop] holds both so a stopped stream lets go of its transport at once:
+  /// cancelling a line subscription is what aborts the connection underneath,
+  /// where waiting for the reader to notice leaves a request open.
+  StreamSubscription<String>? _subscription;
+  Completer<void>? _pending;
+
   /// Connects, and keeps the connection: after a drop it retries with backoff
   /// until [stop], or until the proxy refuses the request (one-daemon D13).
   void start() {
@@ -147,6 +155,18 @@ class EventStream {
     _running = false;
     _runGeneration++;
     _watchGeneration++;
+    // Release the connection now: a reader parked on a quiet stream wakes up
+    // only when the bridge next writes, which may be never.
+    final pending = _pending;
+    _pending = null;
+    if (pending != null && !pending.isCompleted) pending.complete();
+    final subscription = _subscription;
+    _subscription = null;
+    if (subscription != null) {
+      unawaited(subscription.cancel().catchError((Object _) {}));
+    }
+    _data.clear();
+    _eventId = 0;
     if (_state.value != StreamState.stopped) {
       _state.value = StreamState.stopped;
     }
@@ -159,6 +179,9 @@ class EventStream {
       try {
         await _consume(generation);
       } on Unauthorized {
+        // A generation that has been superseded says nothing about this run:
+        // the newer one decides what the stream is doing.
+        if (generation != _runGeneration) return;
         // The proxy refused the request, so the page is signed out: nothing a
         // retry does clears that (one-daemon D13), so this is terminal rather
         // than a retry on a timer.
@@ -169,8 +192,9 @@ class EventStream {
       } catch (_) {
         // A dropped connection, a refused route, a dead socket: every one is
         // retried below, with backoff. The state stays connecting meanwhile.
+        if (generation != _runGeneration) return;
       }
-      if (!_running) return;
+      if (!_running || generation != _runGeneration) return;
       _state.value = StreamState.connecting;
       await _wait(_nextBackoff());
     }
@@ -178,14 +202,40 @@ class EventStream {
 
   /// Reads one connection's lines until it ends.
   Future<void> _consume(int generation) async {
+    // A connection starts a fresh frame. A drop that fell inside a frame must
+    // not let its half-read `data:` lines run into this connection's first
+    // event, which would deliver one event made of two.
+    _data.clear();
+    _eventId = 0;
     final request = Request(
       path: path,
       query: {...query, if (_lastEventId > 0) 'lastEventId': '$_lastEventId'},
     );
-    await for (final line in _transport.lines(request)) {
-      if (!_running || generation != _runGeneration) return;
-      _touch();
-      _parse(line);
+    final done = Completer<void>();
+    _pending = done;
+    final subscription = _transport.lines(request).listen(
+      (line) {
+        if (!_running || generation != _runGeneration) return;
+        _touch();
+        _parse(line);
+      },
+      onError: (Object error, StackTrace stack) {
+        if (!done.isCompleted) done.completeError(error, stack);
+      },
+      onDone: () {
+        if (!done.isCompleted) done.complete();
+      },
+      cancelOnError: true,
+    );
+    _subscription = subscription;
+    try {
+      await done.future;
+    } finally {
+      if (identical(_subscription, subscription)) _subscription = null;
+      if (identical(_pending, done)) _pending = null;
+      _data.clear();
+      _eventId = 0;
+      unawaited(subscription.cancel().catchError((Object _) {}));
     }
   }
 

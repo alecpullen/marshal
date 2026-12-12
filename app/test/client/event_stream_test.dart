@@ -165,6 +165,71 @@ void main() {
     await pumpEventQueue();
     expect(transport.requests.last.query, isNot(contains('lastEventId')));
   });
+
+  test('stop cancels the connection it was reading', () async {
+    stream.start();
+    await pumpEventQueue();
+    expect(transport.cancelled, [false]);
+
+    stream.stop();
+    await pumpEventQueue();
+
+    expect(
+      transport.cancelled.single,
+      isTrue,
+      reason: 'a stopped stream aborts its connection rather than leaving it '
+          'open on the bridge',
+    );
+  });
+
+  test('a stale run ignores a later 401 from its own connection', () async {
+    // A stop and a restart are what the Studio does when the daemon it reads
+    // changes. The old connection's failure belongs to the old generation: it
+    // must not stop the stream the restart just opened.
+    stream.start();
+    await pumpEventQueue();
+    final old = transport.last;
+
+    stream.stop();
+    stream.start();
+    await pumpEventQueue();
+    expect(transport.requests, hasLength(2));
+
+    old.addError(Unauthorized());
+    await pumpEventQueue();
+
+    expect(
+      stream.state.value,
+      isNot(StreamState.stopped),
+      reason: 'the stopped generation’s 401 says nothing about the new one',
+    );
+  });
+
+  test('reconnect drops a partial frame it never finished', () async {
+    stream.start();
+    await pumpEventQueue();
+
+    // A frame cut off by the drop: the id and a data line, no blank line.
+    send(transport.last, 'id: 9\ndata: half');
+    await pumpEventQueue();
+    expect(events, isEmpty);
+
+    await transport.last.close();
+    await pumpEventQueue();
+    clock.advance(const Duration(milliseconds: 500));
+    await pumpEventQueue();
+
+    send(transport.last, 'data: whole\n\n');
+    await pumpEventQueue();
+
+    expect(events, hasLength(1));
+    expect(
+      events.single.data,
+      'whole',
+      reason: 'the half-read frame must not run into the new connection’s '
+          'first event',
+    );
+  });
 }
 
 /// Feeds one server-sent-event frame to a scripted connection the way a
@@ -187,6 +252,11 @@ class ScriptedTransport implements Transport {
 
   final connections = <StreamController<String>>[];
 
+  /// One entry per connection, true once the stream's subscription was
+  /// cancelled: a stopped stream must abort the connection, not just stop
+  /// reading it.
+  final cancelled = <bool>[];
+
   /// The newest connection.
   StreamController<String> get last => connections.last;
 
@@ -197,7 +267,11 @@ class ScriptedTransport implements Transport {
   @override
   Stream<String> lines(Request request) {
     requests.add(request);
-    final connection = StreamController<String>();
+    final index = connections.length;
+    cancelled.add(false);
+    final connection = StreamController<String>(
+      onCancel: () => cancelled[index] = true,
+    );
     connections.add(connection);
     return connection.stream;
   }

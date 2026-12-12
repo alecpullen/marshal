@@ -91,6 +91,10 @@ abstract interface class Transport {
   /// Sends a request and answers one element per line of the body, as the
   /// lines arrive rather than once the body is complete. A non-2xx answer
   /// fails the stream with a [BridgeFailure].
+  ///
+  /// Cancelling the subscription aborts the connection itself, not just the
+  /// reading of it: a stopped stream must not leave a request holding a socket
+  /// or a browser connection open until the bridge notices nobody is reading.
   Stream<String> lines(Request request);
 }
 

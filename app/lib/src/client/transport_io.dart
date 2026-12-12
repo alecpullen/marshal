@@ -70,8 +70,14 @@ class _UnixTransport implements Transport {
 
   final String socketPath;
 
+  /// How long a connection may take to be made before it is given up on. A
+  /// daemon that stopped answering must not leave a reader parked for ever on
+  /// a socket that will never speak: the stream retries instead.
+  static const connectTimeout = Duration(seconds: 15);
+
   /// A client whose every connection is the unix socket.
   HttpClient _client() => HttpClient()
+    ..connectionTimeout = connectTimeout
     ..connectionFactory = (uri, proxyHost, proxyPort) => Socket.startConnect(
       InternetAddress(socketPath, type: InternetAddressType.unix),
       0,

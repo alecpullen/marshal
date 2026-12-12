@@ -113,6 +113,11 @@ type config struct {
 	// studioDir is --studio-dir: the Studio's files, served at /. Empty
 	// means the search beside this binary (bridge.FindStudioDir, D12).
 	studioDir string
+	// agentTransport is how a host agent and a project child are run: "socket"
+	// (the default) serves ACP on a unix socket of its own, so the agent outlives
+	// a daemon re-exec; "pipe" keeps the stdio pipes of before (fast restart, R1
+	// decision 9).
+	agentTransport string
 }
 
 // parseConfig resolves flags over environment variables over defaults.
@@ -167,6 +172,10 @@ func parseConfig(args []string, stderr io.Writer) (config, error) {
 	baoCAFile := fs.String("bao-ca-file", envOr("WEBBRIDGE_BAO_CA_FILE", ""), "extra CA certificate to trust for OpenBao")
 	publicURL := fs.String("public-url", envOr("WEBBRIDGE_PUBLIC_URL", ""), "externally reachable base URL, used for links in outbound notifications")
 	studioDir := fs.String("studio-dir", envOr("WEBBRIDGE_STUDIO_DIR", ""), "the Studio's files (default: share/marshal/studio beside or above this binary)")
+	// How a host agent and a project child are run (fast restart, R1 decision
+	// 9). "socket" is the default; "pipe" keeps the stdio pipes for one
+	// release, for a platform that cannot run the socket transport.
+	agentTransport := fs.String("agent-transport", envOr("WEBBRIDGE_AGENT_TRANSPORT", "socket"), "how host agents and project children are run: socket or pipe")
 	// The relay and the joiner are retired (one-daemon D6): a remote daemon
 	// is a host reached over SSH, not a bridge that dials in or is dialled.
 	// --relay-join is refused; it stays declared so the refusal names the
@@ -223,7 +232,8 @@ func parseConfig(args []string, stderr io.Writer) (config, error) {
 	cfg := config{socket: *socket, webListen: *webListen, webGroup: *webGroup, previewAddr: *previewAddr, previewURL: *previewURL, projectsDir: *projectsDir, studioDrainControl: *studioDrainControl, marshalBin: *marshalBin, cwdRoot: *cwdRoot, projects: projects, workspace: *workspace, stateDir: *stateDir, agentEnv: agentEnv, maxConcurrent: *maxConcurrent, maxDiskMB: *maxDiskMB, maxCloneMB: *maxCloneMB,
 		secrets: *secrets, secretsKeyFile: *secretsKeyFile, baoAddr: *baoAddr, baoMount: *baoMount,
 		baoRoleIDFile: *baoRoleIDFile, baoSecretIDFile: *baoSecretIDFile, baoCAFile: *baoCAFile, egress: *egress, publicURL: *publicURL,
-		idleSessionTimeout: *idleSessionTimeout, oauthRefresh: *oauthRefresh, tunnels: *tunnels, studioDir: *studioDir}
+		idleSessionTimeout: *idleSessionTimeout, oauthRefresh: *oauthRefresh, tunnels: *tunnels, studioDir: *studioDir,
+		agentTransport: *agentTransport}
 	given := givenFrom(fs)
 	if err := applyDaemonDefaults(&cfg, given, *profile); err != nil {
 		return config{}, err
@@ -412,6 +422,13 @@ func applyDaemonDefaults(cfg *config, given givenSettings, profile string) error
 
 	if cfg.idleSessionTimeout < 0 {
 		return fmt.Errorf("--idle-session-timeout %s: a session timeout cannot be negative", cfg.idleSessionTimeout)
+	}
+	// The transport is one of two values, and a typo must not silently decide
+	// which one runs (fast restart, R1 decision 9).
+	switch cfg.agentTransport {
+	case "", "socket", "pipe":
+	default:
+		return fmt.Errorf("--agent-transport %q: it is %q or %q", cfg.agentTransport, "socket", "pipe")
 	}
 
 	// The daemon's defaults, each applying only when its flag and its
@@ -1072,6 +1089,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// recovery has admitted the retained records, so a sweep can never close
 	// or restart a child a restore is still working on.
 	fleet.SetIdleSessionTimeout(cfg.idleSessionTimeout)
+	// How a host agent and a project child are run (fast restart, R1 decision
+	// 9). It is set before the first child is built, which start-up recovery
+	// does.
+	fleet.SetAgentTransport(cfg.agentTransport)
 
 	secrets, err := buildSecretProvider(cfg)
 	if err != nil {

@@ -94,6 +94,41 @@ func TestAgentIdentityIsNotServedToAViewer(t *testing.T) {
 	}
 }
 
+// TestListeningAgentWithAnOrphanWindowStillServes pins the accept loop against
+// the orphan watcher: the watcher blocks for the whole window, so running it on
+// the accept goroutine would leave every dialer unanswered in the backlog. A
+// connection must be served while the window runs, and the window must only end
+// the process once the connection is gone.
+func TestListeningAgentWithAnOrphanWindowStillServes(t *testing.T) {
+	addr := filepath.Join(shortTempDir(t), "agent.sock")
+	ln, err := net.Listen("unix", addr)
+	if err != nil {
+		t.Fatalf("listen on %s: %v", addr, err)
+	}
+	cfg := testRunConfig(t)
+	cfg.orphanAfter = 150 * time.Millisecond
+
+	done := make(chan error, 1)
+	go func() { done <- listenAndServeWithConfig(context.Background(), ln, cfg) }()
+
+	// Served at once, not left waiting in the backlog while the window runs.
+	control := dialViewerSocket(t, addr)
+	if err := control.initializeErr(); err != nil {
+		t.Fatalf("initialize with an orphan window set: %v", err)
+	}
+
+	// The connection closes, and only then does the window end the process.
+	_ = control.client.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("the listener ended with %v, want a clean orphan exit", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the listening agent did not exit after its connection closed")
+	}
+}
+
 // TestListeningAgentExitsAfterOrphanTimeout pins decision 8: an agent nobody is
 // driving ends itself, so one whose record was lost does not run forever.
 func TestListeningAgentExitsAfterOrphanTimeout(t *testing.T) {

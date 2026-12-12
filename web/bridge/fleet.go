@@ -153,6 +153,13 @@ type Fleet struct {
 	// (bridge.SourceBuild's rule).
 	buildVersion string
 
+	// agentTransport is how a host agent and a project child are run: "socket"
+	// (the default, and what an empty value means) serves ACP on a unix socket
+	// of its own so the agent outlives the daemon; "pipe" keeps the stdio pipes
+	// of before (fast restart, R1 decision 9). Containerized agents ignore it.
+	// It is set before the first child is built and read only from there.
+	agentTransport string
+
 	// runner executes container-runtime commands for derived-image builds.
 	// Nil means the real runner (exec.Command); tests inject a fake so the
 	// derive path is exercisable without a daemon.
@@ -661,6 +668,11 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 		// a host process.
 		if a.Workspace == nil {
 			child := &Child{MarshalBin: marshalBin}
+			// A host agent is socket-served unless the fleet is set to pipes
+			// (fast restart, R1): its control channel is a socket of its own
+			// under the state directory, so a re-executed daemon reattaches to
+			// the process instead of starting a new one.
+			child.Socket = f.socketOptions(a.ID)
 			// The own child serves viewers on a socket of its own, beside
 			// the project children's (decision 1). The directory is created
 			// before anything listens on it, as buildProjectChild does. A

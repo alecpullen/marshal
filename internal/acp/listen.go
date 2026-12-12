@@ -153,7 +153,10 @@ func listenAndServeWithConfig(ctx context.Context, ln net.Listener, cfg runConfi
 	if cfg.orphanAfter > 0 {
 		watchCtx, stopWatch := context.WithCancel(ctx)
 		defer stopWatch()
-		watchOrphan(watchCtx, cfg.orphanAfter, func() bool {
+		// On its own goroutine: the watcher blocks for the whole window, so
+		// running it here would stop the accept loop before it began and every
+		// dialer would sit unanswered in the backlog.
+		go watchOrphan(watchCtx, cfg.orphanAfter, func() bool {
 			return !connected.Load() && host.orphanIdle()
 		}, func() {
 			_ = ln.Close()
@@ -258,7 +261,7 @@ func ListenAndServeWithViewersOptions(ctx context.Context, network, addr, viewer
 	// One project-host registry for the process, shared by every
 	// connection's sessions and closed after all of them (see Run).
 	hosts := app.NewHosts()
-	err = listenAndServeWithConfig(ctx, ln, runConfig{
+	cfg := runConfig{
 		startRuntime: func(ctx context.Context, opts ...app.Option) (*app.Runtime, error) {
 			opts = append(opts, app.WithTrustResolver(trust.NewHeadlessResolver(trustStore, log)), app.WithHosts(hosts))
 			return app.StartRuntime(ctx, opts...)
@@ -270,7 +273,21 @@ func ListenAndServeWithViewersOptions(ctx context.Context, network, addr, viewer
 		restrictViewers: true,
 		agentToken:      opts.Token,
 		orphanAfter:     opts.OrphanAfter,
-	})
+	}
+	// A project child keeps the shape RunWithViewers gives it (fast restart,
+	// R1): its start record, its hold, the trust root it answers for and its own
+	// wake resume all survive the move to a control socket. Its viewers are the
+	// owner's own clients rather than a container relay, so they are not held to
+	// the container allowlist; only a container's agent is (decision 4).
+	if projectCfg, ok := projectChildRunConfig(log, home, trustStore, hosts); ok {
+		cfg.record = projectCfg.record
+		cfg.hold = projectCfg.hold
+		cfg.projectRoot = projectCfg.projectRoot
+		cfg.dataDir = projectCfg.dataDir
+		cfg.resumeDetached = projectCfg.resumeDetached
+		cfg.restrictViewers = false
+	}
+	err = listenAndServeWithConfig(ctx, ln, cfg)
 	return errors.Join(err, closeHosts(hosts))
 }
 

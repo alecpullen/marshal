@@ -141,6 +141,12 @@ func markProjectChildEnv(env []string) []string {
 
 // projectChildForRoot builds root's child from the seam when a test set one,
 // else the local process a project child normally is.
+//
+// A project child is socket-served unless the fleet is set to pipes (fast
+// restart, R1): its control channel is a socket of its own under the state
+// directory, so a re-executed daemon reattaches to the process instead of
+// starting a new one. Its viewer socket is named on the command line as it
+// always was, so a client's attach path does not change.
 func (f *Fleet) projectChildForRoot(root, socket string) (*Child, error) {
 	if f.newProjectChild != nil {
 		return f.newProjectChild(root, socket)
@@ -149,6 +155,7 @@ func (f *Fleet) projectChildForRoot(root, socket string) (*Child, error) {
 		MarshalBin: f.marshalBin,
 		Args:       []string{"--viewers", "unix://" + socket},
 		Dir:        root,
+		Socket:     f.socketOptions(root),
 	}, nil
 }
 

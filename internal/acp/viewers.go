@@ -188,6 +188,44 @@ func startProjectRoot(log *slog.Logger) string {
 	return wd
 }
 
+// projectChildRunConfig is the part of a project child's run that is the same
+// however its connections arrive: what it started from, the hold methods, the
+// trust root it answers for, and the detached wake resume.
+//
+// A stdio project child (RunWithViewers) and a socket-served one
+// (ListenAndServeWithViewersOptions) must have one shape. A project child that
+// moved to a control socket would otherwise lose project/state, its pinned hold,
+// its trust answers and its own wake resume, which is a behaviour change nothing
+// asked for (fast restart, R1).
+//
+// It answers false when this process is not a project child — embedded mode, a
+// container's agent, a fleet agent's own child — whose run is unchanged.
+func projectChildRunConfig(log *slog.Logger, home string, trustStore *trust.Store, hosts *app.Hosts) (runConfig, bool) {
+	// Only a project child keeps a start record (P6 B3): the bridge marks the
+	// children it starts with ProjectChildEnv, so embedded mode, a --listen
+	// container and a fleet agent's own child keep none. The mark is read and
+	// dropped here, before anything can be spawned, so nothing this child
+	// starts inherits it.
+	projectChild := os.Getenv(ProjectChildEnv) != ""
+	os.Unsetenv(ProjectChildEnv)
+	if !projectChild {
+		return runConfig{}, false
+	}
+	return runConfig{
+		record: newStartRecord(startExecutable(log), config.UserConfigPath(home), startProjectConfig(log), log),
+		hold:   hostsHold(hosts, home, trust.NewHeadlessResolver(trustStore, log)),
+		// What this child answers project/trust from (plan 6 task 1): its own
+		// directory, which the bridge sets to the project root, and the data
+		// directory its trust store lives in.
+		projectRoot: startProjectRoot(log),
+		dataDir:     config.DataDir(home),
+		// A viewer only reads, so no connection of this child's is bound to a
+		// session's turns: each session's wake resumes through its own service
+		// unless a marshal viewer is on its screen (decisions 1, 2).
+		resumeDetached: true,
+	}, true
+}
+
 // RunWithViewers is Run plus a viewer listener on the unix socket at path
 // (P4 D2): stdio serves the bridge's own connection while any number of
 // marshal clients attach on the socket.
@@ -198,48 +236,25 @@ func RunWithViewers(ctx context.Context, stdin io.Reader, stdout, stderr io.Writ
 		return fmt.Errorf("acp: find home directory: %w", err)
 	}
 	trustStore := trust.NewStore(config.DataDir(home))
-	// What this child started from (decision 1): its executable and the two
-	// config files it read. Only a project child keeps one (P6 B3): the
-	// bridge marks the children it starts with ProjectChildEnv, so embedded
-	// mode, a `--listen` container and a fleet agent's own child keep none.
-	// The mark is read and dropped here, before anything can be spawned, so
-	// nothing this child starts inherits it.
-	projectChild := os.Getenv(ProjectChildEnv) != ""
-	os.Unsetenv(ProjectChildEnv)
-	var record *startRecord
-	if projectChild {
-		record = newStartRecord(startExecutable(log), config.UserConfigPath(home), startProjectConfig(log), log)
-	}
 
 	// One project-host registry for the process, shared by every connection's
 	// sessions and closed after all of them (see Run).
 	hosts := app.NewHosts()
+	cfg, _ := projectChildRunConfig(log, home, trustStore, hosts)
 	// The socket binds before stdio is served, so a viewer can connect as soon
 	// as initialize on stdio is answered.
 	ln, err := listenUnix(path)
 	if err != nil {
 		return errors.Join(err, closeHosts(hosts))
 	}
-	err = runWithViewersConfig(ctx, stdin, stdout, ln, runConfig{
-		startRuntime: func(ctx context.Context, opts ...app.Option) (*app.Runtime, error) {
-			opts = append(opts, app.WithTrustResolver(trust.NewHeadlessResolver(trustStore, log)), app.WithHosts(hosts))
-			return app.StartRuntime(ctx, opts...)
-		},
-		lister:   newPerCwdLister(),
-		shutdown: connectionShutdownTimeout,
-		logger:   log,
-		hold:     hostsHold(hosts, home, trust.NewHeadlessResolver(trustStore, log)),
-		record:   record,
-		// What this child answers project/trust from (plan 6 task 1): its own
-		// directory, which the bridge sets to the project root, and the data
-		// directory its trust store lives in.
-		projectRoot: startProjectRoot(log),
-		dataDir:     config.DataDir(home),
-		// A viewer only reads, so no connection of this child's is bound to a
-		// session's turns: each session's wake resumes through its own service
-		// unless a marshal viewer is on its screen (decisions 1, 2).
-		resumeDetached: true,
-	})
+	cfg.startRuntime = func(ctx context.Context, opts ...app.Option) (*app.Runtime, error) {
+		opts = append(opts, app.WithTrustResolver(trust.NewHeadlessResolver(trustStore, log)), app.WithHosts(hosts))
+		return app.StartRuntime(ctx, opts...)
+	}
+	cfg.lister = newPerCwdLister()
+	cfg.shutdown = connectionShutdownTimeout
+	cfg.logger = log
+	err = runWithViewersConfig(ctx, stdin, stdout, ln, cfg)
 	return errors.Join(err, closeHosts(hosts))
 }
 

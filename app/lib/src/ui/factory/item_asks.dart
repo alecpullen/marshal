@@ -222,34 +222,76 @@ class _ItemAsksState extends State<ItemAsks> {
   @override
   Widget build(BuildContext context) {
     final asks = widget.item.asks;
-    if (asks.isEmpty) return const SizedBox.shrink();
-    final e = Ember.of(context);
+    final receipt = asks.isEmpty ? widget.item.completionReceipt : null;
     final conflict = widget.conflict;
     final outcome = widget.outcome;
+    final hasConflict = conflict != null && conflict.isNotEmpty;
+    final hasOutcome = outcome != null && outcome.isNotEmpty;
+    if (asks.isEmpty && receipt == null && !hasConflict && !hasOutcome) {
+      return const SizedBox.shrink();
+    }
+    final e = Ember.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (conflict != null && conflict.isNotEmpty) ...[
+        if (hasConflict) ...[
           Text(conflict, style: e.small.tint(e.err)),
-          const SizedBox(height: Space.s8),
+          if (hasOutcome || asks.isNotEmpty || receipt != null)
+            const SizedBox(height: Space.s8),
         ],
         // A command the bridge took but that changed nothing says so, muted:
         // it is a fact about the answer, not a failure (factory-legibility D5).
-        if (outcome != null && outcome.isNotEmpty) ...[
+        if (hasOutcome) ...[
           Text(outcome, style: e.small.tint(e.muted)),
-          const SizedBox(height: Space.s8),
+          if (asks.isNotEmpty || receipt != null)
+            const SizedBox(height: Space.s8),
         ],
         for (final ask in asks) ...[
           _card(context, ask),
           const SizedBox(height: Space.s8),
         ],
+        if (receipt != null) _receipt(context, receipt),
       ],
+    );
+  }
+
+  Widget _receipt(BuildContext context, CompletionReceipt receipt) {
+    final e = Ember.of(context);
+    return Box(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s2),
+            child: Icon(
+              Glyphs.checkmark_circle_fill,
+              size: Sizes.iconInline,
+              color: e.ok,
+            ),
+          ),
+          const SizedBox(width: Space.s8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(receipt.title, style: e.bodyStrong.tint(e.ok)),
+                if (receipt.detail.isNotEmpty) ...[
+                  const SizedBox(height: Space.s2),
+                  Text(receipt.detail, style: e.small.tint(e.muted)),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
   Widget _card(BuildContext context, model.Ask ask) {
     final pending = _draft.isPending(ask.id);
-    final enabled = !pending;
+    final merging =
+        ask.kind == model.AskKind.completion && widget.item.activeMerge != null;
+    final enabled = !pending && !merging;
     final waiting = relativeAgeWords(widget.now, ask.since);
     final body = ask.body.trim();
     final convergence = _convergenceOf(ask);
@@ -334,10 +376,10 @@ class _ItemAsksState extends State<ItemAsks> {
             onCancel: () => setState(() => _attesting = null),
           ),
         ],
-        if (pending) ...[
+        if (pending || merging) ...[
           const SizedBox(height: Space.s4),
           Text(
-            'Sending…',
+            pending ? 'Sending…' : 'Merging…',
             style: Ember.of(context).small.tint(Ember.of(context).muted),
           ),
         ],
@@ -384,6 +426,8 @@ class _ItemAsksState extends State<ItemAsks> {
     model.AskAction action,
     bool enabled,
   ) {
+    final merging =
+        ask.kind == model.AskKind.completion && widget.item.activeMerge != null;
     final blocked =
         ask.kind == model.AskKind.completion &&
         action.label == _mergeLabel &&
@@ -404,14 +448,16 @@ class _ItemAsksState extends State<ItemAsks> {
     final unaccepted = action.label == acceptLabel
         ? _convergenceOf(ask)?.acceptBlocker
         : null;
-    final blocked0 = blocked || unaccepted != null;
+    final blocked0 = merging || blocked || unaccepted != null;
     return AskAction(
       action.label,
       primary: action.primary,
       onTap: enabled && !blocked0 && !noNeed && !unanswered && problem == null
           ? () => _act(context, ask, action)
           : null,
-      note: blocked
+      note: merging
+          ? mergeActiveNote
+          : blocked
           ? noMergeTargetNote
           : unaccepted ??
                 (noNeed

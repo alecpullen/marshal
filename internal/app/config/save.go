@@ -148,6 +148,9 @@ func SaveVerifyCommands(path, build, test string) error {
 // intentional deletions and stay gone. Without a baseline the historical
 // replace semantics apply.
 func SaveUserConfigSection(path string, cfg Config, baseline ...Config) error {
+	saveUserConfigValueMu.Lock()
+	defer saveUserConfigValueMu.Unlock()
+
 	file, err := loadFile(path)
 	if err != nil {
 		return fmt.Errorf("load existing user config: %w", err)
@@ -864,6 +867,9 @@ func writeUserConfigFile(path string, data []byte) error {
 //   - credentials always come from the incoming value (api_key is stored,
 //     api_key_env cleared so a stale env reference cannot shadow the key).
 func SaveUserConfigProviderAPIKey(path, providerName string, pc ProviderConfig) error {
+	saveUserConfigValueMu.Lock()
+	defer saveUserConfigValueMu.Unlock()
+
 	file, err := loadFile(path)
 	if err != nil {
 		return fmt.Errorf("load user config: %w", err)
@@ -938,6 +944,9 @@ func SaveUserConfigProviderAPIKey(path, providerName string, pc ProviderConfig) 
 // cross-process clobber window: a long-lived TUI saving its provider section
 // can no longer erase a provider another session added meanwhile.
 func SaveUserConfigProviders(path string, providers map[string]ProviderConfig, baseline ...map[string]ProviderConfig) error {
+	saveUserConfigValueMu.Lock()
+	defer saveUserConfigValueMu.Unlock()
+
 	file, err := loadFile(path)
 	if err != nil {
 		return fmt.Errorf("load user config: %w", err)
@@ -1113,6 +1122,9 @@ func fileModelsIsEmpty(m *fileModels) bool {
 // Config that crossed the client seam as JSON carries no Env (json:"-"), and a
 // save from a browser must not erase variables it was never shown.
 func SaveUserConfigExternalAgents(path string, agents map[string]ExternalAgentConfig) error {
+	saveUserConfigValueMu.Lock()
+	defer saveUserConfigValueMu.Unlock()
+
 	file, err := loadFile(path)
 	if err != nil {
 		return fmt.Errorf("load user config: %w", err)
@@ -1172,6 +1184,9 @@ func validateProviderBaseURL(raw string) error {
 }
 
 func SaveUserConfigRule(path string, rule PermissionRule) error {
+	saveUserConfigValueMu.Lock()
+	defer saveUserConfigValueMu.Unlock()
+
 	file, err := loadFile(path)
 	if err != nil {
 		return fmt.Errorf("load user config: %w", err)

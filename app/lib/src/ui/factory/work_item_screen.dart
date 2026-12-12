@@ -25,10 +25,11 @@ import 'pulls_tab.dart';
 /// the store it projects from, the pull requests and the change tab are the
 /// host's.
 ///
-/// Its order is deliberate: the asks it is blocked on come first, then the
-/// tabs that read its plan, workers, checks, change and pull requests, and
-/// its history last. What needs a person, and what they might revise, are not
-/// buried under the timeline.
+/// Its order is deliberate: what it is doing, then what just happened, then the
+/// reference. The asks it is blocked on come first, Now and the latest activity
+/// follow them above the fold, and the pull request and the tabs that read its
+/// plan, workers, checks and change come after. What needs a person, and what
+/// they might revise, are not buried under the timeline.
 class WorkItemScreen extends StatefulWidget {
   const WorkItemScreen({
     super.key,
@@ -257,7 +258,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           status: _status(item),
           endWord: item.endWord,
         ),
-        if (item.asks.isNotEmpty) ...[
+        if (item.asks.isNotEmpty ||
+            item.completionReceipt != null ||
+            (widget.conflict?.isNotEmpty ?? false) ||
+            (widget.outcome?.isNotEmpty ?? false)) ...[
           const SizedBox(height: Space.s16),
           ItemAsks(
             item: item,
@@ -282,8 +286,27 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             onStop: widget.onStop == null ? null : () => _confirmStop(context),
           ),
         ],
+        if (item.now.isNotEmpty) ...[
+          const SizedBox(height: Space.s16),
+          const Label(nowLabel),
+          const SizedBox(height: Space.s4),
+          Rows([
+            for (final row in item.now)
+              RowItem(
+                name: row.name,
+                description: row.description,
+                value: row.value,
+              ),
+          ]),
+        ],
+        // What just happened, above the fold: the newest few entries in
+        // sentences, with the rest behind one button (factory-legibility D6).
+        const SizedBox(height: Space.s16),
+        Label(latestActivityLabel, count: item.activity.length),
+        const SizedBox(height: Space.s4),
+        _activity(latest: true),
         if (widget.pulls.isNotEmpty) ...[
-          const SizedBox(height: Space.s12),
+          const SizedBox(height: Space.s16),
           PrCard(
             pull: pullFactsOf(widget.pulls.first, now: _now),
             actions:
@@ -299,36 +322,54 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         ),
         const SizedBox(height: Space.s12),
         _tabContent(context),
-        const SizedBox(height: Space.s16),
-        Label('Activity', count: item.activity.length),
-        const SizedBox(height: Space.s4),
-        _activity(),
       ],
     );
   }
 
-  /// The item's history, oldest first: a timeline with its own end.
-  Widget _activity() {
-    final entries = widget.item.activity;
-    if (entries.isEmpty) {
+  /// The item's history (factory-legibility D6): with [latest] the newest few
+  /// entries, newest first, and the whole list behind [showAllActivityLabel]
+  /// when there are more; without it, every entry, which is what the sheet
+  /// shows.
+  Widget _activity({bool latest = false}) {
+    final all = widget.item.activity;
+    if (all.isEmpty) {
       final e = Ember.of(context);
       return Text('Nothing has happened yet.', style: e.body.tint(e.muted));
     }
-    return Box.flush(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (final (index, entry) in entries.indexed) ...[
-            if (index > 0) const Hairline(),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: Space.s16),
-              child: _activityRow(entry),
-            ),
-          ],
+    final entries = latest
+        ? all.reversed.take(latestActivityCount).toList()
+        : all.reversed.toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Box.flush(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (index, entry) in entries.indexed) ...[
+                if (index > 0) const Hairline(),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: Space.s16),
+                  child: _activityRow(entry),
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (latest && all.length > latestActivityCount) ...[
+          const SizedBox(height: Space.s8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Btn(showAllActivityLabel, onTap: () => _showAllActivity()),
+          ),
         ],
-      ),
+      ],
     );
   }
+
+  /// Opens the whole history: the list the page used to end with.
+  Future<void> _showAllActivity() =>
+      Sheet.show<void>(context, Sheet(title: 'Activity', child: _activity()));
 
   /// One entry, with its age relative to now and the exact time behind it.
   /// A time this build cannot read says so rather than claiming an epoch.

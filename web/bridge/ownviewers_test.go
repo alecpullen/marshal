@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"encoding/hex"
 	"io"
 	"os"
@@ -21,6 +22,13 @@ func ownChildFleet(t *testing.T) *Fleet {
 	}
 	f := NewFleet(ws, "marshal-test-bin", nil, shortStateDir(t), Limits{}, "")
 	f.probe = func() (path, name string, ok bool) { return "", "", false }
+	// The container-path tests that use this fleet are about the viewer socket,
+	// not about egress policy: resolve their workspace as open so the
+	// fail-closed rule for a restricted workspace without a proxy does not
+	// apply here (that rule has its own tests).
+	f.workspaceEgress = func(context.Context, Agent) (string, EgressSpec, error) {
+		return "", EgressSpec{Mode: EgressModeOpen}, nil
+	}
 	t.Cleanup(f.Close)
 	return f
 }

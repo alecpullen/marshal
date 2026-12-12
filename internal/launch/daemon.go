@@ -9,9 +9,11 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"sync"
+	"syscall"
 	"time"
 
 	"marshal/internal/acp"
@@ -192,6 +194,11 @@ func Attach(ctx context.Context, stdout io.Writer, socket, sessionID string, opt
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// A SIGTERM ends the screen and the dials with it, as it does for the
+	// embedded program: the TUI gets the cancellation, and a reconnect that is
+	// waiting for the daemon does not keep the process alive.
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM)
+	defer stop()
 
 	runOpts := options{programRunner: runProgram}
 	for _, opt := range opts {
@@ -229,6 +236,10 @@ func AttachAgent(ctx context.Context, stdout io.Writer, socket, agentID, agentNa
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// Attach's SIGTERM handling, for the same reason: the waiting screen and
+	// the dials end with the process.
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM)
+	defer stop()
 
 	runOpts := options{programRunner: runProgram}
 	for _, opt := range opts {
@@ -347,6 +358,12 @@ func (l *daemonLoop) run(ctx context.Context, first daemonStep) error {
 
 	step := &first
 	for step != nil {
+		// A cancelled context ends the loop rather than starting another
+		// screen: the daemon's connection or a signal is what ended the last
+		// one, and the process is going away.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var err error
 		if step.fleet {
 			step, err = l.fleetStep(ctx, *step)
@@ -449,7 +466,7 @@ func (l *daemonLoop) sessionStep(ctx context.Context, step daemonStep) (*daemonS
 		}
 	}()
 
-	tuiOpts := daemonTUIOptions(ctx, conn, step.root, l.home, l.logger, l.opts.onThisMachine())
+	tuiOpts := daemonTUIOptions(progCtx, conn, step.root, l.home, l.logger, l.opts.onThisMachine())
 	// Decision 8: every daemon session screen counts with the loop's fleet
 	// client, and gets the watch once the fleet has run. The watch is nil
 	// before that, so a plain `marshal` counts without notifying.
@@ -465,6 +482,13 @@ func (l *daemonLoop) sessionStep(ctx context.Context, step daemonStep) (*daemonS
 	}
 	progResult := l.opts.programRunner(progCtx, tui.New(conn.host, conn.sess, tuiOpts...), l.stdout)
 	progCancel()
+
+	// `/new` replaces the session under the screen, so the ID to keep the
+	// draft under, reconnect to, and select in the fleet is the one the screen
+	// ended on: the dialled session is retired at that point.
+	if progResult.SessionID != "" {
+		sessionID = progResult.SessionID
+	}
 
 	// Decision 5: the draft is kept for every ending, so the screen after a
 	// reconnect or a return from the fleet opens with it. A screen that ends
@@ -569,9 +593,14 @@ func (l *daemonLoop) reconnect(ctx context.Context, step daemonStep, reason stri
 	}()
 
 	progResult := l.opts.programRunner(ctx, reconnect.New(step.label(), reason, deadline, attempts), l.stdout)
-	if progResult.GaveUp {
-		// Decision 2: the user ended the wait, so the attempts stop here, and
-		// the outcome below waits for them to have stopped before returning.
+	// Decision 2: the attempts stop with the screen. The user giving up ends
+	// them, and so does a program that ended for its own reason — a SIGTERM, the
+	// daemon going away: neither leaves anything to resume, and waiting out the
+	// rest of the window after the terminal is gone is the hang this fixes. The
+	// one ending that does not stop them is the screen's ordinary end, which
+	// happens when the attempts channel closes — that is the dial settling, so
+	// the outcome below is already there.
+	if progResult.GaveUp || progResult.Err != nil || ctx.Err() != nil {
 		stopDials()
 	}
 	res := <-outcome
@@ -585,6 +614,15 @@ func (l *daemonLoop) reconnect(ctx context.Context, step daemonStep, reason stri
 			return nil, res.err
 		}
 		return nil, errors.New("the wait for the daemon was given up")
+	}
+	if progResult.Err != nil {
+		// The program ended with its own error rather than by giving up, so
+		// there is no live screen to resume: a connection that arrived anyway
+		// is closed and the program's cause is what the caller reports.
+		if res.conn != nil {
+			_ = res.conn.close()
+		}
+		return nil, progResult.Err
 	}
 	if res.err != nil {
 		return nil, res.err

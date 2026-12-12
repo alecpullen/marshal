@@ -2007,10 +2007,20 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		}()
 		if run := wsRes.Doc.Setup.Run; run != "" {
 			rtPath, _, _ := f.runtimeInfo()
-			cfg, err := f.containerConfigFor(a, rtPath, rtName)
+			// The setup container reaches the network under the workspace's own
+			// policy, through the same proxy wiring the agent will get: a setup
+			// script that installs packages must not be the one unrestricted
+			// step in an otherwise restricted workspace.
+			setupWiring, setupCleanup, _, werr := f.egressSetupWiring(ctx, a)
+			if werr != nil {
+				cleanTree()
+				return "", werr
+			}
+			cfg, err := f.containerConfigWith(a, rtPath, rtName, setupWiring)
 			if err == nil {
 				err = f.runWorkspaceSetup(ctx, cfg, run)
 			}
+			setupCleanup()
 			if err != nil {
 				cleanTree()
 				return "", err
@@ -2223,6 +2233,10 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 		agent.Mode, agent.Auto = out.Mode, out.Auto
 	}
 	if err := f.ws.PutAgent(agent); err != nil {
+		// The runtime, the concurrency slot and the workspace this spawn took
+		// belong to a record that was never written, so nothing else would ever
+		// release them: the agent would run on with no one to answer to.
+		f.stopAgent(a.ID)
 		return a.ID, fmt.Errorf("agent created but recording it failed: %w", err)
 	}
 	f.auditf(AuditEvent{Event: AuditSpawn, OwnerID: a.OwnerID, AgentID: a.ID, Origin: origin})

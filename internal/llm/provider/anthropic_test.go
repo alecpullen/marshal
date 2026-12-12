@@ -770,7 +770,7 @@ type anthropicDecodedMessage struct {
 
 func decodeAnthropicBody(t *testing.T, req schema.ChatRequest) anthropicDecodedBody {
 	t.Helper()
-	raw, err := buildAnthropicRequestBody(t.Context(), req, 0, 0)
+	raw, err := buildAnthropicRequestBody(t.Context(), "", req, 0, 0)
 	if err != nil {
 		t.Fatalf("buildAnthropicRequestBody: %v", err)
 	}
@@ -955,5 +955,264 @@ func TestAnthropicAnchorNeverExceedsFour(t *testing.T) {
 	}})
 	if onVolatile.Messages[0].Content[1].CacheControl != nil {
 		t.Error("a volatile message must never carry a breakpoint, anchor or not")
+	}
+}
+
+// --- extended thinking replay ---
+
+func anthropicThinkingTestItem(t *testing.T, provider, model string) schema.ReasoningItem {
+	t.Helper()
+	data, err := json.Marshal(anthropicContentBlock{Type: "thinking", Thinking: "weighing it", Signature: "sig-abc"})
+	if err != nil {
+		t.Fatalf("marshal thinking block: %v", err)
+	}
+	return schema.ReasoningItem{Provider: provider, Model: model, Kind: schema.ReasoningKindAnthropic, Data: data}
+}
+
+func anthropicRedactedTestItem(t *testing.T, provider, model string) schema.ReasoningItem {
+	t.Helper()
+	data, err := json.Marshal(anthropicContentBlock{Type: "redacted_thinking", Data: "opaque-redacted"})
+	if err != nil {
+		t.Fatalf("marshal redacted block: %v", err)
+	}
+	return schema.ReasoningItem{Provider: provider, Model: model, Kind: schema.ReasoningKindAnthropic, Data: data}
+}
+
+// A streamed thinking block arrives as thinking_delta text plus a separate
+// signature_delta; a redacted_thinking block arrives whole. Both must be
+// captured as opaque, replayable items — without them the tool loop's second
+// request is answered 400.
+func TestAnthropicStreamingCapturesThinkingSignatureAndRedactedBlock(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(
+			"event: message_start\n" +
+				`data: {"type":"message_start","message":{"usage":{"input_tokens":5}}}` + "\n\n" +
+				"event: content_block_start\n" +
+				`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}` + "\n\n" +
+				"event: content_block_delta\n" +
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"weighing it"}}` + "\n\n" +
+				"event: content_block_delta\n" +
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-abc"}}` + "\n\n" +
+				"event: content_block_stop\n" +
+				`data: {"type":"content_block_stop","index":0}` + "\n\n" +
+				"event: content_block_start\n" +
+				`data: {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"opaque-redacted"}}` + "\n\n" +
+				"event: content_block_stop\n" +
+				`data: {"type":"content_block_stop","index":1}` + "\n\n" +
+				"event: content_block_start\n" +
+				`data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"read"}}` + "\n\n" +
+				"event: content_block_delta\n" +
+				`data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"p\":\"a\"}"}}` + "\n\n" +
+				"event: content_block_stop\n" +
+				`data: {"type":"content_block_stop","index":2}` + "\n\n" +
+				"event: message_delta\n" +
+				`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":12}}` + "\n\n" +
+				"event: message_stop\n" +
+				`data: {"type":"message_stop"}` + "\n\n",
+		))
+	}))
+	defer server.Close()
+
+	p := newTestAnthropic(t, server.URL)
+	events, err := p.Chat(t.Context(), schema.ChatRequest{
+		Model:    "claude-test",
+		Stream:   true,
+		Messages: []schema.ChatMessage{{Role: schema.RoleUser, Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+
+	var thinking string
+	var done schema.ChatEvent
+	for {
+		ev, ok := recvEvent(t, events)
+		if !ok {
+			t.Fatal("channel closed before a Done event")
+		}
+		if ev.Type == schema.ChatEventError {
+			t.Fatalf("unexpected error event: %v", ev.Err)
+		}
+		if ev.Type == schema.ChatEventDelta && ev.Kind == schema.DeltaThinking {
+			thinking += ev.Delta
+		}
+		if ev.Type == schema.ChatEventDone {
+			done = ev
+			break
+		}
+	}
+	assertChannelClosed(t, events)
+
+	if thinking != "weighing it" {
+		t.Fatalf("thinking deltas = %q, want one block's text", thinking)
+	}
+	if done.FinishReason != "tool_calls" || len(done.ToolCalls) != 1 {
+		t.Fatalf("done = %+v, want one tool call with tool_calls", done)
+	}
+	if len(done.ReasoningItems) != 2 {
+		t.Fatalf("ReasoningItems = %+v, want the thinking and redacted_thinking blocks", done.ReasoningItems)
+	}
+	for i, want := range []struct{ typ, field, value string }{
+		{"thinking", "signature", "sig-abc"},
+		{"redacted_thinking", "data", "opaque-redacted"},
+	} {
+		item := done.ReasoningItems[i]
+		if item.Kind != schema.ReasoningKindAnthropic {
+			t.Fatalf("item %d kind = %q, want %q", i, item.Kind, schema.ReasoningKindAnthropic)
+		}
+		if item.Provider != "" || item.Model != "" {
+			t.Errorf("item %d = %+v, want Provider/Model left for the agent to stamp", i, item)
+		}
+		var block anthropicContentBlock
+		if err := json.Unmarshal(item.Data, &block); err != nil {
+			t.Fatalf("item %d data: %v", i, err)
+		}
+		if block.Type != want.typ {
+			t.Errorf("item %d type = %q, want %q", i, block.Type, want.typ)
+		}
+		got := block.Signature
+		if want.field == "data" {
+			got = block.Data
+		}
+		if got != want.value {
+			t.Errorf("item %d %s = %q, want %q", i, want.field, got, want.value)
+		}
+	}
+}
+
+// The second request of a thinking tool loop must repeat the thinking blocks
+// ahead of the tool_use it produced. Without thinking on the request, or for
+// a route that did not produce them, they must be left off.
+func TestAnthropicToMessagesReplaysThinkingBeforeToolUse(t *testing.T) {
+	msgs := toolLoopMessages()
+	msgs[3].Reasoning = &schema.Reasoning{Items: []schema.ReasoningItem{
+		anthropicThinkingTestItem(t, "test-anthropic", "claude-test"),
+		anthropicRedactedTestItem(t, "test-anthropic", "claude-test"),
+	}}
+	build := func(t *testing.T, req schema.ChatRequest) anthropicDecodedBody {
+		t.Helper()
+		p := &Anthropic{name: "test-anthropic", thinkingBudget: 1024}
+		body, err := p.buildChatRequestBody(t.Context(), req)
+		if err != nil {
+			t.Fatalf("buildChatRequestBody: %v", err)
+		}
+		var decoded anthropicDecodedBody
+		if err := json.Unmarshal(body, &decoded); err != nil {
+			t.Fatalf("decode body: %v", err)
+		}
+		return decoded
+	}
+	assistantBlocks := func(t *testing.T, body anthropicDecodedBody) []anthropicContentBlock {
+		t.Helper()
+		for _, m := range body.Messages {
+			if m.Role == "assistant" {
+				return m.Content
+			}
+		}
+		t.Fatal("body carries no assistant message")
+		return nil
+	}
+
+	got := assistantBlocks(t, build(t, schema.ChatRequest{Model: "claude-test", Messages: msgs}))
+	if len(got) != 3 {
+		t.Fatalf("assistant blocks = %+v, want thinking, redacted_thinking, tool_use", got)
+	}
+	if got[0].Type != "thinking" || got[0].Signature != "sig-abc" || got[0].Thinking != "weighing it" {
+		t.Errorf("block 0 = %+v, want the signed thinking block first", got[0])
+	}
+	if got[1].Type != "redacted_thinking" || got[1].Data != "opaque-redacted" {
+		t.Errorf("block 1 = %+v, want the redacted block second", got[1])
+	}
+	if got[2].Type != "tool_use" {
+		t.Errorf("block 2 = %+v, want the tool_use last", got[2])
+	}
+
+	off := assistantBlocks(t, build(t, schema.ChatRequest{Model: "claude-test", Thinking: "off", Messages: msgs}))
+	if len(off) != 1 || off[0].Type != "tool_use" {
+		t.Errorf("thinking off: assistant blocks = %+v, want the tool_use alone", off)
+	}
+
+	otherProvider := toolLoopMessages()
+	otherProvider[3].Reasoning = &schema.Reasoning{Items: []schema.ReasoningItem{
+		anthropicThinkingTestItem(t, "another-provider", "claude-test"),
+	}}
+	if blocks := assistantBlocks(t, build(t, schema.ChatRequest{Model: "claude-test", Messages: otherProvider})); len(blocks) != 1 || blocks[0].Type != "tool_use" {
+		t.Errorf("other provider: assistant blocks = %+v, want the tool_use alone", blocks)
+	}
+
+	otherModel := toolLoopMessages()
+	otherModel[3].Reasoning = &schema.Reasoning{Items: []schema.ReasoningItem{
+		anthropicThinkingTestItem(t, "test-anthropic", "another-model"),
+	}}
+	if blocks := assistantBlocks(t, build(t, schema.ChatRequest{Model: "claude-test", Messages: otherModel})); len(blocks) != 1 || blocks[0].Type != "tool_use" {
+		t.Errorf("other model: assistant blocks = %+v, want the tool_use alone", blocks)
+	}
+}
+
+// The non-streaming path carries the same signed blocks on the wire, so it
+// must capture them too; otherwise a non-streaming thinking tool loop fails
+// on its second step exactly as the streaming one did.
+func TestAnthropicNonStreamingCapturesThinkingSignature(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"content": [
+				{"type": "thinking", "thinking": "weighing it", "signature": "sig-abc"},
+				{"type": "redacted_thinking", "data": "opaque-redacted"},
+				{"type": "text", "text": "done"}
+			],
+			"stop_reason": "end_turn",
+			"usage": {"input_tokens": 3, "output_tokens": 4}
+		}`))
+	}))
+	defer server.Close()
+
+	p := newTestAnthropic(t, server.URL)
+	events, err := p.Chat(t.Context(), schema.ChatRequest{
+		Model:    "claude-test",
+		Messages: []schema.ChatMessage{{Role: schema.RoleUser, Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	var text string
+	var done schema.ChatEvent
+	for {
+		ev, ok := recvEvent(t, events)
+		if !ok {
+			t.Fatal("channel closed before a Done event")
+		}
+		if ev.Type == schema.ChatEventError {
+			t.Fatalf("unexpected error event: %v", ev.Err)
+		}
+		if ev.Type == schema.ChatEventDelta && ev.Kind == schema.DeltaAnswer {
+			text += ev.Delta
+		}
+		if ev.Type == schema.ChatEventDone {
+			done = ev
+			break
+		}
+	}
+	assertChannelClosed(t, events)
+
+	if text != "done" {
+		t.Fatalf("answer text = %q, want done", text)
+	}
+	if len(done.ReasoningItems) != 2 {
+		t.Fatalf("ReasoningItems = %+v, want the thinking and redacted_thinking blocks", done.ReasoningItems)
+	}
+	var thinking, redacted anthropicContentBlock
+	if err := json.Unmarshal(done.ReasoningItems[0].Data, &thinking); err != nil {
+		t.Fatalf("decode thinking item: %v", err)
+	}
+	if thinking.Type != "thinking" || thinking.Signature != "sig-abc" || thinking.Thinking != "weighing it" {
+		t.Errorf("thinking item = %+v, want text and signature preserved", thinking)
+	}
+	if err := json.Unmarshal(done.ReasoningItems[1].Data, &redacted); err != nil {
+		t.Fatalf("decode redacted item: %v", err)
+	}
+	if redacted.Type != "redacted_thinking" || redacted.Data != "opaque-redacted" {
+		t.Errorf("redacted item = %+v, want data preserved", redacted)
 	}
 }

@@ -80,7 +80,12 @@ type Model struct {
 
 	modal  modal  // nil when no modal is open
 	answer string // the agent whose approval is open inline; "" for none
-	status statusLine
+	// answerPendingID is the pending request the inline approval was opened
+	// for. An answer is sent by request ID and a parked agent's next request
+	// replaces the one the prompt was drawn for, so y and n only go out while
+	// the agent is still parked on this one.
+	answerPendingID string
+	status          statusLine
 
 	// actions numbers the actions dispatched, so a slow answer cannot undo a
 	// newer one. It is shared by pointer: Model is a value, and every copy
@@ -264,8 +269,14 @@ func (m Model) Init() tea.Cmd {
 
 // waitForChange waits for the client's change signal. It gives up as soon as
 // the program quits, so it never leaks a goroutine past the program's life.
-// A closed client ends the wait too: there is nothing more to read.
+// A closed client ends the wait too: there is nothing more to read. A model
+// built without a client — the zero Model, or one whose client was never
+// wired — has nothing to wait on and returns at once rather than dereferencing
+// it.
 func (m Model) waitForChange() tea.Cmd {
+	if m.fleet == nil {
+		return nil
+	}
 	f, done := m.fleet, m.done
 	return func() tea.Msg {
 		select {
@@ -377,6 +388,21 @@ func (m *Model) reconcile() {
 		m.needsCursor = 0
 	} else {
 		m.needsCursor = clamp(m.needsCursor, 0, n-1)
+	}
+	m.reconcileAnswer()
+}
+
+// reconcileAnswer clears an inline approval whose request is no longer the one
+// the prompt was drawn for: the agent is gone, it is no longer parked, or it is
+// parked on a different request. The cursor has already moved, so this closes a
+// prompt nothing should answer.
+func (m *Model) reconcileAnswer() {
+	if m.answer == "" {
+		return
+	}
+	a, ok := m.agentByID(m.answer)
+	if !ok || a.Pending == nil || a.Pending.ID != m.answerPendingID {
+		m.closeAnswer()
 	}
 }
 

@@ -139,14 +139,51 @@ func TestAnAdoptionNeedsThePersonsReason(t *testing.T) {
 	}
 }
 
-// An MCP client's grant covers named actions of a run, not ownership of a
-// head: only a Studio surface may adopt one.
-func TestAnMCPClientCannotAdoptAHead(t *testing.T) {
+// An adoption is a run control: a client may take it through factory_act under
+// operate, and no other capability stands in for that (factory-manager design
+// D4, decision 2). The Studio's own surface passes no principal at all.
+func TestAnAdoptionNeedsTheOperateCapability(t *testing.T) {
 	i, now := adoptableItem(t)
 	cmd := adoptCommand(i.Decision.ID, "rebased by hand")
-	err := factoryApplyAdoptHead(&i, cmd, &factoryPrincipal{ClientID: "mcp-client"}, observedPR("rebased-head"), now)
-	if err == nil || !strings.Contains(err.Error(), "not an action an MCP client may take") {
-		t.Fatalf("err = %v, want the MCP refusal", err)
+	// A principal acting under any other capability is refused.
+	other := &factoryPrincipal{ClientID: "mcp-client", Action: factoryCapabilityApproveAndQueue}
+	err := factoryApplyAdoptHead(&i, cmd, other, observedPR("rebased-head"), now)
+	if err == nil || !strings.Contains(err.Error(), "is not an action an") {
+		t.Fatalf("err = %v, want the capability refusal", err)
+	}
+	if got := i.PRs[len(i.PRs)-1].HeadSHA; got != "recorded-head" {
+		t.Fatalf("a refused adoption moved the head to %q", got)
+	}
+	// The run controls' own capability is what admits it.
+	operating := &factoryPrincipal{ClientID: "mcp-client", Action: factoryCapabilityOperate}
+	if err := factoryApplyAdoptHead(&i, cmd, operating, observedPR("rebased-head"), now); err != nil {
+		t.Fatalf("an operate principal was refused an adoption: %v", err)
+	}
+	if got := i.PRs[len(i.PRs)-1].HeadSHA; got != "rebased-head" {
+		t.Fatalf("recorded head %q, want the adopted head", got)
+	}
+}
+
+// A caller that names the head it is adopting gets that head or a refusal: the
+// forge is read outside the mutation, so the head can move between the person's
+// confirmation and the write (factory-manager design D5).
+func TestAnAdoptionBindsTheHeadItNames(t *testing.T) {
+	i, now := adoptableItem(t)
+	cmd := adoptCommand(i.Decision.ID, "rebased by hand")
+	cmd.Head = "the-head-the-person-saw"
+	err := factoryApplyAdoptHead(&i, cmd, nil, observedPR("a-different-head"), now)
+	if err == nil || !strings.Contains(err.Error(), "not the head") {
+		t.Fatalf("err = %v, want the refusal naming the head that moved", err)
+	}
+	if got := i.PRs[len(i.PRs)-1].HeadSHA; got != "recorded-head" {
+		t.Fatalf("a refused adoption moved the head to %q", got)
+	}
+	// The head the person confirmed is the one it adopts.
+	if err := factoryApplyAdoptHead(&i, cmd, nil, observedPR("the-head-the-person-saw"), now); err != nil {
+		t.Fatalf("the named head was refused: %v", err)
+	}
+	if got := i.PRs[len(i.PRs)-1].HeadSHA; got != "the-head-the-person-saw" {
+		t.Fatalf("recorded head %q, want the head the call named", got)
 	}
 }
 

@@ -40,6 +40,10 @@ type SaveDoneMsg struct {
 	Err          error
 	Saved        bool
 	GlobalTarget bool
+	// GlobalPath names the config path a global-target commit wrote, so a
+	// successful save can fold exactly that value into the baseline instead
+	// of adopting the whole working config over unsaved project edits.
+	GlobalPath string
 	// UserCfg reports that this commit wrote the user-global file, so a
 	// successful save has stored the provider names the rename map records.
 	UserCfg bool

@@ -360,13 +360,17 @@ func marshalScopedRequestID(instanceID, projectID, sessionID, workerID, requestI
 
 // principal is the journaled identity of one mutation a verified built-in
 // session performed: the scope its request identity is namespaced by and the
-// attribution it is recorded under. Its authority is the effective approval
-// authority and its origin is standing, because the store — not the caller —
+// attribution it is recorded under.
+//
+// Its authority is the one the stored access carries for the capability being
+// used — the run controls have their own, and every other capability reads
+// approval's — so an operation is decided and journalled under the authority
+// that admitted it. Its origin is standing, because the store, not the caller,
 // holds that authority.
-func (b MarshalSessionBinding) principal(action string, access MarshalFactoryAccess) factoryPrincipal {
+func (b MarshalSessionBinding) principal(capability string, access MarshalFactoryAccess) factoryPrincipal {
 	authority := ""
-	if access.ApprovalAuthority != nil {
-		authority = *access.ApprovalAuthority
+	if chosen := access.authorityFor(capability); chosen != nil {
+		authority = *chosen
 	}
 	return factoryPrincipal{
 		InstanceID:      b.InstanceID,
@@ -374,7 +378,7 @@ func (b MarshalSessionBinding) principal(action string, access MarshalFactoryAcc
 		SessionID:       b.SessionID,
 		WorkerID:        b.WorkerID,
 		Role:            b.Role,
-		Action:          action,
+		Action:          capability,
 		Authority:       authority,
 		AuthorityOrigin: factoryAuthorityOriginStanding,
 	}

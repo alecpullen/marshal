@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -351,14 +350,10 @@ func (s *WorkingDraftStore) Close() error {
 		e = s.file.Close()
 	}
 	if s.lock != nil {
-		a, ae := s.lock.Stat()
-		b, be := os.Stat(s.lockPath)
-		if ae == nil && be == nil && os.SameFile(a, b) {
-			if x := os.Remove(s.lockPath); e == nil {
-				e = x
-			}
-		}
-		if x := s.lock.Close(); e == nil {
+		// Released through the platform helper: on Unix that drops the
+		// kernel's flock and leaves the file in place, so nothing is ever
+		// unlinked while another opener could be looking at it.
+		if x := releaseWorkingDraftLock(s.lock, s.lockPath); e == nil {
 			e = x
 		}
 	}
@@ -434,63 +429,10 @@ func (s *WorkingDraftStore) List(projectRoot string) ([]WorkingDraft, error) {
 	return out, nil
 }
 
-// acquireWorkingDraftLock takes the store's ownership lock.
-//
-// A lock left behind by a process that no longer exists is reclaimed. Recovering
-// what a crash interrupted is this store's reason to exist, and leaving that
-// recovery to somebody remembering to delete a file in the state directory
-// would silently defeat it. A lock whose owner cannot be shown dead is refused,
-// never taken.
-func acquireWorkingDraftLock(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-	if err == nil {
-		return f, nil
-	}
-	if !os.IsExist(err) {
-		return nil, err
-	}
-	if !workingDraftLockStale(path) {
-		return nil, errWorkingDraftOwned
-	}
-	if err := os.Remove(path); err != nil {
-		return nil, errWorkingDraftOwned
-	}
-	f, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-	if err != nil {
-		// Another opener won the reclaim: it owns the store now.
-		if os.IsExist(err) {
-			return nil, errWorkingDraftOwned
-		}
-		return nil, err
-	}
-	return f, nil
-}
-
-// workingDraftLockStale reports whether a lock file names an owner that is
-// provably gone. Only a complete lock this version wrote is considered: an
-// opaque token left by an older bridge, a partially written file, or anything
-// unreadable stays owned, because a live store's lock must never be taken by
-// mistake.
-func workingDraftLockStale(path string) bool {
-	raw, err := os.ReadFile(path)
-	if err != nil || !bytes.HasSuffix(raw, []byte("\n")) {
-		return false
-	}
-	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
-	if len(lines) != 2 || !strings.HasPrefix(lines[0], workingDraftLockPIDPrefix) || len(lines[1]) != workingDraftLockTokenLength {
-		return false
-	}
-	pid, err := strconv.Atoi(strings.TrimPrefix(lines[0], workingDraftLockPIDPrefix))
-	if err != nil || pid <= 0 || pid == os.Getpid() {
-		// Our own process holding the lock means this store is open here.
-		return false
-	}
-	return !workingDraftOwnerAlive(pid)
-}
-
 // workingDraftLockContent is what the ownership lock records: the writing
-// process, so a later opener can tell an abandoned lock from a live one, and a
-// random token, so the file is unique.
+// process and a random token. On Unix the kernel's flock is the ownership and
+// this is only a note; on other platforms a complete note naming a dead process
+// is what makes a lock reclaimable.
 func workingDraftLockContent(pid int, token []byte) string {
 	return fmt.Sprintf("%s%d\n%s\n", workingDraftLockPIDPrefix, pid, hex.EncodeToString(token))
 }

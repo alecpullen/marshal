@@ -62,6 +62,11 @@ func TestSpawnSurvivesAPruneDuringTreePreparation(t *testing.T) {
 		// args arrives pre-prefixed with hardenedGitArgs; the caller's
 		// own arguments start after the two -c pairs.
 		real := args[4:]
+		// The runner passes "--" before the clone's positional arguments, so a
+		// URL can never be read as an option. git skips it, and so does this.
+		if len(real) > 2 && real[0] == "clone" && real[2] == "--" {
+			real = append(real[:2:2], real[3:]...)
+		}
 		if len(real) == 4 && real[0] == "clone" && real[1] == "--mirror" {
 			// The mirror is being written right now: the in-flight
 			// marker must already be registered, or a prune fired at

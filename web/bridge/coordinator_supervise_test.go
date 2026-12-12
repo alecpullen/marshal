@@ -420,13 +420,20 @@ func TestCoordinatorRemoteWithoutTheInterfaceIsUnavailableWhileSiblingsProceed(t
 	}
 
 	// The destination record says why it could not be used, so a screen shows
-	// an unavailable host rather than a quiet one.
+	// an unavailable host rather than a quiet one. Two probes write it — the
+	// submit that found no interface, and the receipt read that follows — and
+	// which one lands last is their scheduling, so either message is evidence of
+	// the same unusable destination. What must not happen is a quiet record.
 	rec, held, err := origin.srv.coordinator.store.Destination(dest.instanceID())
 	if err != nil || !held {
 		t.Fatalf("the unavailable destination left no record: held=%v err=%v", held, err)
 	}
-	if !strings.Contains(rec.LastError, "does not serve coordinated assignments") {
-		t.Fatalf("the destination record says %q, want the missing interface", rec.LastError)
+	if rec.LastError == "" {
+		t.Fatal("the destination record says nothing, want why the host is unusable")
+	}
+	if !strings.Contains(rec.LastError, "does not serve coordinated assignments") &&
+		!strings.Contains(rec.LastError, "refused the receipt read") {
+		t.Fatalf("the destination record says %q, want the missing interface or the refused receipt read", rec.LastError)
 	}
 }
 

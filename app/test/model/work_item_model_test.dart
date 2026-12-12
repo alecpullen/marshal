@@ -630,6 +630,28 @@ void main() {
       expect(rows[3].value, 'parked');
     });
 
+    test('a live worker is said to have its runtime up, not to be running', () {
+      final item = factoryItem(state: 'reviewing', effects: [effectOf()]);
+      final rows = nowOf(
+        item,
+        statusOf(
+          worker: const FactoryWorkerStatus(
+            agentID: 'agent-2',
+            role: 'reviewer',
+            state: 'live',
+          ),
+        ),
+        now,
+      );
+
+      final worker = rows.firstWhere((row) => row.name == 'Worker');
+      expect(
+        worker.value,
+        'runtime up',
+        reason: 'live is the runtime: an idle reviewer is live too',
+      );
+    });
+
     test('now without a status shows only what the item holds', () {
       final item = factoryItem(effects: [effectOf(status: 'dispatched')]);
       final rows = nowOf(item, null, now);

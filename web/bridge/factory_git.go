@@ -593,6 +593,46 @@ func (g *factoryGit) descends(ctx context.Context, dir, expectedRemote, head str
 	return err == nil
 }
 
+// factoryCommitPattern is a full commit name, SHA-1 or SHA-256. Only a full
+// name is handed to git as a revision here, so nothing a forge reports can be
+// read as an option or a revision expression.
+var factoryCommitPattern = regexp.MustCompile(`^[0-9a-f]{40}(?:[0-9a-f]{24})?$`)
+
+// BaseAdvanced reports whether newBase descends from oldBase in the repository
+// as the remote has it now: the target branch moved forward from the base the
+// journal recorded for a delivery PR, rather than being rewritten or swapped
+// for another branch. It reads the repository's mirror, refreshed from the
+// remote, because the target's new tip is on the remote and in no worker's
+// checkout, and the question needs no worker at all.
+//
+// Every failure answers false: a commit the remote does not have, a refresh
+// that failed, or a name that is not a full commit. That is no proof of
+// descent, and the caller keeps treating the base as changed.
+func (g *factoryGit) BaseAdvanced(ctx context.Context, item FactoryItem, oldBase, newBase string) bool {
+	if g == nil || g.fleet == nil || g.fleet.git == nil || g.fleet.ws == nil || g.fleet.creds == nil {
+		return false
+	}
+	if oldBase == newBase || !factoryCommitPattern.MatchString(oldBase) || !factoryCommitPattern.MatchString(newBase) {
+		return false
+	}
+	repo, ok := g.fleet.ws.Repo(item.RepoID)
+	if !ok {
+		return false
+	}
+	cred, err := g.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
+	if err != nil {
+		return false
+	}
+	mirror, err := g.fleet.git.EnsureMirrorCapped(ctx, g.fleet.stateDir, repo.URL, cred, g.fleet.limits.MaxCloneMB<<20)
+	if err != nil {
+		return false
+	}
+	if _, err := g.git(ctx, mirror, "cat-file", "-e", newBase+"^{commit}"); err != nil {
+		return false
+	}
+	return g.descends(ctx, mirror, oldBase, newBase)
+}
+
 // factoryRestackNotOnBase is the refusal Restack answers, before it changes
 // anything, when the checkout does not descend from the base the restack
 // replays from. Recovery reads the journalled text of that refusal back

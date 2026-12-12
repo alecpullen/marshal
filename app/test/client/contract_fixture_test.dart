@@ -16,6 +16,7 @@ const _fixtures = [
   'automations',
   'budgets',
   'clients',
+  'commands',
   'connections',
   'drafts',
   'environments',
@@ -262,6 +263,8 @@ final _codecs = <String, _Codec>{
   'ProjectSessions': (json) => ProjectSessions.fromJson(_object(json)).toJson(),
   'SessionRow': (json) => SessionRow.fromJson(_object(json)).toJson(),
   'PromptRequest': (json) => PromptRequest.fromJson(_object(json)).toJson(),
+  'PromptLink': (json) => PromptLink.fromJson(_object(json)).toJson(),
+  'PromptFile': (json) => PromptFile.fromJson(_object(json)).toJson(),
   'SteerRequest': (json) => SteerRequest.fromJson(_object(json)).toJson(),
   'ModeRequest': (json) => ModeRequest.fromJson(_object(json)).toJson(),
   // session.json — an ordinary send recorded under its request ID (F12).

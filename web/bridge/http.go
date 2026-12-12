@@ -641,6 +641,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sessions/{id}/load", s.loadSession)
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.deleteSession)
 	s.mux.HandleFunc("POST /api/sessions/{id}/prompt", s.prompt)
+	// A session's slash commands, relayed from the agent (composer plan 1):
+	// the list a client's menu offers, and one command's run. A command is
+	// refused while a turn runs, the same as in the terminal.
+	s.mux.HandleFunc("GET /api/sessions/{id}/commands", s.sessionCommands)
+	s.mux.HandleFunc("POST /api/sessions/{id}/commands/{name}", s.sessionCommandRun)
 	s.mux.HandleFunc("POST /api/sessions/{id}/cancel", s.cancel)
 	s.mux.HandleFunc("POST /api/sessions/{id}/steer", s.steer)
 	// The receipt of one admitted send, scoped to its session and its
@@ -871,6 +876,11 @@ func writeErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, errInvalidReview):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	case errors.Is(err, ErrOutsideWorkspace):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	case errors.Is(err, ErrPromptLink):
+		// A mentioned file the bridge will not turn into a link: the caller's
+		// own path was wrong, so it is told what a link must be rather than
+		// that the agent failed.
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	case errors.Is(err, ErrWorkspaceNeedsRuntime):
 		// The bridge has no container runtime: a limitation of how it
@@ -1645,9 +1655,16 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text is required"})
 			return
 		}
-		text := body.Text
+		// A mentioned file with no representation inside the session's
+		// directory is refused before anything is sent, rather than starting a
+		// turn that fails after the caller was told it had begun.
+		if err := reg.CheckPrompt(sessionID, body); err != nil {
+			writeErr(w, err)
+			return
+		}
+		req := body
 		go func() {
-			if err := reg.Prompt(context.Background(), sessionID, text); err != nil {
+			if _, err := reg.PromptRequest(context.Background(), sessionID, req); err != nil {
 				slog.Default().Warn("webbridge: prompt turn failed", "session", sessionID, "err", err)
 			}
 		}()
@@ -1658,6 +1675,10 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text is required"})
 		return
 	}
+	if err := reg.CheckPrompt(sessionID, body); err != nil {
+		writeErr(w, err)
+		return
+	}
 	admission, err := s.admitPrompt(reg, sessionID, body)
 	if err != nil {
 		writeSendRefusal(w, err, admission.receipt)
@@ -1666,6 +1687,59 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	// A turn blocks until it ends, so the acknowledgement is the admission and
 	// the dispatch runs on its own goroutine.
 	s.answerSend(w, admission, contract.SendOperationPrompt, true)
+}
+
+// sessionCommands serves GET /api/sessions/{id}/commands: the commands a
+// client may offer for this session, relayed from the agent with the ones only
+// a terminal can run left out (Registry.Commands).
+func (s *Server) sessionCommands(w http.ResponseWriter, r *http.Request) {
+	reg, _, sessionID, err := s.registryForSession(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	list, err := reg.Commands(r.Context(), sessionID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+// sessionCommandRun serves POST /api/sessions/{id}/commands/{name}: it runs one
+// command with the words that followed its name and answers what it produced —
+// text, or a panel of rows.
+//
+// The agent refuses a command while a turn is in flight, which is a 409 with
+// the instruction to wait: a client shows that under the composer instead of
+// calling the command broken.
+func (s *Server) sessionCommandRun(w http.ResponseWriter, r *http.Request) {
+	reg, _, sessionID, err := s.registryForSession(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var body contract.CommandRun
+	// An empty body is a command with no arguments, which most take.
+	if raw, readErr := readBoundedBody(r); readErr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + readErr.Error()})
+		return
+	} else if len(bytes.TrimSpace(raw)) > 0 {
+		if err := decodeInto(raw, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+			return
+		}
+	}
+	result, err := reg.RunCommand(r.Context(), sessionID, r.PathValue("name"), body.Args)
+	if errors.Is(err, ErrCommandBusy) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": commandBusyMessage})
+		return
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 // cancel interrupts the in-flight turn.

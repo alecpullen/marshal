@@ -546,7 +546,7 @@ func (s *Server) admitPrompt(reg *Registry, sessionID string, body contract.Prom
 		return sendAdmission{}, err
 	}
 	if !created {
-		return s.replaySend(reg, sessionID, contract.SendOperationPrompt, body.Text, rec)
+		return s.replaySend(reg, sessionID, contract.SendOperationPrompt, body, rec)
 	}
 	// A new admission: the turn is reserved before the answer is written, so a
 	// second caller finds it taken rather than dispatching beside it.
@@ -557,11 +557,11 @@ func (s *Server) admitPrompt(reg *Registry, sessionID string, body contract.Prom
 		s.receipts.release(sessionID, contract.SendOperationPrompt, body.RequestID)
 		return sendAdmission{}, err
 	}
-	text, requestID := body.Text, body.RequestID
+	requestID, req := body.RequestID, body
 	return sendAdmission{
 		receipt: rec.SendReceipt,
 		dispatch: func() {
-			s.dispatchPrompt(reg, sessionID, requestID, text)
+			s.dispatchPrompt(reg, sessionID, requestID, req)
 		},
 	}, nil
 }
@@ -583,7 +583,7 @@ func (s *Server) admitSteer(reg *Registry, sessionID string, body contract.Steer
 		return sendAdmission{}, err
 	}
 	if !created {
-		return s.replaySend(reg, sessionID, contract.SendOperationSteer, body.Text, rec)
+		return s.replaySend(reg, sessionID, contract.SendOperationSteer, contract.PromptRequest{Text: body.Text}, rec)
 	}
 	text, requestID := body.Text, body.RequestID
 	return sendAdmission{
@@ -598,7 +598,7 @@ func (s *Server) admitSteer(reg *Registry, sessionID string, body contract.Steer
 // again only where it can prove nothing was dispatched before: a record left
 // at accepted by another process. Every other state is answered as it stands,
 // so a replay never makes a second send.
-func (s *Server) replaySend(reg *Registry, sessionID string, op contract.SendOperation, text string, rec sendRecord) (sendAdmission, error) {
+func (s *Server) replaySend(reg *Registry, sessionID string, op contract.SendOperation, body contract.PromptRequest, rec sendRecord) (sendAdmission, error) {
 	answer := sendAdmission{receipt: rec.SendReceipt, replay: true}
 	if rec.State != contract.SendAccepted || rec.Epoch == s.receipts.epoch {
 		// Dispatched, settled, unresolved, or admitted by this process and
@@ -612,11 +612,11 @@ func (s *Server) replaySend(reg *Registry, sessionID string, op contract.SendOpe
 			return answer, err
 		}
 		requestID := rec.RequestID
-		answer.dispatch = func() { s.dispatchPrompt(reg, sessionID, requestID, text) }
+		answer.dispatch = func() { s.dispatchPrompt(reg, sessionID, requestID, body) }
 		return answer, nil
 	}
 	requestID := rec.RequestID
-	answer.dispatch = func() { s.dispatchSteer(reg, sessionID, requestID, text) }
+	answer.dispatch = func() { s.dispatchSteer(reg, sessionID, requestID, body.Text) }
 	return answer, nil
 }
 
@@ -626,7 +626,7 @@ func (s *Server) replaySend(reg *Registry, sessionID string, op contract.SendOpe
 // The dispatch mark is written before the hand-off and durably, so a record
 // left at accepted proves nothing was dispatched while one left at dispatched
 // says the bridge committed to the hand-off and cannot prove the outcome.
-func (s *Server) dispatchPrompt(reg *Registry, sessionID, requestID, text string) {
+func (s *Server) dispatchPrompt(reg *Registry, sessionID, requestID string, body contract.PromptRequest) {
 	mark := func(state contract.SendReceiptState, reason, stopReason string) {
 		if err := s.receipts.mark(sessionID, contract.SendOperationPrompt, requestID, state, reason, stopReason, runtimePrompt); err != nil {
 			slog.Default().Warn("webbridge: recording a prompt's outcome failed",
@@ -634,7 +634,7 @@ func (s *Server) dispatchPrompt(reg *Registry, sessionID, requestID, text string
 		}
 	}
 	mark(contract.SendDispatched, "", "")
-	res, err := reg.PromptResult(context.Background(), sessionID, text)
+	res, err := reg.PromptRequest(context.Background(), sessionID, body)
 	switch {
 	case err == nil:
 		mark(contract.SendCompleted, "", res.StopReason)

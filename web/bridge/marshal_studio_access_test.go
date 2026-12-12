@@ -708,3 +708,61 @@ func TestMarshalAccessViewOmitsTimestampsWithoutEnrollment(t *testing.T) {
 		}
 	}
 }
+
+// TestMarshalAccessViewDropsExpiredEnrollment proves a credential that lapses
+// while its session sits idle reports no timestamps, and leaves no record
+// behind. It is the same false reading the fields exist to prevent, from the
+// other side: an enrollment nothing presents again would otherwise be reported
+// as a live credential forever, because the only pruning happens when a request
+// presents it.
+func TestMarshalAccessViewDropsExpiredEnrollment(t *testing.T) {
+	fx := newMarshalEnrollFixture(t)
+	fx.agent("a1", fx.root, "s1", "", "")
+
+	code, enrollment, body := fx.enroll(fx.root, "s1")
+	if code != http.StatusOK || enrollment.State != marshalStateConnected || enrollment.Token == "" {
+		t.Fatalf("enrolling: %d %+v (%s)", code, enrollment, body)
+	}
+	if principal, ok := fx.principal(enrollment.Token); !ok || !principal.Builtin {
+		t.Fatalf("the credential did not authenticate as built-in: %+v", principal)
+	}
+	if live, _ := accessViewOf(t, fx.s, "?sessionId=s1"); live.CredentialPresentedAt == "" {
+		t.Fatal("the live enrollment reported no presentation time")
+	}
+
+	// The credential lapses with the session idle: the record is still in the
+	// map, and its presentation is still on it, but the daemon would refuse it.
+	instanceID, generation, ok := fx.s.marshalInstance()
+	if !ok {
+		t.Fatal("the fixture is not a daemon instance")
+	}
+	binding := MarshalSessionBinding{
+		InstanceID: instanceID,
+		ProjectID:  fx.projectID,
+		SessionID:  "s1",
+		Generation: generation,
+	}
+	clientID := marshalEnrollmentClientID(binding)
+	now := time.Now().UTC()
+	fx.s.marshalEnroll.put(clientID, binding, now.Add(-time.Minute), now.Add(-2*time.Hour))
+	fx.s.marshalEnroll.markPresented(clientID, now.Add(-90*time.Minute))
+
+	view, body := accessViewOf(t, fx.s, "?sessionId=s1")
+	// The state is the association's reading, not the credential's: an expired
+	// enrollment is exactly what the timestamps have to make visible.
+	if view.State != marshalStateConnected {
+		t.Fatalf("state = %q, want %q", view.State, marshalStateConnected)
+	}
+	if view.CredentialIssuedAt != "" || view.CredentialPresentedAt != "" {
+		t.Fatalf("an expired enrollment reported %q / %q",
+			view.CredentialIssuedAt, view.CredentialPresentedAt)
+	}
+	for _, key := range []string{"credentialIssuedAt", "credentialPresentedAt"} {
+		if strings.Contains(body, key) {
+			t.Fatalf("an expired enrollment's view carried %q: %s", key, body)
+		}
+	}
+	if n := fx.s.marshalEnroll.len(); n != 0 {
+		t.Fatalf("the expired record outlived the read: %d records", n)
+	}
+}

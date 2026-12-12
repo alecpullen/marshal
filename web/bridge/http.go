@@ -2632,9 +2632,10 @@ func (s *Server) marshalAccessView(projectID, sessionID, workerID string) (Marsh
 	view.ProjectID = resolved
 	// The enrollment's timestamps describe the credential this view's session
 	// holds, so they are read by the client id the binding derives rather than
-	// stored on the view. Generation is not part of that hash, and a record
-	// from before a restart is already dropped by live, so a missing record
-	// here is the same answer: this generation has no enrollment to report.
+	// stored on the view. Generation is not part of that hash, so it is passed
+	// in: times applies live's liveness test, and a record that has expired or
+	// belongs to a previous generation is dropped rather than reported. A
+	// missing record is the answer "this generation holds no live enrollment".
 	if s.marshalEnroll != nil {
 		binding := MarshalSessionBinding{
 			InstanceID: instanceID,
@@ -2643,7 +2644,8 @@ func (s *Server) marshalAccessView(projectID, sessionID, workerID string) (Marsh
 			WorkerID:   workerID,
 			Generation: generation,
 		}
-		if issued, presented, ok := s.marshalEnroll.times(marshalEnrollmentClientID(binding)); ok {
+		now := time.Now()
+		if issued, presented, ok := s.marshalEnroll.times(marshalEnrollmentClientID(binding), generation, now); ok {
 			view.CredentialIssuedAt = issued.UTC().Format(time.RFC3339)
 			if presented != nil {
 				view.CredentialPresentedAt = presented.UTC().Format(time.RFC3339)

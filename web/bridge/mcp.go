@@ -103,7 +103,7 @@ func (s *Server) authenticateMCPPrincipal(r *http.Request) (mcpPrincipal, bool) 
 	// from the principal this returns (toolPrincipal, marshal_studio_tools.go),
 	// so it is not recorded a second time there.
 	if s.marshalEnroll != nil && s.marshalEnroll.markPresented(client.ID, time.Now().UTC()) {
-		slog.Default().Info("marshal studio credential presented", "client", client.ID)
+		slog.Default().Info("webbridge: marshal studio credential presented", "client", client.ID)
 	}
 	return mcpPrincipal{Client: client, Binding: binding, Builtin: true}, true
 }

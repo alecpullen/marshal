@@ -179,11 +179,23 @@ func (e *marshalEnrollments) markPresented(clientID string, now time.Time) bool 
 // times reports one enrollment's issue and first-presentation timestamps. A
 // missing record reports false; a record that was never presented reports a
 // nil presentedAt rather than a zero time.
-func (e *marshalEnrollments) times(clientID string) (time.Time, *time.Time, bool) {
+//
+// The read applies the same liveness test live does, and drops the record when
+// that test fails: a credential that has expired, or that belongs to a previous
+// generation, authorizes nothing, so reporting its timestamps would show an
+// "attached" credential the daemon would refuse. Nothing else prunes an idle
+// record — live runs when a credential is presented, which is exactly what a
+// session that never attached does not do — so without this test the view would
+// keep reporting an enrollment that lapsed overnight.
+func (e *marshalEnrollments) times(clientID, generation string, now time.Time) (time.Time, *time.Time, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	record, ok := e.byClient[clientID]
 	if !ok {
+		return time.Time{}, nil, false
+	}
+	if record.binding.Generation != generation || !now.Before(record.expiresAt) {
+		delete(e.byClient, clientID)
 		return time.Time{}, nil, false
 	}
 	return record.issuedAt, record.presentedAt, true

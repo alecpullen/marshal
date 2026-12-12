@@ -628,6 +628,7 @@ class _ItemAsksState extends State<ItemAsks> {
       case model.AskKind.pull:
       case model.AskKind.reviewDraft:
       case model.AskKind.network:
+      case model.AskKind.budgetPaused:
         return;
     }
   }
@@ -645,6 +646,7 @@ class _ItemAsksState extends State<ItemAsks> {
     model.AskKind.pull => AskKind.pull,
     model.AskKind.reviewDraft => AskKind.review,
     model.AskKind.network => AskKind.network,
+    model.AskKind.budgetPaused => AskKind.budgetPaused,
   };
 }
 

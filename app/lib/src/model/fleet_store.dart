@@ -72,6 +72,36 @@ class FleetStore extends ChangeNotifier {
   /// Today's spend against the caps on [host], or null before it answered.
   BudgetReport? budgets(String host) => _state(host).budgets;
 
+  /// The agents [host]'s budget report says are stopped at their own cap, and
+  /// that nobody has let through yet (agent control, decision 4).
+  ///
+  /// An overridden agent is not paused any more: the bridge cleared the pause,
+  /// and offering the override again would ask a question already answered.
+  List<BudgetAgentSpend> pausedAgents(String host) {
+    final report = budgets(host);
+    if (report == null) return const [];
+    return [
+      for (final agent in report.agents)
+        if (agent.paused && !agent.overridden) agent,
+    ];
+  }
+
+  /// The per-agent cap [host]'s budget report names, or 0 when it named none.
+  double agentCap(String host) => budgets(host)?.budgets.perAgentUSD ?? 0;
+
+  /// Lets one paused agent continue past its cap on [host], then reads the
+  /// report again (agent control, decision 4).
+  ///
+  /// The override is the bridge's own: per agent, and lasting until it
+  /// restarts. Nothing here raises the cap for the future — that is Settings ›
+  /// Models and routing.
+  Future<void> overrideBudget(String host, String agentID) async {
+    final owner = _ownerOf(host);
+    if (owner == null) return;
+    await owner.client.overrideBudget(agentID);
+    await _refreshBudgets(host);
+  }
+
   /// The sessions every host's index lists, or one host's: each row with the
   /// host it came from and the root it lives under, as the bridge sorted
   /// them.

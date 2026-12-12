@@ -248,8 +248,9 @@ class _TranscriptState extends State<Transcript> {
     }
     return [
       for (final ask in widget.asks)
-        if ((ask.step != null && rowId.endsWith('step:${ask.step}')) ||
-            (last && (ask.step == null || !held.contains(ask.step))))
+        if (ask.kind != model.AskKind.budgetPaused &&
+            ((ask.step != null && rowId.endsWith('step:${ask.step}')) ||
+                (last && (ask.step == null || !held.contains(ask.step)))))
           ask,
     ].where((ask) => ask.since.isBefore(now)).toList();
   }
@@ -262,7 +263,10 @@ class _TranscriptState extends State<Transcript> {
     final now = widget.now ?? DateTime.now();
     return [
       for (final ask in widget.asks)
-        if (ask.since.isBefore(now)) ask,
+        // A budget ask belongs to the banner above the composer, not to a
+        // transcript row (agent control, decision 4).
+        if (ask.kind != model.AskKind.budgetPaused && ask.since.isBefore(now))
+          ask,
     ];
   }
 

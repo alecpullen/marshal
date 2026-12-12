@@ -42,6 +42,10 @@ enum AskKind {
   /// The egress proxy held a network request, and a person allows it for one
   /// agent, adds the host to the environment, or blocks it (F7).
   network,
+
+  /// An agent was paused at its own budget, and a person may let it continue
+  /// (agent control, decision 4).
+  budgetPaused,
 }
 
 /// The blocked request a [AskKind.network] ask answers: who was blocked, from
@@ -91,6 +95,11 @@ enum AskActionKind {
   /// Closes the ask here. The bridge has no dismissal route, so the ask
   /// comes back when the bridge reports a new one.
   dismiss,
+
+  /// Lets an agent paused at its budget continue (agent control, decision 4).
+  /// It posts no answer to the agent: the bridge's override clears the pause,
+  /// and the next prompt is admitted.
+  overrideBudget,
 }
 
 /// One answer an ask offers. [primary] marks the one action its card draws
@@ -260,7 +269,7 @@ class Ask {
     AskKind.pull ||
     AskKind.reviewDraft ||
     AskKind.network => true,
-    AskKind.intake || AskKind.completion => false,
+    AskKind.intake || AskKind.completion || AskKind.budgetPaused => false,
   };
 
   /// Whether it is answered in its own thread rather than from a list: a work
@@ -277,7 +286,8 @@ class Ask {
     AskKind.intake ||
     AskKind.pull ||
     AskKind.reviewDraft ||
-    AskKind.network => false,
+    AskKind.network ||
+    AskKind.budgetPaused => false,
   };
 
   /// The card's source line.
@@ -690,7 +700,26 @@ class InboxModel extends ChangeNotifier {
       case AskKind.reviewDraft:
       case AskKind.network:
       case AskKind.pull:
+      case AskKind.budgetPaused:
         break;
+    }
+    if (ask.kind == AskKind.budgetPaused) {
+      // The budget ask's one action is the bridge's override: it posts no
+      // answer to the agent, and its own read of the report is what clears
+      // the card (agent control, decision 4).
+      if (action.kind != AskActionKind.overrideBudget) return;
+      _overlays[key] = (state: AskState.sending, error: null);
+      _reflow();
+      try {
+        // The store's own override reads the report again, so the card clears
+        // from the bridge's answer rather than from a guess here.
+        await _store.overrideBudget(ask.host, budgetAgentOf(ask));
+      } catch (error) {
+        _overlays[key] = (state: AskState.failed, error: describeFailure(error));
+      }
+      _reflow();
+      _rebuild();
+      return;
     }
     if (ask.kind == AskKind.pull) {
       switch (action.kind) {
@@ -720,6 +749,7 @@ class InboxModel extends ChangeNotifier {
         case AskActionKind.reply:
         case AskActionKind.answer:
         case AskActionKind.decline:
+        case AskActionKind.overrideBudget:
           return;
       }
     }
@@ -786,6 +816,7 @@ class InboxModel extends ChangeNotifier {
       case AskActionKind.open:
       case AskActionKind.retry:
       case AskActionKind.dismiss:
+      case AskActionKind.overrideBudget:
         // A pull request's ask offers these; a question's does not.
         return null;
       case AskActionKind.answer:
@@ -871,6 +902,7 @@ class InboxModel extends ChangeNotifier {
       case AskKind.decision:
       case AskKind.recovery:
       case AskKind.completion:
+      case AskKind.budgetPaused:
         // Answered in the item's thread; nothing is posted from the list.
         return;
     }
@@ -1004,6 +1036,17 @@ class InboxModel extends ChangeNotifier {
         final pending = agent.pending;
         if (pending == null) continue;
         final ask = _askForPending(host.name, agent, pending, null);
+        if (seen.add(_key(ask))) asks.add(_withOverlay(ask));
+      }
+      // An agent the budget stopped waits on a person too (agent control,
+      // decision 4): its next prompt would be refused, and the card is where
+      // that refusal is read before it happens.
+      for (final paused in _store.pausedAgents(host.name)) {
+        final ask = _askForBudgetPaused(
+          host.name,
+          paused,
+          agents[paused.agentID],
+        );
         if (seen.add(_key(ask))) asks.add(_withOverlay(ask));
       }
       // A session the bridge is holding a request for waits on a person just
@@ -1237,6 +1280,38 @@ class InboxModel extends ChangeNotifier {
     );
   }
 
+  /// One agent paused at its budget as an ask (agent control, decision 4).
+  ///
+  /// The words are the decision's own: what it spent, the cap it crossed, and
+  /// the one action that lets it continue. It sits on the agent's thread, so
+  /// opening the card's source is opening the conversation the next prompt
+  /// would be refused in.
+  Ask _askForBudgetPaused(
+    String host,
+    BudgetAgentSpend paused,
+    AgentStatus? agent,
+  ) {
+    final thread = agent == null ? null : threadFor(host, agent);
+    final name = (thread?.title ?? '').trim();
+    final cap = _store.agentCap(host);
+    return Ask(
+      host: host,
+      id: budgetAskID(paused.agentID),
+      kind: AskKind.budgetPaused,
+      thread: thread,
+      title: '${name.isEmpty ? paused.agentID : name} stopped at its budget',
+      body:
+          'Spent \$${paused.spentUSD.toStringAsFixed(2)} of '
+          '\$${cap.toStringAsFixed(2)} per agent.',
+      actions: _budgetActions,
+      since: thread?.lastActive ??
+          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      source: AskSource.fleet,
+      project: thread?.project ?? '',
+      scope: AskScope.everyone,
+    );
+  }
+
   /// When a parked request started waiting: the moment the bridge saw it
   /// parked, or [fallback] when it did not record one.
   ///
@@ -1391,6 +1466,16 @@ class InboxModel extends ChangeNotifier {
     AskAction('Deny'),
   ];
 
+  /// A paused agent's one action (agent control, decision 4): the bridge's
+  /// override, which lasts until it restarts.
+  static const _budgetActions = [
+    AskAction(
+      'Continue past the budget',
+      primary: true,
+      kind: AskActionKind.overrideBudget,
+    ),
+  ];
+
   static const _deny = 'Deny';
   static const _reply = 'Reply';
   static const _decline = 'Decline';
@@ -1507,4 +1592,14 @@ class InboxModel extends ChangeNotifier {
     AskAction('Start', primary: true),
     AskAction(_decline),
   ];
+}
+
+/// The id of the ask an agent paused at its budget raises (agent control,
+/// decision 4): one card per agent, keyed by the agent the override names.
+String budgetAskID(String agentID) => 'budget:$agentID';
+
+/// The agent a budget ask is about, as its id names it.
+String budgetAgentOf(Ask ask) {
+  final id = ask.id;
+  return id.startsWith('budget:') ? id.substring('budget:'.length) : id;
 }

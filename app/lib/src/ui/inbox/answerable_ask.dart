@@ -298,6 +298,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
         case model.AskActionKind.open:
         case model.AskActionKind.retry:
         case model.AskActionKind.dismiss:
+        case model.AskActionKind.overrideBudget:
           // A pull request's ask offers these; a question's does not.
           return;
       }
@@ -400,5 +401,6 @@ class _AnswerableAskState extends State<AnswerableAsk> {
     model.AskKind.decision => AskKind.decision,
     model.AskKind.recovery => AskKind.decision,
     model.AskKind.completion => AskKind.decision,
+    model.AskKind.budgetPaused => AskKind.budgetPaused,
   };
 }

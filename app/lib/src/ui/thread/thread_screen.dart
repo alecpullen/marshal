@@ -701,6 +701,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
                 onOpenSubagent: widget.onOpenSubagent,
               ),
       ),
+      // An agent stopped at its budget says why its next prompt would be
+      // refused, above the field it would be typed in (agent control,
+      // decision 4).
+      if (_budgetAsk != null) _budgetBanner(_budgetAsk!),
       _composer(),
     ],
   );
@@ -711,6 +715,90 @@ class _ThreadScreenState extends State<ThreadScreen> {
   bool get _hasVisibleAsks {
     final now = widget.now ?? DateTime.now();
     return widget.asks.any((ask) => ask.since.isBefore(now));
+  }
+
+  /// The ask this thread's agent raises by being paused at its budget, or null
+  /// when it is not paused (agent control, decision 4).
+  ///
+  /// It is the same ask the Inbox shows — one projection, in both places — so
+  /// the banner's words and the card's cannot disagree.
+  asks_model.Ask? get _budgetAsk {
+    for (final ask in widget.asks) {
+      if (ask.kind == asks_model.AskKind.budgetPaused) return ask;
+    }
+    return null;
+  }
+
+  /// What the bridge says a paused agent spent, over its cap, and the action
+  /// that lets it continue.
+  Widget _budgetBanner(asks_model.Ask ask) {
+    final e = Ember.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Layout.pageSide,
+        Space.s8,
+        Layout.pageSide,
+        0,
+      ),
+      child: Align(
+        alignment: Alignment.topCenter,
+        heightFactor: 1,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: Layout.reading),
+          child: Row(
+            children: [
+              Icon(
+                Glyphs.exclamationmark_triangle,
+                size: Sizes.iconRow,
+                color: e.warn,
+              ),
+              const SizedBox(width: Space.s8),
+              Expanded(child: Text(ask.body, style: e.small)),
+              const SizedBox(width: Space.s8),
+              Btn(
+                'Continue past the budget',
+                onTap: () => unawaited(_continuePastBudget(ask)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Confirms letting a paused agent continue, then takes the ask's own action
+  /// (decision 4): the spend and the cap are read back to the person, and the
+  /// loss says how long the override lasts.
+  Future<void> _continuePastBudget(asks_model.Ask ask) async {
+    final e = Ember.of(context);
+    final confirmed = await Sheet.show<bool>(
+      context,
+      Sheet(
+        title: ask.title,
+        actions: [
+          Btn.primary(
+            'Continue past the budget',
+            onTap: () => Navigator.maybePop(context, true),
+          ),
+          Btn('Not now', onTap: () => Navigator.maybePop(context, false)),
+        ],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(ask.body, style: e.body),
+            const SizedBox(height: Space.s12),
+            Text(
+              'This agent may spend past its cap until the daemon restarts.',
+              style: e.small.tint(e.muted),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final action = ask.actions.isEmpty ? null : ask.actions.first;
+    if (action == null) return;
+    widget.onAnswer?.call(ask, action);
   }
 
   /// The conversation narrowed to step headlines, what an expanded inspector

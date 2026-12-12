@@ -1245,6 +1245,48 @@ void main() {
       'Bad state: the gate is not a list',
     );
   });
+
+  test('a paused agent is offered, an overridden one is not', () async {
+    final fixture = await fixtureWith(
+      agents: [agent(id: 'a-1'), agent(id: 'a-2')],
+      budget: BudgetReport(
+        budgets: const Budgets(
+          dailyUSD: 10,
+          perAgentUSD: 2,
+          onDailyCap: 'pause',
+          onAgentCap: 'pause',
+        ),
+        daily: const BudgetDaily(
+          day: '2026-11-17',
+          spentUSD: 1.5,
+          blocked: false,
+        ),
+        agents: const [
+          BudgetAgentSpend(
+            agentID: 'a-1',
+            spentUSD: 2.4,
+            paused: true,
+            overridden: false,
+          ),
+          // A person already let this one through: it is not paused any more,
+          // and offering the override again would ask an answered question.
+          BudgetAgentSpend(
+            agentID: 'a-2',
+            spentUSD: 3.1,
+            paused: true,
+            overridden: true,
+          ),
+        ],
+        loaded: true,
+      ),
+    );
+    await fixture.refresh();
+
+    expect([for (final a in fixture.store.pausedAgents('local')) a.agentID], [
+      'a-1',
+    ]);
+    expect(fixture.store.agentCap('local'), 2);
+  });
 }
 
 /// The sentence both decode failures become: what a reader can act on, since

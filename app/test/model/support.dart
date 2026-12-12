@@ -527,6 +527,20 @@ class ModelFixture {
         ),
       );
 
+  /// Replaces what [host]'s bridge answers `POST path` with from now on.
+  ///
+  /// [serve] is the read side; an action a model takes — an override, a
+  /// retry — is a POST, and a test that expects one has to answer it.
+  void servePost(String host, String path, Object body) => bridges[host]!.reply(
+    'POST',
+    path,
+    FakeReply(
+      200,
+      headers: const {'content-type': 'application/json'},
+      body: jsonEncode(body),
+    ),
+  );
+
   /// Sends one fleet delta, as the bridge's own frame, to [host]'s stream.
   void delta(String host, Map<String, Object?> json) {
     frames[host]!.write('data: ${jsonEncode(json)}\n\n');

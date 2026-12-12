@@ -106,9 +106,13 @@ func classifyShellOperation(op *ShellOperation) {
 
 func classifyGit(op *ShellOperation) {
 	switch gitSubcommand(op) {
-	case "status", "diff", "log", "show", "rev-parse",
-		"ls-files", "ls-tree", "describe", "blame", "grep", "cat-file",
-		"merge-base", "rev-list", "diff-tree", "shortlog",
+	case "diff", "log", "show", "diff-tree":
+		classifyGitDiffFamily(op)
+	case "grep":
+		classifyGitGrep(op)
+	case "status", "rev-parse",
+		"ls-files", "ls-tree", "describe", "blame", "cat-file",
+		"merge-base", "rev-list", "shortlog",
 		"for-each-ref", "check-ignore", "show-ref", "name-rev",
 		"cherry", "patch-id":
 		op.Effects |= ShellRead
@@ -436,6 +440,54 @@ func gitSubcommandArgStart(op *ShellOperation, subcmd string) int {
 		return -1
 	}
 	return next
+}
+
+// classifyGitDiffFamily classifies the subcommands that take git's diff
+// options. They only read, except that `--output=<file>` (or `--output
+// <file>`) writes their output to any path, so that form is a write. An
+// argument the analyzer cannot resolve might expand to that option, so it
+// leaves the command unknown rather than proven read-only.
+func classifyGitDiffFamily(op *ShellOperation) {
+	if gitArgsUnresolved(op) {
+		op.Effects |= ShellUnknown
+		return
+	}
+	if hasFlag(op, "--output") {
+		op.Effects |= ShellWrite
+		return
+	}
+	op.Effects |= ShellRead
+}
+
+// classifyGitGrep classifies `git grep`. It only reads, except that
+// `-O`/`--open-files-in-pager` runs a program on the matching files, which is
+// not a read the analyzer can prove, so that form is unknown, as is an
+// argument the analyzer cannot resolve.
+func classifyGitGrep(op *ShellOperation) {
+	if gitArgsUnresolved(op) {
+		op.Effects |= ShellUnknown
+		return
+	}
+	if hasFlag(op, "--open-files-in-pager") || hasShortFlag(op, 'O') {
+		op.Effects |= ShellUnknown
+		return
+	}
+	op.Effects |= ShellRead
+}
+
+// gitArgsUnresolved reports whether any word after git's subcommand is one the
+// analyzer could not resolve, such as an unquoted variable.
+func gitArgsUnresolved(op *ShellOperation) bool {
+	_, next := gitSubcommandPos(op)
+	if next < 0 {
+		return true
+	}
+	for _, w := range op.Argv[next:] {
+		if !w.Known {
+			return true
+		}
+	}
+	return false
 }
 
 // classifySort marks `sort` read-only unless it writes an output file (-o /

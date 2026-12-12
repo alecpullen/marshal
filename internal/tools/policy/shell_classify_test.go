@@ -466,3 +466,63 @@ func TestClassifyInspectionUtilities(t *testing.T) {
 		}
 	}
 }
+
+// The diff-family subcommands only read, except that --output writes their
+// output to any path; an argument the analyzer cannot resolve could be that
+// option. git grep's -O/--open-files-in-pager runs a program. None of these
+// forms may pass Ask as a proven read.
+func TestShellGitOutputAndPagerFormsAreNotReads(t *testing.T) {
+	pe, ask := newAskEngine(t)
+
+	reads := []string{
+		"git diff HEAD~1 --stat",
+		"git log --oneline -5",
+		"git show HEAD --output-indicator-new=+",
+		"git diff-tree -r HEAD",
+		"git grep -n ShellRead",
+	}
+	for _, cmd := range reads {
+		a := analyze(t, cmd)
+		for _, op := range a.Operations {
+			if op.Effects != ShellRead {
+				t.Fatalf("%q: op %q effects = %b, want ShellRead only", cmd, op.Executable.Value, op.Effects)
+			}
+		}
+	}
+
+	writes := []string{
+		"git diff --output=/tmp/x HEAD",
+		"git diff --output /tmp/x HEAD",
+		"git log --output=notes.txt",
+		"git show --output=/etc/motd HEAD",
+		"git diff-tree --output=out -r HEAD",
+		"git -C /repo diff --output=/tmp/x",
+	}
+	for _, cmd := range writes {
+		a := analyze(t, cmd)
+		if len(a.Operations) == 0 || a.Operations[0].Effects&ShellWrite == 0 {
+			t.Fatalf("%q: want ShellWrite, got %+v", cmd, a.Operations)
+		}
+		if ev := evalShell(t, pe, ask, cmd); ev.Decision == DecisionAllow {
+			t.Fatalf("%q in Ask: decision = allow, want refused", cmd)
+		}
+	}
+
+	unknowns := []string{
+		"git diff $OPTS HEAD",
+		"git log \"$FLAG\"",
+		"git grep -O less ShellRead",
+		"git grep -nO ShellRead",
+		"git grep --open-files-in-pager=vim ShellRead",
+		"git grep $PAT",
+	}
+	for _, cmd := range unknowns {
+		a := analyze(t, cmd)
+		if len(a.Operations) == 0 || a.Operations[0].Effects&ShellUnknown == 0 {
+			t.Fatalf("%q: want ShellUnknown, got %+v", cmd, a.Operations)
+		}
+		if ev := evalShell(t, pe, ask, cmd); ev.Decision == DecisionAllow {
+			t.Fatalf("%q in Ask: decision = allow, want refused", cmd)
+		}
+	}
+}

@@ -148,6 +148,11 @@ type FactoryConfig struct {
 	// keeps its bytes.
 	ImplementerSubagents *FactorySubagentOverrides `json:"implementerSubagents,omitempty"`
 	ReviewerSubagents    *FactorySubagentOverrides `json:"reviewerSubagents,omitempty"`
+	// FollowUpReviewerRouting is the optional route for second and later
+	// complete reviews under the same approval revision. When empty or unset,
+	// follow-up reviews fall back to ReviewerRouting. It is omitted when empty,
+	// so journals written before it existed keep their bytes.
+	FollowUpReviewerRouting json.RawMessage `json:"followUpReviewerRouting,omitempty"`
 	// PrePushCheck is the quick check the factory runs in the item's checkout
 	// before it pushes a round (design C4). It is optional and omitted when the
 	// project names none, so a configuration written before it existed keeps
@@ -740,6 +745,10 @@ type FactoryCommand struct {
 	// leaves it empty, so a command those kinds do not carry marshals as it
 	// always did.
 	Head string `json:"head,omitempty"`
+	// FollowUpReviewerRouting optionally updates the follow-up reviewer route on
+	// retry. Every other kind leaves it nil, so commands that do not carry it
+	// marshal as they always did.
+	FollowUpReviewerRouting json.RawMessage `json:"followUpReviewerRouting,omitempty"`
 	// ImplementerFreeze and ReviewerFreeze carry the resolved subagent pair an
 	// approval freezes, computed outside the journal's lock and never
 	// serialised: they ride the same append as the approval they belong to,
@@ -930,8 +939,9 @@ type FactoryEffectiveRoute struct {
 // It is computed on read and never journalled, so the stored configuration
 // keeps its bytes and an approval or a replay is untouched.
 type FactoryEffectiveRouting struct {
-	Implementer *FactoryEffectiveRoute `json:"implementer,omitempty"`
-	Reviewer    *FactoryEffectiveRoute `json:"reviewer,omitempty"`
+	Implementer      *FactoryEffectiveRoute `json:"implementer,omitempty"`
+	Reviewer         *FactoryEffectiveRoute `json:"reviewer,omitempty"`
+	FollowUpReviewer *FactoryEffectiveRoute `json:"followUpReviewer,omitempty"`
 }
 
 // FactorySettingsVersion is GET /api/factory/settings-version's answer: the

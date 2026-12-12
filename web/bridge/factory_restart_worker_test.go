@@ -408,7 +408,8 @@ func TestFactoryItemOnARestartRefusalRecoversOnACheck(t *testing.T) {
 			// A step is dispatched from its own goroutine, so the park and the
 			// resume can be seen a poll before the implement that follows: wait
 			// for the tail of the expected run rather than for a count of kinds,
-			// which would read a prefix of it.
+			// which would read a prefix of it. The expected run is the whole
+			// sequence, so its length still says whether the park happened.
 			want := []string{"resume", "implement"}
 			if !parked {
 				want = []string{"park", "resume", "implement"}

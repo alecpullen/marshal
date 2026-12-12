@@ -108,7 +108,9 @@ bool checksWaitIsLong(FactoryItem item) {
   if (found < 0 || item.state != 'checking') return false;
   for (final event in item.history.skip(found + 1)) {
     if (event.kind == 'effect_completed' &&
-        (event.message == 'publish' || event.message == 'restack')) {
+        (event.message == 'publish' ||
+            event.message == 'restack' ||
+            event.message == 'update')) {
       return false;
     }
   }
@@ -784,6 +786,7 @@ String stepWords(String kind) => switch (kind) {
   'set_ready' => 'marking the pull request ready',
   'set_draft' => 'returning the pull request to draft',
   'restack' => 'moving the work onto its new base',
+  'update' => 'bringing the work up to date with its target branch',
   'stack' => 'making the base',
   _ => kind,
 };
@@ -891,6 +894,7 @@ String? nextStepNote(String next, int nextRound) => switch (next) {
   'set_ready' => 'Marks the pull request ready',
   'set_draft' => 'Returns the pull request to draft',
   'restack' => 'Moves the work onto its new base',
+  'update' => 'Brings the work up to date with its target branch',
   _ => null,
 };
 

@@ -61,11 +61,10 @@ func (p *synthStubProvider) Chat(_ context.Context, req schema.ChatRequest) (<-c
 
 // synthBuild records what the handler asked to build, and what it then ran.
 type synthBuild struct {
-	name  string
-	pc    config.ProviderConfig
-	data  string
-	model string
-	prov  *synthStubProvider
+	name string
+	pc   config.ProviderConfig
+	data string
+	prov *synthStubProvider
 }
 
 // synthTestConfig is a user config with one local provider and a default slot,
@@ -192,6 +191,81 @@ func TestHostSynthesizeReportFallsBackToConfiguredSlots(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHostSynthesizeReportRefusesProvidersThePrivacySettingBlocks(t *testing.T) {
+	// A remote provider configured as the default slot. [privacy]
+	// remote_providers_allowed defaults to false, and the same gate refuses an
+	// agent run on that model: synthesis carries the turn's final message,
+	// earlier messages and diff stat, so it must be refused the same way.
+	blocked := func() config.Config {
+		cfg := config.Default()
+		cfg.Providers = map[string]config.ProviderConfig{
+			"remote": {Type: "openai_compatible", BaseURL: "https://api.example.com"},
+		}
+		cfg.Models.Default = "remote/model"
+		return cfg
+	}
+
+	t.Run("routing model", func(t *testing.T) {
+		r, rec := newSynthTestReporter(t, blocked())
+		raw, err := json.Marshal(acpwire.SynthesizeReportParams{
+			Role:         acpwire.SynthesizeRoleImplementer,
+			FinalMessage: "Guard added.",
+			Routing:      &acpwire.SynthesizeRouting{Model: "remote/model"},
+		})
+		if err != nil {
+			t.Fatalf("marshal params: %v", err)
+		}
+		_, err = r.SynthesizeReport(context.Background(), raw)
+		if err == nil {
+			t.Fatal("synthesis reached a provider the privacy setting blocks")
+		}
+		if !strings.Contains(err.Error(), "remote_providers_allowed") {
+			t.Fatalf("error = %v, want it to name the privacy setting that refused it", err)
+		}
+		if rec.name != "" {
+			t.Fatalf("built %q: no provider may be constructed for a blocked model", rec.name)
+		}
+	})
+
+	t.Run("implementer slot", func(t *testing.T) {
+		r, rec := newSynthTestReporter(t, blocked())
+		raw, err := json.Marshal(acpwire.SynthesizeReportParams{
+			Role:         acpwire.SynthesizeRoleReviewer,
+			FinalMessage: "Reviewed.",
+		})
+		if err != nil {
+			t.Fatalf("marshal params: %v", err)
+		}
+		_, err = r.SynthesizeReport(context.Background(), raw)
+		if err == nil {
+			t.Fatal("the [models] default fallback bypassed the privacy gate")
+		}
+		if !strings.Contains(err.Error(), "remote_providers_allowed") {
+			t.Fatalf("error = %v, want it to name the privacy setting that refused it", err)
+		}
+		if rec.name != "" {
+			t.Fatalf("built %q: no provider may be constructed for a blocked model", rec.name)
+		}
+	})
+
+	t.Run("allowed when the setting is on", func(t *testing.T) {
+		cfg := blocked()
+		cfg.Privacy.RemoteProvidersAllowed = true
+		r, rec := newSynthTestReporter(t, cfg)
+		res := synthCall(t, r, acpwire.SynthesizeReportParams{
+			Role:         acpwire.SynthesizeRoleImplementer,
+			FinalMessage: "Guard added.",
+			Routing:      &acpwire.SynthesizeRouting{Model: "remote/model"},
+		})
+		if rec.name != "remote" || rec.prov.model != "model" {
+			t.Fatalf("built %q/%q, want remote/model", rec.name, rec.prov.model)
+		}
+		if res.Model != "remote/model" {
+			t.Fatalf("Model = %q", res.Model)
+		}
+	})
 }
 
 func TestHostSynthesizeReportWithoutAConfiguredProvider(t *testing.T) {

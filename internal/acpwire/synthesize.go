@@ -106,8 +106,12 @@ type SynthesizeReportResult struct {
 	// input it needed. Nil for every other role.
 	InputsAccessible *bool `json:"inputsAccessible,omitempty"`
 	// Findings is a reviewer's findings, an empty slice when the review
-	// genuinely found nothing.
-	Findings []SynthesizeFinding `json:"findings,omitempty"`
+	// genuinely found nothing. It carries no omitempty: encoding/json drops an
+	// empty slice, which would make "reviewed, found nothing" indistinguishable
+	// on the wire from "there was no review at all". A non-reviewer result
+	// leaves it nil, which encodes as null — the shape a caller already reads
+	// as "no findings reported".
+	Findings []SynthesizeFinding `json:"findings"`
 	// Narration is a completed implementer's account of the change.
 	Narration *SynthesizeNarration `json:"narration,omitempty"`
 	// Model and Attempts are diagnostics: which model answered, and how many

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -21,7 +22,7 @@ import (
 // wins.
 const hostSynthesizeTimeout = 60 * time.Second
 
-// SynthesizeReporter serves host/synthesize_report: it resolves which Marsal
+// SynthesizeReporter serves host/synthesize_report: it resolves which Marshal
 // provider and model should answer, builds it from the user-global config, and
 // runs the agent-side synthesis engine.
 //
@@ -128,28 +129,56 @@ func validateSynthesizeParams(p acpwire.SynthesizeReportParams) error {
 // implementer slot answers, and then its default slot. Synthesis therefore
 // never fails merely because the work ran on someone else's agent.
 func resolveSynthesizeRoute(cfg config.Config, want *acpwire.SynthesizeRouting) (string, string, config.ProviderConfig, error) {
+	router := routing.NewStaticRouter(cfg.RoutingConfig())
 	if want != nil {
 		if name, model, ok := routing.ParseModelRef(want.Model); ok {
 			if pc, found := cfg.Providers[name]; found {
+				if err := synthesizeRouteAllowed(router, name, model); err != nil {
+					return "", "", config.ProviderConfig{}, err
+				}
 				return name, model, pc, nil
 			}
 		}
 	}
 	// The implementer role is the slot the design pins synthesis to (D2), and it
 	// already falls back to [models] default when the role is unbound.
-	router := routing.NewStaticRouter(cfg.RoutingConfig())
-	if route, err := router.ResolveRole(routing.RoleImplementer); err == nil {
-		if pc, found := cfg.Providers[route.Preset.Provider]; found && route.Preset.Model != "" {
-			return route.Preset.Provider, route.Preset.Model, pc, nil
+	route, err := router.ResolveRole(routing.RoleImplementer)
+	if err != nil {
+		// A model the privacy setting blocks is a refusal, not a reason to try
+		// another slot: the turn's text — the final message, earlier messages,
+		// the diff — must not reach a provider the user excluded, on a path where
+		// agent runs and embeddings are refused.
+		if errors.Is(err, routing.ErrRemoteProviderBlocked) {
+			return "", "", config.ProviderConfig{}, fmt.Errorf("%w: the implementer model is remote and [privacy] remote_providers_allowed is false", err)
 		}
+	} else if pc, found := cfg.Providers[route.Preset.Provider]; found && route.Preset.Model != "" {
+		return route.Preset.Provider, route.Preset.Model, pc, nil
 	}
-	// A config whose default names a provider the router refused (a blocked
-	// remote, a stale reference) still has a provider to answer with if one is
-	// configured under that name.
+	// A config whose default names a provider the router did not resolve through
+	// the role (a stale reference, an unbound role) can still answer — but under
+	// the same privacy gate the router applies.
 	if name, model, ok := routing.ParseModelRef(cfg.Models.Default); ok {
 		if pc, found := cfg.Providers[name]; found {
+			if err := synthesizeRouteAllowed(router, name, model); err != nil {
+				return "", "", config.ProviderConfig{}, err
+			}
 			return name, model, pc, nil
 		}
 	}
 	return "", "", config.ProviderConfig{}, errors.New("no configured Marshal provider available for report synthesis: add a model with /connect, or set [models] default")
+}
+
+// synthesizeRouteAllowed applies the remote-provider privacy gate to a model
+// reference this handler resolved itself rather than through ResolveRole.
+//
+// The gate is the router's own, so synthesis refuses exactly what an agent run
+// on the same model would refuse. Only the refusal is reported here: any other
+// resolution difference (limits, overrides) is irrelevant to provider
+// construction.
+func synthesizeRouteAllowed(router *routing.StaticRouter, name, model string) error {
+	_, err := router.ResolveExplicitModel(name+"/"+model, routing.RoleImplementer)
+	if err != nil && errors.Is(err, routing.ErrRemoteProviderBlocked) {
+		return fmt.Errorf("%w: report synthesis would send this turn's text to %s/%s and [privacy] remote_providers_allowed is false", err, name, model)
+	}
+	return nil
 }

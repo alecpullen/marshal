@@ -239,6 +239,101 @@ func TestSynthesizeFactoryReportReviewerEmptyFindings(t *testing.T) {
 	if len(res.Findings) != 0 {
 		t.Fatalf("Findings = %+v, want none", res.Findings)
 	}
+	// The empty slice is only useful if it survives the wire: encoding/json
+	// drops a nil or empty slice behind omitempty, and a caller reading the
+	// reply would then see a completed review with no findings key at all —
+	// the shape it reads as "no review". The bridge's own parser treats that
+	// as incomplete evidence.
+	encoded := string(mustMarshal(t, res))
+	if !strings.Contains(encoded, `"findings":[]`) {
+		t.Fatalf("encoded result = %s, want an explicit empty findings array", encoded)
+	}
+}
+
+// The strict json_schema shapes. A provider honouring the schema must fill
+// every required property, so an implementer's needs_input or incomplete
+// answer always arrives with a narration object of empty strings, and a
+// reviewer's always arrives with a findings array. The engine must drop what
+// the role and outcome do not own rather than hand an empty narration to the
+// caller as if the turn had written one.
+const (
+	synthStrictNeedsInput = `{
+  "outcome": "needs_input",
+  "summary": "",
+  "question": "Which branch should this land on?",
+  "reason": "The plan names two integration branches.",
+  "narration": {
+    "issue": "", "approach": "", "existingBehaviour": "", "alternatives": "",
+    "tradeoffs": "", "choice": "", "verification": "", "limitations": "", "excerpts": []
+  }
+}`
+
+	synthStrictIncomplete = `{
+  "outcome": "incomplete",
+  "summary": "",
+  "question": "",
+  "reason": "The turn was cut off mid-edit.",
+  "narration": {
+    "issue": "", "approach": "", "existingBehaviour": "", "alternatives": "",
+    "tradeoffs": "", "choice": "", "verification": "", "limitations": "", "excerpts": []
+  }
+}`
+)
+
+func TestSynthesizeFactoryReportDropsFieldsOutsideTheOutcome(t *testing.T) {
+	implementer := acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Guard added."}
+
+	t.Run("implementer needs_input carries no narration", func(t *testing.T) {
+		p := newSynthProvider(synthCapsStructured, synthStep{text: synthStrictNeedsInput})
+		res := mustSynth(t, p, implementer)
+		if res.Outcome != acpwire.SynthesizeOutcomeNeedsInput {
+			t.Fatalf("Outcome = %q", res.Outcome)
+		}
+		if res.Narration != nil {
+			t.Fatalf("Narration = %+v: only a completed implementation narrates", res.Narration)
+		}
+	})
+
+	t.Run("implementer incomplete carries no narration", func(t *testing.T) {
+		p := newSynthProvider(synthCapsStructured, synthStep{text: synthStrictIncomplete})
+		res := mustSynth(t, p, implementer)
+		if res.Outcome != acpwire.SynthesizeOutcomeIncomplete {
+			t.Fatalf("Outcome = %q", res.Outcome)
+		}
+		if res.Narration != nil {
+			t.Fatalf("Narration = %+v: an incomplete turn has no write-up to report", res.Narration)
+		}
+	})
+
+	t.Run("implementer result carries no reviewer fields", func(t *testing.T) {
+		// A provider that is not held to the strict schema can volunteer the
+		// other role's fields; they must not leak through.
+		payload := `{"outcome":"complete","summary":"Added the guard.","question":"","reason":"",
+			"inputsAccessible":true,
+			"findings":[{"severity":"blocking","title":"invented","body":"no review happened"}],
+			"narration":{"issue":"The upload retried.","approach":"Refresh first.","excerpts":[]}}`
+		p := newSynthProvider(synthCapsPlain, synthStep{text: payload})
+		res := mustSynth(t, p, implementer)
+		if res.Findings != nil {
+			t.Fatalf("Findings = %+v: an implementation reports no review findings", res.Findings)
+		}
+		if res.InputsAccessible != nil {
+			t.Fatalf("InputsAccessible = %v: only a reviewer answers it", *res.InputsAccessible)
+		}
+		if res.Narration == nil {
+			t.Fatal("Narration = nil, want the completed implementation's write-up kept")
+		}
+	})
+
+	t.Run("reviewer result carries no narration", func(t *testing.T) {
+		payload := `{"outcome":"complete","summary":"LGTM.","question":"","reason":"","inputsAccessible":true,
+			"findings":[],"narration":{"issue":"invented","approach":"no implementation happened"}}`
+		p := newSynthProvider(synthCapsPlain, synthStep{text: payload})
+		res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "reviewer", FinalMessage: "LGTM."})
+		if res.Narration != nil {
+			t.Fatalf("Narration = %+v: a review is never asked for a write-up", res.Narration)
+		}
+	})
 }
 
 func TestSynthesizeFactoryReportNeedsInputAndIncomplete(t *testing.T) {
@@ -518,7 +613,6 @@ func TestSynthesizeFactoryReportRejects(t *testing.T) {
 		p      provider.Provider
 		model  string
 		params acpwire.SynthesizeReportParams
-		step   synthStep
 		want   string
 	}{
 		{
@@ -538,7 +632,7 @@ func TestSynthesizeFactoryReportRejects(t *testing.T) {
 		{
 			name: "needs_input without question", p: newSynthProvider(synthCapsStructured, synthStep{
 				text: `{"outcome":"needs_input","reason":"blocked"}`,
-			}), model: "m", params: valid, step: synthStep{}, want: `requires a non-empty "question"`,
+			}), model: "m", params: valid, want: `requires a non-empty "question"`,
 		},
 		{
 			name: "complete without summary", p: newSynthProvider(synthCapsStructured, synthStep{

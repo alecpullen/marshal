@@ -494,7 +494,27 @@ func synthesizeParse(raw []byte, role string) (acpwire.SynthesizeReportResult, e
 			return res, err
 		}
 	}
+	synthesizeDropForeignFields(&res, role, outcome)
 	return res, nil
+}
+
+// synthesizeDropForeignFields removes whatever the answer reported outside its
+// role and outcome, after the role's own normalization has read what it needs.
+//
+// A strict json_schema requires every property it lists, so a structured-output
+// provider fills the fields its role has no use for with empty values: an
+// implementer's needs_input answer arrives with an empty narration, and a
+// reviewer's arrives with an empty findings array. Passing those through would
+// claim a write-up the turn never gave. Only a completed implementer carries a
+// narration, and only a reviewer carries findings and the accessibility answer.
+func synthesizeDropForeignFields(res *acpwire.SynthesizeReportResult, role, outcome string) {
+	if role != acpwire.SynthesizeRoleReviewer {
+		res.Findings = nil
+		res.InputsAccessible = nil
+	}
+	if role != acpwire.SynthesizeRoleImplementer || outcome != acpwire.SynthesizeOutcomeComplete {
+		res.Narration = nil
+	}
 }
 
 // synthesizeNormalizeNarration validates and clamps an implementer's narration.

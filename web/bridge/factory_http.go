@@ -99,6 +99,15 @@ func (a *factoryAPI) Get(id string) (FactoryItem, error) {
 	return withAssessmentFreshness(factorySizedItem(item, factorySubmissionSizes(all))), nil
 }
 
+// factoryListAllReader is what the items route needs of the factory service when
+// a caller asks for the discarded items too. It is asked of the concrete API for
+// the same reason factoryStatusReader is asked of it: a transport that only
+// serves the journal routes — and every fake that stands in for one — keeps
+// implementing FactoryAPI unchanged, and answers the default list.
+type factoryListAllReader interface {
+	ListAll() []FactoryItem
+}
+
 // List answers the project's live items: a discarded draft was thrown away
 // before it was approved, so it is in no list.
 func (a *factoryAPI) List() []FactoryItem {
@@ -706,7 +715,60 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 	// it here keeps a server whose factory routes were installed directly
 	// working too; the planner service reads it when a handoff runs.
 	s.factory = api
-	s.mux.HandleFunc("GET /api/factory/items", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]any{"items": api.List()}) })
+	// The items list is the live work by default. A discarded draft is readable
+	// by its id but is in no list, so `?include=discarded` is the one way to
+	// ask for it (spec 1 D4). The flag is asked of the concrete service, so a
+	// transport that only serves the journal routes still answers the default
+	// list.
+	s.mux.HandleFunc("GET /api/factory/items", func(w http.ResponseWriter, r *http.Request) {
+		include := strings.TrimSpace(r.URL.Query().Get("include"))
+		items := api.List()
+		switch include {
+		case "":
+		case "discarded":
+			if reader, ok := api.(factoryListAllReader); ok {
+				items = reader.ListAll()
+			}
+		default:
+			factoryWriteError(w, fmt.Errorf("%w: include takes discarded", errFactoryInput), "", 0)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"items": items})
+	})
+	// Several drafts end in one request, all or nothing: a feature's whole plan
+	// set that went wrong is thrown away together, and a refusal writes nothing
+	// and names the item that blocked it (spec 1 D3). It is behind the web
+	// listener's existing guards like every other state-changing factory route.
+	s.mux.HandleFunc("POST /api/factory/discard", func(w http.ResponseWriter, r *http.Request) {
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), "", 0)
+			return
+		}
+		var body FactoryDiscardRequest
+		if !factoryDecode(w, r, &body) {
+			return
+		}
+		items, err := concrete.store.Discard(body, nil, time.Now().UTC())
+		if err != nil {
+			// A refusal about one item names it, beside the version it is at
+			// now, so a client can say which one to drop or include instead of
+			// searching the reason's prose.
+			id := ""
+			if named := (*factoryDiscardItemError)(nil); errors.As(err, &named) {
+				id = named.itemID
+			}
+			current := uint64(0)
+			if id != "" {
+				if stored, getErr := concrete.store.Get(id); getErr == nil {
+					current = stored.Version
+				}
+			}
+			factoryWriteError(w, err, id, current)
+			return
+		}
+		writeJSON(w, http.StatusOK, FactoryDiscardResult{Items: items})
+	})
 	s.mux.HandleFunc("POST /api/factory/items", func(w http.ResponseWriter, r *http.Request) {
 		var body FactoryCreate
 		if !factoryDecode(w, r, &body) {

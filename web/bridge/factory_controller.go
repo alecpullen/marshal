@@ -3943,7 +3943,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		if err != nil {
 			return err
 		}
-		if err := factoryDiscardRefusal(*i, map[string]bool{i.ID: true}, items); err != nil {
+		if err := factoryDiscardRefusal(*i, items); err != nil {
 			return err
 		}
 		factoryApplyDiscardState(i, reason, p, now)

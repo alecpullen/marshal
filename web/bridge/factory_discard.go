@@ -80,10 +80,9 @@ func factoryDiscardBlockerText(blockers []FactoryItem) string {
 	return text
 }
 
-// factoryDiscardRefusal answers why one item cannot be discarded, or nil when
-// it can. Every rule is stated before the first append, so a refusal of any
-// item in a set leaves the journal exactly as it was.
-func factoryDiscardRefusal(i FactoryItem, discarding map[string]bool, items factoryItems) error {
+// factoryDiscardStateRefusal answers why one item cannot be discarded at all,
+// or nil when it can be: only a draft, and only one that was never approved.
+func factoryDiscardStateRefusal(i FactoryItem) error {
 	if i.State != "draft" {
 		return fmt.Errorf("%w: the item is %s, and only a draft can be discarded", ErrFactoryConflict, i.State)
 	}
@@ -93,11 +92,62 @@ func factoryDiscardRefusal(i FactoryItem, discarding map[string]bool, items fact
 		// ends through stop or its pull request, never by being thrown away.
 		return fmt.Errorf("%w: the item was approved once, and approved work is stopped, not discarded", ErrFactoryConflict)
 	}
-	if blockers := factoryDiscardBlockers(discarding, factoryItemsOf(items)); len(blockers) > 0 {
+	return nil
+}
+
+// factoryDiscardRefusal answers why one item cannot be discarded, or nil when
+// it can: its own state, and any live item that names it. It is the single-item
+// rule, where the set being discarded holds one id.
+func factoryDiscardRefusal(i FactoryItem, items factoryItems) error {
+	if err := factoryDiscardStateRefusal(i); err != nil {
+		return err
+	}
+	if blockers := factoryDiscardBlockers(map[string]bool{i.ID: true}, factoryItemsOf(items)); len(blockers) > 0 {
 		return fmt.Errorf("%w: %s", ErrFactoryConflict, factoryDiscardBlockerText(blockers))
 	}
 	return nil
 }
+
+// factoryDiscardSetRefusal answers the dependents rule for a whole request, and
+// names the request's own member the blocking items point at.
+//
+// The rule is about the set and not about one member: a live item that needs an
+// id in the set blocks the request whichever member is read first, so the item
+// named beside the reason must be the one the dependents actually point at — the
+// member the caller must drop from the request, or include the dependents in.
+func factoryDiscardSetRefusal(discarding map[string]bool, request []FactoryDiscardItem, items factoryItems) (string, error) {
+	blockers := factoryDiscardBlockers(discarding, factoryItemsOf(items))
+	if len(blockers) == 0 {
+		return "", nil
+	}
+	blocked := ""
+	for _, entry := range request {
+		named := map[string]bool{entry.ID: true}
+		for _, blocker := range blockers {
+			if factoryNamesOneOf(blocker.Needs, named) || factoryNamesOneOf(blocker.NotAlongside, named) {
+				blocked = entry.ID
+				break
+			}
+		}
+		if blocked != "" {
+			break
+		}
+	}
+	return blocked, fmt.Errorf("%w: %s", ErrFactoryConflict, factoryDiscardBlockerText(blockers))
+}
+
+// factoryDiscardItemError is a refusal about one item of a discard request: the
+// item in the request that could not be discarded. It carries that id beside the
+// reason, so a transport can name the item in its conflict body and a client can
+// say which one to drop or include, rather than searching the reason's prose.
+type factoryDiscardItemError struct {
+	itemID string
+	err    error
+}
+
+func (e *factoryDiscardItemError) Error() string { return e.err.Error() }
+
+func (e *factoryDiscardItemError) Unwrap() error { return e.err }
 
 // factoryDiscardReason checks a discard's reason and answers the text to store.
 // A reason is optional, and one longer than the limit is refused as input
@@ -215,6 +265,14 @@ func (s *FactoryStore) Discard(req FactoryDiscardRequest, p *factoryPrincipal, n
 	}
 	itemsFunc := func() []FactoryItem { return all }
 
+	// The dependents rule is about the set, not about one member: checked once,
+	// before any item is read, it refuses the whole request and names the member
+	// the live dependents point at. Edges inside the set block nothing, which is
+	// what lets a chain of drafts go in one call.
+	if blocked, err := factoryDiscardSetRefusal(discarding, req.Items, itemsFunc); err != nil {
+		return nil, &factoryDiscardItemError{itemID: blocked, err: err}
+	}
+
 	// The call's answer, in the call's order, and the appends this call will
 	// write once every item has been checked.
 	out := make([]FactoryItem, len(req.Items))
@@ -243,8 +301,10 @@ func (s *FactoryStore) Discard(req FactoryDiscardRequest, p *factoryPrincipal, n
 			return nil, &factoryStaleError{current: old.Version, expected: entry.ExpectedVersion}
 		}
 		next := factoryCopy(old)
-		if err := factoryDiscardRefusal(next, discarding, itemsFunc); err != nil {
-			return nil, err
+		if err := factoryDiscardStateRefusal(next); err != nil {
+			// The refusal names the item in the request that could not go, so a
+			// transport can say which one the caller must drop or include.
+			return nil, &factoryDiscardItemError{itemID: entry.ID, err: err}
 		}
 		factoryApplyDiscardState(&next, reason, p, now)
 		next.Version++

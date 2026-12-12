@@ -83,25 +83,51 @@ func (a *factoryAPI) priorRequest(id string) bool {
 	_, ok := a.store.requests[id]
 	return ok
 }
+
+// Get answers one item, with its submission's size counted over the journal as
+// it stands: a discarded member leaves the count, and the stored field stays
+// what the call wrote (spec 4 D6). A discarded item is still returned here, by
+// its id, so links and request-id replays resolve.
 func (a *factoryAPI) Get(id string) (FactoryItem, error) {
 	if a.store == nil {
 		return FactoryItem{}, ErrFactoryUnavailable
 	}
-	item, err := a.store.Get(id)
+	item, all, err := a.store.GetWithJournal(id)
 	if err != nil {
 		return FactoryItem{}, err
 	}
-	return withAssessmentFreshness(item), nil
+	return withAssessmentFreshness(factorySizedItem(item, factorySubmissionSizes(all))), nil
 }
+
+// List answers the project's live items: a discarded draft was thrown away
+// before it was approved, so it is in no list.
 func (a *factoryAPI) List() []FactoryItem {
+	return a.factoryList(false)
+}
+
+// ListAll answers every item the journal holds, discarded ones included. It is
+// what `?include=discarded` on the items route and includeDiscarded on the MCP
+// list read (spec 1 D4).
+func (a *factoryAPI) ListAll() []FactoryItem {
+	return a.factoryList(true)
+}
+
+// factoryList renders the items one caller asked for, with each submission's
+// size counted over the whole journal rather than over the slice returned.
+func (a *factoryAPI) factoryList(includeDiscarded bool) []FactoryItem {
 	if a.store == nil {
 		return []FactoryItem{}
 	}
 	items := a.store.List()
-	for n := range items {
-		items[n] = withAssessmentFreshness(items[n])
+	sizes := factorySubmissionSizes(items)
+	out := make([]FactoryItem, 0, len(items))
+	for _, item := range items {
+		if item.State == "discarded" && !includeDiscarded {
+			continue
+		}
+		out = append(out, withAssessmentFreshness(factorySizedItem(item, sizes)))
 	}
-	return items
+	return out
 }
 func (a *factoryAPI) Create(req FactoryCreate) (FactoryItem, error) {
 	if a.store == nil {
@@ -112,7 +138,11 @@ func (a *factoryAPI) Create(req FactoryCreate) (FactoryItem, error) {
 	// therefore not deterministic, while the replay identity is the request the
 	// operator sent.
 	if a.priorRequest(req.RequestID) {
-		return a.store.Create(req, time.Now().UTC())
+		item, err := a.store.Create(req, time.Now().UTC())
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		return a.factoryCurrent(item), nil
 	}
 	resolved, err := a.factoryResolveDefaults(req)
 	if err != nil {
@@ -125,6 +155,24 @@ func (a *factoryAPI) Create(req FactoryCreate) (FactoryItem, error) {
 		return FactoryItem{}, err
 	}
 	return a.store.CreateResolved(req, resolved, time.Now().UTC())
+}
+
+// factoryCurrent answers the item a replay produced as the journal holds it
+// now, or the replayed value when the journal no longer holds it.
+//
+// The store's replay is recognised by the request record, which froze the item
+// as that append left it. A client retrying a spent request id needs the item,
+// not the snapshot: an item edited, approved or discarded since reads as it is
+// now, so a replay cannot be mistaken for a live draft (spec 1 D5).
+func (a *factoryAPI) factoryCurrent(replayed FactoryItem) FactoryItem {
+	if a.store == nil || replayed.ID == "" {
+		return replayed
+	}
+	current, err := a.store.Get(replayed.ID)
+	if err != nil {
+		return replayed
+	}
+	return current
 }
 
 // PrepareFrozen resolves, normalizes and preflights one handoff without
@@ -352,7 +400,18 @@ func (a *factoryAPI) CreateDraftAuthorized(req, resolved FactoryCreate, p factor
 	scoped := p.scoped(req.RequestID)
 	req.RequestID = scoped
 	resolved.RequestID = scoped
-	return a.store.CreateAuthorized(req, resolved, p, time.Now().UTC())
+	replay := a.priorRequest(scoped)
+	item, err := a.store.CreateAuthorized(req, resolved, p, time.Now().UTC())
+	if err != nil {
+		return FactoryItem{}, err
+	}
+	if replay {
+		// The request was already spent, so this is a retry answering the item
+		// it made: an item edited or discarded since reads as it is now, so the
+		// client cannot mistake a spent request id for a live draft (spec 1 D5).
+		return a.factoryCurrent(item), nil
+	}
+	return item, nil
 }
 
 // SubmitAuthorized journals one MCP client's submission: a feature's plans as

@@ -571,3 +571,220 @@ func TestDiscardManyRefusesMoreThan32(t *testing.T) {
 		t.Fatalf("the refusal is %q, which does not say the limit", err)
 	}
 }
+
+// discardReader is the transport-free service the reader tests read through: the
+// same *factoryAPI the items route and the MCP list are served from.
+func discardReader(s *FactoryStore, c *FactoryController) *factoryAPI {
+	return &factoryAPI{store: s, controller: c}
+}
+
+// TestListLeavesOutDiscardedItems proves the list a client reads by default is
+// the live work: a discarded draft was thrown away, so it is in neither the
+// list nor the Studio's Floor, and ListAll is the one reader that returns it.
+func TestListLeavesOutDiscardedItems(t *testing.T) {
+	s, c, now := discardFixture(t)
+	kept := queueDraft(t, s, "kept", now)
+	gone := queueDraft(t, s, "gone", now)
+	if _, err := discardDraft(t, c, gone.ID, "discard-gone", ""); err != nil {
+		t.Fatalf("discard: %v", err)
+	}
+	api := discardReader(s, c)
+
+	listed := api.List()
+	if len(listed) != 1 || listed[0].ID != kept.ID {
+		t.Fatalf("the list holds %v, want only %s", listed, kept.ID)
+	}
+	all := api.ListAll()
+	if len(all) != 2 {
+		t.Fatalf("the include-discarded list holds %d items, want 2", len(all))
+	}
+	if all[0].State == "discarded" && all[1].State == "discarded" {
+		t.Fatal("the include-discarded list holds no live item")
+	}
+}
+
+// TestGetReturnsADiscardedItem proves a discarded item stays readable by its id,
+// with the discard in its history: a link, a bookmark or a request-id replay
+// still resolves, and it reads as discarded rather than as a live draft.
+func TestGetReturnsADiscardedItem(t *testing.T) {
+	s, c, now := discardFixture(t)
+	gone := queueDraft(t, s, "gone", now)
+	discarded, err := discardDraft(t, c, gone.ID, "discard-gone", "wrong plan")
+	if err != nil {
+		t.Fatalf("discard: %v", err)
+	}
+	api := discardReader(s, c)
+
+	got, err := api.Get(discarded.ID)
+	if err != nil {
+		t.Fatalf("get a discarded item: %v", err)
+	}
+	if got.State != "discarded" {
+		t.Fatalf("the item reads %q, want discarded", got.State)
+	}
+	last := got.History[len(got.History)-1]
+	if last.Kind != "discarded" || last.Message != "wrong plan" {
+		t.Fatalf("the item's history ends %q %q", last.Kind, last.Message)
+	}
+	if _, err := api.Get("no-such-item"); !errors.Is(err, ErrFactoryNotFound) {
+		t.Fatalf("an unknown id answered %v", err)
+	}
+}
+
+// TestStatusesLeaveOutDiscardedItems proves the status map describes live work
+// only: a discarded draft ran nothing, so it has no status to report.
+func TestStatusesLeaveOutDiscardedItems(t *testing.T) {
+	s, c, now := discardFixture(t)
+	kept := queueItem(t, c, s, "kept", now)
+	gone := queueDraft(t, s, "gone", now)
+	if _, err := discardDraft(t, c, gone.ID, "discard-gone", ""); err != nil {
+		t.Fatalf("discard: %v", err)
+	}
+	api := discardReader(s, c)
+
+	statuses := api.Statuses(context.Background())
+	if _, ok := statuses.Statuses[gone.ID]; ok {
+		t.Fatal("a discarded item has a status line")
+	}
+	if _, ok := statuses.Statuses[kept.ID]; !ok {
+		t.Fatal("a live item lost its status line")
+	}
+}
+
+// TestSubmissionSizeIsCountedOnRead proves a submission's size is the live
+// members, not the length the call had: a discarded member leaves both the
+// count and the list, while the stored field keeps what the call wrote so a
+// repeat still compares the call's own plans.
+func TestSubmissionSizeIsCountedOnRead(t *testing.T) {
+	s := submissionStore(t)
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	sub := submissionOf(
+		submittedPlan("alpha", "repo", nil, nil),
+		submittedPlan("beta", "repo", nil, nil),
+		submittedPlan("gamma", "repo", nil, nil),
+	)
+	sub.Principal = factoryPrincipal{ClientID: "client-1", ProjectID: "project-1", Action: "createDraft", RequestID: "req-1"}
+	items, err := s.Submit(sub, now)
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	for _, item := range items {
+		if item.Submission == nil || item.Submission.Size != 3 {
+			t.Fatalf("%q was written with size %+v, want 3", item.Title, item.Submission)
+		}
+	}
+	api := discardReader(s, NewFactoryController(s, nil, nil))
+
+	// The stored record keeps the call's own length: it is what a repeat of the
+	// submission compares its plans against.
+	stored, err := s.Get(items[1].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Submission.Size != 3 {
+		t.Fatalf("the journal stores size %d, want the call's 3", stored.Submission.Size)
+	}
+
+	if _, err := s.Discard(FactoryDiscardRequest{
+		RequestID: "discard-member",
+		Items:     []FactoryDiscardItem{{ID: items[1].ID, ExpectedVersion: items[1].Version}},
+	}, nil, now); err != nil {
+		t.Fatalf("discard one member: %v", err)
+	}
+
+	live := api.List()
+	if len(live) != 2 {
+		t.Fatalf("the list holds %d live members, want 2", len(live))
+	}
+	for _, item := range live {
+		if item.Submission == nil || item.Submission.Size != 2 {
+			t.Fatalf("%q reads size %+v, want the counted 2", item.Title, item.Submission)
+		}
+	}
+	// The discarded member is still readable by its id, and it reports the same
+	// counted size: its own discard is what left the count at two.
+	discardedMember, err := api.Get(items[1].ID)
+	if err != nil {
+		t.Fatalf("get the discarded member: %v", err)
+	}
+	if discardedMember.Submission == nil || discardedMember.Submission.Size != 2 {
+		t.Fatalf("the discarded member reads size %+v, want the counted 2", discardedMember.Submission)
+	}
+	if discardedMember.Submission.Position != 2 {
+		t.Fatalf("the discarded member's position moved to %d; positions are order, not a count", discardedMember.Submission.Position)
+	}
+}
+
+// TestRepeatedSubmissionStillMatchesAfterADiscard proves a repeated submission
+// finds its drafts, discarded or not, and does not write them again: the
+// comparison is against the call's own plans, not the grown set.
+func TestRepeatedSubmissionStillMatchesAfterADiscard(t *testing.T) {
+	s := submissionStore(t)
+	now := time.Date(2026, 12, 12, 13, 0, 0, 0, time.UTC)
+	sub := submissionOf(
+		submittedPlan("alpha", "repo", nil, nil),
+		submittedPlan("beta", "repo", nil, nil),
+		submittedPlan("gamma", "repo", nil, nil),
+	)
+	sub.Principal = factoryPrincipal{ClientID: "client-1", ProjectID: "project-1", Action: "createDraft", RequestID: "req-1"}
+	items, err := s.Submit(sub, now)
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if _, err := s.Discard(FactoryDiscardRequest{
+		RequestID: "discard-beta",
+		Items:     []FactoryDiscardItem{{ID: items[1].ID, ExpectedVersion: items[1].Version}},
+	}, nil, now); err != nil {
+		t.Fatalf("discard the middle plan: %v", err)
+	}
+
+	again, err := s.Submit(sub, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("a repeat of the submission was refused after a discard: %v", err)
+	}
+	if len(again) != 3 {
+		t.Fatalf("the repeat answered %d items, want 3", len(again))
+	}
+	if again[1].ID != items[1].ID || again[1].State != "discarded" {
+		t.Fatalf("the repeat rewrote the discarded plan: %s %q", again[1].ID, again[1].State)
+	}
+	if list := s.List(); len(list) != 3 {
+		t.Fatalf("the repeat wrote more drafts: %d items", len(list))
+	}
+}
+
+// TestCreateReplayReturnsTheDiscardedItem pins spec 1 D5: a create whose
+// request id made an item that was later discarded returns that item, so a
+// client cannot mistake a spent request id for a new draft.
+func TestCreateReplayReturnsTheDiscardedItem(t *testing.T) {
+	s := submissionStore(t)
+	now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	req := factoryReq()
+	original, err := s.Create(req, now)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := s.Discard(FactoryDiscardRequest{
+		RequestID: "discard-it",
+		Items:     []FactoryDiscardItem{{ID: original.ID, ExpectedVersion: original.Version}},
+	}, nil, now); err != nil {
+		t.Fatalf("discard: %v", err)
+	}
+
+	// No fleet: only a replay that runs before resolution can answer, which is
+	// exactly the path a retry after a lost response takes.
+	api := &factoryAPI{store: s}
+	replayed, err := api.Create(req)
+	if err != nil {
+		t.Fatalf("create replay: %v", err)
+	}
+	if replayed.ID != original.ID {
+		t.Fatalf("the replay made a new item: %s, want %s", replayed.ID, original.ID)
+	}
+	if replayed.State != "discarded" {
+		t.Fatalf("the replay answered %q, so a client cannot see the id was spent", replayed.State)
+	}
+	if list := s.List(); len(list) != 1 {
+		t.Fatalf("the replay wrote another item: %d items", len(list))
+	}
+}

@@ -87,10 +87,12 @@ class SecretsModel extends SectionModel<SecretRow> {
     SecretsStatus? status,
     List<String> refs = const [],
     List<Credential> credentials = const [],
+    List<NotifyWebhook> webhooks = const [],
   }) : _client = null {
     _status = status ?? const SecretsStatus(backend: 'local', healthy: true);
     _refs = refs;
     _credentials = credentials;
+    _webhooks = webhooks;
     replaceItems(_rows());
   }
 
@@ -99,6 +101,11 @@ class SecretsModel extends SectionModel<SecretRow> {
   SecretsStatus? _status;
   List<String> _refs = const [];
   List<Credential> _credentials = const [];
+
+  /// The notification destinations, for what a secret is used by. The bridge
+  /// posts to a destination with a signing secret's value, so a webhook that
+  /// names a reference is one that stops signing when it is deleted.
+  List<NotifyWebhook> _webhooks = const [];
 
   /// The references a value was written for in this window: no route says a
   /// stored value exists, so this is the only thing the row can report.
@@ -111,6 +118,13 @@ class SecretsModel extends SectionModel<SecretRow> {
     _status = await client.secretsStatus();
     _refs = await client.secrets();
     _credentials = await client.credentials();
+    try {
+      _webhooks = (await client.notifications()).webhooks;
+    } catch (_) {
+      // A notifications read that fails leaves the credentials as the only
+      // users this screen can name. It never hides the secrets themselves.
+      _webhooks = const [];
+    }
     return _rows();
   }
 
@@ -119,6 +133,36 @@ class SecretsModel extends SectionModel<SecretRow> {
 
   @override
   bool isNew(SecretRow item) => item.kind == SecretRowKind.newSecret;
+
+  /// What naming [row]'s reference stops working: the credentials that sign in
+  /// with it, and the notification destinations it signs for. A deletion's
+  /// confirmation lists these, so the loss is the person's to weigh.
+  List<String> usersOf(SecretRow row) {
+    final ref = row.ref.trim();
+    if (ref.isEmpty) return const [];
+    return [
+      for (final credential in _credentials)
+        if (_names(credential.ref, ref)) 'credential ${credential.id}',
+      for (final webhook in _webhooks)
+        if (webhook.secretRef != null && _names(webhook.secretRef!, ref))
+          'the webhook to ${webhook.url}',
+    ];
+  }
+
+  /// Deletes [row]'s value at the bridge and drops the row.
+  Future<void> remove(SecretRow row) async {
+    final ref = row.ref.trim();
+    if (ref.isEmpty) return;
+    final client = _client;
+    if (client != null) await client.deleteSecret(ref);
+    _refs = [
+      for (final held in _refs)
+        if (held != ref) held,
+    ];
+    _written.remove(ref);
+    replaceItems(_rows());
+    removed(row);
+  }
 
   /// Writes the value the person typed to the row's reference, and answers
   /// the row it makes. The value is not kept: what a row reports afterwards is
@@ -152,11 +196,15 @@ class SecretsModel extends SectionModel<SecretRow> {
     value: '',
   );
 
+  /// Whether [held] names the reference [ref]: a credential may write it with
+  /// or without the `vault:` prefix the row shows.
+  static bool _names(String? held, String ref) =>
+      held == ref || held == 'vault:$ref';
+
   /// Where [ref] is used: the credentials that name it.
   List<String> _usesOf(String ref) => [
     for (final credential in _credentials)
-      if (credential.ref == ref || credential.ref == 'vault:$ref')
-        credential.id,
+      if (_names(credential.ref, ref)) credential.id,
   ];
 
   /// What a reference's row says about where it is used.

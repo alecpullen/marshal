@@ -1,5 +1,6 @@
 import '../../model/environments_model.dart';
 import '../../model/fleet_store.dart' show describeFailure;
+import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
 import '../sections/detail_host.dart';
 import '../sections/section_page.dart';
@@ -48,9 +49,11 @@ class EnvironmentsSection extends StatelessWidget {
         value: row.value,
         onTap: onTap,
       ),
-      detail: (context, row) => designer == null
-          ? _TemplateDetail(model: model, row: row)
-          : designer(row),
+      detail: (context, row) => _TemplateDetail(
+        model: model,
+        row: row,
+        designer: designer?.call(row),
+      ),
     );
   }
 
@@ -128,21 +131,65 @@ class EnvironmentsSection extends StatelessWidget {
   }
 }
 
-/// One template's detail: what it is, and the builds behind it.
-class _TemplateDetail extends StatelessWidget {
-  const _TemplateDetail({required this.model, required this.row});
+/// One template's detail: what it is, the builds behind it, the designer when
+/// the shell offers one, and the deletion.
+class _TemplateDetail extends StatefulWidget {
+  const _TemplateDetail({
+    required this.model,
+    required this.row,
+    this.designer,
+  });
 
   final EnvironmentsModel model;
   final EnvironmentRow row;
 
+  /// The designer the shell builds for this row, or null when it offers none
+  /// (the gallery and the tests).
+  final Widget? designer;
+
+  @override
+  State<_TemplateDetail> createState() => _TemplateDetailState();
+}
+
+class _TemplateDetailState extends State<_TemplateDetail> {
+  /// Deleting asks first, in place (§9).
+  bool _confirming = false;
+
+  /// Why the deletion was refused, in the bridge's own words. A template an
+  /// agent is using is a 409, and its words are the screen's to show.
+  String? _deleteFailure;
+
+  EnvironmentsModel get model => widget.model;
+  EnvironmentRow get row => widget.row;
+
+  Future<void> _remove() async {
+    final navigator = Navigator.of(context);
+    setState(() {
+      _confirming = false;
+      _deleteFailure = null;
+    });
+    try {
+      await model.remove(row);
+    } catch (failure) {
+      if (!mounted) return;
+      setState(() => _deleteFailure = describeFailure(failure));
+      return;
+    }
+    if (!mounted) return;
+    model.cancel();
+    navigator.maybePop();
+  }
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
+    final designer = widget.designer;
     final loaded = model.loadedOf(row.name);
     final diagnostics = loaded?.diagnostics ?? const [];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (designer != null) ...[designer, const SizedBox(height: Space.s20)],
         _Fact('Contents', row.contents),
         _Fact(
           'Source',
@@ -174,17 +221,47 @@ class _TemplateDetail extends StatelessWidget {
           ),
         ],
         const SizedBox(height: Space.s16),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: Btn(
-            'Builds',
-            onTap: () => openDetail(
-              context,
-              title: 'Builds of ${row.name}',
-              body: BuildsView(model: model, name: row.name),
+        // The builds view is the gallery's own way back to them; the designer
+        // already has Build and Publish.
+        if (designer == null) ...[
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Btn(
+              'Builds',
+              onTap: () => openDetail(
+                context,
+                title: 'Builds of ${row.name}',
+                body: BuildsView(model: model, name: row.name),
+              ),
             ),
           ),
-        ),
+          const SizedBox(height: Space.s20),
+        ],
+        if (_confirming)
+          ConfirmAction(
+            question: 'Delete this environment?',
+            loss:
+                'Its versions and its warm pool are removed. The bridge '
+                'refuses this while an agent uses it.',
+            confirmLabel: 'Delete it',
+            onConfirm: _remove,
+            onCancel: () => setState(() => _confirming = false),
+          )
+        else
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Btn(
+              'Delete…',
+              onTap: () => setState(() {
+                _confirming = true;
+                _deleteFailure = null;
+              }),
+            ),
+          ),
+        if (_deleteFailure case final failure?) ...[
+          const SizedBox(height: Space.s8),
+          Text(failure, style: e.small.tint(e.err)),
+        ],
       ],
     );
   }

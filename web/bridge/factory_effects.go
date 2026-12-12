@@ -227,7 +227,7 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 			// conflicts with it, which is the one case that merges it. A read
 			// that fails leaves it empty, and the item waits as it did before
 			// the conflict was known to mean anything.
-			if p.State == "open" && (p.Mergeable == "conflicting" || factoryConflictRepairOwed(item)) && f.fleet.git != nil {
+			if p.State == "open" && (p.Mergeable == "conflicting" || factoryConflictRepairOwed(item) || factoryUpdateAwaited(item)) && f.fleet.git != nil {
 				if sha, e := f.targetHead(ctx, item, repo, cred); e == nil {
 					o.TargetHead = sha
 				}
@@ -546,6 +546,8 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 				out.Report = &FactoryReport{OperationID: e.ID, Outcome: "complete", BaseSHA: oldBase, HeadSHA: oldHead, InputsAccessible: true, Summary: "the restack replayed the reviewed patches"}
 			}
 		}
+	case "update":
+		return f.update(ctx, item, e)
 	case "implement", "review":
 		o, err := f.workers.Execute(ctx, item, e)
 		if err != nil {

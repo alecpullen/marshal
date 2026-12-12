@@ -264,9 +264,9 @@ type FactoryObservation struct {
 	ErrorCause error     `json:"-"`
 	ObservedAt time.Time `json:"observedAt"`
 	// TargetHead is the head of the item's target branch as the remote has it
-	// now. It is read only while the delivery PR conflicts with that branch,
-	// because only a repair of that conflict has a use for it; otherwise it is
-	// empty.
+	// now. It is read only while the delivery PR conflicts with that branch, or
+	// while an update to a target that moved waits to run, because only a
+	// repair of that conflict or that update merges it; otherwise it is empty.
 	TargetHead string `json:"targetHead,omitempty"`
 	// BaseAdvance is the bridge's git proof that the base the forge reports
 	// for an unstacked delivery PR descends from the base the journal recorded

@@ -77,15 +77,96 @@ func TestFactoryWorkerProgressReadsTheRetainedCheckout(t *testing.T) {
 	}
 }
 
+func TestFactoryWorkerProgressReadsGitAgentCheckout(t *testing.T) {
+	f := testFleet(t)
+	if f.git == nil {
+		t.Skip("git not installed")
+	}
+	work := t.TempDir()
+	mustGit(t, work, "init", "--initial-branch=main")
+	mustGit(t, work, "config", "user.email", "test@example.com")
+	mustGit(t, work, "config", "user.name", "Test")
+	base := commitIn(t, work, "seed")
+	commitIn(t, work, "plan 7: task 1 — inspect state")
+	commitIn(t, work, "plan 7: task 3 — wire handler")
+
+	// Real fleet.json records for factory git agents leave Root empty and
+	// point Project at the retained checkout directory.
+	if err := f.ws.PutAgent(Agent{
+		ID:            "impl-git-1",
+		Project:       work,
+		Root:          "",
+		SourceKind:    "git",
+		SourceRef:     "repo-1",
+		FactoryItemID: "item-git-1",
+		FactoryRole:   "implementer",
+		FactoryParked: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	api := &factoryAPI{fleet: f}
+	item := FactoryItem{
+		ID:      "item-git-1",
+		BaseSHA: base,
+		Workers: []FactoryWorker{
+			{AgentID: "impl-git-1", Role: "implementer", Parked: true},
+		},
+	}
+
+	got := api.factoryWorkerProgress(t.Context(), item)
+	if !got.Known || !reflect.DeepEqual(got.TasksDone, []int{1, 3}) {
+		t.Fatalf("progress = %+v, want Known=true and TasksDone=[1 3]", got)
+	}
+}
+
+func TestFactoryWorkerProgressPrefersRootOverProject(t *testing.T) {
+	f := testFleet(t)
+	if f.git == nil {
+		t.Skip("git not installed")
+	}
+	mainRepo := t.TempDir()
+	worktree := t.TempDir()
+	mustGit(t, worktree, "init", "--initial-branch=main")
+	mustGit(t, worktree, "config", "user.email", "test@example.com")
+	mustGit(t, worktree, "config", "user.name", "Test")
+	base := commitIn(t, worktree, "seed")
+	commitIn(t, worktree, "plan 7: task 2 — isolated work")
+
+	if err := f.ws.PutAgent(Agent{
+		ID:         "impl-local-1",
+		Project:    mainRepo,
+		Root:       worktree,
+		Isolated:   true,
+		SourceKind: "local",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	api := &factoryAPI{fleet: f}
+	item := FactoryItem{
+		ID:      "item-local-1",
+		BaseSHA: base,
+		Workers: []FactoryWorker{{AgentID: "impl-local-1", Role: "implementer"}},
+	}
+
+	got := api.factoryWorkerProgress(t.Context(), item)
+	if !got.Known || !reflect.DeepEqual(got.TasksDone, []int{2}) {
+		t.Fatalf("progress = %+v, want Known=true and TasksDone=[2]", got)
+	}
+}
+
 func TestFactoryWorkerProgressIsUnknownWithoutACheckout(t *testing.T) {
 	f := testFleet(t)
 	if f.git == nil {
 		t.Skip("git not installed")
 	}
+	if err := f.ws.PutAgent(Agent{ID: "impl-empty", Project: "", Root: "", SourceKind: "git"}); err != nil {
+		t.Fatal(err)
+	}
 	api := &factoryAPI{fleet: f}
 	cases := map[string]FactoryItem{
-		"no implementer": {ID: "i", BaseSHA: "abc"},
-		"unknown agent":  {ID: "i", BaseSHA: "abc", Workers: []FactoryWorker{{AgentID: "gone", Role: "implementer"}}},
+		"no implementer":         {ID: "i", BaseSHA: "abc"},
+		"unknown agent":          {ID: "i", BaseSHA: "abc", Workers: []FactoryWorker{{AgentID: "gone", Role: "implementer"}}},
+		"empty root and project": {ID: "i", BaseSHA: "abc", Workers: []FactoryWorker{{AgentID: "impl-empty", Role: "implementer"}}},
 	}
 	for name, item := range cases {
 		got := api.factoryWorkerProgress(t.Context(), item)

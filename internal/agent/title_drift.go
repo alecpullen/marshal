@@ -106,6 +106,13 @@ func (m *titleManager) regenerate(ctx context.Context, goal string) {
 
 // applyDrift applies a new title: auto-named sessions update silently;
 // manually named sessions get a proposal note instead of an overwrite.
+//
+// Since async-title item 1 this runs on the turn's off-path title goroutine
+// rather than at turn start, so the proposal note is appended wherever the call
+// lands — after the turn's reply, or between a tool call and its results on a
+// single-backend model — instead of always before the reply. The content is
+// unchanged and AddMessage is lock-guarded; only the note's position in the
+// transcript moved.
 func (m *titleManager) applyDrift(candidate string) {
 	if m.state.TitleManuallySet() {
 		m.state.AddMessage(session.RoleSystem,

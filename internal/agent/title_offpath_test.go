@@ -20,37 +20,117 @@ import (
 // without I/O, issued on the turn's first provider stream event, and joined
 // before RunTask returns.
 
-// TestOffPathTitleIsIssuedAfterFirstMainEvent proves the ordering that makes
-// the call off-path: the title manager must run only once the main request is
-// provably in flight, which is the first event the stream delivers to the
-// runner. The sequence numbers come from seqProvider (runner_copyfrom_test.go),
-// which records both the Chat call and the first forwarded event.
+// gatedStreamProvider delivers its first event at once, then holds the stream
+// open until the title call has been issued (or a deadline passes). Holding it
+// open is what pins the dispatch's position: a dispatch moved to a later event,
+// below the drain guards, or after the stream loop can only fire once the
+// provider releases the stream, so it is no longer issued while the request is
+// in flight.
+type gatedStreamProvider struct {
+	content string
+	seq     *seqCounter
+	gate    <-chan struct{}
+
+	firstSeq   atomic.Int64
+	issuedOpen atomic.Bool
+	// closedOpen records the release reason so a failure can say whether the
+	// stream shut on the gate or on the deadline.
+	closedOpen atomic.Bool
+}
+
+func (p *gatedStreamProvider) Name() string { return "gated" }
+func (p *gatedStreamProvider) Models(context.Context) ([]schema.ModelInfo, error) {
+	return nil, nil
+}
+func (p *gatedStreamProvider) Capabilities(context.Context) schema.ProviderCapabilities {
+	return schema.ProviderCapabilities{}
+}
+func (p *gatedStreamProvider) Chat(ctx context.Context, _ schema.ChatRequest) (<-chan schema.ChatEvent, error) {
+	ch := make(chan schema.ChatEvent)
+	go func() {
+		defer close(ch)
+		// Recorded before the send, which happens-before the runner's receive
+		// and therefore before any dispatch the receive triggers.
+		p.firstSeq.Store(int64(p.seq.next()))
+		ch <- schema.ChatEvent{Type: schema.ChatEventDelta, Delta: p.content}
+		select {
+		case <-p.gate:
+			p.issuedOpen.Store(true)
+		case <-time.After(2 * time.Second):
+			p.closedOpen.Store(true)
+		case <-ctx.Done():
+			return
+		}
+		ch <- schema.ChatEvent{Type: schema.ChatEventDone, FinishReason: "stop"}
+	}()
+	return ch, nil
+}
+
+// gateTitleManager records the sequence number of its call and closes gate, so
+// the provider learns the title was issued while it was holding the stream.
+type gateTitleManager struct {
+	seq  *seqCounter
+	gate chan struct{}
+	once sync.Once
+
+	mu     sync.Mutex
+	orders []int
+}
+
+func (m *gateTitleManager) OnUserTurn(context.Context, string) {
+	order := m.seq.next()
+	m.mu.Lock()
+	m.orders = append(m.orders, order)
+	m.mu.Unlock()
+	m.once.Do(func() { close(m.gate) })
+}
+
+func (m *gateTitleManager) TitleTimeout() time.Duration { return time.Second }
+
+func (m *gateTitleManager) snapshot() []int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]int(nil), m.orders...)
+}
+
+// TestOffPathTitleIsIssuedAfterFirstMainEvent proves both halves of the
+// dispatch's position: the title is issued only after the main request's first
+// event, and it is issued while that stream is still open. The sequence numbers
+// come from seqCounter (runner_copyfrom_test.go); the held-open stream is what
+// rules out a dispatch on a later event or after the loop, which the first-event
+// comparison alone cannot see.
 func TestOffPathTitleIsIssuedAfterFirstMainEvent(t *testing.T) {
 	state := newTestState(t)
 	seq := &seqCounter{}
-	p := &seqProvider{
-		ScriptedProvider: &agenttest.ScriptedProvider{
-			Responses: []string{`{"rationale":"done","action":{"type":"final","content":"ok"}}`},
-		},
-		seq: seq,
+	gate := make(chan struct{})
+	p := &gatedStreamProvider{
+		content: `{"rationale":"done","action":{"type":"final","content":"ok"}}`,
+		seq:     seq,
+		gate:    gate,
 	}
-	mgr := &recordingTitleManager{seq: seq}
+	mgr := &gateTitleManager{seq: seq, gate: gate}
 	r := NewRunner(p, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
 	r.TitleManager = mgr
 
 	if _, err := r.RunTask(context.Background(), "what is a parser?"); err != nil {
 		t.Fatalf("RunTask err = %v", err)
 	}
-	_, orders := mgr.snapshot()
-	events := p.firstEventOrders()
+	orders := mgr.snapshot()
 	if len(orders) != 1 {
 		t.Fatalf("title manager invoked %d times, want 1", len(orders))
 	}
-	if len(events) != 1 {
-		t.Fatalf("first stream event recorded %d times, want 1", len(events))
+	firstEvent := int(p.firstSeq.Load())
+	if firstEvent == 0 {
+		t.Fatal("the main provider never delivered a first event")
 	}
-	if orders[0] < events[0] {
-		t.Fatalf("title issued before the main request was in flight (title seq %d, first event seq %d)", orders[0], events[0])
+	if orders[0] < firstEvent {
+		t.Fatalf("title issued before the main request was in flight (title seq %d, first event seq %d)", orders[0], firstEvent)
+	}
+	if p.closedOpen.Load() {
+		t.Fatal("the stream was released on the deadline, so the dispatch timing was not measured")
+	}
+	if !p.issuedOpen.Load() {
+		t.Fatal("title was not issued while the main stream was open: dispatch is not on the first event")
 	}
 }
 
@@ -292,6 +372,31 @@ func TestOffPathTitleStillLandsWhenMainTurnOutlastsTheGrace(t *testing.T) {
 	}
 	if !mgr.applied.Load() {
 		t.Fatal("title call was cancelled by the grace while the main turn was still running")
+	}
+}
+
+// TestOffPathTitleSurvivesManagerClearedMidTurn replays a config reload that
+// disables titling inside the arm-to-dispatch window: reloadAgentRuntime nils
+// Runner.TitleManager from another goroutine, so the armed latch must carry the
+// manager it captured at arm time rather than re-reading the field from the
+// goroutine that issues the call.
+func TestOffPathTitleSurvivesManagerClearedMidTurn(t *testing.T) {
+	state := newTestState(t)
+	p := &agenttest.ScriptedProvider{
+		Responses: []string{`{"rationale":"done","action":{"type":"final","content":"ok"}}`},
+	}
+	title := &countingTitleManager{}
+	r := NewRunner(p, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	r.TitleManager = title
+	// Chat runs on the turn goroutine, after the arm and before the first
+	// event: exactly the window a reload landing during preflight occupies.
+	p.OnChat = func(int, schema.ChatRequest) { r.TitleManager = nil }
+
+	if _, err := r.RunTask(context.Background(), "reload during preflight"); err != nil {
+		t.Fatalf("RunTask err = %v", err)
+	}
+	if title.calls != 1 {
+		t.Fatalf("title manager invoked %d times, want 1 from the manager captured at arm time", title.calls)
 	}
 }
 

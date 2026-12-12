@@ -370,9 +370,14 @@ func TestLatencyProbe(t *testing.T) {
 				// async-title item 1: the title call is armed at turn start and
 				// issued on the first provider stream event, so its cost can
 				// only appear at the turn's join — never in prompt_ready_ms.
-				// The title phase is arm-only and reports <1ms.
-				if got := probePhaseMs(metrics.Phases, "title"); got != 0 {
-					t.Fatalf("case %s: title phase = %dms, want <1ms (arm only)", tc.name, got)
+				// The title phase is arm-only. The bound is a fraction of the
+				// injected delay rather than an exact 0: the probe reads the
+				// real clock, so a stray millisecond of preemption between the
+				// span's two reads must not fail the case, while a synchronous
+				// call — the whole tc.title — still would.
+				limit := tc.title.Milliseconds() / 4
+				if got := probePhaseMs(metrics.Phases, "title"); got >= limit {
+					t.Fatalf("case %s: title phase = %dms, want well under the injected %s (arm only)", tc.name, got, tc.title)
 				}
 				if metrics.PromptReadyMs >= tc.title.Milliseconds() {
 					t.Fatalf("case %s: prompt_ready_ms = %d includes the injected title time (%s)", tc.name, metrics.PromptReadyMs, tc.title)

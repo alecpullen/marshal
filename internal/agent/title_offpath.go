@@ -12,6 +12,13 @@ import (
 // no-op rather than a second call.
 type offPathTitleArm struct {
 	goal string
+	// mgr is the manager read at arm time on the turn's own goroutine. It is
+	// captured rather than read from the Runner when the call is issued,
+	// because a mid-turn config reload (reloadAgentRuntime -> CopyFrom) can
+	// rewrite the field, including to nil when titling is disabled or its
+	// route does not resolve, and the goroutine must not observe a nil
+	// interface or race the write.
+	mgr TitleManager
 	// ctx is the TURN's context, not the provider attempt's: an attempt is
 	// cancelled when its stream ends, and the title must outlive that until the
 	// turn joins it. It is also what cancels the title on an interrupt or a
@@ -88,10 +95,11 @@ func (g *offPathGroup) closeAndWait() {
 // measures it in the "title" phase span, which now costs no I/O.
 func (r *Runner) armOffPathTitle(ctx context.Context, goal string) {
 	r.titleArm.Store(nil)
-	if r.TitleManager == nil || r.State == nil || r.State.SubagentDepth() != 0 {
+	mgr := r.TitleManager
+	if mgr == nil || r.State == nil || r.State.SubagentDepth() != 0 {
 		return
 	}
-	r.titleArm.Store(&offPathTitleArm{goal: goal, ctx: ctx})
+	r.titleArm.Store(&offPathTitleArm{goal: goal, mgr: mgr, ctx: ctx})
 }
 
 // titleGrace is the time the turn gives the title after the answer completes.
@@ -121,7 +129,7 @@ func (r *Runner) dispatchOffPathTitle() {
 	}
 	ctx, cancel := context.WithCancel(arm.ctx)
 	if !group.goRun(cancel, func() {
-		r.TitleManager.OnUserTurn(ctx, arm.goal)
+		arm.mgr.OnUserTurn(ctx, arm.goal)
 	}) {
 		cancel()
 	}

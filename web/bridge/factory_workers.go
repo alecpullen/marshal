@@ -87,7 +87,7 @@ func (f *Fleet) SpawnFactoryWorker(ctx context.Context, item FactoryItem, role, 
 	if role == "reviewer" {
 		mode = "ask"
 		auto = false
-		routing = conf.ReviewerRouting
+		routing = factoryReviewerRouteFor(item, approval.Revision, 0, conf)
 		subagents = approval.ReviewerSubagents
 		if len(item.Rounds) == 0 || item.Rounds[len(item.Rounds)-1].HeadSHA == "" {
 			return FactoryWorker{}, fmt.Errorf("factory: missing reviewer candidate head")

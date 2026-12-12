@@ -66,8 +66,15 @@ func factoryReviewerRouteChanged(i FactoryItem, rev uint64) bool {
 	if !ok {
 		return false
 	}
-	a := i.Approvals[len(i.Approvals)-1].Config
-	return !bytes.Equal(a.ReviewerRouting, b.ReviewerRouting) || a.Native != b.Native || a.Workspace != b.Workspace
+	latest := i.Approvals[len(i.Approvals)-1]
+	a := latest.Config
+	oldRoute := factoryReviewerRouteFor(i, rev, 0, b)
+	newRoute := factoryReviewerRouteFor(i, latest.Revision, 0, a)
+	return !bytes.Equal(oldRoute, newRoute) ||
+		!bytes.Equal(a.ReviewerRouting, b.ReviewerRouting) ||
+		!bytes.Equal(a.FollowUpReviewerRouting, b.FollowUpReviewerRouting) ||
+		a.Native != b.Native ||
+		a.Workspace != b.Workspace
 }
 func factoryLastEffect(i FactoryItem) *FactoryEffect {
 	if len(i.Effects) == 0 {
@@ -4742,7 +4749,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			if err != nil {
 				return err
 			}
-			if c.Replacement != nil || sel.hasImplementer || sel.hasReviewer {
+			if c.Replacement != nil || sel.hasImplementer || sel.hasReviewer || sel.hasFollowUpReviewer {
 				return fmt.Errorf("%w: proposal %s is authorized and waits for a safe boundary; retry it after it activates or supersede it first", ErrFactoryConflict, i.Proposals[n].ID)
 			}
 		}

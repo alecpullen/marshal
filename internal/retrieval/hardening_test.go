@@ -35,26 +35,17 @@ func TestCosineNaNAndInfReturnZero(t *testing.T) {
 func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 	database := newTestDB(t)
 	pid := mustCreateProject(t, database, "/tmp/p")
-	// Chunks and their vectors are written in two phases since the split: the
-	// chunk rows first, then the vectors against the ids those rows were given.
+	// The write is atomic: a file's chunk rows and their vectors become visible
+	// together. A two-phase write (ReplaceFileChunks then SetVectors) would let
+	// a reader load its rows while the chunk exists but its vector does not, and
+	// ChunkGeneration cannot see that gap, so the cache would keep the file as
+	// vectorless and the fast path would never reload it. That window is a
+	// property of the split write, not of the lock this test pins.
 	write := func(file string, vec []float32) {
 		t.Helper()
 		chunks := []db.Chunk{{FilePath: file, FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: file, TokenCount: 1}}
-		if err := database.ReplaceFileChunks(pid, file, "h", chunks); err != nil {
-			t.Fatalf("ReplaceFileChunks(%s): %v", file, err)
-		}
-		rows, err := database.FileChunkRows(pid, file)
-		if err != nil {
-			t.Fatalf("FileChunkRows(%s): %v", file, err)
-		}
-		ids := make([]int64, len(rows))
-		vectors := make([][]float32, len(rows))
-		for i := range rows {
-			ids[i] = rows[i].ID
-			vectors[i] = vec
-		}
-		if err := database.SetVectors(pid, "m", ids, vectors); err != nil {
-			t.Fatalf("SetVectors(%s): %v", file, err)
+		if _, err := database.ReplaceFileChunksWithVectors(pid, file, "h", "m", chunks, [][]float32{vec}); err != nil {
+			t.Fatalf("ReplaceFileChunksWithVectors(%s): %v", file, err)
 		}
 	}
 	write("a.go", []float32{1, 0})

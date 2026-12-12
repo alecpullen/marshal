@@ -31,6 +31,29 @@ func factoryAllowance(i FactoryItem) int {
 	}
 	return n
 }
+
+// factoryRemainingMessage renders a hand-back's remaining list for the journal
+// and for the decision a person reads: one line, each item as the turn worded
+// it, so neither has to parse prose to find the work that is left. An empty
+// list says so rather than leaving a blank message behind.
+func factoryRemainingMessage(remaining []string) string {
+	if len(remaining) == 0 {
+		return "nothing named as remaining"
+	}
+	return strings.Join(remaining, "; ")
+}
+
+// factoryPartialRemaining is what the item's newest hand-back said is left, and
+// whether there is one. A hand-back is recorded on the round it happened in, and
+// the item's newest round is the one a continuation reads.
+func factoryPartialRemaining(i FactoryItem) ([]string, bool) {
+	for n := len(i.Rounds) - 1; n >= 0; n-- {
+		if r := i.Rounds[n].Implementation; r != nil && r.Outcome == "partial" {
+			return r.Remaining, true
+		}
+	}
+	return nil, false
+}
 func factoryWorker(i FactoryItem, role string) *FactoryWorker {
 	for n := len(i.Workers) - 1; n >= 0; n-- {
 		if i.Workers[n].Role == role {
@@ -775,6 +798,13 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 			if last.Outcome != nil && last.Outcome.Report != nil && last.Outcome.Report.Outcome == "needs_input" {
 				kind = "implement"
 				role = "implementer"
+			} else if last.Outcome != nil && last.Outcome.Report != nil && last.Outcome.Report.Outcome == "partial" {
+				// A hand-back: the implementer said what is left and committed
+				// what it finished, so the same session continues in a new
+				// round against the unpublished checkout. Nothing is published
+				// until a turn reports the plan finished.
+				kind = "implement"
+				role = "implementer"
 			} else if last.Outcome != nil && last.Outcome.Error != "" && factoryWorker(i, "implementer") == nil {
 				// A turn that failed and left no implementer behind — the worker
 				// was refused, or its process is gone — is retried by making one
@@ -1156,6 +1186,12 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 			if last != nil {
 				if _, repairing := factoryConflictResume(i, *last); repairing {
 					reason = factoryConflictBudgetReason(i)
+				}
+				// A hand-back that has no round left to continue in is the
+				// person's question, and the list it handed back is what they
+				// need to answer it.
+				if last.Outcome != nil && last.Outcome.Report != nil && last.Outcome.Report.Outcome == "partial" {
+					reason += "; still to do: " + factoryRemainingMessage(last.Outcome.Report.Remaining)
 				}
 			}
 			factoryDecision(&i, "exhausted", reason, now)
@@ -1833,6 +1869,41 @@ func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOut
 		if outcome.Report.Outcome == "needs_input" {
 			factoryQuestionDecision(&i, outcome.Report.Question, outcome.Report.Reason, now)
 			i.Decision.EffectID = e.ID
+			break
+		}
+		if outcome.Report.Outcome == "partial" {
+			// A hand-back is a finished turn of a kind the factory acts on, but
+			// never as a round: the plan is not finished, so the round records
+			// the work and what is left and stays open for the continuation.
+			if e.Kind != "implement" {
+				// A review is given or it is not. Half a verdict resumes
+				// nothing, so it is the invalid result it always was.
+				factoryDecision(&i, "invalid_result", "invalid worker report", now)
+				break
+			}
+			if len(i.Rounds) == 0 {
+				return item, fmt.Errorf("factory: missing round")
+			}
+			r := &i.Rounds[len(i.Rounds)-1]
+			report := *outcome.Report
+			// The range and the head are the bridge's own evidence: the base
+			// the round stands on, and the commit the turn left behind. The
+			// model supplies neither, and the round's head is what a
+			// continuation starts from.
+			if r.BaseSHA != "" {
+				report.BaseSHA = r.BaseSHA
+			} else if report.BaseSHA == "" {
+				report.BaseSHA = e.ExpectedBase
+			}
+			// The end head is the commit the turn left in the checkout, which is
+			// what the continuation starts from and where the commits so far end.
+			if outcome.HeadSHA != "" {
+				report.HeadSHA = outcome.HeadSHA
+			}
+			r.Implementation = &report
+			factoryRoundMovesTo(r, outcome.HeadSHA)
+			r.TreeSHA = outcome.TreeSHA
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "handed_back", EffectID: e.ID, Message: factoryRemainingMessage(report.Remaining)})
 			break
 		}
 		if outcome.Report.Outcome != "complete" {

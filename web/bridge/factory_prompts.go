@@ -742,31 +742,71 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 			if !found {
 				return "", fmt.Errorf("factory: missing previous round evidence")
 			}
-			fmt.Fprintf(&b, "Repair round %d from reviewed head %s. Diagnose and address the combined evidence below.\n", effect.Round, prev.HeadSHA)
-			if target, ok := factoryConflictRepairTarget(item, effect); ok {
-				branch := factoryTargetBranch(item)
-				fmt.Fprintf(&b, "The delivery pull request conflicts with its target branch %s, so the forge runs no checks on it until the conflict is resolved. Merge commit %s of %s into your branch: run git fetch origin %s, then git merge %s. Always merge; never rebase and never force-push. Resolve the conflicts so that both sides' intent is kept: what the target branch changed and what this work changed. Run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", branch, target, branch, branch, target)
-			}
-			if _, newBase, reason, ok := factoryRestackConflict(item, effect); ok {
-				fmt.Fprintf(&b, "This item is built on other ready work that moved, and the factory could not replay this item's own commits onto it: %s. Merge commit %s into your branch: run git merge %s in the checkout (the commit is already there; if git does not know it, run git fetch origin %s first). Always merge; never rebase and never force-push, because the branch's published commits must stay exactly as they are and your merge commit has to descend from them. Resolve each conflict so that both sides' intent is kept — what this item changed and what its needs changed — run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", reason, newBase, newBase, factoryPRBase(item))
-			}
-			if prev.CI != nil {
-				for _, check := range prev.CI.Checks {
-					if check.Conclusion == "failure" || check.Conclusion == "error" {
-						fmt.Fprintf(&b, "CI failure %s (%s): %s\n", check.Key.Name, check.URL, check.LogTail)
+			if prev.Implementation != nil && prev.Implementation.Outcome == "partial" {
+				// Nothing was rejected: the earlier round handed its work back
+				// on purpose, so this turn continues it from what it left
+				// rather than diagnosing evidence of a failure.
+				b.WriteString(factoryContinuationSection(prev))
+			} else {
+				fmt.Fprintf(&b, "Repair round %d from reviewed head %s. Diagnose and address the combined evidence below.\n", effect.Round, prev.HeadSHA)
+				if target, ok := factoryConflictRepairTarget(item, effect); ok {
+					branch := factoryTargetBranch(item)
+					fmt.Fprintf(&b, "The delivery pull request conflicts with its target branch %s, so the forge runs no checks on it until the conflict is resolved. Merge commit %s of %s into your branch: run git fetch origin %s, then git merge %s. Always merge; never rebase and never force-push. Resolve the conflicts so that both sides' intent is kept: what the target branch changed and what this work changed. Run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", branch, target, branch, branch, target)
+				}
+				if _, newBase, reason, ok := factoryRestackConflict(item, effect); ok {
+					fmt.Fprintf(&b, "This item is built on other ready work that moved, and the factory could not replay this item's own commits onto it: %s. Merge commit %s into your branch: run git merge %s in the checkout (the commit is already there; if git does not know it, run git fetch origin %s first). Always merge; never rebase and never force-push, because the branch's published commits must stay exactly as they are and your merge commit has to descend from them. Resolve each conflict so that both sides' intent is kept — what this item changed and what its needs changed — run the relevant tests, and commit the merge. Do not push; the factory publishes your commit.\n", reason, newBase, newBase, factoryPRBase(item))
+				}
+				if prev.CI != nil {
+					for _, check := range prev.CI.Checks {
+						if check.Conclusion == "failure" || check.Conclusion == "error" {
+							fmt.Fprintf(&b, "CI failure %s (%s): %s\n", check.Key.Name, check.URL, check.LogTail)
+						}
 					}
 				}
+				if prev.Review != nil {
+					b.WriteString(factoryRepairFindingsSection(prev.Review))
+				}
+				b.WriteString(factoryUnintegratedSection(unintegrated))
+				b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
 			}
-			if prev.Review != nil {
-				b.WriteString(factoryRepairFindingsSection(prev.Review))
-			}
-			b.WriteString(factoryUnintegratedSection(unintegrated))
-			b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
 		}
 	}
 	b.WriteString(factoryAnsweredQuestionSection(item, effect))
 	b.WriteString(factoryReportFieldsPrompt(effect.Kind))
 	return b.String(), nil
+}
+
+// factoryContinuationSection is what a round that follows a hand-back is told:
+// what the earlier round finished, the work it said is left in its own words,
+// the commits the work stands on, and that the turn finishes the plan and
+// reports as usual. It replaces the repair evidence a rejection carries,
+// because nothing was rejected — the same session is simply continuing.
+func factoryContinuationSection(prev FactoryRound) string {
+	var b strings.Builder
+	b.WriteString("Continue the approved plan. An earlier round of this session finished part of it and handed the rest back.\n")
+	if impl := prev.Implementation; impl != nil {
+		if summary := strings.TrimSpace(impl.Summary); summary != "" {
+			fmt.Fprintf(&b, "What that round finished: %s\n", summary)
+		}
+		if impl.BaseSHA != "" || impl.HeadSHA != "" {
+			base, head := impl.BaseSHA, impl.HeadSHA
+			if base == "" {
+				base = "the item's base"
+			}
+			if head == "" {
+				head = "its own head"
+			}
+			fmt.Fprintf(&b, "Its work is committed and unpublished: the branch stands at %s over %s, so your next turn starts exactly where it stopped. Do not redo the work that is already committed.\n", head, base)
+		}
+		if len(impl.Remaining) > 0 {
+			b.WriteString("What is left, in that round's own words:\n")
+			for _, item := range impl.Remaining {
+				fmt.Fprintf(&b, "- %s\n", item)
+			}
+		}
+	}
+	b.WriteString("Finish the remaining items, run the relevant tests, and then report as usual: report the plan finished once it is, or hand back again with a fresh list of what is left if it still cannot be finished in one turn.\n")
+	return b.String()
 }
 
 // factoryUnintegratedSection renders, for a repair round, the subagents of the

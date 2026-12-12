@@ -568,6 +568,116 @@ func LookupPath(cfg Config, dottedPath string) (any, bool) {
 	return cur, true
 }
 
+// SetPathValue writes value at a dotted TOML path inside cfg, mirroring
+// LookupPath: it descends structs by TOML tag and string-keyed maps by key.
+// A surface that saved one field to the user config uses it to fold that
+// field's stored value into its own baseline, so the fields it has *not*
+// saved keep their own baseline instead of being adopted along with it.
+//
+// It deliberately handles the shapes a single-value setting can hold (a
+// string, bool, integer, float or a slice/map of them); anything else is an
+// error rather than a silent partial write.
+func SetPathValue(cfg *Config, dottedPath string, value any) error {
+	if cfg == nil {
+		return fmt.Errorf("set %s: nil config", dottedPath)
+	}
+	segs := strings.Split(dottedPath, ".")
+	if len(segs) == 0 {
+		return fmt.Errorf("set %s: empty path", dottedPath)
+	}
+	cur := reflect.ValueOf(cfg).Elem()
+	for i, seg := range segs {
+		for cur.Kind() == reflect.Pointer {
+			if cur.IsNil() {
+				cur.Set(reflect.New(cur.Type().Elem()))
+			}
+			cur = cur.Elem()
+		}
+		last := i == len(segs)-1
+		switch cur.Kind() {
+		case reflect.Struct:
+			f, ok := fieldByTOMLTag(cur, seg)
+			if !ok {
+				return fmt.Errorf("set %s: unknown config path", dottedPath)
+			}
+			if last {
+				return assignPathValue(f, value)
+			}
+			cur = f
+		case reflect.Map:
+			if cur.Type().Key().Kind() != reflect.String {
+				return fmt.Errorf("set %s: %q is not a string-keyed table", dottedPath, seg)
+			}
+			if cur.IsNil() {
+				cur.Set(reflect.MakeMap(cur.Type()))
+			}
+			key := reflect.ValueOf(seg).Convert(cur.Type().Key())
+			if last {
+				dst := reflect.New(cur.Type().Elem()).Elem()
+				if err := assignPathValue(dst, value); err != nil {
+					return err
+				}
+				cur.SetMapIndex(key, dst)
+				return nil
+			}
+			next := cur.MapIndex(key)
+			if !next.IsValid() {
+				// A table the running config has not created yet: build it so
+				// the path can be written into it.
+				entry := reflect.New(cur.Type().Elem()).Elem()
+				cur.SetMapIndex(key, entry)
+				cur = entry
+				continue
+			}
+			return fmt.Errorf("set %s: descending into %q is not supported", dottedPath, seg)
+		default:
+			if last {
+				return assignPathValue(cur, value)
+			}
+			return fmt.Errorf("set %s: %q is not a table", dottedPath, seg)
+		}
+	}
+	return fmt.Errorf("set %s: empty path", dottedPath)
+}
+
+// assignPathValue stores value in dst, following a pointer field by
+// allocating it. Types must match exactly (or be convertible), so a caller
+// passing the wrong shape gets an error instead of a coerced write.
+func assignPathValue(dst reflect.Value, value any) error {
+	for dst.Kind() == reflect.Pointer {
+		if dst.IsNil() {
+			if !dst.CanSet() {
+				return fmt.Errorf("cannot allocate %s", dst.Type())
+			}
+			dst.Set(reflect.New(dst.Type().Elem()))
+		}
+		dst = dst.Elem()
+	}
+	if !dst.CanSet() {
+		return fmt.Errorf("cannot set %s", dst.Type())
+	}
+	v := reflect.ValueOf(value)
+	if !v.IsValid() {
+		return fmt.Errorf("cannot assign nil to %s", dst.Type())
+	}
+	for v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return fmt.Errorf("cannot assign nil to %s", dst.Type())
+		}
+		v = v.Elem()
+	}
+	switch {
+	case v.Type() == dst.Type():
+		dst.Set(v)
+	case v.Type().ConvertibleTo(dst.Type()) && dst.Kind() != reflect.Struct &&
+		v.Kind() != reflect.Struct && dst.Kind() != reflect.Map && v.Kind() != reflect.Map:
+		dst.Set(v.Convert(dst.Type()))
+	default:
+		return fmt.Errorf("cannot assign %s to %s", v.Type(), dst.Type())
+	}
+	return nil
+}
+
 func fieldByTOMLTag(v reflect.Value, name string) (reflect.Value, bool) {
 	t := v.Type()
 	for i := 0; i < t.NumField(); i++ {

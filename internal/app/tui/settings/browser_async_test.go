@@ -205,3 +205,83 @@ func TestSettingsSaveIsCancelledWithThePanelContext(t *testing.T) {
 		t.Fatal("the saving state survived the cancellation")
 	}
 }
+
+// TestBrowserGlobalSavePreservesPendingProjectDiff: a global-target commit
+// persists exactly one path. Adopting the whole working config as the new
+// baseline would silently swallow an unsaved project edit, so the next project
+// commit would never write it.
+func TestBrowserGlobalSavePreservesPendingProjectDiff(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	userPath := config.UserConfigPath(home)
+	dir := t.TempDir()
+	host, sess := testSeam(t, dir, userPath)
+	b := NewBrowser(config.Default(), "", WithUserConfigPath(userPath), WithHost(host), WithSession(sess))
+
+	// An unsaved project edit: applied in memory, never committed.
+	cfg := b.reg.Config()
+	cfg.Tools.Shell.AllowNetwork = true
+	b.reg.st.cfg = cfg
+	if b.baseline.Tools.Shell.AllowNetwork {
+		t.Fatal("the baseline already carries the edit this test makes")
+	}
+
+	drillBrowserToRow(t, b, "Theme")
+	cmd := b.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	if cmd == nil {
+		t.Fatal("cycling an enum must produce a command")
+	}
+	changed, _ := saveOutcome(t, b, cmd)
+	if changed.SaveErr != nil {
+		t.Fatalf("save failed: %v", changed.SaveErr)
+	}
+	if !changed.GlobalTarget {
+		t.Fatal("the Theme row is a global-target row")
+	}
+
+	if b.baseline.Tools.Shell.AllowNetwork {
+		t.Fatal("the global save adopted the unsaved project edit into the baseline")
+	}
+	if len(configDiff(b.baseline, b.reg.Config())) == 0 {
+		t.Fatal("the unsaved project edit is no longer visible in the diff")
+	}
+	if !b.savePending {
+		t.Error("an unsaved project edit must keep savePending set")
+	}
+}
+
+// TestBrowserFailedSavePreservesBaselineForRetry: a failed write must leave the
+// baseline at the last persisted state. Rolling it forward made the retry see
+// an empty diff, so a provider deletion never reached the file.
+func TestBrowserFailedSavePreservesBaselineForRetry(t *testing.T) {
+	// The project write fails: its directory is a regular file.
+	blocked := t.TempDir() + "/not-a-directory"
+	if err := os.WriteFile(blocked, nil, 0o644); err != nil {
+		t.Fatalf("create blocking file: %v", err)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	userPath := config.UserConfigPath(home)
+	host, sess := testSeam(t, blocked, userPath)
+	b := NewBrowser(config.Default(), "", WithUserConfigPath(userPath), WithHost(host), WithSession(sess))
+
+	// The provider exists in the persisted config and the working config
+	// deletes it: the write that would remove it is the one that fails.
+	gone := config.ProviderConfig{Type: "openai_compatible", BaseURL: "https://example.invalid/v1"}
+	b.baseline.Providers = map[string]config.ProviderConfig{"gone": gone}
+	cfg := b.reg.Config()
+	cfg.Providers = map[string]config.ProviderConfig{}
+	b.reg.st.cfg = cfg
+
+	cmd := b.flushChanges(nil, true)
+	changed := changedNow(t, b, cmd)
+	if changed.SaveErr == nil {
+		t.Fatal("the project write should fail for this fixture")
+	}
+	if _, ok := b.baseline.Providers["gone"]; !ok {
+		t.Fatal("a failed save rolled the baseline forward: the retry would keep the deleted provider")
+	}
+	if !b.savePending {
+		t.Error("a failed save must leave savePending set for the retry")
+	}
+}

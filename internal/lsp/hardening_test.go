@@ -6,7 +6,27 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
+
+// awaitNotes waits until the scripted server has recorded at least want
+// notifications for method and returns them. The server parses the client's
+// stream on its own goroutine, so a notification the client has written is not
+// necessarily recorded the instant the call that sent it returns: reading
+// notes() straight after that call races the server's read loop.
+func awaitNotes(t *testing.T, s *scripted, method string, want int) int {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if got := len(s.notes(method)); got >= want {
+			return got
+		}
+		if time.Now().After(deadline) {
+			return len(s.notes(method))
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
 
 func TestSymbolQueryRejectsOutOfRootPathAndHover(t *testing.T) {
 	q, s, root := newQueryHarness(t, map[string]string{"a.go": "package a\nfunc Parse() {}\n"})
@@ -84,6 +104,9 @@ func TestWorkspaceDidWriteSerializesVersions(t *testing.T) {
 	wg.Wait()
 
 	opens := s.notes("textDocument/didOpen")
+	if n := awaitNotes(t, s, "textDocument/didChange", writers-1); n != len(s.notes("textDocument/didChange")) {
+		t.Fatalf("didChange count changed while reading: %d", n)
+	}
 	changes := s.notes("textDocument/didChange")
 	if len(opens) != 1 {
 		t.Fatalf("got %d didOpen notifications, want exactly 1", len(opens))
@@ -151,6 +174,11 @@ func TestDocumentSymbolsDoesNotCloseWorkspaceOpenDoc(t *testing.T) {
 	if err := ws.DidWrite(path); err != nil {
 		t.Fatalf("DidWrite: %v", err)
 	}
+	// The workspace's own didOpen (version 1) is the baseline; wait for the
+	// server to record it so the count below is about DocumentSymbols alone.
+	if got := awaitNotes(t, s, "textDocument/didOpen", 1); got != 1 {
+		t.Fatalf("workspace didOpen not recorded: %d", got)
+	}
 
 	syms, ok := NewSymbolAdapter(h).DocumentSymbols(context.Background(), "go", path, []byte("package a\n"))
 	if !ok || len(syms) != 1 {
@@ -158,6 +186,13 @@ func TestDocumentSymbolsDoesNotCloseWorkspaceOpenDoc(t *testing.T) {
 	}
 	if closes := s.notes("textDocument/didClose"); len(closes) != 0 {
 		t.Fatalf("DocumentSymbols closed a document the workspace holds open: %d didClose", len(closes))
+	}
+	// The workspace already announced this document: a second didOpen is both a
+	// protocol violation and a version reset. Anything sent before the
+	// documentSymbol round trip is recorded by the time it returns, so this
+	// check does not race the server.
+	if opens := len(s.notes("textDocument/didOpen")); opens != 1 {
+		t.Fatalf("DocumentSymbols re-opened a document the workspace holds open: %d didOpen, want the workspace's single one", opens)
 	}
 }
 
@@ -175,7 +210,7 @@ func TestDocumentSymbolsClosesDocTheWorkspaceDoesNotHold(t *testing.T) {
 	if _, ok := NewSymbolAdapter(NewHandle(m, nil, nil)).DocumentSymbols(context.Background(), "go", path, []byte("package a\n")); !ok {
 		t.Fatal("DocumentSymbols did not return symbols")
 	}
-	if closes := s.notes("textDocument/didClose"); len(closes) != 1 {
-		t.Fatalf("got %d didClose notifications, want 1", len(closes))
+	if closes := awaitNotes(t, s, "textDocument/didClose", 1); closes != 1 {
+		t.Fatalf("got %d didClose notifications, want 1", closes)
 	}
 }

@@ -296,8 +296,9 @@ func (m *Manager) startProcess(ctx context.Context, lang string, spec ServerSpec
 	if err := client.Initialize(initCtx, toFileURI("", m.root)); err != nil {
 		m.log.Debug("lsp initialize", "lang", lang, "err", err)
 		// Reap the child process on init failure so it does not become a
-		// zombie, and close the client so its readLoop goroutine ends with the
-		// pipes rather than hanging on them.
+		// zombie. Closing the client also releases its pending requests; the
+		// readLoop goroutine itself ends when the process kill above closes the
+		// pipes it is blocked reading.
 		client.Close()
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()

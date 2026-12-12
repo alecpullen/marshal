@@ -41,9 +41,14 @@ func (a *SymbolAdapter) DocumentSymbols(ctx context.Context, lang, filePath stri
 	}
 	workspaceHolds := ws != nil && abs != "" && ws.DocumentOpen(abs)
 
-	_ = client.Notify("textDocument/didOpen", map[string]any{
-		"textDocument": map[string]any{"uri": uri, "languageId": lang, "version": 1, "text": string(content)},
-	})
+	// A document the workspace already holds open must not be opened again:
+	// LSP forbids a duplicate didOpen, and it would reset the server's version
+	// to 1, desyncing the didChange versions the workspace sends next.
+	if !workspaceHolds {
+		_ = client.Notify("textDocument/didOpen", map[string]any{
+			"textDocument": map[string]any{"uri": uri, "languageId": lang, "version": 1, "text": string(content)},
+		})
+	}
 	raw, err := client.Request(ctx, "textDocument/documentSymbol", map[string]any{
 		"textDocument": map[string]any{"uri": uri},
 	})

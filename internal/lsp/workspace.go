@@ -119,6 +119,12 @@ func (w *Workspace) DidWrite(path string) error {
 	uri := toFileURI("", abs)
 	if !isOpen {
 		if err := c.Notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": languageID(abs), "version": doc.version, "text": string(data)}}); err != nil {
+			// The server never took the document: forget it, so the next write
+			// opens it again instead of sending a didChange for a document the
+			// server does not know.
+			w.mu.Lock()
+			delete(w.open, abs)
+			w.mu.Unlock()
 			return err
 		}
 	} else {

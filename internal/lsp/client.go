@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -323,7 +324,9 @@ func (c *Client) Request(ctx context.Context, method string, params any) (json.R
 		c.mu.Unlock()
 		return nil, errors.New("lsp server exited")
 	case res := <-ch:
-		if len(res.err) > 0 {
+		// A JSON-RPC error object is the only error signal; a literal null
+		// means "no error" and must not be read as one.
+		if len(res.err) > 0 && !bytes.Equal(bytes.TrimSpace(res.err), []byte("null")) {
 			return nil, rpcError(res.err)
 		}
 		return res.result, nil

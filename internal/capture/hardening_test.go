@@ -37,7 +37,6 @@ func TestShootUsesPrivateTempDir(t *testing.T) {
 	r2 := &fakeRunner{shots: map[string][]byte{"screencapture": want}}
 	b2 := &darwinBackend{run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		// Read the directory's mode before the backend removes it.
-		defer func() { _ = ctx }()
 		out, err := r2.run(ctx, name, args...)
 		if info, statErr := os.Stat(filepath.Dir(r2.shotPath)); statErr == nil {
 			mode = info.Mode().Perm()

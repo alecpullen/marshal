@@ -177,7 +177,8 @@ void main() {
     expect(
       transport.cancelled.single,
       isTrue,
-      reason: 'a stopped stream aborts its connection rather than leaving it '
+      reason:
+          'a stopped stream aborts its connection rather than leaving it '
           'open on the bridge',
     );
   });
@@ -226,7 +227,8 @@ void main() {
     expect(
       events.single.data,
       'whole',
-      reason: 'the half-read frame must not run into the new connection’s '
+      reason:
+          'the half-read frame must not run into the new connection’s '
           'first event',
     );
   });

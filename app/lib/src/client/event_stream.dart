@@ -213,20 +213,22 @@ class EventStream {
     );
     final done = Completer<void>();
     _pending = done;
-    final subscription = _transport.lines(request).listen(
-      (line) {
-        if (!_running || generation != _runGeneration) return;
-        _touch();
-        _parse(line);
-      },
-      onError: (Object error, StackTrace stack) {
-        if (!done.isCompleted) done.completeError(error, stack);
-      },
-      onDone: () {
-        if (!done.isCompleted) done.complete();
-      },
-      cancelOnError: true,
-    );
+    final subscription = _transport
+        .lines(request)
+        .listen(
+          (line) {
+            if (!_running || generation != _runGeneration) return;
+            _touch();
+            _parse(line);
+          },
+          onError: (Object error, StackTrace stack) {
+            if (!done.isCompleted) done.completeError(error, stack);
+          },
+          onDone: () {
+            if (!done.isCompleted) done.complete();
+          },
+          cancelOnError: true,
+        );
     _subscription = subscription;
     try {
       await done.future;

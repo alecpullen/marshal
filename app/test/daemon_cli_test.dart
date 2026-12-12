@@ -31,18 +31,21 @@ void main() {
     return script.path;
   }
 
-  test('a missing binary raises MarshalMissingException, not the raw error', () async {
-    await expectLater(
-      DaemonCli(binary: '/nonexistent/marshal').status(),
-      throwsA(
-        isA<MarshalMissingException>().having(
-          (error) => error.toString(),
-          'message',
-          'marshal not found',
+  test(
+    'a missing binary raises MarshalMissingException, not the raw error',
+    () async {
+      await expectLater(
+        DaemonCli(binary: '/nonexistent/marshal').status(),
+        throwsA(
+          isA<MarshalMissingException>().having(
+            (error) => error.toString(),
+            'message',
+            'marshal not found',
+          ),
         ),
-      ),
-    );
-  });
+      );
+    },
+  );
 
   test('a timed-out subprocess is killed rather than waited on', () async {
     final binary = await sleepyMarshal(30);
@@ -85,15 +88,13 @@ void main() {
       '/home/u/.local/share/marshal/daemon/webbridge.log',
     );
     expect(
-      DaemonCli(
-        environment: {'XDG_DATA_HOME': '/xdg', 'HOME': '/home/u'},
-      ).logPath,
+      DaemonCli(environment: {'XDG_DATA_HOME': '/xdg', 'HOME': '/home/u'})
+          .logPath,
       '/xdg/marshal/daemon/webbridge.log',
     );
     expect(
-      DaemonCli(
-        environment: {'MARSHAL_DATA_DIR': '/data', 'HOME': '/home/u'},
-      ).logPath,
+      DaemonCli(environment: {'MARSHAL_DATA_DIR': '/data', 'HOME': '/home/u'})
+          .logPath,
       '/data/daemon/webbridge.log',
     );
   });

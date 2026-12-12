@@ -120,9 +120,10 @@ class _UnixTransport implements Transport {
       try {
         final response = await _open(client, request);
         await _check(response);
-        await for (final line in response
-            .transform(utf8.decoder)
-            .transform(const LineSplitter())) {
+        await for (final line
+            in response
+                .transform(utf8.decoder)
+                .transform(const LineSplitter())) {
           if (cancelled) return;
           controller.add(line);
         }

@@ -229,9 +229,7 @@ class TerminalSession extends ChangeNotifier {
     // sent on the next layout, so there is nothing to retry and nothing to
     // report.
     unawaited(
-      client
-          .terminalResize(agentId, id, cols, rows)
-          .catchError((Object _) {}),
+      client.terminalResize(agentId, id, cols, rows).catchError((Object _) {}),
     );
   }
 
@@ -266,11 +264,12 @@ class TerminalSession extends ChangeNotifier {
     _running = false;
     _terminalId = null;
     if (client != null && id != null) {
-      // A shell the daemon has already dropped needs no report: the terminal
-      // ends either way, and a failure here has nowhere to be shown.
       try {
         await client.closeTerminal(agentId, id);
-      } catch (_) {}
+      } catch (_) {
+        // A shell the daemon has already dropped needs no report: the terminal
+        // ends either way, and a failure here has nowhere to be shown.
+      }
     }
     if (!_output.isClosed) await _output.close();
     if (!_disposed) {

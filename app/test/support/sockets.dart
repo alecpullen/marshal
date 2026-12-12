@@ -57,7 +57,5 @@ Future<SocketBridge> socketBridge([String name = 'bridge.sock']) async {
 
 /// A transport whose socket nothing listens on: a bridge that is not there, for
 /// the tests that need an answer to never arrive.
-Transport unreachableTransport() => unixTransport(
-  '${socketDir().path}/nothing.sock',
-  connectTimeout: null,
-);
+Transport unreachableTransport() =>
+    unixTransport('${socketDir().path}/nothing.sock', connectTimeout: null);

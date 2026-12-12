@@ -142,8 +142,7 @@ Future<void> main() async {
   late final SignalsStore signals;
   final inbox = InboxModel(
     store,
-    client: (name) =>
-        _clientFor(hosts, name),
+    client: (name) => _clientFor(hosts, name),
     factory: factory,
     onAnswered: (host) => signals.refresh(host),
   );
@@ -161,8 +160,7 @@ Future<void> main() async {
   // post through the same clients (F5).
   final pulls = PullsModel(
     PullsStore(hosts, store),
-    client: (name) =>
-        _clientFor(hosts, name),
+    client: (name) => _clientFor(hosts, name),
   );
   // Automations, Library and Settings (F7): their sections read one bridge,
   // so each keeps one set of models per host, built when a person first opens
@@ -338,10 +336,8 @@ Future<void> main() async {
           // A thread's Share mints a read-only status link for its agent on
           // the client that reaches its host (F7 decision 7): a running
           // thread's id is its agent id, which the route takes.
-          shareFor: (host, agentId) => ShareModel(
-            _clientFor(hosts, host),
-            agentId: agentId,
-          ),
+          shareFor: (host, agentId) =>
+              ShareModel(_clientFor(hosts, host), agentId: agentId),
           // A thread's inspector reads the five models its tabs draw on the
           // client that reaches its host (F9 decision 4). A thread's id is
           // both its agent id and its session id, and the root is the project
@@ -468,10 +464,8 @@ Future<void> main() async {
               },
           // One project's working drafts, for the composer's Drafts menu: the
           // same store a review opened from that composer autosaves into.
-          draftsFor: (host, project) => draftsOn(
-            _clientFor(hosts, host),
-            project,
-          ),
+          draftsFor: (host, project) =>
+              draftsOn(_clientFor(hosts, host), project),
           // A planning thread's plan handoff (external agents plan 5, task 7):
           // the plan begins as the thread's newest answer, the files offered
           // are its own worktree's change, and the freeze is the capture route
@@ -493,21 +487,18 @@ Future<void> main() async {
           },
           // Answers a plan run's question, for a run opened from a project
           // page's list (F6 decision 12).
-          answerRunFor: (host, agentID, answer) => _clientFor(hosts, host)
-              .answerRun(agentID, answer),
+          answerRunFor: (host, agentID, answer) =>
+              _clientFor(hosts, host).answerRun(agentID, answer),
           // A plan run's lanes name the roles they drew, read from the same
           // session's roster (F6 decision 11). The bridge resolves an agent id
           // to its session, so the run's thread id is what the route takes.
-          rosterFor: (host, agentID) => _clientFor(hosts, host)
-              .sessionRoster(agentID),
+          rosterFor: (host, agentID) =>
+              _clientFor(hosts, host).sessionRoster(agentID),
           // A typed link (plan 3.1): a planner or a plan run, named by its id
           // alone, which no fleet list carries. The read and its four answers
           // live in the model, so the screen and the tests share one
           // implementation of "found, missing, refused, or no answer".
-          ownerFor: (host, place) => readOwner(
-            _clientFor(hosts, host),
-            place,
-          ),
+          ownerFor: (host, place) => readOwner(_clientFor(hosts, host), place),
           // The project page (F6 decision 12): its settings are one document
           // read with the ETag that names it, so a save that names a tag the
           // bridge no longer holds is refused rather than overwriting a change
@@ -548,10 +539,8 @@ Future<void> main() async {
           },
           // A project's backlog (queue spec §8): the ranked work that is not a
           // plan yet, read and written through the same host's client.
-          backlogFor: (host, root) => BacklogModel(
-            _clientFor(hosts, host),
-            projectRoot: root,
-          ),
+          backlogFor: (host, root) =>
+              BacklogModel(_clientFor(hosts, host), projectRoot: root),
         ),
       ),
     ),
@@ -588,8 +577,7 @@ StartPlace startPlaceFromPage(Uri page) {
 /// the window down; a failing client keeps the screen drawn and shows the
 /// failure in the place that already reports a bridge failure.
 BridgeClient _clientFor(HostRegistry hosts, String name) =>
-    _maybeClientFor(hosts, name) ??
-    BridgeClient(_MissingHostTransport(name));
+    _maybeClientFor(hosts, name) ?? BridgeClient(_MissingHostTransport(name));
 
 /// The client that reaches [name], or null when no host by that name is known.
 BridgeClient? _maybeClientFor(HostRegistry hosts, String name) {

@@ -94,7 +94,10 @@ class WebTransport implements Transport {
   ///
   /// [signal] is what makes the request abortable: a stream that is stopped
   /// ends the request itself rather than waiting for the bridge to time it out.
-  Future<web.Response> _fetch(Request request, {web.AbortSignal? signal}) async {
+  Future<web.Response> _fetch(
+    Request request, {
+    web.AbortSignal? signal,
+  }) async {
     final headers = web.Headers();
     // The route's own headers: a conditional write names If-Match here.
     for (final MapEntry(:key, :value) in request.headers.entries) {

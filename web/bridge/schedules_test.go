@@ -143,6 +143,10 @@ func TestSchedulerTickDoesNotBlockOnSlowSchedule(t *testing.T) {
 	putSchedule(t, f, Schedule{ID: "b-fast", Project: fastRoot, Cron: "* * * * *", Enabled: true})
 
 	release := make(chan struct{})
+	// Closed on every exit path, so a failing assertion never leaves the held
+	// start parked: the fixture's cleanup would wait its full timeout for the
+	// in-flight run before closing the fleet.
+	defer close(release)
 	started := make(chan struct{}, 1)
 	buildChild := f.newProjectChild
 	f.newProjectChild = func(root, socket string) (*Child, error) {
@@ -165,7 +169,6 @@ func TestSchedulerTickDoesNotBlockOnSlowSchedule(t *testing.T) {
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
-		close(release)
 		t.Fatal("the held schedule's start never began")
 	}
 	// The start is still holding, so the tick can only have returned if it
@@ -173,7 +176,6 @@ func TestSchedulerTickDoesNotBlockOnSlowSchedule(t *testing.T) {
 	select {
 	case <-tickDone:
 	case <-time.After(5 * time.Second):
-		close(release)
 		t.Fatal("schedulerTick was held by one schedule's blocked start")
 	}
 	waitFor(t, 5*time.Second, "the schedule behind the held one to start", func() bool {
@@ -184,7 +186,6 @@ func TestSchedulerTickDoesNotBlockOnSlowSchedule(t *testing.T) {
 		}
 		return false
 	})
-	close(release)
 }
 
 func TestScheduleRunNowRoute(t *testing.T) {

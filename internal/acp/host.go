@@ -308,7 +308,9 @@ func newTurnManagerFor(manager *SessionManager, log *slog.Logger, notify NotifyF
 				SwarmRunner:      swarmRunner,
 				PipelineFactory:  pipelineFactory,
 			}
-			crt.WatchResumeEnabled = func() bool { return rt.State != nil && rt.State.Config.Watch.ResumeEnabled }
+			crt.WatchResumeEnabled = func() bool {
+				return rt.State != nil && rt.State.ConfigSnapshot().Watch.ResumeEnabled
+			}
 			crt.WatchResumeGatePending = func() bool { return rt.State != nil && rt.State.SDDGate().Question != "" }
 			// Start the session-lifetime child approval collector now, before
 			// this runtime can launch a pipeline/background child: a child can

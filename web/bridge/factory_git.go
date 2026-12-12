@@ -26,6 +26,19 @@ func newFactoryGit(fleet *Fleet) *factoryGit { return &factoryGit{fleet: fleet} 
 
 var factorySafeID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,79}$`)
 
+// factoryGitIdentity is the committer identity the factory supplies to git
+// commands that create commits (merge, rebase) under gitEnv's
+// GIT_CONFIG_GLOBAL=/dev/null isolation, so they never depend on local or
+// machine git config.
+var factoryGitIdentity = []string{"-c", "user.name=Marshal Factory", "-c", "user.email=factory@marshal.invalid"}
+
+func factoryGitArgs(args ...string) []string {
+	out := make([]string, 0, len(factoryGitIdentity)+len(args))
+	out = append(out, factoryGitIdentity...)
+	out = append(out, args...)
+	return out
+}
+
 func (g *factoryGit) checkout(item FactoryItem, worker FactoryWorker) (Agent, *agentRuntime, error) {
 	if !factorySafeID.MatchString(item.ID) || item.Branch != "marshal/factory/"+item.ID {
 		return Agent{}, nil, fmt.Errorf("factory: unsafe item ID or branch")
@@ -626,7 +639,7 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 	if _, err := g.git(ctx, a.Project, "merge-base", "--is-ancestor", oldBase, "HEAD"); err != nil {
 		return "", "", nil, fmt.Errorf("factory: the checkout does not stand on %s", factorySeedShortSHA(oldBase))
 	}
-	if _, err := g.git(ctx, a.Project, "rebase", "--onto", newBase, oldBase); err != nil {
+	if _, err := g.git(ctx, a.Project, factoryGitArgs("rebase", "--onto", newBase, oldBase)...); err != nil {
 		// NUL-separated, so a path that holds a space or a non-ASCII byte is
 		// reported whole and the implementer is told the file it must resolve.
 		unmerged, _ := g.raw(ctx, a.Project, "diff", "--name-only", "-z", "--diff-filter=U")
@@ -807,13 +820,9 @@ func (g *factoryGit) MakeIntegrationBase(ctx context.Context, item FactoryItem, 
 	if _, err := g.fleet.git.cloneTree(dir, mirror, repo.URL, heads[0], false); err != nil {
 		return "", nil, err
 	}
-	// A merge commit needs an identity, and it must not depend on the machine's
-	// git config: the factory's own says what made the commit.
-	identity := []string{"-c", "user.name=Marshal Factory", "-c", "user.email=factory@marshal.invalid"}
 	merged := heads[0]
 	for _, head := range heads[1:] {
-		args := append(append([]string{}, identity...), "merge", "--no-ff", "-m", "Integrate factory needs for "+item.ID, head)
-		if _, err := g.git(ctx, dir, args...); err != nil {
+		if _, err := g.git(ctx, dir, factoryGitArgs("merge", "--no-ff", "-m", "Integrate factory needs for "+item.ID, head)...); err != nil {
 			unmerged, _ := g.raw(ctx, dir, "diff", "--name-only", "-z", "--diff-filter=U")
 			_, _ = g.git(ctx, dir, "merge", "--abort")
 			if len(factoryPathList(unmerged)) == 0 {

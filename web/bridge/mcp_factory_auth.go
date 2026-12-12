@@ -181,6 +181,61 @@ func (a *factoryMCPAuthorizer) withAuthorizedMutation(clientID, projectID, repoI
 	return fn(a.authorityLocked(clientID, projectID))
 }
 
+// WithAuthorizedListMutation is WithAuthorizedMutation for a call that acts on
+// several items of one project: factory_act's run controls, and an approval of
+// several drafts.
+//
+// The capability is checked on every repository the call names, under the one
+// policy lock and before anything is written, so a call that names one
+// repository the grant does not cover is refused whole rather than after the
+// first item was admitted. An empty repository list still requires the
+// project's own grant, so a call that resolved no repository is not a way past
+// the policy.
+//
+// The authority the call is journalled under is the one its capability carries:
+// the run controls journal the grant's operateAuthority, and every other
+// capability keeps approval's. Naming the wrong one would attribute a retry to
+// an approval nobody gave.
+func (a *factoryMCPAuthorizer) WithAuthorizedListMutation(clientID, projectID string, repoIDs []string, capability string, fn func(authority string) ([]FactoryItem, error)) ([]FactoryItem, error) {
+	if fn == nil {
+		return nil, fmt.Errorf("%w: no mutation to authorize", errFactoryDenied)
+	}
+	if a == nil {
+		return nil, fmt.Errorf("%w: no workspace", ErrFactoryUnavailable)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(repoIDs) == 0 {
+		if err := a.authorizeLocked(clientID, projectID, "", capability); err != nil {
+			return nil, err
+		}
+	}
+	for _, repoID := range repoIDs {
+		if err := a.authorizeLocked(clientID, projectID, repoID, capability); err != nil {
+			return nil, err
+		}
+	}
+	return fn(a.operationAuthorityLocked(clientID, projectID, capability))
+}
+
+// operationAuthorityLocked is the authority the stored grant carries for one
+// capability: the run controls have their own, and every other capability reads
+// approval's. The caller holds the policy lock, so this is the value that
+// admitted the operation.
+func (a *factoryMCPAuthorizer) operationAuthorityLocked(clientID, projectID, capability string) string {
+	if a == nil || a.ws == nil {
+		return ""
+	}
+	state, ok := a.ws.FactoryGrant(clientID, projectID)
+	if !ok {
+		return ""
+	}
+	if capability == factoryCapabilityOperate {
+		return state.Grant.OperateAuthority
+	}
+	return state.Grant.ApprovalAuthority
+}
+
 // WithAuthorizedDiscard is WithAuthorizedMutation for a call that ends several
 // items at once: editDraft is checked on every repository the call names, under
 // the one policy lock, before any of them is written.
@@ -729,6 +784,24 @@ func marshalUserDirectionTarget(itemID string, expectedVersion uint64, decisionI
 	return strings.Join([]string{itemID, strconv.FormatUint(expectedVersion, 10), decisionID}, "\x00")
 }
 
+// marshalUserDirectionListTarget is the exact operation a receipt covers for a
+// call that names several items: each item with the version it was read at, in
+// the call's order, and then the action's own arguments.
+//
+// One confirmation covers exactly one call (design D5), so two calls that
+// differ in any item, any version or any argument are two operations, and a
+// receipt minted for one is no evidence for the other. The separator is a NUL,
+// as in the single-item form, so no concatenation of two different sets can
+// produce one identity.
+func marshalUserDirectionListTarget(itemIDs []string, versions []uint64, arguments ...string) string {
+	parts := make([]string, 0, 2*len(itemIDs)+len(arguments))
+	for n, id := range itemIDs {
+		parts = append(parts, id, strconv.FormatUint(versions[n], 10))
+	}
+	parts = append(parts, arguments...)
+	return strings.Join(parts, "\x00")
+}
+
 // WithAuthorizedMarshalUserDirection authorizes one built-in operation that
 // acts on a person's instruction and, only when it holds, runs fn while still
 // holding the policy lock.
@@ -755,30 +828,67 @@ func (a *factoryMCPAuthorizer) WithAuthorizedMarshalUserDirection(binding Marsha
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	principal, err := a.admitMarshalLocked(binding, capability)
+	principal, err := a.admitMarshalUserDirectionLocked(binding, capability, receiptID, target, requestID)
 	if err != nil {
 		return FactoryItem{}, err
+	}
+	return fn(principal)
+}
+
+// WithAuthorizedMarshalUserDirectionList is WithAuthorizedMarshalUserDirection
+// for a call that acts on several items at once: the run controls of one
+// factory_act, or an approval of several drafts.
+//
+// The batch is one operation. Its target is built over the whole list, so one
+// confirmation covers exactly this call and no other, and the receipt it mints
+// is spent by the single attempt that presents it. Nothing else about the
+// admission changes: standing authority runs the list at once, a user-directed
+// one needs its receipt, and the policy lock is held across the write.
+func (a *factoryMCPAuthorizer) WithAuthorizedMarshalUserDirectionList(binding MarshalSessionBinding, capability, receiptID, target, requestID string, fn func(factoryPrincipal) ([]FactoryItem, error)) ([]FactoryItem, error) {
+	if fn == nil {
+		return nil, fmt.Errorf("%w: no mutation to authorize", errFactoryDenied)
+	}
+	if a == nil {
+		return nil, fmt.Errorf("%w: no workspace", ErrFactoryUnavailable)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	principal, err := a.admitMarshalUserDirectionLocked(binding, capability, receiptID, target, requestID)
+	if err != nil {
+		return nil, err
+	}
+	return fn(principal)
+}
+
+// admitMarshalUserDirectionLocked is the admission both entry points share: it
+// resolves the principal under the policy lock and decides what admits the
+// operation — the store's standing authority, a receipt this bridge minted for
+// exactly this target, or a challenge. The caller holds the policy lock.
+func (a *factoryMCPAuthorizer) admitMarshalUserDirectionLocked(binding MarshalSessionBinding, capability, receiptID, target, requestID string) (factoryPrincipal, error) {
+	principal, err := a.admitMarshalLocked(binding, capability)
+	if err != nil {
+		return factoryPrincipal{}, err
 	}
 	switch principal.Authority {
 	case factoryAuthorityStanding:
 		// The store's own policy, configured separately: the standing
 		// authority a person set up in advance owes no confirmation per
 		// operation, and it is journalled as standing.
-		return fn(principal)
+		return principal, nil
 	case factoryAuthorityUserDirected:
 	default:
 		// Nothing configured admits an operation that acts on a person's
 		// instruction, so no receipt exists that could.
-		return FactoryItem{}, errFactoryDenied
+		return factoryPrincipal{}, errFactoryDenied
 	}
 	if strings.TrimSpace(receiptID) != "" {
 		if !a.consumeUserDirectionLocked(receiptID, binding, capability, target, requestID) {
-			return FactoryItem{}, errFactoryDenied
+			return factoryPrincipal{}, errFactoryDenied
 		}
 		principal.AuthorityOrigin = factoryAuthorityOriginVerifiedUserDirected
-		return fn(principal)
+		return principal, nil
 	}
-	return FactoryItem{}, a.challengeUserDirectionsLocked(binding, capability, target, requestID)
+	return factoryPrincipal{}, a.challengeUserDirectionsLocked(binding, capability, target, requestID)
 }
 
 // consumeUserDirectionLocked verifies one presented receipt against exactly

@@ -179,8 +179,10 @@ func TestCopyFromCarriesLiveRolloverProgress(t *testing.T) {
 	rebuiltCtrl := newTestController(true)
 	rebuiltCtrl.Resume("gen-live", 1, "seed-live", 0, 0)
 
-	runner := &Runner{Rollover: &Rollover{Controller: live, State: state}}
-	rebuilt := &Runner{Rollover: &Rollover{Controller: rebuiltCtrl, State: state}}
+	runner := &Runner{}
+	runner.SetRollover(&Rollover{Controller: live, State: state})
+	rebuilt := &Runner{}
+	rebuilt.SetRollover(&Rollover{Controller: rebuiltCtrl, State: state})
 
 	runner.CopyFrom(rebuilt)
 
@@ -230,7 +232,7 @@ func TestInstallReloadSignalsRetirementWhenTheInstallLands(t *testing.T) {
 
 	runner := NewRunner(nil, reg, policy.NewEngine(&config.Config{}, nil), state, "live-model")
 	liveCtrl := newTestController(true)
-	liveCtrl.Resume("gen-live", 2, "seed-live", 1, 4)
+	liveCtrl.Resume("gen-live", 2, "seed-live", 0, 0)
 	runner.SetRollover(&Rollover{Controller: liveCtrl, State: state})
 
 	// An idle install lands before InstallReload returns, so a reload with no
@@ -245,7 +247,7 @@ func TestInstallReloadSignalsRetirementWhenTheInstallLands(t *testing.T) {
 
 	// With a turn in flight the install waits, and so must the retirement.
 	rebuiltCtrl := newTestController(true)
-	rebuiltCtrl.Resume("gen-live", 2, "seed-live", 1, 4)
+	rebuiltCtrl.Resume("gen-live", 2, "seed-live", 0, 0)
 	rebuilt := NewRunner(nil, reg, policy.NewEngine(&config.Config{}, nil), state, "second-model")
 	rebuilt.SetRollover(&Rollover{Controller: rebuiltCtrl, State: state})
 

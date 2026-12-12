@@ -433,12 +433,8 @@ func TestRolloverAndContinueWithRolloverEnabled(t *testing.T) {
 		State:                state,
 		Model:                "test-model",
 		MaxTurnContextTokens: 1000,
-		Rollover: &Rollover{
-			Controller: ctrl,
-			State:      state,
-			Cursor:     0,
-		},
 	}
+	runner.SetRollover(&Rollover{Controller: ctrl, State: state})
 
 	wire := []schema.ChatMessage{
 		{Role: schema.RoleUser, Content: "hello"},
@@ -485,9 +481,9 @@ func TestRolloverAndContinueGoalFollowsAnchor(t *testing.T) {
 		State:                state,
 		Model:                "test-model",
 		MaxTurnContextTokens: 1000,
-		Rollover:             &Rollover{Controller: ctrl, State: state},
 		SkillIndex:           idx,
 	}
+	runner.SetRollover(&Rollover{Controller: ctrl, State: state})
 
 	fresh, err := rolloverAndContinue(context.Background(), runner, []schema.ChatMessage{{Role: schema.RoleUser, Content: "hello"}}, "test goal", runner.MaxTurnContextTokens)
 	if err != nil {
@@ -660,7 +656,7 @@ func TestRolloverArchivesAcrossMultipleTurnsAndPostRollover(t *testing.T) {
 	}
 	runner := NewRunner(p, reg, policy.NewEngine(&config.Config{}, nil), state, "test-model")
 	runner.NativeTools = true
-	runner.Rollover = &Rollover{Controller: ctrl, State: state}
+	runner.SetRollover(&Rollover{Controller: ctrl, State: state})
 
 	ctx := context.Background()
 	firstGen, firstSeq, _ := ctrl.Current()
@@ -736,9 +732,9 @@ func TestRolloverAndContinueResetsArchiveCursor(t *testing.T) {
 		State:                state,
 		Model:                "test-model",
 		MaxTurnContextTokens: 1000,
-		// A cursor left over from the larger wire that is about to be replaced.
-		Rollover: &Rollover{Controller: ctrl, State: state, Cursor: 7},
 	}
+	// A cursor left over from the larger wire that is about to be replaced.
+	runner.SetRollover(&Rollover{Controller: ctrl, State: state, Cursor: 7})
 
 	fresh, err := rolloverAndContinue(context.Background(), runner, []schema.ChatMessage{{Role: schema.RoleUser, Content: "hello"}}, "test goal", runner.MaxTurnContextTokens)
 	if err != nil {
@@ -767,7 +763,7 @@ func TestSummarizeAndContinueResetsArchiveCursor(t *testing.T) {
 	reg := registry.New()
 	state := newTestState(t)
 	runner := NewRunner(p, reg, policy.NewEngine(&config.Config{}, nil), state, "test-model")
-	runner.Rollover = &Rollover{Controller: nil, State: state, Cursor: 9}
+	runner.SetRollover(&Rollover{Controller: nil, State: state, Cursor: 9})
 
 	wire := []schema.ChatMessage{{Role: schema.RoleUser, Content: "goal"}}
 	if _, err := runner.summarizeAndContinue(context.Background(), p, "test-model", wire, "goal", nil); err != nil {
@@ -815,7 +811,7 @@ func TestSingleTurnWithManyToolCallsDoesNotTripTurnCountRollover(t *testing.T) {
 	p := &agenttest.ScriptedProvider{Responses: responses, ToolCalls: calls, FinishReasons: reasons}
 	runner := NewRunner(p, reg, policy.NewEngine(&config.Config{}, nil), state, "test-model")
 	runner.NativeTools = true
-	runner.Rollover = &Rollover{Controller: ctrl, State: state}
+	runner.SetRollover(&Rollover{Controller: ctrl, State: state})
 
 	if _, err := runner.RunTask(context.Background(), "one long turn"); err != nil {
 		t.Fatalf("RunTask: %v", err)

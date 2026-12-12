@@ -211,7 +211,11 @@ func (f *Fleet) forgeFor(ctx context.Context, repo Repo) (Forge, Credential, err
 	if cred.Kind != "pat" {
 		return nil, Credential{}, errNoForge
 	}
-	forge, err := ForgeFor(repo, forgeHTTPClient)
+	build := f.forgeBuild
+	if build == nil {
+		build = ForgeFor
+	}
+	forge, err := build(repo, forgeHTTPClient)
 	if err != nil {
 		return nil, Credential{}, err
 	}

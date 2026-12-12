@@ -492,7 +492,14 @@ func factoryClosureRecorded(i FactoryItem, p FactoryPR) bool {
 	if factoryEffectInFlight(i) {
 		return true
 	}
-	return i.Decision != nil && i.Decision.Kind == "delivery_decision"
+	// With nothing in flight, a decision is the closure having been dealt with:
+	// the merge is in the journal and factoryBeginClosure would find nothing
+	// left to change. It need not be the delivery question — a worker's
+	// question, a failed worker, an exhausted allowance or a recovery hold the
+	// item just the same, and the person's answer is what moves it next. The
+	// no-decision case has to fall through, because that is the pass that raises
+	// the delivery question.
+	return i.Decision != nil
 }
 
 // AdvanceFactory derives one next effect from durable state and fresh observations.

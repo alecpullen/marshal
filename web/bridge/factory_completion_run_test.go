@@ -499,6 +499,95 @@ func TestTickContinuedDeliveryMergeDoesNotStarveOtherItemsOrBloatJournal(t *test
 	}
 }
 
+// historyKinds reports the kinds of the events before did not have, so a test
+// that expects the journal to stay put can say what was written instead.
+func historyKinds(before, after []FactoryEvent) []string {
+	start := len(before)
+	if start > len(after) {
+		start = len(after)
+	}
+	kinds := make([]string, 0, len(after)-start)
+	for _, e := range after[start:] {
+		kinds = append(kinds, e.Kind)
+	}
+	return kinds
+}
+
+// TestTickContinuedMergeUnderAnotherDecisionJournalsNothing covers the other half
+// of the closure skip: the merge is recorded once, and the item is not rewritten
+// while it waits for the person for some other reason.
+//
+// A continued run whose effect settled into a worker's question — a failed
+// worker, an exhausted allowance or a recovery hold the item the same way — keeps
+// the merged pull request in its journal with nothing in flight. Only the
+// delivery question counted as recorded, so every pass re-entered the closure,
+// changed nothing, and bumped the version: the journal grew for as long as the
+// person took to answer.
+func TestTickContinuedMergeUnderAnotherDecisionJournalsNothing(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, item := runJournal(t, now, 12)
+	item = seedBatch(t, s, item, FactoryMergeBatch{
+		ID: "batch-run", RequestID: "merge-run", State: "complete", CompleteAfter: true, RunChoice: "continue",
+		Steps: []FactoryMergeStep{seedStep(12, "confirmed", "merged")},
+	})
+	if _, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: 4}, ""); err != nil {
+		t.Fatal(err)
+	}
+	// The run's effect settled, the completion merged the delivery pull request,
+	// and the item waits on a worker's question: the merge is journal history now
+	// and nothing is in flight.
+	waiting, err := s.Update(item.ID, "continued-question", item.Version, json.RawMessage(`{"question":true}`), func(dst *FactoryItem) error {
+		for n := range dst.Effects {
+			if dst.Effects[n].Status == "dispatched" || dst.Effects[n].Status == "uncertain" {
+				dst.Effects[n].Status = "completed"
+			}
+		}
+		dst.PRs[len(dst.PRs)-1].State = "merged"
+		factoryQuestionDecision(dst, "which base does the continued run target?", "the reviewer asks what the run does next", now)
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := reviewedPR(12)
+	merged.State = "merged"
+	forge := &batchForge{prs: map[int]FactoryPR{12: reviewedPR(12)}}
+	// The clock moves, because an item waiting on a person is re-read only every
+	// factoryWaitingObserveEvery: a frozen clock would leave this item unobserved
+	// and prove nothing about the closure pass.
+	current := now
+	c, _ := runController(s, forge, FactoryObservation{
+		BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, ObservedAt: now, PR: &merged,
+	}, func() time.Time { return current })
+
+	// One pass lets the scheduler settle the waiting item — its worker parks and
+	// the question stands. The item is re-read only every
+	// factoryWaitingObserveEvery, and the first read after that hold is the one
+	// that brings the delivery association up to date, so it is spent before the
+	// baseline: what follows must write nothing at all.
+	runTick(t, c)
+	settled := currentItem(t, s, waiting.ID)
+	if settled.Decision == nil || settled.Decision.Kind != "question" {
+		t.Fatalf("the continued run lost its question: %s %+v", settled.State, settled.Decision)
+	}
+	current = current.Add(factoryWaitingObserveEvery + time.Minute)
+	runTick(t, c)
+	settled = currentItem(t, s, waiting.ID)
+	version := settled.Version
+	for pass := 0; pass < 3; pass++ {
+		current = current.Add(factoryWaitingObserveEvery + time.Minute)
+		runTick(t, c)
+	}
+	after := currentItem(t, s, waiting.ID)
+	if after.Version != version {
+		t.Fatalf("a continued merge under another decision was journalled again: version %d→%d, state %s, new history %v",
+			version, after.Version, after.State, historyKinds(settled.History, after.History))
+	}
+	if after.Decision == nil || after.Decision.Kind != "question" {
+		t.Fatalf("the question was replaced while the merge was re-read: %s %+v", after.State, after.Decision)
+	}
+}
+
 // stoppingDelegatedEffects is a stopping turn's effects double: a child projection
 // the test settles when it likes, and cancellations that can fail, so a test can
 // prove one item's trouble does not end the pass.

@@ -35,15 +35,30 @@ func TestCosineNaNAndInfReturnZero(t *testing.T) {
 func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 	database := newTestDB(t)
 	pid := mustCreateProject(t, database, "/tmp/p")
-	chunk := func(file string, vec []float32) []db.ChunkWithVector {
-		return []db.ChunkWithVector{{
-			Chunk: db.Chunk{FilePath: file, FileHash: "h", Kind: "code", StartLine: 1, EndLine: 1, Content: file, TokenCount: 1},
-			Model: "m", Dim: 2, Vector: vec,
-		}}
+	// chunk writes one file's chunk row and its vector. The store writes
+	// those in two steps — ReplaceFileChunks, then SetVectors over the ids it
+	// stored — so a file reaches the semantic source only once both have
+	// landed, which is what the readers below must see atomically.
+	chunk := func(file string, vec []float32) {
+		t.Helper()
+		if err := database.ReplaceFileChunks(pid, file, "h", []db.Chunk{{
+			FilePath: file, FileHash: "h", Kind: "code",
+			StartLine: 1, EndLine: 1, Content: file, TokenCount: 1,
+		}}); err != nil {
+			t.Fatalf("ReplaceFileChunks(%q): %v", file, err)
+		}
+		rows, err := database.FileChunkRows(pid, file)
+		if err != nil {
+			t.Fatalf("FileChunkRows(%q): %v", file, err)
+		}
+		if len(rows) != 1 {
+			t.Fatalf("%q has %d chunk rows, want one", file, len(rows))
+		}
+		if err := database.SetVectors(pid, "m", []int64{rows[0].ID}, [][]float32{vec}); err != nil {
+			t.Fatalf("SetVectors(%q): %v", file, err)
+		}
 	}
-	if err := database.ReplaceFileChunks(pid, "a.go", "h", chunk("a.go", []float32{1, 0})); err != nil {
-		t.Fatalf("ReplaceFileChunks: %v", err)
-	}
+	chunk("a.go", []float32{1, 0})
 
 	src := NewSemanticSource(database, fakeEmbedder{}, pid)
 
@@ -63,9 +78,7 @@ func TestSemanticSourceVectorsConcurrentNoGenerationRegression(t *testing.T) {
 			}
 		}()
 	}
-	if err := database.ReplaceFileChunks(pid, "b.go", "h", chunk("b.go", []float32{0, 1})); err != nil {
-		t.Fatalf("ReplaceFileChunks b.go: %v", err)
-	}
+	chunk("b.go", []float32{0, 1})
 	wg.Wait()
 
 	rows, err := src.vectors()

@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/composer_model.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 
@@ -242,4 +243,191 @@ void main() {
     expect(view.draft, isEmpty);
     model.dispose();
   });
+
+  group('commands', () {
+    test('slash lists the commands', () async {
+      final routes = _CommandRoutes(
+        commands: const [
+          CommandInfo(
+            name: 'help',
+            description: 'Show the commands this session has',
+            kind: 'headless',
+          ),
+          CommandInfo(
+            name: 'review',
+            description: 'Review the working diff',
+            kind: 'prompt',
+            promptBody: 'Review the working diff against main.',
+          ),
+        ],
+      );
+      final view = ThreadViewState();
+      final model = routes.model(view);
+      addTearDown(model.dispose);
+
+      model.draftChanged('/');
+      await pumpEventQueue();
+      expect(model.suggestions, isNotNull);
+      expect(model.suggestions!.source, SuggestionSource.command);
+      expect([for (final item in model.suggestions!.items) item.title], [
+        '/help',
+        '/review',
+      ]);
+
+      // Typing after the slash filters the list.
+      model.draftChanged('/re');
+      expect([for (final item in model.suggestions!.items) item.title], [
+        '/review',
+      ]);
+
+      // A slash that is not at the start of the field is part of the
+      // sentence, not the beginning of a command.
+      model.draftChanged('see src/main.dart');
+      expect(model.suggestions, isNull);
+    });
+
+    test('a prompt command fills the composer', () async {
+      final routes = _CommandRoutes(
+        commands: const [
+          CommandInfo(
+            name: 'review',
+            description: 'Review the working diff',
+            kind: 'prompt',
+            promptBody: 'Review the working diff against main.',
+          ),
+        ],
+      );
+      final view = ThreadViewState();
+      final model = routes.model(view);
+      addTearDown(model.dispose);
+
+      view.draft = '/';
+      model.draftChanged('/');
+      await pumpEventQueue();
+      await model.chooseSuggestion(0);
+
+      // A prompt command is the person's own turn: its body becomes the draft
+      // and nothing is run, so they can read it before sending.
+      expect(view.draft, 'Review the working diff against main.');
+      expect(routes.ran, isEmpty);
+      expect(model.suggestions, isNull);
+    });
+
+    test('a headless command shows its text', () async {
+      final routes = _CommandRoutes(
+        commands: const [
+          CommandInfo(name: 'help', description: 'Show them', kind: 'headless'),
+        ],
+      );
+      final view = ThreadViewState();
+      final model = routes.model(view);
+      addTearDown(model.dispose);
+
+      view.draft = '/help';
+      model.draftChanged('/help');
+      await pumpEventQueue();
+      await model.chooseSuggestion(0);
+
+      expect(routes.ran, ['help']);
+      expect(model.lastResult?.text, 'ran help');
+      expect(model.lastResultCommand, 'help');
+      // The line that asked for it is cleared, so the field is ready for what
+      // comes next.
+      expect(view.draft, isEmpty);
+    });
+
+    test('Enter on a command line runs it with its arguments', () async {
+      final routes = _CommandRoutes(
+        commands: const [
+          CommandInfo(name: 'review', description: 'Review', kind: 'headless'),
+        ],
+      );
+      final view = ThreadViewState()..draft = '/review main';
+      final model = routes.model(view);
+      addTearDown(model.dispose);
+
+      await model.send('/review main');
+      expect(routes.ran, ['review main']);
+      expect(routes.argsSeen.single, ['main']);
+      expect(routes.prompts, isEmpty, reason: 'a command is not a turn');
+    });
+
+    test('a command during a turn says to wait', () async {
+      final routes = _CommandRoutes(
+        commands: const [
+          CommandInfo(name: 'help', description: 'Show them', kind: 'headless'),
+        ],
+        failWith: BridgeFailure(409, '{"error":"Wait for the turn to finish."}'),
+      );
+      final view = ThreadViewState();
+      final model = routes.model(view);
+      addTearDown(model.dispose);
+
+      await model.runCommand('help', const []);
+      expect(model.failure, 'Wait for the turn to finish.');
+      expect(model.lastResult, isNull);
+    });
+
+    test('a command list that fails says so in the menu', () async {
+      final routes = _CommandRoutes(
+        failList: Exception('the agent did not answer'),
+      );
+      final view = ThreadViewState();
+      final model = routes.model(view);
+      addTearDown(model.dispose);
+
+      model.draftChanged('/');
+      await pumpEventQueue();
+      expect(model.suggestions, isNotNull);
+      expect(model.suggestions!.items, isEmpty);
+      expect(model.suggestions!.error, contains('the agent did not answer'));
+    });
+  });
+}
+
+/// The command routes a composer posts, recorded so a test can see what ran.
+class _CommandRoutes {
+  _CommandRoutes({this.commands = const [], this.failList, this.failWith});
+
+  final List<CommandInfo> commands;
+
+  /// What the command list throws instead of answering.
+  final Object? failList;
+
+  /// What a command run throws instead of answering.
+  final Object? failWith;
+
+  final ran = <String>[];
+  final argsSeen = <List<String>>[];
+  final prompts = <String>[];
+
+  Future<CommandList> list() async {
+    final failure = failList;
+    if (failure != null) throw failure;
+    return CommandList(commands: commands);
+  }
+
+  Future<CommandResult> run(String name, List<String> args) async {
+    ran.add([name, ...args].join(' '));
+    argsSeen.add(args);
+    final failure = failWith;
+    if (failure != null) throw failure;
+    return CommandResult(text: 'ran $name');
+  }
+
+  ComposerModel model(ThreadViewState view) => ComposerModel(
+    prompt: (text) async => prompts.add(text),
+    steer: (_) async {},
+    cancel: () async {},
+    setMode: (_) async {},
+    access: () async => const AccessState(
+      mode: 'act',
+      auto: false,
+      system: false,
+      revision: 1,
+    ),
+    commands: list,
+    runCommand: run,
+    view: view,
+  );
 }

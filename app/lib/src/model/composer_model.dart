@@ -86,6 +86,102 @@ class DraftReceipt {
       : 'DraftReceipt(kept on $host)';
 }
 
+/// One line typed as a command: its name, without the slash, and the words
+/// that followed it.
+@immutable
+class CommandLine {
+  const CommandLine(this.name, this.args);
+
+  final String name;
+  final List<String> args;
+}
+
+/// Parses "/name arg arg" into its name and arguments, split as the terminal
+/// splits them, or null when the text is not a command line.
+CommandLine? parseCommandLine(String text) {
+  final trimmed = text.trim();
+  if (!trimmed.startsWith('/')) return null;
+  final parts = [
+    for (final part in trimmed.substring(1).split(RegExp(r'\s+')))
+      if (part.isNotEmpty) part,
+  ];
+  if (parts.isEmpty) return null;
+  return CommandLine(parts.first, parts.skip(1).toList());
+}
+
+/// What an open suggestion menu is offering (composer decision 2 and 3).
+enum SuggestionSource {
+  /// The session's slash commands, opened by a leading "/".
+  command,
+
+  /// The files in the thread's work, opened by "@".
+  file,
+}
+
+/// One row of the open suggestion menu: what choosing it inserts or runs, and
+/// the line that says what it is.
+@immutable
+class SuggestionItem {
+  const SuggestionItem({
+    required this.title,
+    required this.value,
+    this.detail,
+  });
+
+  /// What the row shows, in mono: "/help", "lib/src/main.dart".
+  final String title;
+
+  /// What the row stands for: the command's name without its slash, or the
+  /// file's path relative to the session's directory.
+  final String value;
+
+  /// What it is, one line, or null for none.
+  final String? detail;
+}
+
+/// The suggestion menu's open state, or null when no menu is open.
+///
+/// It is derived from the text on every change and holds no state of its own
+/// beyond the selected row, so the field's own text is always the authority
+/// on what is offered.
+@immutable
+class Suggestions {
+  const Suggestions({
+    required this.source,
+    required this.items,
+    required this.query,
+    this.selected = 0,
+    this.error,
+  });
+
+  final SuggestionSource source;
+  final List<SuggestionItem> items;
+
+  /// What was typed after the opening character, which the items matched.
+  final String query;
+
+  /// The selected row's index.
+  final int selected;
+
+  /// Why the list could not be read, in words. A list that failed says so
+  /// where its rows would be, rather than opening an empty menu.
+  final String? error;
+
+  bool get isEmpty => items.isEmpty;
+
+  /// The same list with another row selected, or this one when [index] is not
+  /// a row it has.
+  Suggestions withSelected(int index) => index < 0 || index >= items.length
+      ? this
+      : Suggestions(
+          source: source,
+          items: items,
+          query: query,
+          selected: index,
+          error: error,
+        );
+}
+
 /// One thread's composer: whether a turn is running, whether the session can
 /// only be read, and the routes a send, a stop and a mode change post.
 ///
@@ -119,6 +215,8 @@ class ComposerModel extends ChangeNotifier {
     receipt,
     Future<bool> Function()? recordsSends,
     String Function()? newRequestID,
+    Future<CommandList> Function()? commands,
+    Future<CommandResult> Function(String name, List<String> args)? runCommand,
   }) : _prompt = prompt,
        _steer = steer,
        _cancel = cancel,
@@ -129,6 +227,8 @@ class ComposerModel extends ChangeNotifier {
        _receipt = receipt,
        _recordsSends = recordsSends,
        _newRequestID = newRequestID ?? _mintRequestID,
+       _commandsRoute = commands,
+       _runCommandRoute = runCommand,
        _host = host,
        _running = running,
        _readOnly = readOnly,
@@ -184,6 +284,8 @@ class ComposerModel extends ChangeNotifier {
       receipt: (operation, requestID) =>
           client.sendReceipt(sessionId, operation, requestID),
       recordsSends: client.recordsSends,
+      commands: () => client.commands(sessionId),
+      runCommand: (name, args) => client.runCommand(sessionId, name, args),
       view: view,
       running: running,
       host: host,
@@ -198,6 +300,9 @@ class ComposerModel extends ChangeNotifier {
     bool running = false,
     bool readOnly = false,
     String host = '',
+    CommandResult? lastResult,
+    String? lastResultCommand,
+    String? failure,
   }) {
     final model = ComposerModel(
       prompt: (_) async {},
@@ -215,7 +320,11 @@ class ComposerModel extends ChangeNotifier {
       readOnly: readOnly,
       host: host,
     );
-    model._draftReceipt = draftReceipt;
+    model
+      .._draftReceipt = draftReceipt
+      .._lastResult = lastResult
+      .._lastResultCommand = lastResultCommand
+      .._failure = failure;
     return model;
   }
 
@@ -264,6 +373,37 @@ class ComposerModel extends ChangeNotifier {
   String? _failure;
   DraftReceipt? _draftReceipt;
   bool? _receiptsAvailable;
+
+  /// The route that lists the session's commands, and the one that runs one.
+  /// Both are null on a composer built without them, which offers no command
+  /// menu at all.
+  final Future<CommandList> Function()? _commandsRoute;
+  final Future<CommandResult> Function(String name, List<String> args)?
+  _runCommandRoute;
+
+  /// The commands this session offers. Asked once per thread, the first time
+  /// the command menu opens.
+  List<CommandInfo> _commands = const [];
+  bool _commandsAsked = false;
+  bool _commandsLoading = false;
+  String? _commandsError;
+
+  /// The open suggestion menu, or null when none is open.
+  Suggestions? _suggestions;
+
+  /// The field text the open menu was derived from. It is the model's own
+  /// copy because the widget reports a change before it writes the thread's
+  /// draft, so reading the draft here would rebuild the menu from the text the
+  /// person has already moved past.
+  String _menuText = '';
+
+  /// The last command's output, shown under the composer until it is
+  /// dismissed or another command runs.
+  CommandResult? _lastResult;
+
+  /// The name of the command [lastResult] belongs to, so a panel can say which
+  /// command produced it.
+  String? _lastResultCommand;
 
   static final _random = Random();
   static int _requestSeq = 0;
@@ -314,6 +454,214 @@ class ComposerModel extends ChangeNotifier {
   /// this thread's host, so a composer built for another host never redraws it.
   DraftReceipt? get draftReceipt => _draftReceipt;
 
+  /// The commands this session offers, in the agent's order. Empty until the
+  /// menu first opens, and on a composer built without the command routes.
+  List<CommandInfo> get commands => _commands;
+
+  /// Whether the command list is being read.
+  bool get commandsLoading => _commandsLoading;
+
+  /// Why the command list could not be read, in words. The menu says so where
+  /// its rows would be rather than opening empty.
+  String? get commandsError => _commandsError;
+
+  /// The open suggestion menu, or null when none is open.
+  Suggestions? get suggestions => _suggestions;
+
+  /// The last command's output, drawn under the composer until it is
+  /// dismissed.
+  CommandResult? get lastResult => _lastResult;
+
+  /// The name of the command [lastResult] belongs to.
+  String? get lastResultCommand => _lastResultCommand;
+
+  /// Whether this composer offers a command menu at all.
+  bool get offersCommands => _commandsRoute != null;
+
+  /// Reads the session's commands, once per thread.
+  ///
+  /// It runs when the command menu first opens rather than when the thread
+  /// opens: a person who never types "/" never pays for the list, and the
+  /// agent is not asked the question it would have to answer at every attach.
+  Future<void> loadCommands() async {
+    if (_commandsAsked) return;
+    final route = _commandsRoute;
+    _commandsAsked = true;
+    if (route == null) return;
+    _commandsLoading = true;
+    _commandsError = null;
+    notifyListeners();
+    try {
+      final list = await route();
+      _commands = list.commands;
+    } catch (error) {
+      _commandsError = _words(error);
+    }
+    _commandsLoading = false;
+    _refreshMenu();
+    notifyListeners();
+  }
+
+  /// The field's text changed: open, filter or close the suggestion menu.
+  ///
+  /// The menu is derived from the text alone, so the field's own draft stays
+  /// the authority on what is offered and a reconnect that restores a draft
+  /// restores its menu too.
+  void draftChanged(String text) {
+    _menuText = text;
+    final before = _suggestions;
+    final after = _menuFor(text);
+    if (after == null && before == null) return;
+    if (after != null &&
+        before != null &&
+        after.source == before.source &&
+        after.query == before.query) {
+      return;
+    }
+    _suggestions = after;
+    // The command list is asked for the first time the menu opens, which is
+    // the first moment it is needed.
+    if (after != null &&
+        after.source == SuggestionSource.command &&
+        !_commandsAsked) {
+      unawaited(loadCommands());
+    }
+    notifyListeners();
+  }
+
+  /// The menu for one text, or null when it offers nothing.
+  Suggestions? _menuFor(String text) {
+    // A command is only offered at the start of the field: a "/" mid-sentence
+    // is part of the sentence, not the beginning of a command.
+    if (text.startsWith('/') && offersCommands) {
+      final word = text.split(RegExp(r'\s+')).first;
+      final query = word.substring(1);
+      final items = [
+        for (final command in _commands)
+          // `hidden` is the wire's own flag and is absent when false.
+          if (command.hidden != true && command.name.startsWith(query))
+            SuggestionItem(
+              title: '/${command.name}',
+              value: command.name,
+              detail: command.description,
+            ),
+      ];
+      return Suggestions(
+        source: SuggestionSource.command,
+        items: items,
+        query: query,
+        error: _commandsError,
+      );
+    }
+    return null;
+  }
+
+  /// Rebuilds the open menu after what it lists changed, leaving it closed
+  /// when it was closed.
+  void _refreshMenu() {
+    if (_suggestions == null) return;
+    final menu = _menuFor(_menuText);
+    _suggestions = menu?.withSelected(_suggestions!.selected);
+    if (_suggestions == null) return;
+    // A list that was reloaded keeps the row the keyboard had, unless the list
+    // it now shows is shorter than that.
+    final selected = _suggestions!.selected;
+    if (selected >= _suggestions!.items.length && _suggestions!.items.isNotEmpty) {
+      _suggestions = _suggestions!.withSelected(0);
+    }
+  }
+
+  /// Selects another row of the open menu.
+  void moveSuggestion(int index) {
+    final menu = _suggestions;
+    if (menu == null || menu.items.isEmpty) return;
+    final count = menu.items.length;
+    final wrapped = ((index % count) + count) % count;
+    _suggestions = menu.withSelected(wrapped);
+    notifyListeners();
+  }
+
+  /// Closes the menu without choosing anything.
+  void dismissSuggestions() {
+    if (_suggestions == null) return;
+    _suggestions = null;
+    notifyListeners();
+  }
+
+  /// Chooses one row of the open menu.
+  ///
+  /// A prompt command is the person's own turn, so its body replaces the draft
+  /// and nothing is run: they read it, change it if they want, and send it. A
+  /// headless command runs, with the words that followed its name as
+  /// arguments, and its output is drawn under the field.
+  Future<void> chooseSuggestion(int index) async {
+    final menu = _suggestions;
+    if (menu == null || menu.items.isEmpty) return;
+    final item = menu.items[index.clamp(0, menu.items.length - 1)];
+    dismissSuggestions();
+    switch (menu.source) {
+      case SuggestionSource.command:
+        final command = _commandNamed(item.value);
+        final body = command?.promptBody;
+        if (command?.kind == 'prompt' && body != null && body.isNotEmpty) {
+          view.draft = body;
+          notifyListeners();
+          return;
+        }
+        await runCommand(item.value, _argumentsAfter(_menuText, item.value));
+      case SuggestionSource.file:
+        break;
+    }
+  }
+
+  /// The command of this name, or null when the list does not have it.
+  CommandInfo? _commandNamed(String name) {
+    for (final command in _commands) {
+      if (command.name == name) return command;
+    }
+    return null;
+  }
+
+  /// Runs one of the session's commands and draws what it produced.
+  ///
+  /// A command refused because a turn is running is not a failure of the
+  /// command: the bridge's own words say to wait, and they are drawn as the
+  /// composer's failure line, which is where the person is looking.
+  Future<void> runCommand(String name, List<String> args) async {
+    final route = _runCommandRoute;
+    if (route == null || _readOnly) return;
+    _failure = null;
+    _lastResult = null;
+    _lastResultCommand = null;
+    _suggestions = null;
+    notifyListeners();
+    try {
+      _lastResult = await route(name, args);
+      _lastResultCommand = name;
+      // Running a command clears the line that asked for it, so the field is
+      // ready for what comes next.
+      _clearDraft(view.draft);
+    } catch (error) {
+      _failure = _words(error);
+    }
+    notifyListeners();
+  }
+
+  /// Dismisses the last command's output.
+  void dismissResult() {
+    if (_lastResult == null && _lastResultCommand == null) return;
+    _lastResult = null;
+    _lastResultCommand = null;
+    notifyListeners();
+  }
+
+  /// The words that followed a command's name on the line that ran it.
+  static List<String> _argumentsAfter(String text, String name) {
+    final rest = parseCommandLine(text);
+    if (rest == null || rest.name != name) return const [];
+    return rest.args;
+  }
+
   /// Takes the running flag from what the session reports, so a screen that
   /// reopens a live thread offers Steer and Stop.
   ///
@@ -342,6 +690,14 @@ class ComposerModel extends ChangeNotifier {
   Future<void> send(String text) async {
     final message = text.trim();
     if (message.isEmpty || _readOnly) return;
+    // "/name args" is a command, not a turn: pressing Enter on it runs the
+    // command, with the words after its name as its arguments, as the terminal
+    // does.
+    final line = parseCommandLine(message);
+    if (line != null && offersCommands) {
+      await runCommand(line.name, line.args);
+      return;
+    }
     _failure = null;
     // A new send supersedes the last receipt: what a previous send became is
     // not what this one did, and a stale "Queued on …" must not outlive the

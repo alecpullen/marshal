@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart'
     show InputDecoration, Material, MaterialType, TextField;
@@ -29,6 +30,10 @@ class Composer extends StatelessWidget {
     this.onStop,
     this.onMode,
     this.onModel,
+    this.suggestions,
+    this.onSuggestionMove,
+    this.onSuggestionChoose,
+    this.onSuggestionDismiss,
   });
 
   final TextEditingController controller;
@@ -66,6 +71,23 @@ class Composer extends StatelessWidget {
 
   /// Opens the model menu.
   final VoidCallback? onModel;
+
+  /// The open suggestion menu, drawn above the field because that is where
+  /// the text it completes is (`SuggestionMenu`). Null draws none.
+  final Widget? suggestions;
+
+  /// Moves the open menu's selection by [step] rows. The field keeps the
+  /// keyboard while the menu is open — a suggestion list that took it would
+  /// stop the person typing the word it is completing — so the field forwards
+  /// arrows, Enter and Escape here instead.
+  final void Function(int step)? onSuggestionMove;
+
+  /// Chooses the open menu's selected row. Enter reaches this while the menu is
+  /// open, so Enter completes rather than sends.
+  final VoidCallback? onSuggestionChoose;
+
+  /// Closes the open menu without choosing.
+  final VoidCallback? onSuggestionDismiss;
 
   /// A chip that opens a menu when it has one: the kit's one clickable, so an
   /// actionable chip behaves like every other control.
@@ -135,18 +157,41 @@ class Composer extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (suggestions != null) ...[
+              suggestions!,
+              const SizedBox(height: Space.s8),
+            ],
             Material(
               type: MaterialType.transparency,
-              child: TextField(
-                controller: controller,
-                minLines: 1,
-                maxLines: 6,
-                style: e.body,
-                cursorColor: e.accent,
-                onSubmitted: (_) => onSend?.call(),
-                decoration: InputDecoration.collapsed(
-                  hintText: hint,
-                  hintStyle: e.body.tint(e.faint),
+              // While a menu is open the field keeps the keyboard and forwards
+              // the three keys the menu listens for. A list that took focus
+              // would stop the person typing the word it is completing, and a
+              // raw Enter reaches the field's shortcuts but never its
+              // onSubmitted, so the forwarding has to wrap the field.
+              child: CallbackShortcuts(
+                bindings: suggestions == null
+                    ? const <ShortcutActivator, VoidCallback>{}
+                    : <ShortcutActivator, VoidCallback>{
+                        const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
+                            onSuggestionMove?.call(1),
+                        const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
+                            onSuggestionMove?.call(-1),
+                        const SingleActivator(LogicalKeyboardKey.enter): () =>
+                            onSuggestionChoose?.call(),
+                        const SingleActivator(LogicalKeyboardKey.escape): () =>
+                            onSuggestionDismiss?.call(),
+                      },
+                child: TextField(
+                  controller: controller,
+                  minLines: 1,
+                  maxLines: 6,
+                  style: e.body,
+                  cursorColor: e.accent,
+                  onSubmitted: (_) => onSend?.call(),
+                  decoration: InputDecoration.collapsed(
+                    hintText: hint,
+                    hintStyle: e.body.tint(e.faint),
+                  ),
                 ),
               ),
             ),

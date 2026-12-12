@@ -2774,6 +2774,81 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'thread · a command result',
+    ready: () => _threadScreen(
+      composer: _commandComposer(
+        command: 'help',
+        result: const contract.CommandResult(
+          text: 'The commands are /help, /review and /model.',
+        ),
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(
+          state: kind,
+          composer: _commandComposer(
+            command: 'help',
+            result: const contract.CommandResult(
+              text: 'The commands are /help, /review and /model.',
+            ),
+          ),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · a command panel',
+    ready: () => _threadScreen(
+      composer: _commandComposer(
+        command: 'help',
+        result: const contract.CommandResult(
+          doc: contract.WireDoc(
+            title: 'Commands',
+            footer: 'esc closes',
+            rows: [
+              contract.WireRow(header: 'Chat'),
+              contract.WireRow(text: '/help', detail: 'Show the commands'),
+              contract.WireRow(text: '/review', detail: 'Review the working diff'),
+            ],
+          ),
+        ),
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(
+          state: kind,
+          composer: _commandComposer(
+            command: 'help',
+            result: const contract.CommandResult(
+              doc: contract.WireDoc(
+                title: 'Commands',
+                footer: 'esc closes',
+                rows: [
+                  contract.WireRow(header: 'Chat'),
+                  contract.WireRow(text: '/help', detail: 'Show the commands'),
+                  contract.WireRow(text: '/review', detail: 'Review the working diff'),
+                ],
+              ),
+            ),
+          ),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · a command refused',
+    ready: () => _threadScreen(
+      composer: _commandComposer(failure: 'Wait for the turn to finish.'),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadScreen(
+          state: kind,
+          composer: _commandComposer(failure: 'Wait for the turn to finish.'),
+        ),
+    },
+  ),
+  ScreenCase(
     name: 'session thread',
     ready: () => _threadScreen(
       thread: _sessionThreadRef,
@@ -3180,6 +3255,24 @@ Widget _drainComposer({required DraftPlacement placement}) {
     ),
   );
   return ThreadComposer(model: model, view: view, onOpenHost: (_) {});
+}
+
+/// A thread's composer with a command's answer under it (composer decision 2):
+/// the text it produced, the panel of rows it produced, or the bridge's
+/// refusal — a command sent while a turn is running says to wait.
+Widget _commandComposer({
+  contract.CommandResult? result,
+  String? command,
+  String? failure,
+}) {
+  final view = ThreadViewState();
+  final model = ComposerModel.fixture(
+    view: view,
+    lastResult: result,
+    lastResultCommand: command,
+    failure: failure,
+  );
+  return ThreadComposer(model: model, view: view);
 }
 
 /// One coordinated task as the Marshal fixture names it.

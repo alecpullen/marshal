@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 )
@@ -199,8 +200,15 @@ func TestCompletionContinueRun(t *testing.T) {
 	if decided.State != "needs_input" || decided.Decision == nil || decided.Decision.Kind != "delivery_decision" {
 		t.Fatalf("continued run decision: %s %+v", decided.State, decided.Decision)
 	}
-	if len(decided.Workers) != 1 || decided.Workers[0].Parked || len(decided.Effects) != 1 || decided.Effects[0].Status != "completed" {
-		t.Fatalf("continued run lost its checkout: %+v %+v", decided.Workers, decided.Effects)
+	// The run waits for the person now, and a wait parks the idle worker so the
+	// lane and slot go back to the factory (spec §3.3). The park is journalled
+	// after the completed effect: the worker, its session and its checkout are
+	// all kept, which is what the continued run was promised.
+	if len(decided.Workers) != 1 || !decided.Workers[0].Parked {
+		t.Fatalf("continued run lost its worker: %+v", decided.Workers)
+	}
+	if len(decided.Effects) != 2 || decided.Effects[0].Status != "completed" || decided.Effects[1].Kind != "park" || decided.Effects[1].Status != "completed" {
+		t.Fatalf("continued run did not park while it waits: %+v", decided.Effects)
 	}
 	if len(effects.cancels) != 0 {
 		t.Fatalf("continued run cancelled after settling: %v", effects.cancels)
@@ -249,8 +257,8 @@ func TestCompletionContinueAfterDeliveryMerge(t *testing.T) {
 	if decided.Decision == nil || decided.Decision.Kind != "delivery_decision" || decided.State != "needs_input" {
 		t.Fatalf("continued run decision: %s %+v", decided.State, decided.Decision)
 	}
-	if len(decided.Workers) != 1 || decided.Workers[0].Parked || len(decided.PRs) != 1 || len(forge.merges) != 1 {
-		t.Fatalf("continued run lost its checkout or opened a replacement: %+v %+v", decided, forge.merges)
+	if len(decided.Workers) != 1 || !decided.Workers[0].Parked || len(decided.PRs) != 1 || len(forge.merges) != 1 {
+		t.Fatalf("continued run lost its worker or opened a replacement: %+v %+v", decided, forge.merges)
 	}
 	if factoryCompletionStatus(decided) != "complete" || len(decided.Completion.Records) != 1 || len(effects.cancels) != 0 {
 		t.Fatalf("continued run altered completion: %+v %v", decided.Completion, effects.cancels)
@@ -414,4 +422,213 @@ func TestCompletionExternalClosureUnchanged(t *testing.T) {
 			t.Fatalf("closed item cancelled: %v", effects.cancels)
 		}
 	})
+}
+
+// queuedBehind journals a second item the factory has not started, so a pass that
+// stops at the first item is visible as one that never reached this one.
+func queuedBehind(t *testing.T, s *FactoryStore, now time.Time) FactoryItem {
+	t.Helper()
+	req := factoryReq()
+	req.RequestID, req.Title = "behind-create", "behind"
+	req.Config.TargetBranch = "main"
+	created, err := s.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.Update(created.ID, "behind-queued", created.Version, json.RawMessage(`{"behind":true}`), func(dst *FactoryItem) error {
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: now}}
+		dst.State = "queued"
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saved
+}
+
+// TestTickContinuedDeliveryMergeDoesNotStarveOtherItemsOrBloatJournal covers the
+// factory's starvation loop.
+//
+// A run the completion kept alive keeps a merged delivery pull request in the
+// journal. Re-entering that closure on every pass appended a no-op entry and
+// ended the tick at that item, so nothing behind it was ever scheduled and the
+// continued run was rewritten forever without anything happening.
+func TestTickContinuedDeliveryMergeDoesNotStarveOtherItemsOrBloatJournal(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, item := runJournal(t, now, 12)
+	item = seedBatch(t, s, item, FactoryMergeBatch{
+		ID: "batch-run", RequestID: "merge-run", State: "complete", CompleteAfter: true, RunChoice: "continue",
+		Steps: []FactoryMergeStep{seedStep(12, "confirmed", "merged")},
+	})
+	// Lanes for the item behind the run as well as for the run's own worker.
+	if _, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: 4}, ""); err != nil {
+		t.Fatal(err)
+	}
+	merged := reviewedPR(12)
+	merged.State = "merged"
+	forge := &batchForge{prs: map[int]FactoryPR{12: reviewedPR(12)}}
+	c, _ := runController(s, forge, FactoryObservation{
+		BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, ObservedAt: now, PR: &merged,
+	}, func() time.Time { return now })
+	behind := queuedBehind(t, s, now)
+
+	runTick(t, c)
+	if current, err := s.Get(behind.ID); err != nil {
+		t.Fatal(err)
+	} else if len(current.Effects) == 0 {
+		t.Fatalf("the pass journalled the closure and ended before the item behind it: %+v", current)
+	}
+
+	settleRunEffect(t, s, item.ID, now)
+	runTick(t, c)
+	decided := currentItem(t, s, item.ID)
+	if decided.Decision == nil || decided.Decision.Kind != "delivery_decision" {
+		t.Fatalf("continued run decision: %s %+v", decided.State, decided.Decision)
+	}
+	// The run asks its own question and, waiting for the person, parks its
+	// worker. From there a pass has nothing left to write to it.
+	settled := currentItem(t, s, item.ID)
+	version, history := settled.Version, len(settled.History)
+	for pass := 0; pass < 3; pass++ {
+		runTick(t, c)
+	}
+	after := currentItem(t, s, item.ID)
+	if after.Version != version || len(after.History) != history {
+		t.Fatalf("the continued run was rewritten on a later pass: version %d→%d, history %d→%d",
+			version, after.Version, history, len(after.History))
+	}
+}
+
+// stoppingDelegatedEffects is a stopping turn's effects double: a child projection
+// the test settles when it likes, and cancellations that can fail, so a test can
+// prove one item's trouble does not end the pass.
+type stoppingDelegatedEffects struct {
+	*loopEffects
+	mu          sync.Mutex
+	projection  FactoryChildSession
+	cancelErrs  []error
+	cancelCalls int
+}
+
+func (f *stoppingDelegatedEffects) ObserveChildren(context.Context, FactoryItem, FactoryDelegatedTurn) (FactoryChildSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.projection, nil
+}
+
+func (f *stoppingDelegatedEffects) CancelChildren(context.Context, FactoryItem) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cancelCalls++
+	if f.cancelCalls <= len(f.cancelErrs) {
+		return f.cancelErrs[f.cancelCalls-1]
+	}
+	return nil
+}
+
+func (f *stoppingDelegatedEffects) settleChildren() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.projection = FactoryChildSession{SessionID: "s1", Known: true,
+		Children: []FactoryChild{{SessionID: "s1", ID: 7, Status: "done", Terminal: true}}}
+}
+
+func (f *stoppingDelegatedEffects) cancels() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cancelCalls
+}
+
+// stoppingDelegatedItem journals a stop over a turn that handed back delegated
+// work whose child is still running.
+func stoppingDelegatedItem(t *testing.T, s *FactoryStore, now time.Time) FactoryItem {
+	t.Helper()
+	req := factoryReq()
+	req.RequestID, req.Title = "stopping-create", "stopping"
+	req.Config.TargetBranch = "main"
+	created, err := s.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.Update(created.ID, "stopping-turn", created.Version, json.RawMessage(`{"stopping":true}`), func(dst *FactoryItem) error {
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: now}}
+		dst.State = "stopping"
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.BaseSHA = "base"
+		dst.Workers = []FactoryWorker{{AgentID: "agent-s1", SessionID: "s1", Role: "implementer", SpawnEffectID: "spawn"}}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "base"}}
+		dst.Effects = []FactoryEffect{{
+			ID: "op1", Kind: "implement", Status: "dispatched", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1,
+			Worker: &dst.Workers[0], ExpectedBase: "base",
+			Delegated: &FactoryDelegatedTurn{
+				EffectID: "op1", WorkerID: "agent-s1", SessionID: "s1", ParentTurnID: "turn:1",
+				ChildIDs: []int64{7}, State: factoryDelegatedDispatched,
+			},
+		}}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saved
+}
+
+// TestStoppingDelegatedItemSettlesAndDoesNotStarveFactory covers a stop over a
+// turn that handed back delegated work.
+//
+// A cancellation the destination does not acknowledge is that item's own trouble:
+// it is journalled against the item and the pass still schedules what is beside
+// it. Once every child is proven terminal the effect settles, and the item's own
+// stop path parks the worker and stops it — without waiting for a restart.
+func TestStoppingDelegatedItemSettlesAndDoesNotStarveFactory(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, err := s.PutHostSettings(FactoryHostSettings{Lanes: 4}, ""); err != nil {
+		t.Fatal(err)
+	}
+	item := stoppingDelegatedItem(t, s, now)
+	behind := queuedBehind(t, s, now)
+	effects := &stoppingDelegatedEffects{
+		loopEffects: &loopEffects{store: s, observation: FactoryObservation{
+			BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true, ObservedAt: now,
+			Workers: []FactoryWorker{{AgentID: "agent-s1", SessionID: "s1", Role: "implementer", SpawnEffectID: "spawn"}},
+		}},
+		projection: FactoryChildSession{SessionID: "s1", Known: true,
+			Children: []FactoryChild{{SessionID: "s1", ID: 7, Status: "running"}}},
+		cancelErrs: []error{errors.New("the destination did not take the cancellation")},
+	}
+	c := NewFactoryController(s, effects, func() time.Time { return now })
+	c.admitAfterRecovery()
+
+	// The pass whose cancellation failed still visits the items beside this one.
+	runTick(t, c)
+	if got := effects.cancels(); got != 1 {
+		t.Fatalf("the stopping turn was cancelled %d times, want the one attempt", got)
+	}
+	if current, err := s.Get(behind.ID); err != nil {
+		t.Fatal(err)
+	} else if len(current.Effects) == 0 {
+		t.Fatalf("a cancellation error ended the pass before the items behind it: %+v", current)
+	}
+	stopping := currentItem(t, s, item.ID)
+	if stopping.State != "stopping" || len(stopping.Effects) != 1 || stopping.Effects[0].Status != "dispatched" {
+		t.Fatalf("the stopping turn settled before its children: %s %+v", stopping.State, stopping.Effects)
+	}
+
+	// The child finishes: the turn's effect settles, the worker parks and the
+	// item stops.
+	effects.settleChildren()
+	done := tickUntil(t, c, s, item.ID, func(i FactoryItem) bool { return i.State == "stopped" })
+	for _, e := range done.Effects {
+		if e.Status == "dispatched" || e.Status == "uncertain" {
+			t.Fatalf("the stopped item kept an effect in flight: %+v", done.Effects)
+		}
+	}
+	if len(done.Workers) != 1 || !done.Workers[0].Parked {
+		t.Fatalf("the stopped item kept a live worker: %+v", done.Workers)
+	}
 }

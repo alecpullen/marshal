@@ -452,6 +452,21 @@ func factoryBuiltOnOf(need FactoryItem) factoryBuiltOn {
 	return out
 }
 
+// factorySourcePrompt names where an approved plan or spec was read from, so a
+// worker whose checkout does not carry that file knows why it is missing and
+// that the text above is the approved version (spec 4 D7).
+//
+// It renders nothing at all when the approval records no source, which is what
+// keeps the prompt of every item approved from inline text byte for byte what it
+// always was.
+func factorySourcePrompt(role string, from *FactorySource) string {
+	if from == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s source: %s at commit %s (branch %s). It may not be on your branch; the text above is the approved version.\n",
+		role, from.Path, from.Commit, from.Ref)
+}
+
 // factoryBuiltOnSection renders what a stacked item's reviewer is told it builds
 // on: one paragraph per need, then the bound of the review. An empty list
 // renders nothing at all, so an item with no needs has the prompt it always had.
@@ -697,7 +712,10 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 	}
 	a := item.Approvals[len(item.Approvals)-1]
 	var b strings.Builder
-	fmt.Fprintf(&b, "Factory operation ID: %s\nTask: %s\nApproved plan:\n%s\nApproved spec:\n%s\n", effect.ID, item.Title, a.Plan, a.Spec)
+	fmt.Fprintf(&b, "Factory operation ID: %s\nTask: %s\nApproved plan:\n%s\n", effect.ID, item.Title, a.Plan)
+	b.WriteString(factorySourcePrompt("Plan", a.PlanFrom))
+	fmt.Fprintf(&b, "Approved spec:\n%s\n", a.Spec)
+	b.WriteString(factorySourcePrompt("Spec", a.SpecFrom))
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Use ask mode; do not edit files. Report inputsAccessible, baseSha, headSha, and findings (possibly []).\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
 		b.WriteString(factoryReviewerDelegationSection(a.ReviewerSubagents))

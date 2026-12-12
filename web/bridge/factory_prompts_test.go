@@ -1342,3 +1342,51 @@ func TestParseFactoryReportAcceptsRawAndBareFencedJSON(t *testing.T) {
 		}
 	})
 }
+
+// TestPromptNamesTheSpecSource proves an approval that records where its spec
+// came from says so after the text, so a worker whose checkout does not carry
+// that file knows why it is missing and that the inline text is the one to
+// judge against (spec 4 D7).
+func TestPromptNamesTheSpecSource(t *testing.T) {
+	i := loopItem()
+	i.Approvals[0].SpecFrom = &FactorySource{Ref: "docs/x", Path: "docs/design.md", Commit: "1a2b3c4d5e6f", Blob: "b10b"}
+	e := factoryNext(&i, "review", "reviewer", 1, time.Now())
+	prompt, err := BuildFactoryPrompt(i, *e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Spec source: docs/design.md at commit 1a2b3c4d5e6f (branch docs/x). It may not be on your branch; the text above is the approved version.\n"
+	if !strings.Contains(prompt, want) {
+		t.Fatalf("prompt does not carry the source sentence %q:\n%s", want, prompt)
+	}
+	if strings.Contains(prompt, "Plan source:") {
+		t.Fatalf("prompt names a plan source the approval does not record:\n%s", prompt)
+	}
+	// The sentence follows the spec text it describes.
+	if strings.Index(prompt, want) < strings.Index(prompt, "Approved spec:") {
+		t.Fatalf("the source sentence is not after the spec text:\n%s", prompt)
+	}
+}
+
+// TestPromptWithoutSourcesIsUnchanged proves an approval that records no source
+// writes the approved inputs exactly as the prompt always has: the same bytes,
+// in the same order, with no added line.
+func TestPromptWithoutSourcesIsUnchanged(t *testing.T) {
+	i := loopItem()
+	e := factoryNext(&i, "implement", "implementer", 1, time.Now())
+	prompt, err := BuildFactoryPrompt(i, *e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Factory operation ID: " + e.ID + "\nTask: " + i.Title + "\nApproved plan:\n" + i.Draft.Plan + "\nApproved spec:\n" + i.Draft.Spec + "\n"
+	head := prompt
+	if len(head) > len(want) {
+		head = head[:len(want)]
+	}
+	if head != want {
+		t.Fatalf("the approved inputs are not the bytes they always were:\ngot  %q\nwant %q", head, want)
+	}
+	if strings.Contains(prompt, " source: ") {
+		t.Fatalf("a prompt with no recorded source names one:\n%s", prompt)
+	}
+}

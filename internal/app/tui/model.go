@@ -1085,6 +1085,10 @@ func (m *Model) openAgentsRoster(arg string) {
 		runNowDispatch,
 	)
 	roster.SetQuota(m.sess.Status().Quota)
+	// The roster writes the project config, so it obeys the same block the
+	// settings browser does: with runtime work in flight, an agent edit stays
+	// in memory and says why instead of writing a file that would be reverted.
+	roster.SetSaveBlocked(m.settingsBlockReason())
 	m.dock.Open(roster)
 }
 
@@ -2271,6 +2275,14 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(blockedCmd, cmd)
 		}
 		return m, cmd
+	}
+
+	// The agents roster writes the same project config, so it keeps the same
+	// block current: a runtime that started working since the panel opened
+	// must stop its next write, not be discovered on the one after.
+	if roster, ok := m.dock.Panel().(*agents.Panel); ok {
+		roster.SetSaveBlocked(m.settingsBlockReason())
+		return m, m.dock.Update(msg)
 	}
 
 	// Picker messages: the picker itself lives in m.dock and is updated

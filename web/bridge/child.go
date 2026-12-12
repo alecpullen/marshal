@@ -139,6 +139,11 @@ type Child struct {
 	// newRuntime sets a container Transport (decision 6); "" for a host
 	// process, whose socket the runtime names itself.
 	ViewerSocket string
+	// Socket, when set, runs this child's agent on a control socket of its
+	// own instead of over pipes, so it outlives the daemon (fast restart, R1).
+	// Nil keeps the pipe transport, which is also the fallback on a platform
+	// where the peer's process ID cannot be read.
+	Socket *SocketServeOptions
 
 	// OnRestart is invoked after each unexpected exit, once the
 	// replacement process has spawned. Intended for session resume.
@@ -445,7 +450,11 @@ func (c *Child) spawn() error {
 		tr = c.Transport
 		if tr == nil {
 			args := append([]string{"acp"}, c.Args...)
-			tr = newProcessTransport(c.MarshalBin, c.Dir, args, c.Env)
+			if c.Socket != nil && peerPIDSupported {
+				tr = newSocketTransport(c.MarshalBin, c.Dir, args, c.Env, *c.Socket)
+			} else {
+				tr = newProcessTransport(c.MarshalBin, c.Dir, args, c.Env)
+			}
 		}
 	}
 

@@ -72,6 +72,12 @@ func helperCommand(mode string) (string, []string, []string) {
 }
 
 func runHelperChild(mode string) {
+	// A helper started with --listen is the fake socket-served agent (fast
+	// restart, R1): it answers on a unix socket rather than over stdio.
+	if addr := helperListenAddr(); addr != "" {
+		runHelperListener(addr)
+		return
+	}
 	fmt.Fprintln(os.Stderr, "helper ready")
 	if mode == "stubborn" {
 		// Survive the SIGTERM a recycle sends, so ending this generation

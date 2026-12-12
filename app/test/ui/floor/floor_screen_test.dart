@@ -829,28 +829,40 @@ void main() {
     return FactoryItem.fromJson(json);
   }
 
-  /// A Floor whose only work is one submission's two drafts.
-  FloorModel draftFloor() {
-    return buildFloorModel(
-      items: [
-        (host: 'studio-box', item: submittedDraft('wo-a', 'First plan', 1)),
-        (host: 'studio-box', item: submittedDraft('wo-b', 'Second plan', 2)),
-      ],
-      independentAgents: const [],
-      hosts: [
-        HostCapacity(
-          host: 'studio-box',
-          reach: HostReach.live,
-          lastContact: now,
-          threads: 2,
-          needsYou: 0,
-        ),
-      ],
-      needsYouCount: 0,
-      readyPullCount: 0,
-      queueHost: 'studio-box',
-    );
+  /// One draft made on its own without a submission.
+  FactoryItem standaloneDraft(String id, String title, {String? createdAt}) {
+    final json = factoryItem(
+      id: id,
+      title: title,
+      state: 'draft',
+      project: '/home/u/marshal',
+    ).toJson();
+    if (createdAt != null) json['createdAt'] = createdAt;
+    return FactoryItem.fromJson(json);
   }
+
+  FloorModel draftsModel(List<FactoryItem> items) => buildFloorModel(
+    items: [for (final item in items) (host: 'studio-box', item: item)],
+    independentAgents: const [],
+    hosts: [
+      HostCapacity(
+        host: 'studio-box',
+        reach: HostReach.live,
+        lastContact: now,
+        threads: items.length,
+        needsYou: 0,
+      ),
+    ],
+    needsYouCount: 0,
+    readyPullCount: 0,
+    queueHost: 'studio-box',
+  );
+
+  /// A Floor whose only work is one submission's two drafts.
+  FloorModel draftFloor() => draftsModel([
+    submittedDraft('wo-a', 'First plan', 1),
+    submittedDraft('wo-b', 'Second plan', 2),
+  ]);
 
   testWidgets('two drafts offer approve together beside the work order', (
     tester,
@@ -908,6 +920,149 @@ void main() {
 
     // The ask opens the sheet on its own group, not on every draft.
     expect(asked, ['sub-9']);
+  });
+
+  testWidgets(
+    'narrow floor at 390px exposes Approve drafts together in the chevron menu',
+    (tester) async {
+      final asked = <String?>[];
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: draftsModel([
+            standaloneDraft('wo-1', 'First standalone'),
+            standaloneDraft('wo-2', 'Second standalone'),
+          ]),
+          now: now,
+          onNewWorkOrder: () {},
+          onApproveTogether: asked.add,
+        ),
+        width: 390,
+        height: 900,
+      );
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('New work order'), findsOneWidget);
+
+      await tester.tap(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is IconBtn && widget.tooltip == 'More work order actions',
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.text('Approve drafts together'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(asked, [null]);
+    },
+  );
+
+  testWidgets(
+    'standalone drafts without a submission add an ask on the Floor',
+    (tester) async {
+      final asked = <String?>[];
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: draftsModel([
+            standaloneDraft(
+              'wo-1',
+              'First standalone',
+              createdAt: '2026-11-17T11:45:00Z',
+            ),
+            standaloneDraft(
+              'wo-2',
+              'Second standalone',
+              createdAt: '2026-11-17T10:30:00Z',
+            ),
+          ]),
+          now: now,
+          onNewWorkOrder: () {},
+          onApproveTogether: asked.add,
+        ),
+        width: 1440,
+        height: 900,
+      );
+
+      expect(find.text('2 drafts to approve'), findsOneWidget);
+      expect(find.text('waiting 1h 30m'), findsOneWidget);
+      await tester.tap(find.text('Review the drafts'));
+      await tester.pump();
+
+      expect(asked, [null]);
+    },
+  );
+
+  testWidgets(
+    'a single standalone draft without a submission adds an ask on the Floor',
+    (tester) async {
+      final asked = <String?>[];
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: draftsModel([
+            standaloneDraft(
+              'wo-1',
+              'Solo draft',
+              createdAt: '2026-11-17T11:15:00Z',
+            ),
+          ]),
+          now: now,
+          onNewWorkOrder: () {},
+          onApproveTogether: asked.add,
+        ),
+        width: 1440,
+        height: 900,
+      );
+
+      expect(find.text('1 draft to approve'), findsOneWidget);
+      final card = find.ancestor(
+        of: find.text('1 draft to approve'),
+        matching: find.byType(AskCard),
+      );
+      expect(
+        find.descendant(of: card, matching: find.text('waiting 45m')),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Review the draft'));
+      await tester.pump();
+
+      expect(asked, [null]);
+    },
+  );
+
+  testWidgets('mixed submitted and standalone drafts render asks for each', (
+    tester,
+  ) async {
+    final asked = <String?>[];
+    await pumpKit(
+      tester,
+      FloorScreen(
+        model: draftsModel([
+          submittedDraft('wo-a', 'First plan', 1),
+          submittedDraft('wo-b', 'Second plan', 2),
+          standaloneDraft('wo-c', 'Solo plan'),
+        ]),
+        now: now,
+        onNewWorkOrder: () {},
+        onApproveTogether: asked.add,
+      ),
+      width: 1440,
+      height: 900,
+    );
+
+    expect(find.text('Reliable capture: 2 plans to approve'), findsOneWidget);
+    expect(find.text('1 draft to approve'), findsOneWidget);
+
+    await tester.tap(find.text('Review the plans'));
+    await tester.pump();
+    await tester.tap(find.text('Review the draft'));
+    await tester.pump();
+
+    expect(asked, ['sub-9', null]);
   });
 
   // Legibility spec D8: the Floor says when the factory itself is unwell, and

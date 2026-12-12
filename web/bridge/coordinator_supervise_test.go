@@ -179,8 +179,15 @@ func TestCoordinatorLostReplyAfterRemoteAcceptReconcilesToOneWorker(t *testing.T
 		RequestID: "dispatch-cut", Targets: []contract.CoordinatorAssignTarget{target},
 	})
 	got := out.Assignments[0]
-	if got.State != contract.CoordinatorAssignmentDispatching {
-		t.Fatalf("an assignment whose answer was cut = %s (%s/%s), want dispatching", got.State, got.Failure, got.Reason)
+	// The submit's answer was cut, so this home holds no confirmation of its own.
+	// The observation that follows the attempt can still have seen the
+	// destination's worker: the destination starts it as soon as it accepts, and
+	// whether that has happened by the time this home looks is the destination's
+	// scheduling, not this assignment's outcome. So the state is dispatching
+	// (unconfirmed) or running (seen) — never failed, which is what a lost answer
+	// must not become.
+	if got.Failure != "" || (got.State != contract.CoordinatorAssignmentDispatching && got.State != contract.CoordinatorAssignmentRunning) {
+		t.Fatalf("an assignment whose answer was cut = %s (%s/%s), want dispatching or running without a failure", got.State, got.Failure, got.Reason)
 	}
 	// The work exists at the destination even though this home never heard so.
 	if workers := dest.agentsIn(dest.rootA); len(workers) != 1 {

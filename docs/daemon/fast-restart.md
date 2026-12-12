@@ -16,6 +16,7 @@ work the old one started, instead of waiting for all of it to finish.
 | [5. Yield at a safe point](plans/2026-12-12-fast-restart-5-yield-plan.md) | On request, a factory worker turn stops after its current tool call and continues on the new build, with no round spent. | 2 |
 | [6. The factory keeps moving, and a newer build takes over](plans/2026-12-12-fast-restart-6-drain-scope-and-supersede-plan.md) | Read-only factory work continues during a drain, and a newer staged build replaces a waiting one without a second drain. | — (not beside 3) |
 | [7. The Floor shows a restart](plans/2026-12-12-fast-restart-7-studio-plan.md) | The Floor says what a restart waits on and for how long, and offers *Pause running work now*. | 3, 5, 6 |
+| [8. A restart takes the installed service's arguments](plans/2026-12-12-fast-restart-8-unit-arguments-plan.md) | A flag changed in the unit applies at the next deploy, without a service-manager restart. | — (not beside 3) |
 
 ## The problem
 
@@ -229,6 +230,22 @@ retarget.
 - **The record.** The drain record keeps when it was requested, when it
   activated, its kind, and its longest blocker. `marshal daemon status --json`
   reports them, so improvements can be compared with today's numbers.
+
+### R9. A restart takes the installed service's arguments
+
+A restart, by activation or re-exec, runs the new process with the arguments
+the retiring one was started with. On 12 December, raising strix's
+`--max-concurrent` in its systemd unit could only apply through
+`systemctl --user restart`, which ends every agent.
+
+- **The unit wins.** Activation and re-exec read the instance's installed
+  unit (or launchd plist). When it is a managed generation unit, its service
+  arguments become the new process's arguments. `--studio-dir` and
+  `--marshal-bin` are handled as today.
+- **Never worse than today.** An unreadable, unmanaged or invalid unit keeps
+  the old arguments, with one warning naming why.
+- **Status says what is pending.** `marshal daemon status` names the flags
+  the next restart will change.
 
 ## What a deploy costs afterwards
 

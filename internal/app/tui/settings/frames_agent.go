@@ -1,39 +1,12 @@
 package settings
 
 import (
-	"marshal/internal/app/config"
 	"marshal/internal/interaction"
-	"marshal/internal/llm/routing"
 )
 
 func agentFrame(s *state) *frame {
-	getActivePreset := func() routing.ModelPreset {
-		name := activePresetNameFor(s.cfg)
-		if name == "" {
-			return routing.ModelPreset{}
-		}
-		return s.cfg.Models.Presets[name]
-	}
-
 	return newFrame("Agent", func() []*field {
-		active := getActivePreset()
-		presetTitle := active.Name
-		if presetTitle == "" {
-			presetTitle = "(none)"
-		}
 		return []*field{
-			func() *field {
-				f := enumField("agent.default_profile", "Default profile", sortedKeys(s.cfg.AgentProfiles),
-					func() string { return s.cfg.Profile.Default },
-					func(v string) { s.cfg.Profile.Default = v })
-				f.TomlPath = "profile.default"
-				f.Desc = "active agent profile that sets model routing roles"
-				return f
-			}(),
-			{ID: "agent.preset", Title: "Preset", Kind: kindScalar,
-				TomlPath: "models.presets.<name>",
-				Desc:     "resolved from the default profile's implementer role",
-				GetStr:   func() string { return presetTitle }},
 			func() *field {
 				f := intField("agent.max_tool_iterations", "Max tool iterations",
 					func() int { return s.cfg.Agent.MaxToolIterations }, 0,
@@ -140,15 +113,4 @@ func agentFrame(s *state) *frame {
 			}(),
 		}
 	})
-}
-
-// activePresetNameFor resolves the implementer preset of the default profile.
-// It remains local because the config package intentionally keeps its
-// equivalent helper private.
-func activePresetNameFor(cfg config.Config) string {
-	profile, ok := cfg.AgentProfiles[cfg.Profile.Default]
-	if !ok {
-		return ""
-	}
-	return profile.Roles[routing.RoleImplementer].Preset
 }

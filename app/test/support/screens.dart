@@ -179,6 +179,7 @@ import 'package:marshal_app/src/model/handoff_model.dart';
 import 'package:marshal_app/src/model/new_work_model.dart';
 import 'package:marshal_app/src/model/plan_handoff_model.dart';
 import 'package:marshal_app/src/model/project_model.dart';
+import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/ui/new_work/project_composer.dart';
 
 import '../model/support.dart'
@@ -602,7 +603,7 @@ Widget _overview({StateKind? state}) => Overview(
       host: 'local',
       name: 'the gate',
       agent: 'Agent a-1',
-      action: 'Reroutes implementer to local',
+      action: 'Reroutes default to local/deepseek',
       age: '4m',
     ),
     TrippedWatch(
@@ -687,7 +688,10 @@ WatchesModel _watchesFixture() => WatchesModel.fixture(
       onTrip: const OnTrip(
         notify: true,
         resume: false,
-        reroute: RerouteRule(role: 'implementer', preset: 'local'),
+        reroute: RerouteRule(
+          slot: 'default',
+          model: 'local/deepseek-v4.1-flash',
+        ),
       ),
       notify: true,
       resume: false,
@@ -2114,6 +2118,15 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _floorQueue(state: kind),
     },
   ),
+  // The factory itself unwell (legibility plan 4): a stopped scheduler and a
+  // new build waiting to load, above the assembly line.
+  ScreenCase(
+    name: 'floor · factory unwell',
+    ready: () => _floorUnwell(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorUnwell(state: kind),
+    },
+  ),
   ScreenCase(
     name: 'edges sheet',
     ready: () => _edgesSheet(),
@@ -2178,6 +2191,21 @@ final screens = <ScreenCase>[
           state: () => _workItemScreen(state: state, decisionKind: kind),
       },
     ),
+  // An ownership conflict: the pull request's head moved outside the factory's
+  // journal, so the card offers adopting the head the forge reports beside its
+  // retry (web/bridge/factory_adopt_head.go).
+  ScreenCase(
+    name: 'work item · an ownership conflict',
+    ready: () => _workItemScreen(decisionKind: 'conflict', adoptHead: true),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'conflict',
+          adoptHead: true,
+        ),
+    },
+  ),
   // The three stops the bridge can explain in words (factory-legibility D3):
   // a report it could not read, a forge it cannot reach, and rounds it has
   // spent. Each is built with the status the card reads its copy from.
@@ -3269,8 +3297,14 @@ Widget _marshalPlace({StateKind? state, MarshalModel? model}) {
 /// [decisionKind] is the kind of decision it waits on, which decides what its
 /// ask offers (factory decision 7): a question is answered, a failure retried,
 /// an unknown outcome reconciled, and a delivery choice stated.
-contract.FactoryItem _workItem({String decisionKind = 'question'}) =>
-    contract.FactoryItem.fromJson({
+///
+/// [pull] gives it one open pull request, which is what an adoption needs: the
+/// bridge refuses a head adoption for an item with no pull request whose head it
+/// could adopt (web/bridge/factory_adopt_head.go).
+contract.FactoryItem _workItem({
+  String decisionKind = 'question',
+  bool pull = false,
+}) => contract.FactoryItem.fromJson({
       'id': 'item-8',
       'title': 'Work item thread',
       'state': 'needs_input',
@@ -3364,7 +3398,21 @@ contract.FactoryItem _workItem({String decisionKind = 'question'}) =>
           'subagents': {'enabled': false, 'concurrency': 0},
         },
       ],
-      'prs': <Object?>[],
+      'prs': pull
+          ? <Object?>[
+              {
+                'number': 412,
+                'url': 'https://forge.test/o/r/pull/412',
+                'nodeId': 'node-412',
+                'headRef': 'factory/item-8',
+                'baseRef': 'main',
+                'headSha': 'head-412',
+                'baseSha': 'base-1',
+                'state': 'open',
+                'draft': false,
+              },
+            ]
+          : <Object?>[],
       'effects': <Object?>[],
       'decision': {
         'id': 'decision-1',
@@ -3396,21 +3444,30 @@ contract.FactoryItem _workItem({String decisionKind = 'question'}) =>
     });
 
 /// The work item's thread, or one of its §7 states.
+///
+/// [adoptHead] is the host's adoption: a host that cannot adopt draws none, so
+/// the ownership-conflict case offers one and its item holds a pull request
+/// whose head could be adopted (web/bridge/factory_adopt_head.go).
 Widget _workItemScreen({
   StateKind? state,
   String decisionKind = 'question',
   contract.FactoryItemStatus? status,
+  bool adoptHead = false,
 }) => WorkItemScreen(
   item: wmodel.WorkItemView.of(
     'local',
-    _workItem(decisionKind: decisionKind),
+    _workItem(decisionKind: decisionKind, pull: adoptHead),
     status: status,
   ),
   state: state,
   now: shellNow,
-  // The profiles a retry may route the implementer to, as its host serves
+  // The models a retry may route the implementer to, as its host serves
   // them (factory decision 7).
-  profiles: const ['single', 'deep'],
+  models: [
+    ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+    ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
+  ],
+  onAdoptHead: adoptHead ? (_) async {} : null,
 );
 
 /// What the bridge derived about [_workItem], as a card reads it
@@ -3746,7 +3803,10 @@ Widget _stoppedScreen({
   item: wmodel.WorkItemView.of('local', item ?? _notConvergingItem()),
   state: state,
   now: shellNow,
-  profiles: const ['single', 'deep'],
+  models: [
+    ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+    ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
+  ],
   onAccept: onAccept ?? (_) async {},
   onRetryWork: (_) async {},
   onStop: () async {},
@@ -3996,8 +4056,12 @@ const _handoffChoices = HandoffChoices(
       credential: RepositoryCredential.ready,
     ),
   ],
-  profiles: ['single'],
-  defaultProfile: 'single',
+  models: [
+    ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+  ],
+  defaultModel: 'local/single',
+  reviewerModel: 'local/single',
+  configuredProviders: {'local'},
 );
 
 /// A review whose files were changed against a commit the target branch has
@@ -4455,6 +4519,7 @@ Widget _projectScreen({int tab = 0, StateKind? state}) => ProjectPage(
 FloorModel _floorModel({
   List<contract.WorkerSubagent>? subagents,
   bool waiting = false,
+  List<HealthRow> health = const [],
 }) {
   final planItem = factoryItem(
     id: 'wo-15',
@@ -4788,6 +4853,7 @@ FloorModel _floorModel({
       blocked: false,
     ),
     selectedItemId: multiPrItem.id,
+    health: health,
   );
   assert(floor.rack.length == 4);
   return floor;
@@ -4924,6 +4990,35 @@ Widget _floorQueue({StateKind? state}) => FloorScreen(
   onAttachTui: (_) {},
   onOpenTranscript: (_, _) {},
   onMoveQueueRow: (_, {before, after}) {},
+);
+
+/// The Floor with the factory itself unwell (legibility plan 4): a stopped
+/// scheduler and a new build waiting to load, above the assembly line.
+Widget _floorUnwell({StateKind? state}) => FloorScreen(
+  model: _floorModel(
+    health: const [
+      HealthRow(
+        'Scheduler',
+        'The factory has stopped on studio-box. '
+            'Nothing moves until the daemon restarts.',
+      ),
+      HealthRow(
+        'Daemon',
+        'A new build is waiting to load (waiting for: a running turn). '
+            'Run `marshal daemon restart` on studio-box to load it now.',
+      ),
+    ],
+  ),
+  now: shellNow,
+  state: state,
+  staleAge: state == StateKind.stale ? '4m' : null,
+  onRetry: () {},
+  onNewWorkOrder: () {},
+  onSelectOrder: (_, _) {},
+  onSelectProject: (_) {},
+  onSelectHost: (_) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: (_, _) {},
 );
 
 /// The parked-worker transcript in [status]. A held transcript is the thread

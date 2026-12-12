@@ -1,5 +1,6 @@
 import '../../model/work_item_model.dart';
 import '../kit/kit.dart';
+import 'reason_sheet.dart';
 
 /// The headline a stop on known findings is titled with (design C5), in the
 /// bridge's own words where the model has them: an item whose rounds stopped
@@ -38,7 +39,6 @@ const acceptLabel = 'Accept and mark ready';
 const acceptSheetTitle = 'Accept the open findings?';
 const acceptListsOnPullRequest =
     'The findings stay open, and they are listed on the pull request.';
-const acceptReasonLabel = 'Reason';
 const acceptReasonHint = 'Why these findings can ship';
 
 /// Why an acceptance with nothing to say is drawn disabled: the bridge takes
@@ -52,7 +52,7 @@ const acceptReasonRequired = 'An acceptance needs a reason';
 /// It answers the reason the person typed, or null when they closed it without
 /// accepting. A reason typed before is offered again, so a refusal by the
 /// bridge never loses it.
-class AcceptSheet extends StatefulWidget {
+class AcceptSheet extends StatelessWidget {
   const AcceptSheet({super.key, required this.findings, this.reason = ''});
 
   /// How many findings the acceptance leaves open, or 0 when this build could
@@ -63,72 +63,17 @@ class AcceptSheet extends StatefulWidget {
   final String reason;
 
   @override
-  State<AcceptSheet> createState() => _AcceptSheetState();
-}
-
-class _AcceptSheetState extends State<AcceptSheet> {
-  late final _reason = TextEditingController(text: widget.reason);
-
-  @override
-  void dispose() {
-    _reason.dispose();
-    super.dispose();
-  }
-
-  /// The reason, trimmed: what the command carries, and what decides whether
-  /// the acceptance can be sent at all.
-  String get _words => _reason.text.trim();
-
-  void _accept() {
-    if (_words.isEmpty) return;
-    Navigator.maybePop(context, _words);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final e = Ember.of(context);
-    final ready = _words.isNotEmpty;
-    final findings = widget.findings;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(acceptListsOnPullRequest, style: e.small.tint(e.muted)),
-        const SizedBox(height: Space.s12),
-        Field(
-          label: acceptReasonLabel,
-          controller: _reason,
-          hint: acceptReasonHint,
-          onChanged: (_) => setState(() {}),
-          onSubmitted: (_) => _accept(),
-        ),
-        const SizedBox(height: Space.s12),
-        Text(
-          findings == 0
-              ? 'No open findings were read for this stop.'
-              : '$findings ${findings == 1 ? 'finding stays' : 'findings stay'} '
-                    'open.',
-          style: e.small.tint(e.muted),
-        ),
-        const SizedBox(height: Space.s16),
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _primary(ready),
-            const SizedBox(width: Space.s8),
-            Btn('Cancel', onTap: () => Navigator.maybePop(context)),
-          ],
-        ),
-      ],
-    );
-  }
-
-  /// The one primary action: drawn disabled, with its reason, until there are
-  /// words to send (§7, §9).
-  Widget _primary(bool ready) {
-    final button = Btn.primary(acceptLabel, onTap: ready ? _accept : null);
-    return ready ? button : Tip(message: acceptReasonRequired, child: button);
-  }
+  Widget build(BuildContext context) => ReasonSheet(
+    intro: acceptListsOnPullRequest,
+    hint: acceptReasonHint,
+    primary: acceptLabel,
+    required: acceptReasonRequired,
+    detail: findings == 0
+        ? 'No open findings were read for this stop.'
+        : '$findings ${findings == 1 ? 'finding stays' : 'findings stay'} '
+              'open.',
+    reason: reason,
+  );
 }
 
 /// The open findings a stopped item's card lists, and the trend of its rounds

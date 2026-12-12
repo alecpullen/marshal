@@ -1,4 +1,5 @@
 import '../../model/age.dart';
+import '../../model/model_choices.dart';
 import '../../model/pulls_model.dart';
 import '../../model/thread_ref.dart';
 import '../../model/work_item_model.dart';
@@ -45,7 +46,7 @@ class WorkItemScreen extends StatefulWidget {
     this.onAnswer,
     this.onRetryWork,
     this.onReconcile,
-    this.profiles = const [],
+    this.models = const [],
     this.onComplete,
     this.onMergeAndComplete,
     this.onReopen,
@@ -58,6 +59,7 @@ class WorkItemScreen extends StatefulWidget {
     this.onAddToBacklog,
     this.pullActionsFor,
     this.onAccept,
+    this.onAdoptHead,
   });
 
   final WorkItemView item;
@@ -105,10 +107,10 @@ class WorkItemScreen extends StatefulWidget {
   /// stopped when [stopped] (factory decision 7).
   final Future<void> Function({bool stopped})? onReconcile;
 
-  /// The profiles the host serves, for the retry's menu: read once when the
+  /// The models the host serves, for the retry's picker: read once when the
   /// screen opens, and empty when the list could not be read, which leaves
   /// the current profile the only choice.
-  final List<String> profiles;
+  final List<ModelChoice> models;
 
   /// Says the work counts as done.
   final Future<void> Function()? onComplete;
@@ -156,6 +158,12 @@ class WorkItemScreen extends StatefulWidget {
   /// (design C5). The decision it answers is the item's own, so the screen
   /// names it from the view and not from the sheet.
   final Future<void> Function(String reason)? onAccept;
+
+  /// Adopts the head the item's pull request stands on now, with the person's
+  /// reason: how an ownership conflict a hand rebase left is answered
+  /// (`web/bridge/factory_adopt_head.go`). The decision it answers is the
+  /// item's own, as the acceptance's is.
+  final Future<void> Function(String reason)? onAdoptHead;
 
   @override
   State<WorkItemScreen> createState() => _WorkItemScreenState();
@@ -261,13 +269,14 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             onAnswer: widget.onAnswer,
             onRetryWork: widget.onRetryWork,
             onReconcile: widget.onReconcile,
-            profiles: widget.profiles,
+            models: widget.models,
             onComplete: widget.onComplete,
             onMergeAndComplete: widget.onMergeAndComplete,
             onReopen: widget.onReopen,
             onProposeChange: widget.onProposeChange,
             onDropNeed: widget.onDropNeed,
             onAccept: widget.onAccept,
+            onAdoptHead: widget.onAdoptHead,
             // Stopping from an ask takes the same confirmation the header's
             // menu does: it is destructive either way (§9).
             onStop: widget.onStop == null ? null : () => _confirmStop(context),

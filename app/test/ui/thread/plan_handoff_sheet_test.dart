@@ -10,6 +10,7 @@ import 'package:marshal_app/src/model/plan_snapshot.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
+import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart' hide ThreadKind;
 import 'package:marshal_app/src/ui/thread/plan_handoff_sheet.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
@@ -96,8 +97,12 @@ const _choices = HandoffChoices(
       credential: RepositoryCredential.ready,
     ),
   ],
-  profiles: ['single'],
-  defaultProfile: 'single',
+  models: [
+    ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+  ],
+  defaultModel: 'local/single',
+  reviewerModel: 'local/single',
+  configuredProviders: {'local'},
 );
 
 FactoryItem _item(String id, FactoryCreate draft) => FactoryItem.fromJson({

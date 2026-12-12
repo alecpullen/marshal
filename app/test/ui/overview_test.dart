@@ -508,7 +508,7 @@ void main() {
             host: 'local',
             name: 'the gate',
             agent: 'Agent a-1',
-            action: 'Reroutes implementer to local',
+            action: 'Reroutes default to local/deepseek',
             age: '4m',
           ),
           TrippedWatch(
@@ -546,7 +546,7 @@ void main() {
             host: 'local',
             name: 'the gate',
             agent: 'Agent a-1',
-            action: 'Reroutes implementer to local',
+            action: 'Reroutes default to local/deepseek',
             age: '4m',
           ),
         ],

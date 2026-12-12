@@ -5,6 +5,7 @@ import '../client/contract.g.dart';
 import 'attention.dart';
 import 'inbox_model.dart';
 import 'merge_target.dart';
+import 'model_choices.dart';
 import 'thread_ref.dart';
 
 /// The five stages a work item is drawn on (F6 decision 2), in order. Checks
@@ -315,17 +316,17 @@ String roleWords(String role) => switch (role) {
 String workerIDOf(FactoryItem item) =>
     item.workers.isEmpty ? '' : item.workers.last.agentID;
 
-/// The profiles [client]'s host serves, for a retry's menu: its stored
-/// profiles, sorted, read once when an item's screen opens.
+/// The models [client]'s host serves, for a retry's picker: the discovery
+/// cache unioned with the refs its config names, read once when an item's
+/// screen opens.
 ///
 /// A list that cannot be read is empty rather than an error: the retry then
-/// offers `Keep the current profile` alone, because a menu of names nobody
-/// read would be worse than the one choice that changes nothing (factory
-/// decision 7).
-Future<List<String>> retryProfiles(BridgeClient client) async {
+/// offers `Keep the current model` alone, because a picker of refs nobody read
+/// would be worse than the one choice that changes nothing (factory decision
+/// 7).
+Future<List<ModelChoice>> retryModelChoices(BridgeClient client) async {
   try {
-    final models = await client.models();
-    return List.unmodifiable(models.profiles.keys.toList()..sort());
+    return modelChoicesOf(await client.models());
   } catch (_) {
     return const [];
   }
@@ -619,6 +620,11 @@ const commandChangedNothing =
 String _capitalise(String words) =>
     words.isEmpty ? words : '${words[0].toUpperCase()}${words.substring(1)}';
 
+/// The answer an ownership conflict offers beside its retry: the head the pull
+/// request stands on now is the item's own work, rebased by hand
+/// (web/bridge/factory_adopt_head.go).
+const adoptHeadLabel = 'Adopt the pull request’s head';
+
 /// What the Studio can say about a delivery choice: it cannot answer one, and
 /// the ask says so rather than offering a control that would be refused.
 const cannotAnswerYet = 'The Studio cannot answer this yet.';
@@ -769,6 +775,17 @@ List<Ask> asksOf(
           // Checks still running are waited on, not retried: the item is
           // where it should be, only slower than expected (D3).
           'ci_wait' => [AskAction(keepWaitingLabel, primary: true, note: note)],
+          // An ownership conflict — the pull request's head is not the one the
+          // journal recorded, because it was rebased by hand — is retried, or
+          // answered by adopting the head the forge reports as the item's own
+          // work. The adoption is never the card's one primary: the bridge
+          // refuses it unless the decision, the pull request and the head all
+          // still agree, which the person reads before deciding
+          // (web/bridge/factory_adopt_head.go).
+          'conflict' => [
+            AskAction(retryLabel, primary: true, note: note),
+            if (item.pRs.isNotEmpty) const AskAction(adoptHeadLabel),
+          ],
           // Every other stop is one click: the retry sends no form, and the
           // second action opens the rounds and profile for the rare case
           // (D4).

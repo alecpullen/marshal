@@ -148,6 +148,21 @@ func ParseFactoryReport(text, operationID, role, baseSHA, headSHA string) (Facto
 	if role != "implementer" && role != "reviewer" {
 		return FactoryReport{}, fmt.Errorf("factory: unknown worker role")
 	}
+	if role == "reviewer" && wire.Outcome == "complete" && wire.InputsAccessible != nil && !*wire.InputsAccessible {
+		// A reviewer that says it could not read an input has not reviewed the
+		// change, so its report is no review, and rejecting it as incomplete
+		// evidence would hide the one thing a person can act on. It is the
+		// question it is: the reviewer's own reason is shown, and the answer
+		// ("review against the plan alone", or the missing input) is what the
+		// reviewer continues from.
+		reason := strings.TrimSpace(wire.Reason)
+		if reason == "" {
+			return FactoryReport{}, fmt.Errorf("factory: review reported inputsAccessible false without a reason naming the input it could not read")
+		}
+		wire.Outcome = "needs_input"
+		wire.Reason = reason
+		wire.Question = "The reviewer could not read an input it needs to review this change. Should it review against what it can read (for example the plan alone), or can you make the input available?"
+	}
 	if role == "reviewer" && wire.Outcome == "complete" {
 		if wire.InputsAccessible == nil || !*wire.InputsAccessible || wire.Findings == nil || wire.BaseSHA != baseSHA || wire.HeadSHA != headSHA || baseSHA == "" || headSHA == "" {
 			return FactoryReport{}, fmt.Errorf("factory: review evidence incomplete or mismatched")
@@ -476,6 +491,7 @@ func factoryReviewerDelegationSection(settings FactorySubagentSettings) string {
 // by itself; needs_input is the person's alone to resolve.
 const factoryReviewerNeedsInputPrompt = "Report every finding, including an earlier finding that is still unresolved, in a complete review at its severity; a complete review with blocking or should-fix findings starts a repair by itself.\n" +
 	"Return needs_input only for a decision only the person can make: product intent, scope, a conflict between the plan and the spec, or missing access.\n" +
+	"If an input the review needs (the approved plan, a design document, the diff) cannot be read, return needs_input with the input named in reason; never complete a review with inputsAccessible false. When the person's answer tells you to go on without it, review what you can read, say in the summary what you could not, and report inputsAccessible true.\n" +
 	"Example: an earlier should-fix that is still open is a finding. Whether the change should also cover a feature the plan leaves out is the person's decision.\n"
 
 // factoryRepairFindingsMax bounds the earlier findings a repair review is

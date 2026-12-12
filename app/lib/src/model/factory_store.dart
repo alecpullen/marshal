@@ -10,6 +10,7 @@ import 'expected_checks.dart';
 import 'factory_change.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'merge_target.dart';
+import 'model_choices.dart';
 import 'plan_progress.dart';
 import 'work_item_model.dart' show commandOutcomeOf;
 
@@ -50,6 +51,12 @@ class FactoryStore extends ChangeNotifier {
   // statuses could not be read keeps the ones it had while its items stay
   // readable.
   final _statuses = <String, Map<String, FactoryItemStatus>>{};
+  // How the factory's own machinery is doing, per host (legibility spec D8):
+  // the scheduler, the forge's pause, the items that cannot be read, and any
+  // new build waiting to load. It is read beside the statuses and kept the same
+  // way: a failed read leaves what was last served, and a bridge too old to
+  // answer says nothing rather than claiming a healthy factory.
+  final _health = <String, FactoryHealth>{};
   final _failure = <String, String>{};
   final _loaded = <String>{};
   final _lastRead = <String, DateTime>{};
@@ -116,6 +123,12 @@ class FactoryStore extends ChangeNotifier {
   /// (legibility spec D1): an older bridge, a host that has not answered yet, or
   /// a statuses read that failed while the item itself stayed readable.
   FactoryItemStatus? statusOf(String host, String id) => _statuses[host]?[id];
+
+  /// How [host]'s factory itself is doing, or null when its bridge said nothing
+  /// (legibility spec D8): an older bridge, a host that has not answered yet, or
+  /// a health read that failed while the host stayed readable. A null health is
+  /// "nothing to report", never "healthy", so the Floor draws no block for it.
+  FactoryHealth? healthOf(String host) => _health[host];
 
   /// Whether a daemon update holds [id]'s next step on [host]: the bridge has
   /// recorded the step and its drain admits no new one until the daemon is
@@ -372,6 +385,20 @@ class FactoryStore extends ChangeNotifier {
       } catch (_) {
         // Kept as it was: an outage says nothing about what was last derived.
       }
+      // Health is a third read of the same host and is kept the same way: an
+      // older bridge answers null (nothing to say, not "healthy"), and a failed
+      // read leaves what was last served rather than clearing the rows.
+      try {
+        final health = await owner.client.factoryHealth();
+        if (_disposed || _generations[name] != generation) continue;
+        if (health == null) {
+          _health.remove(name);
+        } else {
+          _health[name] = health;
+        }
+      } catch (_) {
+        // Kept as it was: a health read that failed says nothing new.
+      }
     }
   }
 
@@ -579,8 +606,8 @@ class FactoryStore extends ChangeNotifier {
   );
 
   /// Retries the failure the item is blocked on: the decision that recorded
-  /// it, more rounds allowed, and optionally another profile for the
-  /// implementer alone.
+  /// it, more rounds allowed, and optionally another `{model, thinking}` for
+  /// the implementer alone.
   ///
   /// A retry answers a known failure, so it names the item's decision and the
   /// bridge continues from it. An item with no decision has no failure to
@@ -591,13 +618,13 @@ class FactoryStore extends ChangeNotifier {
     String id, {
     required String reason,
     required int rounds,
-    String? profile,
+    RouteSpec? implementerRoute,
   }) {
     final decision = byId(host, id)?.decision;
     if (decision == null) {
       throw StateError('the item holds no decision to retry');
     }
-    final name = profile?.trim() ?? '';
+    final route = implementerRoute ?? const RouteSpec();
     return command(
       host,
       id,
@@ -606,7 +633,7 @@ class FactoryStore extends ChangeNotifier {
         'decisionId': decision.id,
         'reason': reason,
         'additionalRounds': rounds,
-        if (name.isNotEmpty) 'implementerRouting': {'profile': name},
+        if (!route.isEmpty) 'implementerRouting': route.toJson(),
       }),
     );
   }
@@ -627,6 +654,33 @@ class FactoryStore extends ChangeNotifier {
     host,
     id,
     _command({'kind': 'accept', 'decisionId': decisionId, 'reason': reason}),
+    rethrowConflict: true,
+  );
+
+  /// Adopts the head the item's pull request stands on now, as the person's own
+  /// work (web/bridge/factory_adopt_head.go): the ownership conflict a hand
+  /// rebase leaves, where the forge reports a head the journal did not record.
+  ///
+  /// It answers the conflict decision the item is stopped on, with the reason
+  /// the journal keeps beside the head it replaces. The bridge re-reads the
+  /// pull request from the forge and refuses the adoption unless the decision,
+  /// the pull request and the open head all still agree, so a refusal is its
+  /// answer to the person: it is thrown rather than recorded as
+  /// [conflictWords], because the sheet explains the bridge's rule and keeps
+  /// the reason to send again.
+  Future<FactoryItem> adoptHead(
+    String host,
+    String id,
+    String decisionId,
+    String reason,
+  ) => command(
+    host,
+    id,
+    _command({
+      'kind': 'adopt_head',
+      'decisionId': decisionId,
+      'reason': reason,
+    }),
     rethrowConflict: true,
   );
 
@@ -845,6 +899,9 @@ class FactoryStore extends ChangeNotifier {
       // — the same repository, the same worker — would otherwise draw another
       // host's cause and unpushed work until the next statuses read.
       _statuses.remove(name);
+      // Health is per host too, and about that host's daemon: a host added
+      // again must not open on the troubles the host it replaced reported.
+      _health.remove(name);
       dropped = true;
     }
     var added = false;

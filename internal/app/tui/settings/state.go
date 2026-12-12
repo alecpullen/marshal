@@ -21,7 +21,6 @@ type state struct {
 	discovered       map[string][]schema.ModelInfo
 	actionState      map[string]actionState
 	connectRequested bool
-	pending          *pendingMaterialization
 	pendingCmd       tea.Cmd
 
 	// renamed maps a provider renamed since the browser opened to its name in
@@ -105,26 +104,6 @@ func (s *state) takeConnectRequested() bool {
 	return requested
 }
 
-// pendingMaterialization records that role should be bound to a newly
-// picked discovered model once its limits are confirmed. Set by
-// applyRolePick, read (and cleared) by BrowserPanel.handlePickerPicked.
-type pendingMaterialization struct {
-	Profile      string
-	Role         routing.AgentRole
-	ProviderName string
-	ModelID      string
-}
-
-func (s *state) requestMaterialization(profile string, role routing.AgentRole, providerName, modelID string) {
-	s.pending = &pendingMaterialization{Profile: profile, Role: role, ProviderName: providerName, ModelID: modelID}
-}
-
-func (s *state) takePendingMaterialization() *pendingMaterialization {
-	p := s.pending
-	s.pending = nil
-	return p
-}
-
 func (s *state) applyActionResult(fieldID, label string) {
 	s.actionState[fieldID] = actionState{label: label}
 }
@@ -135,13 +114,6 @@ type State = state
 // StateCfg returns the config from a state.
 func StateCfg(s *State) config.Config { return s.cfg }
 
-// SetStateProfileDefault sets the active profile default on the working state.
-// Used by the agents roster picker, which holds a struct copy of the config
-// and needs to mutate the state's live copy.
-func SetStateProfileDefault(s *State, v string) {
-	s.cfg.Profile.Default = v
-}
-
 // cloneConfig deep-copies every map and slice reachable from cfg that the
 // settings panes can mutate, so edits to the working copy never leak into
 // the caller's config.
@@ -150,6 +122,7 @@ func cloneConfig(cfg config.Config) config.Config {
 	out.Project.Languages = slices.Clone(cfg.Project.Languages)
 	out.Indexing.Ignore = slices.Clone(cfg.Indexing.Ignore)
 	out.Providers = maps.Clone(cfg.Providers)
+	out.Models.Overrides = maps.Clone(cfg.Models.Overrides)
 	out.Models.Presets = maps.Clone(cfg.Models.Presets)
 	if cfg.AgentProfiles != nil {
 		out.AgentProfiles = make(map[string]routing.AgentProfile, len(cfg.AgentProfiles))

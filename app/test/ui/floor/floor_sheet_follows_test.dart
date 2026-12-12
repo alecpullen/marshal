@@ -179,10 +179,19 @@ void main() {
     await change(tester, model, floorOf(recovering()));
 
     expect(find.text('The work is ready to finish'), findsNothing);
+    // The old words named no cause; the card now says what happened
+    // (factory-legibility D3).
     expect(
       find.descendant(
         of: find.byType(Sheet),
         matching: find.text(recoveryAskTitle),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: find.byType(Sheet),
+        matching: find.text(stopCopyOf('recovery', '').title),
       ),
       findsOneWidget,
     );

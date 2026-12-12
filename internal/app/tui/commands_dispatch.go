@@ -568,8 +568,8 @@ func init() {
 		},
 		"models": func(m *Model, args []string) (tea.Model, tea.Cmd) {
 			if arg := strings.TrimSpace(strings.Join(args, " ")); arg != "" {
-				if presetName, ok := m.resolveModelArg(arg); ok {
-					m.switchModelPreset(presetName)
+				if modelRef, ok := m.resolveModelArg(arg); ok {
+					m.switchModel(modelRef)
 					m.refreshViewport()
 					return m, nil
 				}
@@ -582,11 +582,6 @@ func init() {
 			cmd := m.openModelOptions()
 			m.refreshViewport()
 			return m, cmd
-		},
-		"profiles": func(m *Model, _ []string) (tea.Model, tea.Cmd) {
-			m.openSettingsBrowser("profiles")
-			m.refreshViewport()
-			return m, nil
 		},
 		"agents": func(m *Model, args []string) (tea.Model, tea.Cmd) {
 			m.openAgentsRoster(strings.TrimSpace(strings.Join(args, " ")))

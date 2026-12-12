@@ -21,7 +21,7 @@ func TestAgentFrameHasScalarRows(t *testing.T) {
 	for _, r := range f.List.Rows() {
 		titles[r.Title] = r
 	}
-	for _, want := range []string{"Default profile", "Preset", "Max tool iterations", "Max retries", "Max turn context tokens", "Max tool result chars", "Subtask iterations", "Plan first", "Mode", "Auto"} {
+	for _, want := range []string{"Max tool iterations", "Max retries", "Max turn context tokens", "Max tool result chars", "Subtask iterations", "Plan first", "Mode", "Auto"} {
 		if titles[want] == nil {
 			t.Fatalf("Agent frame missing row %q; rows: %v", want, titles)
 		}
@@ -33,52 +33,10 @@ func TestAgentFrameHasScalarRows(t *testing.T) {
 	if titles["Provider"] != nil || titles["Model"] != nil {
 		t.Fatal("Agent frame must not expose legacy provider/model rows")
 	}
-}
-
-func TestAgentFramePresetRowShowsActivePreset(t *testing.T) {
-	cfg := config.Default()
-	cfg.Models.Presets["ollama/llama3.1:8b"] = routing.ModelPreset{
-		Name:     "ollama/llama3.1:8b",
-		Provider: "ollama",
-		Model:    "llama3.1:8b",
-	}
-	cfg.AgentProfiles["local_balanced"] = routing.AgentProfile{
-		Name:  "local_balanced",
-		Roles: map[routing.AgentRole]routing.RoleBinding{routing.RoleImplementer: {Preset: "ollama/llama3.1:8b"}},
-	}
-	st := newState(cfg)
-	f := agentFrame(st)
-
-	var presetRow *field
-	for _, r := range f.List.Rows() {
-		if r.Title == "Preset" {
-			presetRow = r
-		}
-	}
-	if presetRow == nil {
-		t.Fatal("Agent frame must have a Preset row")
-	}
-	if got := presetRow.GetStr(); got != "ollama/llama3.1:8b" {
-		t.Fatalf("Preset row = %q, want ollama/llama3.1:8b", got)
-	}
-}
-
-func TestAgentFramePresetRowShowsNoneWithoutPreset(t *testing.T) {
-	// Default config has no AgentProfiles, so no preset is active.
-	st := newState(config.Default())
-	f := agentFrame(st)
-
-	var presetRow *field
-	for _, r := range f.List.Rows() {
-		if r.Title == "Preset" {
-			presetRow = r
-		}
-	}
-	if presetRow == nil {
-		t.Fatal("Agent frame must have a Preset row")
-	}
-	if got := presetRow.GetStr(); got != "(none)" {
-		t.Fatalf("Preset row = %q, want (none)", got)
+	// The profile picker and its resolved-preset row went with the preset
+	// concept; models live in the Models section now.
+	if titles["Default profile"] != nil || titles["Preset"] != nil {
+		t.Fatal("Agent frame must not expose the retired profile/preset rows")
 	}
 }
 

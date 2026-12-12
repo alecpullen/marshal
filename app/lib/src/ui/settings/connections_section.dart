@@ -395,9 +395,9 @@ class _ProviderDetailState extends State<_ProviderDetail> {
               ConfirmAction(
                 question: 'Remove ${connection.name}?',
                 loss:
-                    'Any role or preset that runs on it stops working until '
-                    'it is pointed at another provider. This is your global '
-                    'config, so every project loses it.',
+                    'Any model slot or override that names a model on it '
+                    'stops working until it points at another provider. This '
+                    'is your global config, so every project loses it.',
                 confirmLabel: 'Remove the provider',
                 onConfirm: () => unawaited(_remove()),
                 onCancel: () => setState(() => _confirmingRemoval = false),

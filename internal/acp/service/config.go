@@ -6,15 +6,11 @@ import (
 	"fmt"
 	"os"
 	"reflect"
-	"sort"
 	"strings"
-	"time"
 
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
-	"marshal/internal/app/presetsetup"
 	"marshal/internal/app/session"
-	"marshal/internal/llm/modelcatalog"
 	"marshal/internal/llm/routing"
 	"marshal/internal/llm/schema"
 	"marshal/internal/strutil"
@@ -229,77 +225,21 @@ func (h *Host) currentReloadLayers() func() (config.Layers, bool) {
 	return h.clientDeps().ReloadLayers
 }
 
-// PreparePresets proposes presets for the models a connected provider reported:
-// cfg's presets, copied, with every reported model's preset created or
-// refreshed from the models.dev catalog and the provenance sidecar. cfg is not
-// changed.
+// PreparePresets is a compatibility stub. Model presets were replaced by the
+// flat [models] slots and the sparse [models.overrides] table, so there is
+// nothing left to bulk-prepare: the connect wizard writes its chosen
+// "<provider>/<model>" straight into models.default. The wire method and its
+// callers still exist until they are removed, so this reports an empty setup
+// and returns the config's presets unchanged.
 func (h *Host) PreparePresets(ctx context.Context, cfg config.Config, providerName, baseURL string, models []schema.ModelInfo) (map[string]routing.ModelPreset, acpwire.PresetSetup, error) {
-	// The preset map is shared with the caller's live config. Copy it before
-	// Apply mutates it, so a declined connect would still change presets. The
-	// copy is shallow, which is enough: Apply copies the pricing struct it
-	// updates rather than writing through the shared pointer.
-	if cfg.Models.Presets != nil {
-		presets := make(map[string]routing.ModelPreset, len(cfg.Models.Presets))
-		for k, v := range cfg.Models.Presets {
-			presets[k] = v
-		}
-		cfg.Models.Presets = presets
-	}
-	dir := h.modelCacheDir()
-	allowed := cfg.Privacy.ModelsDevEnrichment != nil && *cfg.Privacy.ModelsDevEnrichment
-	var cat *modelcatalog.Catalog
-	if allowed {
-		loadCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		cat, _ = modelcatalog.NewCache(dir).Load(loadCtx)
-		cancel()
-	}
-	// A missing sidecar is safe to recreate; an unreadable one is not.
-	// Recreating it would discard every recorded field and permanently untrack
-	// presets that are still fine on disk, so leave the file alone and let the
-	// presets be created unmanaged.
-	provenance, provErr := presetsetup.LoadProvenance(dir)
-	if provErr != nil {
-		provenance = nil
-	}
-	res := presetsetup.Apply(&cfg, providerName, baseURL, models, cat, provenance)
-	setup := acpwire.PresetSetup{
-		Prepared: res.Prepared,
-		Matched:  res.Matched,
-		Fallback: res.Fallback,
-	}
-	if provenance != nil {
-		if raw, err := json.Marshal(provenance); err == nil {
-			setup.Provenance = raw
-			managed := make([]string, 0, len(provenance.Presets))
-			for name := range provenance.Presets {
-				managed = append(managed, name)
-			}
-			sort.Strings(managed)
-			setup.Managed = managed
-		}
-	}
-	return cfg.Models.Presets, setup, nil
+	return cfg.Models.Presets, acpwire.PresetSetup{}, nil
 }
 
-// SaveProvenance writes the provenance sidecar PreparePresets returned. A nil
-// or empty provenance writes nothing.
+// SaveProvenance is a compatibility stub: without bulk-prepared presets there
+// is no models.dev provenance sidecar to write. It accepts and discards the
+// payload until the wire method is removed.
 func (h *Host) SaveProvenance(ctx context.Context, provenance json.RawMessage) error {
-	if len(provenance) == 0 {
-		return nil
-	}
-	var p presetsetup.Provenance
-	if err := json.Unmarshal(provenance, &p); err != nil {
-		return err
-	}
-	dir := h.modelCacheDir()
-	if dir == "" {
-		home, err := homeDirOf(h.clientDeps())
-		if err != nil {
-			return err
-		}
-		dir = config.DataDir(home)
-	}
-	return presetsetup.SaveProvenance(dir, &p)
+	return nil
 }
 
 // Config is the session's live config, its secrets masked (C3). A closed

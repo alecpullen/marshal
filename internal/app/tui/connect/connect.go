@@ -2,7 +2,6 @@ package connect
 
 import (
 	"context"
-	"fmt"
 	"net/url"
 	"sort"
 	"strings"
@@ -24,7 +23,6 @@ import (
 	"marshal/internal/app/tui/probe"
 	"marshal/internal/app/tui/textfield"
 	"marshal/internal/app/tui/theme"
-	"marshal/internal/llm/routing"
 	"marshal/internal/llm/schema"
 	"marshal/internal/strutil"
 )
@@ -61,8 +59,6 @@ const (
 	stepAPIKey
 	stepProbing
 	stepPickModel
-	stepConsent
-	stepPreparing
 	stepSummary
 	stepRename
 	stepDone
@@ -124,10 +120,13 @@ type Model struct {
 	modelChosen   string
 	remoteEnabled bool
 	allProviders  bool
-	probeErrs     map[string]error
-	host          acpclient.Host
-	openBrowser   func(url string) error
-	prepared      PreparedMsg
+	// skipToIntroModel marks the /models flow: picking a model there is the
+	// whole interaction, so it completes without the review summary /connect
+	// shows.
+	skipToIntroModel bool
+	probeErrs        map[string]error
+	host             acpclient.Host
+	openBrowser      func(url string) error
 
 	// oauthDisplay receives the authorization URL from the running login
 	// flow so the panel can show it. nil outside stepOAuthLogin.
@@ -164,6 +163,7 @@ func New(opts Opts) *Model {
 		openBrowser:    openBrowser,
 	}
 	if opts.SkipToIntroModel {
+		m.skipToIntroModel = true
 		enterPickModelStep(m, opts.ScopedProvider)
 		return m
 	}
@@ -210,13 +210,6 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 		return m.handleProbeResult(msg)
 	case picker.PickedMsg:
 		return m.handlePickerPicked(msg.Value)
-	case PreparedMsg:
-		if m.step != stepPreparing || msg.Provider != m.providerName {
-			return m, nil
-		}
-		m.prepared = msg
-		m.enterSummary()
-		return m, nil
 	case picker.CancelledMsg:
 		if m.step == stepPickTemplate || m.step == stepPickModel {
 			return m, m.cancel()
@@ -304,12 +297,6 @@ func (m *Model) View(maxW, maxH int) string {
 		b.WriteString(m.renderSummary(pw))
 	case stepRename:
 		b.WriteString(m.renderRenameInput(pw))
-	case stepConsent:
-		b.WriteString(mutedStyle().Render("models.dev publishes context limits, tool support and prices."))
-		b.WriteString("\n")
-		b.WriteString(mutedStyle().Render("Only the public catalog is downloaded; no keys or model ids are sent."))
-	case stepPreparing:
-		b.WriteString(mutedStyle().Render("preparing presets…"))
 	}
 	if m.err != "" {
 		b.WriteString("\n")
@@ -352,33 +339,10 @@ func (m *Model) renderProbing(pw int) string {
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 type DoneMsg struct {
-	Provider          string
-	Model             string
-	ProviderCfg       config.ProviderConfig
-	EnabledRemote     bool
-	ContextWindow     int
-	ToolCalling       *bool
-	Presets           map[string]routing.ModelPreset
-	Setup             acpwire.PresetSetup
-	EnrichmentConsent *bool
-}
-
-// PreparedMsg carries the bulk-prepared presets back to the wizard.
-type PreparedMsg struct {
-	// Provider identifies the wizard instance that produced this message. A
-	// prepare that finishes after the panel was cancelled and reopened must
-	// not land in the new instance.
-	Provider string
-	Presets  map[string]routing.ModelPreset
-	// Setup is the agent side's report on the run: its counts, the provenance
-	// sidecar (nil when it could not be read, so the caller saves nothing) and
-	// the preset names that sidecar manages.
-	Setup acpwire.PresetSetup
-	// Caps is the active model's probed capabilities. A model the provider
-	// listed already carries them in its preset; a manually typed id has no
-	// entry, so the caps travel back here and reach the preset through
-	// DoneMsg instead.
-	Caps acpwire.ModelCapabilities
+	Provider      string
+	Model         string
+	ProviderCfg   config.ProviderConfig
+	EnabledRemote bool
 }
 
 // RefreshMsg is emitted when the user presses ctrl+r in the model
@@ -475,8 +439,6 @@ func (m *Model) back() tea.Cmd {
 		default:
 			m.enterSummary()
 		}
-	case stepConsent:
-		enterPickModelStep(m, m.providerName)
 	default:
 		return m.cancel()
 	}
@@ -549,109 +511,19 @@ func (m *Model) enterRemoteGate() {
 	m.picker = nil
 }
 
-// afterModelChosen asks for models.dev consent once, then prepares presets.
+// afterModelChosen completes the flow. The /models surface treats picking a
+// model as the whole interaction and finishes at once; /connect still shows
+// the review summary so the provider entry can be confirmed or renamed.
 func (m *Model) afterModelChosen() (*Model, tea.Cmd) {
-	if m.cfg.Privacy.ModelsDevEnrichment == nil {
-		return m.enterConsent()
+	if m.skipToIntroModel {
+		m.step = stepDone
+		m.title = "Connecting"
+		m.footer = ""
+		m.picker = nil
+		return m, m.done()
 	}
-	return m.enterPrepare()
-}
-
-func (m *Model) enterConsent() (*Model, tea.Cmd) {
-	m.step = stepConsent
-	m.title = "models.dev enrichment"
-	m.subtitle = "fetch public model metadata for every reported model?"
-	m.footer = "[y] allow  [n] skip  [Esc] back"
-	m.err = ""
-	m.picker = nil
+	m.enterSummary()
 	return m, nil
-}
-
-func (m *Model) enterPrepare() (*Model, tea.Cmd) {
-	m.step = stepPreparing
-	m.title = "Preparing presets"
-	m.subtitle = m.providerName
-	m.footer = "please wait…"
-	m.err = ""
-	m.picker = nil
-	return m, m.prepareCmd()
-}
-
-// reportedModels returns the provider's live model list, preferring the
-// discovered map so the all-providers flow works too.
-func (m *Model) reportedModels() []schema.ModelInfo {
-	if models := m.discovered[m.providerName]; len(models) > 0 {
-		return models
-	}
-	return m.models
-}
-
-// prepareCmd runs preset setup agent side: it probes the active model's
-// capabilities, folds them into the reported models, and asks the host to
-// bulk-create presets on a copy of the config.
-func (m *Model) prepareCmd() tea.Cmd {
-	providerName := m.providerName
-	providerCfg := m.providerCfg
-	baseURL := providerCfg.BaseURL
-	modelChosen := m.modelChosen
-	models := append([]schema.ModelInfo(nil), m.reportedModels()...)
-	cfg := m.cfg
-	// The preset map is shared with the TUI's live config. Copy it before the
-	// host mutates it, or a cancelled connect would still change presets.
-	// The copy is shallow, which is enough: Apply copies the pricing struct
-	// it updates rather than writing through the shared pointer.
-	if cfg.Models.Presets != nil {
-		presets := make(map[string]routing.ModelPreset, len(cfg.Models.Presets))
-		for k, v := range cfg.Models.Presets {
-			presets[k] = v
-		}
-		cfg.Models.Presets = presets
-	}
-	host := m.host
-	return func() tea.Msg {
-		// The capability probe goes through the host, which builds the client
-		// (and may resolve a credential) agent side.
-		var caps acpwire.ModelCapabilities
-		if host != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			caps, _ = host.ProbeModel(ctx, providerName, providerCfg, modelChosen)
-			cancel()
-		}
-		// Fold the probe into the reported entry when the provider listed the
-		// model. A manually typed id has no entry, so its caps travel back in
-		// the message and reach the preset through DoneMsg instead.
-		for i := range models {
-			if models[i].ID != modelChosen {
-				continue
-			}
-			if caps.ToolCalling != nil {
-				models[i].ToolCalling = caps.ToolCalling
-			}
-			if caps.ContextWindow > 0 {
-				models[i].ContextWindow = caps.ContextWindow
-			}
-			break
-		}
-		// Without a host there is nobody to run preset setup, exactly as the
-		// capability probe above is skipped: report the copy unchanged.
-		if host == nil {
-			return PreparedMsg{Provider: providerName, Presets: cfg.Models.Presets, Caps: caps}
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		presets, setup, err := host.PreparePresets(ctx, cfg, providerName, baseURL, models)
-		cancel()
-		// A failed setup proposes nothing and manages nothing; the copy still
-		// travels back so the summary and the done message render as today.
-		if err != nil {
-			return PreparedMsg{Provider: providerName, Presets: cfg.Models.Presets, Caps: caps}
-		}
-		return PreparedMsg{
-			Provider: providerName,
-			Presets:  presets,
-			Setup:    setup,
-			Caps:     caps,
-		}
-	}
 }
 
 func (m *Model) enterSummary() {
@@ -698,11 +570,6 @@ func (m *Model) renderSummary(pw int) string {
 	b.WriteString(mutedStyle().Render("endpoint: ") + titleStyle().Render(strutil.Truncate(m.providerCfg.BaseURL, pw-12, true)) + "\n")
 	b.WriteString(mutedStyle().Render("key:      ") + titleStyle().Render(m.keySourceLabel()) + "\n")
 	b.WriteString(mutedStyle().Render("model:    ") + titleStyle().Render(m.modelChosen) + "\n")
-	if m.prepared.Setup.Prepared > 0 {
-		b.WriteString(mutedStyle().Render("presets:  ") +
-			titleStyle().Render(fmt.Sprintf("%d prepared · %d models.dev matches · %d using fallbacks",
-				m.prepared.Setup.Prepared, m.prepared.Setup.Matched, m.prepared.Setup.Fallback)) + "\n")
-	}
 	if m.cfgPath != "" {
 		b.WriteString(mutedStyle().Render("save to:  ") + titleStyle().Render(strutil.Truncate(m.cfgPath, pw-12, true)) + "\n")
 	}
@@ -1155,20 +1022,6 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (*Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, nil
-	case stepConsent:
-		switch ks {
-		case "y":
-			b := true
-			m.cfg.Privacy.ModelsDevEnrichment = &b
-			return m.enterPrepare()
-		case "n":
-			b := false
-			m.cfg.Privacy.ModelsDevEnrichment = &b
-			return m.enterPrepare()
-		case "esc":
-			return m, m.back()
-		}
-		return m, nil
 	case stepRename:
 		switch ks {
 		case "enter":
@@ -1331,18 +1184,12 @@ func (m *Model) refreshCmd() tea.Cmd {
 }
 
 func (m *Model) done() tea.Cmd {
-	caps := m.prepared.Caps
 	return func() tea.Msg {
 		return DoneMsg{
-			Provider:          m.providerName,
-			Model:             m.modelChosen,
-			ProviderCfg:       m.providerCfg,
-			EnabledRemote:     m.remoteEnabled,
-			ContextWindow:     caps.ContextWindow,
-			ToolCalling:       caps.ToolCalling,
-			Presets:           m.prepared.Presets,
-			Setup:             m.prepared.Setup,
-			EnrichmentConsent: m.cfg.Privacy.ModelsDevEnrichment,
+			Provider:      m.providerName,
+			Model:         m.modelChosen,
+			ProviderCfg:   m.providerCfg,
+			EnabledRemote: m.remoteEnabled,
 		}
 	}
 }

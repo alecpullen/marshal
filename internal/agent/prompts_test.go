@@ -1364,20 +1364,21 @@ func TestRenderAgentRosterEmpty(t *testing.T) {
 	}
 }
 
-func TestRenderAgentRosterListsPresetsAndCustomAgents(t *testing.T) {
+func TestRenderAgentRosterListsModelsAndCustomAgents(t *testing.T) {
 	cfg := config.Default()
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"openai/gpt-4o-mini": {Provider: "openai", Model: "gpt-4o-mini"},
+	cfg.Providers = map[string]config.ProviderConfig{
+		"openai": {Type: "openai_compatible", BaseURL: "https://api.openai.com/v1"},
 	}
+	cfg.Models.Default = "openai/gpt-4o-mini"
 	cfg.CustomAgents = map[string]routing.CustomAgent{
-		"reviewer": {Name: "reviewer", Preset: "openai/gpt-4o-mini", SystemPrompt: "Read-only reviewer"},
+		"reviewer": {Name: "reviewer", Model: "openai/gpt-4o-mini", SystemPrompt: "Read-only reviewer"},
 	}
 	got := RenderAgentRoster(cfg)
 	for _, want := range []string{
 		"Custom agents:",
 		"reviewer (openai/gpt-4o-mini)",
 		"Read-only reviewer",
-		"Model presets (valid provider/model pairs):",
+		"Configured models (valid provider/model pairs):",
 		"openai/gpt-4o-mini",
 		"model must be a provider/model pair from a configured provider",
 	} {
@@ -1386,24 +1387,18 @@ func TestRenderAgentRosterListsPresetsAndCustomAgents(t *testing.T) {
 		}
 	}
 }
-
-// TestRenderAgentRosterWithDiscoveredLabelsProbedModels verifies that
-// discovered (probed) models are listed separately from configured presets
-// and do not leak into the "valid provider/model pairs" contract.
 func TestRenderAgentRosterWithDiscoveredLabelsProbedModels(t *testing.T) {
 	cfg := config.Default()
 	cfg.Providers = map[string]config.ProviderConfig{
 		"openai": {Type: "openai_compatible", BaseURL: "https://api.openai.com/v1"},
 	}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"openai/gpt-4o-mini": {Provider: "openai", Model: "gpt-4o-mini"},
-	}
+	cfg.Models.Default = "openai/gpt-4o-mini"
 	discovered := map[string][]schema.ModelInfo{
 		"openai": {{ID: "gpt-5.6-luna"}, {ID: "gpt-4o-mini"}},
 	}
 	got := RenderAgentRosterWithDiscovered(cfg, discovered)
 	for _, want := range []string{
-		"Model presets (valid provider/model pairs):",
+		"Configured models (valid provider/model pairs):",
 		"openai/gpt-4o-mini",
 		"Also discovered from configured providers",
 		"openai/gpt-5.6-luna",
@@ -1412,15 +1407,9 @@ func TestRenderAgentRosterWithDiscoveredLabelsProbedModels(t *testing.T) {
 			t.Errorf("roster missing %q:\n%s", want, got)
 		}
 	}
-	// The discovered model must NOT be presented as a preset line: the
-	// "Model presets" section must contain only the configured preset.
-	presetsIdx := strings.Index(got, "Model presets (valid provider/model pairs):")
-	discoveredIdx := strings.Index(got, "Also discovered from configured providers")
-	if presetsIdx < 0 || discoveredIdx < 0 {
-		t.Fatalf("roster missing expected sections:\n%s", got)
-	}
-	if strings.Contains(got[presetsIdx:discoveredIdx], "gpt-5.6-luna") {
-		t.Errorf("discovered model leaked into the presets section:\n%s", got)
+	// The configured model must not be repeated in the discovered section.
+	if strings.Count(got, "openai/gpt-4o-mini") != 1 {
+		t.Errorf("configured model listed more than once:\n%s", got)
 	}
 }
 
@@ -1455,14 +1444,12 @@ func TestRenderAgentRosterWithDiscoveredEmpty(t *testing.T) {
 	}
 }
 
-// TestRenderAgentRosterFooterIsHonest verifies the footer no longer claims
-// the listed pairs are the only valid ones: any model on a configured
-// provider is accepted by the resolver.
 func TestRenderAgentRosterFooterIsHonest(t *testing.T) {
 	cfg := config.Default()
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"openai/gpt-4o-mini": {Provider: "openai", Model: "gpt-4o-mini"},
+	cfg.Providers = map[string]config.ProviderConfig{
+		"openai": {Type: "openai_compatible", BaseURL: "https://api.openai.com/v1"},
 	}
+	cfg.Models.Default = "openai/gpt-4o-mini"
 	got := RenderAgentRoster(cfg)
 	if strings.Contains(got, "must name one of these") {
 		t.Errorf("footer still overstates authority:\n%s", got)
@@ -1471,23 +1458,22 @@ func TestRenderAgentRosterFooterIsHonest(t *testing.T) {
 		t.Errorf("footer missing %q:\n%s", want, got)
 	}
 }
-
-// TestAgentRosterRendersDeterministicLines pins sorted iteration of the
-// custom-agent and preset sections: identical configs must render
-// byte-identical rosters (Go map range order is randomized), keeping
-// system prompts prefix-cache friendly.
 func TestAgentRosterRendersDeterministicLines(t *testing.T) {
 	newCfg := func() config.Config {
 		cfg := config.Default()
-		cfg.Models.Presets = map[string]routing.ModelPreset{
-			"ollama/qwen2.5-coder:14b": {Provider: "ollama", Model: "qwen2.5-coder:14b", LocalOnly: true},
-			"openai/gpt-4o-mini":       {Provider: "openai", Model: "gpt-4o-mini"},
-			"ollama/qwen2.5-coder:7b":  {Provider: "ollama", Model: "qwen2.5-coder:7b", LocalOnly: true},
+		cfg.Providers = map[string]config.ProviderConfig{
+			"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
+			"openai": {Type: "openai_compatible", BaseURL: "https://api.openai.com/v1"},
 		}
+		cfg.Models.Overrides = map[string]routing.ModelOverride{
+			"ollama/qwen2.5-coder:14b": {},
+			"ollama/qwen2.5-coder:7b":  {},
+		}
+		cfg.Models.Default = "openai/gpt-4o-mini"
 		cfg.CustomAgents = map[string]routing.CustomAgent{
-			"reviewer": {Name: "reviewer", Preset: "openai/gpt-4o-mini", SystemPrompt: "Read-only reviewer"},
-			"scout":    {Name: "scout", Preset: "ollama/qwen2.5-coder:7b", SystemPrompt: "Repo scout"},
-			"planner":  {Name: "planner", Preset: "openai/gpt-4o-mini", SystemPrompt: "Plan only"},
+			"reviewer": {Name: "reviewer", Model: "openai/gpt-4o-mini", SystemPrompt: "Read-only reviewer"},
+			"scout":    {Name: "scout", Model: "ollama/qwen2.5-coder:7b", SystemPrompt: "Repo scout"},
+			"planner":  {Name: "planner", Model: "openai/gpt-4o-mini", SystemPrompt: "Plan only"},
 		}
 		return cfg
 	}
@@ -1497,13 +1483,12 @@ func TestAgentRosterRendersDeterministicLines(t *testing.T) {
 			t.Fatalf("roster is not deterministic (iteration %d):\n--- first ---\n%s\n--- other ---\n%s", i, first, got)
 		}
 	}
-	// Preset lines are annotated (Task 4), so pin the sorted key order by
-	// the leading pair of each line rather than the bare pair.
+	// Model lines are annotated, so pin the sorted order by the leading pair.
 	ollama14 := strings.Index(first, "- ollama/qwen2.5-coder:14b")
 	ollama7 := strings.Index(first, "- ollama/qwen2.5-coder:7b")
 	openai := strings.Index(first, "- openai/gpt-4o-mini")
 	if !(ollama14 >= 0 && ollama7 > ollama14 && openai > ollama7) {
-		t.Errorf("preset lines not in sorted key order:\n%s", first)
+		t.Errorf("model lines not in sorted order:\n%s", first)
 	}
 	if !strings.Contains(first, "- planner (openai/gpt-4o-mini)") || !strings.Contains(first, "- reviewer (openai/gpt-4o-mini)") {
 		t.Errorf("custom agents missing expected lines:\n%s", first)
@@ -1512,99 +1497,89 @@ func TestAgentRosterRendersDeterministicLines(t *testing.T) {
 		t.Errorf("custom agents header printed more than once:\n%s", first)
 	}
 }
-
-func TestRenderAgentRosterAnnotatesRoleBindings(t *testing.T) {
+func TestRenderAgentRosterAnnotatesSlots(t *testing.T) {
 	cfg := config.Default()
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/qwen2.5-coder:14b": {Provider: "ollama", Model: "qwen2.5-coder:14b", LocalOnly: true},
-		"ollama/qwen2.5-coder:7b":  {Provider: "ollama", Model: "qwen2.5-coder:7b", LocalOnly: true},
+	cfg.Providers = map[string]config.ProviderConfig{
+		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"local_balanced": {Name: "local_balanced", Roles: map[routing.AgentRole]routing.RoleBinding{
-			"implementer": {Preset: "ollama/qwen2.5-coder:14b"},
-			"reviewer":    {Preset: "ollama/qwen2.5-coder:7b"},
-			"repo_scout":  {Preset: "ollama/qwen2.5-coder:7b"},
-		}},
-	}
+	cfg.Models.Default = "ollama/qwen2.5-coder:14b"
+	cfg.Models.Fast = "ollama/qwen2.5-coder:7b"
+	cfg.Models.Reviewer = "ollama/qwen2.5-coder:7b"
 	got := RenderAgentRoster(cfg)
-	if !strings.Contains(got, "- ollama/qwen2.5-coder:14b — roles: implementer (profile local_balanced)") {
-		t.Errorf("implementer preset not annotated:\n%s", got)
+	if !strings.Contains(got, "- ollama/qwen2.5-coder:14b — slots: default") {
+		t.Errorf("default slot model not annotated:\n%s", got)
 	}
-	if !strings.Contains(got, "- ollama/qwen2.5-coder:7b — roles: repo_scout, reviewer (profile local_balanced)") {
-		t.Errorf("scout/reviewer preset not annotated (want AllRoles order: repo_scout before reviewer):\n%s", got)
+	// A model filling both fast and reviewer names them in slot order.
+	if !strings.Contains(got, "- ollama/qwen2.5-coder:7b — slots: fast, reviewer") {
+		t.Errorf("fast/reviewer slot model not annotated:\n%s", got)
 	}
-}
-
-func TestRenderAgentRosterUnboundPresetOmitsRoles(t *testing.T) {
-	cfg := config.Default()
-	pa := "paid/gpt-4o-mini" // pricing-tabled and cheap
-	pc := "paid/local-only"
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		pa: {Provider: "paid", Model: "gpt-4o-mini", ContextWindow: 4096},
-		pc: {Provider: "paid", Model: "local-only", ContextWindow: 4096, Pricing: &pricing.ModelPricing{}},
-	}
-	got := RenderAgentRoster(cfg)
 	if strings.Contains(got, "roles:") {
-		t.Errorf("no profiles configured, so no preset may claim roles:\n%s", got)
-	}
-	// Exactly one pricing-tabled preset ⇒ synthesis binds ONLY that one;
-	// the unpriced sibling must stay unannotated.
-	if strings.Contains(got, "[\""+pc+"\"] — roles:") {
-		t.Errorf("second preset must not claim synthesized roles:\n%s", got)
-	}
-	// The unpriced sibling carries no price fact at all (Tier 2a dropped the
-	// "no cost data" label, which every unknown model got and so
-	// distinguished nothing); only its ctx fact remains.
-	if !strings.Contains(got, "- paid/gpt-4o-mini — 4k ctx · cheap\n") || !strings.Contains(got, "- paid/local-only — 4k ctx\n") {
-		t.Errorf("unbound preset line changed shape:\n%s", got)
+		t.Errorf("the roster still claims role bindings:\n%s", got)
 	}
 }
-
+func TestRenderAgentRosterOverrideOnlyModelHasNoSlotNote(t *testing.T) {
+	cfg := config.Default()
+	cfg.Providers = map[string]config.ProviderConfig{
+		"paid": {Type: "openai_compatible", BaseURL: "https://api.paid.example/v1"},
+	}
+	// Two models, neither in a slot: both are override-only, so neither
+	// claims a slot note. One is pricing-tabled and cheap.
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"paid/gpt-4o-mini": {ContextWindow: 4096},
+		"paid/local-only":  {ContextWindow: 4096, Pricing: &pricing.ModelPricing{}},
+	}
+	got := RenderAgentRoster(cfg)
+	if strings.Contains(got, "slots:") {
+		t.Errorf("no slot holds these models, so none may claim slots:\n%s", got)
+	}
+	if !strings.Contains(got, "- paid/gpt-4o-mini — 4k ctx · cheap\n") || !strings.Contains(got, "- paid/local-only — 4k ctx\n") {
+		t.Errorf("override-only model lines changed shape:\n%s", got)
+	}
+}
 func TestRenderAgentRosterObjectiveFactAnnotations(t *testing.T) {
 	cfg := config.Default()
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		// Two presets (no synthesis) + an explicit Pricing override: the
-		// model is known-expensive so no price fact may appear, while the
-		// config-declared ctx, local flag, and pinned thinking ride along.
-		"anthropic/claude-sonnet-4": {Provider: "anthropic", Model: "claude-sonnet-4", LocalOnly: true, ContextWindow: 200000, Thinking: "high", Pricing: &pricing.ModelPricing{InputPerMTokCents: 300, OutputPerMTokCents: 1500}},
-		"anthropic/claude-haiku-x":  {Provider: "anthropic", Model: "claude-haiku-x", ContextWindow: 200000},
+	cfg.Providers = map[string]config.ProviderConfig{
+		"anthropic": {Type: "openai_compatible", BaseURL: "https://localhost/anthropic"},
+	}
+	// The sparse override carries the facts: context window, thinking effort,
+	// and an explicit expensive Pricing that must suppress any "cheap" note.
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"anthropic/claude-sonnet-4": {ContextWindow: 200000, Thinking: "high", Pricing: &pricing.ModelPricing{InputPerMTokCents: 300, OutputPerMTokCents: 1500}},
+		"anthropic/claude-haiku-x":  {ContextWindow: 200000},
 	}
 	got := RenderAgentRoster(cfg)
+	// The provider is localhost, so both models also carry the "local" fact.
 	if !strings.Contains(got, "- anthropic/claude-sonnet-4 — 200k ctx · local · thinking: high") {
-		t.Errorf("sonnet preset missing facts or priced as cheap:\n%s", got)
+		t.Errorf("sonnet model missing facts or priced as cheap:\n%s", got)
 	}
-	// An unpriced preset claims only what is known: its configured window.
-	if !strings.Contains(got, "- anthropic/claude-haiku-x — 200k ctx") {
-		t.Errorf("unpriced preset missing its ctx fact, or gained a guessed price:\n%s", got)
+	if !strings.Contains(got, "- anthropic/claude-haiku-x — 200k ctx · local") {
+		t.Errorf("unpriced model missing its ctx fact, or gained a guessed price:\n%s", got)
 	}
 	if strings.Contains(got, "no cost data") {
-		t.Errorf("unpriced preset still carries the dropped no-cost-data label:\n%s", got)
-	}
-	if strings.Count(got, "roles:") != 0 {
-		t.Errorf("no profiles configured, so no preset may claim roles:\n%s", got)
+		t.Errorf("unpriced model still carries the dropped no-cost-data label:\n%s", got)
 	}
 }
-
 func TestRenderAgentRosterUnknownPricingRendersNothing(t *testing.T) {
 	cfg := config.Default()
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		// Two presets → the one-preset synthesis trigger never fires. With
-		// no profiles, NOTHING is bound and NO fact may be guessed: gpt-4o
-		// and claude-sonnet-4 are pricing-tabled but expensive (no "cheap"
-		// fact), and neither model has a catalog entry or configured window
-		// (no "ctx" fact).
-		"openai/gpt-4o":             {Provider: "openai", Model: "gpt-4o"},
-		"anthropic/claude-sonnet-4": {Provider: "anthropic", Model: "claude-sonnet-4"},
+	cfg.Providers = map[string]config.ProviderConfig{
+		"openai":    {Type: "openai_compatible", BaseURL: "https://api.openai.com/v1"},
+		"anthropic": {Type: "openai_compatible", BaseURL: "https://api.anthropic.com/v1"},
 	}
+	// Neither model has an override: no ctx fact exists, and both are
+	// pricing-tabled but expensive, so no "cheap" fact may appear either.
+	cfg.Models.Default = "openai/gpt-4o"
+	cfg.Models.Fast = "anthropic/claude-sonnet-4"
 	got := RenderAgentRoster(cfg)
 	if strings.Contains(got, "cheap") || strings.Contains(got, "ctx") {
 		t.Errorf("expensive model priced as cheap, or context window guessed:\n%s", got)
 	}
-	if !strings.Contains(got, "- openai/gpt-4o\n") || !strings.Contains(got, "- anthropic/claude-sonnet-4\n") {
-		t.Errorf("unannotated preset lines changed shape:\n%s", got)
+	if !strings.Contains(got, "- anthropic/claude-sonnet-4 — slots: fast\n") {
+		t.Errorf("unannotated model line changed shape:\n%s", got)
+	}
+	if !strings.Contains(got, "- openai/gpt-4o — slots: default\n") {
+		t.Errorf("unannotated model line changed shape:\n%s", got)
 	}
 }
-
 func TestRenderAgentRosterDiscoveredAnnotations(t *testing.T) {
 	cfg := config.Default()
 	cfg.Providers = map[string]config.ProviderConfig{
@@ -1632,23 +1607,18 @@ func TestRenderAgentRosterDiscoveredAnnotations(t *testing.T) {
 	}
 }
 
-func TestRenderAgentRosterGuidanceRanksByBindings(t *testing.T) {
+func TestRenderAgentRosterGuidanceFollowsTheSlotNote(t *testing.T) {
 	cfg := config.Default()
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"ollama/qwen2.5-coder:14b": {Provider: "ollama", Model: "qwen2.5-coder:14b", LocalOnly: true, ContextWindow: 131072},
+	cfg.Providers = map[string]config.ProviderConfig{
+		"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1"},
 	}
-	cfg.AgentProfiles = map[string]routing.AgentProfile{
-		"local_balanced": {Name: "local_balanced", Roles: map[routing.AgentRole]routing.RoleBinding{
-			"implementer": {Preset: "ollama/qwen2.5-coder:14b"},
-		}},
+	cfg.Models.Default = "ollama/qwen2.5-coder:14b"
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"ollama/qwen2.5-coder:14b": {ContextWindow: 131072},
 	}
-	// Single-model synthesis: the active preset binds every chat role, so
-	// the annotation truthfully claims implementer and reviewer alike.
-	cfg.Profile.ActivePreset = "ollama/qwen2.5-coder:14b"
 	got := RenderAgentRoster(cfg)
 	for _, want := range []string{
-		"Pick a subagent model by the role bindings above",
-		"review",
+		"Pick a subagent model by the slots above",
 		"marked local",
 		"model must be a provider/model pair from a configured provider.",
 	} {
@@ -1659,27 +1629,25 @@ func TestRenderAgentRosterGuidanceRanksByBindings(t *testing.T) {
 	if !strings.HasSuffix(strings.TrimSpace(got), "model must be a provider/model pair from a configured provider.") {
 		t.Errorf("guidance must precede, not replace, the footer contract:\n%s", got)
 	}
-	// The synthesized single-model profile binds every chat role to the
-	// active preset; the annotation must say so (implementer + reviewer).
-	if !strings.Contains(got, "roles:") || !strings.Contains(got, "implementer") || !strings.Contains(got, "reviewer") {
-		t.Errorf("synthesized single-model binding not annotated truthfully:\n%s", got)
+	if !strings.Contains(got, "slots: default") {
+		t.Errorf("the default slot model is not annotated:\n%s", got)
 	}
 }
-
 func TestRenderAgentRosterNoGuidanceWhenNothingAnnotated(t *testing.T) {
 	cfg := config.Default()
-	// Two presets → the one-preset synthesis trigger never fires, and with
-	// no profiles nothing is bound. Both models are pricing-tabled but
-	// expensive (no "cheap" fact) and have no catalog entry or configured
-	// window (no "ctx" fact), so no annotation is built and the guidance
-	// paragraph must not appear.
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"openai/gpt-4o":             {Provider: "openai", Model: "gpt-4o"},
-		"anthropic/claude-sonnet-4": {Provider: "anthropic", Model: "claude-sonnet-4"},
+	// Two slot models with no overrides: both are pricing-tabled but
+	// expensive (no "cheap" fact) and remote (no "local" fact), and neither
+	// has a configured window (no "ctx" fact). The slot note is still an
+	// annotation, so the guidance appears — but only with facts that exist.
+	cfg.Providers = map[string]config.ProviderConfig{
+		"openai":    {Type: "openai_compatible", BaseURL: "https://api.openai.com/v1"},
+		"anthropic": {Type: "openai_compatible", BaseURL: "https://api.anthropic.com/v1"},
 	}
+	cfg.Models.Default = "openai/gpt-4o"
+	cfg.Models.Fast = "anthropic/claude-sonnet-4"
 	got := RenderAgentRoster(cfg)
-	if strings.Contains(got, "Pick a subagent model by the role bindings above") {
-		t.Errorf("guidance emitted with no annotations to back it:\n%s", got)
+	if strings.Contains(got, "cheap") || strings.Contains(got, "ctx") {
+		t.Errorf("an unconfigured model gained a guessed fact:\n%s", got)
 	}
 	if want := "model must be a provider/model pair from a configured provider"; !strings.Contains(got, want) {
 		t.Errorf("footer missing %q:\n%s", want, got)
@@ -1729,19 +1697,19 @@ func TestDiscoveredModelsFromCacheMissingDir(t *testing.T) {
 
 func TestBuildSystemPromptIncludesRosterWhenAgentRunAvailable(t *testing.T) {
 	cfg := config.Default()
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"openai/gpt-4o-mini": {Provider: "openai", Model: "gpt-4o-mini"},
+	cfg.Providers = map[string]config.ProviderConfig{
+		"openai": {Type: "openai_compatible", BaseURL: "https://api.openai.com/v1"},
 	}
+	cfg.Models.Default = "openai/gpt-4o-mini"
 	tools := []registry.Tool{{Name: "agent.run", Risk: registry.RiskWorkspaceWrite, Description: "Dispatch a subagent."}}
 	msg := BuildSystemPromptWithAddendum(RoleGeneral, tools, nil, nil, nil, false, promptAccessAct, "", "", RenderAgentRoster(cfg))
 	if !strings.Contains(msg.Content, "## Agents and models") {
 		t.Fatalf("system prompt missing roster section:\n%s", msg.Content)
 	}
 	if !strings.Contains(msg.Content, "openai/gpt-4o-mini") {
-		t.Fatalf("roster missing preset pair:\n%s", msg.Content)
+		t.Fatalf("roster missing the configured model:\n%s", msg.Content)
 	}
 }
-
 func TestBuildSystemPromptOmitsRosterWithoutAgentRun(t *testing.T) {
 	cfg := config.Default()
 	cfg.Models.Presets = map[string]routing.ModelPreset{
@@ -1921,28 +1889,24 @@ func TestNativePromptHasNoScratchpadAddendum(t *testing.T) {
 	}
 }
 
-// TestRosterDropsNoiseAndEmbeddingPreset pins the Tier 2a roster slimming:
-// an unpriced preset no longer claims a price fact ("no cost data" was pure
-// noise — every unknown model got it, so it distinguished nothing), and the
-// preset named as the embedding route is not offered as a subagent model
-// (an embedding model cannot chat).
-func TestRosterDropsNoiseAndEmbeddingPreset(t *testing.T) {
+func TestRosterDropsNoiseAndEmbeddingModel(t *testing.T) {
 	cfg := config.Default()
 	cfg.Providers = map[string]config.ProviderConfig{"p": {Type: "openai_compatible", BaseURL: "http://x"}}
-	cfg.Models.Presets = map[string]routing.ModelPreset{
-		"p/chat":  {Provider: "p", Model: "chat"},
-		"p/embed": {Provider: "p", Model: "embed"},
+	cfg.Models.Overrides = map[string]routing.ModelOverride{
+		"p/chat":  {},
+		"p/embed": {},
 	}
-	cfg.Indexing.EmbeddingPreset = "p/embed"
+	cfg.Models.Default = "p/chat"
+	cfg.Indexing.EmbeddingModel = "p/embed"
 	got := RenderAgentRoster(cfg)
 	if strings.Contains(got, "no cost data") {
 		t.Errorf("roster still carries the unpriced label:\n%s", got)
 	}
 	if strings.Contains(got, "p/embed") {
-		t.Errorf("roster offers the embedding preset as a subagent model:\n%s", got)
+		t.Errorf("roster offers the embedding model as a subagent model:\n%s", got)
 	}
 	if !strings.Contains(got, "p/chat") {
-		t.Errorf("roster lost the chat preset:\n%s", got)
+		t.Errorf("roster lost the chat model:\n%s", got)
 	}
 }
 

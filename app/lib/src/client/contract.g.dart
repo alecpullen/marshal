@@ -10602,6 +10602,308 @@ class FactoryDryRunResult {
   }
 }
 
+/// FactoryDefaultField is one inheritable factory field as the defaults view
+/// reports it: the value a draft that states nothing would inherit, and the
+/// layer that filled it.
+///
+/// Source is the vocabulary a dry run reports, so a client reads one set of
+/// words from both: `projectFactoryDefaults`, `projectAgentDefaults` or `unset`.
+/// Value is absent when no layer states the field, which is exactly the case a
+/// draft has to fill itself (FactoryRequiredField). A stored default that does
+/// not validate is reported with Problem instead of a value: the sentence is the
+/// one a create would be refused with, and nothing may be inherited from it.
+class FactoryDefaultField {
+  const FactoryDefaultField({
+    this.value,
+    required this.source,
+    this.problem,
+  });
+
+  final Object? value;
+  final String source;
+  final String? problem;
+
+  factory FactoryDefaultField.fromJson(Map<String, dynamic> json) {
+    return FactoryDefaultField(
+      value: json['value'],
+      source: json['source'] as String,
+      problem: json['problem'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (value != null) {
+      json['value'] = value;
+    }
+    json['source'] = source;
+    if (problem != null) {
+      json['problem'] = problem;
+    }
+    return json;
+  }
+}
+
+/// FactoryRequiredField is one field a draft must state because nothing fills
+/// it, with the sentence a refusal would give, such as "explicit implementer
+/// model required; name one in config.implementerRouting". Field is the JSON
+/// path into the request, the same one the refusal names.
+class FactoryRequiredField {
+  const FactoryRequiredField({
+    required this.field,
+    required this.reason,
+  });
+
+  final String field;
+  final String reason;
+
+  factory FactoryRequiredField.fromJson(Map<String, dynamic> json) {
+    return FactoryRequiredField(
+      field: json['field'] as String,
+      reason: json['reason'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['field'] = field;
+    json['reason'] = reason;
+    return json;
+  }
+}
+
+/// FactoryDefaultsRepo is one repository a draft may target: the repository's
+/// id, the forge that serves it, the default branch work starts from when the
+/// draft names none, and whether it is the project's intake repository.
+class FactoryDefaultsRepo {
+  const FactoryDefaultsRepo({
+    required this.repoID,
+    required this.forge,
+    this.defaultBranch,
+    this.intake,
+  });
+
+  final String repoID;
+  final String forge;
+  final String? defaultBranch;
+  final bool? intake;
+
+  factory FactoryDefaultsRepo.fromJson(Map<String, dynamic> json) {
+    return FactoryDefaultsRepo(
+      repoID: json['repoId'] as String,
+      forge: json['forge'] as String,
+      defaultBranch: json['defaultBranch'] as String?,
+      intake: json['intake'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['repoId'] = repoID;
+    json['forge'] = forge;
+    if (defaultBranch != null) {
+      json['defaultBranch'] = defaultBranch;
+    }
+    if (intake != null) {
+      json['intake'] = intake;
+    }
+    return json;
+  }
+}
+
+/// FactoryDefaultsModel is one model a route may name, written as the canonical
+/// "&lt;provider&gt;/&lt;model&gt;" reference a route takes, with the thinking levels the
+/// provider was discovered to offer.
+///
+/// Note is set on the one entry that names no model: a provider the
+/// configuration holds a key for and no discovered model of. Ref then carries
+/// the provider with an empty model half, which is not a reference any route can
+/// be refused for naming.
+class FactoryDefaultsModel {
+  const FactoryDefaultsModel({
+    required this.ref,
+    this.thinkingLevels,
+    this.default_,
+    this.note,
+  });
+
+  final String ref;
+  final List<String>? thinkingLevels;
+  final bool? default_;
+  final String? note;
+
+  factory FactoryDefaultsModel.fromJson(Map<String, dynamic> json) {
+    return FactoryDefaultsModel(
+      ref: json['ref'] as String,
+      thinkingLevels: _listOrNull(
+        json['thinkingLevels'],
+        (value) => value as String,
+      ),
+      default_: json['default'] as bool?,
+      note: json['note'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ref'] = ref;
+    if (thinkingLevels != null) {
+      json['thinkingLevels'] = thinkingLevels!;
+    }
+    if (default_ != null) {
+      json['default'] = default_;
+    }
+    if (note != null) {
+      json['note'] = note;
+    }
+    return json;
+  }
+}
+
+/// FactoryDefaultsView is what a draft inherits in one project: each inheritable
+/// field's effective value and source, the fields a draft must state itself, the
+/// repositories and models it may name, and the settings version an approval is
+/// checked against. It is answered by the factory_defaults tool and by
+/// GET /api/factory/defaults, from one function, so a client and a person cannot
+/// be told different things about the same project.
+class FactoryDefaultsView {
+  const FactoryDefaultsView({
+    required this.fields,
+    required this.required,
+    required this.repositories,
+    this.models,
+    this.modelsUnavailable,
+    required this.settingsVersion,
+  });
+
+  final Map<String, FactoryDefaultField> fields;
+  final List<FactoryRequiredField> required;
+  final List<FactoryDefaultsRepo> repositories;
+  /// Models is absent when the model configuration could not be read, which
+  /// ModelsUnavailable says instead. It is not a refusal: a client can still
+  /// read the fields and send its own routes.
+  final List<FactoryDefaultsModel>? models;
+  final String? modelsUnavailable;
+  final String settingsVersion;
+
+  factory FactoryDefaultsView.fromJson(Map<String, dynamic> json) {
+    return FactoryDefaultsView(
+      fields: _map(
+        json['fields'],
+        (value) => _object(value, FactoryDefaultField.fromJson),
+      ),
+      required: _list(
+        json['required'],
+        (value) => _object(value, FactoryRequiredField.fromJson),
+      ),
+      repositories: _list(
+        json['repositories'],
+        (value) => _object(value, FactoryDefaultsRepo.fromJson),
+      ),
+      models: _listOrNull(
+        json['models'],
+        (value) => _object(value, FactoryDefaultsModel.fromJson),
+      ),
+      modelsUnavailable: json['modelsUnavailable'] as String?,
+      settingsVersion: json['settingsVersion'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['fields'] = {for (final entry in fields.entries) entry.key: entry.value.toJson()};
+    json['required'] = [
+      for (final value in required) value.toJson(),
+    ];
+    json['repositories'] = [
+      for (final value in repositories) value.toJson(),
+    ];
+    if (models != null) {
+      json['models'] = [
+        for (final value in models!) value.toJson(),
+      ];
+    }
+    if (modelsUnavailable != null) {
+      json['modelsUnavailable'] = modelsUnavailable;
+    }
+    json['settingsVersion'] = settingsVersion;
+    return json;
+  }
+}
+
+/// FactoryEffectiveRoute is one route in the canonical {model, thinking} shape,
+/// resolved from whatever shape it was stored in. ResolvedFrom is "profile" when
+/// the stored route was the preset era's profile and the model came from the
+/// project's configuration rather than from the route itself.
+class FactoryEffectiveRoute {
+  const FactoryEffectiveRoute({
+    required this.model,
+    this.thinking,
+    this.resolvedFrom,
+  });
+
+  final String model;
+  final String? thinking;
+  final String? resolvedFrom;
+
+  factory FactoryEffectiveRoute.fromJson(Map<String, dynamic> json) {
+    return FactoryEffectiveRoute(
+      model: json['model'] as String,
+      thinking: json['thinking'] as String?,
+      resolvedFrom: json['resolvedFrom'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['model'] = model;
+    if (thinking != null) {
+      json['thinking'] = thinking;
+    }
+    if (resolvedFrom != null) {
+      json['resolvedFrom'] = resolvedFrom;
+    }
+    return json;
+  }
+}
+
+/// FactoryEffectiveRouting is an item's two routes in the shape the tools take.
+/// It is computed on read and never journalled, so the stored configuration
+/// keeps its bytes and an approval or a replay is untouched.
+class FactoryEffectiveRouting {
+  const FactoryEffectiveRouting({
+    this.implementer,
+    this.reviewer,
+  });
+
+  final FactoryEffectiveRoute? implementer;
+  final FactoryEffectiveRoute? reviewer;
+
+  factory FactoryEffectiveRouting.fromJson(Map<String, dynamic> json) {
+    return FactoryEffectiveRouting(
+      implementer: _objectOrNull(
+        json['implementer'],
+        FactoryEffectiveRoute.fromJson,
+      ),
+      reviewer: _objectOrNull(
+        json['reviewer'],
+        FactoryEffectiveRoute.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (implementer != null) {
+      json['implementer'] = implementer!.toJson();
+    }
+    if (reviewer != null) {
+      json['reviewer'] = reviewer!.toJson();
+    }
+    return json;
+  }
+}
+
 /// FactorySettingsVersion is GET /api/factory/settings-version's answer: the
 /// combined version a factory approval checks against, composed from the
 /// project's settings and the control session's reported defaults. It is

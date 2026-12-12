@@ -157,10 +157,8 @@ type Roster struct {
 // RosterRole is one role's resolved binding.
 type RosterRole struct {
 	Role        string `json:"role"`
-	Profile     string `json:"profile"`
 	Provider    string `json:"provider,omitempty"`
 	Model       string `json:"model,omitempty"`
-	PresetName  string `json:"presetName,omitempty"`
 	CustomAgent string `json:"customAgent,omitempty"`
 	LocalOnly   bool   `json:"localOnly"`
 	Error       string `json:"error,omitempty"`

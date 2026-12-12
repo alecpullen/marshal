@@ -4,7 +4,6 @@ import 'dart:convert';
 import 'package:marshal_app/src/client/contract.g.dart' as contract;
 import 'package:marshal_app/src/client/contract.g.dart'
     show
-        Binding,
         Budgets,
         Credential,
         DaemonInfo,
@@ -28,7 +27,6 @@ import 'package:marshal_app/src/client/contract.g.dart'
         ModelSlots,
         ModelsConfig,
         NetHostRow,
-        Preset,
         ProviderView,
         PullCheck,
         PullOrigin,

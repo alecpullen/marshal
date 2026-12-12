@@ -19822,20 +19822,16 @@ class Roster {
 class RosterRole {
   const RosterRole({
     required this.role,
-    required this.profile,
     this.provider,
     this.model,
-    this.presetName,
     this.customAgent,
     required this.localOnly,
     this.error,
   });
 
   final String role;
-  final String profile;
   final String? provider;
   final String? model;
-  final String? presetName;
   final String? customAgent;
   final bool localOnly;
   final String? error;
@@ -19843,10 +19839,8 @@ class RosterRole {
   factory RosterRole.fromJson(Map<String, dynamic> json) {
     return RosterRole(
       role: json['role'] as String,
-      profile: json['profile'] as String,
       provider: json['provider'] as String?,
       model: json['model'] as String?,
-      presetName: json['presetName'] as String?,
       customAgent: json['customAgent'] as String?,
       localOnly: json['localOnly'] as bool,
       error: json['error'] as String?,
@@ -19856,15 +19850,11 @@ class RosterRole {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['role'] = role;
-    json['profile'] = profile;
     if (provider != null) {
       json['provider'] = provider;
     }
     if (model != null) {
       json['model'] = model;
-    }
-    if (presetName != null) {
-      json['presetName'] = presetName;
     }
     if (customAgent != null) {
       json['customAgent'] = customAgent;

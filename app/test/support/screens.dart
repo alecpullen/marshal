@@ -49,11 +49,14 @@ import 'package:marshal_app/src/client/contract.g.dart'
         AuditEvent,
         DiskStatus,
         WireCall,
+        WireCompletion,
         WireMessage,
         WireNode,
         WireReceipt,
         WireStep,
-        WireTool;
+        WireTool,
+        SubagentCancelResult,
+        SubagentSteerResult;
 import 'package:marshal_app/src/client/fleet_profiles.dart';
 import 'package:marshal_app/src/client/host.dart' show HostKind, HostReach;
 import 'package:marshal_app/src/model/attention.dart';
@@ -171,6 +174,7 @@ import 'package:marshal_app/src/client/bridge_client.dart'
 import 'package:marshal_app/src/client/transport.dart'
     show BridgeFailure, Request, Response, Transport;
 import 'package:marshal_app/src/model/backlog_model.dart';
+import 'package:marshal_app/src/model/child_thread_model.dart';
 import 'package:marshal_app/src/model/drafts_model.dart';
 import 'package:marshal_app/src/model/handoff_choices.dart';
 import 'package:marshal_app/src/model/handoff_model.dart';
@@ -2748,6 +2752,17 @@ final screens = <ScreenCase>[
         kind: () => _threadScreen(state: kind, pull: _threadPull()),
     },
   ),
+  // A subagent's own screen, in each of the four states its parent's tree can
+  // put it in (agent control, decisions 1–2).
+  for (final childState in ChildState.values)
+    ScreenCase(
+      name: 'a subagent’s thread · ${childState.name}',
+      ready: () => _childScreen(childState: childState),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _childScreen(childState: childState, state: kind),
+      },
+    ),
   ScreenCase(
     name: 'thread · a send the drain queued',
     ready: () => _threadScreen(
@@ -3156,6 +3171,109 @@ Widget _threadScreen({
   state: state,
   composer: composer,
 );
+
+/// The parent's transcript with one row that started subagent 7, and — once
+/// the child is past running — the completion that ended it (agent control,
+/// decision 2: a child's state is read from the parent's tree).
+StackSnapshot _childParentSnapshot(ChildState state) => StackSnapshot(
+  sessionID: 's-1',
+  rev: 4,
+  roots: const ['turn:9'],
+  nodes: [
+    WireNode(
+      id: 'turn:9',
+      kind: 'turn',
+      children: [
+        'tool:9',
+        if (state == ChildState.finished || state == ChildState.failed)
+          'completion:9',
+      ],
+    ),
+    WireNode(
+      id: 'tool:9',
+      kind: 'tool',
+      parent: 'turn:9',
+      live: state == ChildState.running || state == ChildState.stopping,
+      tool: const WireTool(
+        name: 'subagent',
+        display: 'Subagent',
+        verb: 'ran',
+        subagentID: 7,
+        calls: [
+          WireCall(
+            callID: 'c1',
+            target: 'the callers scan',
+            summaryLine: 'running the scan',
+          ),
+        ],
+      ),
+    ),
+    if (state == ChildState.finished || state == ChildState.failed)
+      WireNode(
+        id: 'completion:9',
+        kind: 'completion',
+        parent: 'turn:9',
+        completion: WireCompletion(
+          source: 'subagent',
+          id: 'sub-7',
+          subagentID: 7,
+          label: 'Subagent',
+          outcome: state == ChildState.failed ? 'failed' : 'completed',
+          failed: state == ChildState.failed,
+        ),
+      ),
+  ],
+);
+
+/// The child's own transcript, as its own store holds it.
+StackSnapshot _childSnapshot() => StackSnapshot(
+  sessionID: 's-1',
+  subagentID: 7,
+  rev: 1,
+  roots: const ['step:7'],
+  nodes: const [
+    WireNode(
+      id: 'step:7',
+      kind: 'step',
+      live: true,
+      step: WireStep(
+        headline: 'Reading the callers of the changed symbol',
+        startedAt: 1000,
+      ),
+    ),
+  ],
+);
+
+/// A subagent's own screen in one of its four states (agent control,
+/// decisions 1–3): the parent's header, the breadcrumb under it, Back, and the
+/// child's transcript read from its own store. [state] is the transcript's
+/// data state, which draws the state message in place of the conversation.
+Widget _childScreen({required ChildState childState, StateKind? state}) {
+  final parent = StackStore.seeded(_childParentSnapshot(childState));
+  final store = StackStore.seeded(_childSnapshot());
+  final child = ChildThreadModel(
+    sessionId: 's-1',
+    subagentId: 7,
+    parent: parent,
+    store: store,
+    steer: (message, requestId) async =>
+        SubagentSteerResult(requestID: requestId, status: 'accepted'),
+    cancel: () async => const SubagentCancelResult(cancelled: true),
+  );
+  // Stopping is the model's own path: the cancel is acknowledged and the
+  // completion has not arrived, which is exactly what the fixture asks for.
+  if (childState == ChildState.stopping) unawaited(child.requestCancel());
+  return ThreadScreen(
+    thread: _threadRef,
+    store: store,
+    view: ThreadViewState(),
+    state: state,
+    child: child,
+    parentTitle: 'Clean up the test fixtures',
+    onBack: () {},
+    onOpenSubagent: (_) {},
+  );
+}
 
 /// A thread's composer as it draws what a daemon that is updating made of the
 /// last send (durable restart, plan 6 task 3): the work it durably recorded and

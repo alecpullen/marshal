@@ -113,6 +113,7 @@ class Transcript extends StatefulWidget {
     this.onOpenHandoff,
     this.onOpenAssignment,
     this.onRetryAssignment,
+    this.onOpenSubagent,
   });
 
   /// The session's tree.
@@ -151,6 +152,11 @@ class Transcript extends StatefulWidget {
   /// as pending until the answer comes. Null leaves the failure a fact
   /// rather than an action.
   final Future<void> Function(String assignmentId)? onRetryAssignment;
+
+  /// Opens the subagent a row started, by its id (agent control, decision 1).
+  /// Null leaves the row without the affordance rather than drawing one that
+  /// goes nowhere.
+  final void Function(int subagentId)? onOpenSubagent;
 
   @override
   State<Transcript> createState() => _TranscriptState();
@@ -343,6 +349,7 @@ class _TranscriptState extends State<Transcript> {
                                   store: widget.store,
                                   view: widget.view,
                                   onOpen: widget.onOpenNode,
+                                  onOpenSubagent: widget.onOpenSubagent,
                                 ),
                               ),
                               for (final ask in pinned)
@@ -645,6 +652,7 @@ class _Row extends StatelessWidget {
     required this.store,
     required this.view,
     this.onOpen,
+    this.onOpenSubagent,
   });
 
   final String nodeId;
@@ -652,6 +660,7 @@ class _Row extends StatelessWidget {
   final StackStore store;
   final ThreadViewState view;
   final void Function(String nodeId)? onOpen;
+  final void Function(int subagentId)? onOpenSubagent;
 
   @override
   Widget build(BuildContext context) {
@@ -725,6 +734,23 @@ class _Row extends StatelessWidget {
                 outcome: _outcome(call),
                 selected: selected,
                 onTap: onOpen == null ? null : () => onOpen!(nodeId),
+              ),
+            // The row that started a subagent opens it (agent control,
+            // decision 1). A row with no callback goes nowhere rather than
+            // offering a control that cannot work.
+            if ((tool.subagentID ?? 0) > 0 && onOpenSubagent != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: Space.s4),
+                child: Tip(
+                  message: 'Open this subagent’s conversation',
+                  child: Rows([
+                    RowItem(
+                      name: 'Open',
+                      description: 'This subagent’s conversation',
+                      onTap: () => onOpenSubagent!(tool.subagentID!),
+                    ),
+                  ]),
+                ),
               ),
             for (final call
                 in full

@@ -16,6 +16,7 @@ import 'src/model/agents_model.dart';
 import 'src/model/agent_registry_model.dart';
 import 'src/model/backlog_model.dart';
 import 'src/model/bots_model.dart';
+import 'src/model/child_thread_model.dart';
 import 'src/model/clients_model.dart';
 import 'src/model/connections_model.dart';
 import 'src/model/environment_model.dart';
@@ -243,6 +244,26 @@ Future<void> main() async {
                 .firstWhere((host) => host.name == thread.host)
                 .client;
             return StackStore(client, thread.id, subagentId: subagentId);
+          },
+          // A subagent's own screen (agent control, decisions 1–3): the model
+          // reads the parent's tree for the child's state, and steers or
+          // cancels it on the host's client.
+          childThreadFor: (thread, subagentId, parent, child) {
+            final client = hosts.hosts
+                .firstWhere((host) => host.name == thread.host)
+                .client;
+            return ChildThreadModel(
+              sessionId: thread.id,
+              subagentId: subagentId,
+              parent: parent,
+              store: child,
+              steer: (message, requestId) => client.steerSubagent(
+                thread.id,
+                subagentId,
+                SubagentSteerRequest(requestID: requestId, message: message),
+              ),
+              cancel: () => client.cancelSubagent(thread.id, subagentId),
+            );
           },
           // A factory worker with no running agent has no session to follow:
           // the bridge refuses that read so it cannot start the worker behind

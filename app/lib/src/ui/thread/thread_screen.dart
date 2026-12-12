@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+import '../../model/child_thread_model.dart';
 import '../../model/inbox_model.dart' as asks_model;
 import '../../model/inspector_state.dart';
 import '../../model/place.dart';
@@ -135,6 +136,10 @@ class ThreadScreen extends StatefulWidget {
     this.onOpenAssignment,
     this.onRetryAssignment,
     this.onHandToFactory,
+    this.child,
+    this.parentTitle,
+    this.onBack,
+    this.onOpenSubagent,
   });
 
   /// The thread this screen is showing.
@@ -234,6 +239,25 @@ class ThreadScreen extends StatefulWidget {
   /// task 7). Null on a host with no factory, which the header's control says
   /// rather than hiding.
   final VoidCallback? onHandToFactory;
+
+  /// The subagent this screen is showing instead of the parent's conversation
+  /// (agent control, decision 1). Null is the parent's own thread.
+  ///
+  /// With one, the header names the same thread it always did, and the band
+  /// under it carries the breadcrumb, the back action and the state. The
+  /// parent's asks are drawn in the parent's conversation, never here.
+  final ChildThreadModel? child;
+
+  /// What the breadcrumb names the parent: the thread's own title.
+  final String? parentTitle;
+
+  /// Returns to the row that started the child. Null leaves the band without a
+  /// back control.
+  final VoidCallback? onBack;
+
+  /// Opens the subagent a row started. Null leaves the row without the
+  /// affordance.
+  final void Function(int subagentId)? onOpenSubagent;
 
   @override
   State<ThreadScreen> createState() => _ThreadScreenState();
@@ -440,8 +464,64 @@ class _ThreadScreenState extends State<ThreadScreen> {
           onInspect: _inspectorBelowBreakpoint ? _openInspector : null,
         ),
         const Hairline(),
+        if (widget.child != null) _childBand(widget.child!),
         Expanded(child: _body(context, store)),
       ],
+    );
+  }
+
+  /// The band under the header of a child's own screen (agent control,
+  /// decision 1): Back, the breadcrumb naming the parent and the child, and
+  /// where the child stands. It is drawn from the child's model, which reads
+  /// the parent's tree, so a completion that arrives changes the words here.
+  Widget _childBand(ChildThreadModel child) {
+    final e = Ember.of(context);
+    final parent = widget.parentTitle ?? widget.thread.title;
+    return AnimatedBuilder(
+      animation: child,
+      builder: (context, _) {
+        final notice = child.notice;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(
+            Layout.pageSide,
+            Space.s8,
+            Space.s12,
+            Space.s8,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  if (widget.onBack != null) ...[
+                    IconBtn(
+                      Glyphs.back,
+                      tooltip: 'Back to the row that started this subagent',
+                      onTap: widget.onBack,
+                    ),
+                    const SizedBox(width: Space.s8),
+                  ],
+                  Expanded(
+                    child: Text(
+                      '$parent  ›  ${child.label}',
+                      style: e.small.tint(e.muted),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: Space.s8),
+                  Text(child.stateWords, style: e.small),
+                ],
+              ),
+              if (notice != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: Space.s4),
+                  child: Text(notice, style: e.small.tint(e.muted)),
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -602,13 +682,16 @@ class _ThreadScreenState extends State<ThreadScreen> {
                 store: store,
                 view: widget.view,
                 selection: _selection,
-                asks: widget.asks,
+                // A child's screen draws the child's transcript: the parent's
+                // asks belong to the parent's conversation (decision 1).
+                asks: widget.child == null ? widget.asks : const [],
                 onAnswer: widget.onAnswer,
                 now: widget.now,
                 onOpenNode: _openNode,
                 onOpenHandoff: widget.onOpenHandoff,
                 onOpenAssignment: widget.onOpenAssignment,
                 onRetryAssignment: widget.onRetryAssignment,
+                onOpenSubagent: widget.onOpenSubagent,
               ),
       ),
       _composer(),

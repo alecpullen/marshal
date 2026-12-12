@@ -97,6 +97,23 @@ func (f *restartEffects) kinds() []string {
 	return append([]string(nil), f.seen...)
 }
 
+// awaitKinds waits for Execute to have run n effects. A worker turn is sent from
+// its own goroutine after the journal says it was dispatched, so the journal
+// reaching "dispatched" does not mean the adapter has seen it yet.
+func (f *restartEffects) awaitKinds(t *testing.T, n int) []string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if kinds := f.kinds(); len(kinds) >= n {
+			return kinds
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the adapter ran %v, want at least %d effects", f.kinds(), n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func effectKinds(i FactoryItem) string {
 	kinds := make([]string, len(i.Effects))
 	for n, e := range i.Effects {
@@ -208,8 +225,8 @@ func TestFactoryRestartedWorkerResumesAndRunsItsPendingStep(t *testing.T) {
 				last := i.Effects[len(i.Effects)-1]
 				return last.Kind == tc.step && last.Status == "dispatched" && len(i.Effects) > len(item.Effects)+2
 			})
-			if want := []string{tc.step, "park", "resume", tc.step}; strings.Join(f.kinds(), ",") != strings.Join(want, ",") {
-				t.Fatalf("ran %v, want %v", f.kinds(), want)
+			if want, ran := []string{tc.step, "park", "resume", tc.step}, f.awaitKinds(t, 4); strings.Join(ran, ",") != strings.Join(want, ",") {
+				t.Fatalf("ran %v, want %v", ran, want)
 			}
 			if got.Decision != nil {
 				t.Fatalf("a restart raised a decision for a person: %+v", got.Decision)
@@ -367,7 +384,7 @@ func TestFactoryItemOnARestartRefusalRecoversOnACheck(t *testing.T) {
 			if done.Decision != nil || len(done.Rounds) != 1 || done.Rounds[0].Number != 1 {
 				t.Fatalf("after the resume: decision %+v rounds %+v", done.Decision, done.Rounds)
 			}
-			if kinds := f.kinds(); kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
+			if kinds := f.awaitKinds(t, 2); kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
 				t.Fatalf("ran %v, want the resume then the implement it was refused", kinds)
 			}
 		})
@@ -431,8 +448,8 @@ func TestFactoryRecoverSettlesAPreparedStepForARestartedWorker(t *testing.T) {
 		last := i.Effects[len(i.Effects)-1]
 		return last.Kind == "implement" && last.Status == "dispatched"
 	})
-	if done.Decision != nil || strings.Join(f.kinds(), ",") != "park,resume,implement" {
-		t.Fatalf("ran %v, decision %+v", f.kinds(), done.Decision)
+	if ran := f.awaitKinds(t, 3); done.Decision != nil || strings.Join(ran, ",") != "park,resume,implement" {
+		t.Fatalf("ran %v, decision %+v", ran, done.Decision)
 	}
 }
 

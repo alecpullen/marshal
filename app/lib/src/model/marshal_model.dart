@@ -991,7 +991,13 @@ class MarshalModel extends ChangeNotifier {
     notifyListeners();
     try {
       final answer = await _tasks();
-      if (_disposed || seq != _loadSeq) return;
+      if (_disposed || seq != _loadSeq) {
+        // A newer read (or a draft) owns the destination now: this one must
+        // not leave `loading` set behind it, or a destination that later empties
+        // would read as a read still in flight.
+        if (!_disposed && seq != _loadSeq) _loading = false;
+        return;
+      }
       _list = List.unmodifiable([
         for (final task in answer.tasks) MarshalTask.of(task),
       ]);
@@ -1335,10 +1341,14 @@ class MarshalModel extends ChangeNotifier {
   /// Keeps one stop answer: the task as the daemon left it, the assignments it
   /// settled, and the result it reported back into the source thread.
   void _applyStopResult(CoordinatorStopResult answer) {
-    // The host is the answer's, not this model's: a stop settles on the host
-    // that ran the task, and a task read back without it names no host, so
-    // every link the destination builds from it would be dead.
-    final stopped = MarshalTask.of(answer.task, host: answer.task.host ?? '');
+    // A task is host-local, so every link the destination builds from it needs
+    // a host. The answer names one when the task ran elsewhere; a host-local
+    // task names none, and this model's own host is the one that ran it.
+    final answered = (answer.task.host ?? '').trim();
+    final stopped = MarshalTask.of(
+      answer.task,
+      host: answered.isEmpty ? host : answered,
+    );
     _task = stopped;
     _list = List.unmodifiable([
       for (final task in _list) task.id == stopped.id ? stopped : task,

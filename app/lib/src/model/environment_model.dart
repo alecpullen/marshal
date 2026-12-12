@@ -158,6 +158,16 @@ class EnvironmentModel extends ChangeNotifier implements UnsavedEditsSource {
   BuildLog? _log;
   var _building = false;
 
+  /// Whether this model has been disposed: a save or build that answers after
+  /// the designer closed has no listener left to tell.
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
   /// The document as it stands, source view and layers alike.
   String get source => _source;
 
@@ -564,6 +574,7 @@ class EnvironmentModel extends ChangeNotifier implements UnsavedEditsSource {
 
   @override
   void dispose() {
+    _disposed = true;
     _log?.dispose();
     super.dispose();
   }

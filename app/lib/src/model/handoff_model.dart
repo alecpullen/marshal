@@ -291,6 +291,16 @@ class HandoffModel extends ChangeNotifier {
   String? _failure;
   FactoryItem? _created;
 
+  /// Whether this review has been disposed: a create, save or conversion that
+  /// answers after its sheet closed has no listener left to tell.
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
   /// The item a kept draft became when approving converted it, and where that
   /// conversion stands.
   String? _convertedItemID;
@@ -1175,6 +1185,7 @@ class HandoffModel extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     // Added in the constructor, so a draft's conflict reaches what this review
     // says stops approval. Removing it here keeps a store that outlives the
     // review — the composer's menu holds one — from notifying a disposed

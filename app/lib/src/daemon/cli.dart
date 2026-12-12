@@ -33,6 +33,11 @@ class DaemonCli {
 
   static const defaultTimeout = Duration(seconds: 10);
 
+  /// How long a killed child is given to exit before the kill is forced. A
+  /// process that ignores SIGTERM would otherwise outlive the bound [timeout]
+  /// promised.
+  static const killGrace = Duration(seconds: 2);
+
   String get binary => _binary ?? _locate();
 
   /// _locate prefers the binary inside the app bundle, then a developer's
@@ -106,6 +111,22 @@ class DaemonCli {
       exitCode = await process.exitCode.timeout(timeout);
     } on TimeoutException {
       process.kill();
+      // A child that ignores SIGTERM would outlive the bound it was given:
+      // after a short grace it is forced. Windows has no SIGKILL to send —
+      // its kill() already terminates the process.
+      if (!Platform.isWindows) {
+        unawaited(
+          process.exitCode
+              .timeout(
+                killGrace,
+                onTimeout: () {
+                  process.kill(ProcessSignal.sigkill);
+                  return -1;
+                },
+              )
+              .then((_) {}, onError: (Object _) {}),
+        );
+      }
       // The pipes still have to be drained: a future nobody awaits reports its
       // error to the zone, which is the tray's isolate.
       unawaited(out.then((_) {}, onError: (Object _) {}));

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
 import '../client/event_stream.dart';
+import 'fleet_store.dart' show describeFailure;
 
 /// A shell in the agent's workspace (f4-inspector.md decision 9).
 ///
@@ -95,7 +96,21 @@ class TerminalSession extends ChangeNotifier {
   Future<void> open({int cols = 80, int rows = 24}) async {
     final client = _client;
     if (client == null || _terminalId != null) return;
-    final opened = await client.openTerminal(agentId, cols: cols, rows: rows);
+    // A shell that could not be asked for is a state the tab draws, not an
+    // exception it has to survive: the failure is kept where `error` is.
+    final opened = await () async {
+      try {
+        return await client.openTerminal(agentId, cols: cols, rows: rows);
+      } catch (failure) {
+        if (!_disposed) {
+          _error = describeFailure(failure);
+          _running = false;
+          notifyListeners();
+        }
+        return null;
+      }
+    }();
+    if (opened == null) return;
     if (_disposed) {
       // The tab closed while the shell was starting. Nothing will ever read
       // this pty, so close it rather than leaving a shell running on the agent
@@ -210,7 +225,14 @@ class TerminalSession extends ChangeNotifier {
     final client = _client;
     final id = _terminalId;
     if (client == null || id == null) return;
-    unawaited(client.terminalResize(agentId, id, cols, rows));
+    // A size that did not arrive is the shell's own business: the next one is
+    // sent on the next layout, so there is nothing to retry and nothing to
+    // report.
+    unawaited(
+      client
+          .terminalResize(agentId, id, cols, rows)
+          .catchError((Object _) {}),
+    );
   }
 
   /// Hands the agent back: it resumes working, and the shell stays open.
@@ -222,7 +244,13 @@ class TerminalSession extends ChangeNotifier {
     _paused = false;
     notifyListeners();
     if (client == null || id == null) return;
-    await client.terminalRelease(agentId, id);
+    try {
+      await client.terminalRelease(agentId, id);
+    } catch (_) {
+      // The pty keeps the agent held until the agent's own idle sweep; a
+      // release that failed has no screen left to tell, and re-sending it
+      // would hold the agent again.
+    }
   }
 
   /// Ends the shell.
@@ -251,11 +279,18 @@ class TerminalSession extends ChangeNotifier {
     unawaited(() async {
       await _wait(idleLimit);
       if (_disposed || generation != _generation) return;
-      await handBack();
+      // `handBack` keeps its own failures in, but this future has no reader:
+      // a wait that outlives its model must not reach the zone as an error.
+      try {
+        await handBack();
+      } catch (_) {
+        // Nothing is left to tell: the agent's idle sweep is the fallback.
+      }
     }());
   }
 
   void _onEvent(StreamEvent event) {
+    if (_disposed) return;
     Object? json;
     try {
       json = jsonDecode(event.data);

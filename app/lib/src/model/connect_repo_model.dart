@@ -22,6 +22,22 @@ class ConnectRepoModel extends ChangeNotifier {
   String? _failure;
   Repo? _registered;
 
+  /// Whether this model has been disposed: a register that answers after its
+  /// sheet closed has no listener left to tell.
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
   /// A register is in flight: the sheet's button says so and does nothing.
   bool get busy => _busy;
 

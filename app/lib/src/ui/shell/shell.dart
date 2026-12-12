@@ -519,18 +519,33 @@ class _ShellState extends State<Shell> {
   /// The screen above hears the change as well: the audit and usage figures it
   /// reads are scoped to the hosts this switcher names (remote-studio F06).
   void _setHost(String? host) {
-    widget.onHostScope?.call(host);
-    _leave(() => setState(() => _host = host));
+    // The scope the screen above reads is this place's scope: it changes only
+    // once the leave is confirmed, or cancelling an unsaved-edit sheet would
+    // leave the figures scoped to a host the place is not on.
+    _leave(() {
+      setState(() => _host = host);
+      widget.onHostScope?.call(host);
+    });
   }
+
+  /// Whether a leave is being confirmed: two quick clicks must not stack two
+  /// unsaved-edit sheets over one another.
+  bool _leaving = false;
 
   /// Opens [place], after asking about an unsaved edit when there is one:
   /// the shell is where "leaving" happens, so it is where the one guard is
   /// consulted (design-system.md §9).
   Future<void> _leave(VoidCallback go) async {
+    if (_leaving) return;
     final guard = widget.unsaved;
     if (guard != null && guard.hasUnsavedEdits) {
-      final leave = await guard.confirm(context);
-      if (!leave || !mounted) return;
+      _leaving = true;
+      try {
+        final leave = await guard.confirm(context);
+        if (!leave || !mounted) return;
+      } finally {
+        _leaving = false;
+      }
     }
     if (!mounted) return;
     setState(() => _panel = false);
@@ -1121,6 +1136,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// succeeded.
   FleetAudit _audit = const FleetAudit();
 
+  /// The fleet-wide report read this screen's figures belong to: a slower
+  /// earlier read never overwrites a newer scope's answer.
+  int _reportSeq = 0;
+
   /// The spend figures' day series and role split, over the hosts the last
   /// read asked; null when no read has succeeded.
   FleetUsage? _spendByDay;
@@ -1467,38 +1486,25 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         _failure = describeFailure(error);
       }
     }
+    // The fleet's shape has just been read: a host it no longer lists keeps no
+    // queue here, so a screen left open for hours does not hold a model per
+    // host that ever appeared.
+    _pruneQueues();
     await _readContinue();
-    // The reads are scoped to the hosts this screen is showing (remote-studio
-    // F06): the switcher's scope when it names one, and every host the fleet
-    // lists otherwise. A scope naming a host discovery no longer finds reads as
-    // "All hosts", exactly as [placeHost] does.
-    final selected = _reportScope();
-    final readAudit = widget.readAudit;
-    if (readAudit != null) {
-      try {
-        _audit = await readAudit(selected);
-      } catch (_) {
-        // The feed is a nicety: a bridge that will not answer leaves the card
-        // empty rather than failing the page.
-        _audit = const FleetAudit();
-      }
-    }
-    final readUsage = widget.readUsage;
-    if (readUsage != null) {
-      try {
-        _spendByProject = await readUsage(selected, by: 'project');
-        _spendByDay = await readUsage(selected, by: 'day');
-        _spendByRole = await readUsage(selected, by: 'role');
-      } catch (_) {
-        // The rail keeps today's spend; the table's column, the trend and the
-        // split say nothing rather than something untrue.
-        _spendByProject = null;
-        _spendByDay = null;
-        _spendByRole = null;
-      }
-    }
+    await _rereadReports();
     if (!mounted) return;
     setState(() => _read = true);
+  }
+
+  /// Forgets the queue of every host the fleet no longer lists.
+  void _pruneQueues() {
+    if (_queueReads.isEmpty) return;
+    final live = {for (final host in widget.store.hosts) host.name};
+    for (final name in _queueReads.toList(growable: false)) {
+      if (live.contains(name)) continue;
+      _queueReads.remove(name);
+      _queues.forget(name);
+    }
   }
 
   /// The hosts the fleet-wide reads are scoped to (F06): the switcher's host
@@ -1517,29 +1523,50 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// Reads the fleet-wide figures again for [host] — the scope the switcher
   /// just chose — without rediscovering hosts: changing what is read is not a
   /// reason to read the fleet's own shape again.
+  ///
+  /// The reads are scoped to the hosts this screen is showing (remote-studio
+  /// F06): the switcher's scope when it names one, and every host the fleet
+  /// lists otherwise. A scope naming a host discovery no longer finds reads as
+  /// "All hosts", exactly as [placeHost] does.
+  ///
+  /// Each read belongs to the scope it was asked for: one that answers after
+  /// the scope changed is dropped rather than drawn as the current figures.
   Future<void> _rereadReports() async {
+    final seq = ++_reportSeq;
     final selected = _reportScope();
     final readAudit = widget.readAudit;
+    var audit = _audit;
     if (readAudit != null) {
       try {
-        _audit = await readAudit(selected);
+        audit = await readAudit(selected);
       } catch (_) {
-        _audit = const FleetAudit();
+        // The feed is a nicety: a bridge that will not answer leaves the card
+        // empty rather than failing the page.
+        audit = const FleetAudit();
       }
     }
+    if (!mounted || seq != _reportSeq) return;
+    _audit = audit;
     final readUsage = widget.readUsage;
     if (readUsage != null) {
       try {
-        _spendByProject = await readUsage(selected, by: 'project');
-        _spendByDay = await readUsage(selected, by: 'day');
-        _spendByRole = await readUsage(selected, by: 'role');
+        final byProject = await readUsage(selected, by: 'project');
+        final byDay = await readUsage(selected, by: 'day');
+        final byRole = await readUsage(selected, by: 'role');
+        if (!mounted || seq != _reportSeq) return;
+        _spendByProject = byProject;
+        _spendByDay = byDay;
+        _spendByRole = byRole;
       } catch (_) {
+        if (!mounted || seq != _reportSeq) return;
+        // The rail keeps today's spend; the table's column, the trend and the
+        // split say nothing rather than something untrue.
         _spendByProject = null;
         _spendByDay = null;
         _spendByRole = null;
       }
     }
-    if (!mounted) return;
+    if (!mounted || seq != _reportSeq) return;
     setState(() {});
   }
 
@@ -4243,10 +4270,12 @@ class _WorkItemPlaceState extends State<_WorkItemPlace> {
     widget.factory.addListener(_changed);
     final read = widget.readModels;
     if (read != null) {
+      // The pickers are a convenience: a list that did not arrive leaves the
+      // refs they hold rather than reaching the zone as an uncaught error.
       unawaited(
-        read().then((models) {
+        read().then<void>((models) {
           if (mounted) setState(() => _models = models);
-        }),
+        }, onError: (Object _) {}),
       );
     }
   }
@@ -4881,10 +4910,12 @@ class _FloorInspectorHostState extends State<_FloorInspectorHost> {
   void initState() {
     super.initState();
     if (widget.factory != null) {
+      // A model list that did not arrive leaves the pickers with the refs they
+      // hold; it is not the inspector's own error to draw.
       unawaited(
-        widget.readModels().then((models) {
+        widget.readModels().then<void>((models) {
           if (mounted) setState(() => _models = models);
-        }),
+        }, onError: (Object _) {}),
       );
     }
   }

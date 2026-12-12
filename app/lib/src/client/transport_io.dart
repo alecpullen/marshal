@@ -59,12 +59,6 @@ Future<Response> _read(HttpClientResponse response) async {
   );
 }
 
-/// Reads an answer one line at a time, as its bytes arrive.
-Stream<String> _readLines(HttpClientResponse response) async* {
-  await _check(response);
-  yield* response.transform(utf8.decoder).transform(const LineSplitter());
-}
-
 class _UnixTransport implements Transport {
   _UnixTransport(this.socketPath);
 

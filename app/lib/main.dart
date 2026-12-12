@@ -918,6 +918,7 @@ class _Sections {
       _library.forget(name);
       _settings.forget(name);
     }
+    _forgetDesigners(listed);
     _known
       ..clear()
       ..addAll(listed);
@@ -956,6 +957,50 @@ class _Sections {
       if (owner.name == host) return owner.client;
     }
     return null;
+  }
+
+  /// The environment designer's models, one per (host, template).
+  ///
+  /// The designer is rebuilt whenever its section draws again, so a model made
+  /// inline in the builder would be a new, never-disposed notifier every frame
+  /// — and the designer's own listener, bound in `initState`, would keep
+  /// pointing at the model nobody reads any more.
+  final _designers = <String, EnvironmentModel>{};
+
+  /// The designer model for [name] on [host], built once and kept.
+  ///
+  /// A published version that moved on rebuilds the model — but only when
+  /// there is nothing unsaved to lose, so an edit in progress is never thrown
+  /// away by a refresh of the list behind it.
+  EnvironmentModel _designerFor(
+    String host,
+    String name,
+    int published,
+    BridgeClient client,
+  ) {
+    final key = '$host\u0000$name';
+    final existing = _designers[key];
+    if (existing != null &&
+        (existing.published == published || existing.hasUnsavedEdits)) {
+      return existing;
+    }
+    existing?.dispose();
+    return _designers[key] = EnvironmentModel(
+      name: name,
+      source: _settings.of(host).environments.loadedOf(name)?.source ?? '',
+      client: client,
+      published: published,
+    );
+  }
+
+  /// Disposes and forgets the designer models of a host the fleet no longer
+  /// lists, so a removed host's notifiers do not outlive it.
+  void _forgetDesigners(Set<String> listed) {
+    for (final key in _designers.keys.toList(growable: false)) {
+      final host = key.split('\u0000').first;
+      if (listed.contains(host)) continue;
+      _designers.remove(key)?.dispose();
+    }
   }
 
   /// Whether [host] is the daemon on this machine. A host this fleet does not
@@ -1078,12 +1123,7 @@ class _Sections {
           model: models.environments,
           state: state,
           designer: (row) => EnvironmentDesigner(
-            model: EnvironmentModel(
-              name: row.name,
-              source: models.environments.loadedOf(row.name)?.source ?? '',
-              client: client,
-              published: row.version,
-            ),
+            model: _designerFor(host, row.name, row.version, client),
             state: state,
           ),
         ),

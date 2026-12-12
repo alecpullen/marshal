@@ -2,8 +2,9 @@ import '../../model/access_model.dart';
 import '../kit/kit.dart';
 import '../sections/section_page.dart';
 
-/// Settings' Access section (F7 decision 7): the Studio's token, where the MCP
-/// clients are, and the status links — listed, made and revoked.
+/// Settings' Access section (F7 decision 7): how this Studio reaches its
+/// daemon, where the MCP clients are, and the status links — listed, made and
+/// revoked.
 ///
 /// Access does not list the MCP clients a second time: its row says where they
 /// are, and the plan's decision names Library's MCP tab as their one home.
@@ -19,7 +20,7 @@ class AccessSection extends StatelessWidget {
   Widget build(BuildContext context) {
     return SectionPage<AccessRow>(
       title: 'Access',
-      subtitle: 'The Studio’s token, and the links that let others watch',
+      subtitle: 'How this Studio is reached, and the links that let others watch',
       model: model,
       state: state,
       createLabel: 'New status link',
@@ -51,12 +52,15 @@ class _AccessDetail extends StatelessWidget {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     switch (row.kind) {
-      case AccessRowKind.token:
+      case AccessRowKind.connection:
         return Text(
-          model.tokenHeld
-              ? 'This Studio holds a bearer token for its host. It is kept by '
-                    'the client that opens the socket, and no screen shows it.'
-              : 'This host needs no token, so the Studio sends none.',
+          model.viaWebListener
+              ? 'This Studio reaches its daemon through the daemon’s web '
+                    'listener. The proxy in front of the daemon decides who '
+                    'may use it. The daemon itself asks for no token.'
+              : 'This Studio reaches its daemon over the daemon’s own socket, '
+                    'on this machine. Nothing else can open that socket, so '
+                    'there is no token to hold.',
           style: e.body.tint(e.muted),
         );
       case AccessRowKind.mcp:

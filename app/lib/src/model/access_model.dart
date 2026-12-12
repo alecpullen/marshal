@@ -7,8 +7,8 @@ import 'section_model.dart';
 
 /// What one row of Access is (F7 decision 7).
 enum AccessRowKind {
-  /// The Studio's own bearer token.
-  token,
+  /// How this Studio reaches its daemon.
+  connection,
 
   /// Where the MCP clients live: Library's MCP tab, not a second list here.
   mcp,
@@ -84,18 +84,22 @@ class AccessRow {
   );
 }
 
-/// Settings' Access section (F7 decision 7): the Studio's token, where the MCP
-/// clients are, and the status links — made, listed, revoked.
+/// Settings' Access section (F7 decision 7): how this Studio reaches its
+/// daemon, where the MCP clients are, and the status links — made, listed,
+/// revoked.
 ///
 /// The plan's decision: Access links to Library's MCP tab rather than listing
 /// the clients twice, so its row says where they are and what they hold.
 class AccessModel extends SectionModel<AccessRow> {
-  AccessModel(this._client, {this.tokenHeld = false, DateTime Function()? now})
-    : _now = now ?? DateTime.now;
+  AccessModel(
+    this._client, {
+    this.viaWebListener = false,
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now;
 
   /// A model already holding its rows, for a test or the gallery.
   AccessModel.fixture({
-    this.tokenHeld = true,
+    this.viaWebListener = true,
     List<StatusLink> links = const [],
     DateTime Function()? now,
   }) : _client = null,
@@ -107,8 +111,11 @@ class AccessModel extends SectionModel<AccessRow> {
   final BridgeClient? _client;
   final DateTime Function() _now;
 
-  /// Whether this Studio holds a bearer token for its host.
-  final bool tokenHeld;
+  /// Whether this Studio reaches its daemon through the daemon's web listener
+  /// (a browser), rather than over the daemon's socket (the native app). The
+  /// web listener has no authentication of its own: the operator's proxy in
+  /// front of it decides who may use it (one-daemon D10).
+  final bool viaWebListener;
 
   List<StatusLink> _links = const [];
 
@@ -189,11 +196,13 @@ class AccessModel extends SectionModel<AccessRow> {
     final now = _now();
     return [
       AccessRow(
-        kind: AccessRowKind.token,
-        id: 'token',
-        name: 'Studio token',
-        description: 'What this Studio authenticates with',
-        value: tokenHeld ? 'A token is held' : 'No token',
+        kind: AccessRowKind.connection,
+        id: 'connection',
+        name: 'Connection',
+        description: 'How this Studio reaches its daemon',
+        value: viaWebListener
+            ? 'Through the daemon’s web listener'
+            : 'Over the daemon’s socket',
       ),
       const AccessRow(
         kind: AccessRowKind.mcp,

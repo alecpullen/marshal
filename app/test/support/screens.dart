@@ -1735,6 +1735,7 @@ Widget _settings({int section = 0, StateKind? state}) {
     ),
   );
   final access = AccessModel.fixture(
+    viaWebListener: true,
     links: const [
       StatusLink(
         id: 'sl-1',

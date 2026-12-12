@@ -107,7 +107,7 @@ void main() {
         body: '{"status":"revoked"}',
       ),
     });
-    final model = AccessModel(BridgeClient(transport), tokenHeld: true);
+    final model = AccessModel(BridgeClient(transport), viaWebListener: true);
     addTearDown(model.dispose);
     await model.load();
 
@@ -170,6 +170,43 @@ void main() {
     expect(body.ttlHours, 24);
     expect(made.url, '/status/sl-2.token');
     expect(model.made?.id, 'sl-2');
+  });
+
+  testWidgets('access says a browser reaches the daemon through its web listener', (
+    tester,
+  ) async {
+    final model = AccessModel.fixture(viaWebListener: true);
+    addTearDown(model.dispose);
+
+    await pump(tester, AccessSection(model: model));
+
+    expect(find.text('Connection'), findsOneWidget);
+    expect(find.text('Through the daemon’s web listener'), findsOneWidget);
+    // One-daemon removed bearer tokens: no row claims one is held.
+    expect(find.text('Studio token'), findsNothing);
+    expect(find.text('A token is held'), findsNothing);
+
+    await tester.tap(find.text('Connection'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('proxy in front of the daemon decides who may use it'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('access says the native app reaches the daemon over its socket', (
+    tester,
+  ) async {
+    final model = AccessModel.fixture(viaWebListener: false);
+    addTearDown(model.dispose);
+
+    await pump(tester, AccessSection(model: model));
+
+    expect(find.text('Over the daemon’s socket'), findsOneWidget);
+
+    await tester.tap(find.text('Connection'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Nothing else can open that socket'), findsOneWidget);
   });
 
   test('a listed link never carries its token', () {

@@ -184,3 +184,123 @@ var factoryReadSurfaces = map[string]factorySurface{
 		StudioOnly: "whether the Studio has an installation to draft against is a browser-side setup question; a client's draft names its repository in config",
 	},
 }
+
+// factoryToolCapability is the capability each factory tool needs, which is what
+// tools/list filters by (design D8). A tool absent from it needs none and is
+// always listed: factory_projects is the answer to "what may I do", so a caller
+// that holds nothing still has to be able to read it.
+var factoryToolCapability = map[string]string{
+	// The reads.
+	factoryToolDefaults:   factoryCapabilityRead,
+	factoryToolList:       factoryCapabilityRead,
+	factoryToolGet:        factoryCapabilityRead,
+	factoryToolStatus:     factoryCapabilityRead,
+	factoryToolHealth:     factoryCapabilityRead,
+	factoryToolActivity:   factoryCapabilityRead,
+	factoryToolTranscript: factoryCapabilityRead,
+	factoryToolTimeline:   factoryCapabilityRead,
+	factoryToolQueue:      factoryCapabilityRead,
+
+	// Authoring: creating and submitting a draft, then changing or ending one.
+	factoryToolCreateDraft: factoryCapabilityCreateDraft,
+	factoryToolSubmitPlans: factoryCapabilityCreateDraft,
+	factoryToolUpdateDraft: factoryCapabilityEditDraft,
+	factoryToolDiscard:     factoryCapabilityEditDraft,
+	factoryToolRank:        factoryCapabilityEditDraft,
+	factoryToolSetEdges:    factoryCapabilityEditDraft,
+
+	// The person's decisions, each under its own capability.
+	factoryToolApproveAndQueue: factoryCapabilityApproveAndQueue,
+	factoryToolAccept:          factoryCapabilityApproveAndQueue,
+	factoryToolAnswerQuestion:  factoryCapabilityAnswerQuestion,
+
+	// The run controls share one authority (design D4).
+	factoryToolAct: factoryCapabilityOperate,
+
+	// Assessments and the backlog keep their own capabilities.
+	factoryToolRevisionPending: factoryCapabilityAssessPlanChanges,
+	factoryToolRevisionClaim:   factoryCapabilityAssessPlanChanges,
+	factoryToolRevisionAssess:  factoryCapabilityAssessPlanChanges,
+	factoryToolBacklogList:     factoryCapabilityBacklog,
+	factoryToolBacklogAdd:      factoryCapabilityBacklog,
+	factoryToolBacklogUpdate:   factoryCapabilityBacklog,
+}
+
+// factoryListedCapabilities is every capability tools/list filters by, in the
+// order the capability reports read them.
+var factoryListedCapabilities = []string{
+	factoryCapabilityRead, factoryCapabilityCreateDraft, factoryCapabilityEditDraft,
+	factoryCapabilityAnswerQuestion, factoryCapabilityApproveAndQueue,
+	factoryCapabilityAssessPlanChanges, factoryCapabilityBacklog, factoryCapabilityOperate,
+}
+
+// factoryToolsFor returns the factory tools this principal may call on at least
+// one of its projects: the ones whose capability it holds, and the ones that
+// need none.
+//
+// The list is presentation only (design D8, decision 5). A tool that is not
+// listed is still authorised — or refused — by the authorizer when it is
+// called, exactly as before, because a list is a hint and a grant is the
+// authority. Filtering therefore never widens what a caller may do; it stops
+// advertising what it may not, which costs a local model context and invites
+// refusals it could have avoided.
+//
+// A principal whose authority cannot be resolved is shown only the tools that
+// need no capability, which is a closed answer rather than an open one.
+func factoryToolsFor(p mcpPrincipal, auth *factoryMCPAuthorizer) []map[string]any {
+	held := factoryHeldCapabilities(p, auth)
+	out := make([]map[string]any, 0, len(factoryToolCapability)+1)
+	for _, definition := range factoryMCPToolDefinitions() {
+		name, _ := definition["name"].(string)
+		capability, filtered := factoryToolCapability[name]
+		if filtered && !held[capability] {
+			continue
+		}
+		out = append(out, definition)
+	}
+	return out
+}
+
+// factoryHeldCapabilities is the set of capabilities this principal holds on at
+// least one project.
+//
+// One project is enough: the list is a property of the caller rather than of a
+// project, and a client granted read on one project and operate on another is
+// offered both tools. The authorizer still checks the project its call names,
+// so an offering that does not hold for this project answers a refusal.
+func factoryHeldCapabilities(p mcpPrincipal, auth *factoryMCPAuthorizer) map[string]bool {
+	held := map[string]bool{}
+	if auth == nil {
+		return held
+	}
+	if p.Builtin {
+		// A built-in session's authority is the access its project's defaults
+		// and its own override resolve to, read under the policy lock like
+		// every other check.
+		status, err := auth.marshalStatus(p.Binding)
+		if err != nil {
+			return held
+		}
+		for _, capability := range factoryListedCapabilities {
+			if marshalAccessAllows(status.Access, capability) {
+				held[capability] = true
+			}
+		}
+		return held
+	}
+	if auth.ws == nil {
+		return held
+	}
+	client, ok := auth.ws.Client(p.Client.ID)
+	if !ok {
+		return held
+	}
+	for _, grant := range client.FactoryGrants {
+		for _, capability := range factoryListedCapabilities {
+			if auth.grantAllows(grant, capability) {
+				held[capability] = true
+			}
+		}
+	}
+	return held
+}

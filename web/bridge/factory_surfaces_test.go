@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -217,4 +218,226 @@ func TestRunControlsAreTheActTool(t *testing.T) {
 			t.Errorf("%q is a run control and its surface is %q, want %s or %s", kind, surface.Tool, factoryToolAct, factoryToolDiscard)
 		}
 	}
+}
+
+// TestReadOnlyClientSeesReadTools is D8's first case: a client granted read and
+// nothing else is offered the reads and no way to change anything.
+func TestReadOnlyClientSeesReadTools(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, MCPFactoryProjectGrant{Read: true})
+	listed := factoryListedNames(t, f.srv, f.token)
+
+	for _, name := range []string{
+		factoryToolProjects, factoryToolList, factoryToolGet, factoryToolStatus,
+		factoryToolHealth, factoryToolActivity, factoryToolTranscript, factoryToolTimeline,
+		factoryToolQueue, factoryToolDefaults,
+	} {
+		if !listed[name] {
+			t.Errorf("a read-only client is not offered %s", name)
+		}
+	}
+	for _, name := range []string{
+		factoryToolAct, factoryToolApproveAndQueue, factoryToolAccept, factoryToolAnswerQuestion,
+		factoryToolCreateDraft, factoryToolSubmitPlans, factoryToolUpdateDraft, factoryToolDiscard,
+		factoryToolRank, factoryToolSetEdges,
+	} {
+		if listed[name] {
+			t.Errorf("a read-only client is offered %s", name)
+		}
+	}
+}
+
+// TestOperateShowsFactoryAct is the other side: the run controls' capability is
+// what puts factory_act in the list, and approval's does not stand in for it.
+func TestOperateShowsFactoryAct(t *testing.T) {
+	withOperate := newMCPFactoryToolFixture(t, operateGrant(factoryAuthorityUserDirected))
+	if !factoryListedNames(t, withOperate.srv, withOperate.token)[factoryToolAct] {
+		t.Fatal("a client holding operate is not offered factory_act")
+	}
+
+	// A standing approval grant is the tempting case: it approves without a
+	// confirmation, and it still admits no run control (D4).
+	standing := fullGrant()
+	standing.ApprovalAuthority = factoryAuthorityStanding
+	approver := newMCPFactoryToolFixture(t, standing)
+	listed := factoryListedNames(t, approver.srv, approver.token)
+	if !listed[factoryToolApproveAndQueue] {
+		t.Fatal("a client holding approval is not offered factory_approve_and_queue")
+	}
+	if listed[factoryToolAct] {
+		t.Fatal("standing approval alone offered factory_act")
+	}
+}
+
+// TestBuiltinSessionListIsItsAccess proves a built-in session is filtered by the
+// access its project resolves to, not by a client grant it does not hold: a
+// session with read only sees the reads, and one with operate sees factory_act.
+func TestBuiltinSessionListIsItsAccess(t *testing.T) {
+	// The built-in path resolves authority from the binding, not from a client
+	// record: this id is the fixture's registered client and nothing more.
+	const clientID = "c1"
+	yes := true
+	readOnly := newMarshalUserDirectionFixture(t, MarshalFactoryAccess{Read: &yes})
+	listed := factoryListedNamesFor(t, readOnly.srv,
+		mcpPrincipal{Client: MCPClient{ID: clientID}, Binding: readOnly.binding, Builtin: true})
+	if !listed[factoryToolList] || !listed[factoryToolStatus] {
+		t.Fatalf("a read-only built-in session is not offered the reads: %v", listed)
+	}
+	if listed[factoryToolAct] || listed[factoryToolCreateDraft] || listed[factoryToolApproveAndQueue] {
+		t.Fatalf("a read-only built-in session is offered a write: %v", listed)
+	}
+
+	operating := newMarshalUserDirectionFixture(t, operateDirectionAccess(factoryAuthorityStanding))
+	listed = factoryListedNamesFor(t, operating.srv,
+		mcpPrincipal{Client: MCPClient{ID: clientID}, Binding: operating.binding, Builtin: true})
+	if !listed[factoryToolAct] {
+		t.Fatal("a built-in session holding operate is not offered factory_act")
+	}
+	if !listed[factoryToolApproveAndQueue] || !listed[factoryToolCreateDraft] {
+		t.Fatalf("a built-in session holding more than operate lost a tool: %v", listed)
+	}
+}
+
+// TestUnlistedToolIsStillAuthorizedPerCall is D8's decision 5: filtering is
+// presentation, and the authorizer still decides every call. A tool a reader was
+// not offered is answered as a denial when called, not as an unknown name — and
+// is not thereby made to work.
+func TestUnlistedToolIsStillAuthorizedPerCall(t *testing.T) {
+	// The item is seeded with a client that may write, and the call the test is
+	// about is made by a second client that may only read: the seeding is the
+	// fixture's, and the refusal has to be the reader's.
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	item := f.seedItem(t, "read-only", stoppedReadItem(t))
+
+	readerGrant := MCPFactoryProjectGrant{ProjectID: f.projectID, Read: true}
+	readerID, readerToken := testAddClient(t, f.srv, MCPClient{
+		ID: "reader", Name: "reader", FactoryGrants: []MCPFactoryProjectGrant{readerGrant},
+	})
+	if factoryListedNames(t, f.srv, readerToken)[factoryToolAct] {
+		t.Fatalf("client %s was meant to be read-only", readerID)
+	}
+
+	args := actArgs(f.projectID, "unlisted-act", "retry", actItem(item.ID, item.Version, map[string]any{"rounds": 1}))
+	if code := factoryToolErrorCode(t, f.srv, readerToken, factoryToolAct, args); code == "" {
+		t.Fatal("an unlisted tool call answered without a domain code")
+	}
+	// The call is refused by authority, and the item is untouched: a refusal
+	// that still retried would be the worst of both answers.
+	saved, err := f.store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.State != item.State || saved.Version != item.Version {
+		t.Fatalf("a refused unlisted call moved the item: %+v -> %+v", item, saved)
+	}
+}
+
+// TestToolListCapabilitiesCoverEveryTool fails when a tool is added without
+// saying what it needs: a tool missing from the capability table is offered to
+// every caller, which is how an unlisted capability becomes an unadvertised one.
+func TestToolListCapabilitiesCoverEveryTool(t *testing.T) {
+	for _, definition := range factoryMCPToolDefinitions() {
+		name, _ := definition["name"].(string)
+		if _, ok := factoryToolCapability[name]; ok {
+			continue
+		}
+		if name == factoryToolProjects {
+			// The answer to "what may I do" needs no capability: a caller that
+			// holds nothing still has to be able to read it.
+			continue
+		}
+		t.Errorf("%s is defined and names no capability in factoryToolCapability, so it is offered to everyone", name)
+	}
+	for name, capability := range factoryToolCapability {
+		known := false
+		for _, candidate := range factoryListedCapabilities {
+			if candidate == capability {
+				known = true
+			}
+		}
+		if !known {
+			t.Errorf("%s needs %q, which factoryHeldCapabilities never resolves", name, capability)
+		}
+	}
+}
+
+// managerToolListTokens is the budget TestManagerToolListSize holds the manager
+// set to: the size at the time of writing plus ten percent (D8). The manager set
+// measured 6859 tokens (27436 bytes) when this plan landed, so the budget is
+// 7545.
+//
+// Raising it is a deliberate edit, and the commit that raises it says what grew
+// and why. The design's rule is that a local model must be able to hold this
+// list alongside its work; a budget nobody watches is how a tool list quietly
+// becomes the reason a small context cannot manage the factory.
+const managerToolListTokens = 7545
+
+// TestManagerToolListSize measures the whole manager set in tokens, estimated as
+// bytes over four, and fails when it has grown past the recorded budget.
+func TestManagerToolListSize(t *testing.T) {
+	// The manager holds every capability a person's conversation needs: the
+	// reads, authoring, answering, approving and the run controls. Merge's
+	// grant is plan 6's, and the backlog and assessments are the planner's.
+	grant := operateGrant(factoryAuthorityUserDirected)
+	grant.Backlog = false
+	grant.AssessPlanChanges = false
+	f := newMCPFactoryToolFixture(t, grant)
+
+	manager := mcpPrincipal{Client: MCPClient{ID: f.clientID}}
+	tools := factoryToolsFor(manager, f.srv.factoryAuth)
+	if len(tools) == 0 {
+		t.Fatal("the manager set is empty")
+	}
+	if !factoryListedNamesFor(t, f.srv, manager)[factoryToolAct] {
+		t.Fatal("the manager set does not carry the run controls")
+	}
+	raw, err := json.Marshal(tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := (len(raw) + 3) / 4
+	if tokens > managerToolListTokens {
+		t.Fatalf("the manager tool list is %d tokens (%d bytes), past the %d-token budget by %d: say in the plan what grew and by how much, then raise managerToolListTokens",
+			tokens, len(raw), managerToolListTokens, tokens-managerToolListTokens)
+	}
+	t.Logf("the manager tool list is %d tokens of its %d-token budget (%d bytes)", tokens, managerToolListTokens, len(raw))
+}
+
+// factoryListedNames is the tools one client's token is offered, over the real
+// tools/list route.
+func factoryListedNames(t *testing.T, s *Server, token string) map[string]bool {
+	t.Helper()
+	out := callMCPRaw(t, s, token, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if out.Error != nil {
+		t.Fatalf("tools/list: %s", out.Error.Message)
+	}
+	raw, err := json.Marshal(out.Result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, tool := range listed.Tools {
+		names[tool.Name] = true
+	}
+	return names
+}
+
+// factoryListedNamesFor is the same list, computed for a principal a test
+// constructs: a built-in session has no token to call the route with, and its
+// filter is the one this exercises.
+func factoryListedNamesFor(t *testing.T, s *Server, p mcpPrincipal) map[string]bool {
+	t.Helper()
+	names := map[string]bool{}
+	for _, definition := range factoryToolsFor(p, s.factoryAuth) {
+		name, _ := definition["name"].(string)
+		names[name] = true
+	}
+	return names
 }

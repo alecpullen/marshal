@@ -63,6 +63,20 @@ func runScript(script string) int {
 		}
 		fmt.Println(child.Process.Pid)
 		sleepForever()
+	case "orphanstderr":
+		// A descendant that inherits the stderr pipe and holds it, while the
+		// program itself ends at once: nothing here keeps the write end open
+		// except the descendant, so only closing the read end ends the copy.
+		child := exec.Command(os.Args[0])
+		child.Env = []string{programEnv + "=holdstderr"}
+		if err := child.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		fmt.Println(child.Process.Pid)
+	case "holdstderr":
+		fmt.Fprintln(os.Stderr, "the descendant holds the stderr pipe")
+		sleepForever()
 	case "sleep", "ignorestdin":
 		sleepForever()
 	}

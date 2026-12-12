@@ -10,6 +10,12 @@ import (
 	"strings"
 )
 
+// previewEgressPreviewTransport carries the sidecar's preview forwards. The
+// target is an address on the internal network, never a public one, so no
+// ambient HTTP_PROXY is consulted; the wait for the agent's first header is
+// bounded while the stream after it is not.
+var previewEgressPreviewTransport = newPreviewRelayTransport(previewRelayHeaderTimeout)
+
 // PreviewHandler is the sidecar's preview listener. It serves
 // /<agentId>/<port>/<rest> by forwarding to the agent's address on the
 // internal network, and only for ports in the agent's current policy.
@@ -41,6 +47,7 @@ func (p *EgressProxy) PreviewHandler() http.Handler {
 		}
 		target := net.JoinHostPort(pol.IP, portStr)
 		rp := &httputil.ReverseProxy{
+			Transport: previewEgressPreviewTransport,
 			Director: func(out *http.Request) {
 				out.URL.Scheme, out.URL.Host = "http", target
 				out.URL.Path, out.URL.RawPath = rest, ""

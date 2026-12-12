@@ -56,6 +56,13 @@ func containerFleet(t *testing.T) *Fleet {
 	}
 	f := NewFleet(ws, "unused", nil, shortStateDir(t), Limits{}, "")
 	f.rootless = func() bool { return true }
+	// These tests are about the container path, not about egress policy. The
+	// fleet's workspace resolver answers an open workspace, so a container
+	// agent is not refused here for a network policy no proxy is running to
+	// enforce (that refusal has tests of its own in wsegress_followup_test.go).
+	f.workspaceEgress = func(context.Context, Agent) (string, EgressSpec, error) {
+		return "", EgressSpec{Mode: EgressModeOpen}, nil
+	}
 	t.Cleanup(f.Close)
 	return f
 }
@@ -657,6 +664,12 @@ func TestSpawnPassesAgentEnvToContainer(t *testing.T) {
 	}
 	f := NewFleet(ws, "unused", map[string]string{"ANTHROPIC_API_KEY": "sk-test"}, "", Limits{}, "")
 	t.Cleanup(f.Close)
+	// This test is about the environment reaching the container, not about
+	// egress policy: resolve the workspace as open so no fail-closed rule for a
+	// restricted workspace applies.
+	f.workspaceEgress = func(context.Context, Agent) (string, EgressSpec, error) {
+		return "", EgressSpec{Mode: EgressModeOpen}, nil
+	}
 
 	// Invoke the production newRuntime closure directly so no real
 	// container or session/new round-trip is needed. The closure must

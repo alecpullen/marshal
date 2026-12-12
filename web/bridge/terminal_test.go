@@ -578,7 +578,9 @@ func TestTerminalScriptMissingIsReported(t *testing.T) {
 
 func TestTestShellRunsTheBuiltImageWithMountsAndEnv(t *testing.T) {
 	e := newWSSpawnEnv(t)
-	doc := sampleDoc("svc")
+	// The shell is what this test is about; an open workspace keeps it out of
+	// the fail-closed rule for a restricted workspace with no egress proxy.
+	doc := openDoc("svc")
 	doc.Mounts = []WSMount{{Volume: "gocache", Target: "/go/pkg"}}
 	e.builtTemplate(t, "svc", doc)
 	fs := &fakeStreamer{}
@@ -619,7 +621,7 @@ func TestTestShellRunsTheBuiltImageWithMountsAndEnv(t *testing.T) {
 // shell must override the entrypoint.
 func TestTestShellOverridesTheAgentEntrypoint(t *testing.T) {
 	e := newWSSpawnEnv(t)
-	e.builtTemplate(t, "svc", sampleDoc("svc"))
+	e.builtTemplate(t, "svc", openDoc("svc"))
 	fs := &fakeStreamer{}
 	e.f.streamer = fs.start
 	srv := NewServer(e.f)
@@ -642,7 +644,7 @@ func TestTestShellOverridesTheAgentEntrypoint(t *testing.T) {
 
 func TestTestShellClosingKillsTheProcessAndRemovesTheContainer(t *testing.T) {
 	e := newWSSpawnEnv(t)
-	e.builtTemplate(t, "svc", sampleDoc("svc"))
+	e.builtTemplate(t, "svc", openDoc("svc"))
 	fs := &fakeStreamer{}
 	e.f.streamer = fs.start
 	srv := NewServer(e.f)
@@ -706,7 +708,7 @@ func TestTestShellRefusesAnUnbuiltTemplate(t *testing.T) {
 
 func TestTestShellIsLimitedToTwoPerWorkspace(t *testing.T) {
 	e := newWSSpawnEnv(t)
-	e.builtTemplate(t, "svc", sampleDoc("svc"))
+	e.builtTemplate(t, "svc", openDoc("svc"))
 	e.f.streamer = (&fakeStreamer{}).start
 	srv := NewServer(e.f)
 	for i, want := range []int{200, 200, 429} {

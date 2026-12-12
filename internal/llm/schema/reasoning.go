@@ -21,6 +21,12 @@ type ReasoningItem struct {
 // ReasoningKindOpenAI is a Responses API reasoning output item.
 const ReasoningKindOpenAI = "openai.reasoning"
 
+// ReasoningKindAnthropic is an Anthropic Messages API thinking or
+// redacted_thinking content block (marshaled JSON stored in ReasoningItem.Data:
+// {"type":"thinking","thinking":"...","signature":"..."} or
+// {"type":"redacted_thinking","data":"..."}).
+const ReasoningKindAnthropic = "anthropic.thinking"
+
 // Empty reports whether r carries nothing to replay.
 func (r *Reasoning) Empty() bool {
 	return r == nil || (r.Text == "" && len(r.Items) == 0)

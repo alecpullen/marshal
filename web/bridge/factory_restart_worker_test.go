@@ -384,7 +384,14 @@ func TestFactoryItemOnARestartRefusalRecoversOnACheck(t *testing.T) {
 			if done.Decision != nil || len(done.Rounds) != 1 || done.Rounds[0].Number != 1 {
 				t.Fatalf("after the resume: decision %+v rounds %+v", done.Decision, done.Rounds)
 			}
-			if kinds := f.awaitKinds(t, 2); kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
+			// The implement runs off the tick, so the count is what the test
+			// waits on: a worker still recorded live is parked first, and one the
+			// journal already parked resumes straight away.
+			ran := 2
+			if !parked {
+				ran = 3
+			}
+			if kinds := f.awaitKinds(t, ran); kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
 				t.Fatalf("ran %v, want the resume then the implement it was refused", kinds)
 			}
 		})

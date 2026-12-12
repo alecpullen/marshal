@@ -197,6 +197,16 @@ func (qm *questionModel) buildForm() {
 	km.Input.Submit = key.NewBinding(key.WithKeys("enter"))
 	km.Select.Submit = key.NewBinding(key.WithKeys("enter"))
 
+	// A request with no questions has nothing to ask. huh panics on a form
+	// with no groups, so there is no form to build: report the model settled
+	// and let the caller answer the request and clear it.
+	if len(groups) == 0 {
+		qm.done = true
+		qm.form = nil
+		qm.initCmd = nil
+		return
+	}
+
 	qm.form = huh.NewForm(groups...).
 		WithTheme(huhtheme.WarmSunset()).
 		WithWidth(questionFieldWidth(qm.width)).

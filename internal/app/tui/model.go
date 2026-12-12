@@ -239,6 +239,11 @@ type Model struct {
 	// re-opens exactly the surface the user was working in. A panel the runtime
 	// resolved during settlement is never restored: acceptance clears it.
 	endDisplaced dock.Panel
+	// endDisplacedComposer is the steering composer the warning took over, when
+	// the surface it displaced was that transient panel. Declining puts it back;
+	// acceptance drops it. Without this the model held a reference to a composer
+	// that no longer owned the dock, and the draft was unreachable.
+	endDisplacedComposer *steerpanel.Panel
 	// endWarning is the warning panel this end opened. Holding the instance is
 	// what lets a refresh keep the same surface — and the same key routing —
 	// instead of substituting a second panel the user never opened.
@@ -626,6 +631,10 @@ type Model struct {
 	// open. It is set by openRunPreflight and consumed by the castlist
 	// StartMsg/CancelMsg handlers.
 	pendingRun *pendingAgentRun
+	// verifyGen numbers the pre-flight that is waiting on a verify proposal.
+	// A proposal dispatched for one pre-flight must not be applied to another
+	// that opened (or was cancelled) while it was in flight.
+	verifyGen uint64
 }
 
 // pendingAgentRun captures the run waiting for the user to confirm it in the
@@ -1085,6 +1094,10 @@ func (m *Model) openAgentsRoster(arg string) {
 		runNowDispatch,
 	)
 	roster.SetQuota(m.sess.Status().Quota)
+	// The roster writes the project config, so it obeys the same block the
+	// settings browser does: with runtime work in flight, an agent edit stays
+	// in memory and says why instead of writing a file that would be reverted.
+	roster.SetSaveBlocked(m.settingsBlockReason())
 	m.dock.Open(roster)
 }
 
@@ -1426,7 +1439,7 @@ func (m Model) pumpFleet() tea.Cmd {
 	if m.done != nil {
 		done = m.done.ch
 	}
-	return pumpFleetChanged(m.fleet.Changed(), done)
+	return pumpFleetChanged(m.ctx, m.fleet.Changed(), done)
 }
 
 // handleFleetChanged handles a fleetChangedMsg: the fleet signalled that its
@@ -1682,6 +1695,10 @@ func (m *Model) ensurePromptModels() tea.Cmd {
 		}
 		return nil
 	}
+	// No privileged request is pending, so nothing may keep the masked prompt
+	// alive: a stale one still renders — and still holds — a password field
+	// for a request that settled.
+	m.clearSudoAuthModel()
 	if sg := pending.SkillGate; sg != nil {
 		if m.skillGateModel == nil || m.skillGateModel.sg.Key != sg.Key {
 			m.skillGateModel = newSkillGateModel(*sg, width)
@@ -1813,7 +1830,13 @@ func (m Model) updateRouted(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// Ctrl+C is the exception: the composer deliberately declines it, because a
 	// global interrupt must keep working while a steering message is being
 	// written. It falls through to the ordinary routing below.
-	if m.steeringComposer != nil && !composerPassesThrough(msg) {
+	// The composer owns the input area while it is the dock's panel — or while
+	// the slot is empty between the exchanges the suspended routing makes.
+	// When something else has taken the dock (the ending warning, a modal), the
+	// message belongs to that panel, not to the composer's exchange.
+	dockPanel := m.dock.Panel()
+	composerHoldsDock := dockPanel == nil || dockPanel == dock.Panel(m.steeringComposer)
+	if m.steeringComposer != nil && composerHoldsDock && !composerPassesThrough(msg) {
 		switch msg.(type) {
 		case tea.KeyPressMsg, tea.PasteMsg:
 			m.ctrlCArmedFor = ctrlCNone
@@ -2273,6 +2296,15 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
+	// The agents roster writes the same project config, so it keeps the same
+	// block current: a runtime that started working since the panel opened
+	// must stop its next write, not be discovered on the one after. The
+	// message itself is not taken here — the roster handles only its own, and
+	// swallowing the rest would stop the model from acting on them.
+	if roster, ok := m.dock.Panel().(*agents.Panel); ok {
+		roster.SetSaveBlocked(m.settingsBlockReason())
+	}
+
 	// Picker messages: the picker itself lives in m.dock and is updated
 	// through the dock. We only handle the terminal messages here.
 	switch pm := msg.(type) {
@@ -2388,8 +2420,11 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.refreshViewport()
 				return m, nil
 			}
-			// Dock already closed above; dispatch /sdd with the picked path.
-			return m.dispatchCommand("/sdd " + pm.Value)
+			// Dock already closed above; start the plan with the picked path
+			// verbatim. Round-tripping it through "/sdd <path>" would re-split
+			// it, so an apostrophe, a backslash or a directory named "new"
+			// would change the plan the user picked.
+			return m.startSDDPlan(pm.Value, "")
 		case cmdName == "sessions":
 			if pm.Value == "" {
 				m.refreshViewport()
@@ -2432,6 +2467,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.dock.CloseNow()
 		run := m.pendingRun
 		m.pendingRun = nil
+		// The pre-flight is spent: a proposal still in flight for it is stale.
+		m.verifyGen++
 		if run == nil || m.busy {
 			m.refreshViewport()
 			return m, nil
@@ -2475,6 +2512,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case castlist.CancelMsg:
 		m.dock.CloseNow()
 		m.pendingRun = nil
+		// A cancelled pre-flight owes no proposal: anything still in flight is
+		// stale and must not decorate a gate the user no longer has open.
+		m.verifyGen++
 		m.refreshViewport()
 		return m, nil
 	case runAgentMsg:
@@ -2491,6 +2531,12 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return sess.RunAgent(ctx, params)
 		})
 	case verifyProposeMsg:
+		if pm.gen != m.verifyGen || m.pendingRun == nil {
+			// A proposal from a pre-flight that was confirmed, cancelled or
+			// replaced. It belongs to a run that is no longer waiting for it,
+			// so it must not land on the gate of whatever is open now.
+			return m, nil
+		}
 		if pm.err != nil {
 			m.note(fmt.Sprintf("✗ could not propose verify commands: %v", pm.err))
 			m.refreshViewport()
@@ -3161,6 +3207,16 @@ func (m *Model) settleApproval(a acpwire.ApprovalRequest, answer acpwire.Approva
 // half-typed text, an unsubmitted toggle — is not an answer and is never
 // copied.
 func (m Model) handleQuestion(msg tea.Msg, q acpwire.QuestionRequest) (tea.Model, tea.Cmd) {
+	if len(q.Questions) == 0 {
+		// Nothing to ask. Answer the request now instead of mounting a form
+		// with no fields, which huh cannot render. The session owns settling
+		// it, so the error is not acted on here either.
+		_ = m.sess.AnswerQuestion(m.ctx, q.Key, nil)
+		m.questionModel = nil
+		m.updateViewportHeight()
+		m.invalidateTranscript()
+		return m, nil
+	}
 	if m.questionModel == nil || m.questionModel.q.Key != q.Key {
 		// Build the form for the question that is pending now — and rebuild it
 		// when the open form is bound to a round-trip that settled or was
@@ -3216,6 +3272,18 @@ func (m Model) handleSkillGate(msg tea.Msg, sg acpwire.SkillGateRequest) (tea.Mo
 	return m, nil
 }
 
+// clearSudoAuthModel drops the masked privileged-command prompt, resetting its
+// field first so a typed password does not outlive the request it was entered
+// for. Every path that settles, replaces or abandons the prompt goes through
+// it.
+func (m *Model) clearSudoAuthModel() {
+	if m.sudoAuthModel == nil {
+		return
+	}
+	m.sudoAuthModel.input.Reset()
+	m.sudoAuthModel = nil
+}
+
 // handleSudoAuth routes messages to the inline masked password prompt while a
 // privileged-command authentication is pending. The decision goes to the
 // session, which hands it to the handler; the password lives only in that
@@ -3239,7 +3307,7 @@ func (m Model) handleSudoAuth(msg tea.Msg, sa acpwire.SudoRequest) (tea.Model, t
 		return m, cmd
 	}
 	decision := sm.Decision()
-	m.sudoAuthModel = nil
+	m.clearSudoAuthModel()
 	// The session settles the prompt: a canceled one delivers an empty
 	// decision, so a password typed into a prompt the interruption already
 	// settled never reaches the privileged runner.
@@ -4193,6 +4261,9 @@ func (m *Model) openRunPreflight(kind, goal string, pf *acpwire.PlanPreflight) {
 		}
 		rows = append(rows, verifyGateRow(gate))
 	}
+	// A new pre-flight supersedes the previous one's proposal: advancing the
+	// generation here is what makes a late result land on nothing.
+	m.verifyGen++
 	m.pendingRun = &pendingAgentRun{goal: goal, kind: kind}
 	panel := castlist.New(title, rows, meta, "agent")
 	// Provide the configured and discovered models so the castlist's in-panel
@@ -4383,13 +4454,16 @@ func imagePasteNotice(err error) string {
 // the prompt is sent, so the chip says so instead.
 func (m *Model) attachImage(img acpwire.PromptImage) {
 	chip := m.imageChip(img, len(m.images)+1)
+	if v := m.input.Value(); v != "" && !strings.HasSuffix(v, " ") && !strings.HasSuffix(v, "\n") {
+		chip = " " + chip
+	}
+	// The separating space is part of what is inserted, so it counts against
+	// the limit: checking before adding it let an attachment overflow the
+	// composer by one cell.
 	if m.input.CharLimit > 0 && m.input.Length()+len([]rune(chip)) > m.input.CharLimit {
 		m.note(fmt.Sprintf("Image not attached: the input limit is %d characters", m.input.CharLimit))
 		m.refreshViewport()
 		return
-	}
-	if v := m.input.Value(); v != "" && !strings.HasSuffix(v, " ") && !strings.HasSuffix(v, "\n") {
-		chip = " " + chip
 	}
 	m.input.InsertString(chip)
 	m.images = append(m.images, img)
@@ -4568,6 +4642,43 @@ func (m *Model) flushQueuedSteering() tea.Cmd {
 	return cmd
 }
 
+// startSDDPlan starts a plan run for an already-resolved plan path. The path
+// is used verbatim: it never round-trips through the slash-command splitter, so
+// an apostrophe, a backslash, or a directory named "new" reaches the run
+// intact. The picker and /sdd both come through here.
+func (m *Model) startSDDPlan(planPath, strategy string) (tea.Model, tea.Cmd) {
+	if !m.sess.Status().AgentReady {
+		m.note("Plan execution is not available (agent failed to initialise).")
+		m.refreshViewport()
+		return m, nil
+	}
+	if m.busy {
+		m.refuseBusyCommand("/sdd", "a plan run")
+		return m, nil
+	}
+	// The session inspects the plan and resolves the verify gate the run would
+	// use, without writing anything — work that reads the plan, so it runs from
+	// the call queue (P3 R6). A plan it rejects is reported when the result
+	// arrives, before the preflight opens (decisions 3 and 9).
+	m.enqueueCall(func(mm *Model) callRun {
+		sess := mm.sess
+		return func(ctx context.Context) callOutcome {
+			pf, err := sess.PlanPreflight(ctx, acpwire.PlanPreflightParams{PlanPath: planPath, Strategy: strategy})
+			return func(mm *Model) tea.Cmd {
+				if err != nil {
+					mm.note("Cannot start plan run: " + err.Error())
+					mm.refreshViewport()
+					return nil
+				}
+				mm.openRunPreflight("sdd", planPath, &pf)
+				mm.refreshViewport()
+				return nil
+			}
+		}
+	})
+	return m, nil
+}
+
 // startSDDAuthoring begins an authoring turn for /sdd new. It builds the
 // scoped authoring runner, resolves the candidate path, and starts the
 // async command. On success the completion handler opens the review panel;
@@ -4661,9 +4772,12 @@ func runSuggestionFallbackCmd(sess acpclient.Session, lastMsg string, gen int) t
 }
 
 // verifyProposeMsg carries the result of a one-shot proposal task that
-// inspects the repo and proposes build/test commands for the verify gate.
+// inspects the repo and proposes build/test commands for the verify gate. gen
+// names the pre-flight that asked for it, so a proposal that lands after that
+// pre-flight was confirmed or cancelled is recognisable as stale.
 type verifyProposeMsg struct {
 	build, test string
+	gen         uint64
 	err         error
 }
 
@@ -4672,13 +4786,13 @@ type verifyProposeMsg struct {
 // runs in the background while the preflight dock stays open; the result is
 // surfaced on the verify-gate row for the user to approve or edit.
 func (m *Model) startVerifyProposal() tea.Cmd {
-	sess, ctx := m.sess, m.ctx
+	sess, ctx, gen := m.sess, m.ctx, m.verifyGen
 	return func() tea.Msg {
 		proposed, err := sess.VerifyProposal(ctx)
 		if err != nil {
-			return verifyProposeMsg{err: err}
+			return verifyProposeMsg{gen: gen, err: err}
 		}
-		return verifyProposeMsg{build: proposed.Build, test: proposed.Test}
+		return verifyProposeMsg{build: proposed.Build, test: proposed.Test, gen: gen}
 	}
 }
 
@@ -4833,9 +4947,7 @@ func (m *Model) beginEnd(intent *endIntent) tea.Cmd {
 	// A surface the warning will displace is remembered first, so the user's
 	// Esc/keep choice returns them to it: a child parked behind an approval or a
 	// gate must not be stranded by an ending they declined.
-	if m.dock.IsOpen() {
-		m.endDisplaced = m.dock.Panel()
-	}
+	m.displaceForEndWarning()
 	// The runtime's live membership is authoritative: what a warning renders
 	// and what an accepted end stops cannot drift apart. Cached counts and
 	// m.busy are deliberately not consulted — a detached job the TUI never
@@ -4850,6 +4962,22 @@ func (m *Model) beginEnd(intent *endIntent) tea.Cmd {
 	m.endStage = endAwaitingDecision
 	m.openActiveWorkWarning()
 	return nil
+}
+
+// displaceForEndWarning remembers the surface the ending warning takes over,
+// and clears the model's steering-composer handle when that surface was the
+// composer. Declining puts the surface (and the handle) back; accepting drops
+// both. Leaving the handle in place aimed key routing at a panel that no
+// longer owned the dock, which lost the draft.
+func (m *Model) displaceForEndWarning() {
+	if !m.dock.IsOpen() {
+		return
+	}
+	m.endDisplaced = m.dock.Panel()
+	if m.steeringComposer != nil && m.endDisplaced == dock.Panel(m.steeringComposer) {
+		m.endDisplacedComposer = m.steeringComposer
+		m.steeringComposer = nil
+	}
 }
 
 // handleActiveWorkDone handles the warning panel's answer. "Stop" submits the
@@ -4933,7 +5061,9 @@ func (m *Model) handleEndAnalysisFinished(msg endAnalysisFinishedMsg) (tea.Model
 // approval or a gate is never stranded by an ending the user declined.
 func (m *Model) declineEnd() (tea.Model, tea.Cmd) {
 	displaced := m.endDisplaced
+	composer := m.endDisplacedComposer
 	m.endDisplaced = nil
+	m.endDisplacedComposer = nil
 	m.endWarning = nil
 	m.end = nil
 	m.endSnapshot = acpwire.EndWork{}
@@ -4943,6 +5073,9 @@ func (m *Model) declineEnd() (tea.Model, tea.Cmd) {
 		// and its surface is still meaningful. It comes back without a close
 		// notification: it was retained, never released.
 		m.dock.SwapRetained(displaced)
+		// The composer comes back with it, so its draft is reachable again and
+		// key routing knows the dock is holding it.
+		m.steeringComposer = composer
 	}
 	m.note("Kept open. Active work continues.")
 	m.refreshViewport()
@@ -5053,6 +5186,15 @@ func (m *Model) acceptEnd(displayedIDs []string) tea.Cmd {
 		RequireDisplayed: true,
 	})
 	if err != nil {
+		// The refusal is the caller's to retry or abandon, so the flow must be
+		// where a decision is possible: an error that left the stage at
+		// endStopping made Esc and "Keep Marshal open" no-ops, and a Ctrl+C
+		// then jumped straight to settlement without an accepted end.
+		if m.endWarning != nil {
+			m.endStage = endAwaitingDecision
+		} else {
+			m.endStage = endIdle
+		}
 		m.note(fmt.Sprintf("Cannot end the conversation: %v", err))
 		m.refreshViewport()
 		return nil
@@ -5085,6 +5227,7 @@ func (m *Model) acceptEnd(displayedIDs []string) tea.Cmd {
 func (m *Model) releaseEndDisplaced() {
 	displaced := m.endDisplaced
 	m.endDisplaced = nil
+	m.endDisplacedComposer = nil
 	if displaced != nil {
 		m.dock.ReleaseRetained(displaced)
 	}
@@ -6121,7 +6264,7 @@ func (m *Model) retireStalePromptModels(ref promptRef) {
 	case promptSkill:
 		m.skillGateModel = nil
 	case promptSudo:
-		m.sudoAuthModel = nil
+		m.clearSudoAuthModel()
 	default:
 		m.approvalModel = nil
 		// An edit bound to the settled request must not survive it: the
@@ -7197,6 +7340,24 @@ func (m *Model) newSessionEffect(args []string) tea.Cmd {
 // ResumeSession returns the session ID the user chose to resume, or "" if
 // the program ended normally. It is read by the app.Run program runner.
 func (m Model) ResumeSession() string { return m.resumeSession }
+
+// SessionID is the session the model is attached to, or "" when it has none.
+// `/new` replaces the session, so the ID the program was built with is not
+// the one it ends with: runProgram reads this after the program exits, and the
+// daemon loop keys the draft, the reconnect and the fleet selection by it.
+func (m Model) SessionID() string {
+	if m.sess == nil {
+		return ""
+	}
+	return m.sess.ID()
+}
+
+// ReleaseFleetWait releases the fleet's change wait. A program ended by its
+// context — the daemon's connection closing, a signal — leaves through
+// tea.Program without an Update, so finishQuit never runs and the wait would
+// otherwise stay armed. It is safe to call more than once, and a no-op without
+// a fleet.
+func (m Model) ReleaseFleetWait() { m.done.release() }
 
 // Detached is the ID of the session a detach left running, or "" when the
 // program did not end by detaching. The launch loop reads it from the final

@@ -41,6 +41,72 @@ func allowlistTemplate(t *testing.T, e *wsSpawnEnv, pool int) {
 	e.f.pools.wait()
 }
 
+// TestEgressPrepareFailsClosedForRestrictedWorkspaceWhenEgressOff: a workspace
+// that declares a network policy or an injected credential must never be handed
+// an unrestricted agent, whichever way the bridge was started. Without a proxy
+// the spawn is refused; --egress=off is not a way to opt a workspace out of its
+// own declared policy. A workspace that asks for nothing still spawns.
+func TestEgressPrepareFailsClosedForRestrictedWorkspaceWhenEgressOff(t *testing.T) {
+	f, _ := testEgressFleet(t, false)
+	// No proxy: StartEgress was never called, so egressWanted is false too.
+	if f.egress != nil {
+		t.Fatal("the fleet started a proxy")
+	}
+	cases := []struct {
+		name string
+		spec EgressSpec
+	}{
+		{"allowlist", EgressSpec{Mode: EgressModeAllowlist, Allow: []string{"example.com"}}},
+		{"off", EgressSpec{Mode: EgressModeOff}},
+		{"inject", EgressSpec{Mode: EgressModeOpen, Inject: []EgressInjectSpec{{Host: "example.com", Header: "Authorization", Ref: "vault:k/up"}}}},
+	}
+	for _, tc := range cases {
+		f.workspaceEgress = func(context.Context, Agent) (string, EgressSpec, error) {
+			return "dev", tc.spec, nil
+		}
+		if _, _, err := f.egressPrepare(ctlContext(t), Agent{ID: "ag-" + tc.name}); err == nil {
+			t.Errorf("%s workspace started an agent with no egress proxy", tc.name)
+		}
+	}
+
+	// An open workspace with nothing injected keeps behaving as it did before
+	// the proxy existed.
+	f.workspaceEgress = func(context.Context, Agent) (string, EgressSpec, error) {
+		return "dev", EgressSpec{Mode: EgressModeOpen}, nil
+	}
+	if _, ok, err := f.egressPrepare(ctlContext(t), Agent{ID: "ag-open"}); err != nil || ok {
+		t.Fatalf("open workspace with no proxy = wiring %v, err %v; want none and no error", ok, err)
+	}
+}
+
+// TestEgressWireConcurrentRemoveDoesNotPanic: egressWire reads back the entry it
+// just registered. A concurrent remove — an agent stopping, or the sidecar
+// tearing down — used to dereference the missing entry and panic the daemon.
+func TestEgressWireConcurrentRemoveDoesNotPanic(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f, _ := testEgressFleet(t, false)
+	if err := f.StartEgress(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const rounds = 200
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < rounds; i++ {
+			f.egress.remove("ag1")
+		}
+	}()
+	for i := 0; i < rounds; i++ {
+		// Either the registration survives to be read (no error) or the
+		// remove lands first (an error). Neither is a panic.
+		if _, err := f.egressWire(ctx, Agent{ID: "ag1"}, "dev", EgressSpec{Mode: EgressModeOpen}, "", "ag1"); err != nil && !strings.Contains(err.Error(), "removed from the egress proxy") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	<-done
+}
+
 func TestPoolIsWiredToTheProxyAndHandedOffToTheAgent(t *testing.T) {
 	bare := newBareRepoFixture(t)
 	e := newWSSpawnEnv(t)
@@ -137,22 +203,22 @@ func TestPoolAdoptionRechecksTheProxyRequirement(t *testing.T) {
 	e.imgs.out["ps"] = "marshal-pool-svc-v1-0\n"
 
 	// Proxy down: a pooled container for an allowlist workspace is not
-	// adopted, it is killed.
+	// adopted, it is removed.
 	e.f.pools.adopt()
 	e.f.pools.wait()
 	if n := e.f.pools.idleCount("svc", 1); n != 0 {
 		t.Fatalf("idle = %d, want 0", n)
 	}
-	if e.imgs.count("kill", "marshal-pool-svc-v1-0") != 1 {
-		t.Fatalf("unwired container not killed: %v", e.imgs.cmds)
+	if e.imgs.count("rm", "-f", "marshal-pool-svc-v1-0") != 1 {
+		t.Fatalf("unwired container not removed: %v", e.imgs.cmds)
 	}
 
 	// Proxy up: a container that is not on the egress network (started
-	// before wiring existed) is killed too.
+	// before wiring existed) is removed too.
 	startWSEgress(t, e)
 	e.f.pools.adopt()
 	e.f.pools.wait()
-	if e.imgs.count("kill", "marshal-pool-svc-v1-0") != 2 {
+	if e.imgs.count("rm", "-f", "marshal-pool-svc-v1-0") != 2 {
 		t.Fatalf("container off the egress network was adopted: %v", e.imgs.cmds)
 	}
 }

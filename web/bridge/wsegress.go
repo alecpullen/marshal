@@ -27,7 +27,9 @@ func egressSpecFor(doc WSDoc) EgressSpec {
 	sort.Strings(hosts)
 	for _, host := range hosts {
 		in := doc.Inject[host]
-		spec.Inject = append(spec.Inject, EgressInjectSpec{Host: host, Header: in.Header, Ref: in.Ref, Format: in.Format})
+		spec.Inject = append(spec.Inject, EgressInjectSpec{
+			Host: host, Header: in.Header, Ref: in.Ref, Format: in.Format, AllowHTTP: in.AllowHTTP,
+		})
 	}
 	return spec
 }

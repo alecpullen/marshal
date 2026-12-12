@@ -41,8 +41,13 @@ func (c *FactoryController) adoptHeadEvidence(ctx context.Context, item FactoryI
 // retarget it, nor revive a closed one. Only the head moves, and only to the
 // head the forge reports.
 func factoryApplyAdoptHead(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, ev *factoryCompletionEvidence, now time.Time) error {
-	if p != nil {
-		return fmt.Errorf("%w: %s is not an action an MCP client may take", ErrFactoryConflict, c.Kind)
+	// An adoption is a run control, so a client may take it through factory_act
+	// under `operate` and no other capability (factory-manager design D4,
+	// decision 2). The principal names the capability that admitted the call,
+	// so anything else — an approval grant, an edit, a client asserting its own
+	// authority — is refused here rather than at the journal.
+	if p != nil && p.Action != factoryCapabilityOperate {
+		return fmt.Errorf("%w: %s is not an action an %s client may take", ErrFactoryConflict, c.Kind, p.Action)
 	}
 	if i.Decision == nil || i.Decision.ID != c.DecisionID {
 		return fmt.Errorf("%w: the adoption answers a decision this item is no longer stopped on", ErrFactoryConflict)
@@ -67,6 +72,14 @@ func factoryApplyAdoptHead(i *FactoryItem, c FactoryCommand, p *factoryPrincipal
 		return fmt.Errorf("%w: pull request #%d is %s, so it has no head to adopt", ErrFactoryConflict, ev.Link.Number, ev.Link.State)
 	}
 	recorded := &i.PRs[len(i.PRs)-1]
+	// A caller that named a head adopted that head and no other. The forge is
+	// read outside this mutation, so the head can move between the person's
+	// confirmation and the write; refusing is what keeps the confirmation
+	// binding on the head it named rather than on whatever the forge says now.
+	if named := strings.TrimSpace(c.Head); named != "" && named != ev.Link.HeadSHA {
+		return fmt.Errorf("%w: pull request #%d now stands on head %s, not the head %s this call named",
+			ErrFactoryConflict, ev.Link.Number, factorySeedShortSHA(ev.Link.HeadSHA), factorySeedShortSHA(named))
+	}
 	if ev.Link.HeadSHA == recorded.HeadSHA {
 		return fmt.Errorf("%w: pull request #%d already stands on the head the factory recorded", ErrFactoryConflict, ev.Link.Number)
 	}

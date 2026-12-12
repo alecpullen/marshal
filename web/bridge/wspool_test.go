@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -20,6 +21,61 @@ func pooledTemplate(t *testing.T, e *wsSpawnEnv, pool int) {
 		t.Fatal(err)
 	}
 	e.f.pools.wait()
+}
+
+func TestPoolFillDiscardsContainerIfDroppedConcurrently(t *testing.T) {
+	e := newWSSpawnEnv(t)
+	pooledTemplate(t, e, 1)
+	// Free the slot so the next fill starts a fresh container.
+	if _, ok := e.f.pools.take("svc", 1); !ok {
+		t.Fatal("no idle pool container to free the slot")
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	base := e.f.runner
+	e.f.runner = func(name string, args ...string) ([]byte, error) {
+		if len(args) > 4 && args[0] == "run" && args[4] == "marshal-pool-svc-v1-1" {
+			once.Do(func() { close(started) })
+			<-release
+		}
+		return base(name, args...)
+	}
+	filled := make(chan struct{})
+	go func() {
+		defer close(filled)
+		_ = e.f.pools.fill("svc", 1)
+	}()
+	<-started
+	// The pool is dropped while its replacement is still starting, as a
+	// delete or a resize to 0 does. The container that comes up belongs to
+	// the generation that just ended and must not be shelved.
+	e.f.pools.drop("svc")
+	close(release)
+	<-filled
+	if n := e.f.pools.idleCount("svc", 1); n != 0 {
+		t.Fatalf("idle pool containers after a concurrent drop = %d, want 0", n)
+	}
+	if got := e.imgs.count("rm", "-f", "marshal-pool-svc-v1-1"); got != 1 {
+		t.Fatalf("superseded pool container removed %d times, want 1", got)
+	}
+}
+
+func TestPoolAdoptCleansContainersWhenPoolScaledToZero(t *testing.T) {
+	e := newWSSpawnEnv(t)
+	doc := sampleDoc("svc")
+	doc.Network = WSNetwork{}
+	publishDoc(t, e.f, "svc", doc) // pool size stays 0
+	e.imgs.out["ps"] = "marshal-pool-svc-v1-0\n"
+	e.f.pools.adopt()
+	// With no template asking for a pool, adoption used to return before
+	// looking at what was running, leaking every leftover container.
+	if got := e.imgs.count("rm", "-f", "marshal-pool-svc-v1-0"); got != 1 {
+		t.Fatalf("pool container of a zero-pool template removed %d times, want 1", got)
+	}
+	if n := e.f.pools.idleCount("svc", 1); n != 0 {
+		t.Fatalf("a zero-pool template adopted %d containers", n)
+	}
 }
 
 // poolRuns lists the pool containers the runtime was asked to start.
@@ -160,7 +216,7 @@ func TestPoolSizeZeroKillsIdleContainers(t *testing.T) {
 	if n := e.f.pools.idleCount("svc", 1); n != 0 {
 		t.Fatalf("idle = %d", n)
 	}
-	if e.imgs.count("kill", "marshal-pool-svc-v1-0")+e.imgs.count("kill", "marshal-pool-svc-v1-1") != 2 {
+	if e.imgs.count("rm", "-f", "marshal-pool-svc-v1-0")+e.imgs.count("rm", "-f", "marshal-pool-svc-v1-1") != 2 {
 		t.Fatalf("commands = %v", e.imgs.cmds)
 	}
 	if _, err := os.Stat(filepath.Join(e.f.stateDir, "pool/svc-0")); !os.IsNotExist(err) {
@@ -185,7 +241,7 @@ func TestPoolDeleteDropsIdleContainers(t *testing.T) {
 	if rec := doReq(t, s, "DELETE", "/api/workspaces/svc", nil, nil); rec.Code != 204 {
 		t.Fatalf("delete = %d", rec.Code)
 	}
-	if e.imgs.count("kill", "marshal-pool-svc-v1-0") != 1 {
+	if e.imgs.count("rm", "-f", "marshal-pool-svc-v1-0") != 1 {
 		t.Fatalf("commands = %v", e.imgs.cmds)
 	}
 }
@@ -207,13 +263,13 @@ func TestPoolAdoptsRunningContainersOnStartup(t *testing.T) {
 	if n := e.f.pools.idleCount("svc", 1); n < 1 {
 		t.Fatalf("idle after adopt = %d", n)
 	}
-	if e.imgs.count("kill", "marshal-pool-gone-v1-0") != 1 {
-		t.Fatalf("an orphaned pool container was not killed: %v", e.imgs.cmds)
+	if e.imgs.count("rm", "-f", "marshal-pool-gone-v1-0") != 1 {
+		t.Fatalf("an orphaned pool container was not removed: %v", e.imgs.cmds)
 	}
-	if e.imgs.count("kill", "marshal-pool-svc-v1-0") != 0 {
-		t.Fatal("a container held by an agent was killed")
+	if e.imgs.count("rm", "-f", "marshal-pool-svc-v1-0") != 0 {
+		t.Fatal("a container held by an agent was removed")
 	}
-	if e.imgs.count("kill", "marshal-agent-xyz") != 0 {
+	if e.imgs.count("rm", "-f", "marshal-agent-xyz") != 0 {
 		t.Fatal("a non-pool container was touched")
 	}
 }

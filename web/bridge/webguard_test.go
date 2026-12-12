@@ -144,6 +144,29 @@ func TestAnAPIBodyMustBeJSON(t *testing.T) {
 	}
 }
 
+// TestWebGuardRequiresJSONOnHTTP2StreamedBody: an HTTP/2 request with a streamed
+// body carries neither a Content-Length nor a Transfer-Encoding. The guard must
+// still see a body, or the JSON content-type rule is skipped for precisely the
+// requests that can carry anything at all.
+func TestWebGuardRequiresJSONOnHTTP2StreamedBody(t *testing.T) {
+	s := newWebListener(t)
+	r := httptest.NewRequest(http.MethodPost, "/api/agents", strings.NewReader(`{}`))
+	r.Host = "studio.example.com"
+	r.ProtoMajor, r.ProtoMinor = 2, 0
+	r.ContentLength = -1
+	r.TransferEncoding = nil
+	r.Header.Set("Content-Type", "text/plain")
+
+	if !requestHasBody(r) {
+		t.Fatal("an HTTP/2 streamed body was not seen as a body")
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, r)
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("HTTP/2 text/plain body = %d %s, want 415", rec.Code, rec.Body)
+	}
+}
+
 func TestHooksStatusAndMCPAreExempt(t *testing.T) {
 	s := newWebListener(t)
 	// Each of these carries its own credential and checks its own caller, so

@@ -114,6 +114,21 @@ type State = state
 // StateCfg returns the config from a state.
 func StateCfg(s *State) config.Config { return s.cfg }
 
+// SetStateCustomAgent stores agent under name in the working config, allocating
+// the map on the heap-owned state when it is nil. Callers outside this package
+// must use it rather than mutating the value StateCfg returns: assigning into a
+// nil map through that copy would fault, and writing the copy back would lose
+// every other field's unflushed edit.
+func SetStateCustomAgent(s *State, name string, agent routing.CustomAgent) {
+	if s == nil {
+		return
+	}
+	if s.cfg.CustomAgents == nil {
+		s.cfg.CustomAgents = map[string]routing.CustomAgent{}
+	}
+	s.cfg.CustomAgents[name] = agent
+}
+
 // cloneConfig deep-copies every map and slice reachable from cfg that the
 // settings panes can mutate, so edits to the working copy never leak into
 // the caller's config.

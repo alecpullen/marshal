@@ -933,9 +933,11 @@ class FactoryStore extends ChangeNotifier {
 /// build does not know — is, because a poller that stops on an unknown state
 /// goes stale silently.
 bool isActiveItem(FactoryItem item) => switch (item.state) {
-  // A ready item whose merge is under way is about to close: it is read every
-  // few seconds until it does, not once a minute.
-  'ready' => item.completion?.batch?.state == 'active',
+  // A ready item whose merge is under way — or just completed and awaiting
+  // closure — is read every few seconds until it closes, not once a minute.
+  'ready' =>
+    item.completion?.batch?.state == 'active' ||
+        (item.completion?.batch?.state == 'complete' && item.pRs.isNotEmpty),
   'draft' || 'needs_input' || 'stopped' || 'closed' => false,
   _ => true,
 };

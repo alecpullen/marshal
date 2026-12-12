@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 )
 
 var (
@@ -15,7 +16,11 @@ var (
 	ErrToolNotFound  = errors.New("tool not found")
 )
 
+// Registry holds a toolset. It is safe for concurrent use: a tool may be
+// registered after the runtime is built (a late MCP attach), while a running
+// turn looks tools up.
 type Registry struct {
+	mu    sync.RWMutex
 	tools map[string]Tool
 }
 
@@ -26,6 +31,13 @@ func New() *Registry {
 }
 
 func (r *Registry) Register(tool Tool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.register(tool)
+}
+
+// register adds one tool. The caller holds r.mu for writing.
+func (r *Registry) register(tool Tool) error {
 	if strings.TrimSpace(tool.Name) == "" {
 		return fmt.Errorf("%w: name is required", ErrInvalidTool)
 	}
@@ -57,8 +69,10 @@ func (r *Registry) Register(tool Tool) error {
 // applies). Used to rebind a scoped view's tool to a different session —
 // e.g. a subagent's todo.write bound to the child's own state.
 func (r *Registry) Replace(tool Tool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	delete(r.tools, tool.Name)
-	return r.Register(tool)
+	return r.register(tool)
 }
 
 // Inherit registers every tool of src that r does not already hold, keeping
@@ -77,7 +91,7 @@ func (r *Registry) Inherit(src *Registry) error {
 		return nil
 	}
 	for _, tool := range src.List() {
-		if _, exists := r.tools[tool.Name]; exists {
+		if r.has(tool.Name) {
 			continue
 		}
 		if err := r.Register(tool); err != nil {
@@ -87,7 +101,20 @@ func (r *Registry) Inherit(src *Registry) error {
 	return nil
 }
 
+// has reports whether r holds a tool by that name, without cloning it. It is
+// the locked existence check Inherit's skip rule needs; the caller must not
+// rely on the answer staying true, so a concurrent registration of the same
+// name simply makes the following Register report ErrDuplicateTool.
+func (r *Registry) has(name string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.tools[name]
+	return ok
+}
+
 func (r *Registry) Lookup(name string) (Tool, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	tool, ok := r.tools[name]
 	if !ok {
 		return Tool{}, false
@@ -107,6 +134,9 @@ func (r *Registry) Dispatch(ctx context.Context, call ToolCall) (ToolResult, err
 	if err := ValidateArgs(tool, call.Args); err != nil {
 		return ToolResult{}, err
 	}
+	// The lock is released before the handler runs: a handler may register a
+	// tool (the built-in Studio's late attach does), and holding the write
+	// lock here would deadlock the runtime against itself.
 	return tool.Handler(ctx, call)
 }
 
@@ -163,6 +193,8 @@ func (r *Registry) ListLoaded(names []string) []Tool {
 // listWhere returns clones of all registered tools passing keep (nil keeps
 // all), sorted by name.
 func (r *Registry) listWhere(keep func(Tool) bool) []Tool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	tools := make([]Tool, 0, len(r.tools))
 	for _, tool := range r.tools {
 		if keep != nil && !keep(tool) {

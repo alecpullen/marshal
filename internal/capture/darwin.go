@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -41,19 +42,20 @@ func (b *darwinBackend) Capture(ctx context.Context, t Target) (Image, error) {
 	}
 }
 
-// shoot runs screencapture into a temp file and reads it back. The path is
-// removed on every return, success or not: screencapture writes a file where
-// the caller only ever wants the bytes.
+// shoot runs screencapture into a temp directory and reads the file back. The
+// directory is removed on every return, success or not: screencapture writes a
+// file where the caller only ever wants the bytes.
 func (b *darwinBackend) shoot(ctx context.Context, args ...string) ([]byte, error) {
-	f, err := os.CreateTemp("", "marshal-capture-*.png")
+	// A 0700 directory, not a 0600 file the tool then overwrites: the old
+	// CreateTemp+Remove pair left a window in which another local process
+	// could plant a symlink at the predictable path and make screencapture
+	// write (and us read) wherever it pointed.
+	dir, err := os.MkdirTemp("", "marshal-capture-*")
 	if err != nil {
-		return nil, fmt.Errorf("capture: creating a temp file: %w", err)
+		return nil, fmt.Errorf("capture: creating a temp dir: %w", err)
 	}
-	path := f.Name()
-	f.Close()
-	// screencapture writes the file itself, so it must not already exist.
-	os.Remove(path)
-	defer os.Remove(path)
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "capture.png")
 
 	if _, err := b.run(ctx, "screencapture", append(args, "-t", "png", path)...); err != nil {
 		return nil, helperError("screencapture", err)

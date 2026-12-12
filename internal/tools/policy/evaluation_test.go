@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -8,6 +9,7 @@ import (
 	"marshal/internal/app/session"
 	"marshal/internal/interaction"
 	"marshal/internal/permissions"
+	"marshal/internal/tools/registry"
 )
 
 func evalShell(t *testing.T, pe *PolicyEngine, state interaction.State, cmd string) Evaluation {
@@ -467,6 +469,201 @@ func TestDefaultCaptureRuleConfirmsBothTargets(t *testing.T) {
 	for _, target := range []string{"active_window", "screen"} {
 		if got, matched := evaluateSubjects(rules, nil, "image.capture", []string{target}); !matched || got != DecisionConfirm {
 			t.Fatalf("default rule for %q = (%q, %v), want (confirm, true)", target, got, matched)
+		}
+	}
+}
+
+func TestAskModeToolPolicyMatrix(t *testing.T) {
+	reg := registry.New()
+	noop := func(context.Context, registry.ToolCall) (registry.ToolResult, error) {
+		return registry.ToolResult{}, nil
+	}
+	for _, tl := range []registry.Tool{
+		{Name: "file.read", Risk: registry.RiskReadOnly, Handler: noop},
+		{Name: "browser.read", Risk: registry.RiskReadOnly, Handler: noop},
+		{Name: "mode.request", Risk: registry.RiskReadOnly, Handler: noop},
+		{Name: "question.ask", Risk: registry.RiskReadOnly, Handler: noop},
+		{Name: "skill.load", Risk: registry.RiskReadOnly, Handler: noop},
+		{Name: "mcp.example.read", Risk: registry.RiskReadOnly, Handler: noop},
+		{Name: "todo.write", Risk: registry.RiskWorkspaceWrite, Handler: noop},
+		{Name: "file.edit", Risk: registry.RiskWorkspaceWrite, Handler: noop},
+		{Name: "file.write", Risk: registry.RiskWorkspaceWrite, Handler: noop},
+		{Name: "workspace.worktree", Risk: registry.RiskWorkspaceWrite, Handler: noop},
+		{Name: "workspace.finish", Risk: registry.RiskWorkspaceWrite, Handler: noop},
+		{Name: "agent.integrate", Risk: registry.RiskWorkspaceWrite, Handler: noop},
+		{Name: "agent.discard", Risk: registry.RiskDestructive, Handler: noop},
+		{Name: "web.fetch", Risk: registry.RiskNetwork, Handler: noop},
+		{Name: "web.search", Risk: registry.RiskNetwork, Handler: noop},
+		{Name: "browser.navigate", Risk: registry.RiskNetwork, Handler: noop},
+		{Name: "mcp.example.write", Risk: registry.RiskWorkspaceWrite, Handler: noop},
+	} {
+		if err := reg.Register(tl); err != nil {
+			t.Fatalf("register %s: %v", tl.Name, err)
+		}
+	}
+
+	cfg := config.Default()
+	cfg.MCP.Policies = map[string]string{
+		"mcp.example.read":  "allow",
+		"mcp.example.write": "allow",
+	}
+	cfg.Permissions.Rules = []config.PermissionRule{
+		{Permission: "file.write", Pattern: "*", Action: "allow"},
+		{Permission: "file.edit", Pattern: "*", Action: "allow"},
+		{Permission: "web.fetch", Pattern: "*", Action: "allow"},
+		{Permission: "mcp.example.write", Pattern: "*", Action: "allow"},
+	}
+	pe := NewEngine(&cfg, nil)
+	pe.WithRegistry(reg)
+
+	ask := interaction.State{Mode: interaction.ModeAsk, Revision: 1}
+
+	for _, allowed := range []string{
+		"file.read", "browser.read", "mode.request", "question.ask", "skill.load", "mcp.example.read", "todo.write",
+	} {
+		ev, err := pe.EvaluateInput(Input{ToolName: allowed, ActorState: ask, WorkspaceRoot: "/repo"})
+		if err != nil {
+			t.Fatalf("EvaluateInput(%s): %v", allowed, err)
+		}
+		if ev.Decision != DecisionAllow {
+			t.Fatalf("%s in Ask = %s, want allow", allowed, ev.Decision)
+		}
+	}
+
+	for _, denied := range []string{
+		"file.edit", "file.write", "workspace.worktree", "workspace.finish",
+		"agent.integrate", "agent.discard", "web.fetch", "web.search", "browser.navigate", "mcp.example.write",
+	} {
+		ev, err := pe.EvaluateInput(Input{ToolName: denied, ActorState: ask, WorkspaceRoot: "/repo"})
+		if err != nil {
+			t.Fatalf("EvaluateInput(%s): %v", denied, err)
+		}
+		if ev.Decision != DecisionDeny || !ev.Required.Act {
+			t.Fatalf("%s in Ask = %+v, want deny requiring Act", denied, ev)
+		}
+	}
+}
+
+func TestAskModeAgentRunPolicy(t *testing.T) {
+	reg := registry.New()
+	noop := func(context.Context, registry.ToolCall) (registry.ToolResult, error) {
+		return registry.ToolResult{}, nil
+	}
+	if err := reg.Register(registry.Tool{Name: "agent.run", Risk: registry.RiskWorkspaceWrite, Handler: noop}); err != nil {
+		t.Fatalf("register agent.run: %v", err)
+	}
+
+	cfg := config.Default()
+	// Even an explicit allow rule must not permit isolated/omitted agent.run in Ask.
+	cfg.Permissions.Rules = []config.PermissionRule{
+		{Permission: "agent.run", Pattern: "*", Action: "allow"},
+	}
+	pe := NewEngine(&cfg, nil)
+	pe.WithRegistry(reg)
+
+	ask := interaction.State{Mode: interaction.ModeAsk, Revision: 1}
+	act := interaction.State{Mode: interaction.ModeAct, Revision: 1}
+
+	// Shared workspace is allowed in Ask mode.
+	for _, args := range []map[string]any{
+		{"prompt": "inspect", "description": "sub", "workspace": "shared"},
+		{"prompt": "inspect", "description": "sub", "workspace": " shared "},
+	} {
+		ev, err := pe.EvaluateInput(Input{ToolName: "agent.run", Args: args, ActorState: ask, WorkspaceRoot: "/repo"})
+		if err != nil {
+			t.Fatalf("EvaluateInput(shared): %v", err)
+		}
+		if ev.Decision != DecisionAllow {
+			t.Fatalf("agent.run(shared) in Ask = %+v, want allow", ev)
+		}
+	}
+
+	// Omitted, isolated, empty, or unknown workspaces are denied in Ask mode.
+	for _, args := range []map[string]any{
+		nil,
+		{"prompt": "inspect", "description": "sub"},
+		{"prompt": "inspect", "description": "sub", "workspace": "isolated"},
+		{"prompt": "inspect", "description": "sub", "workspace": ""},
+		{"prompt": "inspect", "description": "sub", "workspace": "other"},
+		{"prompt": "inspect", "description": "sub", "workspace": 42},
+	} {
+		ev, err := pe.EvaluateInput(Input{ToolName: "agent.run", Args: args, ActorState: ask, WorkspaceRoot: "/repo"})
+		if err != nil {
+			t.Fatalf("EvaluateInput(%v): %v", args, err)
+		}
+		if ev.Decision != DecisionDeny || !ev.Required.Act {
+			t.Fatalf("agent.run(%v) in Ask = %+v, want deny requiring Act", args, ev)
+		}
+	}
+
+	// Explicit deny and confirm rules still apply to shared agent.run in Ask mode.
+	pe.SetRules([]permissions.Rule{{Permission: "agent.run", Pattern: "*", Action: permissions.ActionDeny}})
+	ev, err := pe.EvaluateInput(Input{
+		ToolName:      "agent.run",
+		Args:          map[string]any{"prompt": "inspect", "description": "sub", "workspace": "shared"},
+		ActorState:    ask,
+		WorkspaceRoot: "/repo",
+	})
+	if err != nil || ev.Decision != DecisionDeny {
+		t.Fatalf("agent.run(shared) with deny rule = %+v, %v, want deny", ev, err)
+	}
+
+	pe.SetRules([]permissions.Rule{{Permission: "agent.run", Pattern: "*", Action: permissions.ActionAsk}})
+	ev, err = pe.EvaluateInput(Input{
+		ToolName:      "agent.run",
+		Args:          map[string]any{"prompt": "inspect", "description": "sub", "workspace": "shared"},
+		ActorState:    ask,
+		WorkspaceRoot: "/repo",
+	})
+	if err != nil || ev.Decision != DecisionConfirm {
+		t.Fatalf("agent.run(shared) with ask rule = %+v, %v, want confirm", ev, err)
+	}
+
+	// In Act mode, omitted and isolated agent.run remain allowed.
+	pe.SetRules(nil)
+	for _, args := range []map[string]any{
+		{"prompt": "edit", "description": "sub"},
+		{"prompt": "edit", "description": "sub", "workspace": "isolated"},
+		{"prompt": "edit", "description": "sub", "workspace": "shared"},
+	} {
+		ev, err := pe.EvaluateInput(Input{ToolName: "agent.run", Args: args, ActorState: act, WorkspaceRoot: "/repo"})
+		if err != nil {
+			t.Fatalf("EvaluateInput(Act, %v): %v", args, err)
+		}
+		if ev.Decision != DecisionAllow {
+			t.Fatalf("agent.run(%v) in Act = %+v, want allow", args, ev)
+		}
+	}
+}
+
+func TestToolAvailableInAsk(t *testing.T) {
+	cases := []struct {
+		tool registry.Tool
+		want bool
+	}{
+		{registry.Tool{Name: "file.read", Risk: registry.RiskReadOnly}, true},
+		{registry.Tool{Name: "mode.request", Risk: registry.RiskReadOnly}, true},
+		{registry.Tool{Name: "question.ask", Risk: registry.RiskReadOnly}, true},
+		{registry.Tool{Name: "skill.load", Risk: registry.RiskReadOnly}, true},
+		{registry.Tool{Name: "mcp.docs.search", Risk: registry.RiskReadOnly}, true},
+		{registry.Tool{Name: "todo.write", Risk: registry.RiskWorkspaceWrite}, true},
+		{registry.Tool{Name: "shell.run", Risk: registry.RiskCommand}, true},
+		{registry.Tool{Name: "agent.run", Risk: registry.RiskWorkspaceWrite}, true},
+		{registry.Tool{Name: "file.write", Risk: registry.RiskWorkspaceWrite}, false},
+		{registry.Tool{Name: "file.edit", Risk: registry.RiskWorkspaceWrite}, false},
+		{registry.Tool{Name: "workspace.worktree", Risk: registry.RiskWorkspaceWrite}, false},
+		{registry.Tool{Name: "workspace.finish", Risk: registry.RiskWorkspaceWrite}, false},
+		{registry.Tool{Name: "agent.integrate", Risk: registry.RiskWorkspaceWrite}, false},
+		{registry.Tool{Name: "agent.discard", Risk: registry.RiskDestructive}, false},
+		{registry.Tool{Name: "shell.sudo", Risk: registry.RiskDestructive}, false},
+		{registry.Tool{Name: "web.fetch", Risk: registry.RiskNetwork}, false},
+		{registry.Tool{Name: "web.search", Risk: registry.RiskNetwork}, false},
+		{registry.Tool{Name: "browser.navigate", Risk: registry.RiskNetwork}, false},
+		{registry.Tool{Name: "mcp.github.create_issue", Risk: registry.RiskWorkspaceWrite}, false},
+	}
+	for _, tc := range cases {
+		if got := ToolAvailableInAsk(tc.tool); got != tc.want {
+			t.Errorf("ToolAvailableInAsk(%s, %s) = %v, want %v", tc.tool.Name, tc.tool.Risk, got, tc.want)
 		}
 	}
 }

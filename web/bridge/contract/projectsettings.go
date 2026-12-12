@@ -24,18 +24,19 @@ type ProjectIntake struct {
 // FactoryDefaults is a project's default factory configuration: every field a
 // handoff inherits unless it states its own.
 type FactoryDefaults struct {
-	TargetBranch         string                    `json:"targetBranch,omitempty"`
-	Workspace            string                    `json:"workspace,omitempty"`
-	HostID               string                    `json:"hostId,omitempty"`
-	ImplementerRouting   json.RawMessage           `json:"implementerRouting,omitempty"`
-	ReviewerRouting      json.RawMessage           `json:"reviewerRouting,omitempty"`
-	ReviewerInstructions string                    `json:"reviewerInstructions,omitempty"`
-	ExpectedChecks       []FactoryCheckKey         `json:"expectedChecks,omitempty"`
-	MaxRounds            int                       `json:"maxRounds,omitempty"`
-	CIPollSeconds        int                       `json:"ciPollSeconds,omitempty"`
-	CIWaitSeconds        int                       `json:"ciWaitSeconds,omitempty"`
-	ImplementerSubagents *FactorySubagentOverrides `json:"implementerSubagents,omitempty"`
-	ReviewerSubagents    *FactorySubagentOverrides `json:"reviewerSubagents,omitempty"`
+	TargetBranch            string                    `json:"targetBranch,omitempty"`
+	Workspace               string                    `json:"workspace,omitempty"`
+	HostID                  string                    `json:"hostId,omitempty"`
+	ImplementerRouting      json.RawMessage           `json:"implementerRouting,omitempty"`
+	ReviewerRouting         json.RawMessage           `json:"reviewerRouting,omitempty"`
+	ReviewerInstructions    string                    `json:"reviewerInstructions,omitempty"`
+	ExpectedChecks          []FactoryCheckKey         `json:"expectedChecks,omitempty"`
+	MaxRounds               int                       `json:"maxRounds,omitempty"`
+	CIPollSeconds           int                       `json:"ciPollSeconds,omitempty"`
+	CIWaitSeconds           int                       `json:"ciWaitSeconds,omitempty"`
+	ImplementerSubagents    *FactorySubagentOverrides `json:"implementerSubagents,omitempty"`
+	ReviewerSubagents       *FactorySubagentOverrides `json:"reviewerSubagents,omitempty"`
+	FollowUpReviewerRouting json.RawMessage           `json:"followUpReviewerRouting,omitempty"`
 }
 
 // ProjectSettings is one project's settings document. The ETag that names a

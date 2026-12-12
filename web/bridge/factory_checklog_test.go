@@ -152,7 +152,7 @@ func TestFactoryStoreRepairsAnOverLimitCheckLogFromTheJournal(t *testing.T) {
 	if len(over.Rounds[0].CI.Checks[0].LogTail) <= checkLogLimit {
 		t.Fatal("fixture is not over the limit")
 	}
-	payload, _ := json.Marshal(factoryPayload{1, 2, "old-build", over.ID, "hash", over})
+	payload, _ := json.Marshal(factoryPayload{Format: factoryFormatOrdinary, Sequence: 2, RequestID: "old-build", ItemID: over.ID, CommandHash: "hash", Item: over})
 	line, _ := json.Marshal(factoryRecord{payload, factoryDigest(payload)})
 	f, err := os.OpenFile(filepath.Join(dir, "journal.jsonl"), os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {

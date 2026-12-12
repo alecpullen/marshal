@@ -947,6 +947,53 @@ func TestRestoreUndoRemovesAFileTheRestoreCreated(t *testing.T) {
 	}
 }
 
+// TestRestoreUndoRemovesDirectoriesTheRestoreCreated pins the other half of
+// taking a created file back: the restore makes the file's missing parents with
+// MkdirAll, so removing only the file left the workspace holding directories it
+// did not have before. Git does not track empty directories, so this is
+// cosmetic — but a rollback should leave the tree as it found it.
+func TestRestoreUndoRemovesDirectoriesTheRestoreCreated(t *testing.T) {
+	requireServiceGit(t)
+
+	dir := t.TempDir()
+	writeWorkspaceFile(t, dir, "a.txt", "a-snapshot")
+	writeWorkspaceFile(t, dir, "sub/dir/b.txt", "b-snapshot")
+
+	// Fails the second blob read: a.txt is restored, then sub/dir/b.txt is
+	// created — making sub and sub/dir on the way — before its read fails.
+	script, armed := failingBlobGit(t, 2)
+
+	svc := New(t.TempDir(), dir, 2_000_000, nil, testLogger(), WithServiceGitBinary(script))
+	hash, err := svc.Track(context.Background())
+	if err != nil {
+		t.Fatalf("Track: %v", err)
+	}
+
+	writeWorkspaceFile(t, dir, "a.txt", "a-live")
+	// The whole subtree is absent at restore time, so the restore creates it.
+	if err := os.RemoveAll(filepath.Join(dir, "sub")); err != nil {
+		t.Fatalf("remove sub: %v", err)
+	}
+	if err := os.WriteFile(armed, nil, 0o644); err != nil {
+		t.Fatalf("arm: %v", err)
+	}
+
+	if err := svc.Restore(context.Background(), hash); err == nil {
+		t.Fatal("Restore succeeded despite an injected cat-file failure")
+	}
+
+	if _, err := os.Lstat(filepath.Join(dir, "sub")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("sub/ should be gone again after the rollback: Lstat = %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "a.txt"))
+	if err != nil {
+		t.Fatalf("read a.txt: %v", err)
+	}
+	if string(data) != "a-live" {
+		t.Fatalf("a.txt = %q, want the pre-restore bytes", data)
+	}
+}
+
 // TestValidateRestoreEntriesBatchesLargeObjectListings pins the object pre-check
 // against the command-output bound. One `cat-file --batch-check` reply for the
 // whole tree used to be refused once it exceeded the manager's output bound, which
@@ -997,12 +1044,16 @@ func TestValidateRestoreEntriesBatchesLargeObjectListings(t *testing.T) {
 	}
 
 	// Batching must not weaken the check: an object the repository does not have
-	// is still reported wherever it sits in the tree.
-	missing := append(append([]indexEntry(nil), entries...), indexEntry{
+	// is still reported wherever it sits in the tree — here between two real
+	// entries, so it lands in a later batch than the first.
+	missing := make([]indexEntry, 0, len(entries)+1)
+	missing = append(missing, entries[:len(entries)/2]...)
+	missing = append(missing, indexEntry{
 		mode: 0o100644,
 		hash: strings.Repeat("ab", 20),
 		path: "not-in-the-repository.txt",
 	})
+	missing = append(missing, entries[len(entries)/2:]...)
 	if err := tight.validateRestoreEntries(ctx, loc, root, missing); err == nil {
 		t.Fatal("validateRestoreEntries accepted a tree naming an absent object")
 	} else if !strings.Contains(err.Error(), "no longer has") {

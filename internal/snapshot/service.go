@@ -1099,6 +1099,11 @@ type restoreUndo struct {
 	link    string // previous symlink target, when the destination was a link
 	content []byte
 	mode    os.FileMode
+	// createdDirs are the directories leading to name that did not exist when
+	// the destination was captured, deepest first. The restore creates them with
+	// MkdirAll; taking the file back would leave them behind, so the undo removes
+	// the ones still empty.
+	createdDirs []string
 }
 
 // validateRestoreEntries performs every check a restore can make without
@@ -1215,6 +1220,10 @@ func captureRestoreUndo(root *os.Root, e indexEntry, budget *int) (restoreUndo, 
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			rec.saved = true
+			// The restore creates the missing parents with MkdirAll. Remember
+			// which ones, so the undo takes them back with the file instead of
+			// leaving directories the workspace did not have.
+			rec.createdDirs = missingParentDirs(root, name)
 			return rec, nil
 		}
 		return restoreUndo{}, fmt.Errorf("inspect workspace path %s before restoring: %w", e.path, err)
@@ -1290,6 +1299,7 @@ func restoreUndoEntry(root *os.Root, rec restoreUndo) error {
 		if err := root.Remove(rec.name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
+		removeCreatedDirs(root, rec.createdDirs)
 		return nil
 	}
 	if rec.link != "" {
@@ -1424,6 +1434,36 @@ func parentDir(name string) string {
 		return name[:i]
 	}
 	return "."
+}
+
+// missingParentDirs names the directories leading to name that do not exist
+// yet, deepest first: exactly the ones restoreTreeEntry's MkdirAll will create.
+// An undo removes them again, so a rollback does not leave the workspace with
+// directories it did not have. Anything that is not a plain missing path — a
+// permission error, say — stops the walk, so the undo only ever removes what it
+// is sure it created.
+func missingParentDirs(root *os.Root, name string) []string {
+	var missing []string
+	for dir := parentDir(name); dir != "." && dir != ""; dir = parentDir(dir) {
+		if _, err := root.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		missing = append(missing, dir)
+	}
+	return missing
+}
+
+// removeCreatedDirs removes the directories a restore created, deepest first.
+// The first one that will not go — because something else now lives in it, or
+// it is already gone — ends the walk: its parents hold it, so they cannot be
+// removed either. Directories are cosmetic (git does not track empty ones), so
+// a failure here is not worth failing the undo over.
+func removeCreatedDirs(root *os.Root, dirs []string) {
+	for _, dir := range dirs {
+		if err := root.Remove(dir); err != nil {
+			return
+		}
+	}
 }
 
 // gitModeSymlink and gitModeExecutable are the two non-regular modes a snapshot

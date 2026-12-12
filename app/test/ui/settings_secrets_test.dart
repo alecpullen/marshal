@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart'
-    show Credential, NotifyWebhook, SecretWrite;
+    show Credential, NotifyWebhook, SecretWrite, SecretsStatus;
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/secrets_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -201,5 +201,31 @@ void main() {
       find.textContaining('the webhook to https://hooks.example/one'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('a read-only backend offers no delete', (tester) async {
+    // The environment backend names itself `env` and refuses a delete
+    // (web/bridge/secrets.go), so there is nothing for the button to do.
+    final model = SecretsModel.fixture(
+      status: const SecretsStatus(backend: 'env', healthy: true),
+      refs: const [ref],
+    );
+    addTearDown(model.dispose);
+
+    tester.view.physicalSize = const Size(1200, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: SecretsSection(model: model),
+      ),
+    );
+
+    await tester.tap(find.text(ref));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Delete…'), findsNothing);
+    expect(find.textContaining('This backend is read-only'), findsOneWidget);
   });
 }

@@ -131,6 +131,21 @@ class SecretsModel extends SectionModel<SecretRow> {
     return _rows();
   }
 
+  /// Whether the backend that holds the values refuses a write and a delete.
+  ///
+  /// The environment backend names itself `env` and answers both a put and a
+  /// delete with `ErrSecretsReadOnly` (`web/bridge/secrets.go`), so nothing it
+  /// holds can be written or deleted from here. The status route reports that
+  /// name (`web/bridge/secrets_http.go`), which is the whole of what the
+  /// Studio needs to know.
+  bool get readOnly => _status?.backend == 'env';
+
+  /// The bridge's own words for that backend, for a detail that cannot offer
+  /// a write or a delete.
+  static const readOnlyNote =
+      'This backend is read-only: configure a secrets backend '
+      '(--secrets local|openbao) to write or delete a value.';
+
   @override
   Object keyOf(SecretRow item) => '${item.kind.name}/${item.ref}';
 

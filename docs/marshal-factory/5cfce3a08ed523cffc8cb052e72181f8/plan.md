@@ -298,14 +298,21 @@ Recorded at execution, against `main` after `b7b238db`.
   reason. `saveNotifications`, `deleteSecret` and `deleteEnvironment` are
   written by this plan's tasks 3 and 4 and belong in the real-bridge live test
   when it lands.
-- **Task 4, step 2's read-only sentence is dropped.** `SecretsStatus` carries
-  only `backend`, `healthy` and `error`; the wire has no read-only state, and
-  the section's save has no read-only branch, so there is nothing for a
-  `Delete` to gate on. Gating on the backend's name would invent a rule the
-  bridge does not have. A stored reference therefore always offers `Delete…`,
-  and a refusal, if the bridge has one, is shown in its own words.
-- **Task 3, step 5's placement is not implemented as written.**
-  `BridgeFailure` carries a status and the bridge's message, not a field name,
-  so a refusal cannot be placed beside the field it names. It is drawn where
-  every other section draws one: in the detail's refusal block, above the
-  form. The bridge's words are still shown unchanged.
+- **Task 4, step 2 is met, gated on the backend's name.** An earlier ruling
+  dropped the read-only case on the ground that the wire has no such state;
+  that ruling was wrong. `SecretsStatus.backend` reports the backend by name,
+  and the contract documents the names (`env`, `local`, `openbao`). The
+  environment backend answers both a put and a delete with
+  `ErrSecretsReadOnly` (`web/bridge/secrets.go`), so `SecretsModel.readOnly`
+  reads `backend == 'env'`, a stored reference on that backend draws no
+  `Delete…`, and the detail says why in the bridge's own words. The named test
+  is `'a read-only backend offers no delete'`.
+- **Task 3, step 5 is met, beside the field.** `BridgeFailure` still carries
+  no field name, but the bridge's refusals for the two mistakes this form can
+  make begin with the field they name (`NotifyConfig.Validate`: "url must be an
+  http or https URL", "unknown event %q"). The section claims those two
+  refusals (`SectionPage.claimsRefusal`) and draws each beside its field:
+  under the URL field, or under the events list. Every other refusal — a
+  conflict, a transport failure — keeps the shared block above the edit, which
+  is what words a stale save. Tests: `'a url refusal is drawn beside the
+  address'`, `'an event refusal is drawn beside the events'`.

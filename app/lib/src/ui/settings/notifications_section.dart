@@ -4,6 +4,23 @@ import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
 import '../sections/section_page.dart';
 
+/// Which field of a destination the bridge's refusal names.
+enum _RefusalField { url, events }
+
+/// The field [refusal] names, when it names one.
+///
+/// The bridge validates a destination's URL before its events and says which
+/// in prose (`web/bridge/notify.go`, `NotifyConfig.Validate`): "url must be an
+/// http or https URL", and `unknown event %q`. Those two are the mistakes this
+/// form can make, so each is drawn beside its field. Everything else — a
+/// conflict, a transport failure, a generated id the bridge refuses — keeps
+/// the shared block above the edit, which is what words a stale save.
+_RefusalField? _refusalFieldOf(String refusal) {
+  if (refusal.contains('url must be')) return _RefusalField.url;
+  if (refusal.contains('unknown event')) return _RefusalField.events;
+  return null;
+}
+
 /// Settings' Notifications section (F7 decision 7): the destinations Marshal
 /// posts to, what each hears about, the secret its deliveries are signed with
 /// — and a test that proves a destination can be reached.
@@ -75,6 +92,7 @@ class _NotificationsSectionState extends State<NotificationsSection> {
           createLabel: 'Add a destination',
           blank: NotificationsModel.blank,
           detailTitle: (row) => row.isNew ? 'New destination' : row.url,
+          claimsRefusal: (refusal) => _refusalFieldOf(refusal) != null,
           emptyMessage: 'No destination is configured, so nothing is sent out.',
           actions: [
             Btn(
@@ -410,6 +428,8 @@ class _DestinationDetailState extends State<_DestinationDetail> {
     final e = Ember.of(context);
     final model = widget.model;
     final test = row.test;
+    final refusal = model.saveError;
+    final refusalField = refusal == null ? null : _refusalFieldOf(refusal);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -419,6 +439,12 @@ class _DestinationDetailState extends State<_DestinationDetail> {
           controller: _url,
           onChanged: (text) => model.change(row.copyWith(url: text)),
         ),
+        if (refusal != null && refusalField == _RefusalField.url) ...[
+          const SizedBox(height: Space.s8),
+          // Beside the field the bridge names, not in the block above the
+          // whole edit: this is where the address is typed.
+          _Refusal(refusal, padded: false),
+        ],
         const SizedBox(height: Space.s20),
         Label('Events'),
         const SizedBox(height: Space.s8),
@@ -432,6 +458,10 @@ class _DestinationDetailState extends State<_DestinationDetail> {
               onTap: () => model.change(row.withEventToggled(choice.wire)),
             ),
         ]),
+        if (refusal != null && refusalField == _RefusalField.events) ...[
+          const SizedBox(height: Space.s8),
+          _Refusal(refusal, padded: false),
+        ],
         const SizedBox(height: Space.s8),
         Text(
           row.events.isEmpty
@@ -656,33 +686,40 @@ class _TestReport extends StatelessWidget {
 
 /// A refusal drawn where the action was: what failed, in plain words §7.
 class _Refusal extends StatelessWidget {
-  const _Refusal(this.message);
+  const _Refusal(this.message, {this.padded = true});
 
   final String message;
+
+  /// Whether it carries the gap that separates it from what follows. A
+  /// refusal in the page header does; one drawn beside a field is already
+  /// spaced by the field above it.
+  final bool padded;
 
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
+    final box = Box(
+      tone: BoxTone.failing,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s2),
+            child: Icon(
+              Glyphs.exclamationmark_circle,
+              size: Sizes.iconRow,
+              color: e.err,
+            ),
+          ),
+          const SizedBox(width: Space.s8),
+          Expanded(child: Text(message, style: e.body)),
+        ],
+      ),
+    );
+    if (!padded) return box;
     return Padding(
       padding: const EdgeInsets.only(bottom: Space.s20),
-      child: Box(
-        tone: BoxTone.failing,
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(top: Space.s2),
-              child: Icon(
-                Glyphs.exclamationmark_circle,
-                size: Sizes.iconRow,
-                color: e.err,
-              ),
-            ),
-            const SizedBox(width: Space.s8),
-            Expanded(child: Text(message, style: e.body)),
-          ],
-        ),
-      ),
+      child: box,
     );
   }
 }

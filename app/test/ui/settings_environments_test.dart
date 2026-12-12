@@ -395,4 +395,38 @@ void main() {
     // The row stays: the bridge did not delete anything.
     expect(model.items, hasLength(1));
   });
+
+  testWidgets('the builds list opens when the shell draws a designer', (
+    tester,
+  ) async {
+    // The shell always supplies a designer (app/lib/main.dart), so the
+    // builds list must not depend on its absence: the designer's Build and
+    // Publish are actions, and it draws no list of versions itself.
+    final model = EnvironmentsModel.fixture(
+      items: const [item],
+      loaded: const {'go-service': loaded},
+    );
+    addTearDown(model.dispose);
+
+    await pump(
+      tester,
+      EnvironmentsSection(
+        model: model,
+        designer: (row) => Text('The designer for ${row.name}'),
+      ),
+    );
+
+    await tester.tap(find.text('go-service'));
+    await tester.pumpAndSettle();
+
+    final designer = find.text('The designer for go-service');
+    final builds = find.text('Builds');
+    expect(designer, findsOneWidget);
+    expect(builds, findsOneWidget);
+    // Below the designer, beside the facts it is part of.
+    expect(
+      tester.getTopLeft(builds).dy,
+      greaterThan(tester.getTopLeft(designer).dy),
+    );
+  });
 }

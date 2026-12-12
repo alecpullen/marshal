@@ -130,28 +130,34 @@ class _SecretDetailState extends State<_SecretDetail> {
         ),
         if (row.kind == SecretRowKind.secret) ...[
           const SizedBox(height: Space.s20),
-          if (_confirming)
-            ConfirmAction(
-              question: 'Delete this secret?',
-              loss: _lossWords(widget.model, row),
-              confirmLabel: 'Delete it',
-              onConfirm: _remove,
-              onCancel: () => setState(() => _confirming = false),
-            )
-          else
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Btn(
-                'Delete…',
-                onTap: () => setState(() {
-                  _confirming = true;
-                  _deleteFailure = null;
-                }),
+          if (widget.model.readOnly)
+            // The backend the bridge names `env` refuses a delete, so there
+            // is no action to offer — only why (web/bridge/secrets.go).
+            Text(SecretsModel.readOnlyNote, style: e.small.tint(e.muted))
+          else ...[
+            if (_confirming)
+              ConfirmAction(
+                question: 'Delete this secret?',
+                loss: _lossWords(widget.model, row),
+                confirmLabel: 'Delete it',
+                onConfirm: _remove,
+                onCancel: () => setState(() => _confirming = false),
+              )
+            else
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Btn(
+                  'Delete…',
+                  onTap: () => setState(() {
+                    _confirming = true;
+                    _deleteFailure = null;
+                  }),
+                ),
               ),
-            ),
-          if (_deleteFailure case final failure?) ...[
-            const SizedBox(height: Space.s8),
-            Text(failure, style: e.small.tint(e.err)),
+            if (_deleteFailure case final failure?) ...[
+              const SizedBox(height: Space.s8),
+              Text(failure, style: e.small.tint(e.err)),
+            ],
           ],
         ],
       ],

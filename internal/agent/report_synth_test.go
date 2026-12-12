@@ -196,7 +196,7 @@ func TestSynthesizeFactoryReportTier1Implementer(t *testing.T) {
 	if len(req.Tools) != 0 || req.ToolChoice != "" {
 		t.Errorf("tier 1 sent tools (%d) / tool choice %q", len(req.Tools), req.ToolChoice)
 	}
-	if req.Messages[0].Role != acpwire.RoleSystem || !strings.Contains(req.Messages[0].Content, "Never report \"complete\"") {
+	if req.Messages[0].Role != acpwire.RoleSystem || !strings.Contains(req.Messages[0].Content, "Never answer \"complete\"") {
 		t.Errorf("system prompt missing its prohibitions: %q", req.Messages[0].Content)
 	}
 	if !strings.Contains(req.Messages[1].Content, "Implemented the retry guard") {
@@ -360,6 +360,120 @@ func TestSynthesizeFactoryReportNeedsInputAndIncomplete(t *testing.T) {
 			t.Fatalf("Narration = %+v: an incomplete turn has no narration to give", res.Narration)
 		}
 	})
+}
+
+// A hand-back is only a hand-back if it says both what it finished and what is
+// left. Anything less is a turn a person has to read, so it is refused and the
+// synthesizer's one repair turn is spent telling it what is missing.
+func TestSynthPartialNeedsSummaryAndRemaining(t *testing.T) {
+	t.Run("without remaining", func(t *testing.T) {
+		p := newSynthProvider(synthCapsStructured, synthStep{
+			text: `{"outcome":"partial","summary":"Task 1 landed.","remaining":["   "],"question":"","reason":""}`,
+		})
+		err := wantSynthError(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Task 1 done; two tasks left."})
+		if !strings.Contains(err.Error(), "remaining") {
+			t.Fatalf("error = %v, want it to name the missing remaining list", err)
+		}
+		if res := p.reqs; len(res) != synthesizeMaxAttempts {
+			t.Fatalf("requests = %d, want the bounded repair retry to have run", len(res))
+		}
+	})
+
+	t.Run("without summary", func(t *testing.T) {
+		p := newSynthProvider(synthCapsStructured, synthStep{
+			text: `{"outcome":"partial","summary":"  ","remaining":["Task 2: the bridge"],"question":"","reason":""}`,
+		})
+		err := wantSynthError(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Here is what is left."})
+		if !strings.Contains(err.Error(), `non-empty "summary"`) {
+			t.Fatalf("error = %v, want it to name the missing summary", err)
+		}
+	})
+
+	t.Run("accepted", func(t *testing.T) {
+		// The answer fills the fields a strict schema requires even where this
+		// outcome has no use for them: a partial carries no narration, and
+		// whatever it volunteers there is dropped rather than kept.
+		payload := `{
+		  "outcome": "partial",
+		  "summary": "  Task 1 landed: the synthesizer's fourth outcome. ",
+		  "question": "",
+		  "reason": "",
+		  "remaining": ["Task 2: the bridge's reading", "   ", "  Task 3: continuing  "],
+		  "narration": {"issue": "unused", "approach": "unused"}
+		}`
+		p := newSynthProvider(synthCapsStructured, synthStep{text: payload})
+		res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Task 1 of 3 committed; tasks 2 and 3 remain."})
+		if res.Outcome != acpwire.SynthesizeOutcomePartial {
+			t.Fatalf("Outcome = %q, want %q", res.Outcome, acpwire.SynthesizeOutcomePartial)
+		}
+		if res.Summary != "Task 1 landed: the synthesizer's fourth outcome." {
+			t.Fatalf("Summary = %q", res.Summary)
+		}
+		if got, want := strings.Join(res.Remaining, "|"), "Task 2: the bridge's reading|Task 3: continuing"; got != want {
+			t.Fatalf("Remaining = %q, want %q", got, want)
+		}
+		if res.Narration != nil {
+			t.Fatalf("Narration = %+v: a partial turn carries no narration", res.Narration)
+		}
+	})
+}
+
+// A review is given or it is not. The outcome that describes a hand-back is
+// never offered to a reviewer, and one a model volunteers anyway is refused.
+func TestSynthReviewerIsNeverPartial(t *testing.T) {
+	if strings.Contains(synthesizeReviewerSchema, acpwire.SynthesizeOutcomePartial) {
+		t.Fatal("the reviewer schema offers the partial outcome")
+	}
+	p := newSynthProvider(synthCapsStructured, synthStep{
+		text: `{"outcome":"partial","summary":"Reviewed half the diff.","remaining":["the rest of it"],"inputsAccessible":true,"findings":[]}`,
+	})
+	err := wantSynthError(t, p, acpwire.SynthesizeReportParams{Role: "reviewer", FinalMessage: "I read the first half of the change."})
+	if !strings.Contains(err.Error(), "never") {
+		t.Fatalf("error = %v, want it to say a review is never partial", err)
+	}
+}
+
+// The rules are the whole difference between the two outcomes: an honest
+// hand-back and a cut-off turn once shared one answer, so what tells them apart
+// is the instruction and nothing else.
+func TestSynthRulesTellPartialFromIncomplete(t *testing.T) {
+	rules := synthesizeSystemPrompt(acpwire.SynthesizeRoleImplementer)
+	for _, want := range []string{
+		`"partial"`,
+		`"incomplete"`,
+		"handed work back",
+		"cut off",
+		"not interchangeable",
+	} {
+		if !strings.Contains(rules, want) {
+			t.Fatalf("the implementer rules do not mention %q:\n%s", want, rules)
+		}
+	}
+	if strings.Contains(rules, "handed work back. Use \"incomplete\"") {
+		t.Fatal("the rules still send a hand-back to the incomplete outcome")
+	}
+
+	// The implementer's schema is what a strict structured-output provider
+	// answers through, so the outcome and its list have to be in it, and both
+	// have to be required: a property the schema does not require a provider
+	// may omit entirely.
+	var schema struct {
+		Required   []string                   `json:"required"`
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(synthesizeImplementerSchema), &schema); err != nil {
+		t.Fatalf("the implementer schema is not valid JSON: %v", err)
+	}
+	if !strings.Contains(string(schema.Properties["outcome"]), acpwire.SynthesizeOutcomePartial) {
+		t.Fatal("the implementer schema's outcome enum does not offer partial")
+	}
+	required := strings.Join(schema.Required, ",")
+	if !strings.Contains(required, "remaining") {
+		t.Fatalf("required = %v, want remaining among them", schema.Required)
+	}
+	if _, ok := schema.Properties["remaining"]; !ok {
+		t.Fatal("the implementer schema declares no remaining property")
+	}
 }
 
 func TestSynthesizeFactoryReportDowngradesOnSchemaRejection(t *testing.T) {

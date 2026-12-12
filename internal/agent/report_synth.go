@@ -63,12 +63,13 @@ const (
 const synthesizeImplementerSchema = `{
   "type": "object",
   "additionalProperties": false,
-  "required": ["outcome", "summary", "question", "reason", "narration"],
+  "required": ["outcome", "summary", "question", "reason", "remaining", "narration"],
   "properties": {
-    "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete"]},
+    "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete", "partial"]},
     "summary": {"type": "string"},
     "question": {"type": "string"},
     "reason": {"type": "string"},
+    "remaining": {"type": "array", "items": {"type": "string"}},
     "narration": {
       "type": "object",
       "additionalProperties": false,
@@ -455,17 +456,24 @@ func synthesizeParse(raw []byte, role string) (acpwire.SynthesizeReportResult, e
 
 	outcome := strings.TrimSpace(res.Outcome)
 	switch outcome {
-	case acpwire.SynthesizeOutcomeComplete, acpwire.SynthesizeOutcomeNeedsInput, acpwire.SynthesizeOutcomeIncomplete:
+	case acpwire.SynthesizeOutcomeComplete, acpwire.SynthesizeOutcomeNeedsInput, acpwire.SynthesizeOutcomeIncomplete, acpwire.SynthesizeOutcomePartial:
 	case "":
-		return res, errors.New(`"outcome" is required and must be "complete", "needs_input" or "incomplete"`)
+		return res, errors.New(`"outcome" is required and must be "complete", "needs_input", "incomplete" or "partial"`)
 	default:
-		return res, fmt.Errorf(`"outcome" is %q, which is not "complete", "needs_input" or "incomplete"`, res.Outcome)
+		return res, fmt.Errorf(`"outcome" is %q, which is not "complete", "needs_input", "incomplete" or "partial"`, res.Outcome)
 	}
 	res.Outcome = outcome
+	// A review is given or it is not: there is no such thing as half a verdict,
+	// so the outcome that describes a hand-back is refused for that role even
+	// when a model offers it.
+	if role == acpwire.SynthesizeRoleReviewer && outcome == acpwire.SynthesizeOutcomePartial {
+		return res, errors.New(`a review is never "partial": use "complete" with the findings the review reached, or "incomplete" when it reached no verdict`)
+	}
 
 	res.Summary = strings.TrimSpace(res.Summary)
 	res.Question = strings.TrimSpace(res.Question)
 	res.Reason = strings.TrimSpace(res.Reason)
+	res.Remaining = synthesizeNormalizeRemaining(res.Remaining)
 
 	switch outcome {
 	case acpwire.SynthesizeOutcomeNeedsInput:
@@ -478,6 +486,16 @@ func synthesizeParse(raw []byte, role string) (acpwire.SynthesizeReportResult, e
 	case acpwire.SynthesizeOutcomeComplete:
 		if res.Summary == "" {
 			return res, errors.New(`outcome "complete" requires a non-empty "summary"`)
+		}
+	case acpwire.SynthesizeOutcomePartial:
+		// A hand-back is only useful if it says both what it finished and what
+		// is left: without the summary there is no account of the work, and
+		// without the list there is nothing to resume it with.
+		if res.Summary == "" {
+			return res, errors.New(`outcome "partial" requires a non-empty "summary": what the turn finished`)
+		}
+		if len(res.Remaining) == 0 {
+			return res, errors.New(`outcome "partial" requires a non-empty "remaining" list: what the turn left undone, one item per piece of plan work`)
 		}
 	case acpwire.SynthesizeOutcomeIncomplete:
 		if res.Reason == "" {
@@ -498,19 +516,38 @@ func synthesizeParse(raw []byte, role string) (acpwire.SynthesizeReportResult, e
 	return res, nil
 }
 
+// synthesizeNormalizeRemaining trims a partial report's remaining list and
+// drops the entries that say nothing. An entry is one piece of plan work in the
+// turn's own words, so blank padding is not work; an item the model padded with
+// whitespace is the same item once trimmed.
+func synthesizeNormalizeRemaining(remaining []string) []string {
+	var kept []string
+	for _, item := range remaining {
+		if item = strings.TrimSpace(item); item != "" {
+			kept = append(kept, item)
+		}
+	}
+	return kept
+}
+
 // synthesizeDropForeignFields removes whatever the answer reported outside its
 // role and outcome, after the role's own normalization has read what it needs.
 //
 // A strict json_schema requires every property it lists, so a structured-output
 // provider fills the fields its role has no use for with empty values: an
-// implementer's needs_input answer arrives with an empty narration, and a
-// reviewer's arrives with an empty findings array. Passing those through would
-// claim a write-up the turn never gave. Only a completed implementer carries a
-// narration, and only a reviewer carries findings and the accessibility answer.
+// implementer's needs_input answer arrives with an empty narration and an empty
+// remaining list, and a reviewer's arrives with an empty findings array.
+// Passing those through would claim a write-up the turn never gave, or a
+// hand-back it never made. Only a completed implementer carries a narration,
+// only a partial implementer carries what remains, and only a reviewer carries
+// findings and the accessibility answer.
 func synthesizeDropForeignFields(res *acpwire.SynthesizeReportResult, role, outcome string) {
 	if role != acpwire.SynthesizeRoleReviewer {
 		res.Findings = nil
 		res.InputsAccessible = nil
+	}
+	if outcome != acpwire.SynthesizeOutcomePartial {
+		res.Remaining = nil
 	}
 	if role != acpwire.SynthesizeRoleImplementer || outcome != acpwire.SynthesizeOutcomeComplete {
 		res.Narration = nil
@@ -798,7 +835,9 @@ Rules:
 
 Rules:
 - Use outcome "complete" only when the turn finished the task. It needs a summary of what changed and a narration: issue (the problem the change solves) and approach (what the change does about it), plus existingBehaviour, alternatives, tradeoffs, choice, verification and limitations wherever the turn shows them.
-- Never report "complete" for a turn that was cut off, stopped early, abandoned the task, or handed work back. Use "incomplete" with a reason saying which.
+- Use outcome "partial" when the turn handed work back on purpose: it finished part of the plan, committed that work, and said what is left. It needs a non-empty summary of what it finished and a non-empty "remaining" list, one entry per piece of plan work still to do, in the turn's own words. "I stopped at task 2; tasks 2b and 3 remain" is partial. Say what remains as work, not as an apology.
+- Use outcome "incomplete" when the turn did not reach a state it chose: it was cut off, its output stopped mid-sentence or ran out of room, it stopped without saying why, or its output cannot be read. That is a turn with no usable account of itself, and a person has to look at it.
+- These two are not interchangeable. A hand-back names what is left and can be resumed exactly where it stopped; a cut-off turn cannot be resumed, because nothing in it says what is missing. When the turn names what remains, answer "partial". When you cannot tell what it did or what is left, answer "incomplete". Never answer "complete" for either, and never answer "partial" for a turn you could not read.
 - Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something or waiting on a decision.
 - Ground every field in the turn's own messages and the supplied git context. Do not invent files, commands, tests, results or commit subjects.
 - Copy any mention of a discarded or abandoned subagent into narration.limitations verbatim; the caller checks that accounting.

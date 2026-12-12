@@ -19,10 +19,17 @@ const (
 // The outcomes a synthesized report may carry. Incomplete is the honest answer
 // for a turn that was cut off or abandoned: a caller rejects it rather than
 // treating a guess as a finished round.
+//
+// Partial is the honest answer for a turn that handed work back on purpose: it
+// committed what it finished, said what remains, and stopped. It is not
+// incomplete — the turn reached a state it chose and can be resumed from — and
+// it is not complete, so a caller never treats its work as a finished round.
+// Only an implementer may answer partial; a review is never partly given.
 const (
 	SynthesizeOutcomeComplete   = "complete"
 	SynthesizeOutcomeNeedsInput = "needs_input"
 	SynthesizeOutcomeIncomplete = "incomplete"
+	SynthesizeOutcomePartial    = "partial"
 )
 
 // The severities a reviewer finding carries. They are the bridge's own, so a
@@ -102,6 +109,10 @@ type SynthesizeReportResult struct {
 	Question string `json:"question,omitempty"`
 	// Reason explains a needs_input or incomplete outcome.
 	Reason string `json:"reason,omitempty"`
+	// Remaining is what a partial implementer turn says is left of the plan,
+	// one entry per piece of work, in the turn's own words. It is present only
+	// on a partial outcome, and a partial outcome requires it.
+	Remaining []string `json:"remaining,omitempty"`
 	// InputsAccessible is a reviewer's report of whether it could read every
 	// input it needed. Nil for every other role.
 	InputsAccessible *bool `json:"inputsAccessible,omitempty"`

@@ -652,24 +652,28 @@ class _FloorScreenState extends State<FloorScreen> {
     ];
   }
 
-  /// One ask per submission of drafts (queue spec §5.4, §8): the plans the
-  /// person can still approve, under the call that carried them.
+  /// One ask per submission of drafts (queue spec §5.4, §8), plus one ask for
+  /// any drafts made on their own without a submission: the plans the person
+  /// can still approve.
   List<Widget> _submissionAsks(FloorModel model) {
     final approve = widget.onApproveTogether;
     if (approve == null) return const [];
     final groups = <String, ({String title, int count, String? at})>{};
+    var unsubmittedCount = 0;
+    String? oldestUnsubmittedAt;
     for (final order in _draftsOf(model)) {
-      final submission = order.item.submission;
-      if (submission == null) continue;
-      final held = groups[submission.id];
       final at = order.item.createdAt;
-      final oldest = held?.at;
+      final submission = order.item.submission;
+      if (submission == null) {
+        unsubmittedCount++;
+        oldestUnsubmittedAt = _olderAt(oldestUnsubmittedAt, at);
+        continue;
+      }
+      final held = groups[submission.id];
       groups[submission.id] = (
         title: submission.title,
         count: (held?.count ?? 0) + 1,
-        at: oldest == null || (at.isNotEmpty && at.compareTo(oldest) < 0)
-            ? at
-            : oldest,
+        at: _olderAt(held?.at, at),
       );
     }
     return [
@@ -689,7 +693,32 @@ class _FloorScreenState extends State<FloorScreen> {
             ),
           ],
         ),
+      if (unsubmittedCount > 0)
+        AskCard(
+          kind: AskKind.approval,
+          title: unsubmittedCount == 1
+              ? '1 draft to approve'
+              : '$unsubmittedCount drafts to approve',
+          waiting: _ageOf(oldestUnsubmittedAt),
+          waitingSince: null,
+          actions: [
+            AskAction(
+              unsubmittedCount == 1 ? 'Review the draft' : 'Review the drafts',
+              primary: true,
+              onTap: () => approve(null),
+            ),
+          ],
+        ),
     ];
+  }
+
+  /// The earlier of [oldest] and [candidate], ignoring empty timestamps.
+  static String? _olderAt(String? oldest, String candidate) {
+    if (candidate.isEmpty) return oldest;
+    if (oldest == null || oldest.isEmpty || candidate.compareTo(oldest) < 0) {
+      return candidate;
+    }
+    return oldest;
   }
 
   /// How long a submission has waited, in the design system's words: from the
@@ -737,15 +766,12 @@ class _FloorScreenState extends State<FloorScreen> {
       ],
     );
     // The controls the wide bar keeps in its row: the host whose orders show
-    // (remote-studio F06), the project filter, and the one primary action. A
+    // (remote-studio F06), the project filter, and the work-order action
+    // (with its "Approve drafts together" menu once two drafts exist). A
     // populated floor keeps all three at 390 as well, and they wrap rather
     // than overflow when the window is narrow or the text is large.
-    final controls = <Widget>[
-      ?hostMenu,
-      ?filterMenu,
-      if (showPrimaryAction && widget.onNewWorkOrder != null)
-        Btn.primary('New work order', onTap: widget.onNewWorkOrder),
-    ];
+    final workOrderAction = showPrimaryAction ? _workOrderAction(model) : null;
+    final controls = <Widget>[?hostMenu, ?filterMenu, ?workOrderAction];
 
     return Surface.flush(
       level: SurfaceLevel.surface,

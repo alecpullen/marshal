@@ -586,11 +586,21 @@ func (a *factoryAPI) preflight(ctx context.Context, c FactoryConfig, requestID s
 	if !ok {
 		return factoryConfigRefusal("config.repoId", "repository is not registered", nil)
 	}
-	if repo.Forge != "github" || repo.URL == "" || repo.Branch == "" && c.TargetBranch == "" {
-		return factoryConfigRefusal("config.repoId", "GitHub repository and target branch required", nil)
+	// Each condition names the value the caller has to change, so a refusal
+	// never points at a field the request already set. A repository that is not
+	// a GitHub one, or that has no URL, is the repository's own refusal; a
+	// target branch is asked for where the branch is what is missing.
+	if repo.Forge != "github" || repo.URL == "" {
+		return factoryConfigRefusal("config.repoId", "GitHub repository required", nil)
 	}
-	if c.ProjectRoot == "" || c.TargetBranch == "" {
-		return factoryConfigRefusal("config.projectRoot", "project root and target branch required", nil)
+	if repo.Branch == "" && c.TargetBranch == "" {
+		return factoryConfigRefusal("config.targetBranch", "target branch required", nil)
+	}
+	if c.ProjectRoot == "" {
+		return factoryConfigRefusal("config.projectRoot", "project root required", nil)
+	}
+	if c.TargetBranch == "" {
+		return factoryConfigRefusal("config.targetBranch", "target branch required", nil)
 	}
 	found := false
 	for _, root := range a.fleet.ws.Projects() {

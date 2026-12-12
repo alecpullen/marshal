@@ -30,13 +30,20 @@ type createRefusal struct {
 	// submission — that call has no HTTP twin of its own.
 	field     string
 	httpField string
+	// httpOnly is set on a row the MCP create tool cannot carry: it takes no
+	// editSnapshot, so a selection's refusal is only the route's to give.
+	httpOnly bool
 	// leaks are strings the refusal must not carry: cause text and values a
 	// client may not learn. Paths and credential references are always checked.
 	leaks []string
 }
 
-// createRefusalCases is every refusal the create path can give, each with the
-// smallest request that provokes it.
+// createRefusalCases covers the refusals the plan's table names, plus the
+// selection, the limits and the target branch this round's review asked for.
+// It is not every refusal the create path can give: the project defaults'
+// checks, the thinking-level and credential refusals, and the submission's
+// shape check have their own tests, and a row here is one the two surfaces
+// answer with a code, a reason and a field.
 func createRefusalCases() []createRefusal {
 	invalidModel := json.RawMessage(`{"model":"nonsense"}`)
 	tooLong := strings.Repeat("x", factoryImportLimit+1)
@@ -212,12 +219,48 @@ func createRefusalCases() []createRefusal {
 			reason: "invalid reviewer model",
 			field:  "defaults.reviewerRouting", httpField: "config.reviewerRouting",
 		},
+		{
+			// The MCP create tool takes no editSnapshot, so a selection is only
+			// the route's to refuse.
+			name:     "an edit snapshot that is not a commit",
+			httpOnly: true,
+			create: func(t *testing.T, f *mcpFactoryToolFixture) FactoryCreate {
+				req := handoff(t, f, "refusal-edit-snapshot")
+				req.EditSnapshot = &EditSnapshot{BaseCommit: "not-a-commit"}
+				return req
+			},
+			code: factoryCodeInvalidInput, status: http.StatusBadRequest,
+			reason: "edit snapshot base commit is not a commit id", field: "editSnapshot.baseCommit",
+		},
+		{
+			name: "a negative CI poll limit",
+			create: func(t *testing.T, f *mcpFactoryToolFixture) FactoryCreate {
+				req := handoff(t, f, "refusal-negative-poll")
+				req.Config.CIPollSeconds = -1
+				return req
+			},
+			code: factoryCodeInvalidInput, status: http.StatusBadRequest,
+			reason: "limits must be positive", field: "config.ciPollSeconds",
+		},
+		{
+			// ProjectRoot is supplied by the tool on the MCP path, so the
+			// missing branch is what both surfaces have to name.
+			name: "a missing target branch",
+			create: func(t *testing.T, f *mcpFactoryToolFixture) FactoryCreate {
+				req := handoff(t, f, "refusal-missing-target-branch")
+				req.Config.TargetBranch = ""
+				return req
+			},
+			code: factoryCodeUnsupported, status: http.StatusUnprocessableEntity,
+			reason: "target branch required", field: "config.targetBranch",
+		},
 	}
 }
 
-// TestCreateRefusalsSayWhy drives every refusal the create path can give
-// through both surfaces and checks that each one says why, names the field, and
-// carries nothing the caller must not learn.
+// TestCreateRefusalsSayWhy drives each row of createRefusalCases through the
+// surfaces that can give it — both of them, unless the row is HTTP-only — and
+// checks that it says why, names the field, and carries nothing the caller must
+// not learn.
 func TestCreateRefusalsSayWhy(t *testing.T) {
 	grant := MCPFactoryProjectGrant{Read: true, CreateDraft: true, ApprovalAuthority: factoryAuthorityNone}
 	for _, tc := range createRefusalCases() {
@@ -232,24 +275,26 @@ func TestCreateRefusalsSayWhy(t *testing.T) {
 			}
 			req := tc.create(t, f)
 
-			tool, args := factoryToolCreateDraft, createDraftArgs(t, f, req)
-			if tc.submit != nil {
-				tool, args = factoryToolSubmitPlans, tc.submit(t, f)
+			if !tc.httpOnly {
+				tool, args := factoryToolCreateDraft, createDraftArgs(t, f, req)
+				if tc.submit != nil {
+					tool, args = factoryToolSubmitPlans, tc.submit(t, f)
+				}
+				reply, value := runFactoryTool(t, f.srv, f.token, tool, args)
+				if !reply.IsError {
+					t.Fatalf("%s accepted the request: %v", tool, value)
+				}
+				if got := refusalText(value, "code"); got != tc.code {
+					t.Fatalf("%s code = %q, want %q (%v)", tool, got, tc.code, value)
+				}
+				if got := refusalText(value, "message"); !strings.Contains(got, tc.reason) {
+					t.Fatalf("%s message = %q, want it to say %q", tool, got, tc.reason)
+				}
+				if got := refusalText(value, "field"); got != tc.field {
+					t.Fatalf("%s field = %q, want %q (%v)", tool, got, tc.field, value)
+				}
+				assertRefusalLeaksNothing(t, "the tool failure", reply.Content[0].Text, f, tc.leaks)
 			}
-			reply, value := runFactoryTool(t, f.srv, f.token, tool, args)
-			if !reply.IsError {
-				t.Fatalf("%s accepted the request: %v", tool, value)
-			}
-			if got := refusalText(value, "code"); got != tc.code {
-				t.Fatalf("%s code = %q, want %q (%v)", tool, got, tc.code, value)
-			}
-			if got := refusalText(value, "message"); !strings.Contains(got, tc.reason) {
-				t.Fatalf("%s message = %q, want it to say %q", tool, got, tc.reason)
-			}
-			if got := refusalText(value, "field"); got != tc.field {
-				t.Fatalf("%s field = %q, want %q (%v)", tool, got, tc.field, value)
-			}
-			assertRefusalLeaksNothing(t, "the tool failure", reply.Content[0].Text, f, tc.leaks)
 
 			// POST /api/factory/items answers the same sentence, with the field
 			// this call's own JSON uses.

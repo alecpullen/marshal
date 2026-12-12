@@ -1109,7 +1109,10 @@ func (s *FactoryStore) createResolved(req, resolved FactoryCreate, p *factoryPri
 	}
 	id := hex.EncodeToString(idBytes)
 	now = now.UTC()
-	i := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: resolved, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: resolved.Config.HostID, Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now}
+	// The journal keeps the request-only source fields out of the draft: what a
+	// draft holds is the text they named and the record of where it came from.
+	draft := factoryStoredDraft(resolved)
+	i := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: draft, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: resolved.Config.HostID, Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now}
 	// A draft's edges are checked against the journal under the lock that
 	// admits it, so a create cannot name an item that does not exist, one in
 	// another repository, or one that would close a cycle — and it copies them
@@ -1294,6 +1297,11 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 	if e := factoryNormalize(&c); e != nil {
 		return FactoryItem{}, e
 	}
+	// The request-only source fields stay out of the journal, exactly as a
+	// create's do: the replacement stores the text and the record of where it
+	// came from. The identity above is hashed from c first, so a request that
+	// named sources is still replayed by what it sent.
+	draft := factoryStoredDraft(c)
 	command, e := json.Marshal(factoryReplaceIdentity{
 		Kind: "replace", Version: expectedVersion, Candidate: c,
 		ClientID: p.ClientID, ProjectID: p.ProjectID, Action: p.Action, Authority: p.Authority,
@@ -1319,14 +1327,19 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		// The item's title and its draft's title are one field reported
 		// twice, so a replacement moves both: a stale Draft.Title would be
 		// projected beside the new title and read as a contradiction.
-		i.Title = c.Title
-		i.Draft.Title = c.Title
-		i.Draft.Plan = c.Plan
-		i.Draft.Spec = c.Spec
-		i.Draft.Config = c.Config
-		i.Draft.Needs = factoryEdges(c.Needs)
-		i.Draft.NotAlongside = factoryEdges(c.NotAlongside)
-		i.Needs, i.NotAlongside = factoryEdges(c.Needs), factoryEdges(c.NotAlongside)
+		i.Title = draft.Title
+		i.Draft.Title = draft.Title
+		i.Draft.Plan = draft.Plan
+		i.Draft.Spec = draft.Spec
+		// The record of where the text came from moves with the text: a
+		// replacement that read nothing carries none, so a stale record can
+		// never sit beside text it does not describe.
+		i.Draft.PlanFrom = draft.PlanFrom
+		i.Draft.SpecFrom = draft.SpecFrom
+		i.Draft.Config = draft.Config
+		i.Draft.Needs = factoryEdges(draft.Needs)
+		i.Draft.NotAlongside = factoryEdges(draft.NotAlongside)
+		i.Needs, i.NotAlongside = factoryEdges(draft.Needs), factoryEdges(draft.NotAlongside)
 		i.History = append(i.History, p.event("replace", "draft replaced", "", now))
 		return nil
 	}, now)

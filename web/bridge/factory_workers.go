@@ -157,14 +157,6 @@ func (f *Fleet) factoryFetchBase(ctx context.Context, item FactoryItem, ref stri
 	if _, err := os.Stat(filepath.Join(mirror, "HEAD")); err != nil {
 		return nil
 	}
-	// The same lock EnsureMirrorCapped holds, so two spawns cannot fetch the one
-	// mirror at the same time.
-	mu := f.git.mirrorMutex(mirror)
-	mu.Lock()
-	defer mu.Unlock()
-	if _, err := f.git.runCtx(ctx, mirror, Credential{}, "cat-file", "-e", ref+"^{commit}"); err == nil {
-		return nil
-	}
 	// The checkout's ref is not always the item's base. A first round starts on
 	// the base, which for a stacked item is a need's head or an integration
 	// commit and lives on the branch the pull request targets; a later round and
@@ -175,20 +167,48 @@ func (f *Fleet) factoryFetchBase(ctx context.Context, item FactoryItem, ref stri
 	if item.Branch != "" && ref != item.BaseSHA {
 		branch = item.Branch
 	}
+	return f.factoryFetchBranch(ctx, repo, mirror, branch, ref)
+}
+
+// factoryFetchBranch makes want visible in the mirror by fetching branch from
+// the repository's origin. It takes the mirror's lock for the whole check and
+// fetch, so a base fetch and a source read can never run one against the other;
+// the lock is the one EnsureMirrorCapped holds.
+//
+// Nothing is fetched for a full commit id the mirror already holds: a commit
+// cannot move, and a fresh clone carries every branch. A branch, by contrast, is
+// always fetched — its head is what a source read means, and the mirror may hold
+// an older one. Git's own output is never returned: a caller's refusal is the
+// bridge's own words, and the cause travels beside it for the log (plan 2,
+// decision 2). A want that nothing carries is reported as a plain error, and the
+// caller decides whether that is a configuration refusal or a "not in the
+// repository" message.
+func (f *Fleet) factoryFetchBranch(ctx context.Context, repo Repo, mirror, branch, want string) error {
+	if f.git == nil {
+		return fmt.Errorf("factory: git is unavailable")
+	}
+	mu := f.git.mirrorMutex(mirror)
+	mu.Lock()
+	defer mu.Unlock()
+	if plannerCommitPattern.MatchString(want) {
+		if _, err := f.git.runCtx(ctx, mirror, Credential{}, "cat-file", "-e", want+"^{commit}"); err == nil {
+			return nil
+		}
+	}
 	if branch == "" {
-		return fmt.Errorf("factory: %s is not in the repository", ref)
+		return fmt.Errorf("%s is not in the repository", want)
 	}
 	cred, err := f.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
 	if err != nil {
 		return err
 	}
-	// Forced because the item's branch is republished after a restack, which
-	// rewinds the mirror's copy as the mirror's own fetch --prune does.
+	// Forced because a branch is republished after a restack, which rewinds the
+	// mirror's copy as the mirror's own fetch --prune does.
 	if _, err := f.git.runCtx(ctx, mirror, cred, "fetch", "origin", "+refs/heads/"+branch+":refs/heads/"+branch); err != nil {
-		return fmt.Errorf("factory: fetch base branch %s: %w", branch, err)
+		return fmt.Errorf("fetch %s: %w", branch, err)
 	}
-	if _, err := f.git.runCtx(ctx, mirror, Credential{}, "cat-file", "-e", ref+"^{commit}"); err != nil {
-		return fmt.Errorf("factory: %s is not on %s", ref, branch)
+	if _, err := f.git.runCtx(ctx, mirror, Credential{}, "cat-file", "-e", want+"^{commit}"); err != nil {
+		return fmt.Errorf("%s is not on %s", want, branch)
 	}
 	return nil
 }

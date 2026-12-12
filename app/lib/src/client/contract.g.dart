@@ -8566,6 +8566,103 @@ class FactoryConfig {
   }
 }
 
+/// FactorySourceRef is one file at one ref, as a create or an update names it:
+/// the branch or full commit id to read at, and the repository-relative path to
+/// read. It is a request option only — the bridge reads the file, stores its
+/// text in Plan or Spec, and records where it came from as a FactorySource — so
+/// a ref is never journalled.
+class FactorySourceRef {
+  const FactorySourceRef({
+    required this.ref,
+    required this.path,
+  });
+
+  final String ref;
+  final String path;
+
+  factory FactorySourceRef.fromJson(Map<String, dynamic> json) {
+    return FactorySourceRef(
+      ref: json['ref'] as String,
+      path: json['path'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ref'] = ref;
+    json['path'] = path;
+    return json;
+  }
+}
+
+/// FactorySource is where a draft's plan or specification was read from: the ref
+/// the request named, the path, the commit that ref resolved to at the time, and
+/// the blob that commit holds at that path.
+///
+/// The text is stored beside it in Plan and Spec exactly as if it had been sent,
+/// so approval still binds the bytes while the record says where they came from.
+class FactorySource {
+  const FactorySource({
+    required this.ref,
+    required this.path,
+    required this.commit,
+    required this.blob,
+  });
+
+  final String ref;
+  final String path;
+  final String commit;
+  final String blob;
+
+  factory FactorySource.fromJson(Map<String, dynamic> json) {
+    return FactorySource(
+      ref: json['ref'] as String,
+      path: json['path'] as String,
+      commit: json['commit'] as String,
+      blob: json['blob'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['ref'] = ref;
+    json['path'] = path;
+    json['commit'] = commit;
+    json['blob'] = blob;
+    return json;
+  }
+}
+
+/// FactorySourceRefresh is one field a refreshSources update re-read: which field
+/// (plan or spec), the commit the draft recorded, and the commit it now reads.
+class FactorySourceRefresh {
+  const FactorySourceRefresh({
+    required this.field,
+    required this.oldCommit,
+    required this.newCommit,
+  });
+
+  final String field;
+  final String oldCommit;
+  final String newCommit;
+
+  factory FactorySourceRefresh.fromJson(Map<String, dynamic> json) {
+    return FactorySourceRefresh(
+      field: json['field'] as String,
+      oldCommit: json['oldCommit'] as String,
+      newCommit: json['newCommit'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['field'] = field;
+    json['oldCommit'] = oldCommit;
+    json['newCommit'] = newCommit;
+    return json;
+  }
+}
+
 class FactoryCreate {
   const FactoryCreate({
     required this.requestID,
@@ -8577,6 +8674,11 @@ class FactoryCreate {
     this.needs,
     this.notAlongside,
     this.backlogEntryID,
+    this.planSource,
+    this.specSource,
+    this.planFrom,
+    this.specFrom,
+    this.refreshSources,
   });
 
   final String requestID;
@@ -8596,6 +8698,22 @@ class FactoryCreate {
   final List<String>? needs;
   final List<String>? notAlongside;
   final String? backlogEntryID;
+  /// PlanSource and SpecSource are request options only: a client may name a
+  /// file in the item's repository instead of sending its text. The bridge
+  /// reads it, stores the text in Plan or Spec, and records where it came from
+  /// in PlanFrom or SpecFrom. They are cleared before a draft is stored, so a
+  /// journal never carries them.
+  final FactorySourceRef? planSource;
+  final FactorySourceRef? specSource;
+  /// PlanFrom and SpecFrom record where the stored text was read from, when
+  /// the request named a source. They are optional, so a draft written before
+  /// sources existed — and one composed from inline text — keeps its bytes.
+  final FactorySource? planFrom;
+  final FactorySource? specFrom;
+  /// RefreshSources asks an update to re-read every source the draft records,
+  /// at the ref each recorded, and replace the text where it moved. It is a
+  /// request option only, like the two sources above.
+  final bool? refreshSources;
 
   factory FactoryCreate.fromJson(Map<String, dynamic> json) {
     return FactoryCreate(
@@ -8620,6 +8738,23 @@ class FactoryCreate {
         (value) => value as String,
       ),
       backlogEntryID: json['backlogEntryId'] as String?,
+      planSource: _objectOrNull(
+        json['planSource'],
+        FactorySourceRef.fromJson,
+      ),
+      specSource: _objectOrNull(
+        json['specSource'],
+        FactorySourceRef.fromJson,
+      ),
+      planFrom: _objectOrNull(
+        json['planFrom'],
+        FactorySource.fromJson,
+      ),
+      specFrom: _objectOrNull(
+        json['specFrom'],
+        FactorySource.fromJson,
+      ),
+      refreshSources: json['refreshSources'] as bool?,
     );
   }
 
@@ -8642,6 +8777,21 @@ class FactoryCreate {
     if (backlogEntryID != null) {
       json['backlogEntryId'] = backlogEntryID;
     }
+    if (planSource != null) {
+      json['planSource'] = planSource!.toJson();
+    }
+    if (specSource != null) {
+      json['specSource'] = specSource!.toJson();
+    }
+    if (planFrom != null) {
+      json['planFrom'] = planFrom!.toJson();
+    }
+    if (specFrom != null) {
+      json['specFrom'] = specFrom!.toJson();
+    }
+    if (refreshSources != null) {
+      json['refreshSources'] = refreshSources;
+    }
     return json;
   }
 }
@@ -8651,6 +8801,8 @@ class FactoryApproval {
     required this.revision,
     required this.plan,
     required this.spec,
+    this.planFrom,
+    this.specFrom,
     required this.planHash,
     required this.config,
     this.editSnapshot,
@@ -8662,6 +8814,12 @@ class FactoryApproval {
   final int revision;
   final String plan;
   final String spec;
+  /// PlanFrom and SpecFrom are copied from the draft when it is approved, so
+  /// the prompt and the Studio can still say where the approved text came
+  /// from. They are not part of the approved identity: factoryApprovalHash
+  /// binds the bytes, and it is unchanged by their presence.
+  final FactorySource? planFrom;
+  final FactorySource? specFrom;
   /// PlanHash binds the exact plan, spec and selection this revision was
   /// approved with (see factoryApprovalHash). An approval without a snapshot
   /// holds the digest it always has.
@@ -8683,6 +8841,14 @@ class FactoryApproval {
       revision: (json['revision'] as num).toInt(),
       plan: json['plan'] as String,
       spec: json['spec'] as String,
+      planFrom: _objectOrNull(
+        json['planFrom'],
+        FactorySource.fromJson,
+      ),
+      specFrom: _objectOrNull(
+        json['specFrom'],
+        FactorySource.fromJson,
+      ),
       planHash: json['planHash'] as String,
       config: _object(
         json['config'],
@@ -8709,6 +8875,12 @@ class FactoryApproval {
     json['revision'] = revision;
     json['plan'] = plan;
     json['spec'] = spec;
+    if (planFrom != null) {
+      json['planFrom'] = planFrom!.toJson();
+    }
+    if (specFrom != null) {
+      json['specFrom'] = specFrom!.toJson();
+    }
     json['planHash'] = planHash;
     json['config'] = config.toJson();
     if (editSnapshot != null) {

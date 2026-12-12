@@ -123,6 +123,37 @@ type FactoryConfig struct {
 	ReviewerSubagents    *FactorySubagentOverrides `json:"reviewerSubagents,omitempty"`
 }
 
+// FactorySourceRef is one file at one ref, as a create or an update names it:
+// the branch or full commit id to read at, and the repository-relative path to
+// read. It is a request option only — the bridge reads the file, stores its
+// text in Plan or Spec, and records where it came from as a FactorySource — so
+// a ref is never journalled.
+type FactorySourceRef struct {
+	Ref  string `json:"ref"`
+	Path string `json:"path"`
+}
+
+// FactorySource is where a draft's plan or specification was read from: the ref
+// the request named, the path, the commit that ref resolved to at the time, and
+// the blob that commit holds at that path.
+//
+// The text is stored beside it in Plan and Spec exactly as if it had been sent,
+// so approval still binds the bytes while the record says where they came from.
+type FactorySource struct {
+	Ref    string `json:"ref"`
+	Path   string `json:"path"`
+	Commit string `json:"commit"`
+	Blob   string `json:"blob"`
+}
+
+// FactorySourceRefresh is one field a refreshSources update re-read: which field
+// (plan or spec), the commit the draft recorded, and the commit it now reads.
+type FactorySourceRefresh struct {
+	Field     string `json:"field"`
+	OldCommit string `json:"oldCommit"`
+	NewCommit string `json:"newCommit"`
+}
+
 type FactoryCreate struct {
 	RequestID string        `json:"requestId"`
 	Title     string        `json:"title"`
@@ -141,12 +172,34 @@ type FactoryCreate struct {
 	Needs          []string `json:"needs,omitempty"`
 	NotAlongside   []string `json:"notAlongside,omitempty"`
 	BacklogEntryID string   `json:"backlogEntryId,omitempty"`
+	// PlanSource and SpecSource are request options only: a client may name a
+	// file in the item's repository instead of sending its text. The bridge
+	// reads it, stores the text in Plan or Spec, and records where it came from
+	// in PlanFrom or SpecFrom. They are cleared before a draft is stored, so a
+	// journal never carries them.
+	PlanSource *FactorySourceRef `json:"planSource,omitempty"`
+	SpecSource *FactorySourceRef `json:"specSource,omitempty"`
+	// PlanFrom and SpecFrom record where the stored text was read from, when
+	// the request named a source. They are optional, so a draft written before
+	// sources existed — and one composed from inline text — keeps its bytes.
+	PlanFrom *FactorySource `json:"planFrom,omitempty"`
+	SpecFrom *FactorySource `json:"specFrom,omitempty"`
+	// RefreshSources asks an update to re-read every source the draft records,
+	// at the ref each recorded, and replace the text where it moved. It is a
+	// request option only, like the two sources above.
+	RefreshSources bool `json:"refreshSources,omitempty"`
 }
 
 type FactoryApproval struct {
 	Revision uint64 `json:"revision"`
 	Plan     string `json:"plan"`
 	Spec     string `json:"spec"`
+	// PlanFrom and SpecFrom are copied from the draft when it is approved, so
+	// the prompt and the Studio can still say where the approved text came
+	// from. They are not part of the approved identity: factoryApprovalHash
+	// binds the bytes, and it is unchanged by their presence.
+	PlanFrom *FactorySource `json:"planFrom,omitempty"`
+	SpecFrom *FactorySource `json:"specFrom,omitempty"`
 	// PlanHash binds the exact plan, spec and selection this revision was
 	// approved with (see factoryApprovalHash). An approval without a snapshot
 	// holds the digest it always has.
@@ -184,9 +237,12 @@ type legacyFactoryApproval struct {
 // when both are zero, which is also the value a legacy record decodes to.
 //
 // An approval that froze settings writes them, and only an approval that froze
-// settings can be enforced.
+// settings can be enforced. An approval that records where its text came from
+// takes the same full form, because the legacy shape has no key for that record:
+// it is a new approval, with no older bytes to preserve.
 func (a FactoryApproval) MarshalJSON() ([]byte, error) {
-	if a.ImplementerSubagents == (FactorySubagentSettings{}) && a.ReviewerSubagents == (FactorySubagentSettings{}) {
+	if a.ImplementerSubagents == (FactorySubagentSettings{}) && a.ReviewerSubagents == (FactorySubagentSettings{}) &&
+		a.PlanFrom == nil && a.SpecFrom == nil {
 		return json.Marshal(legacyFactoryApproval{
 			Revision:     a.Revision,
 			Plan:         a.Plan,

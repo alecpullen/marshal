@@ -146,7 +146,9 @@ func (a *factoryAPI) Create(req FactoryCreate) (FactoryItem, error) {
 	// A replay returns the original item, so it must be recognised before the
 	// project's defaults are read: resolution consults mutable state and is
 	// therefore not deterministic, while the replay identity is the request the
-	// operator sent.
+	// operator sent. It is also recognised before a source is read: a request
+	// that already committed is answered by what it sent, and a branch that has
+	// moved since must not turn a retry into a second read (decision 1, D3).
 	if a.priorRequest(req.RequestID) {
 		item, err := a.store.Create(req, time.Now().UTC())
 		if err != nil {
@@ -154,7 +156,14 @@ func (a *factoryAPI) Create(req FactoryCreate) (FactoryItem, error) {
 		}
 		return a.factoryCurrent(item), nil
 	}
-	resolved, err := a.factoryResolveDefaults(req)
+	// The sources are resolved into text before default resolution, so what a
+	// request read from its repository is never replaced by a value resolution
+	// supplied. req keeps its own bytes: it is the replay identity.
+	sourced, err := a.factoryReadSources(context.Background(), req)
+	if err != nil {
+		return FactoryItem{}, err
+	}
+	resolved, err := a.factoryResolveDefaults(sourced)
 	if err != nil {
 		return FactoryItem{}, err
 	}
@@ -369,7 +378,13 @@ func (a *factoryAPI) PrepareDraft(req FactoryCreate) (FactoryCreate, error) {
 
 // prepareDraft is the shared no-lock half of every create path.
 func (a *factoryAPI) prepareDraft(req FactoryCreate) (FactoryCreate, error) {
-	resolved, err := a.factoryResolveDefaults(req)
+	// The sources are read before default resolution, so the text a draft
+	// carries was named by the request and never supplied by resolution.
+	sourced, err := a.factoryReadSources(context.Background(), req)
+	if err != nil {
+		return FactoryCreate{}, err
+	}
+	resolved, err := a.factoryResolveDefaults(sourced)
 	if err != nil {
 		return FactoryCreate{}, err
 	}

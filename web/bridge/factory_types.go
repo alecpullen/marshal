@@ -25,6 +25,15 @@ type (
 	FactoryCreate = contract.FactoryCreate
 	// FactoryApproval is contract.FactoryApproval.
 	FactoryApproval = contract.FactoryApproval
+	// FactorySourceRef is contract.FactorySourceRef: a file at a ref, as a
+	// create or an update names it (a request option, never journalled).
+	FactorySourceRef = contract.FactorySourceRef
+	// FactorySource is contract.FactorySource: where a draft's plan or spec was
+	// read from.
+	FactorySource = contract.FactorySource
+	// FactorySourceRefresh is contract.FactorySourceRefresh: one field a
+	// refreshSources update re-read.
+	FactorySourceRefresh = contract.FactorySourceRefresh
 	// FactoryGrant is contract.FactoryGrant.
 	FactoryGrant = contract.FactoryGrant
 	// FactoryWorker is contract.FactoryWorker.

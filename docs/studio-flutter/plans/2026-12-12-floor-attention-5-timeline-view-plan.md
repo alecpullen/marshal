@@ -1,6 +1,7 @@
 # Floor attention 5: the Timeline view, and the assembly line's retirement
 
-Factory: `key: floor-attention-5`, `needs: [floor-attention-4]`, `notAlongside: []`.
+Factory: `key: floor-attention-5`, `needs: [floor-attention-4]` and factory legibility 3 (`33639c135f5231c806a3f69c74bad5e8`) and 5 (`53a6e6df275c43831634435aea108a95`),
+`notAlongside: []`.
 
 **Spec:** [floor-attention.md](../floor-attention.md), decisions D7, D8, D9
 (lost in 12h) and D10's stacked timeline.

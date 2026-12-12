@@ -1,6 +1,7 @@
 # Floor attention 4: the item modal, pin to side, the narrow sheet and `/floor?item=`
 
-Factory: `key: floor-attention-4`, `needs: [floor-attention-3]`, `notAlongside: []`.
+Factory: `key: floor-attention-4`, `needs: [floor-attention-3]` and factory legibility 3 (`33639c135f5231c806a3f69c74bad5e8`) and 5 (`53a6e6df275c43831634435aea108a95`),
+`notAlongside: []`.
 
 **Spec:** [floor-attention.md](../floor-attention.md), decisions D5, D6 and
 D10's sheet and link.

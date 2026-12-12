@@ -1,7 +1,7 @@
 # Floor attention 3: the attention list, its groupings and the health line
 
-Factory: `key: floor-attention-3`, `needs: [floor-attention-1, floor-attention-2]`,
-`notAlongside: []`.
+Factory: `key: floor-attention-3`, `needs: [floor-attention-1, floor-attention-2]`
+and factory legibility 3 (`33639c135f5231c806a3f69c74bad5e8`) and 5 (`53a6e6df275c43831634435aea108a95`), `notAlongside: []`.
 
 **Spec:** [floor-attention.md](../floor-attention.md), decisions D1, D3, D4,
 D9 and D10's list rows.

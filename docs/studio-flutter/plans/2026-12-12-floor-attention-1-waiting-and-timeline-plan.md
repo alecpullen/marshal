@@ -140,8 +140,8 @@ rule the queue uses.
    - **person**: the item holds a decision. The time is the decision's
      `CreatedAt`.
    - **forge**: the item's id is in `c.obs.failing`, read under `c.obsMu`.
-     The time is when that failing entry began, if the entry records it;
-     otherwise zero.
+     The time is that entry's `since` (`factoryObserveFailing`,
+     `web/bridge/factory_forge_errors.go`).
    - **worker**: the last effect's status is `dispatched`, or `prepared`
      while the item holds a lane. The time is that effect's `CreatedAt`.
    - Otherwise it maps `factoryQueueWaiting`'s answer:

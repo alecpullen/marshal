@@ -54,6 +54,10 @@ func TestIntelligenceChecksEmptyProject(t *testing.T) {
 	if c := intelligenceCheckByName(t, checks, "Embeddings"); c.Status != "off" {
 		t.Fatalf("Embeddings = %+v, want off (not configured)", c)
 	}
+	if c := intelligenceCheckByName(t, checks, "Embeddings"); !strings.Contains(c.Detail, "semantic off") ||
+		!strings.Contains(c.Detail, "lexical matching") {
+		t.Fatalf("Embeddings detail = %q, want it to report the semantic state and the lexical fallback", c.Detail)
+	}
 	if c := intelligenceCheckByName(t, checks, "LSP"); c.Status != "off" {
 		t.Fatalf("LSP = %+v, want off (nothing on PATH)", c)
 	}
@@ -85,10 +89,14 @@ func TestIntelligenceChecksEmbeddings(t *testing.T) {
 	cfg := config.Config{}
 	cfg.Indexing.EmbeddingModel = "ollama/nomic-embed-text"
 
-	// Configured but nothing embedded yet: warn.
+	// Configured but nothing embedded yet: warn, and lexical search is named.
 	checks := intelligenceChecks(cfg, database, projectID)
-	if c := intelligenceCheckByName(t, checks, "Embeddings"); c.Status != "warn" {
+	c := intelligenceCheckByName(t, checks, "Embeddings")
+	if c.Status != "warn" {
 		t.Fatalf("Embeddings = %+v, want warn (configured, no embeddings)", c)
+	}
+	if !strings.Contains(c.Detail, "no embeddings written yet") || !strings.Contains(c.Detail, "lexical matching") {
+		t.Fatalf("Embeddings detail = %q, want the pending state and the lexical fallback", c.Detail)
 	}
 
 	// One embedded chunk: ok.
@@ -105,8 +113,12 @@ func TestIntelligenceChecksEmbeddings(t *testing.T) {
 		t.Fatalf("set vectors: %v", err)
 	}
 	checks = intelligenceChecks(cfg, database, projectID)
-	if c := intelligenceCheckByName(t, checks, "Embeddings"); c.Status != "ok" {
+	c = intelligenceCheckByName(t, checks, "Embeddings")
+	if c.Status != "ok" {
 		t.Fatalf("Embeddings = %+v, want ok after an embedding landed", c)
+	}
+	if !strings.Contains(c.Detail, "semantic on") || !strings.Contains(c.Detail, "chunks indexed lexically") {
+		t.Fatalf("Embeddings detail = %q, want the embedded and lexical counts", c.Detail)
 	}
 
 	// Embeddings alone do NOT enable the watcher (matches config.WatchEnabled:

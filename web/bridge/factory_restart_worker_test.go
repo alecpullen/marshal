@@ -114,6 +114,29 @@ func (f *restartEffects) awaitKinds(t *testing.T, n int) []string {
 	}
 }
 
+// awaitKind waits until Execute has run an effect of kind, and returns
+// everything it ran. A count is not enough: how many effects precede the one
+// under test depends on the recovery path, and Execute records a kind before it
+// runs it — so a test that samples at "at least two" can catch the resume while
+// the implement is still being dispatched, and fails only when the sampler gets
+// there first, which is what a loaded machine does.
+func (f *restartEffects) awaitKind(t *testing.T, kind string) []string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		kinds := f.kinds()
+		for _, got := range kinds {
+			if got == kind {
+				return kinds
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the adapter ran %v, want a %s", f.kinds(), kind)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func effectKinds(i FactoryItem) string {
 	kinds := make([]string, len(i.Effects))
 	for n, e := range i.Effects {
@@ -384,7 +407,7 @@ func TestFactoryItemOnARestartRefusalRecoversOnACheck(t *testing.T) {
 			if done.Decision != nil || len(done.Rounds) != 1 || done.Rounds[0].Number != 1 {
 				t.Fatalf("after the resume: decision %+v rounds %+v", done.Decision, done.Rounds)
 			}
-			if kinds := f.awaitKinds(t, 2); kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
+			if kinds := f.awaitKind(t, "implement"); kinds[len(kinds)-2] != "resume" || kinds[len(kinds)-1] != "implement" {
 				t.Fatalf("ran %v, want the resume then the implement it was refused", kinds)
 			}
 		})

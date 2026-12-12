@@ -495,6 +495,13 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 					return nil
 				})
 			}
+			// A turn the worker's process refused while a drain closed its gate never
+			// started. Older journals recorded that refusal as an uncertain outcome
+			// with a recovery decision, which neither a retry nor an attestation
+			// (the worker's runtime is live and idle) can clear.
+			if factoryDrainRefusedDispatch(item, e) && !c.executing(e.ID) {
+				return c.settleDrainRefusal(item, e)
+			}
 			// A turn that handed back delegated work is reconciled against the
 			// continuation it journaled, never against the observation alone.
 			if e.Delegated != nil {
@@ -681,6 +688,66 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 		})
 	}
 	return item, nil
+}
+
+// factoryDrainRefusedDispatch reports whether effect e, which the journal calls
+// uncertain, is a worker turn that its process refused because a restart drain
+// had closed the gate: the turn never started.
+//
+// The refusal was journalled before it had a type, so the only record is the
+// text of the recovery event the failed dispatch raised, which carries the
+// bridge's rendering of the daemon_draining refusal whole
+// (factoryDrainRefusedWire). That text is matched exactly, on a recovery event
+// no older than the effect, and only for an effect with no outcome of its own.
+// A later reconcile replaces the item's decision with a different sentence but
+// leaves this event in the history, which is why the history is read rather than
+// the decision. Any other error, including a process that died mid-turn, does
+// not match and stays uncertain.
+func factoryDrainRefusedDispatch(item FactoryItem, e FactoryEffect) bool {
+	if e.Status != "uncertain" || e.Outcome != nil || (e.Kind != "implement" && e.Kind != "review") {
+		return false
+	}
+	if d := e.Delegated; d != nil && d.State != factoryDelegatedDispatched && d.State != factoryDelegatedUncertain {
+		return false
+	}
+	for _, h := range item.History {
+		if h.Kind == "recovery" && !h.At.Before(e.CreatedAt) && strings.Contains(h.Message, factoryDrainRefusedWire) {
+			return true
+		}
+	}
+	return false
+}
+
+// settleDrainRefusal records that an uncertain worker turn never started and
+// returns its step to the scheduler: the effect is prepared again (a
+// continuation, a prepared continuation), the recovery decision that named the
+// refusal is cleared and the item goes back to the state its step runs in. No
+// round is consumed and no attestation is needed or recorded; the dispatch
+// itself waits for the bridge's gate like any other.
+func (c *FactoryController) settleDrainRefusal(item FactoryItem, e FactoryEffect) (FactoryItem, error) {
+	return c.internalUpdate(item, "drain_refusal_settled", func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || last.Status != "uncertain" {
+			return ErrFactoryConflict
+		}
+		if d := last.Delegated; d != nil {
+			next := *d
+			next.State = factoryDelegatedPrepared
+			last.Delegated = &next
+			last.Status = "dispatched"
+		} else {
+			last.Status = "prepared"
+		}
+		if dst.Decision != nil && dst.Decision.Kind == "recovery" {
+			dst.Decision = nil
+		}
+		if dst.State == "needs_input" || dst.State == "recovering" {
+			dst.State = factoryStateAfterRecovery(*last)
+		}
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "drain_refusal_settled", EffectID: e.ID,
+			Message: "the worker's process refused the " + e.Kind + " turn while a restart drain held its gate, so it never started; it is sent again, with no round used"})
+		return nil
+	})
 }
 
 // factoryAttestationRefusal says why an operator's attestation that the

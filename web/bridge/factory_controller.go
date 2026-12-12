@@ -3651,6 +3651,12 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 	// goroutine was started with: a restart may have reconciled it.
 	e.Delegated = latest.Effects[len(latest.Effects)-1].Delegated
 	if runErr != nil {
+		if errors.Is(runErr, ErrFactoryNotStarted) {
+			// The worker's process refused the turn before admitting it: nothing
+			// started, so there is no outcome to be unsure of and nothing for a
+			// person to decide.
+			return c.settleNotStarted(dispatched, e, runErr)
+		}
 		out.Error = runErr.Error()
 		out.EffectID = e.ID
 		if errors.Is(runErr, ErrFactoryInvalidResult) || errors.Is(runErr, ErrFactoryWorkerFailed) {
@@ -3731,6 +3737,41 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 	}
 	return err
 }
+
+// settleNotStarted returns a dispatched effect to the step the scheduler
+// dispatches from, because the worker's process refused its turn before it
+// admitted anything (a restart drain closed the process's gate after the bridge
+// had admitted the effect).
+//
+// The effect goes back to prepared and the round it belongs to is untouched, so
+// the same effect, the same round and the same identity are sent again: no round
+// is consumed and no decision is raised. A continuation goes back to a prepared
+// continuation instead, which advanceDelegated sends. Either way nothing is
+// dispatched here — the bridge's own gate holds the next dispatch while the
+// drain lasts, and the first tick after it ends sends the step.
+//
+// The caller holds c.mu.
+func (c *FactoryController) settleNotStarted(item FactoryItem, e FactoryEffect, cause error) error {
+	_, err := c.internalUpdate(item, "not_started", func(dst *FactoryItem) error {
+		last := &dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || last.Status != "dispatched" {
+			return ErrFactoryConflict
+		}
+		kind := "dispatch_refused"
+		if d := last.Delegated; d != nil && d.State == factoryDelegatedDispatched {
+			next := *d
+			next.State = factoryDelegatedPrepared
+			last.Delegated = &next
+			kind = "continuation_refused"
+		} else {
+			last.Status = "prepared"
+		}
+		dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: kind, EffectID: e.ID, Message: cause.Error()})
+		return nil
+	})
+	return err
+}
+
 func (c *FactoryController) Command(ctx context.Context, itemID string, cmd FactoryCommand) (FactoryItem, error) {
 	return c.command(ctx, itemID, cmd, nil)
 }

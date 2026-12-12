@@ -197,7 +197,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
-		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) {
+		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 			} else {
@@ -262,6 +262,11 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	turn, err := rt.reg.PromptResult(ctx, worker.SessionID, prompt)
 	result.StopReason = turn.StopReason
 	if err != nil {
+		if ownerDrainRefusal(err) {
+			// The owner's gate refused the turn before it admitted anything, so
+			// nothing started: this is not an unknown outcome.
+			return result, fmt.Errorf("%w: %v", ErrFactoryNotStarted, err)
+		}
 		return result, err
 	}
 	if turn.StopReason != "end_turn" {
@@ -804,7 +809,7 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	result = FactoryOutcome{EffectID: effect.ID}
 	dispatched := false
 	defer func() {
-		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) {
+		if err != nil && !errors.Is(err, ErrFactoryRefused) && !errors.Is(err, ErrFactoryNotStarted) && !errors.Is(err, ErrFactoryUncertain) && !errors.Is(err, ErrFactoryInvalidResult) && !errors.Is(err, ErrFactoryWorkerFailed) {
 			if dispatched {
 				err = fmt.Errorf("%w: %v", ErrFactoryUncertain, err)
 			} else {
@@ -852,6 +857,11 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	turn, err := rt.reg.PromptResult(ctx, worker.SessionID, prompt)
 	result.StopReason = turn.StopReason
 	if err != nil {
+		if ownerDrainRefusal(err) {
+			// The owner's gate refused the turn before it admitted anything, so
+			// nothing started: this is not an unknown outcome.
+			return result, fmt.Errorf("%w: %v", ErrFactoryNotStarted, err)
+		}
 		return result, err
 	}
 	if turn.StopReason != "end_turn" {

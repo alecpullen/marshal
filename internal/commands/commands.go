@@ -625,9 +625,9 @@ func RegisterAll(cmdReg *Registry, toolReg *registry.Registry) error {
 					}
 					return Text("Manual title cleared — auto-titling re-enabled.")
 				}
-				if len(title) > 200 {
-					title = title[:200]
-				}
+				// Truncate on a rune boundary: slicing bytes can split a
+				// multibyte character and store an invalid title.
+				title = strutil.Truncate(title, 200, false)
 				state.SetTitleManual(title)
 				if db := state.DB(); db != nil {
 					if err := db.UpdateSessionTitle(state.SessionID(), title, true); err != nil {
@@ -845,28 +845,25 @@ func RegisterAll(cmdReg *Registry, toolReg *registry.Registry) error {
 				}
 				path := filepath.Join(state.WorkingDir, cleaned)
 				// Resolve symlinks to prevent escapes via symlinked paths.
-				// If the file doesn't exist yet (export creates it), resolve
-				// the parent directory instead.
-				if resolved, err := filepath.EvalSymlinks(path); err == nil {
-					path = resolved
-				} else if !os.IsNotExist(err) {
-					// Other errors (permission denied, etc.) — fail safely.
-					return Text("Export failed: cannot resolve path: " + err.Error())
-				} else {
-					// File doesn't exist — resolve the parent directory.
-					parentResolved, err := filepath.EvalSymlinks(filepath.Dir(path))
-					if err != nil {
-						return Text("Export failed: cannot resolve parent directory: " + err.Error())
-					}
-					path = filepath.Join(parentResolved, filepath.Base(path))
+				// The target usually does not exist yet (export creates it)
+				// and may sit in directories that do not exist either, so
+				// resolve the nearest existing ancestor and re-append the
+				// unresolved tail.
+				resolvedPath, rErr := resolveNearestExisting(path)
+				if rErr != nil {
+					return Text("Export failed: cannot resolve path: " + rErr.Error())
 				}
-				// Verify the resolved path is still within the working directory.
-				wdResolved, err := filepath.EvalSymlinks(state.WorkingDir)
-				if err != nil {
-					wdResolved = state.WorkingDir
-				}
-				if !strings.HasPrefix(path, wdResolved+string(filepath.Separator)) && path != wdResolved {
+				path = resolvedPath
+				// Verify the resolved path is still within the working
+				// directory.
+				if !exportPathWithin(state.WorkingDir, path) {
 					return Text("Export failed: path escapes the working directory via symlink")
+				}
+				// The containment check above is on the resolved path, so it is
+				// safe to create the missing directories here: they are inside
+				// the working directory.
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					return Text("Export failed: " + err.Error())
 				}
 				redactOn := state.Config.Privacy.RedactSecrets
 				if err := export.Write(state, path, redactOn); err != nil {
@@ -954,4 +951,45 @@ func generationTurnRows(database *db.DB, s history.GenerationSummary) []Row {
 		}
 	}
 	return rows
+}
+
+// exportPathWithin reports whether path stays inside wd once wd's symlinks
+// are resolved. It compares with filepath.Rel rather than a string prefix:
+// the prefix form builds "//" when the working directory is "/", which
+// rejected every export in a container or on a mounted root.
+func exportPathWithin(wd, path string) bool {
+	wdResolved, err := filepath.EvalSymlinks(wd)
+	if err != nil {
+		wdResolved = wd
+	}
+	rel, err := filepath.Rel(wdResolved, path)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// resolveNearestExisting canonicalizes path's symlinks by resolving its
+// nearest existing ancestor and re-appending the part that does not exist yet.
+// Plain EvalSymlinks fails when the leaf — or a directory the caller is about
+// to create — does not exist, which made exporting into a new subdirectory
+// impossible; resolving the ancestor keeps the same containment guarantee.
+func resolveNearestExisting(path string) (string, error) {
+	tail := ""
+	cur := filepath.Clean(path)
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			return filepath.Join(resolved, tail), nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", err
+		}
+		tail = filepath.Join(filepath.Base(cur), tail)
+		cur = parent
+	}
 }

@@ -4287,7 +4287,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolAnswerQuestion,
-			"description": "Answer the open question on one item. A user_directed answer asserts the operator's instruction; a delegated answer is only admitted while the project's delegation toggle is on and this client is the designated one.",
+			"description": "Answer the open question on one item. A user_directed answer asserts the operator's instruction; a delegated answer is only admitted while the project's delegation toggle is on and this client is the designated one. When the question offers choices (factory_get's decision.choices), answering with a choice's label takes that choice.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

@@ -205,8 +205,11 @@ func (a *factoryAPI) factoryDefaultsRequired(settings ProjectSettings, res defau
 	}
 	if unset("targetBranch") {
 		// A repository's own default branch is the only other thing that could
-		// fill it, so it is required exactly when that cannot.
-		if repo, ok := a.fleet.ws.Repo(strings.TrimSpace(settings.Intake.RepoID)); !ok || repo.Branch == "" {
+		// fill it, so it is required exactly when the project's intake names a
+		// repository and that repository has none. A project that names no
+		// repository gives no answer here: the draft picks one, and whether its
+		// branch is supplied depends on which one it picks.
+		if repo, ok := a.fleet.ws.Repo(strings.TrimSpace(settings.Intake.RepoID)); ok && repo.Branch == "" {
 			add("targetBranch", "target branch required")
 		}
 	}

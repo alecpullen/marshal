@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,7 +21,14 @@ import (
 // own "list" and "status", and a tool name is a contract a client compiled
 // against.
 const (
-	factoryToolProjects        = "factory_projects"
+	factoryToolProjects = "factory_projects"
+	// factoryToolDefaults answers what a draft inherits in one project before
+	// it is written: each inheritable field's effective value and the layer
+	// that supplies it, the fields a draft must state itself, the repositories
+	// and models it may name, and the settings version an approval checks. It
+	// is the read a client makes before a create, so a create never has to
+	// guess which fields the project fills.
+	factoryToolDefaults        = "factory_defaults"
 	factoryToolList            = "factory_list"
 	factoryToolGet             = "factory_get"
 	factoryToolCreateDraft     = "factory_create_draft"
@@ -182,7 +190,7 @@ func factoryFailureOf(err error) factoryToolFailure {
 // factoryToolCall serves one factory tool, reporting whether the name was one.
 func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPClient, id json.RawMessage, name string, args json.RawMessage) bool {
 	switch name {
-	case factoryToolProjects, factoryToolList, factoryToolGet, factoryToolCreateDraft,
+	case factoryToolProjects, factoryToolDefaults, factoryToolList, factoryToolGet, factoryToolCreateDraft,
 		factoryToolSubmitPlans, factoryToolUpdateDraft, factoryToolApproveAndQueue,
 		factoryToolAccept, factoryToolAnswerQuestion, factoryToolRevisionPending,
 		factoryToolRevisionClaim, factoryToolRevisionAssess, factoryToolBacklogList,
@@ -200,6 +208,8 @@ func (s *Server) factoryToolCall(w http.ResponseWriter, r *http.Request, c MCPCl
 	switch name {
 	case factoryToolProjects:
 		s.factoryToolProjects(w, c, id)
+	case factoryToolDefaults:
+		s.factoryToolDefaults(w, r, c, id, args)
 	case factoryToolList:
 		s.factoryToolList(w, c, id, args)
 	case factoryToolGet:
@@ -286,6 +296,45 @@ func (s *Server) factoryToolProjects(w http.ResponseWriter, c MCPClient, id json
 		projects = append(projects, entry)
 	}
 	writeFactoryToolResult(w, id, map[string]any{"projects": projects})
+}
+
+// factoryToolDefaults answers what a draft inherits in one project, before one
+// is written: each inheritable field's effective value and the layer that
+// supplies it, the fields a draft must state itself, the repositories and
+// models it may name, and the settings version an approval checks.
+//
+// It needs the read capability, the same as factory_get. The repositories it
+// lists are exactly the ones this client's grant allows on the project: the
+// filter is the authorizer a create's own repository is checked against, so a
+// repository the answer offers is one a draft may name.
+func (s *Server) factoryToolDefaults(w http.ResponseWriter, r *http.Request, c MCPClient, id json.RawMessage, args json.RawMessage) {
+	var a factoryToolProjectArgs
+	if err := decodeFactoryToolArgs(args, &a); err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	root, err := s.authorizeToolRoot(c.ID, a.ProjectID)
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	reader, ok := s.factory.(factoryDefaultsReader)
+	if !ok {
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeUnavailable, Message: "factory unavailable"})
+		return
+	}
+	ctx := context.Background()
+	if r != nil {
+		ctx = r.Context()
+	}
+	view, err := reader.Defaults(ctx, root, func(repoID string) bool {
+		return s.authorizeToolRead(c.ID, a.ProjectID, repoID) == nil
+	})
+	if err != nil {
+		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	writeFactoryToolResult(w, id, view)
 }
 
 // factoryToolList returns this project's item summaries. A discarded draft is in
@@ -2494,7 +2543,12 @@ type factoryToolDetail struct {
 	// step is journalled but has not started: the item is waiting, not running,
 	// and the new daemon starts the step. It is absent otherwise.
 	Held *factoryToolHeldView `json:"held,omitempty"`
-	Link string               `json:"link"`
+	// EffectiveRouting is both of the item's routes in the shape the tools take
+	// — {model, thinking} — resolved from whatever shape the item stored. It is
+	// computed on read and never journalled, so an older item's route can be
+	// sent back as it is. It is absent only when the item has no routes at all.
+	EffectiveRouting *FactoryEffectiveRouting `json:"effectiveRouting,omitempty"`
+	Link             string                   `json:"link"`
 }
 
 // factoryToolHeldView says that a daemon update holds an item's next step.
@@ -2622,6 +2676,14 @@ func (s *Server) factoryToolDetail(projectID string, item FactoryItem) factoryTo
 		Link:         s.factoryToolLink(item.ID),
 	}
 	view.Completion = factoryToolCompletion(item)
+	// effectiveRouting is added on read, from the same API that serves the
+	// item, and never stored: a route an older item wrote in the preset era's
+	// shape comes back in the shape the tools take, so a client can send it
+	// again as it is. A transport that only serves the journal routes answers
+	// no effectiveRouting, which is what a fake in a test wants.
+	if reader, ok := s.factory.(factoryEffectiveRoutingReader); ok {
+		view.EffectiveRouting = reader.EffectiveRouting(item)
+	}
 	if state, reason := factoryConflictStatus(item); state != "" {
 		view.Conflict = &factoryToolConflictView{State: state, Reason: factoryToolClip(reason, factoryToolTextLimit)}
 	}
@@ -3400,10 +3462,20 @@ func factoryMCPToolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        factoryToolProjects,
-			"description": "List the opaque project ids this client holds factory authority on, with the capabilities it holds on each.",
+			"description": "List the opaque project ids this client holds factory authority on, with the capabilities it holds on each. Call factory_defaults on a project for what a draft there inherits and which fields a draft must send itself.",
 			"inputSchema": map[string]any{
 				"type":                 "object",
 				"properties":           map[string]any{},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        factoryToolDefaults,
+			"description": "Read what a draft inherits in one project before you write one: each inheritable field's effective value and where it comes from, the fields nothing fills and a draft must state itself, the repositories and models a route may name, and the settings version an approval is checked against. Requires the read capability.",
+			"inputSchema": map[string]any{
+				"type":                 "object",
+				"properties":           map[string]any{"projectId": projectID},
+				"required":             []string{"projectId"},
 				"additionalProperties": false,
 			},
 		},
@@ -3432,7 +3504,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolCreateDraft,
-			"description": "Create a draft work item from a plan and spec, optionally naming the items it needs and the items it never runs beside. Requires the createDraft capability. Returns the stored draft, its id and version, and a Studio link, with the plan and spec byte counts and digests. With backlogEntryId, the draft starts that backlog entry: it must be this project's and still open, and the entry is marked started with the item in the same request. With dryRun, checks the whole call and answers what it would store — the resolved configuration with each field's source, the digests and the edges — without writing anything, so the request id can be sent again for real.",
+			"description": "Create a draft work item from a plan and spec, optionally naming the items it needs and the items it never runs beside. Call factory_defaults first to see which fields this project fills and which you must send. Requires the createDraft capability. Returns the stored draft, its id and version, and a Studio link, with the plan and spec byte counts and digests. With backlogEntryId, the draft starts that backlog entry: it must be this project's and still open, and the entry is marked started with the item in the same request. With dryRun, checks the whole call and answers what it would store — the resolved configuration with each field's source, the digests and the edges — without writing anything, so the request id can be sent again for real.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -3449,7 +3521,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolSubmitPlans,
-			"description": "Submit a feature's plans in one call: list them in the order they should run, and each becomes a draft, in that order. Write a need on another plan of the submission as key:<key>; a need on an item that already exists uses its id from factory_list. Requires createDraft on every repository the plans name, and nothing is written unless every plan is accepted. State expectedPlans — the number of plans you mean to send — and a plan list that is not that length is refused before anything happens; a plan count is the cheapest guard against a truncated submission. Returns each plan with the plan and spec byte counts and digests. approve is only for a client allowed to approve. With dryRun, checks the whole submission and answers what it would store, each plan's refusal included, without writing anything.",
+			"description": "Submit a feature's plans in one call: list them in the order they should run, and each becomes a draft, in that order. Call factory_defaults first to see which fields this project fills and which you must send. Write a need on another plan of the submission as key:<key>; a need on an item that already exists uses its id from factory_list. Requires createDraft on every repository the plans name, and nothing is written unless every plan is accepted. State expectedPlans — the number of plans you mean to send — and a plan list that is not that length is refused before anything happens; a plan count is the cheapest guard against a truncated submission. Returns each plan with the plan and spec byte counts and digests. approve is only for a client allowed to approve. With dryRun, checks the whole submission and answers what it would store, each plan's refusal included, without writing anything.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

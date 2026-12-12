@@ -887,7 +887,17 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			factoryWriteError(w, err, id, 0)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"item": item})
+		answer := map[string]any{"item": item}
+		// effectiveRouting rides beside the item rather than inside it, because
+		// the item is the journal record and this is computed on read: a route
+		// an older item wrote in the preset era's shape comes back in the shape
+		// the tools take, and the stored bytes are untouched (spec 3 D3).
+		if reader, ok := api.(factoryEffectiveRoutingReader); ok {
+			if routing := reader.EffectiveRouting(item); routing != nil {
+				answer["effectiveRouting"] = routing
+			}
+		}
+		writeJSON(w, 200, answer)
 	})
 	// The item's timeline (floor attention spec D7): the spans of time its own
 	// journal accounts for, and their totals, derived on request. It is served
@@ -992,6 +1002,32 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"settingsVersion": version})
+	})
+	// What a draft inherits in one project, answered by the same function the
+	// factory_defaults tool calls, so the Studio and an MCP client cannot be
+	// told different things. The root is validated as the settings-version
+	// route validates it.
+	//
+	// The Studio holds no client grant, so no grant narrows the repositories
+	// listed: every registered one is offered, with the project's intake
+	// repository marked as where a draft's work lands by default.
+	s.mux.HandleFunc("GET /api/factory/defaults", func(w http.ResponseWriter, r *http.Request) {
+		reader, ok := api.(factoryDefaultsReader)
+		if !ok {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), "", 0)
+			return
+		}
+		root := strings.TrimSpace(r.URL.Query().Get("projectRoot"))
+		if root == "" || !filepath.IsAbs(root) {
+			factoryWriteError(w, fmt.Errorf("%w: projectRoot must be an absolute path", errFactoryInput), "", 0)
+			return
+		}
+		view, err := reader.Defaults(r.Context(), root, nil)
+		if err != nil {
+			factoryWriteError(w, err, "", 0)
+			return
+		}
+		writeJSON(w, 200, view)
 	})
 	// The host's factory settings are the store's, kept beside its journal
 	// rather than in it: they are the host's, not an item's history. A stored

@@ -143,7 +143,20 @@ func headerSignature(node *sitter.Node, source []byte) string {
 	} else if body := firstNamedChildOfTypes(node, bodyContainerTypes); body != nil {
 		end = body.StartByte()
 	}
-	return strings.TrimSpace(string(source[node.StartByte():end]))
+	start := node.StartByte()
+	// A grammar can report an offset past the buffer we handed it (or a body
+	// before its parent). Slicing on that panics, so clamp instead: a
+	// degraded signature is better than a crash in the indexer.
+	if start > end {
+		start = end
+	}
+	if int(start) > len(source) {
+		start = uint32(len(source))
+	}
+	if int(end) > len(source) {
+		end = uint32(len(source))
+	}
+	return strings.TrimSpace(string(source[start:end]))
 }
 
 // bodyContainerTypes are the unlabeled node types that hold a declaration's

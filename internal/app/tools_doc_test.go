@@ -41,8 +41,8 @@ func TestToolsDocumentationDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The fixture enables what it can (embeddings, web search) so the registry
-	// is as complete as a unit test allows: codebase_search needs a resolvable
-	// embedding route and web.search needs a search URL.
+	// is as complete as a unit test allows: web.search needs a search URL, and
+	// the embedding route lets codebase_search's semantic path be exercised.
 	if err := os.WriteFile(filepath.Join(tmp, ".marshal", "config.toml"), []byte(`[profile]
 default = "p"
 [providers.mock]

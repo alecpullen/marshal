@@ -203,10 +203,47 @@ func (w *lineWriter) flush() {
 	}
 }
 
+// buildLineLimit bounds one build-output line kept for the log. A line
+// longer than this is truncated and the rest of it dropped, so a runaway
+// line can neither exhaust memory nor wedge the pipe.
+const buildLineLimit = 1 << 20
+
+// copyBuildOutput streams r to out line by line. It never buffers a whole
+// line: ReadSlice returns ErrBufferFull rather than growing, and a line
+// past buildLineLimit is truncated and drained. That is what keeps a
+// >1 MiB line from stalling the writer on the other end of the pipe.
+func copyBuildOutput(out io.Writer, r io.Reader) {
+	br := bufio.NewReaderSize(r, 64<<10)
+	for {
+		line, err := br.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			if len(line) > buildLineLimit {
+				line = line[:buildLineLimit]
+			}
+			io.WriteString(out, strings.TrimRight(string(line), "\r")+" [truncated]\n")
+			// Drop the rest of the oversized line, resuming at the next.
+			for errors.Is(err, bufio.ErrBufferFull) {
+				_, err = br.ReadSlice('\n')
+			}
+			if err != nil && !errors.Is(err, io.EOF) {
+				return
+			}
+			continue
+		}
+		if len(line) > 0 {
+			io.WriteString(out, strings.TrimRight(string(line), "\r\n")+"\n")
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
 // buildDerivedStream is buildDerived with the combined output streamed to
 // out line by line. With a runner (tests) the runner's output is written
-// once it returns.
-func (f *Fleet) buildDerivedStream(runtime, tag, dockerfile string, out io.Writer) error {
+// once it returns. ctx cancels the build: the runtime command is killed
+// when the caller's request or the fleet's lifetime ends.
+func (f *Fleet) buildDerivedStream(ctx context.Context, runtime, tag, dockerfile string, out io.Writer) error {
 	if f.runner != nil {
 		o, err := f.runner(runtime, "build", "-t", tag, "-f", "-", ".")
 		if len(o) > 0 {
@@ -219,7 +256,7 @@ func (f *Fleet) buildDerivedStream(runtime, tag, dockerfile string, out io.Write
 		return fmt.Errorf("bridge: create build context: %w", err)
 	}
 	defer os.RemoveAll(ctxDir)
-	cmd := exec.Command(runtime, "build", "-t", tag, "-f", "-", ctxDir)
+	cmd := exec.CommandContext(ctx, runtime, "build", "-t", tag, "-f", "-", ctxDir)
 	cmd.Env = clientEnv()
 	cmd.Stdin = strings.NewReader(dockerfile)
 	pr, pw := io.Pipe()
@@ -230,11 +267,11 @@ func (f *Fleet) buildDerivedStream(runtime, tag, dockerfile string, out io.Write
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		sc := bufio.NewScanner(pr)
-		sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
-		for sc.Scan() {
-			io.WriteString(out, sc.Text()+"\n")
-		}
+		// Closing the read end is what unblocks the runtime's copy into
+		// pw. Without it, any early return from the reader leaves
+		// pw.Write blocked and cmd.Wait never returns.
+		defer pr.Close()
+		copyBuildOutput(out, pr)
 	}()
 	werr := cmd.Wait()
 	pw.Close()
@@ -389,7 +426,7 @@ func (f *Fleet) runBuild(ctx context.Context, name string, n int) (err error) {
 			continue
 		}
 		f.buildLogf(name, n, "building %s", l.Key)
-		berr := f.buildDerivedStream(rt, tag, l.Dockerfile(parent), out)
+		berr := f.buildDerivedStream(ctx, rt, tag, l.Dockerfile(parent), out)
 		out.flush()
 		if berr != nil {
 			return fmt.Errorf("layer %s: %w", l.Key, berr)
@@ -398,7 +435,7 @@ func (f *Fleet) runBuild(ctx context.Context, name string, n int) (err error) {
 	}
 	finalTag := "marshal-ws/" + name + ":v" + strconv.Itoa(n)
 	f.buildLogf(name, n, "building final")
-	berr := f.buildDerivedStream(rt, finalTag, finalDockerfile(parent, name, n), out)
+	berr := f.buildDerivedStream(ctx, rt, finalTag, finalDockerfile(parent, name, n), out)
 	out.flush()
 	if berr != nil {
 		return fmt.Errorf("final layer: %w", berr)

@@ -403,12 +403,22 @@ func TestFactoryItemOnARestartRefusalRecoversOnACheck(t *testing.T) {
 			if done.Decision != nil || len(done.Rounds) != 1 || done.Rounds[0].Number != 1 {
 				t.Fatalf("after the resume: decision %+v rounds %+v", done.Decision, done.Rounds)
 			}
-			// The recovery parks the worker before it resumes it, so the park and
-			// the resume can be seen a poll before the implement that follows:
-			// wait for the tail of the run rather than for a count of kinds,
+			// The controller parks a worker it still records live before it
+			// resumes it; one the journal already parked resumes straight away.
+			// A step is dispatched from its own goroutine, so the park and the
+			// resume can be seen a poll before the implement that follows: wait
+			// for the tail of the expected run rather than for a count of kinds,
 			// which would read a prefix of it.
-			if kinds := f.awaitTail(t, "resume", "implement"); kinds == nil {
-				t.Fatalf("ran %v, want the resume then the implement it was refused", f.kinds())
+			want := []string{"resume", "implement"}
+			if !parked {
+				want = []string{"park", "resume", "implement"}
+			}
+			kinds := f.awaitTail(t, want...)
+			if kinds == nil {
+				t.Fatalf("ran %v, want %s", f.kinds(), strings.Join(want, ","))
+			}
+			if len(kinds) != len(want) {
+				t.Fatalf("ran %v, want exactly %s", kinds, strings.Join(want, ","))
 			}
 		})
 	}

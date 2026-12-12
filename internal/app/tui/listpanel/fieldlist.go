@@ -360,6 +360,11 @@ func (fl *FieldList) Update(msg tea.Msg) tea.Cmd {
 		for fl.cursor < len(fl.rows) && fl.rows[fl.cursor].Kind == KindHeader {
 			fl.cursor++
 		}
+		if fl.cursor >= len(fl.rows) {
+			// A header-only list has no row to land on. Keep the cursor inside
+			// the slice, as G does, so every later row lookup stays in bounds.
+			fl.cursor = 0
+		}
 	case "G":
 		fl.disarmRow(fl.cursor)
 		fl.cursor = len(fl.rows) - 1
@@ -419,12 +424,16 @@ func (fl *FieldList) Update(msg tea.Msg) tea.Cmd {
 	case "shift+up":
 		if row != nil && row.MoveUp != nil {
 			row.MoveUp()
+			// A reorder changes the persisted order, so it counts as a commit:
+			// callers persist on this flag, and the move was being dropped.
+			fl.committed = true
 			fl.Refresh()
 		}
 		return nil
 	case "shift+down":
 		if row != nil && row.MoveDown != nil {
 			row.MoveDown()
+			fl.committed = true
 			fl.Refresh()
 		}
 		return nil

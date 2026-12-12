@@ -148,17 +148,25 @@ func buildPackFromSections(sections []Section, maxTokens int, generatedAt time.T
 		}
 	}
 
-	// Allocate lowest-Priority-first (RepoCard=10 ... Todos=45 — lower
-	// means more foundational) rather than in insertion order, so
-	// which sections survive budget pressure is decided by importance.
-	// allocOrder holds indices into regular; the render order below is
-	// still insertion order, so only survival is priority-driven.
+	// Allocate structurally: every section whose content holds still within a
+	// turn is admitted before any volatile one (todos, semantic snippets, tool
+	// output), and Priority decides inside each group.
+	//
+	// This is what keeps RenderStable independent of volatile content. Volatile
+	// sections render into the working-state tail, so they must never consume
+	// the budget the cache-stable part of the prompt needs, whatever number
+	// they carry. Emission below stays in insertion order, so only survival is
+	// affected.
 	allocOrder := make([]int, len(regular))
 	for i := range allocOrder {
 		allocOrder[i] = i
 	}
 	sort.SliceStable(allocOrder, func(a, b int) bool {
-		return regular[allocOrder[a]].Priority < regular[allocOrder[b]].Priority
+		ia, ib := regular[allocOrder[a]], regular[allocOrder[b]]
+		if va, vb := IsVolatile(ia.Kind), IsVolatile(ib.Kind); va != vb {
+			return !va
+		}
+		return ia.Priority < ib.Priority
 	})
 
 	remaining := maxTokens
@@ -314,7 +322,9 @@ func newMemorySection(memories []MemoryNote) (Section, bool) {
 func MergeMemories(pack Pack, memories []MemoryNote, maxTokens int, now func() time.Time) Pack {
 	maxTokens, generatedAt := resolvePackParams(pack, maxTokens, now)
 	memorySection, hasMemory := newMemorySection(memories)
-	sections := replaceSection(pack.Sections, SectionMemory, memorySection, hasMemory, SectionPlan, SectionFileSnippet, SectionToolOutput)
+	// Session summaries (16) must stay behind memories (15), so a re-merge
+	// after summaries were added cannot push the memory block past them.
+	sections := replaceSection(pack.Sections, SectionMemory, memorySection, hasMemory, SectionPlan, SectionSessionSummaries, SectionFileSnippet, SectionToolOutput)
 	return buildPackFromSections(sections, maxTokens, generatedAt)
 }
 

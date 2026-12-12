@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -13,6 +12,7 @@ import (
 	"sync"
 
 	"marshal/internal/llm/schema"
+	"marshal/internal/llm/streaming"
 )
 
 // OllamaNative talks to Ollama's native /api/* endpoints instead of the
@@ -392,73 +392,80 @@ func (p *OllamaNative) chat(ctx context.Context, req schema.ChatRequest) (<-chan
 	events := make(chan schema.ChatEvent)
 	capture := newWireCapture(p.name)
 	if req.Stream {
-		go p.streamChatEvents(capture.wrap(resp.Body), capture, events)
+		go p.streamChatEvents(ctx, capture.wrap(resp.Body), capture, events)
 	} else {
-		go p.readChatResponse(capture.wrap(resp.Body), events)
+		go p.readChatResponse(ctx, capture.wrap(resp.Body), events)
 	}
 	return events, nil
 }
 
-func (p *OllamaNative) readChatResponse(body io.ReadCloser, events chan<- schema.ChatEvent) {
+func (p *OllamaNative) readChatResponse(ctx context.Context, body io.ReadCloser, events chan<- schema.ChatEvent) {
 	defer close(events)
 	defer body.Close()
 
 	var parsed ollamaChatChunk
 	if err := json.NewDecoder(body).Decode(&parsed); err != nil {
-		events <- schema.ChatEvent{Type: schema.ChatEventError, Err: fmt.Errorf("decode chat response: %w", err)}
+		sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventError, Err: fmt.Errorf("decode chat response: %w", err)})
 		return
 	}
 	if parsed.Error != "" {
-		events <- schema.ChatEvent{Type: schema.ChatEventError, Err: errors.New(parsed.Error)}
+		sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventError, Err: errors.New(parsed.Error)})
 		return
 	}
 	if parsed.Message.Thinking != "" {
-		events <- schema.ChatEvent{Type: schema.ChatEventDelta, Kind: schema.DeltaThinking, Delta: parsed.Message.Thinking}
+		if !sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventDelta, Kind: schema.DeltaThinking, Delta: parsed.Message.Thinking}) {
+			return
+		}
 	}
 	if parsed.Message.Content != "" {
-		events <- schema.ChatEvent{Type: schema.ChatEventDelta, Delta: parsed.Message.Content}
+		if !sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventDelta, Delta: parsed.Message.Content}) {
+			return
+		}
 	}
-	events <- schema.ChatEvent{
+	sendEvent(ctx, events, schema.ChatEvent{
 		Type:         schema.ChatEventDone,
 		FinishReason: parsed.DoneReason,
 		Usage:        ollamaUsageFrom(parsed),
 		ToolCalls:    ollamaToolCallsFromWire(parsed.Message.ToolCalls),
-	}
+	})
 }
 
 // streamChatEvents consumes Ollama's NDJSON stream: one JSON object per
 // line, terminated by an object with done:true carrying token counts.
-func (p *OllamaNative) streamChatEvents(body io.ReadCloser, capture *wireCapture, events chan<- schema.ChatEvent) {
+func (p *OllamaNative) streamChatEvents(ctx context.Context, body io.ReadCloser, capture *wireCapture, events chan<- schema.ChatEvent) {
 	defer close(events)
 	defer body.Close()
 
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	lines := streaming.NewLineReader(body)
 
 	var toolCalls []schema.ToolCall
 	var usage *schema.TokenUsage
 	var finishReason string
 	var completion streamCompletion
 
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	for lines.Next() {
+		line := strings.TrimSpace(lines.Line())
 		if line == "" {
 			continue
 		}
 		var chunk ollamaChatChunk
 		if err := json.Unmarshal([]byte(line), &chunk); err != nil {
-			events <- schema.ChatEvent{Type: schema.ChatEventError, Err: fmt.Errorf("decode stream line: %w", err)}
+			sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventError, Err: fmt.Errorf("decode stream line: %w", err)})
 			return
 		}
 		if chunk.Error != "" {
-			events <- schema.ChatEvent{Type: schema.ChatEventError, Err: errors.New(chunk.Error)}
+			sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventError, Err: errors.New(chunk.Error)})
 			return
 		}
 		if chunk.Message.Thinking != "" {
-			events <- schema.ChatEvent{Type: schema.ChatEventDelta, Kind: schema.DeltaThinking, Delta: chunk.Message.Thinking}
+			if !sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventDelta, Kind: schema.DeltaThinking, Delta: chunk.Message.Thinking}) {
+				return
+			}
 		}
 		if chunk.Message.Content != "" {
-			events <- schema.ChatEvent{Type: schema.ChatEventDelta, Delta: chunk.Message.Content}
+			if !sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventDelta, Delta: chunk.Message.Content}) {
+				return
+			}
 		}
 		// We assume Ollama emits each tool call as a cumulative snapshot of
 		// that call's state per chunk (a chunk's tool_calls array describes
@@ -484,23 +491,23 @@ func (p *OllamaNative) streamChatEvents(body io.ReadCloser, capture *wireCapture
 			capture.annotate("[unrecognized-chunk]", line)
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		events <- schema.ChatEvent{Type: schema.ChatEventError, Err: fmt.Errorf("read stream: %w", err)}
+	if err := lines.Err(); err != nil {
+		sendEvent(ctx, events, schema.ChatEvent{Type: schema.ChatEventError, Err: fmt.Errorf("read stream: %w", err)})
 		return
 	}
 	if !completion.seen {
 		// The stream ended without a done:true chunk: it was cut short.
 		// No tool calls are reported — a truncated call must not be
 		// handed to the executor as if it were complete.
-		events <- completion.interrupted("done:true", nil)
+		sendEvent(ctx, events, completion.interrupted("done:true", nil))
 		return
 	}
-	events <- schema.ChatEvent{
+	sendEvent(ctx, events, schema.ChatEvent{
 		Type:         schema.ChatEventDone,
 		FinishReason: finishReason,
 		Usage:        usage,
 		ToolCalls:    toolCalls,
-	}
+	})
 }
 
 // cachedCaps returns model's probed capabilities, probing /api/show once

@@ -49,7 +49,8 @@ type Admission interface {
 }
 
 // MutationDeps is everything a workspace mutation needs from the caller's
-// runtime. Idle and Admit are required; Snapshot and Rescan are optional.
+// runtime. Idle and Admit are required; Snapshot, Rescan and SealSnapshots are
+// optional.
 type MutationDeps struct {
 	Idle IdleGate
 	// Snapshot captures the exact root it is given so the mutation is
@@ -58,6 +59,17 @@ type MutationDeps struct {
 	Snapshot func(ctx context.Context, root string) (string, error)
 	// Rescan is told about a target root whose checkout changed.
 	Rescan func(root string)
+	// SealSnapshots is told about a worktree root whose checkout has just been
+	// removed. Sealing that root's snapshot store is what makes it eligible for
+	// oldest-first reclamation: an ephemeral worktree's store is left
+	// GenerationActive otherwise, and an active generation is never reclaimable,
+	// so a long run of subagents pins the global snapshot budget until every
+	// later capture fails with budget_exhausted.
+	//
+	// It is best-effort and deliberately returns nothing: the cleanup it
+	// follows has already succeeded, and a store that cannot be sealed must
+	// never roll that back. Implementations log rather than failing.
+	SealSnapshots func(ctx context.Context, root string)
 	// Admit authorizes one effect key. It must not be nil for a mutation.
 	Admit func(ctx context.Context, effectKey string) (Admission, error)
 }
@@ -504,7 +516,7 @@ func (s *Service) settleIntegrated(ctx context.Context, git MutationGit, deps Mu
 	if err := proof.spend(); err != nil {
 		return pending, fmt.Errorf("subagentwork: commit the mutation admission: %w", err)
 	}
-	return s.applyCleanup(ctx, git, pending, integ, targetRoot, false, CleanupIntegratedPending)
+	return s.applyCleanup(ctx, git, deps, pending, integ, targetRoot, false, CleanupIntegratedPending)
 }
 
 // Discard removes the owned artifacts of a task whose work is deliberately not
@@ -616,6 +628,7 @@ func (s *Service) Discard(ctx context.Context, m Mutation, deps MutationDeps) (R
 	}
 	discarded := intent
 	discarded.State = IntegrationDiscarded
+	sealRemovedWorkspaceStore(ctx, deps, journalled)
 	return s.finishCleanup(ctx, journalled, discarded)
 }
 
@@ -660,13 +673,13 @@ func (s *Service) resumeCleanup(ctx context.Context, git MutationGit, deps Mutat
 	if integ.Kind == KindDiscard {
 		pendingState = CleanupRetained
 	}
-	return s.applyCleanup(ctx, git, rec, integ, target.Root, integ.Kind == KindDiscard, pendingState)
+	return s.applyCleanup(ctx, git, deps, rec, integ, target.Root, integ.Kind == KindDiscard, pendingState)
 }
 
 // applyCleanup removes the owned artifacts and records the outcome. A cleanup
 // failure never fails the mutation: the integration or discard stands, and the
 // state says the artifacts are still there.
-func (s *Service) applyCleanup(ctx context.Context, git MutationGit, rec Record, integ Integration, targetRoot string, force bool, pendingState string) (Record, error) {
+func (s *Service) applyCleanup(ctx context.Context, git MutationGit, deps MutationDeps, rec Record, integ Integration, targetRoot string, force bool, pendingState string) (Record, error) {
 	if err := s.cleanupSource(ctx, git, targetRoot, rec, force); err != nil {
 		pending := integ
 		note := strings.TrimSpace(integ.Reason)
@@ -680,7 +693,31 @@ func (s *Service) applyCleanup(ctx context.Context, git MutationGit, rec Record,
 		}
 		return written, nil
 	}
+	// The worktree is gone, so its snapshot store can be sealed: sealing keeps
+	// every rollback point the store already holds while making the store
+	// eligible for oldest-first reclamation. It happens after the cleanup
+	// succeeded, and a store that cannot be sealed never fails the mutation.
+	sealRemovedWorkspaceStore(ctx, deps, rec)
 	return s.finishCleanup(ctx, rec, integ)
+}
+
+// sealRemovedWorkspaceStore asks the caller's runtime to seal the snapshot store
+// of the worktree a mutation just removed. It is best-effort by construction:
+// the dependency returns nothing, so cleanup completion can never be rolled back
+// by a store that would not seal.
+//
+// Only an ISOLATED record's root is sealed. A shared-mode record's root is the
+// parent's own checkout, which is a live capture target this mutation has no
+// business sealing.
+func sealRemovedWorkspaceStore(ctx context.Context, deps MutationDeps, rec Record) {
+	if deps.SealSnapshots == nil || rec.Binding.Mode != ModeIsolated {
+		return
+	}
+	root := strings.TrimSpace(rec.Binding.Root)
+	if root == "" {
+		return
+	}
+	deps.SealSnapshots(ctx, root)
 }
 
 func (s *Service) finishCleanup(ctx context.Context, rec Record, integ Integration) (Record, error) {

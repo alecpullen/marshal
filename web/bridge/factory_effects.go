@@ -155,6 +155,16 @@ func factoryPublishExpected(item FactoryItem) string {
 	return expected
 }
 
+// ObserveWorkers reads the item's workers from the fleet alone: which run, and
+// whether their turns and active work are idle. It makes no forge API call, so
+// the scheduler can ask it while the forge is paused.
+func (f *factoryEffects) ObserveWorkers(ctx context.Context, item FactoryItem) (FactoryObservation, error) {
+	if f.fleet == nil || f.workers == nil {
+		return FactoryObservation{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
+	}
+	return f.workers.Observe(ctx, item)
+}
+
 func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (FactoryObservation, error) {
 	if f.fleet == nil {
 		return FactoryObservation{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryRefused)
